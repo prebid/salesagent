@@ -166,3 +166,8 @@ def test_missing_mode_companion_and_dependency() -> None:
 @scenario(FEATURE, "A missing refine and a forbidden brief are reported together")
 def test_missing_refine_and_forbidden_brief() -> None:
     """The wire issues include refine mode's missing companion and its forbidden brief."""
+
+
+@scenario(FEATURE, "BR-RULE-079 INV-6 holds - pre-v3 client without buying_mode defaults to brief")
+def test_missing_buying_mode_served_as_brief() -> None:
+    """A request without buying_mode is served as a brief, not refused."""

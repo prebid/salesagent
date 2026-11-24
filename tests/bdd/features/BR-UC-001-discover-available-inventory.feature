@@ -831,12 +831,15 @@ Feature: BR-UC-001 Discover Available Inventory
 
   @T-UC-001-inv-079 @invariant @BR-RULE-079 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-079 INV-6 holds - pre-v3 client without buying_mode defaults to brief
-    Given a pre-v3 client sends a get_products request without buying_mode
-    And the request includes a brief
-    When the system processes the request
-    Then the system should default buying_mode to "brief"
-    And the request should proceed through the brief-mode pipeline
+    Given the Buyer is authenticated with a valid principal_id
+    When the Buyer Agent sends a get_products request with a brief and no buying_mode
+    Then the request should proceed with full product catalog
     # INV-6 holds: pre-v3 backward compatibility
+    # LOCAL CORRECTION (mirror upstream in adcp-req): the Givens described the request and the
+    # Thens named an internal default and a "brief-mode pipeline" no wire shows. What the
+    # buyer sees of the default is that the request is served as a brief: the products the
+    # brief matches (here the whole catalog), not a refusal for the missing mode.
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json pointer=/properties/buying_mode
 
   @T-UC-001-inv-084 @invariant @BR-RULE-084 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-084 INV-1 holds - catalog with brand present
@@ -963,16 +966,19 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
+    # LOCAL CORRECTION (mirror upstream in adcp-req): a request without buying_mode
+    # cannot be distinguished from a pre-v3 request. Per #2710 D1 and the pin's
+    # SHOULD default to 'brief', missing mode succeeds and is not a required-field error.
+
     Examples: Valid partitions
       | partition         | outcome                          |
       | brief_mode        | request proceeds to brief pipeline |
       | wholesale_mode    | request proceeds to wholesale pipeline |
       | refine_mode       | request proceeds to refine pipeline |
-      | pre_v3_default    | request defaults to brief pipeline |
+      | pre_v3_default    | success                          |
 
     Examples: Invalid partitions
       | partition                    | outcome                                       |
-      | missing_buying_mode          | error: buying_mode is required                 |
       # LOCAL CORRECTION (mirror upstream in adcp-req): a mode outside the pinned enum is a
       # schema violation, INVALID_REQUEST naming buying_mode; the row graded message text.
       | unknown_value                | error INVALID_REQUEST on buying_mode with suggestion |
@@ -1314,13 +1320,16 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
+    # LOCAL CORRECTION (mirror upstream in adcp-req): a request without buying_mode
+    # cannot be distinguished from a pre-v3 request. Per #2710 D1 and the pin's
+    # SHOULD default to 'brief', missing mode succeeds and is not a required-field error.
+
     Examples: Boundary values
       | boundary_point                                                            | outcome   |
       | buying_mode='brief' with brief present (valid brief mode)                 | valid     |
       | buying_mode='wholesale' with no brief, no refine (valid wholesale mode)   | valid     |
       | buying_mode='refine' with refine=[1 entry] (valid refine mode, minItems boundary) | valid |
-      | buying_mode absent, pre-v3 client (defaulted to brief)                    | valid     |
-      | buying_mode absent, v3 client (required field missing)                    | invalid   |
+      | buying_mode absent, pre-v3 client (defaulted to brief)                    | success   |
       # LOCAL CORRECTION (mirror upstream in adcp-req): "invalid" named no wire fact; a mode
       # outside the pinned enum is INVALID_REQUEST naming buying_mode.
       | buying_mode='auction' (unknown enum value)                                | error INVALID_REQUEST on buying_mode with suggestion |
