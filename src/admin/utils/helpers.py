@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from enum import Enum
 from functools import wraps
-from typing import TYPE_CHECKING, Literal, NamedTuple, NoReturn, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, NoReturn, TypeVar
 from urllib.parse import unquote
 
 from flask import abort, g, has_request_context, jsonify, make_response, redirect, request, session, url_for
@@ -268,11 +269,25 @@ def _cache_admin_status(email, is_admin):
         pass
 
 
-#: The attribute an access decorator sets on the wrapper it returns: the check, as its module,
-#: its name and the arguments it was given. ``functools.wraps`` copies it to every outer
+#: The attribute :func:`record_access_check` sets on the wrapper an access decorator returns:
+#: the check, as its module,#: its name and the arguments it was given. ``functools.wraps`` copies it to every outer
 #: wrapper, as it does the ``csrf_exempt`` mark. scripts/generate_admin_route_reference.py
 #: reads it for the Access check column.
 ACCESS_CHECK_ATTRIBUTE = "access_check"
+
+
+def record_access_check(wrapper: Callable[..., Any], guard: Callable[..., Any], **arguments: object) -> None:
+    """Record on *wrapper* the access check *guard* applies, under :data:`ACCESS_CHECK_ATTRIBUTE`.
+
+    The label is the guard's module and qualified name, read from the function itself so a
+    renamed guard changes the label, followed by *arguments* rendered by one rule: an ``Enum``
+    as ``Type.NAME``, anything else as its ``repr``.
+    """
+    rendered = ", ".join(
+        f"{name}={type(value).__name__}.{value.name}" if isinstance(value, Enum) else f"{name}={value!r}"
+        for name, value in arguments.items()
+    )
+    setattr(wrapper, ACCESS_CHECK_ATTRIBUTE, f"{guard.__module__}.{guard.__qualname__}({rendered})")
 
 
 def require_auth(admin_only=False):
@@ -303,7 +318,7 @@ def require_auth(admin_only=False):
 
             return f(*args, **kwargs)
 
-        setattr(decorated_function, ACCESS_CHECK_ATTRIBUTE, f"{__name__}.require_auth(admin_only={admin_only})")
+        record_access_check(decorated_function, require_auth, admin_only=admin_only)
         return decorated_function
 
     return decorator
@@ -517,9 +532,7 @@ def require_tenant_access(*, role: UserRole = UserRole.VIEWER):
                 return refusal
             return f(tenant_id, *args, **kwargs)
 
-        setattr(
-            decorated_function, ACCESS_CHECK_ATTRIBUTE, f"{__name__}.require_tenant_access(role=UserRole.{role.name})"
-        )
+        record_access_check(decorated_function, require_tenant_access, role=role)
         # The least role, read by tests/integration/test_admin_role_enforcement.py to list the
         # admin-only routes. ``functools.wraps`` copies the attribute onto any decorator
         # stacked outside this one.

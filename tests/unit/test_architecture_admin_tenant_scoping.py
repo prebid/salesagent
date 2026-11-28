@@ -33,13 +33,14 @@ from __future__ import annotations
 
 import ast
 import inspect
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from typing import Any, NamedTuple
 
 import pytest
 from flask import Flask
 from werkzeug.routing import Rule
 
+from scripts.admin_routes import wrapper_chain
 from src.admin.auth_helpers import require_api_key_auth
 from src.admin.utils.helpers import require_auth, require_tenant_access
 from tests.helpers.admin_session import admin_test_app
@@ -87,17 +88,9 @@ _FIX_HINT = (
 )
 
 
-def _wrapper_chain(view: Callable[..., Any]) -> Iterator[Any]:
-    """The view and each function it wraps, outermost first (the ``__wrapped__`` links)."""
-    current: Any = view
-    while current is not None:
-        yield current
-        current = getattr(current, "__wrapped__", None)
-
-
 def _authorized_by(view: Callable[..., Any]) -> str | None:
     """The mechanism in the view's wrapper chain that authorizes the caller for the tenant, or None."""
-    for current in _wrapper_chain(view):
+    for current in wrapper_chain(view):
         code = getattr(current, "__code__", None)
         if code is _TENANT_ACCESS_WRAPPER:
             return MEMBERSHIP
@@ -137,7 +130,7 @@ def _membership_checks_without_a_tenant(app: Flask) -> set[tuple[str, str]]:
         if "tenant_id" not in rule.arguments
         and any(
             getattr(wrapper, "__code__", None) is _TENANT_ACCESS_WRAPPER
-            for wrapper in _wrapper_chain(app.view_functions[rule.endpoint])
+            for wrapper in wrapper_chain(app.view_functions[rule.endpoint])
         )
     }
 

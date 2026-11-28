@@ -22,7 +22,7 @@ from typing import Any
 from flask import jsonify, request
 
 from src.admin.csrf import csrf_exempt
-from src.admin.utils.helpers import ACCESS_CHECK_ATTRIBUTE
+from src.admin.utils.helpers import record_access_check
 from src.core.config import get_settings
 from src.core.credentials import hash_token, mint_api_key, token_prefix
 from src.core.database.database_session import get_db_session
@@ -125,10 +125,8 @@ def require_api_key_auth(*, setting: str, config_key: str, header: str) -> Any:
 
             return f(*args, **kwargs)
 
-        setattr(
-            decorated_function,
-            ACCESS_CHECK_ATTRIBUTE,
-            f"{__name__}.require_api_key_auth(setting={setting!r}, config_key={config_key!r}, header={header!r})",
+        record_access_check(
+            decorated_function, require_api_key_auth, setting=setting, config_key=config_key, header=header
         )
         # Authenticated by the header alone, never the session cookie, so a cross-site
         # form (which cannot set the header) is no threat to it.

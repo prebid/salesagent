@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.admin_routes import iter_admin_routes
+from scripts.admin_routes import iter_admin_routes, wrapper_chain
 from src.admin.utils.audit_decorator import AUDIT_OPERATION_ATTRIBUTE
 from src.admin.utils.helpers import ACCESS_CHECK_ATTRIBUTE
 
@@ -82,12 +82,9 @@ def _declared(view: Callable[..., Any], attribute: str, absent: str) -> str:
     it to every wrapper outside that one, so the ``__wrapped__`` chain repeats a value. The cell
     lists each value once, outermost first, or reads *absent* when no decorator recorded one.
     """
-    values: dict[str, None] = {}
-    wrapper: Any = view
-    while wrapper is not None:
-        if (value := getattr(wrapper, attribute, None)) is not None:
-            values[value] = None
-        wrapper = getattr(wrapper, "__wrapped__", None)
+    values = dict.fromkeys(
+        value for wrapper in wrapper_chain(view) if (value := getattr(wrapper, attribute, None)) is not None
+    )
     return ", ".join(f"`{value}`" for value in values) or absent
 
 
