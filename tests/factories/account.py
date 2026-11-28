@@ -38,15 +38,6 @@ class AccountFactory(ParentRowsFactory):
         model = Account
         sqlalchemy_session = None
         sqlalchemy_session_persistence = "commit"
-        #: ``tenant`` exists only to derive ``tenant_id``; it must never reach
-        #: ``Account(...)``. ``Account.tenant`` is a real relationship, so passing
-        #: the SubFactory's throwaway Tenant makes SQLAlchemy re-sync ``tenant_id``
-        #: FROM it at flush time — silently relocating the row to that tenant and
-        #: leaving an explicit ``tenant_id=`` argument with no effect. Declared on
-        #: Meta (as AgentAccountAccessFactory already does) so it holds for BOTH
-        #: the create and build strategies; a ``_create``-only override left
-        #: ``.build()`` carrying the trap.
-        exclude = ["tenant"]
 
     tenant = ParentRow(("tenant_id",), TenantFactory)
     account_id = Sequence(lambda n: f"acc_{n:04d}")

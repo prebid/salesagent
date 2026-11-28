@@ -13,8 +13,8 @@ from src.core.database.repositories.creative import _identity_columns
 from src.core.format_resolver import creative_identity_of, find_format
 from src.core.schemas import CreativeFormatIdentity, Format, FormatId
 from src.core.schemas.creative import CreativeAssetRequest
+from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory
 
-from .core import ParentRow, ParentRowsFactory, TenantFactory
 from .creative_asset import build_assets, image_spec
 from .media_buy import MediaBuyFactory
 from .principal import PrincipalFactory
