@@ -6,6 +6,7 @@ the parent reached the model's relationship (#2658). Each test compares every ro
 database before and after one factory call.
 """
 
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -81,38 +82,47 @@ def test_a_parent_named_by_id_is_not_built(world, call):
     assert _rows(world) - before == {_key(row)}
 
 
-def test_a_grant_named_by_its_tenant_id_builds_its_principal_and_account_in_that_tenant(world):
-    before = _rows(world)
-    grant = AgentAccountAccessFactory(tenant_id="t1")
-    assert _rows(world) - before == {
-        _key(grant),
-        ("Principal", ("t1", grant.principal_id)),
-        ("Account", ("t1", grant.account_id)),
-    }
-
-
-#: A parent named by some of its keys: the factory can neither build it nor fill the rest.
-PARTLY_NAMED = {
+#: Calls the factory refuses before it writes a row, each with the arguments its refusal asks
+#: for: a parent named by some of its keys, a parent named or passed beside the sibling whose
+#: tenant it shares while the factory would build that sibling, and a parent the factory would
+#: build inside a sibling named only by id.
+REFUSED = {
     "creative without creative_id": (
         lambda w: CreativeAssignmentFactory(tenant_id="t1", principal_id="p1", media_buy_id="mb1"),
-        "creative_id",
+        "pass creative_id, or creative",
     ),
     "media buy beside a creative named by id": (
         lambda w: CreativeAssignmentFactory(tenant_id="t1", creative_id="c1", principal_id="p1"),
-        "media_buy_id",
+        "pass media_buy_id and package_id, or media_buy",
     ),
     "package of a media buy named by id": (
         lambda w: CreativeAssignmentFactory(tenant_id="t1", creative_id="c1", principal_id="p1", media_buy_id="mb1"),
-        "package_id",
+        "pass package_id, or media_buy",
     ),
-    "product without tenant_id": (lambda w: PricingOptionFactory(product_id="prod1"), "tenant_id"),
+    "creative beside a media buy named by id": (
+        lambda w: CreativeAssignmentFactory(media_buy_id="mb1"),
+        "pass tenant_id and creative_id and principal_id, or creative",
+    ),
+    "creative beside a media buy and package named by id": (
+        lambda w: CreativeAssignmentFactory(media_buy_id="mb1", package_id="pkg_001"),
+        "pass tenant_id and creative_id and principal_id, or creative",
+    ),
+    "grant's tenant beside a principal and account named by id": (
+        lambda w: AgentAccountAccessFactory(principal_id="p1", account_id="a1"),
+        "pass tenant_id, or tenant",
+    ),
+    "grant's principal beside a tenant named by id": (
+        lambda w: AgentAccountAccessFactory(tenant_id="t1"),
+        "pass principal_id, or principal",
+    ),
+    "product without tenant_id": (lambda w: PricingOptionFactory(product_id="prod1"), "pass tenant_id, or product"),
 }
 
 
-@pytest.mark.parametrize(("call", "missing"), PARTLY_NAMED.values(), ids=PARTLY_NAMED.keys())
-def test_a_partly_named_parent_is_refused(world, call, missing):
+@pytest.mark.parametrize(("call", "asks_for"), REFUSED.values(), ids=REFUSED.keys())
+def test_a_refused_call_writes_nothing(world, call, asks_for):
     before = _rows(world)
-    with pytest.raises(TypeError, match=missing):
+    with pytest.raises(TypeError, match=re.escape(asks_for)):
         call(world)
     assert _rows(world) == before
 
