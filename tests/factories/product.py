@@ -191,7 +191,7 @@ class PricingOptionFactory(ParentRowsFactory):
         sqlalchemy_session = None
         sqlalchemy_session_persistence = "commit"
 
-    product = ParentRow(("tenant_id", "product_id"), SubFactory(ProductFactory))
+    product = ParentRow(("tenant_id", "product_id"), ProductFactory)
     pricing_model = "cpm"
     currency = "USD"
     is_fixed = True

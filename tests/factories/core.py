@@ -9,6 +9,8 @@ seed_property_tag_selection (the property-tag rows the admin product form requir
 
 from __future__ import annotations
 
+import operator
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -78,63 +80,104 @@ def tenant_virtual_host(tenant_id: str) -> str:
     return f"{tenant_subdomain(tenant_id)}.example.com"
 
 
+def _tenant_of(row: Any) -> Tenant:
+    """The tenant *row* lives in. A tenant row is its own."""
+    return row if isinstance(row, Tenant) else row.tenant
+
+
 class ParentRow(factory.Maybe):
-    """A parent ``SubFactory`` that runs only when the caller names none of its *keys*.
+    """A parent row built by *parent*, a factory or its dotted path, only when the caller names none of its *keys*.
 
     factory_boy evaluates every declaration, ``Meta.exclude`` included, so a plain parent
     ``SubFactory`` commits its row even when the caller passes the parent's id instead (#2658).
-    *keys* are the columns the row takes from this parent. Passing any of them names the
-    parent, so it is not built, and :class:`ParentRowsFactory` fills the rest from a parent the
-    factory built or the caller passed.
+    *keys* are the columns the row copies from this parent. Passing any of them names the
+    parent, so it is not built. *derived* maps each other column the row reads off this parent
+    to the function that reads it; passing one does not name the parent. A caller who names the
+    parent passes every key and every derived column, and :class:`ParentRowsFactory` fills them
+    from a parent the factory built or the caller passed.
 
-    *routed_from* names a sibling parent whose tenant a built row goes in: the ``SubFactory``
-    reads ``..<sibling>.tenant``. When the caller names that sibling by id there is no tenant to
-    read, so this parent counts as named too, and the caller passes its keys.
+    *within* names the sibling parent whose tenant a row built here goes in. The factory never
+    builds that sibling beside this parent named or passed, which would put the two in different
+    tenants, and never builds this parent beside the sibling named by id, which leaves no tenant
+    row to build it in.
     """
 
-    def __init__(self, keys: tuple[str, ...], parent: factory.SubFactory, *, routed_from: str | None = None) -> None:
-        def named(row: Any) -> bool:
-            if any(getattr(row, key, None) is not None for key in keys):
-                return True
-            return routed_from is not None and getattr(row, routed_from) is None
-
-        super().__init__(factory.LazyAttribute(named), yes_declaration=None, no_declaration=parent)
+    def __init__(
+        self,
+        keys: tuple[str, ...],
+        parent: type | str,
+        *,
+        within: str | None = None,
+        derived: Mapping[str, Callable[[Any], Any]] | None = None,
+    ) -> None:
+        routing = (
+            {} if within is None else {"tenant": LazyAttribute(lambda o: _tenant_of(getattr(o.factory_parent, within)))}
+        )
+        super().__init__(
+            LazyAttribute(lambda row: self.named(lambda key: getattr(row, key, None))),
+            yes_declaration=None,
+            no_declaration=SubFactory(parent, **routing),
+        )
         self.keys = keys
+        self.within = within
+        self.reads: dict[str, Callable[[Any], Any]] = {
+            **{key: operator.attrgetter(key) for key in keys},
+            **(derived or {}),
+        }
 
-
-#: ``SubFactory`` arguments that put a parent the row builds in the row's own tenant, whether the
-#: caller passed that tenant or only its id. The routed factory must be a ``ParentRowsFactory``,
-#: so that it takes the id without building a tenant of its own.
-IN_ROW_TENANT = {"tenant": factory.SelfAttribute("..tenant"), "tenant_id": factory.SelfAttribute("..tenant_id", None)}
+    def named(self, value_of: Callable[[str], Any]) -> bool:
+        """Whether the caller names this parent, given *value_of*, which returns a key's value or ``None``."""
+        return any(value_of(key) is not None for key in self.keys)
 
 
 class ParentRowsFactory(factory.alchemy.SQLAlchemyModelFactory):
     """Base for a factory whose parents are :class:`ParentRow` declarations.
 
-    Its one ``_adjust_kwargs`` reads those declarations, so a factory states each parent, and the
-    keys the row takes from it, once. factory_boy runs that hook before it removes the
-    ``Meta.exclude`` names, so a parent the factory built or the caller passed is still in
-    ``kwargs``.
+    A factory states each parent, and the columns the row takes from it, once, and two hooks read
+    that declaration. ``_generate`` refuses a call whose parents cannot agree: factory_boy calls it
+    before it resolves any declaration, so a refused call writes nothing. A parent factory that a
+    ``SubFactory`` runs skips that hook; its declaration routes it instead. ``_adjust_kwargs`` fills
+    the columns from a parent the factory built or the caller passed: factory_boy calls it before
+    it removes the ``Meta.exclude`` names, so that parent is still in ``kwargs``.
     """
 
     class Meta:
         abstract = True
 
     @classmethod
+    def _parent_rows(cls) -> dict[str, ParentRow]:
+        return {name: row for name, row in cls._meta.declarations.items() if isinstance(row, ParentRow)}
+
+    @classmethod
+    def _generate(cls, strategy: str, params: dict[str, Any]) -> Any:
+        parents = cls._parent_rows()
+        built = {name for name, row in parents.items() if name not in params and not row.named(params.get)}
+
+        def refusal(name: str, where: str, keys: Iterable[str]) -> TypeError:
+            return TypeError(f"{cls.__name__} builds no {name} {where}: pass {' and '.join(keys)}, or {name}")
+
+        for name, row in parents.items():
+            if row.within is not None and name not in built and row.within in built:
+                raise refusal(row.within, f"beside a given {name}", parents[row.within].reads)
+            if row.within is not None and name in built and row.within not in built and params.get(row.within) is None:
+                raise refusal(name, f"beside a {row.within} named by id", row.reads)
+            missing = [key for key in row.reads if params.get(key) is None]
+            if name not in built and params.get(name) is None and missing:
+                raise refusal(name, "here", missing)
+        return super()._generate(strategy, params)
+
+    @classmethod
     def _adjust_kwargs(cls, **kwargs: Any) -> dict[str, Any]:
-        for name, declaration in cls._meta.declarations.items():
-            if not isinstance(declaration, ParentRow):
-                continue
+        for name, row in cls._parent_rows().items():
             parent = kwargs.get(name)
-            missing = [key for key in declaration.keys if kwargs.get(key) is None]
             if parent is None:
                 # Removed, never passed as ``None``: on a relationship, ``None`` says the row has
                 # no parent, and SQLAlchemy blanks the foreign key at flush.
                 kwargs.pop(name, None)
-                if missing:
-                    raise TypeError(f"{cls.__name__} builds no {name} here: pass {' and '.join(missing)}, or {name}")
-            for key in missing:
-                kwargs[key] = getattr(parent, key)
+                continue
+            for key, read in row.reads.items():
+                if kwargs.get(key) is None:
+                    kwargs[key] = read(parent)
         return kwargs
 
 
@@ -264,7 +307,7 @@ class GAMInventoryFactory(ParentRowsFactory):
         sqlalchemy_session = None
         sqlalchemy_session_persistence = "commit"
 
-    tenant = ParentRow(("tenant_id",), SubFactory(TenantFactory))
+    tenant = ParentRow(("tenant_id",), TenantFactory)
     inventory_type = "ad_unit"
     inventory_id = Sequence(lambda n: f"au_{n:04d}")
     name = LazyAttribute(lambda o: f"Ad Unit {o.inventory_id}")

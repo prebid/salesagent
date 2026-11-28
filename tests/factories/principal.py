@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 import factory
-from factory import LazyAttribute, Sequence, SubFactory
+from factory import LazyAttribute, Sequence
 
 from src.core.credentials import hash_token, token_prefix
 from src.core.database.models import Principal
@@ -35,7 +35,7 @@ class PrincipalFactory(ParentRowsFactory):
         sqlalchemy_session = None
         sqlalchemy_session_persistence = "commit"
 
-    tenant = ParentRow(("tenant_id",), SubFactory(TenantFactory))
+    tenant = ParentRow(("tenant_id",), TenantFactory)
     principal_id = Sequence(lambda n: f"principal_{n:04d}")
     name = LazyAttribute(lambda o: f"Test Advertiser {o.principal_id}")
     # The row stores only the hash. The plaintext a test PRESENTS is derived from the

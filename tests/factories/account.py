@@ -17,10 +17,10 @@ from adcp.types.domains.core.business_entity import (  # TODO: no stable alias i
     Bank,
     BusinessEntity,
 )
-from factory import LazyAttribute, Sequence, SubFactory
+from factory import LazyAttribute, Sequence
 
 from src.core.database.models import Account, AgentAccountAccess
-from tests.factories.core import IN_ROW_TENANT, ParentRow, ParentRowsFactory, TenantFactory
+from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory
 
 #: The account every test names by literal. Deterministic on purpose: ``account`` is
 #: spec-REQUIRED on create_media_buy, update_media_buy and sync_creatives, and the transport
@@ -48,7 +48,7 @@ class AccountFactory(ParentRowsFactory):
         #: ``.build()`` carrying the trap.
         exclude = ["tenant"]
 
-    tenant = ParentRow(("tenant_id",), SubFactory(TenantFactory))
+    tenant = ParentRow(("tenant_id",), TenantFactory)
     account_id = Sequence(lambda n: f"acc_{n:04d}")
     name = LazyAttribute(lambda o: f"Test Account {o.account_id}")
     status = "active"
@@ -61,9 +61,9 @@ class AgentAccountAccessFactory(ParentRowsFactory):
         sqlalchemy_session_persistence = "commit"
         exclude = ["tenant", "principal", "account"]
 
-    tenant = ParentRow(("tenant_id",), SubFactory(TenantFactory))
-    principal = ParentRow(("principal_id",), SubFactory("tests.factories.principal.PrincipalFactory", **IN_ROW_TENANT))
-    account = ParentRow(("account_id",), SubFactory(AccountFactory, **IN_ROW_TENANT))
+    tenant = ParentRow(("tenant_id",), TenantFactory)
+    principal = ParentRow(("principal_id",), "tests.factories.principal.PrincipalFactory", within="tenant")
+    account = ParentRow(("account_id",), AccountFactory, within="tenant")
 
 
 def seed_default_account(

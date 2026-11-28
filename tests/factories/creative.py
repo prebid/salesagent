@@ -8,7 +8,7 @@ import factory
 from factory.alchemy import SQLAlchemyModelFactory
 
 from src.core.creative_agent_registry import PUBLIC_DEFAULT_AGENT_URL
-from src.core.database.models import Creative, CreativeAssignment
+from src.core.database.models import Creative, CreativeAssignment, MediaBuy
 from src.core.database.repositories.creative import _identity_columns
 from src.core.format_resolver import creative_identity_of, find_format
 from src.core.schemas import CreativeFormatIdentity, Format, FormatId
@@ -328,6 +328,15 @@ class CreativeFactory(SQLAlchemyModelFactory):
         approved = factory.Trait(status="approved")
 
 
+def _lowest_package_id(media_buy: MediaBuy) -> str:
+    """The package an assignment names in *media_buy*: its lowest package id.
+
+    An assignment's package is a foreign key to media_packages, so it names a package the buy
+    holds, and a multi-package buy gives the same one every time.
+    """
+    return min(package.package_id for package in media_buy.packages)
+
+
 class CreativeAssignmentFactory(ParentRowsFactory):
     class Meta:
         model = CreativeAssignment
@@ -336,27 +345,8 @@ class CreativeAssignmentFactory(ParentRowsFactory):
         exclude = ("creative", "media_buy")
 
     assignment_id = factory.Sequence(lambda n: f"assignment_{n:04d}")
-    creative = ParentRow(("tenant_id", "creative_id", "principal_id"), factory.SubFactory(CreativeFactory))
-    #: A buy built here goes in the creative's tenant, which a creative named by id does not supply.
+    creative = ParentRow(("tenant_id", "creative_id", "principal_id"), CreativeFactory)
     media_buy = ParentRow(
-        ("media_buy_id",),
-        factory.SubFactory(MediaBuyFactory, tenant=factory.SelfAttribute("..creative.tenant")),
-        routed_from="creative",
+        ("media_buy_id",), MediaBuyFactory, within="creative", derived={"package_id": _lowest_package_id}
     )
     weight = 100
-
-    @classmethod
-    def _adjust_kwargs(cls, **kwargs: Any) -> dict[str, Any]:
-        """Name a package the buy holds, as production assigns one.
-
-        An assignment's package is a foreign key to media_packages. A buy the factory built or
-        the caller passed supplies its lowest package id, so a multi-package buy picks the same
-        one. A buy named by id is not at hand to read, so its caller names the package too.
-        """
-        kwargs = super()._adjust_kwargs(**kwargs)
-        if kwargs.get("package_id") is None:
-            media_buy = kwargs.get("media_buy")
-            if media_buy is None:
-                raise TypeError(f"{cls.__name__} reads no package off a media_buy named by id: pass package_id")
-            kwargs["package_id"] = min(package.package_id for package in media_buy.packages)
-        return kwargs

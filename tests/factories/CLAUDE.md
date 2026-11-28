@@ -30,9 +30,11 @@ directory and what the gaps cost.
 - **Build a parent only when no id names it.** factory_boy evaluates every parent
   `SubFactory`, `Meta.exclude` included, so a caller that passes `tenant_id=` still gets the
   factory's own tenant row. Subclass `ParentRowsFactory` and declare each parent once, as
-  `ParentRow(keys, SubFactory(...))`, both in `core.py`: the parent is built only when the
-  caller passes none of its keys, and the base fills the keys from the parent it built or was
-  given.
+  `ParentRow(keys, Factory)`, both in `core.py`: the parent is built only when the caller
+  passes none of its keys, and the base fills the keys from the parent it built or was given.
+  `within=` names the sibling whose tenant a built parent goes in, and `derived=` maps a column
+  read off the parent that does not name it. The base refuses a call whose parents disagree
+  before it writes a row.
 
 ## Multi-row facts belong in a seeder, not in each caller
 

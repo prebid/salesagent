@@ -371,7 +371,7 @@ class MediaPackageFactory(ParentRowsFactory):
         #: its ``pricing_option_id`` selects by default (``package_config_for``).
         pricing_option = None
 
-    media_buy = ParentRow(("media_buy_id",), SubFactory(MediaBuyFactory))
+    media_buy = ParentRow(("media_buy_id",), MediaBuyFactory)
     package_id = LazyAttribute(
         lambda o: next(
             (pkg["package_id"] for pkg in persisted_request_packages(_request_packages(o.media_buy))), "pkg_001"
