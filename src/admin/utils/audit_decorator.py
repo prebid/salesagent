@@ -17,14 +17,14 @@ from typing import Any
 
 from flask import g, request, session
 
+from src.admin.utils.helpers import mark_wrapper, recorded_marks
 from src.core.exceptions import AdCPSalesAgentError
 from src.core.operator_errors import best_effort
 from src.core.webhook_validator import UNPARSEABLE_WEBHOOK_URL_FOR_LOG, url_for_record
 
-#: The attribute ``log_admin_action`` sets on the wrapper it returns: the operation name.
-#: ``functools.wraps`` copies it to every outer wrapper. scripts/generate_admin_route_reference.py
-#: reads it for the Audit operation column.
-AUDIT_OPERATION_ATTRIBUTE = "audit_operation"
+#: The attribute :func:`log_admin_action` sets on the wrapper it returns: the operation name.
+#: Only :func:`audit_operations` reads it; nothing on the request path does.
+_AUDIT_OPERATION_ATTRIBUTE = "audit_operation"
 
 #: What the audit row of an action that raised records. The exception itself is logged
 #: under a reference by the admin error handler; its text never reaches the audit log.
@@ -298,7 +298,11 @@ def log_admin_action(
 
             return result
 
-        setattr(decorated_function, AUDIT_OPERATION_ATTRIBUTE, operation_name)
-        return decorated_function
+        return mark_wrapper(decorated_function, _AUDIT_OPERATION_ATTRIBUTE, operation_name)
 
     return decorator
+
+
+def audit_operations(view: Callable[..., Any]) -> tuple[str, ...]:
+    """The operations :func:`log_admin_action` records on *view*, outermost first, each once."""
+    return recorded_marks(view, _AUDIT_OPERATION_ATTRIBUTE)

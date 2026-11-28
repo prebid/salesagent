@@ -12,30 +12,31 @@ uv run python scripts/generate_admin_route_reference.py
 
 `make quality` fails while this page is stale, and names each route row that differs.
 
-The paths are relative to the admin application. A deployment serves the application under
-`/admin` and at the root.
+The paths are relative to the admin application.
+[Request lifecycle](request-lifecycle.md#one-process-four-entry-points) describes where a
+deployment mounts it.
 
 Each table has the following columns:
 
 - **Access check** is what the access decorator on the view records about itself: its module,
   its name, and the arguments the route passes it. `role` is the least tenant role the route
   needs, and a tenant user's request other than `GET`, `HEAD` or `OPTIONS` needs at least
-  `UserRole.MANAGER` whatever `role` says. `role=UserRole.ADMIN` marks a route that only a
-  tenant admin or a super admin reaches. `none` means that no decorator on the view records
-  an access check. Such a view is public, or it checks the session in its own body.
+  `UserRole.MANAGER` whatever `role` says. `src.admin.utils.helpers.tenant_access`
+  decides who passes, and [Tenant users](../security.md#tenant-users) states the policy.
+  `none` means that no access decorator on the view records a check.
 - **Audit operation** is the operation that `log_admin_action` records on the view. `-` means
   the view writes no audit log row through that decorator.
-- **View** is the Flask endpoint name, the value `url_for` takes.
+- **Endpoint** is the Flask endpoint name, the value `url_for` takes.
 
 ## Flask built-in
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/static/<path:filename>` | GET | none | - | `static` |
 
 ## `src/admin/blueprints/accounts.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/tenant/<tenant_id>/accounts/` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `accounts.list_accounts` |
 | `/tenant/<tenant_id>/accounts/<account_id>` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `accounts.account_detail` |
@@ -45,7 +46,7 @@ Each table has the following columns:
 
 ## `src/admin/blueprints/activity_stream.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/tenant/<tenant_id>/activities` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `activity_stream.get_activities_api` |
 | `/tenant/<tenant_id>/activity` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `activity_stream.activity_feed` |
@@ -53,7 +54,7 @@ Each table has the following columns:
 
 ## `src/admin/blueprints/adapters.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/adapters/mock/config/<tenant_id>/<product_id>` | GET, POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `adapters.mock_config` |
 | `/api/tenant/<tenant_id>/adapter-config` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.ADMIN)` | `update_adapter_config` | `adapters.save_adapter_config` |
@@ -62,7 +63,7 @@ Each table has the following columns:
 
 ## `src/admin/blueprints/api.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/api/gam/get-advertisers` | POST | `src.admin.utils.helpers.require_auth(admin_only=False)` | `gam_get_advertisers` | `api.gam_get_advertisers` |
 | `/api/health` | GET | none | - | `api.api_health` |
@@ -73,7 +74,7 @@ Each table has the following columns:
 
 ## `src/admin/blueprints/auth.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/auth/gam/authorize/<tenant_id>` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.ADMIN)` | - | `auth.gam_authorize` |
 | `/auth/gam/callback` | GET | none | - | `auth.gam_callback` |
@@ -87,7 +88,7 @@ Each table has the following columns:
 
 ## `src/admin/blueprints/authorized_properties.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/tenant/<tenant_id>/authorized-properties` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `authorized_properties.list_authorized_properties` |
 | `/tenant/<tenant_id>/authorized-properties/api/list` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `authorized_properties.list_authorized_properties_api` |
@@ -96,7 +97,7 @@ Each table has the following columns:
 
 ## `src/admin/blueprints/core.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/` | GET | none | - | `core.index` |
 | `/admin` | GET | none | - | `core.admin_index` |
@@ -106,11 +107,10 @@ Each table has the following columns:
 | `/health` | GET | none | - | `core.health` |
 | `/health/config` | GET | none | - | `core.health_config` |
 | `/metrics` | GET | none | - | `core.metrics` |
-| `/static/<path:path>` | GET | none | - | `core.send_static` |
 
 ## `src/admin/blueprints/creative_agents.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/tenant/<tenant_id>/creative-agents/` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `creative_agents.list_creative_agents` |
 | `/tenant/<tenant_id>/creative-agents/<int:agent_id>/delete` | DELETE | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `creative_agents.delete_creative_agent` |
@@ -121,7 +121,7 @@ Each table has the following columns:
 
 ## `src/admin/blueprints/creatives.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/tenant/<tenant_id>/creatives/` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `creatives.index` |
 | `/tenant/<tenant_id>/creatives/analyze` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `analyze` | `creatives.analyze` |
@@ -133,7 +133,7 @@ Each table has the following columns:
 
 ## `src/admin/blueprints/format_search.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/api/formats/agents` | GET | `src.admin.utils.helpers.require_auth(admin_only=False)` | - | `format_search.list_creative_agents` |
 | `/api/formats/list` | GET | `src.admin.utils.helpers.require_auth(admin_only=False)` | - | `format_search.list_all_formats` |
@@ -142,7 +142,7 @@ Each table has the following columns:
 
 ## `src/admin/blueprints/gam.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/tenant/<tenant_id>/gam/api/custom-targeting-keys` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `gam.get_gam_custom_targeting_keys` |
 | `/tenant/<tenant_id>/gam/api/line-item/<line_item_id>` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `gam.get_gam_line_item_api` |
@@ -158,7 +158,7 @@ Each table has the following columns:
 
 ## `src/admin/blueprints/gam_reporting_api.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/api/tenant/<tenant_id>/gam/reporting` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `gam_reporting_api.get_gam_reporting` |
 | `/api/tenant/<tenant_id>/gam/reporting/ad-units` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `gam_reporting_api.get_ad_unit_breakdown` |
@@ -169,7 +169,7 @@ Each table has the following columns:
 
 ## `src/admin/blueprints/inventory.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/api/tenant/<tenant_id>/inventory-list` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `inventory.get_inventory_list` |
 | `/api/tenant/<tenant_id>/inventory-stats` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `inventory.get_inventory_stats` |
@@ -190,7 +190,7 @@ Each table has the following columns:
 
 ## `src/admin/blueprints/inventory_profiles.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/tenant/<tenant_id>/inventory-profiles/` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `inventory_profiles.list_inventory_profiles` |
 | `/tenant/<tenant_id>/inventory-profiles/<int:profile_id>/api` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `inventory_profiles.get_inventory_profile_api` |
@@ -202,7 +202,7 @@ Each table has the following columns:
 
 ## `src/admin/blueprints/oidc.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/auth/oidc/callback` | GET | none | - | `oidc.callback` |
 | `/auth/oidc/login/<tenant_id>` | GET | none | - | `oidc.login` |
@@ -214,7 +214,7 @@ Each table has the following columns:
 
 ## `src/admin/blueprints/operations.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/tenant/<tenant_id>/media-buy/<media_buy_id>` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `operations.media_buy_detail` |
 | `/tenant/<tenant_id>/media-buy/<media_buy_id>/approve` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `operations.approve_media_buy` |
@@ -224,7 +224,7 @@ Each table has the following columns:
 
 ## `src/admin/blueprints/policy.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/tenant/<tenant_id>/policy/` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `policy.index` |
 | `/tenant/<tenant_id>/policy/review/<task_id>` | GET, POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `review_policy_task` | `policy.review_task` |
@@ -233,7 +233,7 @@ Each table has the following columns:
 
 ## `src/admin/blueprints/principals.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/tenant/<tenant_id>/api/gam/get-advertisers` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `get_gam_advertisers` | `principals.get_gam_advertisers` |
 | `/tenant/<tenant_id>/api/principal/<principal_id>/config` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `principals.get_principal_config` |
@@ -252,7 +252,7 @@ Each table has the following columns:
 
 ## `src/admin/blueprints/products.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/tenant/<tenant_id>/products/` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `products.list_products` |
 | `/tenant/<tenant_id>/products/<product_id>/delete` | DELETE | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `products.delete_product` |
@@ -264,7 +264,7 @@ Each table has the following columns:
 
 ## `src/admin/blueprints/public.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/signup` | GET | none | - | `public.landing` |
 | `/signup/complete` | GET | none | - | `public.signup_complete` |
@@ -274,7 +274,7 @@ Each table has the following columns:
 
 ## `src/admin/blueprints/publisher_partners.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/tenant/<tenant_id>/publisher-partners` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `publisher_partners.list_publisher_partners` |
 | `/tenant/<tenant_id>/publisher-partners` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `publisher_partners.add_publisher_partner` |
@@ -284,7 +284,7 @@ Each table has the following columns:
 
 ## `src/admin/blueprints/schemas.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/schemas/` | GET | none | - | `schemas.schemas_root` |
 | `/schemas/adcp/` | GET | none | - | `schemas.list_versions` |
@@ -295,7 +295,7 @@ Each table has the following columns:
 
 ## `src/admin/blueprints/settings.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/settings` | GET | `src.admin.utils.helpers.require_auth(admin_only=True)` | - | `tenant_management_settings.tenant_management_settings` |
 | `/settings/update` | POST | `src.admin.utils.helpers.require_auth(admin_only=True)` | - | `tenant_management_settings.update_admin_settings` |
@@ -318,7 +318,7 @@ Each table has the following columns:
 
 ## `src/admin/blueprints/signals_agents.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/tenant/<tenant_id>/signals-agents/` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `signals_agents.list_signals_agents` |
 | `/tenant/<tenant_id>/signals-agents/<int:agent_id>/delete` | DELETE | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `signals_agents.delete_signals_agent` |
@@ -328,7 +328,7 @@ Each table has the following columns:
 
 ## `src/admin/blueprints/signing_keys.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/tenant/<tenant_id>/signing-keys/` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `signing_keys.list_signing_keys` |
 | `/tenant/<tenant_id>/signing-keys/<kid>/revoke` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.ADMIN)` | `revoke_signing_key` | `signing_keys.revoke_signing_key_route` |
@@ -336,7 +336,7 @@ Each table has the following columns:
 
 ## `src/admin/blueprints/tenants.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/tenant/<tenant_id>` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `tenants.dashboard` |
 | `/tenant/<tenant_id>/deactivate` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.ADMIN)` | `deactivate_tenant` | `tenants.deactivate_tenant` |
@@ -353,7 +353,7 @@ Each table has the following columns:
 
 ## `src/admin/blueprints/users.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/tenant/<tenant_id>/users` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `users.list_users` |
 | `/tenant/<tenant_id>/users/<user_id>/toggle` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.ADMIN)` | `toggle_user` | `users.toggle_user` |
@@ -366,7 +366,7 @@ Each table has the following columns:
 
 ## `src/admin/blueprints/workflows.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/tenant/<tenant_id>/workflows` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `workflows.list_workflows` |
 | `/tenant/<tenant_id>/workflows/<workflow_id>/steps/<step_id>/approve` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `approve_workflow_step` | `workflows.approve_workflow_step` |
@@ -375,7 +375,7 @@ Each table has the following columns:
 
 ## `src/admin/sync_api.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/api/sync/history/<tenant_id>` | GET | `src.admin.auth_helpers.require_api_key_auth(setting='sync_api_key', config_key='api_key', header='X-API-Key')` | - | `sync_api.get_sync_history` |
 | `/api/sync/stats` | GET | `src.admin.auth_helpers.require_api_key_auth(setting='sync_api_key', config_key='api_key', header='X-API-Key')` | - | `sync_api.get_sync_stats` |
@@ -389,7 +389,7 @@ Each table has the following columns:
 
 ## `src/admin/tenant_management_api.py`
 
-| Path | Methods | Access check | Audit operation | View |
+| Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/api/v1/tenant-management/health` | GET | `src.admin.auth_helpers.require_api_key_auth(setting='tenant_management_api_key', config_key='tenant_management_api_key', header='X-Tenant-Management-API-Key')` | - | `tenant_management_api.health_check` |
 | `/api/v1/tenant-management/tenants` | GET | `src.admin.auth_helpers.require_api_key_auth(setting='tenant_management_api_key', config_key='tenant_management_api_key', header='X-Tenant-Management-API-Key')` | - | `tenant_management_api.list_tenants` |

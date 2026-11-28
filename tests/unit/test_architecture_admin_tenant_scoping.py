@@ -6,14 +6,15 @@ tenant, and exactly one component does that for a user session:
 that a user is logged in, which is how the four routes of #2203 leaked one tenant's revenue
 and catalogue to any logged-in user of another.
 
-Scanning approach: walk the LIVE ``url_map`` rather than the source, so a route is graded by
-whatever actually serves it — blueprint prefix, conditional registration, module-local
-decorator spellings included. The guard reads what authorizes a rule from the
-``functools.wraps`` chain of its view function (``__wrapped__`` links): the wrapper
-``require_tenant_access`` installs, the one ``require_api_key_auth`` installs (a machine
-caller, no user session to scope), or ``require_auth(admin_only=True)`` (a super-admin
-action where the tenant is the subject, not the caller's scope). Those three are found by
-identity, so a route that loses its decorator is reported on the next run.
+Scanning approach: walk the LIVE ``url_map`` (``iter_admin_routes``) rather than the source,
+so a route is graded by whatever actually serves it — blueprint prefix, conditional
+registration, module-local decorator spellings included. The guard reads what authorizes a
+rule from the access checks the decorators on its view recorded (``access_checks``): the one
+``require_tenant_access`` records, the one ``require_api_key_auth`` records (a machine
+caller, no user session to scope), or ``require_auth(admin_only=True)``'s (a super-admin
+action where the tenant is the subject, not the caller's scope). Each decorator records the
+check it enforces on the wrapper it returns, so a route that loses its decorator is reported
+on the next run.
 
 ``EXEMPT`` holds only the rules whose chain shows none of them: a login entry point, or a
 route that should prove membership and does not yet. The second kind names the issue that
@@ -38,20 +39,18 @@ from typing import Any, NamedTuple
 
 import pytest
 from flask import Flask
-from werkzeug.routing import Rule
 
-from scripts.admin_routes import wrapper_chain
-from src.admin.auth_helpers import require_api_key_auth
-from src.admin.utils.helpers import require_auth, require_tenant_access
+from scripts.admin_routes import AdminRoute, iter_admin_routes
+from src.admin.auth_helpers import ApiKeyCheck, require_api_key_auth
+from src.admin.utils.helpers import (
+    SessionCheck,
+    TenantAccessCheck,
+    access_checks,
+    require_auth,
+    require_tenant_access,
+)
 from tests.helpers.admin_session import admin_test_app
 from tests.unit._architecture_helpers import assert_violations_match_allowlist, called_function_names, repo_root
-
-# Every application of a decorator builds a new wrapper function, but all wrappers of one
-# decorator share one code object — so identity on __code__ recognises the decorator no
-# matter what else wraps the view or in which order.
-_TENANT_ACCESS_WRAPPER = require_tenant_access()(lambda tenant_id: None).__code__
-_API_KEY_WRAPPER = require_api_key_auth(setting="unused", config_key="unused", header="unused")(lambda: None).__code__
-_REQUIRE_AUTH_WRAPPER = require_auth()(lambda: None).__code__
 
 MEMBERSHIP = "membership"
 API_KEY = "api key"
@@ -89,20 +88,20 @@ _FIX_HINT = (
 
 
 def _authorized_by(view: Callable[..., Any]) -> str | None:
-    """The mechanism in the view's wrapper chain that authorizes the caller for the tenant, or None."""
-    for current in wrapper_chain(view):
-        code = getattr(current, "__code__", None)
-        if code is _TENANT_ACCESS_WRAPPER:
-            return MEMBERSHIP
-        if code is _API_KEY_WRAPPER:
-            return API_KEY
-        if code is _REQUIRE_AUTH_WRAPPER and inspect.getclosurevars(current).nonlocals["admin_only"]:
-            return SUPER_ADMIN_ONLY
+    """The mechanism among the view's access checks that authorizes the caller for the tenant, or None."""
+    for check in access_checks(view):
+        match check:
+            case TenantAccessCheck():
+                return MEMBERSHIP
+            case ApiKeyCheck():
+                return API_KEY
+            case SessionCheck(admin_only=True):
+                return SUPER_ADMIN_ONLY
     return None
 
 
-def _tenant_rules(app: Flask) -> list[Rule]:
-    return [rule for rule in app.url_map.iter_rules() if "tenant_id" in rule.arguments]
+def _tenant_routes(app: Flask) -> list[AdminRoute]:
+    return [route for route in iter_admin_routes(app) if "tenant_id" in route.arguments]
 
 
 def _unguarded(app: Flask) -> set[tuple[str, str]]:
@@ -112,11 +111,7 @@ def _unguarded(app: Flask) -> set[tuple[str, str]]:
     membership in a list of guarded rules would pass an unguarded view that shares its path
     with a guarded one.
     """
-    return {
-        (rule.endpoint, rule.rule)
-        for rule in _tenant_rules(app)
-        if _authorized_by(app.view_functions[rule.endpoint]) is None
-    }
+    return {(route.endpoint, route.path) for route in _tenant_routes(app) if _authorized_by(route.view) is None}
 
 
 def _membership_checks_without_a_tenant(app: Flask) -> set[tuple[str, str]]:
@@ -125,13 +120,10 @@ def _membership_checks_without_a_tenant(app: Flask) -> set[tuple[str, str]]:
     The decorator reads ``tenant_id`` from the URL, so on such a rule every call fails.
     """
     return {
-        (rule.endpoint, rule.rule)
-        for rule in app.url_map.iter_rules()
-        if "tenant_id" not in rule.arguments
-        and any(
-            getattr(wrapper, "__code__", None) is _TENANT_ACCESS_WRAPPER
-            for wrapper in wrapper_chain(app.view_functions[rule.endpoint])
-        )
+        (route.endpoint, route.path)
+        for route in iter_admin_routes(app)
+        if "tenant_id" not in route.arguments
+        and any(isinstance(check, TenantAccessCheck) for check in access_checks(route.view))
     }
 
 
@@ -168,7 +160,7 @@ def test_an_unguarded_view_on_a_guarded_path_is_reported() -> None:
 
 
 def test_every_tenant_rule_is_authorized_or_is_exempt(app: Flask) -> None:
-    seen = {_authorized_by(app.view_functions[rule.endpoint]) for rule in _tenant_rules(app)}
+    seen = {_authorized_by(route.view) for route in _tenant_routes(app)}
     assert seen >= {MEMBERSHIP, API_KEY, SUPER_ADMIN_ONLY}, (
         f"non-vacuity: the url_map walk found only {sorted(filter(None, seen))}; a detector that finds no rule "
         f"of its kind is not reading the wrapper chain"

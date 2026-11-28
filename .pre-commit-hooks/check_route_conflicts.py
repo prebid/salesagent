@@ -1,99 +1,102 @@
 #!/usr/bin/env python3
 """Pre-commit hook to detect Flask route conflicts.
 
-This hook detects when multiple Flask routes are registered for the same path,
-which can cause unpredictable behavior and authentication issues.
+This hook detects when two rules of the Flask admin app match the same URLs with an
+overlapping method. Only one of the two ever serves, which can cause unpredictable
+behavior and authentication issues.
 
 Examples of conflicts:
 - Two @app.route() decorators with the same path
 - Blueprint routes that duplicate service-registered routes
-- Multiple endpoints registered for the same path with different names
+- Two rules that differ only in a variable name, such as ``/static/<path:filename>``
+  and ``/static/<path:path>``
 
 Exit codes:
     0: No route conflicts found
     1: Route conflicts detected
 """
 
+from __future__ import annotations
+
+import re
 import sys
 from collections import defaultdict
+from collections.abc import Iterable
+from itertools import combinations
 from pathlib import Path
+from typing import NamedTuple
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from scripts.admin_routes import AdminRoute, iter_admin_routes
+from src.admin.app import create_app
+
+#: A URL variable, ``<converter(arguments):name>`` or ``<name>``; group 1 is the converter.
+_VARIABLE = re.compile(r"<(?:([^<>:]+):)?[^<>]+>")
+
+
+class RouteConflict(NamedTuple):
+    path: str  # the rule both routes share, with its variable names removed
+    first: AdminRoute
+    second: AdminRoute
+    overlap: tuple[str, ...]
+
+
+def _matched_urls(path: str) -> str:
+    """*path* with each variable's name removed and its converter kept, so rules that match the same URLs agree.
+
+    Converters are compared by name, so ``<x>`` and ``<string:x>`` still count as different
+    though both match the same URLs.
+    """
+    return _VARIABLE.sub(lambda variable: f"<{variable.group(1) or 'default'}>", path)
+
+
+def route_conflicts(routes: Iterable[AdminRoute]) -> list[RouteConflict]:
+    """Each pair of *routes* that match the same URLs with an overlapping method."""
+    by_urls: defaultdict[str, list[AdminRoute]] = defaultdict(list)
+    for route in routes:
+        by_urls[_matched_urls(route.path)].append(route)
+    return [
+        RouteConflict(urls, first, second, overlap)
+        for urls, group in by_urls.items()
+        for first, second in combinations(group, 2)
+        if (overlap := tuple(sorted(set(first.methods) & set(second.methods))))
+    ]
 
 
 def check_route_conflicts() -> int:
-    """Check for route conflicts by loading Flask app and inspecting url_map.
+    """Check the admin app's URL map for route conflicts.
 
     Returns:
         0 if no conflicts, 1 if conflicts found
     """
-    # Add project root to path so we can import the app
-    project_root = Path(__file__).parent.parent
-    sys.path.insert(0, str(project_root))
-
-    try:
-        # The admin app's routes, read the same way the route reference reads them
-        from scripts.admin_routes import AdminRoute, iter_admin_routes
-
-        # Group routes by path to detect duplicates
-        routes_by_path: defaultdict[str, list[AdminRoute]] = defaultdict(list)
-        for route in iter_admin_routes():
-            routes_by_path[route.path].append(route)
-
-        # Find actual conflicts (same path, overlapping methods)
-        conflicts = []
-        for path, route_list in routes_by_path.items():
-            if len(route_list) <= 1:
-                continue
-
-            # Check if routes have overlapping methods
-            for i, route1 in enumerate(route_list):
-                for route2 in route_list[i + 1 :]:
-                    # Check for method overlap
-                    overlap = set(route1.methods) & set(route2.methods)
-                    if overlap:
-                        # Real conflict - same path, same HTTP method
-                        conflicts.append(
-                            {
-                                "path": path,
-                                "endpoints": [route1.endpoint, route2.endpoint],
-                                "methods1": list(route1.methods),
-                                "methods2": list(route2.methods),
-                                "overlap": sorted(overlap),
-                            }
-                        )
-
-        # No whitelist needed - all previous conflicts were resolved!
-        new_conflicts = conflicts
-
-        if new_conflicts:
-            print("\n❌ ROUTE CONFLICTS DETECTED:")
-            print("=" * 80)
-            for conflict in new_conflicts:
-                print(f"\n🔴 Path: {conflict['path']}")
-                print(f"   Conflicting endpoints: {', '.join(conflict['endpoints'])}")
-                print(f"   Route 1 methods: {conflict['methods1']}")
-                print(f"   Route 2 methods: {conflict['methods2']}")
-                print(f"   Overlapping methods: {conflict['overlap']}")
-
-            print("\n" + "=" * 80)
-            print("\n⚠️  Route conflicts can cause:")
-            print("   - Unpredictable routing behavior (last registered route wins)")
-            print("   - Authentication failures (wrong decorator applied)")
-            print("   - 404/401 errors")
-            print("\n💡 Solution:")
-            print("   - Remove duplicate @app.route() or @blueprint.route() decorators")
-            print("   - Ensure each path + HTTP method combination is unique")
-            print("   - RESTful routes (same path, different methods) are OK")
-            print()
-            return 1
-
+    conflicts = route_conflicts(iter_admin_routes(create_app()))
+    if not conflicts:
         print("✅ No route conflicts detected")
-
         return 0
 
-    except Exception as e:
-        print(f"\n⚠️  Warning: Could not check route conflicts: {e}")
-        print("   (This is not a fatal error - continuing)")
-        return 0  # Don't fail the commit for import errors
+    print("\n❌ ROUTE CONFLICTS DETECTED:")
+    print("=" * 80)
+    for conflict in conflicts:
+        print(f"\n🔴 Path: {conflict.path}")
+        print(f"   Conflicting endpoints: {conflict.first.endpoint}, {conflict.second.endpoint}")
+        print(f"   Route 1: {conflict.first.path} {list(conflict.first.methods)}")
+        print(f"   Route 2: {conflict.second.path} {list(conflict.second.methods)}")
+        print(f"   Overlapping methods: {list(conflict.overlap)}")
+
+    print("\n" + "=" * 80)
+    print("\n⚠️  Route conflicts can cause:")
+    print("   - Unpredictable routing behavior (only one of the rules ever serves)")
+    print("   - Authentication failures (wrong decorator applied)")
+    print("   - 404/401 errors")
+    print("\n💡 Solution:")
+    print("   - Remove duplicate @app.route() or @blueprint.route() decorators")
+    print("   - Ensure each path + HTTP method combination is unique")
+    print("   - RESTful routes (same path, different methods) are OK")
+    print()
+    return 1
 
 
 if __name__ == "__main__":
