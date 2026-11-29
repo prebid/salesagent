@@ -48,20 +48,25 @@ from tests.helpers.gam_client import gam_delivery_row
 
 @given(
     parsers.re(
-        r'the seller sells through Google Ad Manager as trafficker "(?P<trafficker_id>[^"]+)" on ad unit '
+        r'the seller sells through Google Ad Manager (?:as trafficker "(?P<trafficker_id>[^"]+)"'
+        r"|with no trafficker set) on ad unit "
         r'"(?P<ad_unit_id>[^"]+)", and the buyer is its advertiser "(?P<advertiser_id>[^"]+)"'
         r'(?:, on a network (?:in time zone "(?P<network_time_zone>[^"]+)"'
-        r'|that refuses to name its time zone with "(?P<network_fault>[^"]+)"))?'
+        r'|that refuses to name its time zone with "(?P<network_fault>[^"]+)"'
+        r'|where it signs in as GAM user "(?P<current_user_id>[^"]+)"'
+        r'|that refuses to name the user it signs in as with "(?P<current_user_fault>[^"]+)"))?'
         r"(?:, with product settings '(?P<product_settings>[^']*)')?"
     )
 )
 def given_seller_sells_through_gam(
     ctx: dict,
-    trafficker_id: str,
+    trafficker_id: str | None,
     ad_unit_id: str,
     advertiser_id: str,
     network_time_zone: str | None,
     network_fault: str | None,
+    current_user_id: str | None,
+    current_user_fault: str | None,
     product_settings: str | None,
 ) -> None:
     """Onboard the env's tenant to GAM and sell every product the scenario built on one ad unit.
@@ -71,9 +76,12 @@ def given_seller_sells_through_gam(
     gets one here, with the default pricing option, so its booked buys are on a product the
     seller sells.
 
+    "With no trafficker set" is a seller whose GAM configuration names no trafficker.
+
     The optional network clause states the GAM network's own time zone, or the ``ApiError``
-    reason with which the network refuses to name it; without it the stand-in network keeps
-    its default zone. The optional
+    reason with which the network refuses to name it; or the GAM user the seller signs in
+    as, or the reason with which the network refuses to name that user. Without it the
+    stand-in network keeps its default zone and user. The optional
     product-settings clause is a JSON object of ``implementation_config`` keys the seller
     wrote over the generated GAM configuration of each product it sells. A scenario that
     needs another seller fact adds a clause to this sentence rather than a second seller
@@ -94,6 +102,8 @@ def given_seller_sells_through_gam(
         products=list(scenario_products(ctx).values()),
         network_time_zone=network_time_zone,
         network_fault=network_fault,
+        current_user_id=current_user_id,
+        current_user_fault=current_user_fault,
         implementation_config=json.loads(product_settings) if product_settings is not None else None,
     )
 

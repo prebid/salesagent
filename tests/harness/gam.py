@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING, Any
 from tests.harness._realize import e2e_unsupported, realize_e2e
 from tests.helpers.gam_client import (
     GAM_REPORT_DOWNLOAD_TARGET,
-    STAND_IN_NETWORK_TIME_ZONE,
     serve_gam_report,
     stub_gam_client,
 )
@@ -117,10 +116,12 @@ class GamSellerMixin:
         *,
         advertiser_id: str,
         products: Iterable[Any],
-        trafficker_id: str = DEFAULT_GAM_TRAFFICKER_ID,
+        trafficker_id: str | None = DEFAULT_GAM_TRAFFICKER_ID,
         ad_unit_id: str = DEFAULT_GAM_AD_UNIT_ID,
         network_time_zone: str | None = None,
         network_fault: str | None = None,
+        current_user_id: str | None = None,
+        current_user_fault: str | None = None,
         implementation_config: Mapping[str, Any] | None = None,
     ) -> None:
         """Make this env's tenant a Google Ad Manager seller selling *products* on one ad unit.
@@ -136,9 +137,14 @@ class GamSellerMixin:
         answers through the stand-in client, and does not combine with the Givens that
         configure the ``MagicMock`` adapter.
 
+        A ``trafficker_id`` of ``None`` is a seller that configured no trafficker: the adapter
+        takes the GAM user it signs in as.
+
         ``network_time_zone`` is the GAM network's own zone (``Network.timeZone``), and
-        ``network_fault`` the ``ApiError`` reason with which the network refuses to name it
-        (``stub_gam_client``). Given either, they replace the default stand-in network that
+        ``network_fault`` the ``ApiError`` reason with which the network refuses to name it;
+        ``current_user_id`` is the GAM user the seller signs in as, and ``current_user_fault``
+        the reason with which the network refuses to name that user (``stub_gam_client``).
+        Given any of them, they replace the default stand-in network that
         ``_configure_gam_client`` built, through ``_configure_gam_client``, so the replacement
         also serves the finished, empty report; a report the scenario states comes after this
         method. Omitted, the default network (``STAND_IN_NETWORK_TIME_ZONE``) stays. Either way
@@ -153,10 +159,18 @@ class GamSellerMixin:
         from tests.factories import GAMInventoryFactory
         from tests.utils.tenant_setup import onboard_gam
 
-        if network_time_zone is not None or network_fault is not None:
-            self._configure_gam_client(
-                network_time_zone=network_time_zone or STAND_IN_NETWORK_TIME_ZONE, network_fault=network_fault
+        network_answers = {
+            name: answer
+            for name, answer in (
+                ("network_time_zone", network_time_zone),
+                ("network_fault", network_fault),
+                ("current_user_id", current_user_id),
+                ("current_user_fault", current_user_fault),
             )
+            if answer is not None
+        }
+        if network_answers:
+            self._configure_gam_client(**network_answers)
         tenant, principal = self.setup_default_data()
         onboard_gam(tenant, trafficker_id=trafficker_id)
         principal.platform_mappings = {

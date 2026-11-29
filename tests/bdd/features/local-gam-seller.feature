@@ -15,11 +15,21 @@
 # pending_creatives: "the seller has already accepted the buy") is not booked again when the
 # seller approves that creative.
 #
+# A seller whose GAM configuration names no trafficker books the order as the GAM user it signs
+# in as (UserService.getCurrentUser). When GAM refuses to name that user, the buyer reads the
+# code the seller's GAM fault classification assigns, never a missing-configuration error.
+# AdCP 3.2.7 transport-errors.mdx Rule 1: "Translate upstream errors into AdCP error codes ...
+# An HTTP 429 from a seller's internal API becomes `RATE_LIMITED`." enums/error-code.json:
+# RATE_LIMITED is "Request rate exceeded ... Recovery: transient". GAM holds no order or line
+# item for the refused buy.
+#
 # Transports: a2a, mcp and rest. The live server has no stand-in GAM network, so the
 # setup declares itself unrealizable on e2e (GamSellerMixin.sell_through_gam).
 #
 # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/create_media_buy.mdx
 # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/specialisms/sales-non-guaranteed/index.yaml pointer=/phases/create_buy
+# @source repo=adcp ref=v3.2.7 path=docs/building/operating/transport-errors.mdx
+# @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json
 Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Manager (local)
 
   @T-UC-002-local-gam-order @extension
@@ -31,6 +41,24 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     Then the response should succeed
     And the buyer holds a media buy booked in Google Ad Manager as one order, for advertiser "3000001", trafficked by "2000001"
     And Google Ad Manager received one line item, in that order, targeting ad unit "4000001" with its descendants
+
+  @T-UC-002-local-gam-trafficker-signed-in-user @extension
+  Scenario: A seller that set no trafficker books the order as the GAM user it signs in as
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager with no trafficker set on ad unit "4000001", and the buyer is its advertiser "3000001", on a network where it signs in as GAM user "2000002"
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    And the buyer holds a media buy booked in Google Ad Manager as one order, for advertiser "3000001", trafficked by "2000002"
+
+  @T-UC-002-local-gam-trafficker-lookup-refused @extension
+  Scenario: A seller that set no trafficker, whose network refuses to name its user for quota, books nothing, and the buyer reads RATE_LIMITED
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager with no trafficker set on ad unit "4000001", and the buyer is its advertiser "3000001", on a network that refuses to name the user it signs in as with "QuotaError.EXCEEDED_QUOTA"
+    When the Buyer Agent sends the create_media_buy request
+    Then the response contains error code RATE_LIMITED
+    And Google Ad Manager received no order and no line item
 
   # The buy is booked when it is created and held for the creative under review. The approved
   # creative is created in GAM and placed on the line item at create, once (#2378). Approving

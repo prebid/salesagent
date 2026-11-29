@@ -103,6 +103,9 @@ GAM_CREATE_METHODS: frozenset[tuple[str, str]] = frozenset(
 #: unconverted UTC wall clock.
 STAND_IN_NETWORK_TIME_ZONE = "America/Los_Angeles"
 
+#: The GAM user the stand-in client signs in as when a test states none.
+STAND_IN_CURRENT_USER_ID = "2000009"
+
 
 def gam_fault(reason: str) -> GoogleAdsServerFault:
     """What googleads raises for a SOAP fault: GAM's ``[<reason> @ ]`` text, for an ``ApiError`` reason."""
@@ -114,6 +117,8 @@ def stub_gam_client(
     line_items: tuple[SoapObject, ...] | list[SoapObject] = (),
     network_time_zone: str = STAND_IN_NETWORK_TIME_ZONE,
     network_fault: str | None = None,
+    current_user_id: str = STAND_IN_CURRENT_USER_ID,
+    current_user_fault: str | None = None,
     custom_targeting_values: dict[tuple[int, str], int] | None = None,
 ) -> MagicMock:
     """An ``AdManagerClient`` stand-in: one recorded GAM network.
@@ -133,6 +138,9 @@ def stub_gam_client(
       reader of the network record fails loudly instead of reading a ``MagicMock``. Given
       ``network_fault``, an ``ApiError`` reason such as ``"QuotaError.EXCEEDED_QUOTA"``, it
       refuses instead, raising ``gam_fault``.
+    * ``UserService.getCurrentUser`` answers the user the client signs in as, whose ``id`` is
+      ``current_user_id``. Given ``current_user_fault``, an ``ApiError`` reason, it refuses
+      instead, raising ``gam_fault``.
     * ``LineItemService.getLineItemsByStatement`` answers the line items the network holds,
       read at call time: ``client.line_items`` (seeded from ``line_items``; a test adds held
       line items there), then the line items it created.
@@ -199,6 +207,12 @@ def stub_gam_client(
             getCurrentNetwork=MagicMock(
                 return_value=SoapObject(timeZone=network_time_zone),
                 side_effect=None if network_fault is None else gam_fault(network_fault),
+            )
+        ),
+        "UserService": MagicMock(
+            getCurrentUser=MagicMock(
+                return_value=SoapObject(id=int(current_user_id), name="Stand-in trafficker"),
+                side_effect=None if current_user_fault is None else gam_fault(current_user_fault),
             )
         ),
         "CustomTargetingService": MagicMock(

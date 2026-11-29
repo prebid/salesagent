@@ -48,6 +48,7 @@ from src.adapters.gam.managers.orders import (
     NON_GUARANTEED_LINE_ITEM_TYPES,
 )
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
+from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_exception
 from src.adapters.gam_data_freshness import GAMDataFreshnessValidator
 from src.adapters.gam_implementation_config_schema import CustomTargeting
 from src.core.audit_logger import AuditLogger
@@ -187,18 +188,6 @@ class GoogleAdManager(AdServerAdapter):
         # Legacy client property for backward compatibility
         self.client = self.client_manager.get_client()
 
-        # Auto-detect trafficker_id if not provided
-        if not self.trafficker_id:
-            try:
-                user_service = self.client.GetService("UserService")
-                current_user = user_service.getCurrentUser()
-                self.trafficker_id = str(current_user["id"])
-                logger.info(
-                    f"Auto-detected trafficker_id: {self.trafficker_id} ({current_user.get('name', 'Unknown')})"
-                )
-            except Exception as e:
-                logger.warning(f"Could not auto-detect trafficker_id: {e}")
-
         # Initialize manager components with pre-loaded config
         self.targeting_manager = GAMTargetingManager(
             self.tenant_id, gam_client=self.client, targeting_config=self._targeting_config
@@ -227,6 +216,24 @@ class GoogleAdManager(AdServerAdapter):
         from .gam.utils.validation import GAMValidator
 
         self.validator = GAMValidator()
+
+    def _ensure_trafficker_id(self) -> None:
+        """Take the GAM user the adapter signs in as for trafficker_id, when the tenant configured none.
+
+        Asked when an order operation first needs it, not in ``__init__``: the adapter is also
+        built for inventory sync and queries, which need no trafficker. A refused lookup raises
+        the fault's own classification (a quota fault is RATE_LIMITED), never a missing-config
+        error.
+        """
+        if self.trafficker_id:
+            return
+        try:
+            current_user = self.client.GetService("UserService").getCurrentUser()
+        except GAM_CALL_ERRORS as fault:
+            raise map_gam_exception(fault) from fault
+        # A zeep User reads by item; it has no ``.get``.
+        self.trafficker_id = self.orders_manager.trafficker_id = str(current_user["id"])
+        logger.info(f"Auto-detected trafficker_id: {self.trafficker_id} ({current_user['name']})")
 
     # Legacy methods for backward compatibility - delegated to managers
     def _init_client(self):
@@ -401,6 +408,7 @@ class GoogleAdManager(AdServerAdapter):
                 )
 
         # Validate that advertiser_id and trafficker_id are configured
+        self._ensure_trafficker_id()
         if not self.advertiser_id or not self.trafficker_id:
             error_msg = "GAM adapter is not fully configured for order creation. Missing required configuration: "
             missing = []
@@ -776,6 +784,7 @@ class GoogleAdManager(AdServerAdapter):
 
     def archive_order(self, order_id: str) -> bool:
         """Archive a GAM order for cleanup purposes (delegated to orders manager)."""
+        self._ensure_trafficker_id()
         if not self.advertiser_id or not self.trafficker_id:
             self.log(
                 "[red]Error: GAM adapter not configured for order operations (missing advertiser_id or trafficker_id)[/red]"

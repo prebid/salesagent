@@ -65,7 +65,7 @@ def seed_gam_tenant(
     return tenant
 
 
-def onboard_gam(tenant: Any, *, trafficker_id: str) -> Any:
+def onboard_gam(tenant: Any, *, trafficker_id: str | None) -> Any:
     """Leave *tenant* with the rows GAM onboarding in the Admin UI writes, and return the config.
 
     The one writer of that fact: ``tenant.ad_server``, which the setup checklist reads, and
