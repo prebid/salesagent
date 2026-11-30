@@ -383,5 +383,8 @@ def test_in_process_projection_keeps_what_the_observations_measured() -> None:
         {"scenario_id": "T-UC-001-x", "observations": [observation, e2e_observation], "harness_wired": None}
     )
 
+    assert projected is not None
     assert projected["observations"] == [observation]
     assert projected["harness_wired"] is True
+    # A scenario only the in-network session measured has no in-process record at all.
+    assert sl._project_in_process({"scenario_id": "T-UC-001-x", "observations": [e2e_observation]}) is None

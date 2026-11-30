@@ -76,7 +76,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.ci import shard_split
-from tests.helpers.bdd_transport import IN_NETWORK_TRANSPORTS
+from tests.helpers.bdd_transport import IN_NETWORK_TRANSPORTS, transport_of
 from tests.helpers.marker_names import derive_marker_names
 
 _OUT_DIR = os.environ.get("PYTEST_COLLECTION_MANIFEST")
@@ -216,18 +216,39 @@ def merge_record(into: dict[str, Any], other: dict[str, Any]) -> dict[str, Any]:
     return merged
 
 
-def _in_network_only(record: dict[str, Any]) -> dict[str, Any] | None:
-    """A filtered session's record, kept for its in-network observations only; None if it has none.
+#: The tox env that measures the in-network transports (``-k e2e_*``, ``BDD_E2E_ENABLED=true``).
+IN_NETWORK_SUITE = "bdd_e2e"
 
-    A record that also carried other transports had its ``ledgered``/``harness_wired``
-    derived from observations dropped here, so those fall back to the merge's neutral values.
+
+def producer_scope() -> dict[str, Any]:
+    """Which producer wrote a record: its tox env and whether e2e was enabled.
+
+    Written into both the collection manifest and the liveness session's ``run``, so
+    ``in_network_session`` reads the same two fields from either.
     """
-    kept = [o for o in record.get("observations", []) if o.get("transport") in IN_NETWORK_TRANSPORTS]
-    if not kept:
-        return None
-    if len(kept) == len(record.get("observations", [])):
-        return record
-    return {**record, "observations": kept, "ledgered": False, "harness_wired": None}
+    return {
+        "suite": os.environ.get("TOX_ENV_NAME", ""),
+        "e2e_enabled": os.environ.get("BDD_E2E_ENABLED", "").lower() == "true",
+    }
+
+
+def in_network_session(scope: Mapping[str, Any]) -> bool:
+    """True for the record of the in-network session, the one producer of in-network observations.
+
+    ``scope`` is a liveness session's ``run`` or a collection manifest record. A filtered
+    session that isn't this one (a local ``-k`` rerun, say) contributes nothing.
+    """
+    return scope.get("suite") == IN_NETWORK_SUITE and scope.get("e2e_enabled") is True
+
+
+def _refuse_in_process(where: str, transports: Iterable[str | None]) -> None:
+    """Refuse an in-network record that carries an in-process transport."""
+    stray = sorted({str(t) for t in transports if t not in IN_NETWORK_TRANSPORTS})
+    if stray:
+        raise IncompleteLivenessRun(
+            f"{where} is the in-network session's record but carries {stray}, which only the "
+            "whole-suite sessions measure. Admitting it would let a narrowed run change their outcome."
+        )
 
 
 def merged_records(
@@ -236,9 +257,8 @@ def merged_records(
     """One record per scenario id, folded from exactly the sessions this admits.
 
     Admitted: every session ``whole_suite_sessions`` keeps (it refuses a set that lost a
-    worker or misses a BDD module), and from each FILTERED session only its in-network
-    observations (``IN_NETWORK_TRANSPORTS``). In CI the only filtered session is
-    ``[testenv:bdd_e2e]`` (``-k e2e_*``), the one producer of those transports; any other
+    worker or misses a BDD module), and the in-network session (``in_network_session``),
+    refused if it carries an observation outside ``IN_NETWORK_TRANSPORTS``. Any other
     ``-k``/``-m`` session contributes nothing, so a stray narrowed run cannot change an
     outcome after the set was validated.
     """
@@ -246,15 +266,34 @@ def merged_records(
     kept = whole_suite_sessions(sessions, where, repo_root=repo_root)
     kept_ids = {id(payload) for _, payload in kept}
     merged: dict[str, dict[str, Any]] = {}
-    for _, payload in sessions:
-        whole = id(payload) in kept_ids
-        for record in payload.get("scenarios", []):
-            admitted = record if whole else _in_network_only(record)
-            if admitted is None:
+    for path, payload in sessions:
+        if id(payload) not in kept_ids:
+            if not in_network_session(payload.get("run", {})):
                 continue
-            existing = merged.get(admitted["scenario_id"])
-            merged[admitted["scenario_id"]] = admitted if existing is None else merge_record(existing, admitted)
+            _refuse_in_process(
+                path.name,
+                (o.get("transport") for record in payload.get("scenarios", []) for o in record.get("observations", [])),
+            )
+        for record in payload.get("scenarios", []):
+            existing = merged.get(record["scenario_id"])
+            merged[record["scenario_id"]] = record if existing is None else merge_record(existing, record)
     return merged
+
+
+def selected_rows(directories: Iterable[str | Path]) -> list[dict[str, Any]]:
+    """The selected manifest rows, admitted by the rule ``merged_records`` applies to sessions.
+
+    Every unfiltered record's rows (``load`` refuses a run that wrote none), plus the
+    in-network session's, refused if it selected an in-process row.
+    """
+    directories = list(directories)
+    rows = load(directories, filter="", selected_only=True)
+    for path, record in (found for one in directories for found in read_artifacts(one)):
+        if in_network_session(record):
+            picked = [row for row in record["rows"] if row["selected"]]
+            _refuse_in_process(path.name, (transport_of(row["nodeid"]) for row in picked))
+            rows += picked
+    return rows
 
 
 def required_dir(variable: str, refusal: type[Exception], consequence: str) -> Path:
@@ -312,10 +351,9 @@ def serialize(session: Any) -> None:
     config = session.config
     selected = {item.nodeid for item in session.items}
     _record = {
-        "suite": os.environ.get("TOX_ENV_NAME", ""),
+        **producer_scope(),
         "target": relative_target(config),
         "filter": _selection_filter(config),
-        "e2e_enabled": os.environ.get("BDD_E2E_ENABLED", "").lower() == "true",
         "worker": os.environ.get("PYTEST_XDIST_WORKER", "main"),
         "rows": [
             {

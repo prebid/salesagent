@@ -20,11 +20,15 @@ import pytest
 from scripts.audit import coverage_scoreboard as sb
 from scripts.audit import run_identity
 from tests._collection_manifest import IncompleteLivenessRun, ManifestNotFound
+from tests.harness.admin_accounts import AdminTransport
+from tests.harness.transport import Transport
+from tests.helpers.bdd_transport import NODEID_TRANSPORTS
 from tests.helpers.run_identity_record import write_run_identity
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "coverage_scoreboard"
 SHARD_SESSION = Path("bdd-shard-1-coverage") / "liveness-sessions" / "s1.json"
 E2E_SESSION = Path("bdd-in-network-collection") / "innet_1" / "liveness-sessions" / "e2e.json"
+E2E_MANIFEST = Path("bdd-in-network-collection") / "innet_1" / "collection-manifest" / "e2e.json"
 NOW = datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.UTC)
 
 
@@ -61,8 +65,8 @@ def test_every_status_is_derived_from_the_artifacts(board: dict) -> None:
 
 def test_per_transport_outcomes_and_xfail_detail(board: dict) -> None:
     scenarios = _by_title(board)
-    # The stray `-k green` session recorded a failure; only the in-network rows of a
-    # filtered session are admitted, so it changes nothing.
+    # The stray `-k green` session recorded an mcp and an e2e_rest failure; it is not the
+    # in-network session, so it changes nothing.
     assert scenarios["Passes everywhere"]["transports"] == {"mcp": "passed", "rest": "passed"}
     split = scenarios["Passes in-process, xfails in-network"]
     # e2e_rest comes from the filtered bdd_e2e session, beside the shard's mcp row.
@@ -137,7 +141,7 @@ def test_a_shared_identity_tag_is_refused(tmp_path: Path) -> None:
 
 
 def _copy_artifacts(tmp_path: Path, session: Path, edit) -> Path:
-    """The fixture artifacts, with one liveness session rewritten by ``edit``."""
+    """The fixture artifacts, with one liveness session or manifest rewritten by ``edit``."""
     artifacts = tmp_path / "artifacts"
     shutil.copytree(FIXTURE / "artifacts", artifacts)
     path = artifacts / session
@@ -192,3 +196,60 @@ def test_default_artifacts_are_the_newest_run_by_start_time(tmp_path: Path) -> N
         )
     (runs["020126_0000"] / run_identity.IDENTITY_FILE).unlink()  # cannot be placed in time
     assert run_identity.newest_run(tmp_path, "liveness-sessions") == runs["010126_0000"]
+
+
+def test_every_dispatch_transport_is_read_from_a_nodeid() -> None:
+    """A transport missing here is labelled ``default`` and its observations drop off the board."""
+    assert {t.value for t in Transport} | {t.value for t in AdminTransport} <= set(NODEID_TRANSPORTS)
+
+
+def _observation(session: dict, transport: str, nodeid: str, outcome: str) -> None:
+    session["scenarios"].append(
+        {
+            "scenario_id": "T-UC-900-green",
+            "steps_bound": True,
+            "harness_wired": True,
+            "observations": [
+                {
+                    "transport": transport,
+                    "nodeid": nodeid,
+                    "outcome": outcome,
+                    "reason": None,
+                    "reason_category": "live",
+                    "steps_executed": True,
+                }
+            ],
+        }
+    )
+
+
+def test_an_e2e_admin_failure_in_the_in_network_session_is_graded(tmp_path: Path) -> None:
+    def admin_fails(session: dict) -> dict:
+        _observation(session, "e2e_admin", "tests/bdd/test_demo.py::test_green[e2e_admin]", "failed")
+        return session
+
+    green = _by_title(sb.build(FIXTURE / "repo", _copy_artifacts(tmp_path, E2E_SESSION, admin_fails)))[
+        "Passes everywhere"
+    ]
+    assert (green["status"], green["transports"]["e2e_admin"]) == ("failing", "failed")
+
+
+def test_an_in_process_observation_in_the_in_network_session_is_refused(tmp_path: Path) -> None:
+    """Only the whole-suite sessions measure in-process transports; a narrowed run cannot change them."""
+
+    def mcp_fails(session: dict) -> dict:
+        _observation(session, "mcp", "tests/bdd/test_demo.py::test_green[mcp]", "failed")
+        return session
+
+    with pytest.raises(IncompleteLivenessRun, match=r"\['mcp'\]"):
+        sb.build(FIXTURE / "repo", _copy_artifacts(tmp_path, E2E_SESSION, mcp_fails))
+
+
+def test_an_in_process_row_selected_by_the_in_network_manifest_is_refused(tmp_path: Path) -> None:
+    def select_mcp(manifest: dict) -> dict:
+        for row in manifest["rows"]:
+            row["selected"] = True
+        return manifest
+
+    with pytest.raises(IncompleteLivenessRun, match=r"\['mcp'\]"):
+        sb.build(FIXTURE / "repo", _copy_artifacts(tmp_path, E2E_MANIFEST, select_mcp))

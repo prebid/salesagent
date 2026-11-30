@@ -87,8 +87,13 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_REPO_ROOT))
 
 from scripts.audit import run_identity, storyboard_spec  # noqa: E402
-from tests._collection_manifest import IncompleteLivenessRun, load, merged_records, read_artifacts  # noqa: E402
-from tests.helpers.bdd_transport import IN_NETWORK_TRANSPORTS, NODEID_TRANSPORTS, transport_of  # noqa: E402
+from tests._collection_manifest import (  # noqa: E402
+    IncompleteLivenessRun,
+    merged_records,
+    read_artifacts,
+    selected_rows,
+)
+from tests.helpers.bdd_transport import NODEID_TRANSPORTS, transport_of  # noqa: E402
 
 SCHEMA_VERSION = 1
 
@@ -152,8 +157,8 @@ def feature_scenarios(repo: Path) -> list[Scenario]:
     """Every scenario under ``tests/bdd/features`` that carries a tag line.
 
     Reuses ``storyboard_spec.tagged_scenarios``, matching any tag: its identifier
-    is the scenario's ``@T-*`` tag (the identity ``scenario_liveness`` records),
-    or ``(unnamed)``. A tag line followed by no ``Scenario`` line (a feature's
+    is the scenario's ``@T-*`` tag by ``storyboard_spec.identity_tag`` (the identity
+    ``scenario_liveness`` records), or ``(unnamed)``. A tag line followed by no ``Scenario`` line (a feature's
     or an ``Examples`` block's tags) has no title and is dropped.
 
     Raises ``ValueError`` when two scenarios share a ``@T-*`` tag: the liveness record
@@ -162,7 +167,7 @@ def feature_scenarios(repo: Path) -> list[Scenario]:
     scenarios = [
         Scenario(
             feature=Path(found.feature).stem,
-            tag=found.identifier if found.identifier.startswith("T-") else None,
+            tag=storyboard_spec.identity_tag([found.identifier]),
             title=found.title,
             line=found.line,
         )
@@ -191,10 +196,10 @@ def read_measurements(artifacts: Path, repo: Path) -> Measurements:
     """One run's liveness sessions and collection manifests under ``artifacts``, folded.
 
     Sessions are folded by ``merged_records``, which refuses (``IncompleteLivenessRun``)
-    a set that lost a worker or misses a BDD module of ``repo``, and admits a filtered
-    session for its in-network transports only. Selected-but-unrun rows come from the
-    unfiltered manifests, plus the in-network manifest's in-network rows when the run
-    measured any; ``load`` refuses a missing or self-contradicting manifest.
+    a set that lost a worker or misses a BDD module of ``repo``, and admits no filtered
+    session but the in-network one. Selected-but-unrun rows come from ``selected_rows``,
+    which admits manifests by the same rule; ``load`` refuses a missing or
+    self-contradicting manifest.
     """
     sessions = [found for d in sorted(artifacts.glob("**/liveness-sessions")) for found in read_artifacts(d)]
     if not sessions:
@@ -208,11 +213,7 @@ def read_measurements(artifacts: Path, repo: Path) -> Measurements:
             observations[tag][obs.get("transport") or "default"].append(obs)
     observed = {obs.get("nodeid") for record in records.values() for obs in record.get("observations", [])}
 
-    manifests = sorted(artifacts.glob("**/collection-manifest"))
-    rows = load(manifests, filter="", selected_only=True)
-    if any(transport in IN_NETWORK_TRANSPORTS for per in observations.values() for transport in per):
-        in_network = load(manifests, e2e_enabled=True, selected_only=True)
-        rows += [row for row in in_network if transport_of(row["nodeid"]) in IN_NETWORK_TRANSPORTS]
+    rows = selected_rows(sorted(artifacts.glob("**/collection-manifest")))
     # A selected row with no outcome is recorded as ``not_run`` beside whatever its
     # siblings on the same transport recorded, so an outline with one example run and
     # one parked cannot read as fully passing.
@@ -221,10 +222,9 @@ def read_measurements(artifacts: Path, repo: Path) -> Measurements:
         if nodeid in observed:
             continue
         observed.add(nodeid)
-        transport = transport_of(nodeid) or "default"
-        for marker in row.get("markers", []):
-            if marker.startswith("T-"):
-                observations[marker][transport].append({"nodeid": nodeid, "outcome": NOT_RUN})
+        identity = storyboard_spec.identity_tag(row.get("markers", []))
+        if identity is not None:
+            observations[identity][transport_of(nodeid) or "default"].append({"nodeid": nodeid, "outcome": NOT_RUN})
     return Measurements(observations=observations, records=records)
 
 

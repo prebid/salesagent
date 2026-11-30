@@ -70,6 +70,7 @@ from tests._collection_manifest import (
     IncompleteLivenessRun,
     merge_record,
     merged_records,
+    producer_scope,
     read_artifacts,
     relative_target,
     required_dir,
@@ -244,11 +245,8 @@ _STEPS_RAN: set[str] = set()
 
 
 def _scenario_identifier(scenario: Scenario, feature: Feature) -> str | None:
-    """The scenario's ``T-*`` identity tag, matching ``storyboard_spec``'s ``_IDENT_TAG_RE``."""
-    for tag in scenario.tags | feature.tags:
-        if tag.startswith("T-"):
-            return tag
-    return None
+    """The scenario's ``T-*`` identity tag, by ``storyboard_spec.identity_tag``."""
+    return storyboard_spec.identity_tag(sorted(scenario.tags | feature.tags))
 
 
 def _classify_reason(reason: str | None) -> str:
@@ -548,6 +546,9 @@ def _run_scope(session: pytest.Session) -> dict[str, Any]:
     """
     config = session.config
     return {
+        # The producer, so ``merged_records`` can tell the in-network session from a
+        # stray ``-k`` rerun (``tests._collection_manifest.in_network_session``).
+        **producer_scope(),
         "collected": session.testscollected,
         # The PATHS this session was invoked with. `selection`/`markers` below
         # cover a -k/-m narrowing; a SHARD narrows by neither -- it is handed a
@@ -623,7 +624,7 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
         write_artifact(Path(sessions) / _session_filename(artifact["run"]), body)
 
 
-def _project_in_process(record: dict[str, Any]) -> dict[str, Any]:
+def _project_in_process(record: dict[str, Any]) -> dict[str, Any] | None:
     """One scenario, as the in-process transports alone measured it.
 
     The record-level fields are DERIVED from observations, so filtering the
@@ -637,10 +638,12 @@ def _project_in_process(record: dict[str, Any]) -> dict[str, Any]:
     single owner of that rule, rather than restating it here.
     `steps_bound`/`unbound_steps` are carried through instead: they come from
     `record_unbound`, never from an observation, and an unbound step is unbound
-    on every transport.
+    on every transport. None when no in-process transport measured the scenario.
     """
     replay = ScenarioLiveness(scenario_id=record["scenario_id"], feature=record.get("feature", ""))
     kept = [o for o in record["observations"] if o.get("transport") in _IN_PROCESS_NAMES]
+    if not kept:
+        return None
     for obs in kept:
         replay.record_observation(
             Observation(
@@ -666,7 +669,9 @@ def load_run(directory: str | Path) -> dict[str, Any]:
     ``tests._collection_manifest.merged_records`` -- the one owner, shared with the
     coverage scoreboard. This projects each merged scenario onto the in-process
     transports: the in-network observations it admits from the filtered ``bdd_e2e``
-    session are dropped here, and the record-level fields re-derived without them.
+    session are dropped here, and the record-level fields re-derived without them. A
+    scenario only that session measured is dropped.
     """
     merged = merged_records(read_artifacts(directory), directory, repo_root=_REPO_ROOT)
-    return {"scenarios": {k: _project_in_process(v) for k, v in merged.items()}}
+    projected = {k: _project_in_process(v) for k, v in merged.items()}
+    return {"scenarios": {k: v for k, v in projected.items() if v is not None}}
