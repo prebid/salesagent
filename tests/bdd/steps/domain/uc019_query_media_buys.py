@@ -24,6 +24,8 @@ from tests.bdd.steps._outcome_helpers import (
     wire_advisory,
     wire_advisory_errors,
     wire_dict,
+    wire_entry,
+    wire_entry_position,
     wire_field,
 )
 from tests.bdd.steps.generic._create_request import build_create_request_kwargs
@@ -3279,9 +3281,7 @@ def then_buy_field_advisory_identity(ctx: dict, mb_id: str, field: str) -> None:
 def _wire_media_buy_position(ctx: dict, mb_id: str) -> int:
     """Resolve a buy label to exactly one position in the buyer's document."""
     real_id = _resolve_media_buy_id(ctx, mb_id)
-    matching = [i for i, buy in enumerate(wire_field(ctx, "media_buys")) if buy.get("media_buy_id") == real_id]
-    assert len(matching) == 1, f"expected exactly one media buy {mb_id!r}; got positions {matching}"
-    return matching[0]
+    return wire_entry_position(wire_field(ctx, "media_buys"), "media_buys", media_buy_id=real_id)
 
 
 @then(parsers.parse('the media buy "{mb_id}" valid_actions set should equal {expected_actions}'))
@@ -3295,21 +3295,28 @@ def then_media_buy_valid_actions_set_equal(ctx: dict, mb_id: str, expected_actio
 
 def _wire_media_buy(ctx: dict, mb_id: str) -> dict:
     """Return the uniquely identified media buy on the wire."""
-    return wire_field(ctx, "media_buys")[_wire_media_buy_position(ctx, mb_id)]
+    return wire_entry(ctx, "media_buys", media_buy_id=_resolve_media_buy_id(ctx, mb_id))
 
 
 def _wire_package_position(ctx: dict, pkg_id: str, *, mb_id: str | None = None) -> tuple[int, int]:
     """Resolve a package to exactly one buy/package position, optionally scoped to a buy."""
     buys = wire_field(ctx, "media_buys")
-    buy_indices = [_wire_media_buy_position(ctx, mb_id)] if mb_id is not None else range(len(buys))
-    matching = [
-        (buy_i, pkg_i)
-        for buy_i in buy_indices
-        for pkg_i, package in enumerate(buys[buy_i].get("packages", []))
-        if package.get("package_id") == pkg_id
+    if mb_id is not None:
+        buy_i = _wire_media_buy_position(ctx, mb_id)
+        packages = buys[buy_i].get("packages", [])
+        pkg_i = wire_entry_position(packages, f"media_buys[{buy_i}].packages", package_id=pkg_id)
+        return buy_i, pkg_i
+
+    positioned_packages = [
+        ((buy_i, pkg_i), package)
+        for buy_i, buy in enumerate(buys)
+        for pkg_i, package in enumerate(buy.get("packages", []))
     ]
-    assert len(matching) == 1, f"expected exactly one package {pkg_id!r}; got positions {matching}"
-    return matching[0]
+    flat_index = wire_entry_position(
+        [package for _, package in positioned_packages], "media_buys[].packages", package_id=pkg_id
+    )
+    position, _ = positioned_packages[flat_index]
+    return position
 
 
 def _wire_package(ctx: dict, pkg_id: str, *, mb_id: str | None = None) -> dict:
@@ -3342,18 +3349,7 @@ def then_response_includes_buy_with_package(ctx: dict, mb_id: str, pkg_id: str) 
 
 @then(parsers.parse('the package "{pkg_id}" wire field {field} should be null or absent'))
 def then_package_wire_field_degraded(ctx: dict, pkg_id: str, field: str) -> None:
-    """Assert the ONE defective field renders empty on the wire.
-
-    Null or absent, because the pinned item schema types these fields non-nullable
-    but lists only ``package_id`` in ``packages.items.required`` — so the legal
-    degraded rendering is the key being dropped by ``exclude_none``, and a JSON
-    ``null`` is the same fact for a buyer reading the field.
-    """
-    package = _wire_package(ctx, pkg_id)
-    assert package.get(field) is None, (
-        f"expected the legacy-invalid {field!r} to render empty on package {pkg_id!r}; "
-        f"got {package.get(field)!r} — a value derived from a cell the pinned type rejects"
-    )
+    then_package_wire_field_equals_json(ctx, pkg_id, field, "null")
 
 
 @then(parsers.parse('the package "{pkg_id}" targeting_overlay should carry a frequency cap of {count:d} impressions'))
@@ -3425,7 +3421,7 @@ def then_persisted_value_advisory_identity(ctx: dict, field: str, mb_id: str, pk
 
 @then(parsers.parse('the package "{pkg_id}" wire field {field} should equal the JSON value {expected_json}'))
 def then_package_wire_field_equals_json(ctx: dict, pkg_id: str, field: str, expected_json: str) -> None:
-    """Read the returned field, including the legal absent rendering of an optional value."""
+    """Compare the wire field to JSON. An omitted optional field reads as null."""
     assert _wire_package(ctx, pkg_id).get(field) == json.loads(expected_json)
 
 

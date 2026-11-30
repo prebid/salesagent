@@ -215,54 +215,57 @@ def assert_by_package_exactly(
                 assert actual == value, f"by_package {package_id!r} {column}: expected {value!r}, got {actual!r}"
 
 
+def _matching_entry_positions(entries: list, collection: str, match: dict[str, Any]) -> list[int]:
+    assert isinstance(entries, list), f"{collection!r} is not a JSON array on the wire: {entries!r}"
+    assert match, f"matching {collection!r} wire entries requires a field to match on"
+    return [
+        index
+        for index, entry in enumerate(entries)
+        if isinstance(entry, dict) and all(_dig(entry, key) == value for key, value in match.items())
+    ]
+
+
 def wire_matching_entries(entries: list, **match: Any) -> list[dict]:
     """Match captured entries by dotted fields, retaining zero or multiple matches.
 
     A nested field below a missing or null object is absent, as in ``wire_lookup``.
-    Callers asserting absence keep the list; exact-one readers use ``_locate_entry``.
     """
-    assert isinstance(entries, list), f"expected a JSON array on the wire: {entries!r}"
-    assert match, "matching wire entries requires a field to match on"
+    return [entries[index] for index in _matching_entry_positions(entries, "entries", match)]
+
+
+def _wire_entry_summary(entries: list, match: dict[str, Any]) -> list:
+    fields = ("account_id", "buyer_ref", "creative_id", "action", *match)
     return [
-        entry for entry in entries if isinstance(entry, dict) and all(_dig(entry, k) == v for k, v in match.items())
+        {key: value for key in fields if (value := _dig(entry, key)) is not WIRE_MISSING}
+        if isinstance(entry, dict)
+        else entry
+        for entry in entries
     ]
 
 
+def wire_entry_position(entries: list, collection: str, /, **match: Any) -> int:
+    """Return the original index of the unique wire entry matching the dotted fields."""
+    positions = _matching_entry_positions(entries, collection, match)
+    assert positions, (
+        f"no {collection} entry matching {match!r}; the wire carried: {_wire_entry_summary(entries, match)}"
+    )
+    assert len(positions) == 1, (
+        f"{match!r} matched {len(positions)} {collection} entries at {positions}, expected exactly one"
+    )
+    return positions[0]
+
+
 def _locate_entry(entries: list, collection: str, index: int | None, match: dict[str, Any]) -> dict:
-    """The one locator for a per-entry read inside a SUCCESS envelope.
+    """Read one wire entry by field match or by an explicit array index."""
+    if index is None:
+        return entries[wire_entry_position(entries, collection, **match)]
 
-    Sole implementation behind :func:`wire_entry`, :func:`wire_entry_errors` and
-    :func:`wire_advisory` —
-    two copies of the "find the row, or say what rows there were" logic is exactly
-    the duplication the canonical-helper rule exists to prevent.
-
-    Strict on every miss, and the failure NAMES THE ENTRIES ACTUALLY PRESENT: a
-    bare "no match" sends the reader to the harness, while showing what the wire
-    did carry makes an off-by-one identifier or an unexpected partial-failure row
-    obvious from the output alone.
-    """
     assert isinstance(entries, list), f"{collection!r} is not a JSON array on the wire: {entries!r}"
-
-    def _present() -> list:
-        fields = ("account_id", "buyer_ref", "creative_id", "action", *match)
-        return [
-            {key: value for key in fields if (value := _dig(entry, key)) is not WIRE_MISSING}
-            if isinstance(entry, dict)
-            else entry
-            for entry in entries
-        ]
-
-    if index is not None:
-        assert 0 <= index < len(entries), (
-            f"{collection}[{index}] is out of range — the wire carried {len(entries)} entr(y/ies): {_present()}"
-        )
-        entry = entries[index]
-    else:
-        assert match, f"wire_entry({collection!r}) needs either index= or a field to match on"
-        matched = wire_matching_entries(entries, **match)
-        assert matched, f"no {collection} entry matching {match!r}; the wire carried: {_present()}"
-        assert len(matched) == 1, f"{match!r} matched {len(matched)} {collection} entries, expected exactly one"
-        entry = matched[0]
+    assert 0 <= index < len(entries), (
+        f"{collection}[{index}] is out of range — the wire carried {len(entries)} entr(y/ies): "
+        f"{_wire_entry_summary(entries, match)}"
+    )
+    entry = entries[index]
     assert isinstance(entry, dict), f"{collection} entry is not a JSON object on the wire: {entry!r}"
     return entry
 

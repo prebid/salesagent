@@ -698,6 +698,51 @@ class TestWireEntry:
             wire_entry(_ctx(_ACCOUNTS_WIRE), "creatives", index=0)
 
 
+class TestWireEntryPosition:
+    def test_match_returns_the_original_position(self):
+        from tests.bdd.steps._outcome_helpers import wire_entry_position
+
+        entries = [
+            None,
+            {"brand": None},
+            {"brand": {"domain": "nike.com"}, "action": "failed"},
+            {"brand": {"domain": "nike.com"}, "action": "created"},
+        ]
+        assert wire_entry_position(entries, "accounts", action="created", **{"brand.domain": "nike.com"}) == 3
+
+    def test_duplicate_matches_fail(self):
+        from tests.bdd.steps._outcome_helpers import wire_entry_position
+
+        entries = [*_ACCOUNTS_WIRE["accounts"], {"account_id": "acct_adidas"}]
+        with pytest.raises(AssertionError, match="expected exactly one"):
+            wire_entry_position(entries, "accounts", account_id="acct_adidas")
+
+
+class TestQueryMediaBuysWirePackagePosition:
+    @pytest.mark.parametrize("mb_id", [None, "target-buy"])
+    def test_package_position_is_relative_to_its_buy(self, mb_id):
+        from tests.bdd.steps.domain.uc019_query_media_buys import _wire_package_position
+
+        ctx = _ctx(
+            {
+                "media_buys": [
+                    {"media_buy_id": "buy-1", "packages": [{"package_id": "pkg-1"}, {"package_id": "pkg-2"}]},
+                    {"media_buy_id": "buy-2", "packages": []},
+                    {"media_buy_id": "buy-3", "packages": [{"package_id": "pkg-3"}, {"package_id": "pkg-target"}]},
+                ]
+            }
+        )
+        ctx["media_buy_labels"] = {"target-buy": "buy-3"}
+        assert _wire_package_position(ctx, "pkg-target", mb_id=mb_id) == (2, 1)
+
+    def test_missing_package_reports_the_package_ids_present(self):
+        from tests.bdd.steps.domain.uc019_query_media_buys import _wire_package_position
+
+        ctx = _ctx({"media_buys": [{"media_buy_id": "buy-1", "packages": [{"package_id": "pkg-present"}]}]})
+        with pytest.raises(AssertionError, match="pkg-present"):
+            _wire_package_position(ctx, "pkg-missing")
+
+
 class TestWireAdvisory:
     @pytest.mark.parametrize("details", [None, [], {}])
     def test_locator_ignores_an_unrelated_advisory_without_an_identity(self, details):

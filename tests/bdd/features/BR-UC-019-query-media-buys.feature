@@ -1484,6 +1484,7 @@ Feature: BR-UC-019 Query Media Buys
 
   @T-UC-019-mixed-persisted-value-advisories @invariant @BR-RULE-294 @error @schema-v3.1
   Scenario: Mixed persisted-value advisories identify nonzero buy and package positions
+    # HAND-EDITED: Preserve local mixed-advisory coverage when compiling the upstream feature.
     Given the principal "buyer-001" owns media buy "mb-001" with packages "pkg-001" and "pkg-0010"
     And the principal "buyer-001" owns media buy "mb-002" with packages "pkg-002" and "pkg-0020"
     And package "pkg-001" package_config key paused holds the legacy JSON value "maybe"
