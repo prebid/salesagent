@@ -41,14 +41,14 @@ description, the ``deprecated`` marker and constraints such as ``min_length``.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from copy import copy
 from functools import partial
 from typing import Any, ClassVar, Self
 
 from adcp.types.base import AdCPBaseModel as LibraryAdCPBaseModel
 from pydantic import BaseModel, BeforeValidator, ModelWrapValidatorHandler, model_validator
-from pydantic_core import InitErrorDetails, ValidationError
+from pydantic_core import InitErrorDetails, PydanticCustomError, ValidationError
 
 
 class SchemaDependencies(LibraryAdCPBaseModel):
@@ -75,11 +75,26 @@ class SchemaDependencies(LibraryAdCPBaseModel):
             if needed not in sent
         )
         if absent:
-            raise ValidationError.from_exception_data(
-                cls.__name__,
-                [InitErrorDetails(type="missing", loc=(name,), input=data) for name in absent],
-            )
+            raise schema_refusal(cls.__name__, data, absent=absent)
         return model
+
+
+def schema_refusal(
+    title: str, data: Any, *, forbidden: Mapping[str, str] | None = None, absent: Iterable[str] = ()
+) -> ValidationError:
+    """The ``ValidationError`` a pin constraint the SDK does not compile is refused with.
+
+    ``forbidden`` maps each member the constraint rules out to the reason, raised with the
+    keyword ``not`` (a ``SELLER_RAISED_KEYWORDS`` key, so ``issues[]`` carries it); ``absent``
+    names each member it requires, raised as pydantic's own ``missing`` (keyword ``required``).
+    One entry per member, forbidden first, so ``issues[]`` names every offender.
+    """
+    errors = [
+        InitErrorDetails(type=PydanticCustomError("not", "{reason}", {"reason": reason}), loc=(name,), input=data)
+        for name, reason in (forbidden or {}).items()
+    ]
+    errors += [InitErrorDetails(type="missing", loc=(name,), input=data) for name in absent]
+    return ValidationError.from_exception_data(title, errors)
 
 
 _KEEP_DEFAULT: Any = object()

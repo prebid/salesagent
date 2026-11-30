@@ -24,8 +24,7 @@ from adcp.types.legacy import LegacyGetProductsResponse as LibraryGetProductsRes
 from adcp.types.legacy import LegacyPlacement as LibraryPlacement
 from adcp.types.legacy import LegacyProduct as LibraryProduct
 from adcp.types.legacy import LegacyProductFilters as LibraryFilters
-from pydantic import ConfigDict, Field, ValidationError, model_validator
-from pydantic_core import InitErrorDetails, PydanticCustomError
+from pydantic import ConfigDict, Field, model_validator
 
 from src.core.config import get_pydantic_extra_mode
 from src.core.schemas._base import (
@@ -38,7 +37,7 @@ from src.core.schemas._base import (
     SalesAgentAdcpResponse,
     SalesAgentBaseModel,
 )
-from src.core.schemas._dependencies import SchemaDependencies, as_local, narrowed_from
+from src.core.schemas._dependencies import SchemaDependencies, as_local, narrowed_from, schema_refusal
 
 # Private alias: product.py is star-imported by the package __init__, and a bare
 # `PricingOption` import here would re-export the pricing wrapper over the legacy
@@ -269,14 +268,16 @@ class GetProductsRequest(SchemaDependencies, BuyerRequest, LibraryGetProductsReq
     # media-buy/get-products-request.json's own ``dependencies``.
     _SCHEMA_DEPENDENCIES = {"catalog": ("brand",), "if_pricing_version": ("if_wholesale_feed_version",)}
 
-    #: Per mode, the companion it requires and the ones it rules out. get-products-request.json
-    #: states these in field descriptions only ("Required when buying_mode is 'brief'. Must not
-    #: be provided when buying_mode is 'wholesale' or 'refine'"; refine "Only valid when
-    #: buying_mode is 'refine'"), and get_products.mdx makes refine required in refine mode.
+    #: Per mode, the companion it requires and the members it rules out. get-products-request.json
+    #: states the companions in field descriptions only ("Required when buying_mode is 'brief'.
+    #: Must not be provided when buying_mode is 'wholesale' or 'refine'"; refine "Only valid when
+    #: buying_mode is 'refine'"), and get_products.mdx makes refine required in refine mode. The
+    #: two conditional-feed tokens are the pin's ``allOf[1]``: when either is present,
+    #: buying_mode must be wholesale.
     _MODE_COMPANIONS: ClassVar[dict[BuyingMode, tuple[str | None, tuple[str, ...]]]] = {
-        BuyingMode.brief: ("brief", ("refine",)),
+        BuyingMode.brief: ("brief", ("refine", "if_wholesale_feed_version", "if_pricing_version")),
         BuyingMode.wholesale: (None, ("brief", "refine")),
-        BuyingMode.refine: ("refine", ("brief",)),
+        BuyingMode.refine: ("refine", ("brief", "if_wholesale_feed_version", "if_pricing_version")),
     }
 
     @model_validator(mode="after")
@@ -285,27 +286,21 @@ class GetProductsRequest(SchemaDependencies, BuyerRequest, LibraryGetProductsReq
 
         A request without ``buying_mode`` is checked against nothing: the pin says a pre-v3
         request without it "SHOULD default to 'brief'", and it keeps the brief path (#2710, D1).
-        Each refusal is located on the field, so the boundary answers INVALID_REQUEST naming it.
+        A ruled-out member counts as present when the buyer sent it, null included
+        (``model_fields_set``, the presence test ``SchemaDependencies`` uses); it is refused with
+        the keyword ``not``, the required one as ``missing``, so the boundary answers
+        INVALID_REQUEST with ``issues[]`` naming each.
         """
         if self.buying_mode is None:
             return self
         required, ruled_out = self._MODE_COMPANIONS[self.buying_mode]
         mode = self.buying_mode.value
-        errors = [
-            InitErrorDetails(
-                type=PydanticCustomError(
-                    "buying_mode_companion", "not allowed when buying_mode is {mode}", {"mode": mode}
-                ),
-                loc=(name,),
-                input=mode,
-            )
-            for name in ruled_out
-            if getattr(self, name) is not None
-        ]
-        if required is not None and getattr(self, required) is None:
-            errors.append(InitErrorDetails(type="missing", loc=(required,), input=mode))
-        if errors:
-            raise ValidationError.from_exception_data(type(self).__name__, errors)
+        forbidden = {
+            name: f"not allowed when buying_mode is {mode}" for name in ruled_out if name in self.model_fields_set
+        }
+        absent = [required] if required is not None and getattr(self, required) is None else []
+        if forbidden or absent:
+            raise schema_refusal(type(self).__name__, mode, forbidden=forbidden, absent=absent)
         return self
 
     # Narrowed to the local classes, each of which carries its schema's ``dependencies`` or
@@ -322,6 +317,22 @@ class GetProductsRequest(SchemaDependencies, BuyerRequest, LibraryGetProductsReq
     required_media_buy_support: (
         Annotated[LibraryProductMediaBuySupportRequirements, as_local(ProductMediaBuySupportRequirements)] | None
     ) = narrowed_from(LibraryGetProductsRequest, "required_media_buy_support")
+
+
+def _verify_mode_companions_are_total() -> None:
+    """Refuse to import when ``_MODE_COMPANIONS`` misses a ``BuyingMode`` member.
+
+    An SDK bump that adds a mode then fails ``make quality`` here, instead of answering the
+    new mode INTERNAL_ERROR from a ``KeyError`` in ``_enforce_mode_companions``.
+    """
+    missing = set(BuyingMode) - set(GetProductsRequest._MODE_COMPANIONS)
+    if missing:
+        raise RuntimeError(
+            f"GetProductsRequest._MODE_COMPANIONS does not cover buying_mode {sorted(m.value for m in missing)}."
+        )
+
+
+_verify_mode_companions_are_total()
 
 
 class GetProductsResponse(NestedModelSerializerMixin, LibraryGetProductsResponse, SalesAgentAdcpResponse):

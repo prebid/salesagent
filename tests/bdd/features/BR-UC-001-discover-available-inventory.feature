@@ -346,6 +346,7 @@ Feature: BR-UC-001 Discover Available Inventory
     When the Buyer Agent sends a get_products request with <invalid_fields>
     Then the operation should fail with error code "INVALID_REQUEST"
     And the response error field is <field>
+    And the response error issues include keyword <keyword> for field <field>
     And the error should include "suggestion" field
     # POST-F1: System state is unchanged
     # POST-F2: Buyer knows which constraint was violated
@@ -355,7 +356,10 @@ Feature: BR-UC-001 Discover Available Inventory
     # companion rules are written in get-products-request.json's field descriptions, so a
     # request breaking one "violates schema constraints": INVALID_REQUEST in
     # enums/error-code.json (VALIDATION_ERROR is for checks "beyond schema validation").
-    # The <field> column is the member the refusal names, graded on errors[0].field.
+    # The <field> column is the member the refusal names, graded on errors[0].field, and
+    # <keyword> the issues[] entry for it: "required" for a missing companion, "not" for a
+    # ruled-out one (present when sent, null included). The if_wholesale_feed_version row is
+    # the pin's allOf[1]: that token is only valid when buying_mode is wholesale.
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json pointer=/properties/brief
 
     # LOCAL CORRECTION (mirror upstream in adcp-req): the "missing buying_mode (v3 client)" row is
@@ -364,13 +368,16 @@ Feature: BR-UC-001 Discover Available Inventory
     # and the pin says such a request SHOULD default to 'brief'. This seller does (#2710 D1).
 
     Examples:
-      | violation                              | invalid_fields                                                    | field       |
-      | brief mode without brief               | buying_mode=brief, no brief field                                 | brief       |
-      | wholesale mode with brief              | buying_mode=wholesale, brief present                              | brief       |
-      | wholesale mode with refine             | buying_mode=wholesale, refine present                             | refine      |
-      | refine mode without refine array       | buying_mode=refine, no refine array                               | refine      |
-      | refine mode with brief                 | buying_mode=refine, brief present, refine present                 | brief       |
-      | brief mode with refine                 | buying_mode=brief, brief present, refine present                  | refine      |
+      | violation                         | invalid_fields                                                      | field                     | keyword  |
+      | brief mode without brief          | buying_mode=brief, no brief field                                   | brief                     | required |
+      | wholesale mode with brief         | buying_mode=wholesale, brief present                                | brief                     | not      |
+      | wholesale mode with null brief    | buying_mode=wholesale, brief null                                   | brief                     | not      |
+      | wholesale mode with refine        | buying_mode=wholesale, refine present                               | refine                    | not      |
+      | refine mode without refine array  | buying_mode=refine, no refine array                                 | refine                    | required |
+      | refine mode with brief            | buying_mode=refine, brief present, refine present                   | brief                     | not      |
+      | refine mode with brief, no refine | buying_mode=refine, brief present, no refine array                  | brief                     | not      |
+      | brief mode with refine            | buying_mode=brief, brief present, refine present                    | refine                    | not      |
+      | brief mode with feed version      | buying_mode=brief, brief present, if_wholesale_feed_version present | if_wholesale_feed_version | not      |
 
   @T-UC-001-inv-001 @invariant @BR-RULE-001 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-001 INV-1 holds - require_auth policy with authenticated caller

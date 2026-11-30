@@ -213,39 +213,17 @@ class TestSchemaMatchesLibrary:
             GetProductsRequest(buying_mode="auction", brief="video ads")
         assert [error["loc"] for error in excinfo.value.errors()] == [("buying_mode",)]
 
-    @pytest.mark.parametrize(
-        ("request_fields", "field"),
-        [
-            ({"buying_mode": "brief"}, "brief"),
-            ({"buying_mode": "brief", "brief": "video ads", "refine": [_REFINE_ENTRY]}, "refine"),
-            ({"buying_mode": "wholesale", "brief": "video ads"}, "brief"),
-            ({"buying_mode": "wholesale", "refine": [_REFINE_ENTRY]}, "refine"),
-            ({"buying_mode": "refine"}, "refine"),
-            ({"buying_mode": "refine", "brief": "video ads", "refine": [_REFINE_ENTRY]}, "brief"),
-        ],
-        ids=[
-            "brief-without-brief",
-            "brief-with-refine",
-            "wholesale-with-brief",
-            "wholesale-with-refine",
-            "refine-without-refine",
-            "refine-with-brief",
-        ],
-    )
-    def test_get_products_request_refuses_a_companion_the_mode_rules_out(self, request_fields, field):
-        """The pin's per-mode companion rules, refused on the field that breaks them.
+    def test_get_products_request_refuses_a_companion_the_mode_rules_out(self):
+        """The per-mode companion rules exist on the DTO, refused as ``not`` on the companion.
 
-        get-products-request.json writes them in descriptions only: ``brief`` is "Required when
-        buying_mode is 'brief'. Must not be provided when buying_mode is 'wholesale' or
-        'refine'", and ``refine`` is "Only valid when buying_mode is 'refine'" (required there
-        by get_products.mdx). They apply to a mode the buyer SENT; a request without one keeps
-        the pre-v3 default (#2710, D1).
+        One case only: the full rule table is graded on the wire by UC-001 ext-d on every
+        transport (#2710).
         """
         from pydantic import ValidationError
 
         with pytest.raises(ValidationError) as excinfo:
-            GetProductsRequest(**request_fields)
-        assert [error["loc"] for error in excinfo.value.errors()] == [(field,)]
+            GetProductsRequest(buying_mode="wholesale", brief="video ads")
+        assert [(error["type"], error["loc"]) for error in excinfo.value.errors()] == [("not", ("brief",))]
 
     def test_get_products_request_brand_accepts_domain(self):
         """Verify brand (BrandReference) accepts domain field per adcp 3.6.0."""

@@ -376,7 +376,14 @@ _BUYING_MODE_ROWS: dict[str, dict[str, Any]] = {
     # ext-d: the companion rules, written in get-products-request.json's field descriptions.
     "buying_mode=brief, no brief field": {"buying_mode": "brief"},
     "buying_mode=wholesale, brief present": {"buying_mode": "wholesale", "brief": _BRIEF},
+    "buying_mode=wholesale, brief null": {"buying_mode": "wholesale", "brief": None},
     "buying_mode=wholesale, refine present": {"buying_mode": "wholesale", "refine": _REFINE},
+    "buying_mode=refine, brief present, no refine array": {"buying_mode": "refine", "brief": _BRIEF},
+    "buying_mode=brief, brief present, if_wholesale_feed_version present": {
+        "buying_mode": "brief",
+        "brief": _BRIEF,
+        "if_wholesale_feed_version": "feed-v1",
+    },
     "buying_mode=refine, no refine array": {"buying_mode": "refine"},
     "buying_mode=refine, brief present, refine present": {"buying_mode": "refine", "brief": _BRIEF, "refine": _REFINE},
     "buying_mode=brief, brief present, refine present": {"buying_mode": "brief", "brief": _BRIEF, "refine": _REFINE},
