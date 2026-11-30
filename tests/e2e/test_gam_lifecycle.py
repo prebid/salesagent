@@ -2,16 +2,14 @@
 Real GAM lifecycle E2E tests that create and manage orders via the GAM API.
 
 These tests require:
-1. Valid GAM credentials (service account) — set GAM_SERVICE_ACCOUNT_JSON or GAM_SERVICE_ACCOUNT_KEY_FILE
+1. The GAM network the suite books against, and the service account that calls it
+   (``ToolingSettings.gam_suite_network``); a test fails naming any setting that is unset
 2. PostgreSQL database — set DATABASE_URL
 
-They are gated behind @pytest.mark.requires_gam and skip when either is absent.
-
-Test network: 23341594478 (XFP sandbox property)
-Service account: @salesagenttest.iam.gserviceaccount.com
+They are gated behind @pytest.mark.requires_gam and skip when DATABASE_URL is absent.
 
 WARNING: These tests create real GAM orders. Cleanup happens in fixture teardown,
-but if the process is killed, orphaned orders may remain in the test network.
+but if the process is killed, orphaned orders may remain in the configured network.
 
 Run with:
     DATABASE_URL=postgresql://... uv run pytest tests/e2e/test_gam_lifecycle.py -v
@@ -26,11 +24,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from scripts.setup.seed_products import whole_publisher_selections
-from tests.e2e.conftest import (
-    GAM_TEST_AD_UNIT_IDS,
-    GAM_TEST_ADVERTISER_ID,
-    GAM_TEST_NETWORK_CODE,
-)
+from src.core.config import GamSuiteNetwork
 from tests.factories.principal import plaintext_token_for
 from tests.helpers.postgres_admin import drop_database
 
@@ -89,7 +83,7 @@ def _parse_database_url(url: str) -> dict:
 
 
 @pytest.fixture(scope="module")
-def gam_lifecycle_db(gam_service_account_json):
+def gam_lifecycle_db(gam_suite_network):
     """Create an isolated PostgreSQL database for GAM lifecycle tests.
 
     Requires DATABASE_URL pointing to a PostgreSQL server.
@@ -163,7 +157,7 @@ def gam_lifecycle_db(gam_service_account_json):
     _lifecycle_db_url = test_url
 
     # Seed test data
-    _seed_lifecycle_test_data()
+    _seed_lifecycle_test_data(gam_suite_network)
 
     yield unique_db_name
 
@@ -192,8 +186,8 @@ def gam_lifecycle_db(gam_service_account_json):
         pass
 
 
-def _seed_lifecycle_test_data():
-    """Seed the test database with tenant, principal, products, and inventory mappings."""
+def _seed_lifecycle_test_data(network: GamSuiteNetwork):
+    """Seed the test database with tenant, principal, products, and inventory mappings on *network*."""
     from src.core.database.database_session import get_db_session
     from src.core.database.models import (
         GAMInventory,
@@ -229,13 +223,13 @@ def _seed_lifecycle_test_data():
             principal_id="e2e_lifecycle_test",
             name="E2E Lifecycle Test Principal",
             platform_mappings={
-                "google_ad_manager": {"advertiser_id": GAM_TEST_ADVERTISER_ID},
+                "google_ad_manager": {"advertiser_id": network.advertiser_id},
             },
         )
         session.add(principal)
 
         # Create GAM inventory records for test ad units
-        for ad_unit_id in GAM_TEST_AD_UNIT_IDS:
+        for ad_unit_id in network.ad_unit_ids:
             inv = GAMInventory(
                 tenant_id=GAM_LIFECYCLE_TENANT_ID,
                 inventory_type="AD_UNIT",
@@ -265,7 +259,7 @@ def _seed_lifecycle_test_data():
                 "primary_goal_type": "LIFETIME",
                 "primary_goal_unit_type": "IMPRESSIONS",
                 "creative_placeholders": [{"width": 300, "height": 250, "expected_creative_count": 1}],
-                "targeted_ad_unit_ids": [str(ad_id) for ad_id in GAM_TEST_AD_UNIT_IDS],
+                "targeted_ad_unit_ids": list(network.ad_unit_ids),
             },
         )
         session.add(product_non_guaranteed)
@@ -289,7 +283,7 @@ def _seed_lifecycle_test_data():
                 "primary_goal_type": "LIFETIME",
                 "primary_goal_unit_type": "IMPRESSIONS",
                 "creative_placeholders": [{"width": 300, "height": 250, "expected_creative_count": 1}],
-                "targeted_ad_unit_ids": [str(ad_id) for ad_id in GAM_TEST_AD_UNIT_IDS],
+                "targeted_ad_unit_ids": list(network.ad_unit_ids),
             },
         )
         session.add(product_guaranteed)
@@ -315,7 +309,7 @@ def _seed_lifecycle_test_data():
                 "primary_goal_type": "LIFETIME",
                 "primary_goal_unit_type": "IMPRESSIONS",
                 "creative_placeholders": [{"width": 300, "height": 250, "expected_creative_count": 1}],
-                "targeted_ad_unit_ids": [str(ad_id) for ad_id in GAM_TEST_AD_UNIT_IDS],
+                "targeted_ad_unit_ids": list(network.ad_unit_ids),
             },
         )
         session.add(product_house)
@@ -324,7 +318,7 @@ def _seed_lifecycle_test_data():
 
         # Create inventory mappings for all products
         for product_id in ["gam_e2e_non_guaranteed", "gam_e2e_guaranteed", "gam_e2e_house"]:
-            for ad_unit_id in GAM_TEST_AD_UNIT_IDS:
+            for ad_unit_id in network.ad_unit_ids:
                 mapping = ProductInventoryMapping(
                     tenant_id=GAM_LIFECYCLE_TENANT_ID,
                     product_id=product_id,
@@ -342,25 +336,20 @@ def _seed_lifecycle_test_data():
 
 
 @pytest.fixture(scope="module")
-def gam_adapter(gam_lifecycle_db, gam_service_account_json):
-    """Create a GoogleAdManager adapter connected to the test network with DB access."""
+def gam_adapter(gam_lifecycle_db, gam_client_manager, gam_suite_network):
+    """A GoogleAdManager adapter on the configured network, over the config the server builds, with DB access."""
     from src.adapters.google_ad_manager import GoogleAdManager
-
-    config = {
-        "service_account_json": gam_service_account_json,
-        "network_code": GAM_TEST_NETWORK_CODE,
-    }
 
     principal = MagicMock()
     principal.tenant_id = GAM_LIFECYCLE_TENANT_ID
     principal.principal_id = "e2e_lifecycle_test"
-    principal.platform_mappings = {"gam_advertiser_id": GAM_TEST_ADVERTISER_ID}
+    principal.platform_mappings = {"gam_advertiser_id": gam_suite_network.advertiser_id}
 
     adapter = GoogleAdManager(
-        config=config,
+        config=gam_client_manager.config,
         principal=principal,
-        network_code=GAM_TEST_NETWORK_CODE,
-        advertiser_id=GAM_TEST_ADVERTISER_ID,
+        network_code=gam_suite_network.network_code,
+        advertiser_id=gam_suite_network.advertiser_id,
         tenant_id=GAM_LIFECYCLE_TENANT_ID,
         tenant_ai_config=None,
     )
@@ -409,8 +398,16 @@ def gam_order_cleanup(gam_adapter):
 
 
 def _make_create_request(product_id: str, po_number: str, delivery_type: str = "non_guaranteed"):
-    """Build a CreateMediaBuyRequest, MediaPackage, and pricing info for a given product."""
-    from src.core.schemas import CreateMediaBuyRequest, MediaPackage
+    """Build the adapter's create request, MediaPackage, and pricing info for a given product.
+
+    The buyer's request comes from ``CreateMediaBuyRequestFactory``, which builds the DTO the
+    registry binds to ``create_media_buy``, so a field the pinned schema requires (a fresh
+    ``idempotency_key``, a ``packages`` group) is never left out of a hand-written copy. The
+    adapter receives it as production hands it over: ``AdapterCreateRequest.from_buyer_request``.
+    """
+    from src.adapters.base import AdapterCreateRequest
+    from src.core.schemas import MediaPackage
+    from tests.factories import CreateMediaBuyRequestFactory, PackageRequestFactory
 
     start_time = datetime.now(UTC) + timedelta(hours=1)
     end_time = start_time + timedelta(days=7)
@@ -426,13 +423,15 @@ def _make_create_request(product_id: str, po_number: str, delivery_type: str = "
         format_ids=[],
     )
 
-    request = CreateMediaBuyRequest(
+    buyer_request = CreateMediaBuyRequestFactory.build(
         account={"account_id": "acct_test"},
         brand={"domain": "testbrand.com"},
         po_number=po_number,
         start_time=start_time,
         end_time=end_time,
+        packages=[PackageRequestFactory.payload(product_id=product_id, budget=10.0)],
     )
+    request = AdapterCreateRequest.from_buyer_request(buyer_request)
 
     # Pricing info that _create_media_buy_impl normally resolves from PricingOption DB records
     pricing_info = {
@@ -477,7 +476,7 @@ def _persist_media_buy(response, request, packages, start_time, end_time):
         session.flush()
 
         # Get platform_line_item_ids from the response
-        platform_ids = getattr(response, "_platform_line_item_ids", {})
+        platform_ids = response.platform_line_item_ids
 
         for pkg in packages:
             media_package = MediaPackageModel(
@@ -506,7 +505,7 @@ class TestGAMOrderCreation:
 
     def test_create_non_guaranteed_order(self, gam_adapter, gam_order_cleanup):
         """Non-guaranteed product with CPM creates a PRICE_PRIORITY order in GAM."""
-        from src.core.schemas import CreateMediaBuySuccess
+        from src.adapters.base import AdapterCreateResult
 
         request, packages, start_time, end_time, pricing_info = _make_create_request(
             "gam_e2e_non_guaranteed", f"E2E-NG-{uuid.uuid4().hex[:6]}"
@@ -514,7 +513,7 @@ class TestGAMOrderCreation:
 
         response = gam_adapter.create_media_buy(request, packages, start_time, end_time, pricing_info)
 
-        assert isinstance(response, CreateMediaBuySuccess), f"Expected success, got: {response}"
+        assert isinstance(response, AdapterCreateResult), f"Expected success, got: {response}"
         assert response.media_buy_id is not None, "Order ID should be set"
         assert len(response.packages) == 1
 
@@ -535,7 +534,7 @@ class TestGAMOrderCreation:
 
     def test_create_guaranteed_order(self, gam_adapter, gam_order_cleanup):
         """Guaranteed product creates a STANDARD order that needs activation approval."""
-        from src.core.schemas import CreateMediaBuySuccess
+        from src.adapters.base import AdapterCreateResult
 
         request, packages, start_time, end_time, pricing_info = _make_create_request(
             "gam_e2e_guaranteed", f"E2E-GR-{uuid.uuid4().hex[:6]}", delivery_type="guaranteed"
@@ -543,7 +542,7 @@ class TestGAMOrderCreation:
 
         response = gam_adapter.create_media_buy(request, packages, start_time, end_time, pricing_info)
 
-        assert isinstance(response, CreateMediaBuySuccess), f"Expected success, got: {response}"
+        assert isinstance(response, AdapterCreateResult), f"Expected success, got: {response}"
         assert response.media_buy_id is not None, "Order ID should be set"
 
         gam_order_cleanup.append(response.media_buy_id)
@@ -561,9 +560,9 @@ class TestGAMOrderCreation:
         for li in line_items:
             assert li["lineItemType"] == "STANDARD", f"Expected STANDARD, got {li['lineItemType']}"
 
-    def test_order_has_correct_advertiser(self, gam_adapter, gam_order_cleanup):
+    def test_order_has_correct_advertiser(self, gam_adapter, gam_order_cleanup, gam_suite_network):
         """Created orders belong to the configured advertiser."""
-        from src.core.schemas import CreateMediaBuySuccess
+        from src.adapters.base import AdapterCreateResult
 
         request, packages, start_time, end_time, pricing_info = _make_create_request(
             "gam_e2e_non_guaranteed", f"E2E-ADV-{uuid.uuid4().hex[:6]}"
@@ -571,7 +570,7 @@ class TestGAMOrderCreation:
 
         response = gam_adapter.create_media_buy(request, packages, start_time, end_time, pricing_info)
 
-        assert isinstance(response, CreateMediaBuySuccess)
+        assert isinstance(response, AdapterCreateResult)
         gam_order_cleanup.append(response.media_buy_id)
 
         # Verify advertiser via direct GAM API
@@ -584,7 +583,7 @@ class TestGAMOrderCreation:
 
         assert "results" in result and len(result["results"]) > 0
         order = result["results"][0]
-        assert str(order["advertiserId"]) == GAM_TEST_ADVERTISER_ID
+        assert str(order["advertiserId"]) == gam_suite_network.advertiser_id
 
 
 @pytest.mark.requires_gam
@@ -597,14 +596,14 @@ class TestGAMLifecycle:
         Mirrors manual script's pause step in test_lifecycle_archive_order.
         Uses adapter's update_media_buy which requires DB persistence.
         """
-        from src.core.schemas import CreateMediaBuySuccess, UpdateMediaBuySuccess
+        from src.adapters.base import AdapterCreateResult, AdapterUpdateResult
 
         request, packages, start_time, end_time, pricing_info = _make_create_request(
             "gam_e2e_non_guaranteed", f"E2E-PAUSE-{uuid.uuid4().hex[:6]}"
         )
 
         response = gam_adapter.create_media_buy(request, packages, start_time, end_time, pricing_info)
-        assert isinstance(response, CreateMediaBuySuccess)
+        assert isinstance(response, AdapterCreateResult)
         order_id = response.media_buy_id
         gam_order_cleanup.append(order_id)
 
@@ -620,7 +619,7 @@ class TestGAMLifecycle:
             today=datetime.now(UTC),
         )
 
-        assert isinstance(pause_response, UpdateMediaBuySuccess), f"Expected success, got: {pause_response}"
+        assert isinstance(pause_response, AdapterUpdateResult), f"Expected success, got: {pause_response}"
 
     def test_pause_then_archive_order(self, gam_adapter, gam_order_cleanup):
         """Can create, pause, and archive a HOUSE order.
@@ -629,14 +628,14 @@ class TestGAMLifecycle:
         """
         from googleads import ad_manager as gam_module
 
-        from src.core.schemas import CreateMediaBuySuccess, UpdateMediaBuySuccess
+        from src.adapters.base import AdapterCreateResult, AdapterUpdateResult
 
         request, packages, start_time, end_time, pricing_info = _make_create_request(
             "gam_e2e_house", f"E2E-ARCH-{uuid.uuid4().hex[:6]}"
         )
 
         response = gam_adapter.create_media_buy(request, packages, start_time, end_time, pricing_info)
-        assert isinstance(response, CreateMediaBuySuccess)
+        assert isinstance(response, AdapterCreateResult)
         assert response.media_buy_id is not None
         order_id = response.media_buy_id
 
@@ -651,7 +650,7 @@ class TestGAMLifecycle:
             budget=None,
             today=datetime.now(UTC),
         )
-        assert isinstance(pause_response, UpdateMediaBuySuccess), f"Pause should succeed, got: {pause_response}"
+        assert isinstance(pause_response, AdapterUpdateResult), f"Pause should succeed, got: {pause_response}"
 
         # Step 2: Archive the order via direct GAM API
         # (adapter's archive_order has the .get() zeep bug — )
@@ -674,14 +673,14 @@ class TestGAMLifecycle:
 
     def test_activate_guaranteed_requires_workflow(self, gam_adapter, gam_order_cleanup):
         """activate_order on a guaranteed order creates a workflow step instead of direct activation."""
-        from src.core.schemas import CreateMediaBuySuccess, UpdateMediaBuySuccess
+        from src.adapters.base import AdapterCreateResult, AdapterUpdateResult
 
         request, packages, start_time, end_time, pricing_info = _make_create_request(
             "gam_e2e_guaranteed", f"E2E-ACT-{uuid.uuid4().hex[:6]}", delivery_type="guaranteed"
         )
 
         create_response = gam_adapter.create_media_buy(request, packages, start_time, end_time, pricing_info)
-        assert isinstance(create_response, CreateMediaBuySuccess)
+        assert isinstance(create_response, AdapterCreateResult)
         order_id = create_response.media_buy_id
         gam_order_cleanup.append(order_id)
 
@@ -694,13 +693,17 @@ class TestGAMLifecycle:
             today=datetime.now(UTC),
         )
 
-        # For guaranteed orders, activate_order should create a workflow step
-        # (either success with workflow_step_id, or error about guaranteed items)
-        if isinstance(update_response, UpdateMediaBuySuccess):
-            # Success path: workflow step created for activation approval
-            assert update_response.workflow_step_id is not None, "Guaranteed activation should produce a workflow step"
-        else:
-            # Error path: activation blocked because of guaranteed items
-            assert any("guaranteed" in str(e.message).lower() for e in update_response.errors), (
-                f"Error should mention guaranteed items: {update_response.errors}"
-            )
+        # A guaranteed order is not activated directly: the adapter opens an activation
+        # approval step mapped to the order and reports no package as changed. It raises
+        # AdCPActivationWorkflowError when it cannot record the step.
+        assert update_response == AdapterUpdateResult(media_buy_id=order_id, affected_packages=[])
+
+        from src.core.database.repositories.uow import WorkflowUoW
+
+        with WorkflowUoW(GAM_LIFECYCLE_TENANT_ID) as uow:
+            assert uow.workflows is not None
+            mapping = uow.workflows.get_latest_mapping_for_object("media_buy", order_id)
+            assert mapping is not None, "Guaranteed activation should open a workflow step for the order"
+            step = uow.workflows.get_step_by_id(mapping.step_id)
+            assert step is not None
+            assert (step.tool_name, mapping.action) == ("activate_gam_order", "activate")
