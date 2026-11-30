@@ -18,14 +18,6 @@ from urllib.parse import urlparse
 import httpx
 import pytest
 
-_LOG_DUMP_SERVICES: Final[tuple[str, ...]] = (
-    "postgres",
-    "creative-pg",
-    "creative-agent",
-    "adcp-server",
-    "proxy",
-)
-
 # Public SSOT — imported by ``tests.e2e.conftest`` (fixture + wrapper must share).
 DEFAULT_E2E_COMPOSE_FILES: Final[tuple[str, ...]] = (
     "docker-compose.e2e.yml",
@@ -46,6 +38,7 @@ class E2EPorts(TypedDict, total=False):
     mcp: int
     postgres: int
     creative_agent: int
+    tls: int
 
 
 class E2EService(NamedTuple):
@@ -63,6 +56,14 @@ CREATIVE_AGENT: Final = E2EService(
     "creative-agent", "creative_agent", "creative-agent", 8080, "/api/creative-agent/health"
 )
 SERVER: Final = E2EService("adcp_health", "mcp", "proxy", 8000, "/health")
+
+_LOG_DUMP_SERVICES: Final[tuple[str, ...]] = (
+    POSTGRES.compose_name,
+    "creative-pg",
+    CREATIVE_AGENT.compose_name,
+    "adcp-server",
+    SERVER.compose_name,
+)
 
 
 class UnpublishedPortError(ValueError):
@@ -99,24 +100,25 @@ def e2e_db_url_build(*, host: str = "localhost", port: int = POSTGRES.container_
     return f"postgresql://{_DEFAULT_DB_USER}:{_DEFAULT_DB_PASSWORD}@{_http_authority(host, port)}/{_DEFAULT_DB_NAME}"
 
 
-def _service_address(service: E2EService, *, host: str, published_port: int | None) -> tuple[str, int]:
+def _service_address(service: E2EService, *, host: str, ports: E2EPorts) -> tuple[str, int]:
     """Choose a Compose address in-network or the published address on the host."""
     if e2e_in_network(host):
         return service.compose_name, service.container_port
+    published_port = ports.get(service.port_key)
     if published_port is None:
         raise UnpublishedPortError(f"{service.compose_name} requires a published port on the host")
     return host, published_port
 
 
-def e2e_service_url(service: E2EService, *, host: str, published_port: int | None) -> str:
+def e2e_service_url(service: E2EService, *, host: str, ports: E2EPorts) -> str:
     """Resolve one HTTP service URL for probes and fixture consumers."""
-    address, port = _service_address(service, host=host, published_port=published_port)
+    address, port = _service_address(service, host=host, ports=ports)
     return f"http://{_http_authority(address, port)}"
 
 
-def resolve_e2e_db(*, host: str, published_port: int | None) -> E2EDatabase:
+def resolve_e2e_db(*, host: str, ports: E2EPorts) -> E2EDatabase:
     """Resolve the E2E endpoint, independently of a suite's DATABASE_URL."""
-    fallback_host, fallback_port = _service_address(POSTGRES, host=host, published_port=published_port)
+    fallback_host, fallback_port = _service_address(POSTGRES, host=host, ports=ports)
     url = os.getenv("E2E_DATABASE_URL") or e2e_db_url_build(host=fallback_host, port=fallback_port)
     parsed = urlparse(url)
     return E2EDatabase(
@@ -246,7 +248,7 @@ def _http_ok(url: str, *, timeout_s: float = 2.0) -> bool:
         with httpx.Client() as client:
             resp = client.get(url, timeout=timeout_s)
             return resp.status_code == 200
-    except (httpx.HTTPError, httpx.InvalidURL):
+    except httpx.HTTPError:
         return False
 
 
@@ -255,7 +257,7 @@ def _probe_postgres(
     ports: E2EPorts,
     host: str,
 ) -> bool:
-    connection = resolve_e2e_db(host=host, published_port=ports.get(POSTGRES.port_key))
+    connection = resolve_e2e_db(host=host, ports=ports)
     return _tcp_open(connection.host, connection.port)
 
 
@@ -263,9 +265,7 @@ def _http_probe(service: E2EService) -> _Probe:
     """Bind a service's health endpoint to the shared HTTP probe operation."""
 
     def probe(*, ports: E2EPorts, host: str) -> bool:
-        return _http_ok(
-            e2e_service_url(service, host=host, published_port=ports.get(service.port_key)) + service.health_path
-        )
+        return _http_ok(e2e_service_url(service, host=host, ports=ports) + service.health_path)
 
     return probe
 

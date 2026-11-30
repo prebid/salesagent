@@ -12,6 +12,7 @@ import socket
 import subprocess
 from collections import Counter
 
+import httpx
 import psycopg2
 import pytest
 
@@ -93,6 +94,13 @@ def test_postgres_failure_prevents_later_probes(readiness, local_origin, closed_
     assert creative_agent.hits == 0
     assert local_origin.hits == 0
     assert capsys.readouterr().out.count("Dumping compose logs") == 1
+    assert [command[-1] for command in compose if "logs" in command] == [
+        "postgres",
+        "creative-pg",
+        "creative-agent",
+        "adcp-server",
+        "proxy",
+    ]
 
 
 def test_explicit_database_override_is_the_endpoint_that_must_be_ready(
@@ -117,13 +125,18 @@ def test_malformed_database_port_is_not_a_missing_published_port(
     assert compose == []
 
 
+def test_malformed_http_readiness_url_propagates(readiness):
+    with pytest.raises(httpx.InvalidURL):
+        readiness._http_ok("http://::1:8092/health")
+
+
 @pytest.mark.parametrize(
     "host, expected_host, expected_port",
     [("127.0.0.1", "127.0.0.1", 5456), ("::1", "::1", 5456), ("proxy", "postgres", 5432)],
 )
 def test_suite_database_cannot_override_the_e2e_endpoint(readiness, monkeypatch, host, expected_host, expected_port):
     monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@suite-db:5434/test")
-    database = readiness.resolve_e2e_db(host=host, published_port=5456)
+    database = readiness.resolve_e2e_db(host=host, ports=readiness.E2EPorts(postgres=5456))
     assert (database.host, database.port, database.dbname) == (expected_host, expected_port, "adcp")
 
 
@@ -190,7 +203,7 @@ def test_db_url_fallback_reads_each_setting_once(readiness, monkeypatch):
     monkeypatch.delenv("E2E_DATABASE_URL", raising=False)
     monkeypatch.delenv("DATABASE_URL", raising=False)
     reads = _count_env_reads(monkeypatch)
-    assert readiness.resolve_e2e_db(host="::1", published_port=5456).url == (
+    assert readiness.resolve_e2e_db(host="::1", ports=readiness.E2EPorts(postgres=5456)).url == (
         "postgresql://adcp_user:secure_password_change_me@[::1]:5456/adcp"
     )
     assert reads == {"E2E_DATABASE_URL": 1}
@@ -200,22 +213,23 @@ def test_db_url_precedence_and_fallback_match(readiness, monkeypatch):
     url = "postgresql://u:p@e2e-db:5433/adcp?sslmode=require"
     monkeypatch.setenv("E2E_DATABASE_URL", url)
     monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@suite-db:5434/test")
-    assert readiness.resolve_e2e_db(host="localhost", published_port=5456) == (url, "e2e-db", 5433, "u", "p", "adcp")
+    ports = readiness.E2EPorts(postgres=5456)
+    assert readiness.resolve_e2e_db(host="localhost", ports=ports) == (url, "e2e-db", 5433, "u", "p", "adcp")
     monkeypatch.delenv("E2E_DATABASE_URL")
-    assert readiness.resolve_e2e_db(host="localhost", published_port=5456)[1:] == (
+    assert readiness.resolve_e2e_db(host="localhost", ports=ports)[1:] == (
         "localhost",
         5456,
         "adcp_user",
         "secure_password_change_me",
         "adcp",
     )
-    assert readiness.resolve_e2e_db(host="localhost", published_port=5456).url.endswith("@localhost:5456/adcp")
+    assert readiness.resolve_e2e_db(host="localhost", ports=ports).url.endswith("@localhost:5456/adcp")
 
 
 def test_db_record_fills_missing_url_fields_without_rewriting_dsn(readiness, monkeypatch):
     url = "postgresql:///?sslmode=require"
     monkeypatch.setenv("E2E_DATABASE_URL", url)
-    assert readiness.resolve_e2e_db(host="::1", published_port=5456) == (
+    assert readiness.resolve_e2e_db(host="::1", ports=readiness.E2EPorts(postgres=5456)) == (
         url,
         "::1",
         5456,
@@ -356,13 +370,18 @@ def test_compose_selection_preserves_exec_and_teardown_flags(readiness, monkeypa
     assert readiness.compose_down_argv() == [*expected, "-f", "docker-compose.e2e.yml", "down", "-v"]
 
 
-@pytest.mark.parametrize("host, expected", [("::1", "http://[::1]:8092"), ("proxy", "http://proxy:8000")])
-def test_live_server_urls_use_the_resolved_service_address(monkeypatch, host, expected):
+@pytest.mark.parametrize(
+    "host, server_url, db_authority",
+    [("::1", "http://[::1]:8092", "[::1]:5435"), ("proxy", "http://proxy:8000", "postgres:5432")],
+)
+def test_live_server_urls_use_the_resolved_service_address(readiness, monkeypatch, host, server_url, db_authority):
     from tests.e2e import conftest
 
     monkeypatch.setenv("ADCP_TEST_HOST", host)
+    monkeypatch.setenv("ADCP_TLS_HOST", "agent.localhost")
     monkeypatch.delenv("E2E_TLS_BASE_URL", raising=False)
-    urls = conftest.live_server.__wrapped__(
-        {"mcp_port": 8092, "a2a_port": 8092, "admin_port": 8092, "postgres_port": 5435}
-    )
-    assert {key: urls[key] for key in ("mcp", "a2a", "admin")} == dict.fromkeys(("mcp", "a2a", "admin"), expected)
+    ports = readiness.E2EPorts(mcp=8092, postgres=5435, creative_agent=8091, tls=8443)
+    urls = conftest.live_server.__wrapped__(ports)
+    assert {key: urls[key] for key in ("mcp", "a2a", "admin")} == dict.fromkeys(("mcp", "a2a", "admin"), server_url)
+    assert urls["postgres"].endswith(f"@{db_authority}/adcp")
+    assert urls["tls"] == "https://agent.localhost:8443"

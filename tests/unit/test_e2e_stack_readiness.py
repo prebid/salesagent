@@ -33,5 +33,8 @@ def test_topology_depends_on_the_address(readiness, host, expected):
     ],
 )
 def test_http_service_url_resolves_the_topology(readiness, host, published_port, expected):
+    ports = readiness.E2EPorts(mcp=8091, postgres=5456)
+    if published_port is not None:
+        ports["creative_agent"] = published_port
     with pytest.raises(readiness.UnpublishedPortError) if expected is None else nullcontext():
-        assert readiness.e2e_service_url(readiness.CREATIVE_AGENT, host=host, published_port=published_port) == expected
+        assert readiness.e2e_service_url(readiness.CREATIVE_AGENT, host=host, ports=ports) == expected

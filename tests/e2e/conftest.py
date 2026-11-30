@@ -230,8 +230,6 @@ def docker_services_e2e(request):
         # Get ports from environment (set by run_all_tests.sh)
         # All services (MCP, A2A, Admin) run on a single port in the unified FastAPI process
         mcp_port = int(os.getenv("ADCP_SALES_PORT", "8092"))
-        a2a_port = mcp_port  # A2A is on same port as MCP (unified FastAPI process)
-        admin_port = mcp_port  # Admin is on same port as MCP (unified FastAPI process)
         postgres_port = int(os.getenv("POSTGRES_PORT", "5435"))
         creative_agent_port = int(os.getenv("E2E_CREATIVE_AGENT_PORT", "8091"))
         # The TLS listener is OPTIONAL here: in-network it has no host port at
@@ -267,8 +265,6 @@ def docker_services_e2e(request):
         # Use environment variable ports if set, otherwise allocate dynamic ports
         # All services run on a single port (unified FastAPI process)
         mcp_port = resolve_env_port("ADCP_SALES_PORT", 20000, 25000)
-        a2a_port = mcp_port  # A2A is on same port as MCP (unified FastAPI process)
-        admin_port = mcp_port  # Admin is on same port as MCP (unified FastAPI process)
         postgres_port = resolve_env_port("POSTGRES_PORT", 25000, 30000)
         # The TLS listener gets a DYNAMIC port like the other two, never a
         # hardcoded 8443: several stacks run concurrently on one box and a fixed
@@ -350,8 +346,11 @@ def docker_services_e2e(request):
         subprocess.run([*compose_base, "up", "-d"], check=True, env=env)
 
     # The reuse and standalone paths converge before any seeding or test runs.
+    ports = E2EPorts(mcp=mcp_port, postgres=postgres_port, creative_agent=creative_agent_port)
+    if tls_port is not None:
+        ports["tls"] = tls_port
     wait_for_e2e_stack(
-        ports=E2EPorts(mcp=mcp_port, postgres=postgres_port, creative_agent=creative_agent_port),
+        ports=ports,
         host=e2e_host(),
         timeout_s=60.0 if use_existing_services else 120.0,
     )
@@ -359,7 +358,7 @@ def docker_services_e2e(request):
     # Initialize CI test data now that services are healthy
     print("📦 Initializing CI test data (products, principals, etc.)...")
 
-    database = resolve_e2e_db(host=e2e_host(), published_port=postgres_port)
+    database = resolve_e2e_db(host=e2e_host(), ports=ports)
 
     # Setup environment for init script - reuse existing env if available, else create minimal
     init_env = os.environ.copy()
@@ -399,7 +398,7 @@ def docker_services_e2e(request):
     # The MCP server started with an empty database, created connection pool with stale transactions.
     # After init_database_ci.py populates data, we need to flush those connections.
     print("🔄 Resetting MCP server database connection pool...")
-    server_url = e2e_service_url(SERVER, host=e2e_host(), published_port=mcp_port)
+    server_url = e2e_service_url(SERVER, host=e2e_host(), ports=ports)
     try:
         reset_response = requests.post(server_url + "/_internal/reset-db-pool", timeout=5)
         if reset_response.status_code == 200:
@@ -487,14 +486,7 @@ def docker_services_e2e(request):
     except Exception as e:
         print(f"   ⚠️  Warning: Database verification failed: {e}")
 
-    # Yield port information for use by other fixtures
-    yield {
-        "mcp_port": mcp_port,
-        "a2a_port": a2a_port,
-        "admin_port": admin_port,
-        "postgres_port": postgres_port,
-        "tls_port": tls_port,
-    }
+    yield ports
 
     # Cleanup Docker resources (unless --skip-docker was used, meaning services are external)
     if not use_existing_services:
@@ -520,15 +512,15 @@ def docker_services_e2e(request):
 
 
 @pytest.fixture
-def live_server(docker_services_e2e):
+def live_server(docker_services_e2e: E2EPorts):
     """Provide URLs for live services with dynamically allocated ports."""
     # Get dynamically allocated ports from docker_services_e2e fixture
     ports = docker_services_e2e
 
     host = e2e_host()
     # The URL and direct-connection parameters share the readiness resolver.
-    database = resolve_e2e_db(host=host, published_port=ports["postgres_port"])
-    server_url = e2e_service_url(SERVER, host=host, published_port=ports["mcp_port"])
+    database = resolve_e2e_db(host=host, ports=ports)
+    server_url = e2e_service_url(SERVER, host=host, ports=ports)
     urls = {
         **dict.fromkeys(("mcp", "a2a", "admin"), server_url),
         "postgres": database.url,
@@ -545,7 +537,7 @@ def live_server(docker_services_e2e):
     # a dotted host — and it is present only when the stack actually publishes
     # one. Tests that need it say so and fail when it is missing; none silently
     # fall back to the plaintext key.
-    if tls_url := e2e_tls_base_url(ports.get("tls_port")):
+    if tls_url := e2e_tls_base_url(ports.get("tls")):
         urls["tls"] = tls_url
     return urls
 
