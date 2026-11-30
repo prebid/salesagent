@@ -131,7 +131,8 @@ def render(app: Flask) -> str:
     return "\n".join(lines)
 
 
-def _table_rows(page: str) -> set[str]:
+def table_rows(page: str) -> set[str]:
+    """The route rows of *page* — the one selector the page and its freshness report share."""
     return {line for line in page.splitlines() if line.startswith("| `")}
 
 
@@ -142,7 +143,7 @@ def stale_report(committed: str, expected: str, page: Path) -> str:
     """
     if committed == expected:
         return ""
-    have, want = _table_rows(committed), _table_rows(expected)
+    have, want = table_rows(committed), table_rows(expected)
     lines = [f"{page} is stale. Run: {REGENERATE}"]
     lines += [f"  not in the page: {row}" for row in sorted(want - have)]
     lines += [f"  not in the app:  {row}" for row in sorted(have - want)]

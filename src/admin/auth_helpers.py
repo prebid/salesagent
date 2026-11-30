@@ -120,7 +120,7 @@ def require_api_key_auth(*, setting: str, config_key: str, header: str) -> Any:
         header: HTTP header name to read the key from
     """
     check = ApiKeyCheck(setting=setting, config_key=config_key, header=header)
-    env_var = setting.upper()
+    env_var = check.setting.upper()
 
     def decorator(f: Any) -> Any:
         @wraps(f)
@@ -132,11 +132,11 @@ def require_api_key_auth(*, setting: str, config_key: str, header: str) -> Any:
 
             configured: str | None = getattr(get_settings().auth, check.setting)
             if not api_key_is_configured(configured, check.config_key):
-                logger.error(f"API key not configured (setting: {env_var}, db: {config_key})")
+                logger.error(f"API key not configured (setting: {env_var}, db: {check.config_key})")
                 return jsonify({"error": f"API not configured. Set {env_var} environment variable."}), 503
 
             if not api_key_matches(api_key, configured, check.config_key):
-                logger.warning(f"Invalid API key attempted (header: {header})")
+                logger.warning(f"Invalid API key attempted (header: {check.header})")
                 return jsonify({"error": "Invalid API key"}), 401
 
             return f(*args, **kwargs)

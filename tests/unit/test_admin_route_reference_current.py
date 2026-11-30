@@ -15,17 +15,13 @@ import pytest
 from flask import Flask
 
 import scripts.generate_admin_route_reference as generator
-from scripts.generate_admin_route_reference import PAGE, REGENERATE, check, main, render, stale_report
+from scripts.generate_admin_route_reference import PAGE, REGENERATE, check, main, render, stale_report, table_rows
 from tests.helpers.admin_session import admin_test_app
 
 
 @pytest.fixture(scope="module")
 def app() -> Flask:
     return admin_test_app()
-
-
-def _rows(page: str) -> list[str]:
-    return [line for line in page.splitlines() if line.startswith("| `")]
 
 
 def test_admin_route_reference_matches_the_admin_app(app: Flask) -> None:
@@ -54,7 +50,7 @@ def test_the_report_names_each_row_missing_from_the_page_and_each_row_not_in_the
 def test_a_missing_page_reports_every_row(app: Flask, tmp_path: Path) -> None:
     report = check(app, tmp_path / "missing.md")
 
-    assert report.splitlines()[1:] == [f"  not in the page: {row}" for row in sorted(_rows(render(app)))]
+    assert report.splitlines()[1:] == [f"  not in the page: {row}" for row in sorted(table_rows(render(app)))]
 
 
 def test_check_exits_1_and_names_the_row_the_page_lacks(
@@ -62,7 +58,7 @@ def test_check_exits_1_and_names_the_row_the_page_lacks(
 ) -> None:
     monkeypatch.setattr(generator, "create_app", lambda: app)
     current = render(app)
-    row = _rows(current)[0]
+    row = sorted(table_rows(current))[0]
     page = tmp_path / "stale.md"
     page.write_text(current.replace(row + "\n", ""), encoding="utf-8")
 
