@@ -61,7 +61,10 @@ def test_replacing_the_key_replaces_the_email():
     assert config.gam_service_account_email == "other@p.iam.gserviceaccount.com"
 
 
-@pytest.mark.parametrize("stored", ['{"type": "service_account"}', '{"client_email": ""}', "[1]", "not json"])
+@pytest.mark.parametrize(
+    "stored",
+    ['{"type": "service_account"}', '{"client_email": ""}', '{"client_email": "   "}', "[1]", "not json"],
+)
 def test_a_key_without_a_usable_client_email_stores_no_email(stored):
     config = _config()
     config.gam_service_account_email = CLIENT_EMAIL
@@ -84,6 +87,17 @@ def test_a_complete_key_is_accepted():
 def test_a_key_with_an_empty_or_non_string_client_email_is_refused(client_email):
     with pytest.raises(InvalidFormInput) as refused:
         validate_gam_config(_service_account_form(_key(client_email=client_email)))
+
+    assert [issue.field for issue in refused.value.issues] == ["service_account_json"]
+    assert "client_email" in refused.value.issues[0].text
+
+
+def test_a_client_email_longer_than_the_column_is_refused():
+    # gam_service_account_email is String(255): refuse an over-long address here with a 400
+    # rather than let the setter store it and the commit fail with a 500.
+    long_email = "a" * 250 + "@ex.iam.gserviceaccount.com"
+    with pytest.raises(InvalidFormInput) as refused:
+        validate_gam_config(_service_account_form(_key(client_email=long_email)))
 
     assert [issue.field for issue in refused.value.issues] == ["service_account_json"]
     assert "client_email" in refused.value.issues[0].text
