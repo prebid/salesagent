@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Mapping
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, fields
+from enum import Enum
 from functools import wraps
-from typing import TYPE_CHECKING, Literal, NamedTuple, NoReturn, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, NoReturn, TypeVar
 from urllib.parse import unquote
 
 from flask import abort, g, has_request_context, jsonify, make_response, redirect, request, session, url_for
@@ -268,8 +271,108 @@ def _cache_admin_status(email, is_admin):
         pass
 
 
+def qualified_name(function: Callable[..., Any]) -> str:
+    """*function*'s module and qualified name, read from the function itself, so a rename changes it."""
+    return f"{function.__module__}.{function.__qualname__}"
+
+
+def code_text(value: object) -> str:
+    """*value* as code spells it: an ``Enum`` member as ``Type.NAME``, anything else as its ``repr``."""
+    return f"{type(value).__name__}.{value.name}" if isinstance(value, Enum) else repr(value)
+
+
+def wrapper_chain(view: Callable[..., Any]) -> Iterator[Callable[..., Any]]:
+    """The view and each function it wraps, outermost first (the ``functools.wraps`` ``__wrapped__`` links).
+
+    For a reader that needs every link; ``inspect.unwrap`` gives the innermost function alone.
+    """
+    current: Any = view
+    while current is not None:
+        yield current
+        current = getattr(current, "__wrapped__", None)
+
+
+def mark_wrapper[F: Callable[..., Any]](wrapper: F, attribute: str, value: object) -> F:
+    """Set *value* under *attribute* on *wrapper*, the function a decorator returns, and return it.
+
+    ``functools.wraps`` copies the mark to every outer wrapper, as it copies the
+    ``csrf_exempt`` mark, so :func:`recorded_marks` finds it whatever wraps the view.
+    """
+    setattr(wrapper, attribute, value)
+    return wrapper
+
+
+def recorded_marks(view: Callable[..., Any], attribute: str) -> tuple[Any, ...]:
+    """Each distinct value the decorators on *view* set under *attribute* (:func:`mark_wrapper`), outermost first.
+
+    ``functools.wraps`` copies a mark to every wrapper outside the one it was set on, so the
+    chain repeats a value; each is kept once.
+    """
+    return tuple(
+        dict.fromkeys(value for link in wrapper_chain(view) if (value := getattr(link, attribute, None)) is not None)
+    )
+
+
+#: The attribute :func:`attach_access_check` sets on the wrapper an access decorator returns.
+#: Only :func:`access_checks` reads it; nothing on the request path does.
+_ACCESS_CHECK_ATTRIBUTE = "access_check"
+
+
+@dataclass(frozen=True)
+class AccessCheck(ABC):
+    """What an access decorator checks, recorded on the wrapper it returns.
+
+    A subclass's fields are its decorator's arguments, and the wrapper enforces from those
+    fields, so the record is the check the route runs.
+    """
+
+    @property
+    @abstractmethod
+    def guard(self) -> Callable[..., Any]:
+        """The decorator that records and enforces this check."""
+
+    @property
+    def label(self) -> str:
+        """The decorator's module and name, then its arguments, as code spells them."""
+        arguments = ", ".join(f"{field.name}={code_text(getattr(self, field.name))}" for field in fields(self))
+        return f"{qualified_name(self.guard)}({arguments})"
+
+
+@dataclass(frozen=True)
+class SessionCheck(AccessCheck):
+    """:func:`require_auth`: a signed-in session, and a super admin when *admin_only*."""
+
+    admin_only: bool
+
+    @property
+    def guard(self) -> Callable[..., Any]:
+        return require_auth
+
+
+@dataclass(frozen=True)
+class TenantAccessCheck(AccessCheck):
+    """:func:`require_tenant_access`: :func:`tenant_access` grants a request that needs *role*."""
+
+    role: UserRole
+
+    @property
+    def guard(self) -> Callable[..., Any]:
+        return require_tenant_access
+
+
+def attach_access_check[F: Callable[..., Any]](wrapper: F, check: AccessCheck) -> F:
+    """Record *check* on *wrapper*, the function an access decorator returns, and return it."""
+    return mark_wrapper(wrapper, _ACCESS_CHECK_ATTRIBUTE, check)
+
+
+def access_checks(view: Callable[..., Any]) -> tuple[AccessCheck, ...]:
+    """The access checks the decorators on *view* recorded, outermost first, each once."""
+    return recorded_marks(view, _ACCESS_CHECK_ATTRIBUTE)
+
+
 def require_auth(admin_only=False):
     """Decorator to require authentication for routes."""
+    check = SessionCheck(admin_only=admin_only)
 
     def decorator(f):
         @wraps(f)
@@ -287,7 +390,7 @@ def require_auth(admin_only=False):
             email = session_caller_email()
 
             # Check admin requirement
-            if admin_only and not is_super_admin(email):
+            if check.admin_only and not is_super_admin(email):
                 abort(403)
 
             # A tenant-scoped session acts only on its own tenant, here as in require_tenant_access.
@@ -296,7 +399,7 @@ def require_auth(admin_only=False):
 
             return f(*args, **kwargs)
 
-        return decorated_function
+        return attach_access_check(decorated_function, check)
 
     return decorator
 
@@ -333,17 +436,21 @@ def _setup_session_reaches(tenant_id: str) -> bool:
     return session.get("test_tenant_id") == tenant_id or session.get("test_user_role") == "super_admin"
 
 
+#: The least role any write needs: a request whose method is outside ``SAFE_METHODS``.
+WRITE_MINIMUM_ROLE = UserRole.MANAGER
+
+
 def role_permits(role: str, method: str, *, minimum: UserRole = UserRole.VIEWER) -> bool:
     """Whether a tenant user with *role* may make a *method* request to a route that needs *minimum*.
 
-    Any write (a method outside ``SAFE_METHODS``) needs at least ``manager``; a route
-    can ask for more with *minimum* (``admin`` for managing users, sign-in and the tenant
+    Any write (a method outside ``SAFE_METHODS``) needs at least :data:`WRITE_MINIMUM_ROLE`; a
+    route can ask for more with *minimum* (``admin`` for managing users, sign-in and the tenant
     itself). A role this code does not know ranks as ``viewer``, so it is read-only.
     """
     ranks = list(UserRole)
     held = UserRole(role) if role in UserRole else UserRole.VIEWER
     needed = (
-        ranks.index(minimum) if method in SAFE_METHODS else max(ranks.index(minimum), ranks.index(UserRole.MANAGER))
+        ranks.index(minimum) if method in SAFE_METHODS else max(ranks.index(minimum), ranks.index(WRITE_MINIMUM_ROLE))
     )
     return ranks.index(held) >= needed
 
@@ -501,19 +608,16 @@ def require_tenant_access(*, role: UserRole = UserRole.VIEWER):
     caller reads (:func:`caller_reads_json`): JSON, or for a browser the login redirect or
     the HTML page. The decision is :func:`tenant_access`.
     """
+    check = TenantAccessCheck(role=role)
 
     def decorator(f):
         @wraps(f)
         def decorated_function(tenant_id, *args, **kwargs):
-            if (refusal := tenant_access_refusal(tenant_id, role=role)) is not None:
+            if (refusal := tenant_access_refusal(tenant_id, role=check.role)) is not None:
                 return refusal
             return f(tenant_id, *args, **kwargs)
 
-        # The least role, read by tests/integration/test_admin_role_enforcement.py to list the
-        # admin-only routes. ``functools.wraps`` copies the attribute onto any decorator
-        # stacked outside this one.
-        decorated_function.__dict__["tenant_access_role"] = role
-        return decorated_function
+        return attach_access_check(decorated_function, check)
 
     return decorator
 
