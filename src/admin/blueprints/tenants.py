@@ -295,11 +295,9 @@ def tenant_settings(tenant_id, section=None):
         stmt = select(CurrencyLimit).filter_by(tenant_id=tenant_id).order_by(CurrencyLimit.currency_code)
         currency_limits = db_session.scalars(stmt).all()
 
-        # Whether each AI feature can run for this seller, as the feature itself decides:
-        # policy checks only on the seller's own credential, ranking and review with the
-        # platform's as fallback (src/services/ai/factory.py).
+        # Whether ranking and review can run for this seller, with the platform's credential
+        # as fallback (src/services/ai/factory.py). The Policy page asks the same of policy checks.
         ai_enabled = tenant_ai_enabled(tenant)
-        seller_ai_enabled = tenant_ai_enabled(tenant, platform_fallback=False)
 
         # Get AI configuration for template
         ai_config = tenant.ai_config or {}
@@ -318,7 +316,6 @@ def tenant_settings(tenant_id, section=None):
             "tenant_settings.html",
             tenant=tenant,
             ai_enabled=ai_enabled,
-            seller_ai_enabled=seller_ai_enabled,
             current_provider=current_provider,
             current_model=current_model,
             tenant_id=tenant_id,
@@ -360,6 +357,7 @@ def tenant_settings(tenant_id, section=None):
 @require_tenant_access(role=UserRole.ADMIN)
 def update(tenant_id):
     """Update tenant settings."""
+    settings_url = url_for("tenants.tenant_settings", tenant_id=tenant_id)
     # Sanitize form data
     form_data = sanitize_form_data(request.form.to_dict())
 
@@ -368,7 +366,7 @@ def update(tenant_id):
     if not is_valid:
         for error in errors:
             flash(error, "error")
-        return redirect(url_for("tenants.tenant_settings", tenant_id=tenant_id))
+        return redirect(settings_url)
 
     with get_db_session() as db_session:
         tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
@@ -385,7 +383,7 @@ def update(tenant_id):
         db_session.commit()
         flash("Tenant settings updated successfully", "success")
 
-    return redirect(url_for("tenants.tenant_settings", tenant_id=tenant_id))
+    return redirect(settings_url)
 
 
 class SlackWebhookNotConfigured(StateConflict):
@@ -615,12 +613,13 @@ def _allowed_favicon_file(filename: str) -> bool:
     return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_FAVICON_EXTENSIONS
 
 
-def _is_safe_favicon_path(base_dir: str, tenant_id: str) -> bool:
-    """Validate that the tenant favicon path doesn't escape the base directory."""
-    tenant_dir = os.path.join(base_dir, tenant_id)
+def _tenant_favicon_dir(base_dir: str, tenant_id: str) -> str | None:
+    """Return the resolved favicon directory for *tenant_id*, or None if it escapes *base_dir*."""
     resolved_base = os.path.realpath(base_dir)
-    resolved_tenant = os.path.realpath(tenant_dir)
-    return resolved_tenant.startswith(resolved_base + os.sep)
+    resolved_tenant = os.path.realpath(os.path.join(base_dir, tenant_id))
+    if resolved_tenant.startswith(resolved_base + os.sep):
+        return resolved_tenant
+    return None
 
 
 def _is_valid_favicon_url(url: str) -> bool:
@@ -673,11 +672,11 @@ def upload_favicon(tenant_id):
 
     # Create tenant-specific favicon directory
     upload_dir = _get_favicon_upload_dir()
-    if not _is_safe_favicon_path(upload_dir, tenant_id):
+    tenant_favicon_dir = _tenant_favicon_dir(upload_dir, tenant_id)
+    if tenant_favicon_dir is None:
         logger.error(f"Path traversal attempt detected for tenant: {tenant_id}")
         flash("Invalid tenant ID", "error")
         return redirect(url_for("tenants.tenant_settings", tenant_id=tenant_id, section="account"))
-    tenant_favicon_dir = os.path.join(upload_dir, tenant_id)
     os.makedirs(tenant_favicon_dir, exist_ok=True)
 
     # Save as favicon.{ext} in the tenant's directory
@@ -749,8 +748,9 @@ def remove_favicon(tenant_id):
         # If it's an uploaded file, try to delete it
         if tenant.favicon_url and tenant.favicon_url.startswith("/static/favicons/"):
             upload_dir = _get_favicon_upload_dir()
-            if _is_safe_favicon_path(upload_dir, tenant_id):
-                _remove_stored_favicons(os.path.join(upload_dir, tenant_id))
+            tenant_favicon_dir = _tenant_favicon_dir(upload_dir, tenant_id)
+            if tenant_favicon_dir is not None:
+                _remove_stored_favicons(tenant_favicon_dir)
             else:
                 logger.error(f"Path traversal attempt detected for tenant: {tenant_id}")
 
