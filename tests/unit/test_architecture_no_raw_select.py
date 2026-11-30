@@ -133,8 +133,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/admin/blueprints/operations.py", "approve_media_buy"),
     ("src/admin/blueprints/operations.py", "media_buy_detail"),
     ("src/admin/blueprints/operations.py", "reporting"),
-    ("src/admin/blueprints/policy.py", "index"),
-    ("src/admin/blueprints/policy.py", "update"),
     ("src/admin/blueprints/principals.py", "create_principal"),
     # delete_principal removed — the lookup goes through PrincipalRepository.get()
     # delete_webhook / register_webhook / toggle_webhook removed — rewired onto
@@ -183,12 +181,10 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/admin/blueprints/workflows.py", "list_workflows"),  # select(Tenant) — no tenant repo yet
     ("src/admin/blueprints/workflows.py", "review_workflow_step"),  # select(Context) — context lookup
     # ── Alias-hidden, now visible (#2128) ──
-    # Both wrote `from ...models import X as ModelX` and then `select(ModelX)`, which the
-    # finder judged by the local name and so never counted. One of these had its row
-    # removed as fixed while all four of its raw selects remained. The finder resolves
-    # aliases now, so they are debt that shows rather than debt that hides.
+    # It wrote `from ...models import X as ModelX` and then `select(ModelX)`, which the
+    # finder judged by the local name and so never counted. The finder resolves aliases
+    # now, so it is debt that shows rather than debt that hides.
     ("src/routes/health.py", "debug_db_state"),
-    ("src/core/tools/media_buy_update.py", "_update_media_buy_impl"),
     # ── Admin services / utils ──
     ("src/admin/domain_access.py", "ensure_user_in_tenant"),
     ("src/admin/domain_access.py", "find_tenant_by_authorized_domain"),
