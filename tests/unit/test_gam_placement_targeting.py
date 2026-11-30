@@ -281,9 +281,10 @@ class TestPlacementIdsValidation:
             mock_media_buy.approved_at = None
             mock_uow.media_buys.get_by_id_or_buyer_ref.return_value = mock_media_buy
 
-            # Mock package lookup via repo
-            mock_package = MagicMock()
-            mock_package.package_config = {"product_id": "prod_no_placements"}
+            # Mock package lookup via repo: a stored row, with the contract create records
+            from tests.helpers.media_buy_row_stubs import stub_package_row
+
+            mock_package = stub_package_row(package_id="pkg_1", package_config={"product_id": "prod_no_placements"})
             mock_uow.media_buys.get_package_or_raise.return_value = mock_package
             mock_uow.media_buys.get_package.return_value = mock_package
 
@@ -297,15 +298,10 @@ class TestPlacementIdsValidation:
             # with a Mock, which is not a state those columns can hold.
             stamp_format_identity(mock_creative, format_id="display_300x250")
             mock_uow.creatives.get_by_ids.return_value = [mock_creative]
-            mock_uow.products.get_by_id.return_value = MagicMock(format_ids=[])
-
-            # Mock product with NO placements (empty list) via session
-            mock_product = MagicMock()
-            mock_product.placements = []
-
-            mock_scalars = MagicMock()
-            mock_scalars.first.side_effect = [mock_product]
-            mock_session.scalars.return_value = mock_scalars
+            # The package's product: no format restriction, and NO placements (empty list)
+            mock_uow.products.get_by_id.return_value = MagicMock(
+                format_ids=[], placements=[], product_id="prod_no_placements"
+            )
 
             req = UpdateMediaBuyRequest(
                 account={"account_id": "acct_test"},
