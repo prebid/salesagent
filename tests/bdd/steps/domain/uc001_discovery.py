@@ -279,17 +279,24 @@ def given_product_declaring_a_channel(ctx: dict, product_id: str, channel: str) 
 
 @when("the system applies AI ranking")
 @when("the Buyer Agent sends a get_products request with a brief")
+@when("the Buyer Agent sends a get_products request with a brief and no buying_mode")
 @when("the Buyer Agent sends a get_products request with a non-compliant brief")
 @when("the Buyer Agent sends a get_products request with any brief content")
 @when("the Buyer Agent sends a get_products request with a compliant brief")
 def when_get_products_with_brief(ctx: dict) -> None:
-    """Dispatch get_products with a brief through the current transport.
+    """Dispatch get_products with a brief, and no ``buying_mode``, through the current transport.
 
     One brief for every wording: whether it is "non-compliant" or "compliant" is the
     scripted policy model's verdict (a Given), not a property of the text. It carries the
     env's nonce (``scripted_brief``), which is what the scripted verdict answers to over e2e.
+
+    No wording sends a mode, so the absence is checked on the request sent: the factory
+    baseline defaults ``buying_mode`` to "brief", and a request built from it would grade
+    brief mode where inv-079 grades the mode-less default.
     """
-    dispatch_request(ctx, brief=ctx["env"].scripted_brief(_BRIEF))
+    request = {"brief": ctx["env"].scripted_brief(_BRIEF)}
+    assert "buying_mode" not in request, f"a brief-only request must send no buying_mode: {request!r}"
+    dispatch_request(ctx, **request)
 
 
 #: One request per buying mode, each valid for that mode at the pinned 3.2.7
@@ -329,18 +336,6 @@ def when_get_products_with_table(ctx: dict, datatable: list) -> None:
     table = table_rows(datatable)
     assert table and set(table[0]) == {"field", "value"}, f"expected a field/value table, got {datatable[0]}"
     dispatch_request(ctx, **{row["field"].strip(): parse_brand_gherkin_param(row["value"].strip()) for row in table})
-
-
-@when("the Buyer Agent sends a get_products request with a brief and no buying_mode")
-def when_get_products_with_brief_and_no_mode(ctx: dict) -> None:
-    """Dispatch get_products with a brief and, as the wording claims, no ``buying_mode``.
-
-    Checks the absence on the request it sends: the factory baseline defaults ``buying_mode`` to
-    "brief", and a request built from it would grade brief mode under this title.
-    """
-    request = {"brief": ctx["env"].scripted_brief(_BRIEF)}
-    assert "buying_mode" not in request, f"the scenario claims no buying_mode, but the request sends one: {request!r}"
-    dispatch_request(ctx, **request)
 
 
 @when(parsers.parse("the Buyer Agent sends a get_products request with channels filter {partition}"))
