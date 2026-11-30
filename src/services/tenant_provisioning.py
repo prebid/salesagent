@@ -218,13 +218,6 @@ def _tenant(setup: TenantSetup, admin_email: str | None, now: datetime) -> Tenan
         enable_axe_signals=True,
         auto_approve_format_ids=["display_300x250_image", "display_728x90_image"],
         human_review_required=not setup.auto_approve_all,
-        policy_settings={
-            "enabled": True,
-            "require_manual_review": False,
-            "prohibited_advertisers": [],
-            "prohibited_categories": [],
-            "prohibited_tactics": [],
-        },
         authorized_domains=list(setup.authorized_domains) or None,
         authorized_emails=[admin_email] if admin_email else None,
         is_active=True,

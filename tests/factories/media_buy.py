@@ -20,7 +20,7 @@ from src.core.database.models import MediaBuy, MediaPackage, PricingOption, is_m
 from src.core.helpers.pricing_helpers import pricing_info_for
 from src.core.schemas import GetMediaBuysMediaBuy
 from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID, seed_default_account
-from tests.factories.core import TenantFactory
+from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory
 from tests.factories.principal import PrincipalFactory
 from tests.factories.product import DEFAULT_PRICING_OPTION_ID, PricingOptionFactory
 from tests.factories.request import PackageRequestFactory
@@ -135,9 +135,7 @@ def package_rows_for(media_buy_id: str, packages: Iterable[dict[str, Any]]) -> l
     hands the delivery service a buy's rows.
     """
     return [
-        MediaPackageFactory.build(
-            media_buy=None, media_buy_id=media_buy_id, package_id=pkg["package_id"], source_package=pkg
-        )
+        MediaPackageFactory.build(media_buy_id=media_buy_id, package_id=pkg["package_id"], source_package=pkg)
         for pkg in persisted_request_packages(packages)
     ]
 
@@ -150,7 +148,10 @@ def bare_package_row(media_buy_id: str, package_id: str) -> MediaPackage:
     ``packages``, it is persisted with the buy, so an assignment can name it.
     """
     return MediaPackageFactory.build(
-        media_buy=None, media_buy_id=media_buy_id, package_id=package_id, package_config={"package_id": package_id}
+        media_buy_id=media_buy_id,
+        package_id=package_id,
+        source_package={"package_id": package_id},
+        package_config={"package_id": package_id},
     )
 
 
@@ -328,19 +329,29 @@ def _request_packages(media_buy) -> list[dict[str, Any]]:
     return (getattr(media_buy, "raw_request", None) or {}).get("packages") or []
 
 
-def _source_package(o) -> dict[str, Any]:
-    """The ``raw_request`` package this row is the persisted form of.
+def _first_package_id(media_buy) -> str:
+    """The package a row of *media_buy* stores when the caller names none: its first persisted one."""
+    return next((pkg["package_id"] for pkg in persisted_request_packages(_request_packages(media_buy))), "pkg_001")
+
+
+def _request_package(media_buy, package_id: str) -> dict[str, Any]:
+    """The ``raw_request`` package of *media_buy* that the row for *package_id* is the persisted form of.
 
     A ``MediaPackage`` row does not mint its own identity or terms: production writes the
     row and the ``raw_request`` entry from the same request package, and every reader —
     the delivery report above all — joins them by ``package_id``.
     """
-    packages = _request_packages(o.media_buy)
-    named = [pkg for pkg in packages if pkg.get("package_id") == o.package_id]
+    packages = _request_packages(media_buy)
+    named = [pkg for pkg in packages if pkg.get("package_id") == package_id]
     return named[0] if named else (packages[0] if packages else {})
 
 
-class MediaPackageFactory(factory.alchemy.SQLAlchemyModelFactory):
+def _first_request_package(media_buy) -> dict[str, Any]:
+    """The ``raw_request`` package a row of *media_buy* stores when the caller names none."""
+    return _request_package(media_buy, _first_package_id(media_buy))
+
+
+class MediaPackageFactory(ParentRowsFactory):
     class Meta:
         model = MediaPackage
         sqlalchemy_session = None
@@ -362,34 +373,21 @@ class MediaPackageFactory(factory.alchemy.SQLAlchemyModelFactory):
         session.commit()
         return existing
 
-    @classmethod
-    def _adjust_kwargs(cls, **kwargs):
-        """A row built without its buy (``media_buy=None``) names the buy by ``media_buy_id`` alone.
-
-        The key is removed, never passed as ``None``: an explicit ``None`` on the
-        relationship says the row has no parent, and SQLAlchemy blanks the foreign key
-        at flush (the same reason as ``PricingOptionFactory._adjust_kwargs``).
-        """
-        if kwargs.get("media_buy") is None:
-            kwargs.pop("media_buy", None)
-        return kwargs
-
     class Params:
         #: The request package this row is the stored form of. Read off the buy's
         #: ``raw_request`` by default; ``package_rows_for`` passes it for a row built
         #: without a buy row.
-        source_package = LazyAttribute(_source_package)
+        source_package = LazyAttribute(lambda o: _request_package(o.media_buy, o.package_id))
         #: The pricing option the package was bought on, when its terms are not the ones
         #: its ``pricing_option_id`` selects by default (``package_config_for``).
         pricing_option = None
 
-    media_buy = SubFactory(MediaBuyFactory)
-    media_buy_id = LazyAttribute(lambda o: o.media_buy.media_buy_id)
-    package_id = LazyAttribute(
-        lambda o: next(
-            (pkg["package_id"] for pkg in persisted_request_packages(_request_packages(o.media_buy))), "pkg_001"
-        )
+    media_buy = ParentRow(
+        ("media_buy_id",),
+        MediaBuyFactory,
+        derived={"package_id": _first_package_id, "source_package": _first_request_package},
     )
+    package_id = LazyAttribute(lambda o: _first_package_id(o.media_buy))
     budget = LazyAttribute(lambda o: Decimal(str(o.source_package.get("budget", "5000.00"))))
     pacing = "even"
     package_config = LazyAttribute(
