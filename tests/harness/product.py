@@ -467,8 +467,12 @@ class ProductEnv(PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin,
         `@accepts_spec_request_fields` carries it to the tool, which honors or
         refuses each field. The harness's only job is to put the buyer's bytes on
         the wire unaltered.
+
+        Explicit ``None`` included: it is sent as JSON ``null``, as the a2a and mcp legs
+        send it, so a scenario that grades a null member (UC-001 ext-d, ``brief: null`` in
+        wholesale mode) grades the same request on REST.
         """
-        return {k: v for k, v in kwargs.items() if v is not None}
+        return dict(kwargs)
 
     # parse_rest_response: the base's, which revives RESPONSE_MODEL. The one-line override
     # here read GetProductsResponse(**data), which the served document's boundary-stamped
