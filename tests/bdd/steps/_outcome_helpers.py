@@ -767,15 +767,13 @@ def assert_audit_logged(ctx: dict, *, operation_substring: str = "create_media_b
 def sole_audit_row(ctx: dict, operation: str) -> AuditLog:
     """The one audit row for the tool *operation* this scenario's request wrote.
 
-    Matches on the bare tool name after the adapter prefix (``AdCP.get_products``),
-    the same ``.endswith`` rule as the helpers below. Exactly one row, so a foreign or
-    ``<operation>_failure`` row cannot satisfy it; it must carry a timestamp and name the
-    principal the env presented on the wire.
+    Matches on the bare tool name after the adapter prefix (``AdCP.get_products``)
+    through ``env.get_audit_logs(operation=...)``, so an ``<operation>_failure`` row
+    is never returned. Exactly one row, so a foreign one cannot satisfy it either; it
+    must carry a timestamp and name the principal the env presented on the wire.
     """
     env = ctx["env"]
-    rows: list[AuditLog] = [
-        row for row in env.get_audit_logs(operation) if (row.operation or "").endswith(f".{operation}")
-    ]
+    rows: list[AuditLog] = env.get_audit_logs(operation=operation)
     assert len(rows) == 1, f"Expected one .{operation} audit row, got {[(r.operation, r.details) for r in rows]}"
     row = rows[0]
     assert row.timestamp is not None, f"{row.operation} audit row has no timestamp"
