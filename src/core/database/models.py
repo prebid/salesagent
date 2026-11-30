@@ -1840,6 +1840,22 @@ class TenantManagementConfig(Base):
 SuperadminConfig = TenantManagementConfig
 
 
+def usable_client_email(key_data: object) -> str | None:
+    """The key document's ``client_email`` if it is a usable address, stripped; else ``None``.
+
+    The single rule both the ``AdapterConfig.gam_service_account_json`` setter and the admin-UI
+    validator (``_service_account_key_issue``) apply, so the email the setter stores and the one
+    the validator accepts cannot disagree: a non-blank string, stripped. Anything else -- absent,
+    blank, null, non-string, or a document that is not a JSON object -- is ``None``.
+    """
+    if not isinstance(key_data, dict):
+        return None
+    client_email = key_data.get("client_email")
+    if isinstance(client_email, str) and client_email.strip():
+        return client_email.strip()
+    return None
+
+
 class AdapterConfig(Base):
     __tablename__ = "adapter_config"
 
@@ -1980,8 +1996,7 @@ class AdapterConfig(Base):
             key_data = json.loads(value)
         except json.JSONDecodeError:
             key_data = None
-        client_email = key_data.get("client_email") if isinstance(key_data, dict) else None
-        self.gam_service_account_email = client_email if isinstance(client_email, str) and client_email else None
+        self.gam_service_account_email = usable_client_email(key_data)
 
     @property
     def gam_refresh_token(self) -> str | None:

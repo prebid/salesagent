@@ -12,8 +12,11 @@ setter now keeps the pair in step for every writer. Obligations:
   counts as configured;
 * a network-code-only update (no key resent) keeps the stored email;
 * switching to OAuth clears the key and the email with it;
-* a key whose ``client_email`` is absent, empty or null is refused and nothing is stored;
-* after a pasted key, auto-provisioning refuses (409) instead of creating a second account.
+* a key whose ``client_email`` is absent, empty, blank, null or over 255 chars is refused at
+  validate (a 400, not a String(255) commit 500) and nothing is stored;
+* a key seeded through the setter with a blank or unparseable ``client_email`` -- the pre-fix
+  paste state the POST path can no longer produce -- stores the key with a NULL email, and the
+  email route reports it NULL.
 """
 
 from __future__ import annotations
@@ -32,6 +35,9 @@ pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 TENANT_ID = "gam_pasted_key_tenant"
 CLIENT_EMAIL = "adcp-sales@example-project.iam.gserviceaccount.com"
 PASTED_KEY = json.dumps(service_account_key(project_id="example-project", client_email=CLIENT_EMAIL))
+# Longer than the gam_service_account_email String(255) column: refused at validate with a 400,
+# not stored and then failed at commit with a 500.
+TOO_LONG_EMAIL = "a" * 250 + "@ex.iam.gserviceaccount.com"
 
 
 @pytest.fixture
@@ -102,7 +108,11 @@ def test_switching_to_oauth_and_back_follows_the_key(authenticated_admin_client,
     assert reported_email(authenticated_admin_client) == CLIENT_EMAIL
 
 
-@pytest.mark.parametrize("client_email", ["absent", "", None])
+@pytest.mark.parametrize(
+    "client_email",
+    ["absent", "", "   ", None, TOO_LONG_EMAIL],
+    ids=["absent", "empty", "whitespace", "null", "too_long"],
+)
 def test_key_without_a_usable_client_email_is_refused(authenticated_admin_client, gam_env, client_email):
     key = json.loads(PASTED_KEY)
     if client_email == "absent":
@@ -125,3 +135,43 @@ def test_pasted_key_counts_as_existing_for_auto_provision(authenticated_admin_cl
     resp = authenticated_admin_client.post(f"/tenant/{TENANT_ID}/gam/create-service-account")
     assert resp.status_code == 409, resp.data[:500]
     assert reported_email(authenticated_admin_client) == CLIENT_EMAIL
+
+
+def _seed_gam_key(env, raw_json: str) -> None:
+    """Seed a stored GAM key through the setter, the way a paste before this change left the row.
+
+    The POST path now refuses a key with no usable ``client_email``, so the only way to reach the
+    state the PR exists for -- a stored key whose ``gam_service_account_email`` is NULL -- is to
+    drive the ``AdapterConfig.gam_service_account_json`` setter directly, which is what the paste
+    path did before it derived the email.
+    """
+    from src.core.database.models import Tenant
+    from tests.factories import AdapterConfigFactory
+
+    tenant = env.get_session().get(Tenant, TENANT_ID)
+    AdapterConfigFactory(tenant=tenant, adapter_type="google_ad_manager", gam_service_account_json=raw_json)
+
+
+def test_seeded_whitespace_email_key_stores_no_email(authenticated_admin_client, gam_env):
+    """A stored key whose ``client_email`` is whitespace-only: the setter stores NO email.
+
+    The setter and the validator now share one rule, so the blank the validator refuses is the
+    blank the setter drops -- the row carries the key with a NULL email rather than ``"   "``.
+    """
+    _seed_gam_key(gam_env, json.dumps(service_account_key(client_email="   ")))
+
+    config = stored_adapter_config(gam_env)
+    assert config is not None
+    assert config.gam_service_account_json is not None  # the key itself is stored
+    assert config.gam_service_account_email is None  # the setter refused the blank email
+    assert reported_email(authenticated_admin_client) is None
+
+
+def test_seeded_unparseable_key_stores_no_email(authenticated_admin_client, gam_env):
+    """A stored key that is not valid JSON: the setter stores it with NO email, and no 500."""
+    _seed_gam_key(gam_env, "not-json{")
+
+    config = stored_adapter_config(gam_env)
+    assert config is not None
+    assert config.gam_service_account_email is None
+    assert reported_email(authenticated_admin_client) is None

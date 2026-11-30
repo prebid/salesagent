@@ -19,7 +19,7 @@ from src.admin.utils.audit_decorator import log_admin_action
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
-from src.core.database.models import AdapterConfig, GAMLineItem, GAMOrder, Tenant, UserRole
+from src.core.database.models import AdapterConfig, GAMLineItem, GAMOrder, Tenant, UserRole, usable_client_email
 from src.core.database.repositories.adapter_config import AdapterConfigRepository, read_adapter_config
 from src.core.database.repositories.sync_job import SyncJobRepository
 from src.core.operator_errors import (
@@ -149,9 +149,13 @@ def _service_account_key_issue(key_data: object) -> str | None:
         return f"Service account JSON missing required fields: {', '.join(missing_fields)}"
     if key_data.get("type") != "service_account":
         return "Service account JSON must be of type 'service_account'"
-    client_email = key_data.get("client_email")
-    if not isinstance(client_email, str) or not client_email.strip():
+    client_email = usable_client_email(key_data)
+    if not client_email:
         return "Service account JSON client_email must not be empty"
+    if len(client_email) > 255:
+        # gam_service_account_email is String(255); refuse here with a 400 rather than let the
+        # setter store it and the commit fail with a 500.
+        return "Service account JSON client_email is too long"
     return None
 
 

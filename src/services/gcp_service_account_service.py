@@ -460,8 +460,7 @@ class GCPServiceAccountService:
                 # Delete from GCP
                 self._delete_service_account_from_gcp(service_account_email)
 
-                # Clear from database
-                adapter_config.gam_service_account_email = None
+                # Clear from database (the setter clears gam_service_account_email with the key)
                 adapter_config.gam_service_account_json = None
                 session.commit()
 
