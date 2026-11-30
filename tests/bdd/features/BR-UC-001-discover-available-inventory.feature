@@ -1451,7 +1451,7 @@ Feature: BR-UC-001 Discover Available Inventory
   @T-UC-001-nfr-001 @nfr @nfr-001 @analysis-2026-03-09 @schema-v3.1
   Scenario: NFR-001 - Security hardening on product discovery
     Given an untyped exception is raised inside the dispatched skill's business logic
-    When the Buyer Agent requests products
+    When the Buyer Agent sends a get_products request with a brief
     Then the error is compliant with the AdCP error spec
     And the response is an error with code "INTERNAL_ERROR" and no raw exception text
     # LOCAL CORRECTION (mirror upstream in adcp-req): the generated scenario sent a generic

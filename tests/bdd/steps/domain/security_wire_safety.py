@@ -10,7 +10,7 @@ replaced the hand-authored BR-SECURITY-001 feature (#2710).
 
 Given: the tenant comes from the BR-UC-001 Background; this module adds only
     the fault-injection Given below.
-When: dispatch_request(ctx, ...) — the ONE sanctioned writer of ctx["result"].
+When: uc001_discovery.when_get_products_with_brief, UC-001's own brief dispatch.
 Then: TWO assertions, both required (neither alone closes the gap) —
     positively pins the observation to THIS injected fault via the server-side
     boundary log (record_boundary_error attaches the original exception with
@@ -32,10 +32,9 @@ from __future__ import annotations
 
 import logging
 
-from pytest_bdd import given, parsers, then, when
+from pytest_bdd import given, parsers, then
 
 from tests.bdd.steps._outcome_helpers import wire_error_dict
-from tests.bdd.steps.generic._dispatch import dispatch_request
 from tests.helpers import assert_no_marker_in_envelope
 
 # A distinctive, plainly-internal-looking payload (a fake DSN) — if this
@@ -78,15 +77,6 @@ def given_untyped_exception(ctx: dict, caplog) -> None:
 
     env = ctx["env"]
     env.inject_untyped_exception(_InjectedUntypedFault(_FAKE_DSN_MARKER))
-
-
-# ── When steps ──────────────────────────────────────────────────────
-
-
-@when("the Buyer Agent requests products")
-def when_buyer_agent_requests_products(ctx: dict) -> None:
-    """Dispatch get_products through the current transport."""
-    dispatch_request(ctx, brief="video ads")
 
 
 # ── Then steps ──────────────────────────────────────────────────────
