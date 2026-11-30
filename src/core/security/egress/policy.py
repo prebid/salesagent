@@ -258,10 +258,11 @@ def _scheme_error(parsed: ParseResult) -> str | None:
     return None
 
 
-def _parse(url: str) -> ParseResult | None:
+def parse_url(url: str) -> ParseResult | None:
     """*url* parsed, or ``None`` when ``urlparse`` cannot parse it.
 
-    The one malformed-URL rule both verdicts share. ``urlsplit`` raises
+    The one malformed-URL rule in ``src/core``: both verdicts here and
+    ``webhook_validator.url_for_record`` use it. ``urlsplit`` raises
     ``ValueError`` for a URL it cannot parse ("Invalid IPv6 URL" for
     ``"https://[::1"``); each verdict maps ``None`` to its own refusal type,
     and neither logs the exception's text, which can echo the input (GH #2706).
@@ -287,7 +288,7 @@ def _is_rescuable_loopback(url: str) -> bool:
     scheme hatch entirely, so a plain ``http://`` URL is never rescued
     regardless of ``ADCP_TESTING``.
     """
-    parsed = _parse(url)
+    parsed = parse_url(url)
     if parsed is None or _scheme_error(parsed):
         return False
     hostname = parsed.hostname
@@ -309,7 +310,7 @@ def _registration_error(url: str) -> str | None:
     see the module docstring's point-6 rationale for why registration may
     name the class of range while dial-time cannot.
     """
-    parsed = _parse(url)
+    parsed = parse_url(url)
     if parsed is None:
         return "URL is malformed"
     scheme_err = _scheme_error(parsed)
@@ -398,14 +399,14 @@ class EgressPolicy:
         name rather than by position; :func:`validate_url` (which sends nothing)
         discards it.
 
-        Raises :class:`OutboundRequestBlocked` — for a URL :func:`_parse` cannot
+        Raises :class:`OutboundRequestBlocked` — for a URL :func:`parse_url` cannot
         parse too — and never lets
         ``SSRFValidationError`` out, because its message names the resolved
         IP (spec point 6). Opaque :data:`_BLOCKED_MESSAGE` regardless of
         cause, unlike :meth:`check_registration`, which may name the class of
         range because the caller already supplied that literal information.
         """
-        parsed = _parse(url)
+        parsed = parse_url(url)
         if parsed is None:
             # A refusal like any other: every caller of this verdict catches
             # OutboundRequestBlocked and nothing else (GH #2706).
