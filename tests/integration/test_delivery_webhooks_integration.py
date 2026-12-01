@@ -24,10 +24,10 @@ from src.core.database.models import (
 )
 from src.services.delivery_webhook_scheduler import DeliveryWebhookScheduler
 from tests.factories import PricingOptionFactory
-from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID, seed_default_account
+from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID, seed_default_account_for
 from tests.factories.principal import plaintext_token_for
 from tests.factories.webhook import ReportingWebhookRequestFactory
-from tests.utils.database_helpers import bind_factories_to_session, vhost_for
+from tests.utils.database_helpers import vhost_for
 
 
 def _create_test_tenant_and_principal(ad_server: str | None = None) -> tuple[str, str]:
@@ -62,9 +62,8 @@ def _create_test_tenant_and_principal(ad_server: str | None = None) -> tuple[str
 
         session.add(tenant)
         session.add(principal)
+        seed_default_account_for(session, tenant_id, principal_id)
         session.commit()
-        with bind_factories_to_session(session):
-            seed_default_account(tenant_id, principal_id)
 
     return tenant_id, principal_id
 

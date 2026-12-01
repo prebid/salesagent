@@ -12,9 +12,8 @@ from scripts.setup.seed_products import whole_publisher_selections
 from src.core.database.database_session import get_db_session
 from src.core.database.models import MediaBuy, Principal, PushNotificationConfig, Tenant
 from src.services.delivery_simulator import delivery_simulator
-from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID, seed_default_account
+from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID, seed_default_account_for
 from tests.factories.principal import plaintext_token_for
-from tests.utils.database_helpers import bind_factories_to_session
 
 pytestmark = [pytest.mark.integration]
 
@@ -58,9 +57,8 @@ class TestDeliverySimulatorRestart:
             )
             principal_id = principal.principal_id
             session.add(principal)
+            seed_default_account_for(session, test_tenant, principal_id)
             session.commit()
-            with bind_factories_to_session(session):
-                seed_default_account(test_tenant, principal_id)
 
             yield principal_id
 

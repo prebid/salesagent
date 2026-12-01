@@ -16,7 +16,7 @@ from decimal import Decimal
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from tests.factories.account import seed_default_account
+from tests.factories.account import seed_default_account_for
 from tests.harness._base import DEFAULT_TEST_ACCOUNT_ID, BareIntegrationEnv
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -48,8 +48,9 @@ class TestIdempotencyRaceDbLevel:
             principal = PrincipalFactory(tenant=tenant)
             principal_id = principal.principal_id
             principal_name = principal.name
-            account_id = seed_default_account(tenant_id, principal_id)
-            env.get_session()  # commit factory data
+            session = env.get_session()
+            account_id = seed_default_account_for(session, tenant_id, principal_id)
+            session.commit()
 
         # Use separate UoW instances (like production code) to test the constraint
         with MediaBuyUoW(tenant_id) as uow1:

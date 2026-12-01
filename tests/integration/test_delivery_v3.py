@@ -30,12 +30,11 @@ from src.core.schemas import (
 )
 from src.core.tools.media_buy_delivery import _get_media_buy_delivery_impl
 from tests.factories import PricingOptionFactory
-from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID, seed_default_account
+from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID, seed_default_account_for
 from tests.factories.media_buy import package_rows_for, request_package
 from tests.factories.principal import PrincipalFactory, plaintext_token_for
 from tests.utils.database_helpers import (
     add_product_prerequisites,
-    bind_factories_to_session,
     create_tenant_with_timestamps,
 )
 
@@ -163,9 +162,8 @@ def _setup_base_state(session) -> dict:
     session.flush()
 
     pricing_option_id = pricing_option.pricing_option_id
+    seed_default_account_for(session, tenant_id, principal_id)
     session.commit()
-    with bind_factories_to_session(session):
-        seed_default_account(tenant_id, principal_id)
 
     return {
         "tenant_id": tenant_id,

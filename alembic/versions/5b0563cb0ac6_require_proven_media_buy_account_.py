@@ -1,7 +1,7 @@
 """Require proven media-buy account ownership.
 
 Revision ID: 5b0563cb0ac6
-Revises: e36bcd73e4b0
+Revises: a3a9e980762e
 
 Only the original create request, its scoped creation workflow, or a cached
 create response naming this exact buy can identify its account. Current grants
@@ -26,7 +26,7 @@ from alembic import op
 from src.core.database.migration_guards import abort_if_rows
 
 revision = "5b0563cb0ac6"
-down_revision = "e36bcd73e4b0"
+down_revision = "a3a9e980762e"
 branch_labels = None
 depends_on = None
 

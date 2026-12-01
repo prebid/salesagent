@@ -9,9 +9,8 @@ Data tests: "Does it show the right data?" (content validation)
 
 import pytest
 
-from tests.factories.account import seed_default_account
+from tests.factories.account import seed_default_account_for
 from tests.factories.principal import plaintext_token_for
-from tests.utils.database_helpers import bind_factories_to_session
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -429,7 +428,7 @@ class TestDashboardDataValidation:
     """Validate that dashboard shows correct metrics."""
 
     def test_dashboard_media_buy_count_accurate(
-        self, authenticated_admin_session, test_tenant_with_data, integration_db, bound_factory_session
+        self, authenticated_admin_session, test_tenant_with_data, integration_db
     ):
         """Test that dashboard shows correct count of media buys."""
         from datetime import date, timedelta
@@ -451,8 +450,7 @@ class TestDashboardDataValidation:
             )
             db_session.add(principal)
             db_session.flush()
-            with bind_factories_to_session(db_session):
-                account_id = seed_default_account(tenant_id, "test_principal_dashboard")
+            account_id = seed_default_account_for(db_session, tenant_id, "test_principal_dashboard")
 
             # Create 5 media buys
             for i in range(5):
@@ -488,7 +486,7 @@ class TestMediaBuysDataValidation:
     """Validate that media buys list shows correct data."""
 
     def test_media_buys_list_no_duplicates_with_packages(
-        self, authenticated_admin_session, test_tenant_with_data, integration_db, bound_factory_session
+        self, authenticated_admin_session, test_tenant_with_data, integration_db
     ):
         """Test that media buys with packages/creatives aren't duplicated.
 
@@ -514,8 +512,7 @@ class TestMediaBuysDataValidation:
             )
             db_session.add(principal)
             db_session.flush()
-            with bind_factories_to_session(db_session):
-                account_id = seed_default_account(tenant_id, "test_principal_mb")
+            account_id = seed_default_account_for(db_session, tenant_id, "test_principal_mb")
 
             # Create media buy with complex raw_request (packages, creatives)
             media_buy = MediaBuy(
@@ -554,7 +551,7 @@ class TestMediaBuysDataValidation:
         )
 
     def test_media_buys_list_shows_all_statuses(
-        self, authenticated_admin_session, test_tenant_with_data, integration_db, bound_factory_session
+        self, authenticated_admin_session, test_tenant_with_data, integration_db
     ):
         """Test that media buys with different statuses are all shown."""
         from datetime import date, timedelta
@@ -576,8 +573,7 @@ class TestMediaBuysDataValidation:
             )
             db_session.add(principal)
             db_session.flush()
-            with bind_factories_to_session(db_session):
-                account_id = seed_default_account(tenant_id, "test_principal_status")
+            account_id = seed_default_account_for(db_session, tenant_id, "test_principal_status")
 
             # Create media buys with different statuses
             statuses = ["draft", "live", "paused", "completed", "cancelled"]

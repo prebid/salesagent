@@ -16,7 +16,7 @@ from sqlalchemy import delete
 from src.core.database.database_session import get_db_session
 from src.core.database.models import MediaBuy, PersistedMediaBuyStatus, Principal, Tenant
 from tests.factories import CreativeAssignmentFactory
-from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID, seed_default_account
+from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID, seed_default_account_for
 from tests.factories.principal import plaintext_token_for
 from tests.integration.conftest import make_media_buy, make_package
 from tests.utils.database_helpers import delete_tenant, tenant_row_counts, vhost_for
@@ -69,7 +69,7 @@ def tenant_b(integration_db):
 
 
 @pytest.fixture
-def principal_a(tenant_a, bound_factory_session):
+def principal_a(tenant_a):
     """Create a principal in tenant A."""
     principal_id = "principal_a"
     with get_db_session() as session:
@@ -81,14 +81,13 @@ def principal_a(tenant_a, bound_factory_session):
             platform_mappings={"mock": {"advertiser_id": "adv_a"}},
         )
         session.add(principal)
+        seed_default_account_for(session, tenant_a, principal_id)
         session.commit()
-    seed_default_account(tenant_a, principal_id)
-    bound_factory_session.commit()
     yield principal_id
 
 
 @pytest.fixture
-def principal_b(tenant_b, bound_factory_session):
+def principal_b(tenant_b):
     """Create a principal in tenant B."""
     principal_id = "principal_b"
     with get_db_session() as session:
@@ -100,9 +99,8 @@ def principal_b(tenant_b, bound_factory_session):
             platform_mappings={"mock": {"advertiser_id": "adv_b"}},
         )
         session.add(principal)
+        seed_default_account_for(session, tenant_b, principal_id)
         session.commit()
-    seed_default_account(tenant_b, principal_id)
-    bound_factory_session.commit()
     yield principal_id
 
 

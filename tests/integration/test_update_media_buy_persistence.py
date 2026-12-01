@@ -25,9 +25,9 @@ from src.core.resolved_identity import AccountIdentity
 from src.core.schemas import UpdateMediaBuyRequest, UpdateMediaBuyResponse, UpdateMediaBuyResult
 from src.core.schemas.account import Account
 from src.core.tools.media_buy_update import _update_media_buy_impl
-from tests.factories.account import seed_default_account
+from tests.factories.account import seed_default_account_for
 from tests.factories.principal import PrincipalFactory, plaintext_token_for
-from tests.utils.database_helpers import bind_factories_to_session, vhost_for
+from tests.utils.database_helpers import vhost_for
 
 # Note: _verify_principal is now internal to _update_media_buy_impl
 # Tests that used _verify_principal directly will need to test through the public API
@@ -87,9 +87,8 @@ def test_tenant_setup(integration_db):
         )
         session.add(currency_limit)
 
+        seed_default_account_for(session, tenant_id, principal_id, account_id=_ACCOUNT_ID)
         session.commit()
-        with bind_factories_to_session(session):
-            seed_default_account(tenant_id, principal_id, account_id=_ACCOUNT_ID)
 
     yield {
         "tenant_id": tenant_id,

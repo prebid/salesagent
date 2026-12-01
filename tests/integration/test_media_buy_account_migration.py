@@ -26,7 +26,7 @@ from tests.integration.migration_helpers import (
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
 _REVISION = "5b0563cb0ac6"
-_PREVIOUS = "e36bcd73e4b0"
+_PREVIOUS = "a3a9e980762e"
 _TENANT = "account_migration"
 _PRINCIPAL = "buyer"
 

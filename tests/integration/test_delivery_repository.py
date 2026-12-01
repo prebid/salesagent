@@ -24,9 +24,8 @@ from src.core.database.models import (
 )
 from src.core.database.repositories.delivery import DeliveryRepository
 from src.core.webhooks.delivery import WebhookDeliveryOutcome, WebhookTaskContext
-from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID, seed_default_account
+from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID, seed_default_account_for
 from tests.factories.principal import plaintext_token_for
-from tests.utils.database_helpers import bind_factories_to_session
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -99,8 +98,8 @@ def principal_a(tenant_a):
         )
         session.add(principal)
         session.flush()
-        with bind_factories_to_session(session):
-            seed_default_account(tenant_a, principal_id)
+        seed_default_account_for(session, tenant_a, principal_id)
+        session.commit()
 
     yield principal_id
 
@@ -119,8 +118,8 @@ def principal_b(tenant_b):
         )
         session.add(principal)
         session.flush()
-        with bind_factories_to_session(session):
-            seed_default_account(tenant_b, principal_id)
+        seed_default_account_for(session, tenant_b, principal_id)
+        session.commit()
 
     yield principal_id
 

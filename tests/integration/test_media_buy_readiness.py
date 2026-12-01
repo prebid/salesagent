@@ -12,10 +12,10 @@ from src.admin.services.media_buy_readiness_service import MediaBuyReadinessServ
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Creative, CreativeAssignment, MediaBuy, MediaPackage, Principal, Tenant
 from tests.factories import stamp_format_identity
-from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID, seed_default_account
+from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID, seed_default_account_for
 from tests.factories.media_buy import bare_package_row
 from tests.factories.principal import plaintext_token_for
-from tests.utils.database_helpers import bind_factories_to_session, create_tenant_with_timestamps
+from tests.utils.database_helpers import create_tenant_with_timestamps
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -57,9 +57,8 @@ def test_principal(integration_db, test_tenant):
             platform_mappings={"mock": {"advertiser_id": "test_adv_123"}},  # Required field with valid mapping
         )
         session.add(principal)
+        seed_default_account_for(session, test_tenant, principal_id)
         session.commit()
-        with bind_factories_to_session(session):
-            seed_default_account(test_tenant, principal_id)
 
     yield principal_id
 

@@ -13,12 +13,12 @@ import pytest
 from adcp.types import AccountReferenceById
 
 from src.core.exceptions import AdCPIdempotencyConflictError
+from tests.factories.account import seed_default_account_for
 from tests.helpers.envelope_assertions import raises_adcp
 from tests.integration.test_creative_v3 import (
     ACCOUNT_ID,
     _headers,
     _make_creative_dict,
-    _seed_account_for,
     _sync_creatives,
 )
 
@@ -40,14 +40,12 @@ def synced(integration_db, bound_factory_session):
     """
     from tests.factories import PrincipalFactory, TenantFactory
 
-    # The TENANT OBJECT is passed, not just its id: tenant_id on these factories is a
-    # LazyAttribute off a SubFactory, so supplying the id alone still builds a second
-    # tenant and collides on the (tenant_id, currency_code) key.
     tenant = TenantFactory(tenant_id=TENANT_ID, subdomain="sync-idem", ad_server="mock", approval_mode="auto-approve")
     # No CurrencyLimitFactory call: TenantFactory already creates the USD limit, and a
     # second one violates uq_currency_limit.
     PrincipalFactory(tenant=tenant, principal_id=PRINCIPAL_ID)
-    _seed_account_for(TENANT_ID, (PRINCIPAL_ID,))
+    seed_default_account_for(bound_factory_session, TENANT_ID, PRINCIPAL_ID, account_id=ACCOUNT_ID)
+    bound_factory_session.commit()
     return _headers(TENANT_ID, PRINCIPAL_ID)
 
 
