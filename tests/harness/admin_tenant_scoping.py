@@ -167,7 +167,7 @@ class TenantState(NamedTuple):
 
 
 def _seed_member(tenant: Tenant, email: str, *, role: UserRole, is_active: bool = True) -> None:
-    """A ``User`` row for *email* in *tenant*, holding *role*. Call it inside ``bound_factory_session()``."""
+    """A ``User`` row for *email* in *tenant*, holding *role*. Call it inside a session the factories are bound to."""
     UserFactory(tenant=tenant, user_id=mint_id("user"), email=email, role=role, is_active=is_active)
 
 
@@ -661,8 +661,7 @@ class AdminTenantScopingEnv(AdminAccountEnv):
 
     def seed_target_product(self, product_id: str) -> None:
         """A product of the target tenant under *product_id*, such as the id of a default product."""
-        with bound_factory_session() as session:
-            ProductFactory(tenant=session.get(Tenant, self.target.tenant_id), product_id=product_id)
+        self.seed_product(product_id, tenant_id=self.target.tenant_id)
 
     def seed_product_of_other_tenant(self, name: str) -> None:
         """Another tenant's product named *name*, under the product id the target tenant's media buy names."""
@@ -672,8 +671,7 @@ class AdminTenantScopingEnv(AdminAccountEnv):
 
     def seed_synced_inventory(self) -> None:
         """``SYNCED_INVENTORY`` and ``SYNC_JOBS`` in the target tenant; another tenant's later items and sync job."""
-        with bound_factory_session() as session:
-            target = session.get(Tenant, self.target.tenant_id)
+        with self._seeding(self.target.tenant_id) as (_, target):
             other = TenantFactory(tenant_id=self._new_tenant_id("other"))
             for factory, target_rows, other_rows in (
                 (GAMInventoryFactory, SYNCED_INVENTORY, OTHER_TENANT_INVENTORY),
@@ -685,8 +683,7 @@ class AdminTenantScopingEnv(AdminAccountEnv):
 
     def seed_completed_resync(self) -> None:
         """An inventory sync of the target tenant that completed just now, having brought in ``RESYNCED_ROOT``."""
-        with bound_factory_session() as session:
-            target = session.get(Tenant, self.target.tenant_id)
+        with self._seeding(self.target.tenant_id) as (_, target):
             GAMInventoryFactory(tenant=target, **RESYNCED_ROOT._asdict())
             now = datetime.now(UTC)
             SyncJobFactory(tenant=target, **SyncRun("inventory", "completed", now, now)._asdict())
@@ -713,8 +710,7 @@ class AdminTenantScopingEnv(AdminAccountEnv):
     def login_with_target_membership(self, *, is_active: bool, role: UserRole = MEMBER_ROLE) -> None:
         """A ``User`` row in the TARGET tenant with ``is_active`` and *role* as given; session held via a fresh home tenant."""
         home_tenant_id = self._new_home_tenant(with_member=False)
-        with bound_factory_session() as session:
-            target = session.get(Tenant, self.target.tenant_id)
+        with self._seeding(self.target.tenant_id) as (_, target):
             _seed_member(target, MEMBER_EMAIL, is_active=is_active, role=role)
         self._authenticate_member(home_tenant_id)
 
