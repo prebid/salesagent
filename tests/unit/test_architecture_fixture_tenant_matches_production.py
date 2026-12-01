@@ -60,7 +60,6 @@ _FIXTURE_PATH = "tests/harness/_base.py"
 _NOT_REQUIRED_OF_A_FIXTURE = frozenset(
     {
         "User",  # an operator login; no scenario authenticates as one
-        "PublisherProperty",  # seeded per-scenario by the envs that assert on properties
         "CurrencyLimit",  # seeded by the envs whose scenarios price in a currency
         "PropertyTag",  # same
         "Product",  # every env seeds its own products
