@@ -23,6 +23,7 @@ from sqlalchemy import select
 
 from src.admin.app import create_app
 from src.core.database.models import Creative as CreativeModel
+from tests.factories import UserFactory
 from tests.helpers.media_buy_approval import (
     ADAPTER_BOUNDARY,
     adapter_failure,
@@ -211,6 +212,7 @@ class TestApprovalRoutesRefuseForeignTenants:
         # Positive control: the same request from a tenant-scoped admin of THIS tenant
         # does move the buy. Without it, a route that 404s for an unrelated reason
         # would satisfy the refusal assertion above.
+        UserFactory(tenant=seeded.tenant, email="insider@example.com", role="admin")
         login_as(client, tenant_id=seeded.tenant_id, email="insider@example.com", super_admin=False)
         with patch(ADAPTER_BOUNDARY, side_effect=adapter_success):
             client.post(
@@ -244,6 +246,7 @@ class TestApprovalRoutesRefuseForeignTenants:
         )
 
         # Positive control, as above: this tenant's own admin CAN approve it.
+        UserFactory(tenant=seeded.tenant, email="insider@example.com", role="admin")
         login_as(client, tenant_id=seeded.tenant_id, email="insider@example.com", super_admin=False)
         with patch(ADAPTER_BOUNDARY, side_effect=adapter_success):
             client.post(
