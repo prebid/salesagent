@@ -82,8 +82,9 @@ class GAMInventoryRepository:
     ) -> GAMInventory:
         """The row of one synced item, unattached: what :meth:`upsert` writes.
 
-        The one place a ``gam_inventory`` row is constructed, so every writer states the same
-        columns. The row names no tenant: ``upsert`` writes it to its own repository's.
+        The one place under ``src/`` a ``gam_inventory`` row is constructed, so the sync states
+        the same columns for every kind of item. The row names no tenant: ``upsert`` writes it
+        to its own repository's.
         """
         return GAMInventory(
             inventory_type=inventory_type,
@@ -105,8 +106,8 @@ class GAMInventoryRepository:
         this repository's tenant. Nothing is committed: the caller owns the transaction.
 
         Every row draws an id from the table's sequence, a held one included, as PostgreSQL
-        does for any ``INSERT ... ON CONFLICT``. A full sync already draws one per item, since
-        it deletes the tenant's rows before writing them.
+        does for any ``INSERT ... ON CONFLICT``. The background sync in ``full`` mode already
+        draws one per item, since it deletes the tenant's rows before writing them.
         """
         if not rows:
             return

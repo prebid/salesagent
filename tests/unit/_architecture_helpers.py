@@ -461,9 +461,12 @@ ORM_MODELS_MODULE = module_name_for(rel(MODELS_MODULE))
 # A guard that answers one of them itself is a second answer, and the two drift: one line
 # was a raw-select violation in one guard and unresolved in another.
 #
-# Each of them takes ``(tree, relpath)``, the order ``iter_module_trees`` yields and a
-# ``scan_rows`` detector receives, and each record names the function that holds its node
-# (``function``) and carries that function's ``def`` (``holder``).
+# Those that read a whole module (``query_bindings``, ``iter_scopes``, ``orm_references``,
+# ``iter_constructions``, ``iter_imported_calls``, ``constructed_classes``, ``iter_queries``)
+# take it as ``(tree, relpath)``, the order ``iter_module_trees`` yields and a ``scan_rows``
+# detector receives. A record of a site (``Scope``, ``Construction``, ``ImportedCall``,
+# ``Query``) names the function that holds the site (``function``) and carries that
+# function's ``def`` (``holder``).
 # ---------------------------------------------------------------------------
 
 
@@ -640,8 +643,8 @@ class QueryBindings(NamedTuple):
 def query_bindings(tree: ast.Module, relpath: str) -> QueryBindings:
     """The module scope's view of its imports; see :class:`QueryBindings`.
 
-    ``(tree, relpath)``, like every helper here that reads a module: the order
-    :func:`iter_module_trees` yields and a :func:`scan_rows` detector receives.
+    ``(tree, relpath)``, like the resolver's other helpers that read a whole module: the
+    order :func:`iter_module_trees` yields and a :func:`scan_rows` detector receives.
     """
     return QueryBindings.of({}, _package(relpath)).in_scope(tree)
 

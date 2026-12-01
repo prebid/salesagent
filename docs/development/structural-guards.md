@@ -655,10 +655,12 @@ uniqueness-index, constructor-kwargs and `json.dumps` guards, and the account-ro
 fixture-tenant guards. Two guards that predate the resolver do not read it yet and keep
 their own answers: the query type safety guard, with a hand-written list of integer keys
 and a text match for legacy `.query(`, and the workflow tenant isolation guard, with
-regular expressions over a method's text. The resolver answers these questions, each
-through a function that takes `(tree, relpath)`, the order a `scan_rows()` detector
-receives, and each record names the function that holds its node (`function`) and carries
-that function's `def` (`holder`):
+regular expressions over a method's text. The resolver answers the questions below. Its
+helpers that read a whole module (`query_bindings()`, `iter_scopes()`, `orm_references()`,
+`iter_constructions()`, `iter_imported_calls()`, `constructed_classes()` and
+`iter_queries()`) take the module as `(tree, relpath)`, the order a `scan_rows()` detector
+receives, and its records of a site (`Scope`, `Construction`, `ImportedCall`, `Query`) name
+the function that holds the site (`function`) and carry that function's `def` (`holder`):
 
 - `orm_classes()` — every mapped class by name, from the live SQLAlchemy registry;
   `mapped()` checks the model names a guard writes down against it, so a renamed
