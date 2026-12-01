@@ -574,16 +574,21 @@ class SyncJobUoW(BaseUoW):
 
 
 class GAMInventoryUoW(BaseUoW):
-    """Unit of Work for a tenant's synced GAM inventory.
+    """Unit of Work for a tenant's synced GAM inventory and the jobs that sync it.
 
-    For the admin inventory views, which read it with no session of their own open. The sync
-    writes the table through ``GAMInventoryService`` on a session of its own and commits each
-    batch there.
+    For the admin inventory views, which read both with no session of their own open: the
+    synced items, and the inventory sync job a view reports beside them or checks its cached
+    tree against. The sync writes the table through ``GAMInventoryService`` on a session of
+    its own and commits each batch there.
 
     Args:
         tenant_id: Tenant scope for all repository queries.
     """
 
     gam_inventory: GAMInventoryRepository | None
+    sync_jobs: SyncJobRepository | None
 
-    _REPOSITORIES: ClassVar[Mapping[str, type]] = {"gam_inventory": GAMInventoryRepository}
+    _REPOSITORIES: ClassVar[Mapping[str, type]] = {
+        "gam_inventory": GAMInventoryRepository,
+        "sync_jobs": SyncJobRepository,
+    }

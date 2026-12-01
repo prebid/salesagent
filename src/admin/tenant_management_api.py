@@ -3,7 +3,7 @@
 import logging
 import uuid
 from datetime import UTC, datetime
-from typing import TypedDict
+from typing import Any, NotRequired, Required, TypedDict
 
 from flask import Blueprint, Response, jsonify, request
 from pydantic import ValidationError
@@ -109,9 +109,62 @@ class TenantSummary(TypedDict):
     name: str
     subdomain: str
     is_active: bool
-    billing_plan: str
+    # The migrated tenants.billing_plan is nullable (initial_schema), like is_active below.
+    billing_plan: str | None
     ad_server: str | None
     created_at: str
+
+
+class TenantListEntry(TenantSummary):
+    """One tenant in the body of ``list_tenants``."""
+
+    adapter_configured: bool
+
+
+class TenantListPayload(TypedDict):
+    """The body of ``list_tenants``: every tenant, and how many there are."""
+
+    tenants: list[TenantListEntry]
+    count: int
+
+
+class TenantSettingsDetail(TypedDict):
+    """The settings ``get_tenant`` reports for a tenant."""
+
+    enable_axe_signals: bool
+    authorized_emails: list[str]
+    authorized_domains: list[str]
+    slack_webhook_url: str | None
+    slack_audit_webhook_url: str | None
+    hitl_webhook_url: str | None
+    auto_approve_formats: list[str]
+    human_review_required: bool
+    advertising_policy: dict[str, Any] | None
+
+
+class TenantAdapterDetail(TypedDict, total=False):
+    """The adapter ``get_tenant`` reports for a tenant: its type, and that type's settings that are no secret."""
+
+    adapter_type: Required[str]
+    created_at: Required[str | None]
+    gam_network_code: str | None
+    has_refresh_token: bool
+    gam_trafficker_id: str | None
+    gam_manual_approval_required: bool
+    kevel_network_id: str | None
+    has_api_key: bool
+    kevel_manual_approval_required: bool
+    triton_station_id: str | None
+
+
+class TenantDetail(TenantSummary):
+    """The body of ``get_tenant``; ``adapter_config`` is there when the tenant has one."""
+
+    billing_contact: str | None
+    updated_at: str | None
+    settings: TenantSettingsDetail
+    principals_count: int
+    adapter_config: NotRequired[TenantAdapterDetail]
 
 
 def tenant_summary(tenant: Tenant) -> TenantSummary:
@@ -130,15 +183,16 @@ def tenant_summary(tenant: Tenant) -> TenantSummary:
 
 @tenant_management_api.route("/tenants", methods=["GET"])
 @require_tenant_management_api_key
-def list_tenants():
+def list_tenants() -> Response:
     """List all tenants."""
     with get_db_session() as db_session:
-        results = [
+        tenants: list[TenantListEntry] = [
             {**tenant_summary(tenant), "adapter_configured": tenant.adapter_config is not None}
             for tenant in TenantLookupRepository(db_session).list_all()
         ]
 
-        return jsonify({"tenants": results, "count": len(results)})
+    payload: TenantListPayload = {"tenants": tenants, "count": len(tenants)}
+    return jsonify(payload)
 
 
 @tenant_management_api.route("/tenants", methods=["POST"])
@@ -351,7 +405,7 @@ def create_tenant():
 
 @tenant_management_api.route("/tenants/<tenant_id>", methods=["GET"])
 @require_tenant_management_api_key
-def get_tenant(tenant_id):
+def get_tenant(tenant_id: str) -> Response | tuple[Response, int]:
     """Get details for a specific tenant."""
     with get_db_session() as db_session:
         # Get tenant details
@@ -361,7 +415,7 @@ def get_tenant(tenant_id):
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 
-        result = {
+        detail: TenantDetail = {
             **tenant_summary(tenant),
             "billing_contact": tenant.billing_contact,
             "updated_at": tenant.updated_at.isoformat() if tenant.updated_at else None,
@@ -380,13 +434,14 @@ def get_tenant(tenant_id):
                     tenant.advertising_policy.model_dump(mode="json") if tenant.advertising_policy else None
                 ),
             },
+            "principals_count": PrincipalRepository(db_session, tenant_id).count(),
         }
 
         # Get adapter config
-        stmt = select(AdapterConfig).filter_by(tenant_id=tenant_id)
-        adapter = db_session.scalars(stmt).first()
+        adapter_stmt = select(AdapterConfig).filter_by(tenant_id=tenant_id)
+        adapter = db_session.scalars(adapter_stmt).first()
         if adapter:
-            adapter_data = {
+            adapter_data: TenantAdapterDetail = {
                 "adapter_type": adapter.adapter_type,
                 "created_at": adapter.created_at.isoformat() if adapter.created_at else None,
             }
@@ -413,12 +468,9 @@ def get_tenant(tenant_id):
                 adapter_data.update(
                     {"triton_station_id": adapter.triton_station_id, "has_api_key": bool(adapter.triton_api_key)}
                 )
-            result["adapter_config"] = adapter_data
+            detail["adapter_config"] = adapter_data
 
-        # Get principals count
-        result["principals_count"] = PrincipalRepository(db_session, tenant_id).count()
-
-        return jsonify(result)
+        return jsonify(detail)
 
 
 @tenant_management_api.route("/tenants/<tenant_id>", methods=["PUT"])
