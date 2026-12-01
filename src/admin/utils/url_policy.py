@@ -29,7 +29,7 @@ handed back to whoever supplied the URL, the pair is an internal host and port
 scanner (``building/by-layer/L1/security.mdx``, point 6: do not
 echo fetch errors back to the party that supplied the URL). The real reason is
 not lost — ``outbound_http`` logs it at WARNING before these functions return,
-and the log line below pins it to the URL and the field it came from.
+and the log line below pins it to the field.
 """
 
 from __future__ import annotations
@@ -57,11 +57,11 @@ def _is_allowed(url: Any, label: str) -> bool:
     safe absent destination, and a JSON API field can arrive as any type at all.
     Answering both here keeps every call site free of its own shape check.
 
-    The WARNING carries what the seam's own refusal cannot say — which form field
-    and which URL — so the two lines together are the whole story. The seam's half
-    is ``AdCPBlockedUrlError.REFUSAL_MESSAGE``, the one buyer-facing sentence, and
-    it names neither. (This cited ``outbound_http._blocked``, a symbol with zero
-    occurrences in ``src/``.)
+    The WARNING carries what the seam's own refusal cannot say — which form field —
+    and nothing of the URL: a refused URL can be a posting credential (a Slack
+    webhook keeps its token in the path) or carry ``user:pass@`` or a query-string
+    token. The seam logs the reason just before. The buyer-facing half is
+    ``AdCPBlockedUrlError.REFUSAL_MESSAGE``, which names neither.
     """
     if not isinstance(url, str) or not url:
         logger.warning("[SECURITY] Rejected %s at ingest: not a usable URL", label)
@@ -69,7 +69,7 @@ def _is_allowed(url: Any, label: str) -> bool:
     try:
         validate_url(url)
     except OutboundRequestBlocked:
-        logger.warning("[SECURITY] Rejected %s at ingest: %r", label, url)
+        logger.warning("[SECURITY] Rejected %s at ingest: refused by outbound egress policy", label)
         return False
     return True
 
