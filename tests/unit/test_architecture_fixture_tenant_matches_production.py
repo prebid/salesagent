@@ -32,6 +32,7 @@ from tests.unit._architecture_helpers import (
     imported_object,
     iter_constructions,
     iter_imported_calls,
+    mapped,
     orm_classes,
     repo_root,
     scan_rows,
@@ -54,11 +55,12 @@ _FIXTURE_PATH = "tests/harness/_base.py"
 
 #: Models a test tenant is not expected to carry. Each is a row production creates for a
 #: reason a scenario does not need, and each is named rather than pattern-matched so adding
-#: one is a decision somebody records.
+#: one is a decision somebody records. Read through ``mapped`` where the tests subtract it, so
+#: a name no mapper maps fails there instead of exempting nothing.
 _NOT_REQUIRED_OF_A_FIXTURE = frozenset(
     {
         "User",  # an operator login; no scenario authenticates as one
-        "AuthorizedProperty",  # seeded per-scenario by the envs that assert on properties
+        "PublisherProperty",  # seeded per-scenario by the envs that assert on properties
         "CurrencyLimit",  # seeded by the envs whose scenarios price in a currency
         "PropertyTag",  # same
         "Product",  # every env seeds its own products
@@ -114,7 +116,7 @@ def test_the_fixture_tenant_is_not_missing_a_row_every_production_path_creates()
     more than production guarantees. A model EVERY path creates is one a tenant always has.
     """
     per_path = [_models_constructed_in(p) for p in _TENANT_CREATION_PATHS]
-    always_created = set.intersection(*per_path) - _NOT_REQUIRED_OF_A_FIXTURE
+    always_created = set.intersection(*per_path) - mapped(*_NOT_REQUIRED_OF_A_FIXTURE)
     fixture_creates = _models_constructed_in(_FIXTURE_PATH)
 
     missing = always_created - fixture_creates
@@ -139,7 +141,7 @@ def test_the_derivation_has_a_non_empty_population() -> None:
     for path, models in zip(_TENANT_CREATION_PATHS, per_path, strict=True):
         assert models, f"no model constructions parsed out of {path}; the derivation is broken"
 
-    always_created = set.intersection(*per_path) - _NOT_REQUIRED_OF_A_FIXTURE
+    always_created = set.intersection(*per_path) - mapped(*_NOT_REQUIRED_OF_A_FIXTURE)
     assert "AdapterConfig" in always_created, (
         "AdapterConfig is the row whose absence produced salesagent-8mynh's two account rows; "
         "if the derivation no longer finds it across every production path, this guard has "
