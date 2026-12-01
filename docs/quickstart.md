@@ -145,9 +145,12 @@ after `/tenant/` in the Admin UI address bar: the dashboard of this tenant is
 http://localhost:8000/tenant/default. The **Setup Checklist** on the dashboard lists what is
 still missing.
 
-To get an agent to the point of seeing products:
+From an empty tenant to a first media buy, in the order the parts depend on each
+other:
 
 1. **A currency**: **Settings > Policies & Workflows > Add Currency** (for example USD).
+   A media buy is refused with `UNSUPPORTED_FEATURE` for a currency the tenant has no
+   limit for.
 2. **A publisher**: **Settings > Publishers**. A product sells the inventory of a publisher
    that authorizes this agent: the application fetches
    `https://<domain>/.well-known/adagents.json` and accepts the publisher only if that file
@@ -228,7 +231,6 @@ async def main():
             result = await client.call_tool("get_products", {"brief": "video ads"})
             print(result)
     except Exception as error:
-        # A refused call reaches the client without its error code; the server log has it.
         print(f"The call failed: {error}")
         print("Error code: docker compose logs adcp-server | grep -E 'AUTH_|TENANT_'")
 

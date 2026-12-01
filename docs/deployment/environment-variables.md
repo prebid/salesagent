@@ -223,7 +223,7 @@ in every deployment: properties come only from it.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `CREATE_DEMO_TENANT` | `false` | Has no effect with `docker-compose.yml` or in single-tenant mode, where the migration step creates the `default` tenant first. The [quickstart](../quickstart.md#about-create_demo_tenant) explains when it applies. Do not use in production. |
-| `CREATE_SAMPLE_DATA` | `false` | Create sample products, media buys, and related records. Applies only where `CREATE_DEMO_TENANT` does |
+| `CREATE_SAMPLE_DATA` | `false` | Create sample products for the `default` tenant, with the publisher that authorizes them. Read only where the image's `init_db()` startup runs — not by `docker-compose.yml` — and independently of `CREATE_DEMO_TENANT`. Do not use in production. |
 
 ### Security
 

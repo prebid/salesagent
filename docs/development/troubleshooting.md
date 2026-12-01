@@ -331,8 +331,8 @@ The redirect URI the application sent is not registered on the OAuth client.
 The error details page shows the URI that was sent (for example
 `http://localhost:8000/auth/google/callback`). Add it to **Authorized
 redirect URIs** on the client exactly as shown, including the port, with
-`http` rather than `https` locally. The URI depends on the path the browser
-came in on, so register both local URIs listed in
+`http` rather than `https` locally. The application builds the URI from the host it is
+serving, so register both local URIs listed in
 [quickstart step 2](../quickstart.md#2-create-a-google-oauth-client).
 A production deployment behind the bundled nginx sends
 `https://your-domain.com/admin/auth/google/callback`, and
@@ -512,8 +512,8 @@ docker compose exec postgres psql -U adcp_user adcp -c \
   "SELECT COUNT(*) FROM products WHERE tenant_id='your_tenant_id';"
 ```
 
-Create products through the Admin UI. A product needs a currency and an
-authorized publisher first;
+Create products through the Admin UI. A product needs an authorized publisher
+first;
 [quickstart step 6](../quickstart.md#6-use-the-default-tenant-or-create-one)
 lists the steps in order.
 
