@@ -270,7 +270,7 @@ def test_signals_agent_add_refusal_reason_reaches_the_logs(
         f"the seam did not log the real refusal reason; got {[r.getMessage() for r in caplog.records]}"
     )
     admin_records = [r.getMessage() for r in caplog.records if r.name == "src.admin.utils.url_policy"]
-    assert admin_records == ["[SECURITY] Rejected Agent URL at ingest: https://169.254.169.254/..."]
+    assert admin_records == ["[SECURITY] Rejected Agent URL at ingest: refused by outbound egress policy"]
 
 
 # ---------------------------------------------------------------------------
@@ -314,7 +314,7 @@ def test_create_tenant_refuses_blocked_webhook_url(field, label, management_api_
     assert response.status_code == 400
     assert response.get_json() == {"error": f"{label} is not allowed by outbound egress policy."}
     assert [r.getMessage() for r in caplog.records if r.name == "src.admin.utils.url_policy"] == [
-        f"[SECURITY] Rejected {label} at ingest: https://169.254.169.254/..."
+        f"[SECURITY] Rejected {label} at ingest: refused by outbound egress policy"
     ]
 
 
