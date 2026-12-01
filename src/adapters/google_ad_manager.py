@@ -47,6 +47,7 @@ from src.adapters.gam.managers import (
 from src.adapters.gam.managers.orders import (
     GUARANTEED_LINE_ITEM_TYPES,
     NON_GUARANTEED_LINE_ITEM_TYPES,
+    native_style_id,
 )
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
 from src.adapters.gam_data_freshness import GAMDataFreshnessValidator
@@ -545,6 +546,7 @@ class GoogleAdManager(AdServerAdapter):
         # Validate products have required inventory targeting BEFORE creating order
         # This prevents the "hidden failure" where order is created but line items fail
         product_custom_targeting: dict[str, CustomTargeting] = {}
+        native_style_ids: dict[str, str | None] = {}
         for package in packages:
             product_config = products_map.get(package.package_id)
             if not product_config:
@@ -585,6 +587,11 @@ class GoogleAdManager(AdServerAdapter):
                 )
             except ValidationError as exc:
                 raise AdCPConfigurationError(internal_detail=exc) from exc
+
+            # So is its native_style_id, the creative template its native placeholders name
+            # (GH #1516): one GAM cannot take as a template id is refused here too, before the
+            # order is written, and the line items are booked with the parsed id.
+            native_style_ids[package.package_id] = native_style_id(product_impl_config)
 
         # Validate targeting from MediaPackage objects (targeting_overlay is populated from request)
         unsupported_features = []
@@ -726,6 +733,7 @@ class GoogleAdManager(AdServerAdapter):
                 package_targeting=package_targeting,
                 line_item_name_template=self._line_item_name_template,
                 creatives_by_package=creatives_by_package,
+                native_style_ids=native_style_ids,
             )
             self.log(f"✓ Created {len(line_item_ids)} line items")
 

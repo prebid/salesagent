@@ -33,8 +33,8 @@ import adcp
 import pytest
 from adcp.types.domains.core.package_format_snapshot import PackageFormatSnapshot
 
-from src.adapters.gam.managers.orders import GAMOrdersManager
-from src.core.exceptions import AdCPCapabilityNotSupportedError
+from src.adapters.gam.managers.orders import GAMOrdersManager, native_style_id
+from src.core.exceptions import AdCPCapabilityNotSupportedError, AdCPConfigurationError
 from src.core.format_resolver import package_format_snapshot
 from src.core.schemas import MediaPackage
 from src.services.gam_product_config_service import _GAM_FAMILY_BY_KIND
@@ -83,13 +83,16 @@ def _snapshot(**document: Any) -> PackageFormatSnapshot:
     return package_format_snapshot(document, product_id="prod_1")
 
 
-def _placed_line_item(package: MediaPackage, impl_config: dict[str, Any] | None = None) -> dict[str, Any]:
+def _placed_line_item(
+    package: MediaPackage, impl_config: dict[str, Any] | None = None, *, template_id: str | None = None
+) -> dict[str, Any]:
     """The single line item GAM was asked to create for *package*.
 
     ``targeted_ad_unit_ids`` and ``package_pricing_info`` are present because
     ``create_line_items`` refuses a product with no inventory targeting and a package with no
     pricing before it reaches any format work. Both are fixture plumbing and nothing here
-    asserts on either.
+    asserts on either. *template_id* is the product's parsed ``native_style_id``, as the adapter
+    hands it over.
     """
     from datetime import UTC, datetime
 
@@ -114,6 +117,7 @@ def _placed_line_item(package: MediaPackage, impl_config: dict[str, Any] | None 
                 "is_fixed": True,
             }
         },
+        native_style_ids={package.package_id: template_id},
     )
 
     assert len(service.created) == 1, f"expected one line item, got {len(service.created)}"
@@ -208,7 +212,8 @@ def test_a_native_slot_names_the_products_native_style_id_as_its_creative_templa
             _snapshot(format_kind="native_in_feed", params={}),
             _snapshot(format_kind="image", params={"width": 970, "height": 250}),
         ),
-        impl_config={"creative_placeholders": [SEEDED_FALLBACK], "native_style_id": "987654"},
+        impl_config={"creative_placeholders": [SEEDED_FALLBACK]},
+        template_id="987654",
     )
 
     assert line_item["creativePlaceholders"] == [
@@ -220,6 +225,44 @@ def test_a_native_slot_names_the_products_native_style_id_as_its_creative_templa
         },
         {"size": {"width": 970, "height": 250}, "expectedCreativeCount": 1, "creativeSizeType": "PIXEL"},
     ]
+
+
+@pytest.mark.parametrize(
+    ("impl_config", "parsed"),
+    [
+        pytest.param({}, None, id="unset"),
+        pytest.param({"native_style_id": None}, None, id="null"),
+        pytest.param({"native_style_id": ""}, None, id="empty"),
+        pytest.param({"native_style_id": "987654"}, "987654", id="numeric-string"),
+    ],
+)
+def test_a_products_native_style_id_is_read_as_a_numeric_string_or_unset(
+    impl_config: dict[str, Any], parsed: str | None
+):
+    """The stored ``native_style_id`` parses to the template id GAM is booked with, and empty is unset."""
+    assert native_style_id(impl_config) == parsed
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        pytest.param("abc", id="letters"),
+        pytest.param("98 76", id="space"),
+        pytest.param("987654x", id="trailing-letter"),
+        pytest.param(987654, id="json-number"),
+    ],
+)
+def test_a_native_style_id_gam_cannot_take_is_a_configuration_error(stored: Any):
+    """A value that is no numeric string is the seller's misconfiguration, named by its field.
+
+    ``docs/snippets/compliance-error-codes.mdx`` § CONFIGURATION_ERROR @ 3.2.7: the buyer cannot
+    fix it. ``GoogleAdManager.create_media_buy`` makes this read for every package before it
+    writes anything to GAM.
+    """
+    with pytest.raises(AdCPConfigurationError) as refusal:
+        native_style_id({"native_style_id": stored})
+
+    assert refusal.value.field == "native_style_id"
 
 
 def test_the_snapshot_answers_before_the_packages_deprecated_references():

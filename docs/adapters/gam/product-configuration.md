@@ -260,8 +260,8 @@ The authoritative field list is the `GAMImplementationConfig` schema in `src/ada
 #### Native style (creative template)
 
 - **Field**: `native_style_id` (optional)
-- **Type**: String. The numeric id of the GAM creative template that native creatives of this product are built against (`TemplateCreative.creativeTemplateId`).
-- **Booking**: When a line item is booked for this product, every native placeholder (`creativeSizeType: NATIVE`) whose format names no `creative_placeholder.creative_template_id` gets this id as its `creativeTemplateId`. A line item booked before the field was set keeps the placeholders it was booked with.
+- **Type**: String of digits. The id of the GAM creative template that native creatives of this product are built against (`TemplateCreative.creativeTemplateId`). Any other value refuses `create_media_buy` with a `CONFIGURATION_ERROR` naming `native_style_id`, before anything is written to GAM.
+- **Booking**: When a line item is booked for this product, every native placeholder (`creativeSizeType: NATIVE`) gets this id as its `creativeTemplateId`. A placeholder placed from a format's own `creative_placeholder.creative_template_id` keeps that template. A line item booked before the field was set keeps the placeholders it was booked with.
 - **Native creatives**: GAM does not create a native creative yet. A buy that names one is refused with `UNSUPPORTED_FEATURE` before anything is written to GAM (see [Creatives GAM refuses before it writes anything](README.md#creatives-gam-refuses-before-it-writes-anything)). Building one against the booked template is [#2446](https://github.com/prebid/salesagent/issues/2446).
 - **How to set it**: Neither the product form nor the GAM product configuration page has an input for this field. Write it into the product's `implementation_config` JSON (the product row) on every product that accepts native formats.
 

@@ -7,7 +7,7 @@ for Google Ad Manager orders.
 
 import logging
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -41,21 +41,22 @@ GUARANTEED_LINE_ITEM_TYPES = {"STANDARD", "SPONSORSHIP"}
 NON_GUARANTEED_LINE_ITEM_TYPES = {"NETWORK", "BULK", "PRICE_PRIORITY", "HOUSE"}
 
 #: The declared type of ``GAMImplementationConfig.native_style_id``, which the booking reads off
-#: the product's raw configuration.
+#: the product's stored configuration.
 _NATIVE_STYLE_ID: TypeAdapter[str | None] = TypeAdapter(GAMNumericId | None)
 
 
-def _native_style_id(product: dict[str, Any] | None) -> str | None:
-    """The product's ``native_style_id``, parsed through its declared type; empty is unset.
+def native_style_id(impl_config: Mapping[str, Any]) -> str | None:
+    """A product's ``native_style_id``, parsed through its declared type; empty is unset.
 
-    Nothing in the application writes the field but the product form, so this read is the
-    first code that sees a hand-typed value. One GAM cannot take as a creative template id is
-    refused here with CONFIGURATION_ERROR (``docs/snippets/compliance-error-codes.mdx``
-    § CONFIGURATION_ERROR @ 3.2.7; ungraded at 3.2.7), rather than by GAM at ``createLineItems``.
+    The stored configuration is checked against no schema when it is written, so this read is
+    the first code that sees a hand-typed value. One GAM cannot take as a creative template id
+    is a seller misconfiguration: CONFIGURATION_ERROR, terminal, with no ``details``
+    (``docs/snippets/compliance-error-codes.mdx`` § CONFIGURATION_ERROR @ 3.2.7; ungraded at
+    3.2.7). ``GoogleAdManager.create_media_buy`` reads every package's before it writes
+    anything to GAM, and hands the booking the parsed ids.
     """
-    raw = ((product or {}).get("implementation_config") or {}).get("native_style_id") or None
     try:
-        return _NATIVE_STYLE_ID.validate_python(raw)
+        return _NATIVE_STYLE_ID.validate_python(impl_config.get("native_style_id") or None)
     except ValidationError as exc:
         raise AdCPConfigurationError(field="native_style_id", internal_detail=exc) from exc
 
@@ -767,6 +768,7 @@ class GAMOrdersManager:
         package_targeting: dict[str, dict] | None = None,
         line_item_name_template: str | None = None,
         creatives_by_package: CreativesByPackage | None = None,
+        native_style_ids: Mapping[str, str | None] | None = None,
     ) -> list[str]:
         """Create line items for an order.
 
@@ -788,6 +790,8 @@ class GAMOrdersManager:
             creatives_by_package: Each package's creatives as core read them for it, the
                 carriers the pre-booking check planned: they narrow each line item's
                 placeholders exactly as they did there (``line_item_placeholders``).
+            native_style_ids: Each package's product ``native_style_id``, parsed
+                (:func:`native_style_id`): the creative template its native placeholders name.
 
         Returns:
             List of created line item IDs
@@ -814,12 +818,6 @@ class GAMOrdersManager:
         # of a day counts as a day: rounding down would spread more than was sold over the days served.
         serving_start = max(start_time, datetime.now(UTC))
         flight_duration_days = max(math.ceil((end_time - serving_start) / timedelta(days=1)), 1)
-
-        # Parsed for every package before the first line item is sent, so a malformed one is
-        # refused with no line item booked.
-        native_style_ids = {
-            package.package_id: _native_style_id(products_map.get(package.package_id)) for package in packages
-        }
 
         for package_index, package in enumerate(packages, start=1):
             # Get product-specific configuration
@@ -884,12 +882,14 @@ class GAMOrdersManager:
                 log=log,
             )
 
-            # A native placeholder names the creative template its creatives are built against;
-            # one the format did not name takes the product's (GH #1516).
-            if native_style_id := native_style_ids[package.package_id]:
+            # A native placeholder names the creative template its creatives are built against:
+            # the product's native_style_id (GH #1516). Only a placeholder typed NATIVE takes it. A
+            # format that names a template of its own is placed with that template and no size
+            # type (``_legacy_format_placeholder``), so it keeps its own, and a PIXEL one names none.
+            if template_id := (native_style_ids or {}).get(package.package_id):
                 for placeholder in creative_placeholders:
                     if placeholder.get("creativeSizeType") == "NATIVE":
-                        placeholder.setdefault("creativeTemplateId", native_style_id)
+                        placeholder["creativeTemplateId"] = template_id
 
             # Apply line item naming template
             from src.adapters.gam.utils.constants import GAM_NAME_LIMITS

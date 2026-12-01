@@ -106,3 +106,33 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
       | size    | creativeSizeType | creativeTemplateId |
       | 300x250 | PIXEL            |                    |
       | 1x1     | NATIVE           | 987654             |
+
+  # A format that names a GAM creative template of its own
+  # (implementation_config.format_overrides, platform_config.gam.creative_placeholder) is booked
+  # with that template. The product's native_style_id goes to the placeholders GAM types
+  # NATIVE, and this one is not, so it keeps its own.
+  @T-UC-002-local-gam-format-template-kept @extension
+  Scenario: A format that names its own creative template is booked with it, not with the product's native_style_id
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product settings '{"native_style_id": "987654", "format_overrides": {"display_300x250_image": {"platform_config": {"gam": {"creative_placeholder": {"creative_template_id": 12345678}}}}}}'
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    And Google Ad Manager received one line item, whose creative placeholders are:
+      | size | creativeSizeType | creativeTemplateId |
+      | 1x1  |                  | 12345678           |
+
+  # A native_style_id GAM cannot take as a creative template id is the seller's
+  # misconfiguration, which the buyer cannot fix: CONFIGURATION_ERROR, terminal, and the
+  # operation fails (docs/snippets/compliance-error-codes.mdx § CONFIGURATION_ERROR @ 3.2.7,
+  # "Wire placement"). The seller refuses before it writes anything to GAM. Ungraded at 3.2.7:
+  # no storyboard under dist/compliance/3.2.7/ grades a seller emitting it.
+  @T-UC-002-local-gam-native-template-refused @extension
+  Scenario: A product whose native_style_id is not a GAM id refuses the buy, and nothing is written to GAM
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product settings '{"native_style_id": "abc"}'
+    When the Buyer Agent sends the create_media_buy request
+    Then the request is refused on the wire with code "CONFIGURATION_ERROR" recovery "terminal" naming field "native_style_id"
+    And no media buy is persisted for the tenant
+    And Google Ad Manager received no order and no line item
