@@ -11,7 +11,8 @@ The e2e stacks are the exception, and the only one: a test on the other side of 
 its session by signing a cookie (``tests/helpers/admin_session.py``), so those stacks pin the
 key the helpers sign with. The second test keeps the two from drifting apart.
 
-The YAML is read in-process, as ``test_architecture_healthcheck_start_period.py`` reads it,
+Every compose file is read: the ones at the repository root and the deployment ones under
+``deploy/``. The YAML is read in-process, as ``test_architecture_healthcheck_start_period.py`` reads it,
 so the guard runs where the docker CLI is absent.
 """
 
@@ -31,9 +32,15 @@ E2E_COMPOSE = frozenset({"docker-compose.e2e.yml", "docker-compose.e2e.ports.yml
 SIGNING_KEY = "FLASK_SECRET_KEY"
 
 
+def _compose_files() -> list[Path]:
+    """Every compose file in the repository: the ones at its root, and the deployment ones under ``deploy/``."""
+    root = repo_root()
+    return sorted([*root.glob("docker-compose*.yml"), *root.glob("deploy/**/compose*.yml")])
+
+
 def _service_environments() -> Iterator[tuple[Path, str, dict[str, str]]]:
-    """Each service of each ``docker-compose*.yml`` at the repo root, with its ``environment`` as a dict."""
-    for path in sorted(repo_root().glob("docker-compose*.yml")):
+    """Each service of each compose file, with its ``environment`` as a dict."""
+    for path in _compose_files():
         services = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("services") or {}
         for name, service in services.items():
             environment = (service or {}).get("environment") or {}
@@ -44,14 +51,19 @@ def _service_environments() -> Iterator[tuple[Path, str, dict[str, str]]]:
 
 def test_compose_files_are_found() -> None:
     """The scan reads the operator's files and the e2e stack, so neither test below passes on nothing."""
-    names = {path.name for path, _, _ in _service_environments()}
-    assert {"docker-compose.yml", "docker-compose.multi-tenant.yml", "docker-compose.e2e.yml"} <= names
+    scanned = {path.relative_to(repo_root()).as_posix() for path, _, _ in _service_environments()}
+    assert {
+        "docker-compose.yml",
+        "docker-compose.multi-tenant.yml",
+        "docker-compose.e2e.yml",
+        "deploy/vm/compose.yml",
+    } <= scanned
 
 
 def test_no_operator_compose_file_sets_a_signing_key() -> None:
     """An operator's compose file leaves the key to ``.env`` or to the per-process random default."""
     offenders = {
-        (path.name, service)
+        (path.relative_to(repo_root()).as_posix(), service)
         for path, service, environment in _service_environments()
         if path.name not in E2E_COMPOSE and SIGNING_KEY in environment
     }

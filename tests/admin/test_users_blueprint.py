@@ -265,7 +265,7 @@ class TestDisableSetupModeAuth:
         assert response.status_code == 409
         body = response.get_json()
         assert body["success"] is False
-        assert "sso" in body["error"].lower()
+        assert body["error"] == users_module.SSOSignInRequired.MESSAGE
 
     def test_rejects_when_sso_not_configured(self, client, factory_session):
         """409 when caller is SSO-authenticated but tenant has no oidc_enabled config."""
@@ -276,7 +276,7 @@ class TestDisableSetupModeAuth:
         assert response.status_code == 409
         body = response.get_json()
         assert body["success"] is False
-        assert "sso" in body["error"].lower()
+        assert body["error"] == users_module.SSONotEnabled.MESSAGE
 
         # Guardrail: setup mode must NOT be disabled when the precondition fails.
         factory_session.expire_all()
