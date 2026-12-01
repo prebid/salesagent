@@ -870,6 +870,34 @@ def orm_references(relpath: str, tree: ast.Module) -> dict[int, str]:
     return references
 
 
+def iter_imported_calls(tree: ast.Module, relpath: str) -> Iterator[tuple[str, ast.Call, str]]:
+    """``(function, call, target)`` for every call in *tree* whose callee is a bare name the
+    call's own scope binds by import.
+
+    *target* is what the name imports (:attr:`QueryBindings.imports`), read with the bindings
+    of the scope that holds the call (:func:`iter_scopes`): a parameter or a local rebinding
+    of the name is no import, and an import inside one function binds nothing in another.
+    *function* is the one that holds the call. A guard that asks which imported class or
+    function a call invokes asks here; the name in a comment or a string is no call.
+    """
+    for scope, view, function, _ in iter_scopes(tree, query_bindings(relpath, tree)):
+        for node in scope_nodes(scope):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in view.imports:
+                yield function, node, view.imports[node.func.id]
+
+
+def imported_object(target: str, package: str) -> object | None:
+    """The object the dotted import *target* names, when it is imported from under *package*; else None.
+
+    Only a target under *package* is imported, so resolving a callee never imports a module
+    the guard does not grade.
+    """
+    if not target.startswith(f"{package}."):
+        return None
+    module, _, name = target.rpartition(".")
+    return getattr(importlib.import_module(module), name, None)
+
+
 def _class_reference(expr: ast.expr, references: Mapping[int, str]) -> str | None:
     """The mapped class *expr* is, through *references*: ``M`` or ``models.M``. A statement root,
     which :func:`orm_references` also maps, is a query on a class, not the class."""

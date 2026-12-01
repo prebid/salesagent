@@ -18,8 +18,10 @@ from tests.unit._architecture_helpers import (
     extract_select_calls,
     filtered_columns,
     fold_name,
+    imported_object,
     iter_call_expressions,
     iter_git_tracked_files,
+    iter_imported_calls,
     iter_queries,
     iter_scopes,
     mapped,
@@ -352,6 +354,62 @@ def test_orm_references_resolves_names_and_selects_per_scope() -> None:
     assert id(calls["Lambda"]) not in references  # select is the enclosing function's parameter
     assert references.get(id(calls["Lambda"].args[0])) == "User"  # ...while User itself still resolves
     assert all(isinstance(node, (ast.Name, ast.Call)) for node in ast.walk(tree) if id(node) in references)
+
+
+_IMPORTED_CALLS_SOURCE = """
+import contextlib
+from src.core.database.repositories.uow import AdminCreativeUoW as CreativeUoW
+
+def constructs(tenant_id):
+    with CreativeUoW(tenant_id) as uow:
+        return [CreativeUoW(t) for t in (tenant_id,)]
+
+def names_it(tenant_id):
+    # CreativeUoW(tenant_id)
+    "CreativeUoW(tenant_id)"
+    return CreativeUoW
+
+def shadows_it(CreativeUoW, tenant_id):
+    return CreativeUoW(tenant_id)
+
+def imports_its_own():
+    from src.core.database.repositories.media_buy import MediaBuyRepository
+    return MediaBuyRepository(None, "t")
+
+def sees_no_local_import():
+    return MediaBuyRepository(None, "t")
+
+def calls_through_a_module():
+    return contextlib.nullcontext()
+"""
+
+
+@pytest.mark.arch_guard
+def test_iter_imported_calls_resolves_a_callee_through_its_own_scopes_imports() -> None:
+    """A call counts when its callee is a bare name its own scope binds by import: the alias
+    resolves to what it imports, a comprehension is held by its function, and a name in a
+    comment or a string, a bare reference, a parameter of the same name, another function's
+    local import and an attribute callee are no imported call."""
+    tree = ast.parse(_IMPORTED_CALLS_SOURCE)
+    uow = "src.core.database.repositories.uow.AdminCreativeUoW"
+    found = sorted((function, target) for function, _, target in iter_imported_calls(tree, "src/x.py"))
+    assert found == [
+        ("constructs", uow),
+        ("constructs", uow),
+        ("imports_its_own", "src.core.database.repositories.media_buy.MediaBuyRepository"),
+    ]
+
+
+@pytest.mark.arch_guard
+def test_imported_object_resolves_only_a_target_under_the_package() -> None:
+    from src.core.database.repositories.media_buy import MediaBuyRepository
+
+    package = "src.core.database.repositories"
+    assert imported_object(f"{package}.media_buy.MediaBuyRepository", package) is MediaBuyRepository
+    assert imported_object(f"{package}.MediaBuyRepository", package) is MediaBuyRepository  # the package's re-export
+    assert imported_object(f"{package}.media_buy.NoSuchClass", package) is None
+    # Not under the package: never imported, so a module that does not exist raises nothing.
+    assert imported_object("no_such_package.module.Thing", package) is None
 
 
 _FOLD_SOURCE = """

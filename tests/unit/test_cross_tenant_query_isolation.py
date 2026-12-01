@@ -17,9 +17,14 @@ from pathlib import Path
 
 import pytest
 
-from tests.unit._architecture_helpers import extract_select_calls
+from src.core.database.repositories.media_buy import MediaBuyRepository
+from src.core.database.repositories.uow import AdminCreativeUoW
+from tests.unit._architecture_helpers import extract_select_calls, imported_object, iter_imported_calls, parse_module
 
 ROOT = Path(__file__).resolve().parents[2]
+
+#: Where the tenant-scoped repositories and units of work live.
+_REPOSITORIES_PACKAGE = "src.core.database.repositories"
 
 
 # TestAuthUtilsTenantIsolation is DELETED. It scanned auth.py's get_principal_object for a
@@ -71,12 +76,12 @@ _MIGRATED_TO_A_REPOSITORY = [
     ("src/admin/blueprints/creatives.py", "review_creatives", "Product"),
 ]
 
-#: (path, function, names): the function must name one of *names*, the tenant-scoped
+#: (path, function, classes): the function must construct one of *classes*, the tenant-scoped
 #: repository or unit of work it reads the model through.
 _READS_THROUGH = [
-    ("src/admin/blueprints/operations.py", "approve_media_buy", ("MediaBuyRepository",)),
-    ("src/admin/blueprints/creatives.py", "_call_webhook_for_creative_status", ("AdminCreativeUoW",)),
-    ("src/admin/blueprints/creatives.py", "review_creatives", ("MediaBuyRepository", "AdminCreativeUoW")),
+    ("src/admin/blueprints/operations.py", "approve_media_buy", (MediaBuyRepository,)),
+    ("src/admin/blueprints/creatives.py", "_call_webhook_for_creative_status", (AdminCreativeUoW,)),
+    ("src/admin/blueprints/creatives.py", "review_creatives", (MediaBuyRepository, AdminCreativeUoW)),
 ]
 
 
@@ -89,17 +94,46 @@ def test_no_raw_query_on_a_model_its_repository_scopes(path: str, function: str,
     )
 
 
-@pytest.mark.parametrize(("path", "function", "names"), _READS_THROUGH)
-def test_reads_through_a_tenant_scoped_repository(path: str, function: str, names: tuple[str, ...]) -> None:
-    source = (ROOT / path).read_text(encoding="utf-8")
-    node = next(
-        (
-            node
-            for node in ast.walk(ast.parse(source))
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name == function
-        ),
-        None,
+def _repositories_constructed_in(tree: ast.Module, relpath: str, function: str) -> set[object]:
+    """The classes of the repositories package that *function* calls.
+
+    Each callee is resolved through the imports of the scope that calls it
+    (``iter_imported_calls``), so the class's name in a comment or a string, or a parameter
+    of that name, constructs nothing.
+    """
+    constructed = {
+        imported_object(target, _REPOSITORIES_PACKAGE)
+        for holder, _, target in iter_imported_calls(tree, relpath)
+        if holder == function
+    }
+    return constructed - {None}
+
+
+@pytest.mark.parametrize(("path", "function", "classes"), _READS_THROUGH)
+def test_reads_through_a_tenant_scoped_repository(path: str, function: str, classes: tuple[type, ...]) -> None:
+    constructed = _repositories_constructed_in(parse_module(ROOT / path), path, function)
+    assert constructed & set(classes), (
+        f"{function}() in {path} must construct {' or '.join(cls.__name__ for cls in classes)} "
+        f"for tenant-scoped access; it constructs {sorted(cls.__name__ for cls in constructed)}"
     )
-    assert node is not None, f"{function} function not found in {path}"
-    text = ast.get_source_segment(source, node) or ""
-    assert any(name in text for name in names), f"{function}() must use {' or '.join(names)} for tenant-scoped access"
+
+
+def test_a_repository_is_constructed_only_by_a_call_that_resolves_to_it() -> None:
+    """Known-bad input for the check above: a function that only names the unit of work, in a
+    comment or as a parameter, constructs none, whatever its text contains."""
+    tree = ast.parse(
+        "import contextlib\n"
+        "from src.core.database.repositories.uow import AdminCreativeUoW\n"
+        "def reads(tenant_id):\n"
+        "    with AdminCreativeUoW(tenant_id) as uow:\n"
+        "        return uow\n"
+        "def names_it_in_a_comment(tenant_id):\n"
+        "    # AdminCreativeUoW\n"
+        "    with contextlib.nullcontext() as uow:\n"
+        "        return uow\n"
+        "def takes_it_as_a_parameter(AdminCreativeUoW, tenant_id):\n"
+        "    return AdminCreativeUoW(tenant_id)\n"
+    )
+    assert _repositories_constructed_in(tree, "src/x.py", "reads") == {AdminCreativeUoW}
+    assert _repositories_constructed_in(tree, "src/x.py", "names_it_in_a_comment") == set()
+    assert _repositories_constructed_in(tree, "src/x.py", "takes_it_as_a_parameter") == set()

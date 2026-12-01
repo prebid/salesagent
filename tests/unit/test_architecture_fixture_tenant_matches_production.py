@@ -25,18 +25,17 @@ this file exists.
 from __future__ import annotations
 
 import ast
-import importlib
 
 import factory
 
 from tests.unit._architecture_helpers import (
-    iter_scopes,
+    imported_object,
+    iter_call_expressions,
+    iter_imported_calls,
     orm_classes,
     orm_references,
     parse_module,
-    query_bindings,
     repo_root,
-    scope_nodes,
 )
 
 #: Where the factories live: a callee imported from under it may be a factory_boy factory.
@@ -70,13 +69,10 @@ _NOT_REQUIRED_OF_A_FIXTURE = frozenset(
 )
 
 
-def _factory_model(target: str | None) -> str | None:
+def _factory_model(target: str) -> str | None:
     """The mapped class the factory_boy factory at *target* (a dotted import) declares as its
     ``Meta.model``, when *target* is imported from :data:`_FACTORIES_PACKAGE`; else None."""
-    if target is None or not target.startswith(f"{_FACTORIES_PACKAGE}."):
-        return None
-    module, _, name = target.rpartition(".")
-    built = getattr(importlib.import_module(module), name, None)
+    built = imported_object(target, _FACTORIES_PACKAGE)
     if not (isinstance(built, type) and issubclass(built, factory.Factory)):
         return None
     model = built._meta.model
@@ -94,20 +90,16 @@ def _models_constructed_in_tree(tree: ast.Module, relative_path: str) -> set[str
     spelling cannot tell a model from anything else that happens to be capitalised, so the
     class comes from the import and the mapper registry, and nothing else is a row.
 
-    Walked scope by scope (``iter_scopes``), not with ``iter_call_expressions``, because a
-    factory callee resolves through the imports of the scope that calls it.
+    A factory callee comes from ``iter_imported_calls``, which resolves it through the imports
+    of the scope that calls it.
     """
     references = orm_references(relative_path, tree)
-    built: set[str] = set()
-    for scope, view, _, _ in iter_scopes(tree, query_bindings(relative_path, tree)):
-        for node in scope_nodes(scope):
-            if not isinstance(node, ast.Call):
-                continue
-            model = references.get(id(node.func))
-            if model is None and isinstance(node.func, ast.Name):
-                model = _factory_model(view.imports.get(node.func.id))
-            if model is not None:
-                built.add(model)
+    built = {references[id(call.func)] for call in iter_call_expressions(tree) if id(call.func) in references}
+    built |= {
+        model
+        for _, _, target in iter_imported_calls(tree, relative_path)
+        if (model := _factory_model(target)) is not None
+    }
     return built
 
 

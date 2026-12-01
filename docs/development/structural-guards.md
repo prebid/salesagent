@@ -661,6 +661,10 @@ rather than building its own, so a fix reaches every guard at once:
   (`select(...)` or a legacy `session.query(...)`) and the class it addresses.
 - `orm_references()` — which mapped class a node denotes: a class imported from
   `models.py`, `models.M` through the models module, or a statement root on one.
+- `iter_imported_calls()` — every call whose callee its own scope binds by import,
+  with what the name imports and the function that holds the call.
+  `imported_object()` resolves that import to the object, for a guard that asks
+  which class a function constructs: a repository, a unit of work, a factory.
 - `iter_queries()` — every query a module builds, once, with its root, entity,
   chain calls and filter stages. `filter_by_entity()` is the entity a `filter_by`
   looks its keywords up on, and `filtered_columns()` the columns a query's filter
