@@ -928,20 +928,8 @@ def get_inventory_tree(tenant_id):
         cached_result = cache.get(cache_key)
         cached_time = cache.get(cache_time_key)
         if cached_result and cached_time:
-            from sqlalchemy import desc
-
-            from src.core.database.models import SyncJob
-
             with get_db_session() as db_session:
-                last_sync = db_session.scalars(
-                    select(SyncJob)
-                    .where(
-                        SyncJob.tenant_id == tenant_id,
-                        SyncJob.sync_type == "inventory",
-                        SyncJob.status == "completed",
-                    )
-                    .order_by(desc(SyncJob.completed_at))
-                ).first()
+                last_sync = SyncJobRepository(db_session, tenant_id).latest_completed("inventory")
                 if last_sync and last_sync.completed_at:
                     if last_sync.completed_at.timestamp() > cached_time:
                         logger.info(f"Invalidating stale cache for tenant {tenant_id}")

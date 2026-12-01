@@ -357,6 +357,20 @@ Feature: BR-ADMIN-TENANT-SCOPING Tenant-scoped admin routes prove membership
     Then the page returns status 200
     And the inventory stats count the target tenant's items of each type in each status
 
+  # The admin keeps a built inventory tree for five minutes. An inventory sync of the tenant
+  # that completes after the tree was built makes the next request build it again, so the tree
+  # shows what that sync brought in. Without that, the request below would answer the tree built
+  # before the sync: one root, two active ad units, and the earlier latest sync.
+  @T-ADMIN-SCOPE-026 @auth @main-flow
+  Scenario: The inventory tree is built again once an inventory sync has completed since it was built
+    Given the caller is an active member of the target tenant
+    And the target tenant holds synced GAM inventory and sync jobs, and another tenant synced after it
+    And the caller has loaded the inventory tree of the target tenant
+    And an inventory sync has since completed, bringing a new root ad unit into the target tenant
+    When the caller sends GET to the inventory tree API of the target tenant
+    Then the page returns status 200
+    And the inventory tree lists the new root ad unit too, with the counts and the latest sync that sync left
+
   # Before its first sync the tenant holds no inventory and no sync job, so every count is
   # zero and every sync time is null.
   @T-ADMIN-SCOPE-025 @auth @main-flow

@@ -26,6 +26,7 @@ from tests.harness.admin_tenant_scoping import (
     expected_inventory_stats_body,
     expected_inventory_sync_check_body,
     expected_inventory_tree_body,
+    expected_resynced_inventory_tree_body,
     expected_suggestions_body,
     expected_sync_status_body,
     expected_targeting_data_body,
@@ -103,6 +104,19 @@ def given_caller_super_admin_elsewhere(ctx: dict) -> None:
 def given_target_holds_synced_inventory(ctx: dict) -> None:
     """``SYNCED_INVENTORY`` and ``SYNC_JOBS`` in the target tenant, and a later item and job in another tenant."""
     _env(ctx).seed_synced_inventory()
+
+
+@given("the caller has loaded the inventory tree of the target tenant")
+def given_caller_loaded_inventory_tree(ctx: dict) -> None:
+    """One request for the tree, which builds it; the admin keeps a built tree for five minutes."""
+    response = _env(ctx).send("GET", "inventory tree API")
+    assert response.status_code == 200, f"the inventory tree answered {response.status_code}"
+
+
+@given("an inventory sync has since completed, bringing a new root ad unit into the target tenant")
+def given_resync_completed_since(ctx: dict) -> None:
+    """``RESYNCED_ROOT`` in the target tenant, and the completed inventory sync job that brought it in."""
+    _env(ctx).seed_completed_resync()
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -222,6 +236,12 @@ def then_targeting_data_lists_target_tenant(ctx: dict) -> None:
 def then_inventory_tree_counts_active_items(ctx: dict) -> None:
     """Exactly today's body: the one ACTIVE root ad unit, ACTIVE counts per type, and the latest sync."""
     _assert_json_body(ctx, expected_inventory_tree_body())
+
+
+@then("the inventory tree lists the new root ad unit too, with the counts and the latest sync that sync left")
+def then_inventory_tree_shows_the_resync(ctx: dict) -> None:
+    """Exactly today's body over the inventory the tenant holds now: a tree built before the sync lacks the unit."""
+    _assert_json_body(ctx, expected_resynced_inventory_tree_body())
 
 
 @then("the inventory stats count the target tenant's items of each type in each status")

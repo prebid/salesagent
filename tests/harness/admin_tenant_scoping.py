@@ -316,6 +316,10 @@ OTHER_TENANT_INVENTORY: tuple[SyncedItem, ...] = (
     _item("label", "lb_other", "Label of another tenant", "STALE", -1, description="Another tenant's label"),
 )
 
+#: The root ad unit a later inventory sync of the target tenant brings in, created and synced
+#: two days after ``LATEST_SYNC``.
+RESYNCED_ROOT = _ad_unit("au_newsroom", "Newsroom", "ACTIVE", created=-2, synced=-2)
+
 
 class SyncRun(NamedTuple):
     """One row of ``sync_jobs``: the columns ``SyncJobFactory`` is given for it."""
@@ -488,6 +492,22 @@ def in_id_order(targeting_body: dict[str, Any]) -> dict[str, Any]:
     return {**targeting_body, **{key: sorted(targeting_body[key], key=lambda entry: entry["id"]) for key in lists}}
 
 
+def _root_unit(inventory_id: str, name: str, *, has_children: bool) -> dict[str, Any]:
+    """An ACTIVE root ad unit of ``_ad_unit``'s one size, as the inventory tree lists it."""
+    return {
+        "id": inventory_id,
+        "name": name,
+        "status": "ACTIVE",
+        "code": inventory_id.removeprefix("au_"),
+        "path": [name],
+        "parent_id": None,
+        "has_children": has_children,
+        "matched_search": False,
+        "sizes": [{"width": 728, "height": 90}],
+        "children": [],
+    }
+
+
 def expected_inventory_tree_body() -> dict[str, Any]:
     """Today's body of ``GET .../inventory/tree``, with no search and no parent, over ``SYNCED_INVENTORY``.
 
@@ -495,20 +515,8 @@ def expected_inventory_tree_body() -> dict[str, Any]:
     root and whose INACTIVE and STALE siblings are not ACTIVE. The counts are of ACTIVE items: two
     ad units, and one of each other type. ``last_sync`` is the tenant's latest sync.
     """
-    homepage = {
-        "id": "au_homepage",
-        "name": "Homepage",
-        "status": "ACTIVE",
-        "code": "homepage",
-        "path": ["Homepage"],
-        "parent_id": None,
-        "has_children": True,
-        "matched_search": False,
-        "sizes": [{"width": 728, "height": 90}],
-        "children": [],
-    }
     return {
-        "root_units": [homepage],
+        "root_units": [_root_unit("au_homepage", "Homepage", has_children=True)],
         "total_units": 1,
         "total_active_count": 2,
         "truncated": False,
@@ -520,6 +528,23 @@ def expected_inventory_tree_body() -> dict[str, Any]:
         "custom_targeting_keys": 1,
         "audience_segments": 1,
         "last_sync": "2026-10-30T12:00:00+00:00",
+    }
+
+
+def expected_resynced_inventory_tree_body() -> dict[str, Any]:
+    """Today's body of the same request once the tenant holds ``RESYNCED_ROOT`` too.
+
+    Newsroom is a second root, after Homepage by name, and a third ACTIVE ad unit, and the day
+    it was synced is the tenant's latest sync.
+    """
+    body = expected_inventory_tree_body()
+    return {
+        **body,
+        "root_units": [*body["root_units"], _root_unit("au_newsroom", "Newsroom", has_children=False)],
+        "total_units": 2,
+        "total_active_count": 3,
+        "root_count": 2,
+        "last_sync": "2026-11-01T12:00:00+00:00",
     }
 
 
@@ -657,6 +682,14 @@ class AdminTenantScopingEnv(AdminAccountEnv):
                 for tenant, rows in ((target, target_rows), (other, other_rows)):
                     for row in rows:
                         factory(tenant=tenant, **row._asdict())
+
+    def seed_completed_resync(self) -> None:
+        """An inventory sync of the target tenant that completed just now, having brought in ``RESYNCED_ROOT``."""
+        with bound_factory_session() as session:
+            target = session.get(Tenant, self.target.tenant_id)
+            GAMInventoryFactory(tenant=target, **RESYNCED_ROOT._asdict())
+            now = datetime.now(UTC)
+            SyncJobFactory(tenant=target, **SyncRun("inventory", "completed", now, now)._asdict())
 
     def target_state(self) -> TenantState:
         """The target tenant's state now, read from the database."""

@@ -28,12 +28,22 @@ class SyncJobRepository(Repository):
         """The job *sync_id* of this tenant, or ``None``."""
         return self._session.scalars(select(SyncJob).filter_by(tenant_id=self._tenant_id, sync_id=sync_id)).first()
 
-    def latest(self, sync_type: str, *, status: str | None = None) -> SyncJob | None:
-        """This tenant's most recently started job of *sync_type*, or ``None``; *status* narrows it to one status."""
+    def latest(self, sync_type: str) -> SyncJob | None:
+        """This tenant's most recently started job of *sync_type*, whatever its status, or ``None``."""
         stmt = select(SyncJob).where(SyncJob.tenant_id == self._tenant_id, SyncJob.sync_type == sync_type)
-        if status is not None:
-            stmt = stmt.where(SyncJob.status == status)
         return self._session.scalars(stmt.order_by(SyncJob.started_at.desc()).limit(1)).first()
+
+    def latest_completed(self, sync_type: str) -> SyncJob | None:
+        """This tenant's most recently completed job of *sync_type*, or ``None``.
+
+        Newest by when a job completed, not by when it started: of two jobs that overlap, the
+        one that finished last wrote last. A completed job that records no completion time
+        comes after every one that does.
+        """
+        stmt = select(SyncJob).where(
+            SyncJob.tenant_id == self._tenant_id, SyncJob.sync_type == sync_type, SyncJob.status == "completed"
+        )
+        return self._session.scalars(stmt.order_by(SyncJob.completed_at.desc().nulls_last()).limit(1)).first()
 
     def record_failure(self, sync_id: str, operator_message: str) -> SyncJob | None:
         """Mark the job *sync_id* failed with *operator_message* (:meth:`SyncJob.mark_failed`); ``None`` if there is none."""
