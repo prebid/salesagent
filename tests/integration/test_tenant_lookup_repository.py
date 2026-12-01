@@ -263,6 +263,31 @@ class TestListingsServeTheOperatorsViews:
             assert repo.count_active(has_activity=True) == 1
             assert repo.count_active(has_activity=False) == len(idle)
 
+    def test_both_filters_keep_the_tenants_that_pass_each(self, integration_db):
+        with _RepoEnv() as env:
+            wired_busy = TenantFactory(tenant_id="tll_wb", name="A", ad_server="mock")
+            TenantFactory(tenant_id="tll_wi", name="B", ad_server="mock")
+            unwired_busy = TenantFactory(tenant_id="tll_ub", name="C", ad_server=None)
+            TenantFactory(tenant_id="tll_ui", name="D", ad_server=None)
+            for busy in (wired_busy, unwired_busy):
+                MediaBuyFactory(tenant=busy, principal__tenant=busy)
+            repo = TenantLookupRepository(env.get_session())
+
+            def kept(ad_server_selected: bool, has_activity: bool) -> list[str]:
+                listed = repo.list_active(
+                    limit=100, offset=0, ad_server_selected=ad_server_selected, has_activity=has_activity
+                )
+                assert repo.count_active(ad_server_selected=ad_server_selected, has_activity=has_activity) == len(
+                    listed
+                )
+                return [t.tenant_id for t in listed]
+
+            assert kept(True, True) == ["tll_wb"]
+            assert kept(False, True) == ["tll_ub"]
+            # A product's own tenant holds no media buy, so the idle halves are read by membership.
+            assert "tll_wi" in kept(True, False) and not {"tll_wb", "tll_ub", "tll_ui"} & set(kept(True, False))
+            assert "tll_ui" in kept(False, False) and not {"tll_wb", "tll_ub", "tll_wi"} & set(kept(False, False))
+
     def test_list_all_is_every_tenant_newest_first_with_its_adapter_config(self, integration_db):
         with _RepoEnv() as env:
             now = datetime.now(UTC)

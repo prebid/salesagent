@@ -10,6 +10,7 @@ tests/bdd/steps/domain/admin_accounts.py; all of them read the same ``ctx["admin
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from urllib.parse import parse_qsl
 
 from bs4 import BeautifulSoup
 from pytest_bdd import given, parsers, then, when
@@ -61,10 +62,10 @@ def given_deployment_holds_tenants(ctx: dict, datatable: list) -> None:
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-@when(parsers.parse('the operator opens the admin home page with "{name}" set to "{value}"'))
-def when_open_admin_home_filtered(ctx: dict, name: str, value: str) -> None:
-    """The index as its filter form submits it: one query parameter of the form, by its name."""
-    ctx["admin_page"] = _env(ctx).open_admin_home({name: value})
+@when(parsers.parse('the operator opens the admin home page with the query "{query}"'))
+def when_open_admin_home_with_query(ctx: dict, query: str) -> None:
+    """The index as the page itself asks for it: both filters of its form, and its paging links' page."""
+    ctx["admin_page"] = _env(ctx).open_admin_home(dict(parse_qsl(query, strict_parsing=True)))
 
 
 @when("the tenant management API is asked for its list of tenants")
@@ -84,16 +85,16 @@ def then_index_lists_tenants(ctx: dict, names: str) -> None:
     assert listed == comma_list(names), f"Expected the index to list {comma_list(names)!r}, got {listed!r}"
 
 
-@then(parsers.parse("the index says it shows {shown:d} of {total:d} accounts"))
-def then_index_counts_tenants(ctx: dict, shown: int, total: int) -> None:
-    """The index's count line, as the operator reads it: how many tenants it shows, of how many the filter keeps."""
+@then(parsers.parse('the index says "{count_line}"'))
+def then_index_counts_tenants(ctx: dict, count_line: str) -> None:
+    """The index's whole count line, as the operator reads it: how many tenants it shows, of how
+    many the filters keep, and which page that is when there is more than one."""
     marker = _index_page(ctx).find(string=lambda text: "Showing:" in text)
     said = " ".join(marker.parent.get_text().split()) if marker is not None else None
-    expected = f"Showing: {shown} of {total} accounts"
-    assert said == expected, f"Expected the index to say {expected!r}, got {said!r}"
+    assert said == count_line, f"Expected the index to say {count_line!r}, got {said!r}"
 
 
 @then(parsers.parse('the tenant list is "{names}", each as stored, with whether it has an adapter configuration'))
 def then_tenant_list_is(ctx: dict, names: str) -> None:
     """Exactly today's body: the seeded tenants *names*, in that order, each with its stored columns."""
-    _assert_json_body(ctx, _env(ctx).expected_tenant_list(comma_list(names)))
+    _assert_json_body(ctx, _env(ctx).expected_tenant_list_body(comma_list(names)))

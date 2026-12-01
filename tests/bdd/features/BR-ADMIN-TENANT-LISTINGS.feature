@@ -11,15 +11,20 @@ Feature: BR-ADMIN-TENANT-LISTINGS The deployment's tenant listings show the tena
   # (templates/index.html). The Configuration filter keeps the tenants that name an ad server
   # ("configured") or that name none or an empty one ("not-configured"); the Activity filter
   # keeps the tenants that hold a media buy ("has-activity") or hold none ("no-activity"); "all"
-  # keeps every tenant. The page says how many tenants it shows, of how many the filter keeps.
+  # keeps every tenant. The page says how many tenants it shows, of how many the filters keep,
+  # and which page that is when there is more than one.
+  #
+  # Each example sends the query the page itself sends: its form submits both filters at once,
+  # and its paging links add "page" and "per_page" to them.
   #
   # The tenant management API's list (GET /api/v1/tenant-management/tenants) names every
   # tenant, active or not, newest first, with whether it has an adapter configuration.
   #
   # The deployment holds the Background's tenants and no other: this env stores no tenant of
-  # its own. Each filter keeps two of the four active tenants, so a total that ignored the
-  # filter would say 4. The inactive tenant names an ad server and holds a media buy, so an
-  # index that listed inactive tenants would show it under "configured" and "has-activity".
+  # its own. Each filter keeps two of the four active tenants and the two together keep one, so
+  # a total that ignored a filter would say 4 or 2. The inactive tenant names an ad server and
+  # holds a media buy, so an index that listed inactive tenants would show it under
+  # "configured" and "has-activity".
   #
   # Transports (both run here, chosen at collection like BR-ADMIN-ACCOUNTS):
   #   - integration: Flask test_client (in-process, no Docker)
@@ -36,20 +41,24 @@ Feature: BR-ADMIN-TENANT-LISTINGS The deployment's tenant listings show the tena
       | Echo Closed Busy     | mock              | yes       | no     | no             | 2026-01-01T09:00:00+00:00 |
 
   @T-ADMIN-LIST-001 @main-flow
-  Scenario Outline: The all-tenants index shows the active tenants its filter keeps, and how many it keeps
+  Scenario Outline: The all-tenants index shows the page asked for of the active tenants its two filters keep, and how many they keep
     Given the operator is signed in as "listing-admin@bdd-super-admin.example", found a super admin just now
-    When the operator opens the admin home page with "<filter>" set to "<value>"
+    When the operator opens the admin home page with the query "<query>"
     Then the page returns status 200
     And the index lists the tenants "<names>"
-    And the index says it shows <shown> of <total> accounts
+    And the index says "<count line>"
 
     Examples:
-      | filter     | value          | names                                                                       | shown | total |
-      | configured | all            | Alpha Wired Busy, Bravo Wired Idle, Charlie Unwired Busy, Delta Unwired Idle | 4     | 4     |
-      | configured | configured     | Alpha Wired Busy, Bravo Wired Idle                                          | 2     | 2     |
-      | configured | not-configured | Charlie Unwired Busy, Delta Unwired Idle                                    | 2     | 2     |
-      | activity   | has-activity   | Alpha Wired Busy, Charlie Unwired Busy                                      | 2     | 2     |
-      | activity   | no-activity    | Bravo Wired Idle, Delta Unwired Idle                                        | 2     | 2     |
+      | query                                                    | names                                                                        | count line                             |
+      | configured=all&activity=all                              | Alpha Wired Busy, Bravo Wired Idle, Charlie Unwired Busy, Delta Unwired Idle | Showing: 4 of 4 accounts               |
+      | configured=configured&activity=all                       | Alpha Wired Busy, Bravo Wired Idle                                           | Showing: 2 of 2 accounts               |
+      | configured=not-configured&activity=all                   | Charlie Unwired Busy, Delta Unwired Idle                                     | Showing: 2 of 2 accounts               |
+      | configured=all&activity=has-activity                     | Alpha Wired Busy, Charlie Unwired Busy                                       | Showing: 2 of 2 accounts               |
+      | configured=all&activity=no-activity                      | Bravo Wired Idle, Delta Unwired Idle                                         | Showing: 2 of 2 accounts               |
+      | configured=configured&activity=has-activity              | Alpha Wired Busy                                                             | Showing: 1 of 1 accounts               |
+      | configured=not-configured&activity=no-activity           | Delta Unwired Idle                                                           | Showing: 1 of 1 accounts               |
+      | page=2&per_page=1&configured=all&activity=all            | Bravo Wired Idle                                                             | Showing: 1 of 4 accounts (page 2 of 4) |
+      | page=2&per_page=1&configured=not-configured&activity=all | Delta Unwired Idle                                                           | Showing: 1 of 2 accounts (page 2 of 2) |
 
   @T-ADMIN-LIST-002 @main-flow
   Scenario: The tenant management API lists every tenant, newest first, with whether it has an adapter configuration

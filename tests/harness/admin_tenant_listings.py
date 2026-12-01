@@ -89,7 +89,7 @@ class AdminTenantListingEnv(AdminAccountEnv):
                 has_adapter_config,
             )
 
-    def expected_tenant_list(self, names: list[str]) -> dict[str, Any]:
+    def expected_tenant_list_body(self, names: list[str]) -> dict[str, Any]:
         """Today's body of the tenant management API's list, naming the seeded tenants *names* in that order."""
         tenants = [self._listed[name] for name in names]
         return {
