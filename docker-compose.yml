@@ -18,7 +18,7 @@
 #   2. Log in with Google as a SUPER_ADMIN_EMAILS address (there is no password login)
 #   3. Configure SSO in Users & Access, then disable Setup Mode once SSO is working
 #
-# Environment variables (optional, via .env file):
+# Environment variables, via .env (required for sign-in; see docs/quickstart.md):
 #   CONDUCTOR_PORT: Change proxy port (default: 8000, useful for multiple worktrees)
 
 services:

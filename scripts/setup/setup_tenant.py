@@ -56,11 +56,22 @@ Principal token for MCP/A2A/REST (principal {created.principal_id}). It is shown
 
    {created.token}
 
-A request names this tenant by its Host ({setup.virtual_host}) or by the header
-x-adcp-tenant: {created.tenant_id}{gam_note}
+Use it in the script from docs/quickstart.md step 7. A request names this tenant by
+its Host ({setup.virtual_host}) or by the header x-adcp-tenant: {created.tenant_id}{gam_note}
 
 Access control:
 {access_info}
+
+Admin UI: /tenant/{created.tenant_id} on this deployment
+   (http://localhost:8000/tenant/{created.tenant_id} on the local compose stack)
+   {f"Sign in as {setup.admin_email} to manage this publisher" if setup.admin_email else "Sign in with a SUPER_ADMIN_EMAILS address to manage this publisher"}
+
+Next steps (docs/quickstart.md step 6):
+1. Call the agent with the principal token above
+2. Add products in the Admin UI
+3. Create a principal for each further advertiser, and share each its own token
+
+Principals represent advertisers, not the publisher.
 """
     )
 
