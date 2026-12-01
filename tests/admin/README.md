@@ -18,7 +18,7 @@ The Admin UI has no login route for tests and no test password. A test states th
 - `authenticate_http_session(session, base_url, tenant_id)` sets a signed session cookie on a `requests.Session` for a running stack.
 - `admin_session_cookie(tenant_id)` returns the signed cookie value for any other HTTP client, such as a browser.
 
-To test a route that requires a single sign-on (SSO) login, pass `auth_method="oidc"`.
+A super admin never signs in through a tenant's single sign-on (SSO). To test a route that requires an SSO login, create an active `User` row for the tenant and state `member_session_payload(email, tenant_id)` with `state_flask_session`.
 
 The following test creates a tenant, signs in, and requests a route. It is a shortened copy of a test in `test_format_search_unknown_tenant.py`:
 

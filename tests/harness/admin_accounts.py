@@ -170,25 +170,29 @@ class AdminAccountEnv:
 
     # ── Auth ──────────────────────────────────────────────────────────────
 
-    def authenticate(self, tenant_id: str | None = None, *, auth_method: str | None = None) -> None:
-        """Set up authenticated admin session; *auth_method* ``oidc`` states an SSO sign-in."""
-        self.client.authenticate(tenant_id or self._tenant_id, auth_method=auth_method)
+    def authenticate(self, tenant_id: str | None = None) -> None:
+        """State a super-admin session for *tenant_id* (this env's tenant by default)."""
+        self.client.authenticate(tenant_id or self._tenant_id)
 
-    def authenticate_as_tenant_user(self, email: str) -> None:
-        """Make *email* an active admin user of this tenant, unless it is one, and state its session.
+    def authenticate_as_tenant_user(
+        self, email: str, *, tenant_id: str | None = None, auth_method: str | None = None
+    ) -> None:
+        """Make *email* an active admin user of *tenant_id*, unless it is one, and state its session.
 
-        Not a super admin, so ``require_tenant_access`` reaches the route through the
-        tenant's ``users`` row, the path every tenant's own operators take.
+        *tenant_id* is this env's tenant by default. *auth_method* ``oidc`` states a sign-in
+        through that tenant's SSO. Not a super admin, so ``require_tenant_access`` reaches the
+        route through the tenant's ``users`` row, the path every tenant's own operators take.
         """
         from sqlalchemy import select
 
         from src.core.database.models import User
         from tests.factories import UserFactory
 
-        with self._seeding() as (session, tenant):
-            if session.scalars(select(User).filter_by(tenant_id=self._tenant_id, email=email)).first() is None:
+        tenant_id = tenant_id or self._tenant_id
+        with self._seeding(tenant_id) as (session, tenant):
+            if session.scalars(select(User).filter_by(tenant_id=tenant_id, email=email)).first() is None:
                 UserFactory(tenant=tenant, email=email, role="admin")
-        self.client.authenticate(self._tenant_id, tenant_user=email)
+        self.client.authenticate(tenant_id, tenant_user=email, auth_method=auth_method)
 
     def authenticate_as_super_admin_checked_at(self, email: str, checked_at: float | None) -> None:
         """State the session a sign-in as *email* left, whose super-admin answer was cached at *checked_at*.

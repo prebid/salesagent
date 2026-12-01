@@ -24,6 +24,9 @@ from tests.harness.admin_client import BROWSER_PAGE_HEADERS
 from tests.helpers.admin_product_form import minimal_product_create_form, minimal_product_edit_form
 from tests.helpers.operator_refusals import operator_refusal_classes
 
+#: The operator a scenario signs in through a tenant's own SSO: an admin of that tenant.
+SSO_OPERATOR_EMAIL = "sso-operator@example.com"
+
 
 def _submitted(ctx: dict, datatable: list) -> dict[str, str]:
     """The table as a request body, remembered so a Then can check the answer does not echo it."""
@@ -300,10 +303,9 @@ def given_another_tenant_with_keyless_ai(ctx: dict, provider: str) -> None:
     ctx["admin_other_tenant_id"] = _env(ctx).seed_tenant(ai_config={"provider": provider})
 
 
-@given("the operator signed in through SSO")
-def given_operator_signed_in_through_sso(ctx: dict) -> None:
-    env = _env(ctx)
-    env.authenticate(env.tenant_id, auth_method="oidc")
+@given("the operator signed in through that tenant's SSO")
+def given_operator_signed_in_through_that_tenants_sso(ctx: dict) -> None:
+    _env(ctx).authenticate_as_tenant_user(SSO_OPERATOR_EMAIL, tenant_id=_other_tenant_id(ctx), auth_method="oidc")
 
 
 @when("the settings page sends that tenant's Slack test message")
