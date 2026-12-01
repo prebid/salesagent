@@ -20,7 +20,6 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 if TYPE_CHECKING:
     from src.core.schemas import Snapshot
 
-from pydantic import ValidationError
 
 from src.adapters.base import (
     AdapterCapabilities,
@@ -47,7 +46,7 @@ from src.adapters.gam.managers import (
 from src.adapters.gam.managers.orders import (
     GUARANTEED_LINE_ITEM_TYPES,
     NON_GUARANTEED_LINE_ITEM_TYPES,
-    native_style_id,
+    read_product_setting,
 )
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
 from src.adapters.gam_data_freshness import GAMDataFreshnessValidator
@@ -354,14 +353,21 @@ class GoogleAdManager(AdServerAdapter):
 
         Interim; RFC #2529 folds it into plan(buy).
 
-        Each creative is planned (``plan_or_refuse``, the call the creatives manager makes at
-        upload) against the placeholders the package's line item will be created with
+        Every package's placeholders are computed here
         (``GAMOrdersManager.line_item_placeholders``, the computation ``create_line_items``
-        writes, from the same carriers), so a size or kind refused here is one the upload
-        would refuse after the order and line items were written. Every creative refusal is a
-        problem naming its creative and package; core raises the error. What the placeholder
-        computation itself refuses (a format family the product excludes, audio, a format
-        lookup that fails) it raises, and core treats that raise as a refusal before booking.
+        writes, from the same carriers), whether or not the buy names a creative on it. Each
+        creative is planned (``plan_or_refuse``, the call the creatives manager makes at upload)
+        against them, so a size or kind refused here is one the upload would refuse after the
+        order and line items were written. Every creative refusal is a problem naming its
+        creative and package; core raises the error. What the placeholder computation itself
+        refuses (a format family the product excludes, audio, a format lookup that fails, a
+        product setting GAM cannot take) it raises, and core treats that raise as a refusal
+        before booking.
+
+        A buy the base checks already refuse keeps their answer. Of such a buy, only the
+        packages that name creatives are computed, to add those creatives' problems: a package
+        that names none has no problem to add, and what its placeholders would raise does not
+        replace the base problems.
         """
         problems = super().validate_media_buy_request(
             request,
@@ -371,9 +377,7 @@ class GoogleAdManager(AdServerAdapter):
             package_pricing_info,
             creatives_by_package=creatives_by_package,
         )
-        planned = [package for package in packages if creatives_by_package.get(package.package_id)]
-        if not planned:
-            return problems
+        checked = [package for package in packages if not problems or creatives_by_package.get(package.package_id)]
         from src.core.database.repositories.uow import ProductUoW
 
         # Read and closed before the placeholders are computed: the computation opens a
@@ -381,11 +385,11 @@ class GoogleAdManager(AdServerAdapter):
         with ProductUoW(self.tenant_id) as uow:
             assert uow.products is not None
             impl_configs = {}
-            for package in planned:
+            for package in checked:
                 product = uow.products.get_by_id(package.product_id) if package.product_id else None
                 impl_configs[package.package_id] = dict((product.implementation_config if product else None) or {})
-        for package in planned:
-            creatives = creatives_by_package[package.package_id]
+        for package in checked:
+            creatives = creatives_by_package.get(package.package_id, ())
             placeholders = self.orders_manager.line_item_placeholders(
                 package, impl_configs[package.package_id], creatives, tenant_id=self.tenant_id, log=self.log
             )
@@ -546,7 +550,6 @@ class GoogleAdManager(AdServerAdapter):
         # Validate products have required inventory targeting BEFORE creating order
         # This prevents the "hidden failure" where order is created but line items fail
         product_custom_targeting: dict[str, CustomTargeting] = {}
-        native_style_ids: dict[str, str | None] = {}
         for package in packages:
             product_config = products_map.get(package.package_id)
             if not product_config:
@@ -581,17 +584,13 @@ class GoogleAdManager(AdServerAdapter):
             # A product's custom targeting is the seller's configuration: one GAM cannot take
             # is CONFIGURATION_ERROR, which the buyer cannot fix (enums/error-code.json at the
             # pinned spec), refused here so it precedes the approval branch and every GAM write
-            try:
-                product_custom_targeting[package.package_id] = CustomTargeting.from_stored(
-                    product_impl_config.get("custom_targeting_keys") or {}
-                )
-            except ValidationError as exc:
-                raise AdCPConfigurationError(internal_detail=exc) from exc
-
-            # So is its native_style_id, the creative template its native placeholders name
-            # (GH #1516): one GAM cannot take as a template id is refused here too, before the
-            # order is written, and the line items are booked with the parsed id.
-            native_style_ids[package.package_id] = native_style_id(product_impl_config)
+            product_custom_targeting[package.package_id] = read_product_setting(
+                "custom_targeting_keys",
+                CustomTargeting.from_stored,
+                product_impl_config.get("custom_targeting_keys") or {},
+                package,
+                self.log,
+            )
 
         # Validate targeting from MediaPackage objects (targeting_overlay is populated from request)
         unsupported_features = []
@@ -733,7 +732,6 @@ class GoogleAdManager(AdServerAdapter):
                 package_targeting=package_targeting,
                 line_item_name_template=self._line_item_name_template,
                 creatives_by_package=creatives_by_package,
-                native_style_ids=native_style_ids,
             )
             self.log(f"✓ Created {len(line_item_ids)} line items")
 

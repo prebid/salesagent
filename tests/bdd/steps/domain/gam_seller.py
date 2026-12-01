@@ -68,6 +68,8 @@ from tests.helpers.gam_client import gam_delivery_row
         r'(?:, on a network (?:in time zone "(?P<network_time_zone>[^"]+)"'
         r'|that refuses to name its time zone with "(?P<network_fault>[^"]+)"))?'
         r"(?:, with product formats '(?P<product_formats>[^']*)')?"
+        r'(?:, with native creative template "(?P<native_template_id>[^"]+)")?'
+        r'(?:, with format "(?P<templated_format>[^"]+)" on creative template "(?P<format_template_id>[^"]+)")?'
         r"(?:, with product settings '(?P<product_settings>[^']*)')?"
     )
 )
@@ -79,6 +81,9 @@ def given_seller_sells_through_gam(
     network_time_zone: str | None,
     network_fault: str | None,
     product_formats: str | None,
+    native_template_id: str | None,
+    templated_format: str | None,
+    format_template_id: str | None,
     product_settings: str | None,
 ) -> None:
     """Onboard the env's tenant to GAM and sell every product the scenario built on one ad unit.
@@ -92,7 +97,11 @@ def given_seller_sells_through_gam(
     reason with which the network refuses to name it; without it the stand-in network keeps
     its default zone. The optional product-formats clause is a JSON object of the format
     arms each product sells (``format_ids``, ``format_options``; an arm it omits is none),
-    from which the GAM configuration is generated. The optional
+    from which the GAM configuration is generated. The optional template clauses name GAM
+    creative templates by id: the one each product's native placeholders name (its
+    ``native_style_id``), and the one a format names for itself. A template is a GAM object,
+    which the env holds on the network the scenario runs against, so it is stated here and
+    not in the product settings. The optional
     product-settings clause is a JSON object of ``implementation_config`` keys the seller
     wrote over the generated GAM configuration of each product it sells. A scenario that
     needs another seller fact adds a clause to this sentence rather than a second seller
@@ -112,6 +121,8 @@ def given_seller_sells_through_gam(
         network_fault=network_fault,
         implementation_config=json.loads(product_settings) if product_settings is not None else None,
         product_formats=json.loads(product_formats) if product_formats is not None else None,
+        native_template_id=native_template_id,
+        format_templates={templated_format: format_template_id} if templated_format and format_template_id else None,
     )
 
 
@@ -1234,26 +1245,42 @@ def then_line_items_in_package_order(ctx: dict, datatable: Any) -> None:
     )
 
 
+def _typed_template_id(template_id: Any) -> str:
+    """A placeholder's creative template id with its type, or empty for one that names none."""
+    return "" if template_id is None else f"{type(template_id).__name__} {template_id}"
+
+
 @then("Google Ad Manager received one line item, whose creative placeholders are:")
 def then_line_item_placeholders(ctx: dict, datatable: Any) -> None:
-    """The one line item the seller sent GAM carries exactly these creative placeholders, in order.
+    """The one line item the seller sent GAM carries exactly these creative placeholders.
 
     Columns: ``size`` (``<width>x<height>``) | ``creativeSizeType`` | ``creativeTemplateId``,
-    empty for a placeholder that names no creative template. The whole list is compared, so a
-    missing, extra or reordered placeholder fails it.
+    empty for a placeholder that names no creative template. Compared as a multiset
+    (``_assert_holds_exactly``), so a missing, extra or repeated placeholder fails it and their
+    order does not. A placeholder that states no ``creativeSizeType`` is read as PIXEL, GAM's
+    default for one (Ad Manager API v202602, ``CreativePlaceholder.creativeSizeType``).
+    ``creativeTemplateId`` is compared with its type: GAM's is an ``xsd:long``, so a template id
+    sent as text fails it.
     """
     line_items = ctx["env"].gam_objects_sent("LineItemService", "createLineItems")
     assert len(line_items) == 1, f"expected GAM to receive one line item; it received {len(line_items)}"
     sent = [
-        {
-            "size": f"{placeholder['size']['width']}x{placeholder['size']['height']}",
-            "creativeSizeType": placeholder.get("creativeSizeType", ""),
-            "creativeTemplateId": str(placeholder.get("creativeTemplateId", "")),
-        }
+        (
+            f"{placeholder['size']['width']}x{placeholder['size']['height']}",
+            placeholder.get("creativeSizeType", "PIXEL"),
+            _typed_template_id(placeholder.get("creativeTemplateId")),
+        )
         for placeholder in line_items[0]["creativePlaceholders"]
     ]
-    expected = table_rows(datatable)
-    assert sent == expected, f"expected GAM to receive placeholders {expected}; it received {sent}"
+    expected = [
+        (
+            row["size"],
+            row["creativeSizeType"],
+            _typed_template_id(int(row["creativeTemplateId"]) if row["creativeTemplateId"] else None),
+        )
+        for row in table_rows(datatable)
+    ]
+    _assert_holds_exactly(sent, expected, "the line item's creative placeholders")
 
 
 @then("Google Ad Manager holds each package's line item, under the line item id the package recorded:")

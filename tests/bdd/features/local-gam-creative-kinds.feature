@@ -205,7 +205,7 @@ Feature: A Google Ad Manager seller creates each creative as the GAM creative it
     And Google Ad Manager received no order and no line item
     And Google Ad Manager created no creative
 
-  # A native creative is a GAM native style over a creative template (PR #2445); this seller
+  # A native creative is a GAM native style over a creative template (#2446); this seller
   # does not create one, and says so before GAM is written to.
   @T-UC-002-local-gam-creative-native-refused @extension
   Scenario: A native_in_feed creative is refused as unsupported, and nothing is created in GAM

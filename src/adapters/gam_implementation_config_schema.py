@@ -7,24 +7,21 @@ Based on analysis of Prebid Line Item Manager patterns.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     StrictBool,
     StrictInt,
     StrictStr,
-    StringConstraints,
     TypeAdapter,
     field_serializer,
     field_validator,
 )
-
-#: A GAM numeric id. A string, as every GAM id in this configuration is.
-GAMNumericId = Annotated[str, StringConstraints(pattern=r"^\d+$")]
 
 
 class CreativePlaceholder(BaseModel):
@@ -232,6 +229,35 @@ _STORED_DOCUMENT = TypeAdapter(dict[str, Any])
 _LEGACY_KEY_VALUES = TypeAdapter(dict[str, Annotated[StrictStr, Field(min_length=1)]])
 
 
+def _stored_template_id(stored: object) -> object:
+    """A stored creative template id as its type reads it: an empty string is unset, digits are the id they spell.
+
+    Anything else is handed on unchanged for the type to judge, so a value that is neither
+    unset nor an id is refused, never read as unset.
+    """
+    if stored == "":
+        return None
+    return _gam_id(stored) if isinstance(stored, str) else stored
+
+
+#: ``native_style_id`` as a product row stores it: unset (``None`` or an empty string), or the id
+#: of a GAM creative template, written in ASCII digits or as a JSON number. Held as the positive
+#: integer GAM takes: ``CreativePlaceholder.creativeTemplateId`` is ``xsd:long`` (Ad Manager API
+#: v202602). The field and its reader both name this type, so they cannot differ.
+NativeStyleId = Annotated[Annotated[StrictInt, Field(gt=0)] | None, BeforeValidator(_stored_template_id)]
+
+_NATIVE_STYLE_ID: TypeAdapter[int | None] = TypeAdapter(NativeStyleId)
+
+
+def native_style_id(stored_config: Mapping[str, Any]) -> int | None:
+    """The ``native_style_id`` of a product's stored ``implementation_config``, read through its declared type.
+
+    ``None`` is unset. A value outside the type raises ``pydantic.ValidationError``, as
+    ``CustomTargeting.from_stored`` does for ``custom_targeting_keys``.
+    """
+    return _NATIVE_STYLE_ID.validate_python(stored_config.get("native_style_id"))
+
+
 class GAMImplementationConfig(BaseModel):
     """
     Complete configuration for creating GAM line items.
@@ -311,9 +337,13 @@ class GAMImplementationConfig(BaseModel):
     )
 
     # Native ad settings
-    native_style_id: GAMNumericId | None = Field(
+    native_style_id: NativeStyleId = Field(
         None,
-        description="GAM creative template id (TemplateCreative.creativeTemplateId) that native creatives of this product are built against",
+        description=(
+            "Id of the GAM creative template this product's native line item placeholders name: booked as "
+            "CreativePlaceholder.creativeTemplateId on each placeholder typed NATIVE. A creative template's "
+            "id, not the id of a native style"
+        ),
     )
 
     # Creative-level placement targeting

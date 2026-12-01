@@ -175,7 +175,7 @@ def plan_gam_creative(
         or isinstance(representation, Html5BundleRepresentation)
     ):
         # Only the display family is planned. A native kind is a GAM native style over a
-        # creative template (PR #2445); audio has no GAM creative; video needs a duration
+        # creative template (#2446); audio has no GAM creative; video needs a duration
         # (VideoRedirectCreative), which the carrier does not hold; an html5 bundle needs its zip's
         # bytes (Html5Creative.html5Asset), which the carrier does not hold either (#2545); a kind
         # GAM has no family for names no GAM creative type.
