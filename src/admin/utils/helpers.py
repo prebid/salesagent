@@ -49,9 +49,6 @@ def is_admin_production() -> bool:
     return get_settings().runtime.is_production
 
 
-#: The blueprint name of the test-credential login path (src/admin/blueprints/test_auth.py).
-
-
 def get_tenant_config_from_db(tenant_id):
     """Get tenant configuration from database.
 
@@ -417,29 +414,6 @@ def _session_email(user_info: object) -> str:
     return user_info.get("email", "") if isinstance(user_info, dict) else str(user_info)
 
 
-def _setup_session_reaches(tenant_id: str) -> bool:
-    """Whether the caller's setup-mode session grants access to *tenant_id*.
-
-    Decided from the session alone — NO database read. Reading the tenant's auth_setup_mode
-    here would need one, and ``get_db_session()`` is scoped: opening a session inside an
-    auth decorator nests within whatever session the caller already holds, and the inner
-    exit removes the scoped session and detaches the outer one, discarding rows the caller
-    had flushed but not committed. ``enable_oidc`` carries the same rule.
-
-    The scope check needs no database. The session states which tenant it is for, and this
-    server signed it, so that statement is as trustworthy as the ``user`` the caller's own
-    path reads. A caller who is not a super admin reaches exactly the tenant its session
-    names — which is what the approval-refusal tests grade, since a super admin crosses
-    tenants by design and a refusal test authenticated as one proves nothing.
-
-    Never true in production: no route in a deployment mints such a session, so the branch
-    is unreachable there, and this says so rather than leaving it to be inferred.
-    """
-    if "test_user" not in session or get_settings().runtime.is_production:
-        return False
-    return session.get("test_tenant_id") == tenant_id or session.get("test_user_role") == "super_admin"
-
-
 #: The least role any write needs: a request whose method is outside ``SAFE_METHODS``.
 WRITE_MINIMUM_ROLE = UserRole.MANAGER
 
@@ -516,12 +490,12 @@ def _forbid(message: str) -> NoReturn:
     raise Forbidden(response=_json_refusal(403, message))
 
 
-#: How :func:`tenant_access` answers. ``setup_session`` and ``super_admin`` pass without a
-#: tenant membership; ``member`` passes on the caller's own active ``User`` row; the rest refuse.
-TenantAccess = Literal["setup_session", "super_admin", "member", "unauthenticated", "not_a_member", "role_refused"]
+#: How :func:`tenant_access` answers. ``super_admin`` passes without a tenant membership;
+#: ``member`` passes on the caller's own active ``User`` row; the rest refuse.
+TenantAccess = Literal["super_admin", "member", "unauthenticated", "not_a_member", "role_refused"]
 
 #: The :data:`TenantAccess` answers that grant the request.
-TENANT_ACCESS_GRANTED: frozenset[TenantAccess] = frozenset({"setup_session", "super_admin", "member"})
+TENANT_ACCESS_GRANTED: frozenset[TenantAccess] = frozenset({"super_admin", "member"})
 
 
 def tenant_access(tenant_id: str, role: UserRole, method: str) -> TenantAccess:
@@ -534,11 +508,6 @@ def tenant_access(tenant_id: str, role: UserRole, method: str) -> TenantAccess:
     A database failure reading the caller's ``User`` row propagates to the admin error
     handler, which answers with a reference.
     """
-    # A SETUP-MODE SESSION, decided from the session alone — NO DATABASE READ. See
-    # _setup_session_reaches for why, and why it is never true in production.
-    if _setup_session_reaches(tenant_id):
-        return "setup_session"
-
     if "user" not in session:
         return "unauthenticated"
 
@@ -584,9 +553,7 @@ def tenant_access_refusal(tenant_id: str, *, role: UserRole = UserRole.VIEWER):
 
     access = tenant_access(tenant_id, role, request.method)
 
-    if access == "setup_session":
-        g.user = session["test_user"]
-    elif access == "unauthenticated":
+    if access == "unauthenticated":
         if (refusal := _json_refusal(401, "Authentication required")) is not None:
             return refusal
         # Redirect to tenant-specific login (preserves tenant context)

@@ -19,7 +19,7 @@ env inherits that lifecycle instead of restating it.
 The caller's session is STATED on both transports (``AdminClient.state_session``), with the
 keys the deployment's own (Google) sign-in writes for a caller who is not a super admin
 (``member_session_payload(..., auth_method=None)``): ``user`` as a bare email and a HOME
-tenant that is never the target, with no ``test_user`` key. Not an OIDC session: a sign-in
+tenant that is never the target. Not an OIDC session: a sign-in
 through a tenant's own SSO is bound to that tenant and reaches no other, so it would be
 refused on the target before its membership row was ever read. ``require_tenant_access`` therefore takes its real branch, and the target tenant's
 ``User`` row is the only thing that decides the outcome: whether it exists, whether it is
@@ -313,6 +313,23 @@ class AdminTenantScopingEnv(AdminAccountEnv):
         home_tenant_id = self._new_home_tenant(with_member=True)
         payload = member_session_payload(MEMBER_EMAIL, home_tenant_id, auth_method=None)
         self.client.state_session({**payload, **cached_super_admin(MEMBER_EMAIL)})
+
+    def state_test_credential_session(self, *, signed_in_elsewhere: bool = False) -> None:
+        """A session carrying the keys the removed test-credential login wrote, naming a super admin of the target.
+
+        Alone, or with *signed_in_elsewhere* beside a member's sign-in at a fresh home tenant
+        that holds no row in the target. No production route writes these keys (#2293).
+        """
+        payload: dict[str, str] = {
+            "test_user": MEMBER_EMAIL,
+            "test_user_role": "super_admin",
+            "test_user_name": "Test User",
+            "test_tenant_id": self.target.tenant_id,
+        }
+        if signed_in_elsewhere:
+            home_tenant_id = self._new_home_tenant(with_member=True)
+            payload = {**member_session_payload(MEMBER_EMAIL, home_tenant_id, auth_method=None), **payload}
+        self.client.state_session(payload)
 
     def _new_home_tenant(self, *, with_member: bool) -> str:
         """A tenant the session is logged in against. Never the target, so the bypass cannot fire."""
