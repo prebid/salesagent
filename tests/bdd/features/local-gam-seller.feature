@@ -15,8 +15,10 @@
 # pending_creatives: "the seller has already accepted the buy") is not booked again when the
 # seller approves that creative.
 #
-# Transports: a2a, mcp and rest. The live server has no stand-in GAM network, so the
-# setup declares itself unrealizable on e2e (GamSellerMixin.sell_through_gam).
+# Transports: a2a, mcp and rest. On e2e the tenant
+# sells on the GAM network the environment configures, and each GAM Then reads it back
+# (tests/harness/gam_network.py); a Given the configured network cannot be made into
+# declares that with its own reason (GamSellerMixin).
 #
 # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/create_media_buy.mdx
 # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/specialisms/sales-non-guaranteed/index.yaml pointer=/phases/create_buy
@@ -31,6 +33,19 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     Then the response should succeed
     And the buyer holds a media buy booked in Google Ad Manager as one order, for advertiser "3000001", trafficked by "2000001"
     And Google Ad Manager received one line item, in that order, targeting ad unit "4000001" with its descendants
+
+  # The synchronous success create_media_buy.mdx requires of a non-guaranteed buy is a booked
+  # buy: the seller approves the order it created, and GAM holds it APPROVED (Order.status,
+  # Ad Manager API v202602). Migrated from tests/e2e/test_gam_lifecycle.py, which graded the
+  # adapter alone.
+  @T-UC-002-local-gam-order-approved @extension
+  Scenario: A non-guaranteed buy's GAM order is approved when the buy is created
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    And Google Ad Manager holds the order it created as approved
 
   # The buy is booked when it is created and held for the creative under review. The approved
   # creative is created in GAM and placed on the line item at create, once (#2378). Approving
@@ -62,7 +77,7 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     Given a valid create_media_buy request
     And the account exists and is active
     And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
-    And the package references the buyer's 300x250 image creative "cr-placed" showing "https://example.com/placed.png", <status> and already held by Google Ad Manager as creative "7000001"
+    And the package references the buyer's 300x250 image creative "cr-placed" showing "https://prebid.org/placed.png", <status> and already held by Google Ad Manager as creative "7000001"
     When the Buyer Agent sends the create_media_buy request
     Then the response should succeed
     And Google Ad Manager created no creative
@@ -77,15 +92,14 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
       | awaiting the seller's review | no creative        |
 
   # A native slot names the creative template its creatives are built against: the product's
-  # native_style_id, booked on the NATIVE placeholder, which is where the creative push reads it
-  # back (GH #1516). The display slot beside it names none. The package selects both of the
-  # product's canonical format options by format_option_refs (media-buy/package-request.json @ 3.2.7).
+  # native_style_id, booked on the NATIVE placeholder (GH #1516). The display slot beside it
+  # names none. The product publishes both as canonical format options, and its GAM
+  # configuration is generated from them.
   @T-UC-002-local-gam-native-template @extension
   Scenario: A native slot is booked with the product's native_style_id as its creative template, and the display slot with none
     Given a valid create_media_buy request
     And the account exists and is active
-    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", selling a native format beside its display format, with product settings '{"native_style_id": "987654"}'
-    And the buyer's package selects the product's display and native format options
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product formats '{"format_options": [{"format_kind": "image", "format_option_id": "display_300x250", "params": {"width": 300, "height": 250}}, {"format_kind": "native_in_feed", "format_option_id": "native_feed", "params": {}}]}', with product settings '{"native_style_id": "987654"}'
     When the Buyer Agent sends the create_media_buy request
     Then the response should succeed
     And Google Ad Manager received one line item, whose creative placeholders are:

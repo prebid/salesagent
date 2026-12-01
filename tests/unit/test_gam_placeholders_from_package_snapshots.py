@@ -200,8 +200,8 @@ def test_a_native_declaration_is_placed_as_a_1x1_native_slot():
 def test_a_native_slot_names_the_products_native_style_id_as_its_creative_template():
     """A native placeholder names the creative template its creatives are built against (GH #1516).
 
-    The product's ``native_style_id`` is that template. GAM reports it back on the line item,
-    which is where the creative push reads it, so the display slot beside it stays as it was.
+    The product's ``native_style_id`` is that template. Only the placeholder typed NATIVE takes
+    it: the display slot beside it stays as it was.
     """
     line_item = _placed_line_item(
         _canonical_only_package(

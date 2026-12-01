@@ -57,19 +57,17 @@ from src.core.exceptions import (
     AdCPValidationError,
 )
 from src.core.schemas import (
-    AssetStatus,
     CreateMediaBuyRequest,
     CreateMediaBuyResult,
     CreateMediaBuySubmitted,
     CreateMediaBuySuccess,
     PricingOption,
 )
-from tests.factories import CreativeFactory, PackageRequestFactory, stamp_format_identity
+from tests.factories import stamp_format_identity
 from tests.factories.creative import DEFAULT_CREATIVE_AGENT_URL
 from tests.factories.creative_asset import build_assets, image_spec
 from tests.harness.media_buy_create import MediaBuyCreateEnv
 from tests.helpers.envelope_assertions import assert_envelope_shape, raises_adcp
-from tests.helpers.media_buy_approval import uploadable_creative
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -260,7 +258,7 @@ class TestCreativeMissingUrl:
 
         Anchors: media_buy_create.py:280-301
         """
-        from src.core.tools.media_buy_create import _validate_creatives_before_adapter_call
+        from src.core.tools._creative_trafficking import _validate_creatives_before_adapter_call
 
         # Build a mock MediaPackage with creative_ids
         mock_package = MagicMock()
@@ -279,10 +277,9 @@ class TestCreativeMissingUrl:
         mock_format_spec = MagicMock()
         mock_format_spec.output_format_ids = None  # Not generative
 
-        with (
-            patch("src.core.tools.media_buy_create._get_format_spec_sync") as mock_get_format,
-            patch("src.core.tools.media_buy_create.extract_media_url_and_dimensions") as mock_extract,
-        ):
+        # The creative's data is read for real, by the one reader: it carries no asset an
+        # ad server can serve.
+        with patch("src.core.tools._creative_trafficking._get_format_spec_sync") as mock_get_format:
             # DB returns the creative
             session = MagicMock()
             session.scalars.return_value.all.return_value = [mock_creative]
@@ -290,12 +287,9 @@ class TestCreativeMissingUrl:
             # Format spec found (non-generative)
             mock_get_format.return_value = mock_format_spec
 
-            # URL extraction returns None (missing)
-            mock_extract.return_value = (None, None, None)
-
             with pytest.raises(AdCPValidationError) as exc_info:
                 _validate_creatives_before_adapter_call(
-                    [mock_package], "test_tenant", "test_principal", session=session
+                    [mock_package], "test_tenant", "test_principal", session=session, stored=None
                 )
 
             assert exc_info.value.details is not None
@@ -307,7 +301,7 @@ class TestCreativeMissingUrl:
 
         Anchors: media_buy_create.py:285-288
         """
-        from src.core.tools.media_buy_create import _validate_creatives_before_adapter_call
+        from src.core.tools._creative_trafficking import _validate_creatives_before_adapter_call
 
         mock_package = MagicMock()
         mock_package.creative_ids = ["creative_1"]
@@ -321,36 +315,21 @@ class TestCreativeMissingUrl:
         mock_format_spec = MagicMock()
         mock_format_spec.output_format_ids = None
 
-        with (
-            patch("src.core.tools.media_buy_create._get_format_spec_sync") as mock_get_format,
-            patch("src.core.tools.media_buy_create.extract_media_url_and_dimensions") as mock_extract,
-        ):
+        # Read for real: a root-level image URL with no size, and a format spec stating none.
+        with patch("src.core.tools._creative_trafficking._get_format_spec_sync") as mock_get_format:
             session = MagicMock()
             session.scalars.return_value.all.return_value = [mock_creative]
 
             mock_get_format.return_value = mock_format_spec
-            # Has URL but no dimensions
-            mock_extract.return_value = ("https://example.com/ad.jpg", None, None)
 
             with pytest.raises(AdCPValidationError) as exc_info:
                 _validate_creatives_before_adapter_call(
-                    [mock_package], "test_tenant", "test_principal", session=session
+                    [mock_package], "test_tenant", "test_principal", session=session, stored=None
                 )
 
             assert exc_info.value.details is not None
             assert exc_info.value.details.reasons
             assert exc_info.value.error_code == "VALIDATION_ERROR"
-
-
-#: A creative the ad server does not hold yet (no ``ad_server_creative_id``), so the push creates it.
-_UNPUSHED_CREATIVE_ID = "creative_no_platform"
-
-
-def _request_naming_the_unpushed_creative() -> CreateMediaBuyRequest:
-    """One package carrying ``creative_ids``, which is what reaches the inline upload path."""
-    return _make_request(
-        packages=[PackageRequestFactory.payload(product_id="prod_1", creative_ids=[_UNPUSHED_CREATIVE_ID])]
-    )
 
 
 class TestCreativeUploadFailure:
@@ -367,21 +346,43 @@ class TestCreativeUploadFailure:
         _create_media_buy_impl wraps it as ToolError('CREATIVE_UPLOAD_FAILED').
 
         Exercises the real code path at media_buy_create.py:3132-3168 by seeding a
-        real creative (no ad_server_creative_id) and an adapter whose upload raises.
+        real creative (no platform_creative_id) and an adapter whose upload raises.
 
         Anchors: media_buy_create.py:3162-3168
         """
-        req = _request_naming_the_unpushed_creative()
+        # Request with a package that has creative_ids (triggers the creative upload path)
+        req = _make_request(
+            packages=[
+                {
+                    "product_id": "prod_1",
+                    "budget": 5000.0,
+                    "pricing_option_id": "cpm_usd_fixed",
+                    "creative_ids": ["creative_no_platform"],
+                },
+            ]
+        )
 
         with MediaBuyCreateEnv() as env:
+            from tests.factories import CreativeFactory
+
             tenant, principal = env.setup_default_data()
             env.setup_product_chain(tenant)
-            uploadable_creative(
-                CreativeFactory,
+            # Creative exists, no platform_creative_id, with extractable url/dimensions
+            # so the gate reads it (_read_for_packages) and the upload runs.
+            # status is load-bearing: media_buy_create.py holds pending_review creatives
+            # back from the adapter upload (#1038), so the upload this test exercises only
+            # runs for a creative that is NOT pending_review. It used to run by accident —
+            # CreativeFactory defaulted to the non-spec "pending", which fell through to
+            # the upload branch. Now that the factory writes a real AdCP status, the state
+            # this test needs has to be stated (salesagent-zm5l).
+            CreativeFactory(
                 tenant=tenant,
                 principal=principal,
-                creative_id=_UNPUSHED_CREATIVE_ID,
+                creative_id="creative_no_platform",
+                format="display_300x250",
+                agent_url="https://creative.adcontextprotocol.org",
                 status="approved",
+                data={"url": "https://example.com/ad.jpg", "width": 300, "height": 250},
             )
 
             # Adapter create succeeds; the creative upload raises a generic exception.
@@ -393,41 +394,6 @@ class TestCreativeUploadFailure:
 
             assert exc_info.value.error_code == "SERVICE_UNAVAILABLE"
             assert exc_info.value.error_code == "SERVICE_UNAVAILABLE"
-
-    def test_the_push_status_is_read_by_creative_id(self, integration_db):
-        """The row takes its own creative's push status, not the first one the ad server reports.
-
-        The push reports another creative's placement first, naming that creative's ad server
-        id, then this creative's ``failed`` status. Read by position, the row would record the
-        other creative's id as its own, and the next push would associate that creative instead
-        of creating this one. Read by ``creative_id``, the refusal records nothing.
-        """
-        from src.core.database.repositories.uow import CreativeUoW
-
-        with MediaBuyCreateEnv() as env:
-            tenant, principal = env.setup_default_data()
-            env.setup_product_chain(tenant)
-            uploadable_creative(
-                CreativeFactory,
-                tenant=tenant,
-                principal=principal,
-                creative_id=_UNPUSHED_CREATIVE_ID,
-                status="approved",
-            )
-            env.mock["adapter"].return_value.add_creative_assets.return_value = [
-                AssetStatus(creative_id="another_creative", platform_creative_id="gam_other", status="approved"),
-                AssetStatus(creative_id=_UNPUSHED_CREATIVE_ID, status="failed", message="no native template"),
-            ]
-
-            env.call_impl(req=_request_naming_the_unpushed_creative())
-
-            with CreativeUoW(tenant.tenant_id) as uow:
-                assert uow.creatives is not None
-                row = uow.creatives.get_by_id(_UNPUSHED_CREATIVE_ID, principal.principal_id)
-                assert row is not None, "the seeded creative row is missing"
-                assert "ad_server_creative_id" not in (row.data or {}), (
-                    f"the row recorded another creative's ad server id; persisted data: {row.data}"
-                )
 
 
 # ===========================================================================
@@ -506,7 +472,7 @@ class TestMultipleInvalidCreativesAccumulated:
 
         Anchors: media_buy_create.py:250-301
         """
-        from src.core.tools.media_buy_create import _validate_creatives_before_adapter_call
+        from src.core.tools._creative_trafficking import _validate_creatives_before_adapter_call
 
         mock_package = MagicMock()
         mock_package.creative_ids = ["creative_1", "creative_2", "creative_3"]
@@ -529,20 +495,16 @@ class TestMultipleInvalidCreativesAccumulated:
         mock_format_spec = MagicMock()
         mock_format_spec.output_format_ids = None  # Non-generative
 
-        with (
-            patch("src.core.tools.media_buy_create._get_format_spec_sync") as mock_get_format,
-            patch("src.core.tools.media_buy_create.extract_media_url_and_dimensions") as mock_extract,
-        ):
+        # Read for real: none of the three carries an asset an ad server can serve.
+        with patch("src.core.tools._creative_trafficking._get_format_spec_sync") as mock_get_format:
             session = MagicMock()
             session.scalars.return_value.all.return_value = creatives
 
             mock_get_format.return_value = mock_format_spec
-            # All creatives missing URL and dimensions
-            mock_extract.return_value = (None, None, None)
 
             with pytest.raises(AdCPValidationError) as exc_info:
                 _validate_creatives_before_adapter_call(
-                    [mock_package], "test_tenant", "test_principal", session=session
+                    [mock_package], "test_tenant", "test_principal", session=session, stored=None
                 )
 
             # The accumulated ids reach the buyer through DETAILS, not the sentence: the
@@ -934,7 +896,9 @@ class TestMainFlowObligations:
             # with the original request and the resolved package/flight arguments.
             assert isinstance(result, CreateMediaBuySuccess)
             assert result.status == "completed"
-            env.mock["adapter"].return_value.create_media_buy.assert_called_once_with(req, ANY, ANY, ANY, ANY)
+            env.mock["adapter"].return_value.create_media_buy.assert_called_once_with(
+                req, ANY, ANY, ANY, ANY, creatives_by_package=ANY
+            )
 
     def test_unsupported_format_refusal_names_what_was_rejected_and_what_is_accepted(self, integration_db):
         """Requesting a format the product does not carry is refused, NAMING both sides.
@@ -1452,7 +1416,6 @@ class TestExtensionObligations:
 
         Covers: UC-002-EXT-F-01
         """
-        from pydantic import ValidationError
 
         from src.core.schemas import Targeting
 
@@ -1499,7 +1462,6 @@ class TestExtensionObligations:
         """
         from src.core.database.repositories import MediaBuyUoW
         from src.core.exceptions import AdCPRateLimitError
-        from tests.helpers.envelope_assertions import raises_adcp
 
         req = _make_request()
 

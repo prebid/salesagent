@@ -24,7 +24,33 @@ The GAM adapter supports:
 - **Line Item Types**: Standard, Sponsorship, Network, House
 - **Pricing Models**: CPM, vCPM, CPC, Flat Rate
 - **Targeting**: Geography, device, custom key-values
-- **Creatives**: Display, video (VAST), native
+- **Creatives**: Display: an image, a `display_tag` (tag URL, inline markup, or paired redirect), or inline HTML
+
+## Creatives GAM refuses before it writes anything
+
+The GAM adapter creates each creative as the GAM creative its representation is, at a size
+the product's format option declares and a line item placeholder takes. It plans every
+creative before it books the order, and refuses one it can't traffic before anything is
+written to GAM. A refused create leaves no media buy, and a refused approval leaves the buy
+`pending_approval`.
+
+### Upgrade note
+
+Earlier releases trafficked some stored creatives that this release refuses. Before you
+upgrade a GAM tenant, look for creatives of these kinds in buys that are still to be booked
+or approved:
+
+| Creative | Earlier releases | This release |
+|---|---|---|
+| A creative whose size matches no line item placeholder, or whose stored row states no size | Created at a 300x250 default size, or matched to any 1x1 placeholder as a wildcard | `CREATIVE_SIZE_MISMATCH` when another size its option accepts fits the line item, otherwise `CONFIGURATION_ERROR` |
+| `native_in_feed` | Created as a native `TemplateCreative` with the placeholder template id `123456` | `UNSUPPORTED_FEATURE` (#2445) |
+| Hosted video | Created as a `VideoRedirectCreative`, which needs a duration core never sends, so the upload failed after the order was booked (#2579) | `UNSUPPORTED_FEATURE` |
+| `html5` zip bundle | Created as a `CustomCreative` whose HTML snippet is an iframe of the zip URL | `UNSUPPORTED_FEATURE` until the bundle upload lands (#2545) |
+| An image with no click-through | Created as an `ImageRedirectCreative` with no destination URL, which GAM refuses at upload, after the order was booked | `CREATIVE_MISSING_CLICK_URL` |
+
+The type sniffing that chose a GAM creative type from a URL's extension or a format name is
+gone. A preview page the creative agent rendered is no longer copied into the creative, so
+it is never trafficked as an image.
 
 ## Pricing Model Mapping
 
@@ -67,10 +93,9 @@ Notes and limitations:
   creatives in one order, will not map cleanly. It is a best-effort fallback.
 
 Implemented in `src/adapters/gam/managers/creatives.py` (`add_creative_assets`). Each of
-the three push paths reads the result through the shared `_record_push_status` reader,
-which folds it into the creative `data` blob and persists it through
-`CreativeRepository.update_data` (`src/core/tools/media_buy_create.py`). Follow-up to #1407
-(see #1506).
+the three push paths folds the result into the creative `data` blob via the shared
+`_apply_creative_enrichment` helper and persists it through `CreativeRepository.update_data`
+(`src/core/tools/media_buy_create.py`). Follow-up to #1407 (see #1506).
 
 ## Documentation
 
