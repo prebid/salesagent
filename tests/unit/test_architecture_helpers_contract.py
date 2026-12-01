@@ -15,10 +15,12 @@ from tests.unit._architecture_helpers import (
     assert_anchor_consistency,
     assert_violations_match_allowlist,
     call_callee_name,
+    constructed_classes,
     extract_select_calls,
     filtered_columns,
     fold_name,
     imported_object,
+    inside_function,
     iter_call_expressions,
     iter_git_tracked_files,
     iter_imported_calls,
@@ -412,6 +414,89 @@ def test_imported_object_resolves_only_a_target_under_the_package() -> None:
     assert imported_object("no_such_package.module.Thing", package) is None
 
 
+_RECEIVER_SOURCE = """
+from src.core.database.repositories.creative import CreativeRepository
+
+def loads(session, tenant_id, ids, principal_id):
+    return CreativeRepository(session, tenant_id).get_by_ids(ids, principal_id)
+
+def loads_in_a_closure(session, tenant_id, ids, principal_id):
+    def load():
+        return CreativeRepository(session, tenant_id).get_by_ids(ids, principal_id)
+
+    return load()
+
+def constructs_only(session, tenant_id, ids):
+    return CreativeRepository(session, tenant_id).admin_get_by_ids(ids)
+
+def calls_it_on_a_parameter(CreativeRepository, session, ids, principal_id):
+    return CreativeRepository(session, "t").get_by_ids(ids, principal_id)
+"""
+
+
+@pytest.mark.arch_guard
+def test_constructed_classes_resolves_a_construction_by_import_inside_the_named_function() -> None:
+    """Known-bad input for the guards that ask which repository a function reads through: the
+    class's name in a comment or a string, a bare reference, a parameter of that name and
+    another function's local import construct nothing, whatever the function's text contains.
+    A construction inside a closure counts for the function around it, with *method* it counts
+    only as that method's receiver, and a function no ``def`` names is refused."""
+    from src.core.database.repositories.creative import CreativeRepository
+    from src.core.database.repositories.media_buy import MediaBuyRepository
+    from src.core.database.repositories.uow import AdminCreativeUoW
+
+    def constructed(source: str, function: str, method: str | None = None) -> set[type]:
+        package = "src.core.database.repositories"
+        return constructed_classes(ast.parse(source), "src/x.py", function, package=package, method=method)
+
+    assert constructed(_IMPORTED_CALLS_SOURCE, "constructs") == {AdminCreativeUoW}
+    assert constructed(_IMPORTED_CALLS_SOURCE, "names_it") == set()
+    assert constructed(_IMPORTED_CALLS_SOURCE, "shadows_it") == set()
+    assert constructed(_IMPORTED_CALLS_SOURCE, "imports_its_own") == {MediaBuyRepository}
+    assert constructed(_IMPORTED_CALLS_SOURCE, "sees_no_local_import") == set()
+
+    assert constructed(_RECEIVER_SOURCE, "loads", "get_by_ids") == {CreativeRepository}
+    assert constructed(_RECEIVER_SOURCE, "loads_in_a_closure", "get_by_ids") == {CreativeRepository}
+    assert constructed(_RECEIVER_SOURCE, "constructs_only") == {CreativeRepository}
+    assert constructed(_RECEIVER_SOURCE, "constructs_only", "get_by_ids") == set()
+    assert constructed(_RECEIVER_SOURCE, "calls_it_on_a_parameter", "get_by_ids") == set()
+
+    with pytest.raises(AssertionError, match="no function named 'renamed'"):
+        constructed(_RECEIVER_SOURCE, "renamed")
+
+
+_INSIDE_SOURCE = """
+def f():
+    def g():
+        return in_the_closure()
+
+    return [x for x in in_the_comprehension()]
+
+class K:
+    def f(self):
+        return in_the_method()
+"""
+
+
+@pytest.mark.arch_guard
+def test_inside_function_is_containment_and_refuses_a_name_no_function_has() -> None:
+    """Everything a ``def`` holds is inside it, a nested ``def`` and a comprehension included;
+    two functions of one name are both read unless a class narrows it; and a name no function
+    has raises, so a guard cannot read a renamed function as an empty one."""
+    tree = ast.parse(_INSIDE_SOURCE)
+
+    def calls(inside: frozenset[int]) -> list[str | None]:
+        return sorted(call_callee_name(call) for call in iter_call_expressions(tree) if id(call) in inside)
+
+    assert calls(inside_function(tree, "f")) == ["in_the_closure", "in_the_comprehension", "in_the_method"]
+    assert calls(inside_function(tree, "g")) == ["in_the_closure"]
+    assert calls(inside_function(tree, "f", class_name="K")) == ["in_the_method"]
+    with pytest.raises(AssertionError, match="no function named 'h' in the module"):
+        inside_function(tree, "h")
+    with pytest.raises(AssertionError, match="no function named 'g' in class K"):
+        inside_function(tree, "g", class_name="K")
+
+
 _FOLD_SOURCE = """
 from sqlalchemy import select
 from src.core.database.models import Creative, User
@@ -525,6 +610,9 @@ def test_extract_select_calls_reports_the_class_a_query_addresses(tmp_path: Path
         SelectCall("Creative", False, 6),
     ]
     assert extract_select_calls(source, "other", models=["Creative"]) == []
+    # A function the file does not hold is refused: "no query" there would pass on nothing.
+    with pytest.raises(AssertionError, match="no function named 'renamed'"):
+        extract_select_calls(source, "renamed", models=["Creative"])
 
 
 @pytest.mark.arch_guard

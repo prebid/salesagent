@@ -632,6 +632,9 @@ guards use:
   and call-node filtering.
 - `walk_with_enclosing_function()` — yields each node with the name of its
   enclosing function, for rules scoped to `_impl` or step functions.
+- `inside_function()` — the nodes inside the function a guard names by string, a
+  nested `def` included. It raises when the module holds no function of that name,
+  so a guard cannot read a renamed function as an empty one.
 - `assert_violations_match_allowlist()` — the standard
   new-violation/stale-entry comparison.
 - `format_failure()` — the standard failure-message formatter.
@@ -671,8 +674,10 @@ regular expressions over a method's text. The resolver answers these questions:
   `models.py`, `models.M` through the models module, or a statement root on one.
 - `iter_imported_calls()` — every call whose callee its own scope binds by import,
   with what the name imports and the function that holds the call.
-  `imported_object()` resolves that import to the object, for a guard that asks
-  which class a function constructs: a repository, a unit of work, a factory.
+  `imported_object()` resolves that import to the object.
+- `constructed_classes()` — the classes of a package that a named function
+  constructs, each resolved through those two: a repository, a unit of work. Given a
+  method, a construction counts only as the receiver of a call to it.
 - `iter_queries()` — every query a module builds, once, with its root, entity,
   chain calls and filter stages. `filter_by_entity()` is the entity a `filter_by`
   looks its keywords up on, and `filtered_columns()` the columns a query's filter

@@ -150,6 +150,40 @@ def walk_with_enclosing_function(tree: ast.AST) -> Iterator[tuple[ast.AST, str]]
     yield from visit(tree, tree)
 
 
+def nodes_inside(*functions: ast.AST) -> frozenset[int]:
+    """``id(node)`` for every node inside *functions*: each ``def`` itself and all it holds, a
+    nested ``def``, lambda and comprehension included.
+
+    Containment, the rule for a guard that asks what a function contains;
+    :func:`enclosing_function` is the other question, the one ``def`` that holds a node.
+    """
+    return frozenset(id(node) for function in functions for node in ast.walk(function))
+
+
+def inside_function(tree: ast.AST, name: str, *, class_name: str | None = None) -> frozenset[int]:
+    """:func:`nodes_inside` every ``def`` named *name* in *tree*; with *class_name*, in that class only.
+
+    The one answer for a guard that names a function by string. It RAISES when *tree* holds no
+    such ``def``: a guard that reads a function which was renamed or deleted finds nothing in
+    it and passes, as one scanning for a misspelled model would (:func:`mapped`).
+    """
+    owners: list[ast.AST] = (
+        [node for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and node.name == class_name]
+        if class_name is not None
+        else [tree]
+    )
+    functions = [
+        node
+        for owner in owners
+        for node in ast.walk(owner)
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name == name
+    ]
+    if not functions:
+        where = f"class {class_name}" if class_name is not None else "the module"
+        raise AssertionError(f"no function named {name!r} in {where}: a guard that reads it finds nothing and passes")
+    return nodes_inside(*functions)
+
+
 def collect_error_aliases(tree: ast.AST) -> set[str]:
     """Collect local names that alias the adcp ``Error`` class."""
     aliases: set[str] = {"Error"}
@@ -898,6 +932,34 @@ def imported_object(target: str, package: str) -> object | None:
     return getattr(importlib.import_module(module), name, None)
 
 
+def constructed_classes(
+    tree: ast.Module, relpath: str, function: str, *, package: str, method: str | None = None
+) -> set[type]:
+    """The classes imported from under *package* that the function named *function* constructs.
+
+    A construction is a call whose callee resolves to such a class through the imports of the
+    scope that makes the call (:func:`iter_imported_calls`, :func:`imported_object`), anywhere
+    inside the function (:func:`inside_function`, which refuses a name no function has). The
+    class's name in a comment or a string, a parameter of that name and a local rebinding of
+    it construct nothing. With *method*, a construction counts only as the receiver of a call
+    to that method: ``Repository(...).get_by_ids(...)``.
+    """
+    inside = inside_function(tree, function)
+    receivers = (
+        None
+        if method is None
+        else {
+            id(call.func.value) for call in iter_call_expressions(tree, method) if isinstance(call.func, ast.Attribute)
+        }
+    )
+    constructed: set[type] = set()
+    for _, call, target in iter_imported_calls(tree, relpath):
+        if id(call) in inside and (receivers is None or id(call) in receivers):
+            if isinstance(built := imported_object(target, package), type):
+                constructed.add(built)
+    return constructed
+
+
 def _class_reference(expr: ast.expr, references: Mapping[int, str]) -> str | None:
     """The mapped class *expr* is, through *references*: ``M`` or ``models.M``. A statement root,
     which :func:`orm_references` also maps, is a query on a class, not the class."""
@@ -1387,7 +1449,8 @@ def extract_select_calls(
     Args:
         source_path: Absolute path to the Python source file.
         func_name: Function or method name to scan; a query anywhere inside it counts, in a
-            nested ``def`` too.
+            nested ``def`` too (:func:`inside_function`, which raises when the file holds no
+            function of that name).
         models: The mapped classes to report, by name, checked by :func:`mapped`.
         class_name: If set, look for the method inside this class only.
 
@@ -1396,18 +1459,7 @@ def extract_select_calls(
     """
     wanted = mapped(*models)
     tree = parse_module(source_path)
-    owners: list[ast.AST] = (
-        [node for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and node.name == class_name]
-        if class_name is not None
-        else [tree]
-    )
-    inside = {
-        id(node)
-        for owner in owners
-        for function in ast.walk(owner)
-        if isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef) and function.name == func_name
-        for node in ast.walk(function)
-    }
+    inside = inside_function(tree, func_name, class_name=class_name)
     return [
         SelectCall(query.entity, (query.entity, "tenant_id") in filtered_columns(query), query.root.lineno)
         for query in iter_queries(tree, rel(source_path))
@@ -1416,27 +1468,27 @@ def extract_select_calls(
 
 
 def raw_select_rows(tree: ast.Module, relpath: str, models: frozenset[str]) -> Iterator[tuple[str, str, str, int]]:
-    """``(relpath, function, model, lineno)`` for the first raw ``select(...)`` on a class in *models* in each function.
+    """``(relpath, function, model, lineno)`` for each class in *models* a function selects raw.
 
-    At most one row per function: one violation per function is enough for a guard. The
-    function is the one that holds the call (:func:`iter_scopes`): a call in a nested ``def``
-    counts for that ``def`` alone, one in a lambda or comprehension for the function around
-    it, code outside every ``def`` for ``<module>``, and two functions of one name are two rows.
+    One row per function and model, at the function's first raw ``select(...)`` on that
+    model: a function that selects two models is two rows, so an exemption names the models
+    it covers and a third is a new row. The function is the one that holds the call
+    (:func:`iter_scopes`): a call in a nested ``def`` counts for that ``def`` alone, one in a
+    lambda or comprehension for the function around it, code outside every ``def`` for
+    ``<module>``, and two functions of one name are two rows.
 
     The entity is :func:`select_entity`'s: ``select`` must be SQLAlchemy's and the model a
     mapped class by import, both as the call's own scope sees them (an alias hid four raw
     selects until #2128; a Pydantic namesake, or a parameter named ``select``, is not graded
     -- there is no fallback to the spelling). A column projection addresses its model.
     """
-    reported: set[int] = set()
+    reported: set[tuple[int, str]] = set()
     for scope, view, function, holder in iter_scopes(tree, query_bindings(relpath, tree)):
-        if id(holder) in reported:
-            continue
         for node in scope_nodes(scope):
             if isinstance(node, ast.Call) and (model := select_entity(node, view)) in models:
-                yield relpath, function, model, node.lineno
-                reported.add(id(holder))
-                break  # One violation per function is enough
+                if (id(holder), model) not in reported:
+                    reported.add((id(holder), model))
+                    yield relpath, function, model, node.lineno
 
 
 def find_raw_select_violations(

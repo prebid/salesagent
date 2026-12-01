@@ -12,16 +12,12 @@ These tests use AST scanning: each function below reaches a tenant-scoped model 
 the repository that pins tenant_id in its constructor, and must not query it directly again.
 """
 
-import ast
-from pathlib import Path
-
 import pytest
 
+from src.core.database.repositories.creative import CreativeRepository
 from src.core.database.repositories.media_buy import MediaBuyRepository
 from src.core.database.repositories.uow import AdminCreativeUoW
-from tests.unit._architecture_helpers import extract_select_calls, imported_object, iter_imported_calls, parse_module
-
-ROOT = Path(__file__).resolve().parents[2]
+from tests.unit._architecture_helpers import constructed_classes, extract_select_calls, parse_module, repo_root
 
 #: Where the tenant-scoped repositories and units of work live.
 _REPOSITORIES_PACKAGE = "src.core.database.repositories"
@@ -63,8 +59,9 @@ _REPOSITORIES_PACKAGE = "src.core.database.repositories"
 #: (path, function, model): each function's access to *model* was migrated to the
 #: tenant-scoped repository (MediaBuyRepository, CreativeRepository and
 #: get_prior_ai_review, ProductRepository), so a raw query on it there bypasses tenant
-#: isolation. ``_update_media_buy_impl`` reaches MediaBuy through MediaBuyUoW, and
-#: ``approve_media_buy`` once held two raw select(MediaBuy) calls.
+#: isolation. ``_update_media_buy_impl`` reaches MediaBuy through MediaBuyUoW,
+#: ``approve_media_buy`` once held two raw select(MediaBuy) calls, and the last two each
+#: once held an inline tenant-filtered select(Creative).
 _MIGRATED_TO_A_REPOSITORY = [
     ("src/core/tools/media_buy_update.py", "_update_media_buy_impl", "MediaBuy"),
     ("src/admin/blueprints/operations.py", "approve_media_buy", "MediaBuy"),
@@ -74,66 +71,46 @@ _MIGRATED_TO_A_REPOSITORY = [
     ("src/admin/blueprints/creatives.py", "reject_creative", "CreativeReview"),
     ("src/admin/blueprints/creatives.py", "review_creatives", "MediaBuy"),
     ("src/admin/blueprints/creatives.py", "review_creatives", "Product"),
+    ("src/core/tools/media_buy_list.py", "_fetch_creative_approvals", "Creative"),
+    ("src/core/tools/media_buy_create.py", "execute_approved_media_buy", "Creative"),
 ]
 
-#: (path, function, classes): the function must construct one of *classes*, the tenant-scoped
-#: repository or unit of work it reads the model through.
+#: (path, function, classes, method): the function must construct one of *classes*, the
+#: tenant-scoped repository or unit of work it reads the model through. Where *method* is
+#: named, it must call that method on the construction: ``CreativeRepository(...)`` pins
+#: tenant_id in its constructor, and ``get_by_ids`` requires principal_id.
 _READS_THROUGH = [
-    ("src/admin/blueprints/operations.py", "approve_media_buy", (MediaBuyRepository,)),
-    ("src/admin/blueprints/creatives.py", "_call_webhook_for_creative_status", (AdminCreativeUoW,)),
-    ("src/admin/blueprints/creatives.py", "review_creatives", (MediaBuyRepository, AdminCreativeUoW)),
+    ("src/admin/blueprints/operations.py", "approve_media_buy", (MediaBuyRepository,), None),
+    ("src/admin/blueprints/creatives.py", "_call_webhook_for_creative_status", (AdminCreativeUoW,), None),
+    ("src/admin/blueprints/creatives.py", "review_creatives", (MediaBuyRepository, AdminCreativeUoW), None),
+    ("src/core/tools/media_buy_list.py", "_fetch_creative_approvals", (CreativeRepository,), "get_by_ids"),
+    ("src/core/tools/media_buy_create.py", "execute_approved_media_buy", (CreativeRepository,), "get_by_ids"),
 ]
 
 
 @pytest.mark.parametrize(("path", "function", "model"), _MIGRATED_TO_A_REPOSITORY)
 def test_no_raw_query_on_a_model_its_repository_scopes(path: str, function: str, model: str) -> None:
-    selects = extract_select_calls(ROOT / path, function, models=[model])
+    """``extract_select_calls`` raises for a function the file no longer holds, so a rename
+    fails this row instead of leaving it to pass on nothing."""
+    selects = extract_select_calls(repo_root() / path, function, models=[model])
     assert selects == [], (
         f"{function}() at {path}:{[s.lineno for s in selects]} queries {model} directly. Its access "
         f"goes through the tenant-scoped repository; a raw query bypasses tenant isolation."
     )
 
 
-def _repositories_constructed_in(tree: ast.Module, relpath: str, function: str) -> set[object]:
-    """The classes of the repositories package that *function* calls.
-
-    Each callee is resolved through the imports of the scope that calls it
-    (``iter_imported_calls``), so the class's name in a comment or a string, or a parameter
-    of that name, constructs nothing.
-    """
-    constructed = {
-        imported_object(target, _REPOSITORIES_PACKAGE)
-        for holder, _, target in iter_imported_calls(tree, relpath)
-        if holder == function
-    }
-    return constructed - {None}
-
-
-@pytest.mark.parametrize(("path", "function", "classes"), _READS_THROUGH)
-def test_reads_through_a_tenant_scoped_repository(path: str, function: str, classes: tuple[type, ...]) -> None:
-    constructed = _repositories_constructed_in(parse_module(ROOT / path), path, function)
+@pytest.mark.parametrize(("path", "function", "classes", "method"), _READS_THROUGH)
+def test_reads_through_a_tenant_scoped_repository(
+    path: str, function: str, classes: tuple[type, ...], method: str | None
+) -> None:
+    """The class is resolved through the imports of the scope that constructs it
+    (``constructed_classes``): its name in a comment, or a parameter of that name, constructs
+    nothing."""
+    constructed = constructed_classes(
+        parse_module(repo_root() / path), path, function, package=_REPOSITORIES_PACKAGE, method=method
+    )
+    wanted = " or ".join(cls.__name__ for cls in classes) + (f" and call .{method}() on it" if method else "")
     assert constructed & set(classes), (
-        f"{function}() in {path} must construct {' or '.join(cls.__name__ for cls in classes)} "
-        f"for tenant-scoped access; it constructs {sorted(cls.__name__ for cls in constructed)}"
+        f"{function}() in {path} must construct {wanted} for tenant-scoped access; "
+        f"there it constructs {sorted(cls.__name__ for cls in constructed)}"
     )
-
-
-def test_a_repository_is_constructed_only_by_a_call_that_resolves_to_it() -> None:
-    """Known-bad input for the check above: a function that only names the unit of work, in a
-    comment or as a parameter, constructs none, whatever its text contains."""
-    tree = ast.parse(
-        "import contextlib\n"
-        "from src.core.database.repositories.uow import AdminCreativeUoW\n"
-        "def reads(tenant_id):\n"
-        "    with AdminCreativeUoW(tenant_id) as uow:\n"
-        "        return uow\n"
-        "def names_it_in_a_comment(tenant_id):\n"
-        "    # AdminCreativeUoW\n"
-        "    with contextlib.nullcontext() as uow:\n"
-        "        return uow\n"
-        "def takes_it_as_a_parameter(AdminCreativeUoW, tenant_id):\n"
-        "    return AdminCreativeUoW(tenant_id)\n"
-    )
-    assert _repositories_constructed_in(tree, "src/x.py", "reads") == {AdminCreativeUoW}
-    assert _repositories_constructed_in(tree, "src/x.py", "names_it_in_a_comment") == set()
-    assert _repositories_constructed_in(tree, "src/x.py", "takes_it_as_a_parameter") == set()
