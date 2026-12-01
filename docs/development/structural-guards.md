@@ -642,8 +642,16 @@ guards use:
   owns the walk and the accumulation, and raises on a root that does not exist and
   on a scan that grades no module.
 
-A guard that asks a question about an ORM query reads the shared resolver's answer
-rather than building its own, so a fix reaches every guard at once:
+A new guard that asks a question about an ORM query or a construction reads the shared
+resolver's answer rather than building its own, so a fix reaches every guard that reads it
+at once. These guards read it today: the `filter_by()` guard, the raw-select ban and its
+`MediaPackage` rule, the creative-lookup guard, both tenant-isolation scans
+(`test_cross_tenant_query_isolation.py`, `test_creative_query_tenant_isolation.py`), the
+uniqueness-index, constructor-kwargs and `json.dumps` guards, and the account-row and
+fixture-tenant guards. Two guards that predate the resolver do not read it yet and keep
+their own answers: the query type safety guard, with a hand-written list of integer keys
+and a text match for legacy `.query(`, and the workflow tenant isolation guard, with
+regular expressions over a method's text. The resolver answers these questions:
 
 - `orm_classes()` — every mapped class by name, from the live SQLAlchemy registry;
   `mapped()` checks the model names a guard writes down against it, so a renamed
