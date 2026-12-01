@@ -11,7 +11,6 @@ from flask import (
     redirect,
     render_template,
     request,
-    send_from_directory,
     session,
     url_for,
 )
@@ -434,12 +433,6 @@ def create_tenant():
 
         flash(f"Tenant '{tenant_name}' created successfully!", "success")
         return redirect(url_for("tenants.dashboard", tenant_id=tenant_id))
-
-
-@core_bp.route("/static/<path:path>")
-def send_static(path):
-    """Serve static files."""
-    return send_from_directory("static", path)
 
 
 @core_bp.route("/admin/tenant/<tenant_id>/reactivate", methods=["POST"])

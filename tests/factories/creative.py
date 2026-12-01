@@ -8,13 +8,13 @@ import factory
 from factory.alchemy import SQLAlchemyModelFactory
 
 from src.core.creative_agent_registry import PUBLIC_DEFAULT_AGENT_URL
-from src.core.database.models import Creative, CreativeAssignment
+from src.core.database.models import Creative, CreativeAssignment, MediaBuy
 from src.core.database.repositories.creative import _identity_columns
 from src.core.format_resolver import creative_identity_of, find_format
 from src.core.schemas import CreativeFormatIdentity, Format, FormatId
 from src.core.schemas.creative import CreativeAssetRequest
+from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory
 
-from .core import TenantFactory
 from .creative_asset import build_assets, image_spec
 from .media_buy import MediaBuyFactory
 from .principal import PrincipalFactory
@@ -328,7 +328,16 @@ class CreativeFactory(SQLAlchemyModelFactory):
         approved = factory.Trait(status="approved")
 
 
-class CreativeAssignmentFactory(SQLAlchemyModelFactory):
+def _lowest_package_id(media_buy: MediaBuy) -> str:
+    """The package an assignment names in *media_buy*: its lowest package id.
+
+    An assignment's package is a foreign key to media_packages, so it names a package the buy
+    holds, and a multi-package buy gives the same one every time.
+    """
+    return min(package.package_id for package in media_buy.packages)
+
+
+class CreativeAssignmentFactory(ParentRowsFactory):
     class Meta:
         model = CreativeAssignment
         sqlalchemy_session = None
@@ -336,13 +345,8 @@ class CreativeAssignmentFactory(SQLAlchemyModelFactory):
         exclude = ("creative", "media_buy")
 
     assignment_id = factory.Sequence(lambda n: f"assignment_{n:04d}")
-    creative = factory.SubFactory(CreativeFactory)
-    tenant_id = factory.LazyAttribute(lambda o: o.creative.tenant_id)
-    creative_id = factory.LazyAttribute(lambda o: o.creative.creative_id)
-    principal_id = factory.LazyAttribute(lambda o: o.creative.principal_id)
-    media_buy = factory.SubFactory(MediaBuyFactory, tenant=factory.SelfAttribute("..creative.tenant"))
-    media_buy_id = factory.LazyAttribute(lambda o: o.media_buy.media_buy_id)
-    # A package the buy holds, as production assigns one: an assignment's package is a
-    # foreign key to media_packages. The lowest id, so a multi-package buy picks the same one.
-    package_id = factory.LazyAttribute(lambda o: min(package.package_id for package in o.media_buy.packages))
+    creative = ParentRow(("tenant_id", "creative_id", "principal_id"), CreativeFactory)
+    media_buy = ParentRow(
+        ("media_buy_id",), MediaBuyFactory, within="creative", derived={"package_id": _lowest_package_id}
+    )
     weight = 100

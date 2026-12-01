@@ -68,8 +68,8 @@ ADMIN_CONTENT_SECURITY_POLICY = "; ".join(
 
 #: Tenant-uploaded favicons: a document there may run nothing and load nothing.
 UPLOADED_FILE_CONTENT_SECURITY_POLICY = "sandbox; default-src 'none'"
-#: The endpoints that serve files from static/: Flask's own and core.send_static.
-_STATIC_ENDPOINTS = {"static": "filename", "core.send_static": "path"}
+#: The endpoint that serves files from static/ (Flask's own), and the name of its file variable.
+_STATIC_ENDPOINTS = {"static": "filename"}
 
 
 def _uploaded_favicon_name(endpoint: str | None, view_args: dict | None) -> str | None:
