@@ -1599,10 +1599,6 @@ class BaseTestEnv:
         calling tools through the MCP protocol, so envs dispatching here need no
         manual coercion.
         """
-        if not self.MCP_TOOL:
-            raise NotImplementedError(
-                f"{type(self).__name__} declares no MCP_TOOL. Set MCP_TOOL to enable Transport.MCP dispatch."
-            )
         from tests.harness.transport import Transport
 
         return self._dispatch_via_client(Transport.MCP, self.MCP_TOOL, kwargs)
@@ -1710,13 +1706,20 @@ class BaseTestEnv:
         )
         return jsonrpc_http_result(Transport.E2E_A2A if self.is_e2e else Transport.A2A, response)
 
-    def _run_a2a_over_http(self, skill_name: str, **kwargs: Any) -> TransportResult:
-        """Send an untyped A2A request, retaining its native receipt and HTTP response."""
+    def _run_a2a_over_http(
+        self, skill_name: str, signed: SignatureRealization | None = None, /, **kwargs: Any
+    ) -> TransportResult:
+        """Send an untyped A2A request, retaining its native receipt and HTTP response.
+
+        Environment dispatch defaults to its current signing realization. The live
+        generic delivery lane supplies its realization separately from request fields.
+        """
         credential = self._pop_credential(kwargs)
         self._commit_factory_data()
         self._seed_ambient_tenant(credential)
         body = _a2a_message_send_body(skill_name, self._a2a_skill_parameters(kwargs))
-        return self.send_a2a(body, credential, signed=self._signed_dispatch)
+        realization = self._signed_dispatch if signed is None else signed
+        return self.send_a2a(body, credential, signed=realization)
 
     def _run_mcp_client(
         self,

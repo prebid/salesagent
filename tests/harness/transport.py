@@ -50,8 +50,9 @@ class WireError(Exception):
     def __init__(self, envelope: dict, response: Any = None) -> None:
         self.envelope = envelope
         self.response = response
-        errors = envelope.get("errors") or [{}]
-        code = errors[0].get("code") if isinstance(errors[0], dict) else None
+        errors = envelope.get("errors")
+        first_error = errors[0] if isinstance(errors, list) and errors else None
+        code = first_error.get("code") if isinstance(first_error, dict) else None
         super().__init__(f"wire error {code or '(no code)'}")
 
 

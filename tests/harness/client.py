@@ -277,7 +277,9 @@ def _deliver_e2e_a2a(
     """Send the live A2A frame through the env's HTTP route and shared reader."""
     if not env.e2e_config:
         raise RuntimeError("E2E dispatch requires env.e2e_config (pass e2e_config= to env)")
-    return env._run_a2a_over_http(address.name, **_with_credential(wrapped, credential))
+    # Generic live A2A calls have no signing option and may reuse an environment
+    # whose previous call set a signing realization for another dispatcher.
+    return env._run_a2a_over_http(address.name, False, **_with_credential(wrapped, credential))
 
 
 DELIVER: dict[Transport, Callable[[BaseTestEnv, ToolAddress, Any, Any], Any]] = {

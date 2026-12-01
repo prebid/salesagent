@@ -37,6 +37,14 @@ def _origin_env(origin, *, env_cls=BaseTestEnv, a2a_over_http=False, a2a_skill=N
     return env
 
 
+@pytest.mark.parametrize("deliver", [BaseTestEnv.deliver_a2a, BaseTestEnv.deliver_mcp])
+def test_environment_delivery_requires_tool_name(deliver):
+    from tests.harness.transport import MissingToolNameError
+
+    with pytest.raises(MissingToolNameError, match="tool_name"):
+        deliver(BaseTestEnv())
+
+
 class TestMcpEnvironmentReader:
     @pytest.mark.parametrize("reject", [False, True])
     def test_delivery_preserves_local_reader_outcome_and_wire(self, monkeypatch, reject):
@@ -145,6 +153,35 @@ class TestSharedErrorEnvelopeReader:
                 # Recognition never relaxes this seller's two-layer emission assertion.
                 with pytest.raises(AssertionError):
                     result.assert_wire_error("PRODUCT_NOT_FOUND")
+
+    @pytest.mark.parametrize(
+        "errors", [pytest.param({"unexpected": "object"}, id="object"), pytest.param(7, id="scalar")]
+    )
+    @pytest.mark.parametrize("transport", [Transport.REST, Transport.A2A])
+    def test_malformed_payload_layer_preserves_http_refusal(self, errors, transport):
+        import httpx
+
+        from tests.harness.a2a_wire import jsonrpc_http_result
+        from tests.harness.transport import WireError
+
+        body = {
+            "adcp_error": {"code": "PRODUCT_NOT_FOUND", "message": "missing", "recovery": "correctable"},
+            "errors": errors,
+        }
+        if transport is Transport.A2A:
+            frame = TestA2AHttpResultContract._frame("TASK_STATE_FAILED")
+            frame["result"]["task"]["artifacts"][0]["parts"][0]["data"] = body
+            response = httpx.Response(200, json=frame)
+            result = jsonrpc_http_result(transport, response)
+        else:
+            response = httpx.Response(400, json=body)
+            result = unwrap_rest_response(BaseTestEnv(), response, transport, lambda data: data)
+
+        assert isinstance(result.error, WireError)
+        assert result.has_wire
+        assert result.raw_response is response
+        assert result.envelope["status"] == "adcp_error"
+        assert result.error_envelope() == body
 
     @pytest.mark.parametrize("body", [None, [], {}, {"adcp_error": None}, {"adcp_error": "invalid"}, {"errors": []}])
     def test_unrecognized_bodies_remain_unrecognized(self, body):
@@ -1378,6 +1415,46 @@ class TestClientE2eA2aDelivery:
         headers = {name.lower(): value for name, value in request.headers.items()}
         assert headers.get("authorization") == ("Bearer tok123" if credential else None)
         assert headers.get("x-adcp-tenant") == ("t1" if credential else None)
+
+    @pytest.mark.parametrize(
+        ("previous_call", "has_signer"), [("signed_rest", True), ("refused_a2a", False), ("refused_a2a", True)]
+    )
+    def test_generic_call_does_not_inherit_previous_signing(self, previous_call, has_signer):
+        from pydantic import RootModel
+
+        from tests.harness.signing_capability import SigningCapability
+        from tests.helpers.local_http_origin import run_local_origin
+        from tests.helpers.signing import keypair_for
+
+        body = self._MINIMAL_GET_PRODUCTS_ARTIFACT
+        with run_local_origin() as origin:
+            env = _origin_env(origin)
+            if has_signer:
+                key, jwks = keypair_for("a2a-generic")
+                env._signing = SigningCapability(key, jwks, "test-token", "a2a-generic", origin.base_url)
+            if previous_call == "signed_rest":
+                env.REST_ENDPOINT = "/api/v1/products"
+                env.parse_rest_response = RootModel
+                origin.respond_with(200, body=json.dumps(body).encode())
+                result = env.call_via(Transport.E2E_REST, signed=True, credential={})
+                assert result.is_success, result.error
+                (previous_request,) = origin.requests
+                assert "signature" in {name.lower() for name in previous_request.headers}
+            else:
+                with pytest.raises(NotImplementedError, match="cannot be realized"):
+                    env.call_via(Transport.E2E_A2A, tool_name="get_products", signed=True, credential={})
+                assert origin.requests == []
+
+            frame = self._rpc_success_body(artifact_data=body)
+            origin.respond_with(200, body=json.dumps(frame).encode())
+            payload = {"signed": "request field"}
+            result = AdCPTestClient(env).call("get_products", payload, Transport.E2E_A2A, credential={})
+            assert result.is_success, result.error
+            assert len(origin.requests) == (2 if previous_call == "signed_rest" else 1)
+            request = origin.requests[-1]
+            assert request.path == "/a2a"
+            assert {"signature", "signature-input"}.isdisjoint(name.lower() for name in request.headers)
+            assert request.json()["params"]["message"]["parts"][0]["data"]["parameters"] == payload
 
     def test_missing_e2e_config_raises(self):
         class _UnitEnv(BaseTestEnv):

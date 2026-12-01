@@ -2194,11 +2194,6 @@ class AccountListDispatchMixin:
         kwargs.setdefault("identity", self.identity)  # type: ignore[attr-defined]
         return _list_accounts_impl(**kwargs)
 
-    def _call_list_mcp(self, **kwargs: Any) -> Any:
-        from src.core.schemas.account import ListAccountsResponse
-
-        return self._run_mcp_client("list_accounts", ListAccountsResponse, **kwargs)  # type: ignore[attr-defined]
-
     def _parse_list_rest_response(self, data: dict[str, Any]) -> Any:
         # revive, not the constructor: a served document carries the context the boundary
         # stamped and SalesAgentAdcpResponse refuses that field on construction.
