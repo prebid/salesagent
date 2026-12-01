@@ -175,37 +175,26 @@ def then_media_buys_page_omits_product(ctx: dict, name: str) -> None:
 @then("the revenue chart lists the target tenant's active media buy")
 def then_revenue_chart_lists_buy(ctx: dict) -> None:
     """Exactly today's body: one label per principal, the buy's budget as its value."""
-    body = _require_admin_page(ctx).get_json()
-    expected = {"labels": [_env(ctx).target.principal_name], "values": [float(ACTIVE_BUY_BUDGET)]}
-    assert body == expected, f"Expected {expected!r}, got {body!r}"
+    _assert_json_body(ctx, {"labels": [_env(ctx).target.principal_name], "values": [float(ACTIVE_BUY_BUDGET)]})
 
 
 @then("the product list is the target tenant's catalogue")
 def then_product_list_is_catalogue(ctx: dict) -> None:
     """Exactly today's body: the seeded product, serialized as the handler does."""
-    body = _require_admin_page(ctx).get_json()
-    expected = {"products": _env(ctx).target.products_payload}
-    assert body == expected, f"Expected {expected!r}, got {body!r}"
-
-
-def _assert_suggestions_body(ctx: dict, existing_ids: frozenset[str]) -> None:
-    """Exactly today's body: every default product, in the handler's order, with its metadata,
-    and ``already_exists`` set for *existing_ids* alone."""
-    body = _require_admin_page(ctx).get_json()
-    expected = expected_suggestions_body(existing_ids)
-    assert body == expected, f"Expected {expected!r}, got {body!r}"
+    _assert_json_body(ctx, {"products": _env(ctx).target.products_payload})
 
 
 @then("the suggestions list the default catalogue")
 def then_suggestions_are_defaults(ctx: dict) -> None:
-    """No default product is marked as already created."""
-    _assert_suggestions_body(ctx, frozenset())
+    """Exactly today's body: every default product, in the handler's order, with its metadata,
+    and none marked as already created."""
+    _assert_json_body(ctx, expected_suggestions_body())
 
 
 @then(parsers.parse('the suggestions list the default catalogue with only "{product_id}" marked as already created'))
 def then_suggestions_mark_existing(ctx: dict, product_id: str) -> None:
-    """*product_id* is marked as already created, and each of the other default products is not."""
-    _assert_suggestions_body(ctx, frozenset({product_id}))
+    """Exactly today's body, with *product_id* marked as already created and each other default product not."""
+    _assert_json_body(ctx, expected_suggestions_body(frozenset({product_id})))
 
 
 @then("the inventory sync check counts every item of the target tenant and reports its latest sync")
