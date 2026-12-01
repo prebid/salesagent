@@ -1,5 +1,6 @@
 """SQLAlchemy models for database schema."""
 
+import json
 import logging
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
@@ -46,6 +47,7 @@ from src.core.exceptions import AdCPConfigurationError, AdCPPersistedStateError
 from src.core.http_utils import canonical_publisher_domain, is_publisher_domain
 from src.core.json_validators import PLACEMENTS_ARE_EXPLICIT_CHECK, PLACEMENTS_ARE_EXPLICIT_SQL, JSONValidatorMixin
 from src.core.operator_errors import InvalidDomainNameError
+from src.core.schemas.advertising_policy import AdvertisingPolicy
 
 # The ONE NotificationConfig, whose authentication block is the one Authentication class
 # (src/core/schemas/notification.py): a stored row reads back as the same type the request
@@ -123,7 +125,6 @@ class Tenant(Base, JSONValidatorMixin):
     # salesagent-b8gf9).
     auto_approve_format_ids: Mapped[list[str] | None] = mapped_column(JSONType, nullable=True)
     human_review_required: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    policy_settings: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
     supported_billing: Mapped[list[str] | None] = mapped_column(JSONType, nullable=True)  # BR-RULE-059
     # Default FALSE: a seller advertises sandbox support by configuring it, never
     # by the absence of configuration. A true-by-default column made every
@@ -151,8 +152,9 @@ class Tenant(Base, JSONValidatorMixin):
     ai_policy: Mapped[dict | None] = mapped_column(
         JSONType, nullable=True, comment="AI review policy configuration with confidence thresholds"
     )
-    advertising_policy: Mapped[dict | None] = mapped_column(
-        JSONType,
+    # The complete policy the operator saved; NULL means the tenant saved none.
+    advertising_policy: Mapped[AdvertisingPolicy | None] = mapped_column(
+        JSONType(model=AdvertisingPolicy),
         nullable=True,
         comment="Advertising policy configuration with prohibited categories, tactics, and advertisers",
     )
@@ -1138,6 +1140,12 @@ class CreativeAssignment(Base):
             ["creatives.creative_id", "creatives.tenant_id", "creatives.principal_id"],
         ),
         ForeignKeyConstraint(["media_buy_id"], ["media_buys.media_buy_id"]),
+        # The package is one its buy holds (media_packages' primary key).
+        ForeignKeyConstraint(
+            ["media_buy_id", "package_id"],
+            ["media_packages.media_buy_id", "media_packages.package_id"],
+            name="fk_creative_assignments_package_composite",
+        ),
         Index("idx_creative_assignments_tenant", "tenant_id"),
         Index("idx_creative_assignments_creative", "creative_id"),
         Index("idx_creative_assignments_media_buy", "media_buy_id"),
@@ -1833,6 +1841,22 @@ class TenantManagementConfig(Base):
 SuperadminConfig = TenantManagementConfig
 
 
+def usable_client_email(key_data: object) -> str | None:
+    """The key document's ``client_email`` if it is a usable address, stripped; else ``None``.
+
+    The single rule both the ``AdapterConfig.gam_service_account_json`` setter and the admin-UI
+    validator (``_service_account_key_issue``) apply, so the email the setter stores and the one
+    the validator accepts cannot disagree: a non-blank string, stripped. Anything else -- absent,
+    blank, null, non-string, or a document that is not a JSON object -- is ``None``.
+    """
+    if not isinstance(key_data, dict):
+        return None
+    client_email = key_data.get("client_email")
+    if isinstance(client_email, str) and client_email.strip():
+        return client_email.strip()
+    return None
+
+
 class AdapterConfig(Base):
     __tablename__ = "adapter_config"
 
@@ -1857,6 +1881,8 @@ class AdapterConfig(Base):
         nullable=True,
         comment="Encrypted service account key. Required to authenticate AS the service account when calling GAM API. Partner must also add the email to their GAM for access.",
     )
+    # The stored key's client_email, set by the gam_service_account_json setter (pasted or
+    # auto-provisioned key alike); the column comment below predates pasted keys.
     gam_service_account_email: Mapped[str | None] = mapped_column(
         String(255),
         nullable=True,
@@ -1953,14 +1979,25 @@ class AdapterConfig(Base):
 
     @gam_service_account_json.setter
     def gam_service_account_json(self, value: str | None) -> None:
-        """Set encrypted GAM service account JSON."""
+        """Set encrypted GAM service account JSON, and ``gam_service_account_email`` with it.
+
+        The email is the key's ``client_email``: every writer of the key (pasted in the
+        admin UI or auto-provisioned) keeps the pair in step, and clearing the key clears
+        the email, so it never names a credential that is no longer stored.
+        """
         if not value:
             self._gam_service_account_json = None
+            self.gam_service_account_email = None
             return
 
         from src.core.utils.encryption import encrypt_api_key
 
         self._gam_service_account_json = encrypt_api_key(value)
+        try:
+            key_data = json.loads(value)
+        except json.JSONDecodeError:
+            key_data = None
+        self.gam_service_account_email = usable_client_email(key_data)
 
     @property
     def gam_refresh_token(self) -> str | None:

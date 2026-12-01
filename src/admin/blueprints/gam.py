@@ -19,8 +19,9 @@ from src.admin.utils.audit_decorator import log_admin_action
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
-from src.core.database.models import AdapterConfig, GAMLineItem, GAMOrder, Tenant, UserRole
+from src.core.database.models import AdapterConfig, GAMLineItem, GAMOrder, Tenant, UserRole, usable_client_email
 from src.core.database.repositories.adapter_config import AdapterConfigRepository, read_adapter_config
+from src.core.database.repositories.sync_job import SyncJobRepository
 from src.core.operator_errors import (
     ConnectionTestFailed,
     FormIssue,
@@ -134,6 +135,30 @@ def safe_get(obj, key, default=None):
     return getattr(obj, key, default)
 
 
+def _service_account_key_issue(key_data: object) -> str | None:
+    """What is wrong with a parsed service-account key document, or ``None`` when it can be stored.
+
+    Its ``client_email`` becomes ``gam_service_account_email`` (the ``AdapterConfig`` setter),
+    which ``tenant_status`` needs, so an empty or null one is refused rather than stored.
+    """
+    if not isinstance(key_data, dict):
+        return "Service account JSON must be a JSON object"
+    required_fields = ["type", "project_id", "private_key_id", "private_key", "client_email"]
+    missing_fields = [field for field in required_fields if field not in key_data]
+    if missing_fields:
+        return f"Service account JSON missing required fields: {', '.join(missing_fields)}"
+    if key_data.get("type") != "service_account":
+        return "Service account JSON must be of type 'service_account'"
+    client_email = usable_client_email(key_data)
+    if not client_email:
+        return "Service account JSON client_email must not be empty"
+    if len(client_email) > 255:
+        # gam_service_account_email is String(255); refuse here with a 400 rather than let the
+        # setter store it and the commit fail with a 500.
+        return "Service account JSON client_email is too long"
+    return None
+
+
 def validate_gam_config(data: dict) -> None:
     """Refuse GAM configuration data with one :class:`FormIssue` per field that cannot be saved."""
     errors: list[FormIssue] = []
@@ -168,19 +193,8 @@ def validate_gam_config(data: dict) -> None:
                 import json
 
                 key_data = json.loads(service_account_json)
-                required_fields = ["type", "project_id", "private_key_id", "private_key", "client_email"]
-                missing_fields = [field for field in required_fields if field not in key_data]
-                if missing_fields:
-                    errors.append(
-                        FormIssue(
-                            "service_account_json",
-                            f"Service account JSON missing required fields: {', '.join(missing_fields)}",
-                        )
-                    )
-                elif key_data.get("type") != "service_account":
-                    errors.append(
-                        FormIssue("service_account_json", "Service account JSON must be of type 'service_account'")
-                    )
+                if issue := _service_account_key_issue(key_data):
+                    errors.append(FormIssue("service_account_json", issue))
             except json.JSONDecodeError:
                 errors.append(FormIssue("service_account_json", "Invalid JSON format in service account JSON"))
 
@@ -613,12 +627,8 @@ def get_gam_custom_targeting_keys(tenant_id):
 def get_sync_status(tenant_id, sync_id):
     """Get status of a sync job."""
     with get_db_session() as db_session:
-        from src.core.database.models import SyncJob
-
-        sync_job = db_session.scalars(select(SyncJob).filter_by(sync_id=sync_id, tenant_id=tenant_id)).first()
-
-        if not sync_job:
-            return jsonify({"error": "Sync job not found"}), 404
+        sync_jobs = SyncJobRepository(db_session, tenant_id)
+        sync_job = sync_jobs.require(sync_jobs.get, sync_id)
 
         response = {
             "sync_id": sync_job.sync_id,
