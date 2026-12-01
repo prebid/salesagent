@@ -194,14 +194,8 @@ def authenticated_admin_session(admin_client, integration_db):
         sess["email"] = "test@example.com"
         sess["user"] = {"email": "test@example.com", "role": "super_admin"}  # Required by require_auth decorator
         sess["is_super_admin"] = True  # Blueprint sets this
-        # Test mode session keys for require_tenant_access() decorator
-        sess["test_user"] = "test@example.com"
-        sess["test_user_role"] = "super_admin"
-        sess["test_user_name"] = "Test Admin"
 
     yield admin_client
-
-    # Clean up test mode
 
 
 @pytest.fixture

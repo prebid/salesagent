@@ -23,6 +23,7 @@ from src.admin.app import create_app
 from src.core.database.models import TenantAuthConfig
 from src.services.auth_config_service import get_tenant_redirect_uri
 from tests.factories import TenantAuthConfigFactory, TenantFactory
+from tests.helpers.admin_session import admin_auth_session
 
 app = create_app()
 
@@ -37,19 +38,6 @@ def client():
     app.config["SESSION_COOKIE_PATH"] = "/"
     with app.test_client() as client:
         yield client
-
-
-def _auth_session(client, tenant_id: str) -> None:
-    """Populate a super-admin test-mode session."""
-    with client.session_transaction() as sess:
-        sess["authenticated"] = True
-        sess["user"] = {"email": "test@example.com", "is_super_admin": True}
-        sess["email"] = "test@example.com"
-        sess["tenant_id"] = tenant_id
-        sess["test_user"] = "test@example.com"
-        sess["test_user_role"] = "super_admin"
-        sess["test_user_name"] = "Test User"
-        sess["test_tenant_id"] = tenant_id
 
 
 @pytest.fixture(autouse=True)
@@ -70,7 +58,7 @@ class TestGetConfig:
     def test_returns_200_with_summary_shape(self, client, factory_session):
         tenant = TenantFactory()
         TenantAuthConfigFactory(tenant=tenant, oidc_enabled=False, oidc_provider="google")
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.get(f"/auth/oidc/tenant/{tenant.tenant_id}/config")
         assert response.status_code == 200
@@ -102,7 +90,7 @@ class TestSaveConfig:
         # now (salesagent-e6h0); no network dial happens here regardless.
         set_flags(monkeypatch, private=True)
         tenant = TenantFactory()
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.post(
             f"/auth/oidc/tenant/{tenant.tenant_id}/config",
@@ -138,7 +126,7 @@ class TestSaveConfig:
 
         set_flags(monkeypatch)
         tenant = TenantFactory()
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.post(
             f"/auth/oidc/tenant/{tenant.tenant_id}/config",
@@ -164,7 +152,7 @@ class TestSaveConfig:
 
         set_flags(monkeypatch)
         tenant = TenantFactory()
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.post(
             f"/auth/oidc/tenant/{tenant.tenant_id}/config",
@@ -184,7 +172,7 @@ class TestSaveConfig:
 
     def test_rejects_missing_provider(self, client, factory_session):
         tenant = TenantFactory()
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.post(
             f"/auth/oidc/tenant/{tenant.tenant_id}/config",
@@ -196,7 +184,7 @@ class TestSaveConfig:
     def test_rejects_new_config_without_client_secret(self, client, factory_session):
         """When no existing secret is stored, client_secret is required."""
         tenant = TenantFactory()
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.post(
             f"/auth/oidc/tenant/{tenant.tenant_id}/config",
@@ -207,7 +195,7 @@ class TestSaveConfig:
 
     def test_rejects_empty_body(self, client, factory_session):
         tenant = TenantFactory()
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.post(
             f"/auth/oidc/tenant/{tenant.tenant_id}/config",
@@ -231,7 +219,7 @@ class TestEnableOIDC:
             oidc_enabled=False,
             oidc_verified_at=None,  # not verified
         )
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.post(f"/auth/oidc/tenant/{tenant.tenant_id}/enable")
         assert response.status_code == 400
@@ -265,7 +253,7 @@ class TestEnableOIDC:
         # unambiguous so the test only fails for the scoped_session bug the xfail
         # is meant to surface, not for a visibility artifact in the setup.
         factory_session.commit()
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.post(f"/auth/oidc/tenant/{tenant.tenant_id}/enable")
         assert response.status_code == 200
@@ -290,7 +278,7 @@ class TestEnableOIDC:
             oidc_verified_at=datetime.now(UTC),
             oidc_verified_redirect_uri="https://stale-host.example.com/admin/auth/oidc/callback",
         )
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.post(f"/auth/oidc/tenant/{tenant.tenant_id}/enable")
         assert response.status_code == 400
@@ -306,7 +294,7 @@ class TestDisableOIDC:
     def test_disables_enabled_config(self, client, factory_session):
         tenant = TenantFactory()
         TenantAuthConfigFactory(tenant=tenant, oidc_enabled=True)
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.post(f"/auth/oidc/tenant/{tenant.tenant_id}/disable")
         assert response.status_code == 200
@@ -319,7 +307,7 @@ class TestDisableOIDC:
     def test_succeeds_when_no_config_exists(self, client, factory_session):
         """Disabling a non-existent config is a no-op that still returns 200."""
         tenant = TenantFactory()
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.post(f"/auth/oidc/tenant/{tenant.tenant_id}/disable")
         assert response.status_code == 200

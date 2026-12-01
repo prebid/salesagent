@@ -18,6 +18,7 @@ from src.core.database.models import Creative, Principal, Tenant
 from src.core.tools.media_buy_create import CreativePushFailure
 from tests.factories import stamp_format_identity
 from tests.factories.principal import plaintext_token_for
+from tests.helpers.admin_session import admin_auth_session
 from tests.helpers.media_buy_approval import (
     ADAPTER_BOUNDARY,
     adapter_success,
@@ -83,19 +84,6 @@ def test_tenant(integration_db):
     return _TENANT_ID
 
 
-def _auth_session(client, tenant_id):
-    """Set up authenticated session for test client."""
-    with client.session_transaction() as sess:
-        sess["authenticated"] = True
-        sess["user"] = {"email": "test@example.com", "is_super_admin": True}
-        sess["email"] = "test@example.com"
-        sess["tenant_id"] = tenant_id
-        sess["test_user"] = "test@example.com"
-        sess["test_user_role"] = "super_admin"
-        sess["test_user_name"] = "Test User"
-        sess["test_tenant_id"] = tenant_id
-
-
 def _create_creative(tenant_id: str, status: str = "pending") -> str:
     """Create a test creative in the database. Returns creative_id.
 
@@ -130,13 +118,13 @@ class TestCreativesReviewPage:
 
     def test_review_page_returns_200(self, client, test_tenant):
         """GET /tenant/<tid>/creatives/review returns 200."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         response = client.get(f"/tenant/{test_tenant}/creatives/review")
         assert response.status_code == 200
 
     def test_review_page_shows_pending_creatives(self, client, test_tenant):
         """Review page includes names of pending creatives."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         _create_creative(test_tenant, status="pending")
 
         response = client.get(f"/tenant/{test_tenant}/creatives/review")
@@ -149,7 +137,7 @@ class TestCreativeApproval:
 
     def test_approve_creative_sets_status_approved(self, client, test_tenant):
         """POST approve sets the creative status to 'approved'."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         creative_id = _create_creative(test_tenant, status="pending")
 
         with patch(_SIDE_EFFECTS_PATCH):
@@ -178,7 +166,7 @@ class TestCreativeApproval:
         """POST approve creates a CreativeReview record."""
         from src.core.database.models import CreativeReview
 
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         creative_id = _create_creative(test_tenant, status="pending")
 
         with patch(_SIDE_EFFECTS_PATCH):
@@ -201,7 +189,7 @@ class TestCreativeApproval:
 
     def test_approve_nonexistent_creative_returns_404(self, client, test_tenant):
         """POST approve for a nonexistent creative returns 404."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         with patch(_SIDE_EFFECTS_PATCH):
             response = client.post(
                 f"/tenant/{test_tenant}/creatives/review/nonexistent_cre_id/approve",
@@ -323,7 +311,7 @@ class TestCreativeApprovalRetroactivePush:
 
     def test_active_buy_triggers_retroactive_push(self, client, test_tenant, factory_session):
         """Approving a creative assigned to an active buy calls push_creative_to_existing_buy."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         creative_id = _create_creative_for_retro_push(factory_session, test_tenant, status="pending_review")
         media_buy_id, package_id = _create_active_media_buy(factory_session, test_tenant, status="active")
         _create_assignment(factory_session, test_tenant, creative_id, media_buy_id, package_id)
@@ -347,7 +335,7 @@ class TestCreativeApprovalRetroactivePush:
 
     def test_pending_creatives_buy_not_retroactively_pushed(self, client, test_tenant, factory_session):
         """Buys in pending_creatives status are handled by the existing loop, not the retroactive one."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         creative_id = _create_creative_for_retro_push(factory_session, test_tenant, status="pending_review")
         media_buy_id, package_id = _create_active_media_buy(factory_session, test_tenant, status="pending_creatives")
         _create_assignment(factory_session, test_tenant, creative_id, media_buy_id, package_id)
@@ -367,7 +355,7 @@ class TestCreativeApprovalRetroactivePush:
 
     def test_push_failure_returns_200_with_warnings(self, client, test_tenant, factory_session):
         """Push failure is non-fatal: response is 200 with a warnings field."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         creative_id = _create_creative_for_retro_push(factory_session, test_tenant, status="pending_review")
         media_buy_id, package_id = _create_active_media_buy(factory_session, test_tenant, status="active")
         _create_assignment(factory_session, test_tenant, creative_id, media_buy_id, package_id)
@@ -390,7 +378,7 @@ class TestCreativeApprovalRetroactivePush:
 
     def test_no_active_buy_no_push_called(self, client, test_tenant, factory_session):
         """Approving a creative with no buy assignments does not call push."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         creative_id = _create_creative_for_retro_push(factory_session, test_tenant, status="pending_review")
 
         with (
@@ -408,7 +396,7 @@ class TestCreativeApprovalRetroactivePush:
 
     def test_scheduled_buy_triggers_retroactive_push(self, client, test_tenant, factory_session):
         """Buys in 'scheduled' status (approved, not yet started) also get the push."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         creative_id = _create_creative_for_retro_push(factory_session, test_tenant, status="pending_review")
         media_buy_id, package_id = _create_active_media_buy(factory_session, test_tenant, status="scheduled")
         _create_assignment(factory_session, test_tenant, creative_id, media_buy_id, package_id)
@@ -432,7 +420,7 @@ class TestCreativeApprovalRetroactivePush:
 
     def test_paused_buy_triggers_retroactive_push(self, client, test_tenant, factory_session):
         """Buys in 'paused' status are live in the ad server and also get the push."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         creative_id = _create_creative_for_retro_push(factory_session, test_tenant, status="pending_review")
         media_buy_id, package_id = _create_active_media_buy(factory_session, test_tenant, status="paused")
         _create_assignment(factory_session, test_tenant, creative_id, media_buy_id, package_id)
@@ -456,7 +444,7 @@ class TestCreativeApprovalRetroactivePush:
 
     def test_pending_approval_buy_not_pushed(self, client, test_tenant, factory_session):
         """Buys in pending_approval (not yet sent to GAM) must not trigger push."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         creative_id = _create_creative_for_retro_push(factory_session, test_tenant, status="pending_review")
         media_buy_id, package_id = _create_active_media_buy(factory_session, test_tenant, status="pending_approval")
         _create_assignment(factory_session, test_tenant, creative_id, media_buy_id, package_id)
@@ -584,7 +572,7 @@ class TestCreativeRejection:
 
     def test_reject_creative_sets_status_rejected(self, client, test_tenant):
         """POST reject with a reason sets the creative status to 'rejected'."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         creative_id = _create_creative(test_tenant, status="pending")
 
         with patch(_SIDE_EFFECTS_PATCH):
@@ -610,7 +598,7 @@ class TestCreativeRejection:
 
     def test_reject_without_reason_returns_400(self, client, test_tenant):
         """POST reject without a rejection_reason returns 400."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         creative_id = _create_creative(test_tenant, status="pending")
 
         with patch(_SIDE_EFFECTS_PATCH):
