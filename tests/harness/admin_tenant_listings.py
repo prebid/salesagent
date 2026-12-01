@@ -20,15 +20,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from tests.factories import (
-    AccountFactory,
-    AdapterConfigFactory,
-    AgentAccountAccessFactory,
-    MediaBuyFactory,
-    PrincipalFactory,
-    TenantFactory,
-)
-from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
+from tests.factories import AdapterConfigFactory, MediaBuyFactory, PrincipalFactory, TenantFactory
 from tests.factories.mint import mint_id
 from tests.harness.admin_accounts import AdminAccountEnv
 from tests.utils.database_helpers import bound_factory_session
@@ -82,13 +74,7 @@ class AdminTenantListingEnv(AdminAccountEnv):
                 created_at=datetime.fromisoformat(created_at),
             )
             if holds_media_buy:
-                # The buy's account and its principal's grant are stored first, each given the
-                # tenant itself, so MediaBuyFactory finds both rather than storing them. Given
-                # only the tenant id, as MediaBuyFactory and seed_account_with_access give it,
-                # the account factories store a tenant of their own too, which every listing shows.
                 principal = PrincipalFactory(tenant=tenant, principal_id=mint_id("principal"))
-                account = AccountFactory(tenant=tenant, account_id=DEFAULT_TEST_ACCOUNT_ID)
-                AgentAccountAccessFactory(tenant=tenant, principal=principal, account=account)
                 MediaBuyFactory(tenant=tenant, principal=principal, media_buy_id=mint_id("mb"))
             if has_adapter_config:
                 AdapterConfigFactory(tenant=tenant, adapter_type=ad_server)
