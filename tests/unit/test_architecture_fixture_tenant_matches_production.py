@@ -30,12 +30,11 @@ import factory
 
 from tests.unit._architecture_helpers import (
     imported_object,
-    iter_call_expressions,
+    iter_constructions,
     iter_imported_calls,
     orm_classes,
-    orm_references,
-    parse_module,
     repo_root,
+    scan_rows,
 )
 
 #: Where the factories live: a callee imported from under it may be a factory_boy factory.
@@ -82,8 +81,8 @@ def _factory_model(target: str) -> str | None:
 def _models_constructed_in_tree(tree: ast.Module, relative_path: str) -> set[str]:
     """Every ORM MODEL *tree* constructs: by calling it, or a factory that declares it.
 
-    A row is a call whose callee denotes a mapped class as the call's own scope binds it
-    (``orm_references``), or a call to a factory_boy factory that scope imports, which builds
+    A row is a call that constructs a mapped class as the call's own scope binds it
+    (``iter_constructions``), or a call to a factory_boy factory that scope imports, which builds
     the model the factory declares (``class Meta: model = ...``). The first version of this
     guard counted any CapWords call and flagged ``PrincipalRepository`` -- a repository, not a
     row -- and the next stripped a ``Factory`` suffix off a callee's spelling. A name's
@@ -93,19 +92,18 @@ def _models_constructed_in_tree(tree: ast.Module, relative_path: str) -> set[str
     A factory callee comes from ``iter_imported_calls``, which resolves it through the imports
     of the scope that calls it.
     """
-    references = orm_references(relative_path, tree)
-    built = {references[id(call.func)] for call in iter_call_expressions(tree) if id(call.func) in references}
+    built = {construction.model for construction in iter_constructions(tree, relative_path)}
     built |= {
         model
-        for _, _, target in iter_imported_calls(tree, relative_path)
-        if (model := _factory_model(target)) is not None
+        for imported in iter_imported_calls(tree, relative_path)
+        if (model := _factory_model(imported.target)) is not None
     }
     return built
 
 
 def _models_constructed_in(relative_path: str) -> set[str]:
     """Every ORM MODEL constructed in the module at *relative_path*; see :func:`_models_constructed_in_tree`."""
-    return _models_constructed_in_tree(parse_module(repo_root() / relative_path), relative_path)
+    return set(scan_rows([repo_root() / relative_path], _models_constructed_in_tree))
 
 
 def test_the_fixture_tenant_is_not_missing_a_row_every_production_path_creates() -> None:

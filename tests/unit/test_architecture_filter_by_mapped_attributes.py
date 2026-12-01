@@ -96,7 +96,7 @@ def _graded_sites(tree: ast.Module, relpath: str) -> Iterator[tuple[str, str, as
             if query.opaque and select_chain(call, SELECT_CHAIN_METHODS)[0] is not query.root:
                 continue
             if (model := filter_by_entity(query, call)) is not None:
-                yield query.holder, model, call
+                yield query.function, model, call
 
 
 def _find_in_module(tree: ast.Module, relpath: str) -> set[tuple[str, str, str]]:

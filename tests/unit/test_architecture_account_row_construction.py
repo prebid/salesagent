@@ -25,14 +25,17 @@ oracle, so those tests cannot drift from the behaviour they mirror either.
 """
 
 import ast
+from collections.abc import Callable, Iterable
+
+import pytest
 
 from tests.unit._architecture_helpers import (
     ORM_MODELS_MODULE,
-    REPO_ROOT,
-    iter_call_expressions,
-    orm_references,
-    parse_module,
+    inside_function,
+    iter_constructions,
     query_bindings,
+    repo_root,
+    scan_rows,
 )
 
 TOOLS_MODULE = "src/core/tools/accounts.py"
@@ -42,7 +45,7 @@ BUILDER = "build_row"
 ORM_CLASS = "Account"
 
 
-def orm_row_names(relpath: str, tree: ast.Module) -> set[str]:
+def orm_row_names(tree: ast.Module, relpath: str) -> set[str]:
     """The local name(s) the module scope binds to the ORM ``Account`` model (``query_bindings``).
 
     Resolved from the module's own imports rather than hardcoded, because the
@@ -52,13 +55,12 @@ def orm_row_names(relpath: str, tree: ast.Module) -> set[str]:
     the guard follows a rename instead of silently going blind or crying wolf.
     A relative import resolves too.
     """
-    return {local for local, original in query_bindings(relpath, tree).orm.items() if original == ORM_CLASS}
+    return {local for local, original in query_bindings(tree, relpath).orm.items() if original == ORM_CLASS}
 
 
 def _row_constructions(tree: ast.Module, relpath: str) -> list[ast.Call]:
-    """Every call whose callee is the ORM ``Account`` as the call's own scope binds it (``orm_references``)."""
-    references = orm_references(relpath, tree)
-    return [call for call in iter_call_expressions(tree) if references.get(id(call.func)) == ORM_CLASS]
+    """Every call that constructs the ORM ``Account``, as the call's own scope binds it (``iter_constructions``)."""
+    return [built.call for built in iter_constructions(tree, relpath) if built.model == ORM_CLASS]
 
 
 def find_any_row_construction(tree: ast.Module, relpath: str) -> list[int]:
@@ -67,18 +69,18 @@ def find_any_row_construction(tree: ast.Module, relpath: str) -> list[int]:
 
 
 def find_row_constructions_outside_builder(tree: ast.Module, relpath: str, builder: str = BUILDER) -> list[int]:
-    """Line numbers where an ORM Account row is constructed outside ``builder``."""
-    inside_builder = {
-        id(node)
-        for function in ast.walk(tree)
-        if isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef) and function.name == builder
-        for node in ast.walk(function)
-    }
+    """Line numbers where an ORM Account row is constructed outside ``builder``.
+
+    ``inside_function`` raises for a module that holds no ``builder``: with the builder renamed,
+    the row it builds would otherwise read as one more construction outside it.
+    """
+    inside_builder = inside_function(tree, builder)
     return sorted(call.lineno for call in _row_constructions(tree, relpath) if id(call) not in inside_builder)
 
 
-def _tree(relpath: str) -> ast.Module:
-    return parse_module(REPO_ROOT / relpath)
+def _in_module[Row](relpath: str, detector: Callable[[ast.Module, str], Iterable[Row]]) -> list[Row]:
+    """What *detector* gives for the one module at *relpath*."""
+    return scan_rows([repo_root() / relpath], detector)
 
 
 def test_the_orm_row_alias_is_still_resolvable_in_accounts_module():
@@ -87,13 +89,13 @@ def test_the_orm_row_alias_is_still_resolvable_in_accounts_module():
     If accounts.py stopped importing the ORM model under a name this can see, the
     scan above would return an empty list and pass while checking nothing.
     """
-    assert orm_row_names(TOOLS_MODULE, _tree(TOOLS_MODULE)) == {"DBAccount"}, (
+    assert set(_in_module(TOOLS_MODULE, orm_row_names)) == {"DBAccount"}, (
         f"{TOOLS_MODULE} no longer imports {ORM_CLASS} from {ORM_MODELS_MODULE} as DBAccount — the guard would be inert"
     )
 
 
 def test_the_orm_row_alias_is_still_resolvable_in_repository_module():
-    assert orm_row_names(REPO_MODULE, _tree(REPO_MODULE)) == {ORM_CLASS}, (
+    assert set(_in_module(REPO_MODULE, orm_row_names)) == {ORM_CLASS}, (
         f"{REPO_MODULE} no longer imports {ORM_CLASS} from {ORM_MODELS_MODULE} — the guard would be inert"
     )
 
@@ -101,7 +103,7 @@ def test_the_orm_row_alias_is_still_resolvable_in_repository_module():
 def test_accounts_tools_module_never_constructs_a_row_directly():
     """accounts.py must route every Account row through AccountRepository.build_row —
     it must never construct one itself (the tools layer owns no ORM construction)."""
-    violations = find_any_row_construction(_tree(TOOLS_MODULE), TOOLS_MODULE)
+    violations = _in_module(TOOLS_MODULE, find_any_row_construction)
     assert not violations, (
         f"{TOOLS_MODULE} constructs an Account row directly at line(s) {violations}. "
         "Route it through AccountRepository.build_row(...) instead -- ORM row construction "
@@ -118,7 +120,7 @@ def test_admin_blueprint_never_constructs_a_row_directly():
     A module that does not import the ORM model at all trivially satisfies this
     (no names resolved -> nothing to construct), which is the desired end state.
     """
-    violations = find_any_row_construction(_tree(ADMIN_MODULE), ADMIN_MODULE)
+    violations = _in_module(ADMIN_MODULE, find_any_row_construction)
     assert not violations, (
         f"{ADMIN_MODULE} constructs an Account row directly at line(s) {violations}. "
         "Route it through AccountRepository.build_row(...) + create() instead (#1721)."
@@ -126,7 +128,7 @@ def test_admin_blueprint_never_constructs_a_row_directly():
 
 
 def test_account_repository_builds_its_row_in_one_place():
-    violations = find_row_constructions_outside_builder(_tree(REPO_MODULE), REPO_MODULE)
+    violations = _in_module(REPO_MODULE, find_row_constructions_outside_builder)
     assert not violations, (
         f"{REPO_MODULE} constructs an Account row outside {BUILDER}() at line(s) {violations}. "
         "Every caller must describe the SAME row -- two field lists in one module is the "
@@ -200,13 +202,28 @@ def test_guard_ignores_calls_that_are_not_row_construction():
         "    return DBAccount(tenant_id='t'), x.DBAccount(tenant_id='t')\n"
     )
     tree = ast.parse(routed)
-    assert orm_row_names(TOOLS_MODULE, tree) == {"DBAccount"}
+    assert orm_row_names(tree, TOOLS_MODULE) == {"DBAccount"}
     assert find_any_row_construction(tree, TOOLS_MODULE) == []
 
 
 def test_a_relative_import_of_the_model_resolves():
     """``from ..models import Account`` inside the repositories package is the ORM model too."""
-    relative = "from ..models import Account\ndef _preview(entry):\n    return Account(tenant_id=entry.t)\n"
+    relative = (
+        "from ..models import Account\n"
+        "def build_row(**kw):\n"
+        "    return Account(**kw)\n"
+        "\n"
+        "def _preview(entry):\n"
+        "    return Account(tenant_id=entry.t)\n"
+    )
     tree = ast.parse(relative)
-    assert orm_row_names(_META_PATH, tree) == {ORM_CLASS}
-    assert find_row_constructions_outside_builder(tree, _META_PATH) == [3]
+    assert orm_row_names(tree, _META_PATH) == {ORM_CLASS}
+    assert find_row_constructions_outside_builder(tree, _META_PATH) == [6]
+
+
+def test_a_module_without_the_builder_is_refused():
+    """With ``build_row`` renamed, nothing is "inside the builder": the guard raises instead of
+    grading every construction as one outside it, or none."""
+    renamed = "from ..models import Account\ndef make_row(**kw):\n    return Account(**kw)\n"
+    with pytest.raises(AssertionError, match="no function named 'build_row'"):
+        find_row_constructions_outside_builder(ast.parse(renamed), _META_PATH)

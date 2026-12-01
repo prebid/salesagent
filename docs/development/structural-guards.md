@@ -642,8 +642,9 @@ guards use:
   to your detector and fails if any go unflagged.
 - `scan_rows()` — the scan for a guard whose rows are keys such as
   `(path, function, ...)`: it runs a `detector(tree, relpath)` over the given roots,
-  owns the walk and the accumulation, and raises on a root that does not exist and
-  on a scan that grades no module.
+  each a directory or one module's file, owns the parse, the walk and the
+  accumulation, and raises on a root that does not exist and on a scan that grades
+  no module. A guard that grades named modules reads them through it too.
 
 A new guard that asks a question about an ORM query or a construction reads the shared
 resolver's answer rather than building its own, so a fix reaches every guard that reads it
@@ -654,7 +655,10 @@ uniqueness-index, constructor-kwargs and `json.dumps` guards, and the account-ro
 fixture-tenant guards. Two guards that predate the resolver do not read it yet and keep
 their own answers: the query type safety guard, with a hand-written list of integer keys
 and a text match for legacy `.query(`, and the workflow tenant isolation guard, with
-regular expressions over a method's text. The resolver answers these questions:
+regular expressions over a method's text. The resolver answers these questions, each
+through a function that takes `(tree, relpath)`, the order a `scan_rows()` detector
+receives, and each record names the function that holds its node (`function`) and carries
+that function's `def` (`holder`):
 
 - `orm_classes()` — every mapped class by name, from the live SQLAlchemy registry;
   `mapped()` checks the model names a guard writes down against it, so a renamed
@@ -662,7 +666,7 @@ regular expressions over a method's text. The resolver answers these questions:
 - `query_bindings()` and `iter_scopes()` — what each scope's imports let a resolver
   see, an import binding only the scope that holds it, and the function that holds
   each scope by `enclosing_function()`, the one holder rule
-  `walk_with_enclosing_function()` also applies.
+  `walk_with_enclosing_function()` also applies. A scope is a `Scope` record.
 - `select_chain()` — the one chain walker; it crosses only the `Select` methods in
   the set it is given (`SELECT_CHAIN_METHODS`, `SELECT_FILTER_METHODS`,
   `SELECT_JOIN_METHODS`).
@@ -672,6 +676,10 @@ regular expressions over a method's text. The resolver answers these questions:
   (`select(...)` or a legacy `session.query(...)`) and the class it addresses.
 - `orm_references()` — which mapped class a node denotes: a class imported from
   `models.py`, `models.M` through the models module, or a statement root on one.
+  `iter_queries()` reads a query's classes from it.
+- `iter_constructions()` — every call that constructs a mapped class, with the class
+  and the function that holds the call: the answer for a guard that asks which model
+  a call builds.
 - `iter_imported_calls()` — every call whose callee its own scope binds by import,
   with what the name imports and the function that holds the call.
   `imported_object()` resolves that import to the object.

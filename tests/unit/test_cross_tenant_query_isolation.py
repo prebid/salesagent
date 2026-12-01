@@ -17,7 +17,7 @@ import pytest
 from src.core.database.repositories.creative import CreativeRepository
 from src.core.database.repositories.media_buy import MediaBuyRepository
 from src.core.database.repositories.uow import AdminCreativeUoW
-from tests.unit._architecture_helpers import constructed_classes, extract_select_calls, parse_module, repo_root
+from tests.unit._architecture_helpers import constructed_classes, extract_select_calls, repo_root, scan_rows
 
 #: Where the tenant-scoped repositories and units of work live.
 _REPOSITORIES_PACKAGE = "src.core.database.repositories"
@@ -106,8 +106,13 @@ def test_reads_through_a_tenant_scoped_repository(
     """The class is resolved through the imports of the scope that constructs it
     (``constructed_classes``): its name in a comment, or a parameter of that name, constructs
     nothing."""
-    constructed = constructed_classes(
-        parse_module(repo_root() / path), path, function, package=_REPOSITORIES_PACKAGE, method=method
+    constructed = set(
+        scan_rows(
+            [repo_root() / path],
+            lambda tree, relpath: constructed_classes(
+                tree, relpath, function, package=_REPOSITORIES_PACKAGE, method=method
+            ),
+        )
     )
     wanted = " or ".join(cls.__name__ for cls in classes) + (f" and call .{method}() on it" if method else "")
     assert constructed & set(classes), (

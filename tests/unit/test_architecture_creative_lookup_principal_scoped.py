@@ -38,7 +38,6 @@ Allowlists are explicit ``(relpath, function)`` pairs and can only shrink.
 from __future__ import annotations
 
 import ast
-from pathlib import Path
 
 import pytest
 
@@ -48,14 +47,14 @@ from tests.unit._architecture_helpers import (
     iter_call_expressions,
     iter_queries,
     mapped,
-    parse_module,
-    rel,
+    repo_root,
+    scan_rows,
     walk_with_enclosing_function,
 )
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-_CREATIVE_REPO = _REPO_ROOT / "src" / "core" / "database" / "repositories" / "creative.py"
-_TOOLS_DIR = _REPO_ROOT / "src" / "core" / "tools"
+#: What the guard scans, repo-relative: the creative repository module and the tools package.
+_CREATIVE_REPO = "src/core/database/repositories/creative.py"
+_TOOLS_DIR = "src/core/tools"
 
 # ORM models whose PK/FK carries principal_id — lookups by creative_id on any
 # of them are principal-ambiguous unless the query also pins principal_id.
@@ -102,7 +101,7 @@ def find_unscoped_creative_queries(tree: ast.Module, relpath: str) -> list[tuple
             continue
         compared = {column for owner, column in filtered_columns(query) if owner in creative}
         if "creative_id" in compared and "principal_id" not in compared:
-            violations.append((query.root.lineno, query.holder))
+            violations.append((query.root.lineno, query.function))
     return violations
 
 
@@ -120,21 +119,16 @@ def find_admin_calls(tree: ast.Module) -> list[tuple[int, str]]:
     ]
 
 
-def _scanned_files() -> list[Path]:
-    return [_CREATIVE_REPO, *sorted(_TOOLS_DIR.rglob("*.py"))]
-
-
 class TestCreativeLookupPrincipalScoped:
     @pytest.mark.arch_guard
     def test_no_unscoped_creative_query(self):
         """Found violations must EXACTLY match the allowlist (new ones rejected, fixed ones removed)."""
-        found: set[tuple[str, str]] = set()
-        for path in _scanned_files():
-            rel_path = rel(path, _REPO_ROOT)
-            for _lineno, func in find_unscoped_creative_queries(parse_module(path), rel_path):
-                found.add((rel_path, func))
+        found = scan_rows(
+            [repo_root() / _CREATIVE_REPO, repo_root() / _TOOLS_DIR],
+            lambda tree, relpath: [(relpath, func) for _lineno, func in find_unscoped_creative_queries(tree, relpath)],
+        )
         assert_violations_match_allowlist(
-            found,
+            set(found),
             _QUERY_ALLOWLIST,
             fix_hint=(
                 "Creative-family lookups comparing creative_id must ALSO compare principal_id "
@@ -146,13 +140,12 @@ class TestCreativeLookupPrincipalScoped:
 
     @pytest.mark.arch_guard
     def test_no_admin_repo_calls_in_buyer_tools(self):
-        found: set[tuple[str, str]] = set()
-        for path in sorted(_TOOLS_DIR.rglob("*.py")):
-            rel_path = rel(path, _REPO_ROOT)
-            for _lineno, func in find_admin_calls(parse_module(path)):
-                found.add((rel_path, func))
+        found = scan_rows(
+            [repo_root() / _TOOLS_DIR],
+            lambda tree, relpath: [(relpath, func) for _lineno, func in find_admin_calls(tree)],
+        )
         assert_violations_match_allowlist(
-            found,
+            set(found),
             _ADMIN_CALL_ALLOWLIST,
             fix_hint=(
                 "admin_* repository lookups are principal-agnostic and MUST NOT be called "

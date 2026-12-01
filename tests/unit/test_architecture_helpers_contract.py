@@ -22,6 +22,7 @@ from tests.unit._architecture_helpers import (
     imported_object,
     inside_function,
     iter_call_expressions,
+    iter_constructions,
     iter_git_tracked_files,
     iter_imported_calls,
     iter_queries,
@@ -153,7 +154,7 @@ def test_select_entity_resolves_by_import_and_never_by_spelling() -> None:
         "select(DBUser)\n"
     )
     tree = ast.parse(source)
-    bindings = query_bindings("src/x.py", tree)
+    bindings = query_bindings(tree, "src/x.py")
     calls = [stmt.value for stmt in tree.body if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)]
     assert [select_entity(call, bindings) for call in calls] == [
         "User",
@@ -187,8 +188,8 @@ def test_statement_entity_answers_for_each_statement_root() -> None:
         "wrap(User)\n"
     )
     tree = ast.parse(source)
-    bindings = query_bindings("src/x.py", tree)
-    references = orm_references("src/x.py", tree)
+    bindings = query_bindings(tree, "src/x.py")
+    references = orm_references(tree, "src/x.py")
 
     def read(expr: ast.expr) -> tuple[bool, str | None, str | None]:
         root = statement_root(expr, bindings)
@@ -232,7 +233,7 @@ def test_an_import_binds_the_scope_that_holds_it() -> None:
     resolve in ``g``, and a non-ORM import of a module-level model's name shadows it in ``f``
     only. A name the module imports from two places resolves to nothing anywhere."""
     tree = ast.parse(_IMPORT_SCOPES_SOURCE)
-    references = orm_references("src/x.py", tree)
+    references = orm_references(tree, "src/x.py")
     returned = {
         function.name: [references.get(id(name)) for name in statement.value.elts]
         for function in tree.body
@@ -251,7 +252,7 @@ def test_query_bindings_drops_a_name_the_module_rebinds() -> None:
         "def select(x):\n    return x\n"
         "User = 1\n"
     )
-    bindings = query_bindings("src/x.py", ast.parse(source))
+    bindings = query_bindings(ast.parse(source), "src/x.py")
     assert bindings.select == frozenset()
     assert bindings.orm == {"Tenant": "Tenant"}
 
@@ -288,8 +289,8 @@ class K:
 def test_iter_scopes_shadows_through_enclosing_functions_but_not_class_bodies() -> None:
     tree = ast.parse(_SCOPES_SOURCE)
     views = {
-        getattr(scope, "name", type(scope).__name__): view
-        for scope, view, _, _ in iter_scopes(tree, query_bindings("src/x.py", tree))
+        getattr(scope.node, "name", type(scope.node).__name__): scope.bindings
+        for scope in iter_scopes(tree, "src/x.py")
     }
     assert list(views) == ["Module", "f", "Lambda", "K", "m"]  # the module first, then source order
     assert views["Module"].select == {"select"} and views["Module"].orm == {"User": "User"}
@@ -325,8 +326,8 @@ def test_iter_scopes_names_the_function_that_holds_each_scope() -> None:
     The rule is ``enclosing_function``, which ``walk_with_enclosing_function`` applies per node.
     """
     tree = ast.parse(_FUNCTIONS_SOURCE)
-    scopes = list(iter_scopes(tree, query_bindings("src/x.py", tree)))
-    assert [(getattr(scope, "name", type(scope).__name__), function) for scope, _, function, _ in scopes] == [
+    scopes = list(iter_scopes(tree, "src/x.py"))
+    assert [(getattr(scope.node, "name", type(scope.node).__name__), scope.function) for scope in scopes] == [
         ("Module", "<module>"),
         ("ListComp", "<module>"),
         ("K", "<module>"),  # a class body is not a function
@@ -341,16 +342,21 @@ def test_iter_scopes_names_the_function_that_holds_each_scope() -> None:
         ("GeneratorExp", "g"),
         ("Lambda", "f"),  # the decorator
     ]
+    # The holder is the def the name comes from, else the module: K.m's own def for the scopes it holds.
+    assert all((scope.holder is tree) == (scope.function == "<module>") for scope in scopes)
+    assert {scope.holder.name for scope in scopes if scope.function == "m"} == {"m"}
 
 
 @pytest.mark.arch_guard
 def test_orm_references_resolves_names_and_selects_per_scope() -> None:
     tree = ast.parse(_SCOPES_SOURCE)
-    references = orm_references("src/x.py", tree)
+    references = orm_references(tree, "src/x.py")
     calls = {
-        getattr(scope, "name", type(scope).__name__): next(n for n in scope_nodes(scope) if isinstance(n, ast.Call))
-        for scope, _, _, _ in iter_scopes(tree, query_bindings("src/x.py", tree))
-        if any(isinstance(n, ast.Call) for n in scope_nodes(scope))
+        getattr(scope.node, "name", type(scope.node).__name__): next(
+            n for n in scope_nodes(scope.node) if isinstance(n, ast.Call)
+        )
+        for scope in iter_scopes(tree, "src/x.py")
+        if any(isinstance(n, ast.Call) for n in scope_nodes(scope.node))
     }
     assert references.get(id(calls["m"])) == "User"  # select(User) in the method
     assert id(calls["Lambda"]) not in references  # select is the enclosing function's parameter
@@ -394,7 +400,7 @@ def test_iter_imported_calls_resolves_a_callee_through_its_own_scopes_imports() 
     local import and an attribute callee are no imported call."""
     tree = ast.parse(_IMPORTED_CALLS_SOURCE)
     uow = "src.core.database.repositories.uow.AdminCreativeUoW"
-    found = sorted((function, target) for function, _, target in iter_imported_calls(tree, "src/x.py"))
+    found = sorted((imported.function, imported.target) for imported in iter_imported_calls(tree, "src/x.py"))
     assert found == [
         ("constructs", uow),
         ("constructs", uow),
@@ -412,6 +418,40 @@ def test_imported_object_resolves_only_a_target_under_the_package() -> None:
     assert imported_object(f"{package}.media_buy.NoSuchClass", package) is None
     # Not under the package: never imported, so a module that does not exist raises nothing.
     assert imported_object("no_such_package.module.Thing", package) is None
+
+
+_CONSTRUCTIONS_SOURCE = """
+from src.core.database import models
+from src.core.database.models import AuditLog as DBLog
+from src.core.schemas import Product
+
+row = DBLog(operation="x")
+
+def builds(tenant_id):
+    return [models.Tenant(tenant_id=t) for t in (tenant_id,)]
+
+def does_not_build(DBLog, session, other):
+    Product(name="p")
+    other.DBLog(operation="x")
+    session.query(models.Tenant)
+    return DBLog(operation="x")
+"""
+
+
+@pytest.mark.arch_guard
+def test_iter_constructions_reads_the_mapped_class_a_call_constructs() -> None:
+    """A construction is a call whose callee is a mapped class as the call's own scope binds
+    it: an aliased import and ``models.M`` count, under the function that holds the call. A
+    Pydantic namesake, another object's attribute, a query on the class and a parameter of
+    the class's name construct nothing."""
+    tree = ast.parse(_CONSTRUCTIONS_SOURCE)
+    built = list(iter_constructions(tree, "src/x.py"))
+    assert [(construction.model, construction.function) for construction in built] == [
+        ("AuditLog", "<module>"),
+        ("Tenant", "builds"),  # in a comprehension: held by the function around it
+    ]
+    assert [ast.unparse(construction.call.func) for construction in built] == ["DBLog", "models.Tenant"]
+    assert built[0].holder is tree and built[1].holder.name == "builds"
 
 
 _RECEIVER_SOURCE = """
@@ -520,8 +560,8 @@ def f(c, cid, p, session):
 @pytest.mark.arch_guard
 def test_fold_name_folds_rebinds_in_source_order_and_marks_what_it_cannot_read() -> None:
     tree = ast.parse(_FOLD_SOURCE)
-    ((scope, view),) = [(s, v) for s, v, _, _ in iter_scopes(tree, query_bindings("src/x.py", tree)) if s is not tree]
-    assigned = scope_bindings(scope)
+    (scope,) = [scope for scope in iter_scopes(tree, "src/x.py") if scope.node is not tree]
+    assigned, view = scope_bindings(scope.node), scope.bindings
 
     def read(name: str) -> tuple[str, list[str | None], bool] | None:
         fold = fold_name(name, assigned, view)
@@ -566,7 +606,7 @@ def test_iter_queries_reads_each_query_once_and_filtered_columns_reads_its_filte
             [call_callee_name(call) for call in query.calls],
             sorted(filtered_columns(query)),
             query.opaque,
-            query.holder,
+            query.function,
         )
         for query in iter_queries(tree, "src/x.py")
     ]
@@ -578,6 +618,7 @@ def test_iter_queries_reads_each_query_once_and_filtered_columns_reads_its_filte
         ("Creative", ["where", "where", "where"], creative, False, "f"),  # stmt.where(...): != pins nothing
         ("User", ["order_by", "filter_by"], [("User", "tenant_id")], False, "f"),
     ]
+    assert {query.holder for query in iter_queries(tree, "src/x.py")} == {tree.body[-1]}  # f's own def
 
 
 @pytest.mark.arch_guard
@@ -832,7 +873,8 @@ def _marker_rows(tree: ast.Module, relpath: str) -> list[tuple[str, int]]:
     return [(relpath, line) for line in _flag_marker(tree)]
 
 
-def test_scan_rows_returns_every_row_of_every_module(tmp_path):
+@pytest.mark.arch_guard
+def test_scan_rows_returns_every_row_of_every_module(tmp_path: Path) -> None:
     dirs = _tree(tmp_path, **{"a.py": "MARKER\nMARKER\n", "pkg/b.py": "MARKER\n", "clean.py": "x = 1\n"})
 
     rows = scan_rows(dirs, _marker_rows)
@@ -841,7 +883,24 @@ def test_scan_rows_returns_every_row_of_every_module(tmp_path):
     assert sorted(rows) == [(a, 1), (a, 2), (b, 1)]
 
 
-def test_scan_rows_does_not_scan_a_file_skip_names(tmp_path):
+@pytest.mark.arch_guard
+def test_scan_rows_reads_a_named_file_as_a_root(tmp_path: Path) -> None:
+    """A root that is a file is that one module, read beside a directory root in the order given."""
+    dirs = _tree(tmp_path, **{"pkg/a.py": "MARKER\n", "pkg/b.py": "MARKER\n", "other/c.py": "MARKER\nMARKER\n"})
+    named = dirs[0] / "other" / "c.py"
+
+    rows = scan_rows([named, dirs[0] / "pkg"], _marker_rows)
+
+    assert rows == [
+        (rel(named), 1),
+        (rel(named), 2),
+        (rel(dirs[0] / "pkg" / "a.py"), 1),
+        (rel(dirs[0] / "pkg" / "b.py"), 1),
+    ]
+
+
+@pytest.mark.arch_guard
+def test_scan_rows_does_not_scan_a_file_skip_names(tmp_path: Path) -> None:
     dirs = _tree(tmp_path, **{"a.py": "MARKER\n", "b.py": "MARKER\n"})
 
     rows = scan_rows(dirs, _marker_rows, skip=lambda relpath: relpath.endswith("b.py"))
@@ -849,14 +908,18 @@ def test_scan_rows_does_not_scan_a_file_skip_names(tmp_path):
     assert rows == [(rel(dirs[0] / "a.py"), 1)]
 
 
-def test_scan_rows_raises_on_a_root_that_does_not_exist(tmp_path):
+@pytest.mark.arch_guard
+def test_scan_rows_raises_on_a_root_that_does_not_exist(tmp_path: Path) -> None:
     dirs = _tree(tmp_path, **{"a.py": "MARKER\n"})
 
-    with pytest.raises(AssertionError, match="not directories"):
+    with pytest.raises(AssertionError, match="do not exist"):
         scan_rows([*dirs, tmp_path / "srcc"], _marker_rows)
+    with pytest.raises(AssertionError, match="do not exist"):
+        scan_rows([dirs[0] / "renamed.py"], _marker_rows)
 
 
-def test_scan_rows_raises_on_a_scan_that_grades_no_module(tmp_path):
+@pytest.mark.arch_guard
+def test_scan_rows_raises_on_a_scan_that_grades_no_module(tmp_path: Path) -> None:
     dirs = _tree(tmp_path, **{"a.py": "MARKER\n"})
 
     with pytest.raises(AssertionError, match="was scanned"):

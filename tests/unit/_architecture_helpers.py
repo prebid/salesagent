@@ -455,9 +455,15 @@ ORM_MODELS_MODULE = module_name_for(rel(MODELS_MODULE))
 # ``statement_entity``), which class a ``select(...)`` addresses (``select_entity``),
 # which class any node denotes (``orm_references``), which queries a module builds
 # (``iter_queries``), which entity a ``filter_by`` reads (``filter_by_entity``) and which
-# columns a query filters on (``filtered_columns``). A guard that answers one of them
-# itself is a second answer, and the two drift: one line was a raw-select violation in
-# one guard and unresolved in another.
+# columns a query filters on (``filtered_columns``). The same holds for a construction:
+# which mapped class a call constructs (``iter_constructions``) and which classes of a
+# package a function constructs (``constructed_classes``, over ``iter_imported_calls``).
+# A guard that answers one of them itself is a second answer, and the two drift: one line
+# was a raw-select violation in one guard and unresolved in another.
+#
+# Each of them takes ``(tree, relpath)``, the order ``iter_module_trees`` yields and a
+# ``scan_rows`` detector receives, and each record names the function that holds its node
+# (``function``) and carries that function's ``def`` (``holder``).
 # ---------------------------------------------------------------------------
 
 
@@ -631,8 +637,12 @@ class QueryBindings(NamedTuple):
         return QueryBindings.of(imports, self.package)
 
 
-def query_bindings(relpath: str, tree: ast.Module) -> QueryBindings:
-    """The module scope's view of its imports; see :class:`QueryBindings`."""
+def query_bindings(tree: ast.Module, relpath: str) -> QueryBindings:
+    """The module scope's view of its imports; see :class:`QueryBindings`.
+
+    ``(tree, relpath)``, like every helper here that reads a module: the order
+    :func:`iter_module_trees` yields and a :func:`scan_rows` detector receives.
+    """
     return QueryBindings.of({}, _package(relpath)).in_scope(tree)
 
 
@@ -847,11 +857,24 @@ def _fold(
     return fold._replace(opaque=opaque) if fold else None
 
 
-def iter_scopes(tree: ast.Module, bindings: QueryBindings) -> Iterator[tuple[ast.AST, QueryBindings, str, ast.AST]]:
+class Scope(NamedTuple):
+    """One scope of a module, as :func:`iter_scopes` reads it."""
+
+    #: The scope's own node: the module, a ``def``, a lambda, a class body or a comprehension.
+    node: ast.AST
+    #: What the scope's imports let a resolver see.
+    bindings: QueryBindings
+    #: The name of the function that holds the scope (:func:`function_name`): what a row is keyed by.
+    function: str
+    #: That function's ``def``, else the module. It tells apart two functions of one name.
+    holder: ast.AST
+
+
+def iter_scopes(tree: ast.Module, relpath: str) -> Iterator[Scope]:
     """Every scope in *tree*, the module first, each with the query bindings it sees and the
     function that holds it, by name and by node.
 
-    *bindings* is the module's view (:func:`query_bindings`). A nested scope sees what its
+    The module sees :func:`query_bindings`. A nested scope sees what its
     enclosing scope sees, minus what it binds itself and plus what it imports itself
     (:meth:`QueryBindings.in_scope`), so ``def f(select): return lambda: select(User)``
     resolves nothing inside the lambda, and an import inside one function binds nothing in
@@ -864,11 +887,12 @@ def iter_scopes(tree: ast.Module, bindings: QueryBindings) -> Iterator[tuple[ast
     function around it. Its name (:func:`function_name`) is what a guard keys a row by, and
     the node tells apart two functions of one name.
     """
+    bindings = query_bindings(tree, relpath)
     # (scope, what it sees, what the scopes nested in it inherit, the def that holds it)
     pending: list[tuple[ast.AST, QueryBindings, QueryBindings, ast.AST]] = [(tree, bindings, bindings, tree)]
     while pending:
         scope, view, inherited, holder = pending.pop()
-        yield scope, view, function_name(holder), holder
+        yield Scope(scope, view, function_name(holder), holder)
         nested = [node for node in scope_nodes(scope) if isinstance(node, SCOPE_NODES)]
         for node in reversed(nested):
             node_view = inherited.in_scope(node)
@@ -876,7 +900,7 @@ def iter_scopes(tree: ast.Module, bindings: QueryBindings) -> Iterator[tuple[ast
             pending.append((node, node_view, inherits, enclosing_function(node, holder)))
 
 
-def orm_references(relpath: str, tree: ast.Module) -> dict[int, str]:
+def orm_references(tree: ast.Module, relpath: str) -> dict[int, str]:
     """``id(node)`` -> ORM class name, for every node in *tree* that denotes a mapped class.
 
     Three kinds of node: an ``ast.Name`` bound to a mapped class imported from ``models.py``
@@ -887,16 +911,17 @@ def orm_references(relpath: str, tree: ast.Module) -> dict[int, str]:
     bindings of the scope it is read in (:func:`iter_scopes`), so a parameter, a local
     ``def select``, a comprehension variable or a local import that shadows an import
     resolves to nothing, and an import inside one function binds nothing in another. Keyed by
-    node identity, so it answers for this *tree* only. A guard that asks which model a node
-    denotes asks here.
+    node identity, so it answers for this *tree* only. It is what :func:`iter_queries` reads a
+    query's classes from; a guard that asks which class a call constructs reads
+    :func:`iter_constructions`.
     """
     references: dict[int, str] = {}
-    for scope, view, _, _ in iter_scopes(tree, query_bindings(relpath, tree)):
-        for node in scope_nodes(scope):
+    for scope in iter_scopes(tree, relpath):
+        for node in scope_nodes(scope.node):
             if isinstance(node, ast.Name | ast.Attribute):
-                named = _class_named(node, view)
-            elif isinstance(node, ast.Call) and statement_root(node, view) is not None:
-                named = statement_entity(node, view)
+                named = _class_named(node, scope.bindings)
+            elif isinstance(node, ast.Call) and statement_root(node, scope.bindings) is not None:
+                named = statement_entity(node, scope.bindings)
             else:
                 continue
             if named is not None:
@@ -904,20 +929,58 @@ def orm_references(relpath: str, tree: ast.Module) -> dict[int, str]:
     return references
 
 
-def iter_imported_calls(tree: ast.Module, relpath: str) -> Iterator[tuple[str, ast.Call, str]]:
-    """``(function, call, target)`` for every call in *tree* whose callee is a bare name the
-    call's own scope binds by import.
+class Construction(NamedTuple):
+    """One call that constructs a mapped class, as :func:`iter_constructions` reads it."""
 
-    *target* is what the name imports (:attr:`QueryBindings.imports`), read with the bindings
-    of the scope that holds the call (:func:`iter_scopes`): a parameter or a local rebinding
-    of the name is no import, and an import inside one function binds nothing in another.
-    *function* is the one that holds the call. A guard that asks which imported class or
-    function a call invokes asks here; the name in a comment or a string is no call.
+    #: The constructing call.
+    call: ast.Call
+    #: The mapped class its callee denotes.
+    model: str
+    #: The name of the function that holds the call, and its ``def`` (:class:`Scope`).
+    function: str
+    holder: ast.AST
+
+
+def iter_constructions(tree: ast.Module, relpath: str) -> Iterator[Construction]:
+    """Every call in *tree* that constructs a mapped class: ``M(...)``, ``M`` imported from
+    ``models.py`` under any alias, or ``models.M(...)`` through the models module.
+
+    The callee resolves with the bindings of the scope that makes the call
+    (:func:`iter_scopes`), so a Pydantic namesake, a parameter or a local of the class's name
+    and another object's attribute construct nothing. A guard that asks which mapped class a
+    call constructs, or which a function builds, asks here.
     """
-    for scope, view, function, _ in iter_scopes(tree, query_bindings(relpath, tree)):
-        for node in scope_nodes(scope):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in view.imports:
-                yield function, node, view.imports[node.func.id]
+    for scope in iter_scopes(tree, relpath):
+        for node in scope_nodes(scope.node):
+            if isinstance(node, ast.Call) and (model := _class_named(node.func, scope.bindings)) is not None:
+                yield Construction(node, model, scope.function, scope.holder)
+
+
+class ImportedCall(NamedTuple):
+    """One call whose callee its own scope binds by import, as :func:`iter_imported_calls` reads it."""
+
+    #: The call.
+    call: ast.Call
+    #: The dotted name its callee imports (:attr:`QueryBindings.imports`).
+    target: str
+    #: The name of the function that holds the call, and its ``def`` (:class:`Scope`).
+    function: str
+    holder: ast.AST
+
+
+def iter_imported_calls(tree: ast.Module, relpath: str) -> Iterator[ImportedCall]:
+    """Every call in *tree* whose callee is a bare name the call's own scope binds by import.
+
+    The target is read with the bindings of the scope that holds the call
+    (:func:`iter_scopes`): a parameter or a local rebinding of the name is no import, and an
+    import inside one function binds nothing in another. A guard that asks which imported
+    class or function a call invokes asks here; the name in a comment or a string is no call.
+    """
+    for scope in iter_scopes(tree, relpath):
+        imports = scope.bindings.imports
+        for node in scope_nodes(scope.node):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in imports:
+                yield ImportedCall(node, imports[node.func.id], scope.function, scope.holder)
 
 
 def imported_object(target: str, package: str) -> object | None:
@@ -953,9 +1016,9 @@ def constructed_classes(
         }
     )
     constructed: set[type] = set()
-    for _, call, target in iter_imported_calls(tree, relpath):
-        if id(call) in inside and (receivers is None or id(call) in receivers):
-            if isinstance(built := imported_object(target, package), type):
+    for imported in iter_imported_calls(tree, relpath):
+        if id(imported.call) in inside and (receivers is None or id(imported.call) in receivers):
+            if isinstance(built := imported_object(imported.target, package), type):
                 constructed.add(built)
     return constructed
 
@@ -987,29 +1050,27 @@ class Query(NamedTuple):
     filters: list[ast.Call]
     #: A read of the name the statement is folded from may see another statement (:class:`Fold`).
     opaque: bool
-    #: The function that holds the query's scope (:func:`iter_scopes`): the name a row is keyed by.
-    holder: str
+    #: The name of the function that holds the query's scope, which a row is keyed by, and its
+    #: ``def`` (:class:`Scope`).
+    function: str
+    holder: ast.AST
     #: The module's :func:`orm_references`, the answer the readers take a class from.
     references: Mapping[int, str]
 
 
-#: ``(root, calls, opaque)``: a statement a scope builds, before :func:`iter_queries` records it.
-_Statement = tuple[ast.Call, list[ast.Call], bool]
-
-
 def _chain_statement(
     base: ast.expr, calls: list[ast.Call], view: QueryBindings, folds: Mapping[str, Fold]
-) -> _Statement | None:
+) -> Fold | None:
     """The statement a chain of *calls* on *base* builds: on a statement root, the chain's own;
     on a local name *folds* reads, the fold's with *calls* on top. Else None."""
     if (root := statement_root(base, view)) is not None:
-        return root, calls, False
+        return Fold(root, calls, opaque=False)
     if isinstance(base, ast.Name) and (fold := folds.get(base.id)) is not None:
-        return fold.root, calls + fold.calls, fold.opaque
+        return Fold(fold.root, calls + fold.calls, fold.opaque)
     return None
 
 
-def _scope_statements(scope: ast.AST, view: QueryBindings) -> Iterator[_Statement]:
+def _scope_statements(scope: ast.AST, view: QueryBindings) -> Iterator[Fold]:
     """Every statement *scope* builds, once; see :func:`iter_queries`."""
     assigned = scope_bindings(scope)
     folds = {name: fold for name in assigned if (fold := fold_name(name, assigned, view)) is not None}
@@ -1019,14 +1080,13 @@ def _scope_statements(scope: ast.AST, view: QueryBindings) -> Iterator[_Statemen
         for name, fold in folds.items()
         for value in assigned[name]
         if (statement := _chain_statement(*select_chain(value, SELECT_CHAIN_METHODS), view, folds)) is not None
-        and statement[0] is fold.root
+        and statement.root is fold.root
     }
     chains = [
         (node, *select_chain(node, SELECT_CHAIN_METHODS)) for node in scope_nodes(scope) if isinstance(node, ast.Call)
     ]
     walked_through = {id(part) for node, base, calls in chains for part in (base, *calls) if part is not node}
-    for fold in folds.values():
-        yield fold.root, fold.calls, fold.opaque
+    yield from folds.values()
     for node, base, calls in chains:
         if id(node) in walked_through or id(node) in read_by_a_fold:
             continue
@@ -1046,16 +1106,17 @@ def iter_queries(tree: ast.Module, relpath: str) -> Iterator[Query]:
     together and a binding the fold reads is not read again; a binding it does not read (a
     statement the name held before it was rebound) is a query of its own.
     """
-    references = orm_references(relpath, tree)
-    for scope, view, holder, _ in iter_scopes(tree, query_bindings(relpath, tree)):
-        for root, calls, opaque in _scope_statements(scope, view):
+    references = orm_references(tree, relpath)
+    for scope in iter_scopes(tree, relpath):
+        for statement in _scope_statements(scope.node, scope.bindings):
             yield Query(
-                root=root,
-                entity=statement_entity(root, view),
-                calls=calls,
-                filters=[call for call in calls if call_callee_name(call) in SELECT_FILTER_METHODS],
-                opaque=opaque,
-                holder=holder,
+                root=statement.root,
+                entity=statement_entity(statement.root, scope.bindings),
+                calls=statement.calls,
+                filters=[call for call in statement.calls if call_callee_name(call) in SELECT_FILTER_METHODS],
+                opaque=statement.opaque,
+                function=scope.function,
+                holder=scope.holder,
                 references=references,
             )
 
@@ -1458,13 +1519,16 @@ def extract_select_calls(
     import, so ``select(DBCreative.creative_id)`` is ``"Creative"``.
     """
     wanted = mapped(*models)
-    tree = parse_module(source_path)
-    inside = inside_function(tree, func_name, class_name=class_name)
-    return [
-        SelectCall(query.entity, (query.entity, "tenant_id") in filtered_columns(query), query.root.lineno)
-        for query in iter_queries(tree, rel(source_path))
-        if query.entity in wanted and id(query.root) in inside
-    ]
+
+    def select_calls(tree: ast.Module, relpath: str) -> list[SelectCall]:
+        inside = inside_function(tree, func_name, class_name=class_name)
+        return [
+            SelectCall(query.entity, (query.entity, "tenant_id") in filtered_columns(query), query.root.lineno)
+            for query in iter_queries(tree, relpath)
+            if query.entity in wanted and id(query.root) in inside
+        ]
+
+    return scan_rows([source_path], select_calls)
 
 
 def raw_select_rows(tree: ast.Module, relpath: str, models: frozenset[str]) -> Iterator[tuple[str, str, str, int]]:
@@ -1483,12 +1547,12 @@ def raw_select_rows(tree: ast.Module, relpath: str, models: frozenset[str]) -> I
     -- there is no fallback to the spelling). A column projection addresses its model.
     """
     reported: set[tuple[int, str]] = set()
-    for scope, view, function, holder in iter_scopes(tree, query_bindings(relpath, tree)):
-        for node in scope_nodes(scope):
-            if isinstance(node, ast.Call) and (model := select_entity(node, view)) in models:
-                if (id(holder), model) not in reported:
-                    reported.add((id(holder), model))
-                    yield relpath, function, model, node.lineno
+    for scope in iter_scopes(tree, relpath):
+        for node in scope_nodes(scope.node):
+            if isinstance(node, ast.Call) and (model := select_entity(node, scope.bindings)) in models:
+                if (id(scope.holder), model) not in reported:
+                    reported.add((id(scope.holder), model))
+                    yield relpath, scope.function, model, node.lineno
 
 
 def find_raw_select_violations(
@@ -2596,29 +2660,32 @@ def scan_rows[Row](
     *,
     skip: Callable[[str], bool] | None = None,
 ) -> list[Row]:
-    """Every row *detector* gives over the ``.py`` files under *roots*, in scan order.
+    """Every row *detector* gives over the modules *roots* name, in scan order.
 
     The sibling of :func:`scan_src` for a guard whose rows are keys, ``(path, function, ...)``,
-    rather than line numbers: ``detector(tree, relpath)`` yields one module's rows
-    (:func:`iter_module_trees` parses it and gives the :func:`rel` path), and this owns the
-    walk and the accumulation, so a guard supplies only what it detects. A file
-    ``skip(relpath)`` names is not scanned.
+    rather than line numbers. A root is a directory, scanned for every ``.py`` under it
+    (:func:`iter_module_trees`), or one module's file, so a guard that grades named modules
+    reads them here too. ``detector(tree, relpath)`` yields one module's rows, with the
+    :func:`rel` path, and this owns the parse, the walk and the accumulation, so a guard
+    supplies only what it detects. A file ``skip(relpath)`` names is not scanned.
 
-    It RAISES on a root that is not a directory and on a scan that grades no module. A guard
-    pointed at a directory that does not exist, or one whose skip names every file, finds
-    nothing and passes, which is indistinguishable from a clean tree.
+    It RAISES on a root that is neither a directory nor a file, and on a scan that grades no
+    module. A guard pointed at a path that does not exist, or one whose skip names every
+    file, finds nothing and passes, which is indistinguishable from a clean tree.
     """
     roots = list(roots)
-    missing = sorted(rel(root) for root in roots if not root.is_dir())
+    missing = sorted(rel(root) for root in roots if not (root.is_dir() or root.is_file()))
     if missing:
-        raise AssertionError(f"scan root(s) {missing} are not directories: the scan would grade nothing and pass")
+        raise AssertionError(f"scan root(s) {missing} do not exist: the scan would grade nothing and pass")
     rows: list[Row] = []
     scanned = 0
-    for tree, relpath in iter_module_trees(roots):
-        if skip is not None and skip(relpath):
-            continue
-        scanned += 1
-        rows.extend(detector(tree, relpath))
+    for root in roots:
+        modules = iter_module_trees([root]) if root.is_dir() else [(parse_module(root), rel(root))]
+        for tree, relpath in modules:
+            if skip is not None and skip(relpath):
+                continue
+            scanned += 1
+            rows.extend(detector(tree, relpath))
     if not scanned:
         raise AssertionError(f"no module under {[rel(root) for root in roots]} was scanned: the guard grades nothing")
     return rows

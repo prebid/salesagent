@@ -10,8 +10,8 @@ This guard catches the mistake at test time instead.
 The JSONType column inventory is mapper-derived (``orm_classes()``, the live
 registry), not name-matched, so Text columns that legitimately store JSON strings
 (e.g. ``SyncJob.summary``) are never dragged in. Form A (constructor kwarg)
-is import-resolving like test_guards_orm_constructor_kwargs: the callee's class is
-the one ``orm_references`` gives as the call's own scope binds it; form B
+is import-resolving like test_guards_orm_constructor_kwargs: the class is the one
+``iter_constructions`` gives, as the call's own scope binds it; form B
 (attribute assignment) matches any ``obj.<attr> = json.dumps(...)`` where
 ``<attr>`` is a JSONType column name on any mapper — a name-based
 approximation whose residual risk is documented in the meta-tests.
@@ -26,8 +26,8 @@ from sqlalchemy.orm import class_mapper
 from src.core.database.json_type import JSONType
 from tests.unit._architecture_helpers import (
     assert_violations_match_allowlist,
+    iter_constructions,
     orm_classes,
-    orm_references,
     repo_root,
     scan_rows,
 )
@@ -66,15 +66,14 @@ def _is_json_dumps(node: ast.expr) -> bool:
 def _scan_file(tree: ast.Module, relpath: str, by_class: dict[str, set[str]]) -> list[tuple[str, str, int]]:
     """(rel_path, target-description, lineno) per violation in one file."""
     all_json_cols = set().union(*by_class.values()) if by_class else set()
-    references = orm_references(relpath, tree)
     hits: list[tuple[str, str, int]] = []
+    # Form A: Model(col=json.dumps(...)) with Model a mapped class as the call's scope binds it
+    for built in iter_constructions(tree, relpath):
+        for kw in built.call.keywords:
+            if kw.arg in by_class.get(built.model, ()) and _is_json_dumps(kw.value):
+                hits.append((relpath, f"{built.model}.{kw.arg}", built.call.lineno))
+    # Form B: obj.col = json.dumps(...) where col is a JSONType column name
     for node in ast.walk(tree):
-        # Form A: Model(col=json.dumps(...)) with Model a mapped class as the call's scope binds it
-        if isinstance(node, ast.Call) and (orm := references.get(id(node.func))) in by_class:
-            for kw in node.keywords:
-                if kw.arg in by_class[orm] and _is_json_dumps(kw.value):
-                    hits.append((relpath, f"{orm}.{kw.arg}", node.lineno))
-        # Form B: obj.col = json.dumps(...) where col is a JSONType column name
         if isinstance(node, ast.Assign) and _is_json_dumps(node.value):
             for tgt in node.targets:
                 if isinstance(tgt, ast.Attribute) and tgt.attr in all_json_cols:

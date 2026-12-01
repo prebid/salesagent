@@ -8,8 +8,8 @@ an error flash, and the route ships broken — the admin webhook family was dead
 in production this way with zero test coverage.
 
 The scan is import-resolving, not name-matching: a call site is checked only
-when its callee denotes a mapped class as the call's own scope binds it
-(``orm_references``: aliased imports and ``models.Foo`` included, a parameter or a
+when it constructs a mapped class as the call's own scope binds it
+(``iter_constructions``: aliased imports and ``models.Foo`` included, a parameter or a
 local import of the same name shadowing it), so Pydantic schemas that share an ORM
 class name (Product, MediaBuy, Creative, ...) are not false positives, and
 ``... as DBFoo`` aliases are not misses.
@@ -23,9 +23,8 @@ from sqlalchemy.orm import class_mapper
 
 from tests.unit._architecture_helpers import (
     assert_violations_match_allowlist,
-    iter_call_expressions,
+    iter_constructions,
     orm_classes,
-    orm_references,
     repo_root,
     scan_rows,
 )
@@ -44,15 +43,11 @@ def _mapped_attrs() -> dict[str, set[str]]:
 
 def _scan_file(tree: ast.Module, relpath: str, mapped: dict[str, set[str]]) -> list[tuple[str, str, list[str], int]]:
     """Return (rel_path, class_name, bad_kwargs, lineno) for each violating call."""
-    references = orm_references(relpath, tree)
     violations = []
-    for call in iter_call_expressions(tree):
-        orm_name = references.get(id(call.func))
-        if orm_name is None or orm_name not in mapped:
-            continue
-        bad = [kw.arg for kw in call.keywords if kw.arg and kw.arg not in mapped[orm_name]]
+    for built in iter_constructions(tree, relpath):
+        bad = [kw.arg for kw in built.call.keywords if kw.arg and kw.arg not in mapped[built.model]]
         if bad:
-            violations.append((relpath, orm_name, bad, call.lineno))
+            violations.append((relpath, built.model, bad, built.call.lineno))
     return violations
 
 

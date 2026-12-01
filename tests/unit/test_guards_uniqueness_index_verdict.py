@@ -51,8 +51,9 @@ from tests.unit._architecture_helpers import (
     format_failure,
     handles_integrity_error,
     iter_call_expressions,
+    iter_constructions,
     iter_queries,
-    orm_references,
+    nodes_inside,
     parse_module,
     rel,
     src_python_files,
@@ -116,7 +117,7 @@ def _prechecked_keys(func: ast.AST, queries: list[Query]) -> dict[str, list[froz
     the columns ``filtered_columns`` reads off its filter stages: a join's ON clause checks
     nothing.
     """
-    inside = {id(node) for node in ast.walk(func)}
+    inside = nodes_inside(func)
     by_model: dict[str, list[frozenset[str]]] = {}
     for query in queries:
         if query.entity is None or id(query.root) not in inside:
@@ -130,13 +131,17 @@ def _prechecked_keys(func: ast.AST, queries: list[Query]) -> dict[str, list[froz
 # ── Writes ──────────────────────────────────────────────────────────
 
 
-def _constructed_models(func: ast.AST, references: dict[int, str]) -> dict[str, str]:
-    """Local name → ORM model class it was constructed from (the class resolved by import)."""
+def _constructed_models(func: ast.AST, constructions: dict[int, str]) -> dict[str, str]:
+    """Local name → ORM model class it was constructed from.
+
+    *constructions* is the module's ``iter_constructions``, by call: the class each constructing
+    call builds, resolved by import.
+    """
     built: dict[str, str] = {}
     for node in ast.walk(func):
-        if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Call):
+        if not isinstance(node, ast.Assign):
             continue
-        constructor = references.get(id(node.value.func))
+        constructor = constructions.get(id(node.value))
         if constructor is None:
             continue
         for target in node.targets:
@@ -145,16 +150,14 @@ def _constructed_models(func: ast.AST, references: dict[int, str]) -> dict[str, 
     return built
 
 
-def _write_model(call: ast.Call, constructed: dict[str, str], references: dict[int, str]) -> str | None:
+def _write_model(call: ast.Call, constructed: dict[str, str], constructions: dict[int, str]) -> str | None:
     """Model written by a ``session.add(...)`` call, else None."""
     if not isinstance(call.func, ast.Attribute) or call.func.attr != "add" or len(call.args) != 1:
         return None
     arg = call.args[0]
     if isinstance(arg, ast.Name):
         return constructed.get(arg.id)
-    if isinstance(arg, ast.Call):
-        return references.get(id(arg.func))
-    return None
+    return constructions.get(id(arg))
 
 
 # ── Write-scoped exemptions ─────────────────────────────────────────
@@ -196,7 +199,7 @@ def find_unhandled_index_verdicts(
     """
     marked_lines = _marked_line_numbers(source, structural_guard_marker_re(GUARD_NAME))
     unique_keys = usable_unique_keys_by_model()
-    references = orm_references(path, tree)
+    constructions = {id(built.call): built.model for built in iter_constructions(tree, path)}
     queries = list(iter_queries(tree, path))
     violations: dict[tuple[str, str, str], IndexVerdictViolation] = {}
 
@@ -204,11 +207,11 @@ def find_unhandled_index_verdicts(
         prechecked = _prechecked_keys(func, queries)
         if not prechecked:
             continue
-        constructed = _constructed_models(func, references)
+        constructed = _constructed_models(func, constructions)
         exempt = _exempt_node_ids(func) if apply_exemptions else set()
 
         for call in iter_call_expressions(func, name="add"):
-            model = _write_model(call, constructed, references)
+            model = _write_model(call, constructed, constructions)
             if model is None or model not in unique_keys:
                 continue
             covered = any(
