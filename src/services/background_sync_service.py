@@ -313,7 +313,7 @@ def _run_sync_thread(
             update_progress("Discovering Ad Units", 1 + phase_offset)
             ad_units = discovery.discover_ad_units(since=last_sync_time)
             update_progress("Writing Ad Units to DB", 1 + phase_offset, len(ad_units))
-            inventory_service._write_inventory_batch(tenant_id, "ad_unit", ad_units, sync_time)
+            inventory_service._write_inventory_batch(tenant_id, ad_units, sync_time)
             ad_units_count = len(ad_units)
             discovery.ad_units.clear()  # Clear from memory
             logger.info(f"[{sync_id}] Wrote {ad_units_count} ad units to database")
@@ -322,7 +322,7 @@ def _run_sync_thread(
             update_progress("Discovering Placements", 2 + phase_offset)
             placements = discovery.discover_placements(since=last_sync_time)
             update_progress("Writing Placements to DB", 2 + phase_offset, len(placements))
-            inventory_service._write_inventory_batch(tenant_id, "placement", placements, sync_time)
+            inventory_service._write_inventory_batch(tenant_id, placements, sync_time)
             placements_count = len(placements)
             discovery.placements.clear()  # Clear from memory
             logger.info(f"[{sync_id}] Wrote {placements_count} placements to database")
@@ -331,7 +331,7 @@ def _run_sync_thread(
             update_progress("Discovering Labels", 3 + phase_offset)
             labels = discovery.discover_labels(since=last_sync_time)
             update_progress("Writing Labels to DB", 3 + phase_offset, len(labels))
-            inventory_service._write_inventory_batch(tenant_id, "label", labels, sync_time)
+            inventory_service._write_inventory_batch(tenant_id, labels, sync_time)
             labels_count = len(labels)
             discovery.labels.clear()  # Clear from memory
             logger.info(f"[{sync_id}] Wrote {labels_count} labels to database")
@@ -344,7 +344,7 @@ def _run_sync_thread(
                 4 + phase_offset,
                 custom_targeting.get("total_keys", 0),
             )
-            inventory_service._write_custom_targeting_keys(
+            inventory_service._write_inventory_batch(
                 tenant_id, list(discovery.custom_targeting_keys.values()), sync_time
             )
             targeting_count = len(discovery.custom_targeting_keys)
@@ -364,7 +364,7 @@ def _run_sync_thread(
             update_progress("Discovering Audience Segments", 5 + phase_offset)
             audience_segments = discovery.discover_audience_segments(since=None)  # Always None = full sync
             update_progress("Writing Audience Segments to DB", 5 + phase_offset, len(audience_segments))
-            inventory_service._write_inventory_batch(tenant_id, "audience_segment", audience_segments, sync_time)
+            inventory_service._write_inventory_batch(tenant_id, audience_segments, sync_time)
             segments_count = len(audience_segments)
             discovery.audience_segments.clear()  # Clear from memory
             logger.info(

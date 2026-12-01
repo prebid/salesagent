@@ -9,19 +9,26 @@ This service:
 """
 
 import logging
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 
-from sqlalchemy import Engine, String, and_, delete, func, or_, select, text
+from sqlalchemy import Engine, String, and_, delete, func, or_, select
 from sqlalchemy.orm import Session, scoped_session, sessionmaker
 
 from src.adapters.gam_inventory_discovery import (
+    AdUnit,
+    AudienceSegment,
+    CustomTargetingKey,
+    CustomTargetingValue,
     GAMInventoryDiscovery,
+    Label,
+    Placement,
 )
 from src.core.database.database_session import get_engine
-from src.core.database.integrity import resolve_or_write
 from src.core.database.models import GAMInventory, Product, ProductInventoryMapping
-from src.core.database.repositories.gam_inventory import GAMInventoryRepository, InventoryType
+from src.core.database.repositories.gam_inventory import GAMInventoryRepository
 from src.services.gam_product_config_service import product_gam_slots
 
 
@@ -39,6 +46,115 @@ db_session: scoped_session[Session] = scoped_session(sessionmaker(class_=_Proces
 
 logger = logging.getLogger(__name__)
 
+#: How many rows the sync writes in one transaction: memory and each commit stay bounded.
+BATCH_SIZE = 500
+
+#: One thing discovery reads from GAM that the sync writes a row for. A targeting value comes
+#: with its key, which names its path and half of its metadata.
+SyncedItem = (
+    AdUnit | Placement | Label | CustomTargetingKey | AudienceSegment | tuple[CustomTargetingKey, CustomTargetingValue]
+)
+
+
+def _synced_row(item: SyncedItem, sync_time: datetime) -> GAMInventory:
+    """The ``gam_inventory`` row of one item discovery read from GAM.
+
+    The kind of row follows from the item's own class, so no caller names a kind beside an
+    item of another one, and the row itself is :meth:`GAMInventoryRepository.build_row`'s.
+    """
+    build = partial(GAMInventoryRepository.build_row, last_synced=sync_time)
+    match item:
+        case AdUnit():
+            return build(
+                inventory_type="ad_unit",
+                inventory_id=item.id,
+                name=item.name,
+                path=item.path,
+                status=item.status.value,
+                inventory_metadata={
+                    "ad_unit_code": item.ad_unit_code,
+                    "parent_id": item.parent_id,
+                    "description": item.description,
+                    "target_window": item.target_window,
+                    "explicitly_targeted": item.explicitly_targeted,
+                    "has_children": item.has_children,
+                    "sizes": item.sizes,
+                    "effective_applied_labels": item.effective_applied_labels,
+                },
+            )
+        case Placement():
+            return build(
+                inventory_type="placement",
+                inventory_id=item.id,
+                name=item.name,
+                path=[item.name],  # Placements don't have hierarchy
+                status=item.status,
+                inventory_metadata={
+                    "placement_code": item.placement_code,
+                    "description": item.description,
+                    "is_ad_sense_targeting_enabled": item.is_ad_sense_targeting_enabled,
+                    "ad_unit_ids": item.ad_unit_ids,
+                    "targeting_description": item.targeting_description,
+                },
+            )
+        case Label():
+            return build(
+                inventory_type="label",
+                inventory_id=item.id,
+                name=item.name,
+                path=[item.name],
+                status="ACTIVE" if item.is_active else "INACTIVE",
+                inventory_metadata={
+                    "description": item.description,
+                    "ad_category": item.ad_category,
+                    "label_type": item.label_type,
+                },
+            )
+        case CustomTargetingKey():
+            return build(
+                inventory_type="custom_targeting_key",
+                inventory_id=item.id,
+                name=item.name,
+                path=[item.display_name],
+                status=item.status,
+                inventory_metadata={
+                    "display_name": item.display_name,
+                    "type": item.type,  # PREDEFINED or FREEFORM
+                    "reportable_type": item.reportable_type,
+                },
+            )
+        case AudienceSegment():
+            return build(
+                inventory_type="audience_segment",
+                inventory_id=item.id,
+                name=item.name,
+                path=[item.type, item.name],  # e.g. ["FIRST_PARTY", "Sports Enthusiasts"]
+                status=item.status,
+                inventory_metadata={
+                    "description": item.description,
+                    "category_ids": item.category_ids,
+                    "type": item.type,  # FIRST_PARTY or THIRD_PARTY
+                    "size": item.size,
+                    "data_provider_name": item.data_provider_name,
+                    "segment_type": item.segment_type,  # RULE_BASED, SHARED, etc.
+                },
+            )
+        case (key, value):
+            return build(
+                inventory_type="custom_targeting_value",
+                inventory_id=value.id,
+                name=value.name,
+                path=[key.display_name, value.display_name],
+                status=value.status,
+                inventory_metadata={
+                    "custom_targeting_key_id": value.custom_targeting_key_id,
+                    "display_name": value.display_name,
+                    "match_type": value.match_type,
+                    "key_name": key.name,
+                    "key_display_name": key.display_name,
+                },
+            )
+
 
 class GAMInventoryService:
     """Service for managing GAM inventory data."""
@@ -46,477 +162,50 @@ class GAMInventoryService:
     def __init__(self, db_session: Session):
         self.db = db_session
 
-    def sync_tenant_inventory(self, tenant_id: str, gam_client) -> dict[str, Any]:
-        """
-        Sync all inventory for a tenant from GAM to database using streaming approach.
+    def _save_inventory_to_db(self, tenant_id: str, discovery: GAMInventoryDiscovery) -> None:
+        """Write everything *discovery* holds, then mark what it did not return as stale.
 
-        This method processes inventory in chunks to minimize memory usage:
-        - Fetches data from GAM API in paginated batches
-        - Writes each batch to database immediately
-        - Clears batch from memory before fetching next batch
-
-        This prevents OOM errors with large inventories (10k+ items).
-
-        Args:
-            tenant_id: Tenant ID
-            gam_client: Initialized GAM client
-
-        Returns:
-            Sync summary with counts and timing
-        """
-        logger.info(f"Starting streaming inventory sync for tenant {tenant_id}")
-
-        # Create discovery instance for streaming sync
-        from src.adapters.gam_inventory_discovery import GAMInventoryDiscovery
-
-        discovery = GAMInventoryDiscovery(gam_client, tenant_id)
-
-        # Use streaming sync: each inventory type is synced separately and written to DB immediately
-        sync_summary = self._streaming_sync_all_inventory(tenant_id, discovery)
-
-        return sync_summary
-
-    def _save_inventory_to_db(self, tenant_id: str, discovery: GAMInventoryDiscovery):
-        """Save discovered inventory to database using batched operations to prevent memory issues.
-
-        Writes to database incrementally in batches rather than loading everything into memory.
-        This prevents OOM errors with large inventories (10k+ items).
+        The full sync: a row per ad unit, placement, label, targeting key, targeting value and
+        audience segment, each kind through :meth:`_write_inventory_batch`, so no more than one
+        batch of rows is built at a time and each batch is its own transaction.
         """
         sync_time = datetime.now(UTC)
-        BATCH_SIZE = 500  # Write every 500 items to keep memory usage low
-
-        inventory = GAMInventoryRepository(self.db, tenant_id)
-
-        # Track totals for logging
-        total_written = 0
-
-        # The current batch: the repository inserts a new item and updates a held one in place
-        batch: list[dict[str, Any]] = []
-
-        def flush_batch():
-            """Flush current batch to database with error handling."""
-            nonlocal total_written
-            try:
-                if batch:
-                    inventory.upsert(batch)
-                    total_written += len(batch)
-                    logger.info("Batch wrote %s inventory items", len(batch))
-                    batch.clear()
-                self.db.commit()  # Commit each batch
-            except Exception as e:
-                logger.error("Batch write failed at %s items: %s", total_written, e, exc_info=True)
-                self.db.rollback()
-                raise  # Re-raise to fail the sync properly
-
-        # Process ad units
-        for ad_unit in discovery.ad_units.values():
-            item_data = {
-                "tenant_id": tenant_id,
-                "inventory_type": "ad_unit",
-                "inventory_id": ad_unit.id,
-                "name": ad_unit.name,
-                "path": ad_unit.path,
-                "status": ad_unit.status.value,
-                "inventory_metadata": {
-                    "ad_unit_code": ad_unit.ad_unit_code,
-                    "parent_id": ad_unit.parent_id,
-                    "description": ad_unit.description,
-                    "target_window": ad_unit.target_window,
-                    "explicitly_targeted": ad_unit.explicitly_targeted,
-                    "has_children": ad_unit.has_children,
-                    "sizes": ad_unit.sizes,
-                    "effective_applied_labels": ad_unit.effective_applied_labels,
-                },
-                "last_synced": sync_time,
-            }
-
-            batch.append(item_data)
-
-            # Flush batch every BATCH_SIZE items
-            if len(batch) >= BATCH_SIZE:
-                flush_batch()
-
-        # Flush remaining ad units
-        flush_batch()
-        logger.info(f"Completed saving ad units: {len(discovery.ad_units)} total")
-
-        # Process placements
-        placements_count = len(discovery.placements)
-        logger.info(f"Processing {placements_count} placements for database save")
-
-        if placements_count == 0:
+        keys = discovery.custom_targeting_keys
+        if not discovery.placements:
             logger.warning(
-                f"No placements found in discovery object for tenant {tenant_id}. "
-                f"This could indicate: (1) no placements exist in GAM, (2) placement discovery failed, "
-                f"or (3) all placements are ARCHIVED"
+                "No placements found in discovery object for tenant %s. This could indicate: (1) no placements "
+                "exist in GAM, (2) placement discovery failed, or (3) all placements are ARCHIVED",
+                tenant_id,
             )
 
-        for placement in discovery.placements.values():
-            item_data = {
-                "tenant_id": tenant_id,
-                "inventory_type": "placement",
-                "inventory_id": placement.id,
-                "name": placement.name,
-                "path": [placement.name],  # Placements don't have hierarchy
-                "status": placement.status,
-                "inventory_metadata": {
-                    "placement_code": placement.placement_code,
-                    "description": placement.description,
-                    "is_ad_sense_targeting_enabled": placement.is_ad_sense_targeting_enabled,
-                    "ad_unit_ids": placement.ad_unit_ids,
-                    "targeting_description": placement.targeting_description,
-                },
-                "last_synced": sync_time,
-            }
-
-            batch.append(item_data)
-
-            # Flush batch every BATCH_SIZE items
-            if len(batch) >= BATCH_SIZE:
-                flush_batch()
-
-        # Flush remaining placements
-        flush_batch()
-        logger.info(f"Completed saving placements: {placements_count} total processed")
-
-        # Process labels
-        for label in discovery.labels.values():
-            item_data = {
-                "tenant_id": tenant_id,
-                "inventory_type": "label",
-                "inventory_id": label.id,
-                "name": label.name,
-                "path": [label.name],
-                "status": "ACTIVE" if label.is_active else "INACTIVE",
-                "inventory_metadata": {
-                    "description": label.description,
-                    "ad_category": label.ad_category,
-                    "label_type": label.label_type,
-                },
-                "last_synced": sync_time,
-            }
-
-            batch.append(item_data)
-
-            # Flush batch every BATCH_SIZE items
-            if len(batch) >= BATCH_SIZE:
-                flush_batch()
-
-        # Flush remaining labels
-        flush_batch()
-        logger.info("Completed saving labels")
-
-        # Process custom targeting keys
-        for targeting_key in discovery.custom_targeting_keys.values():
-            item_data = {
-                "tenant_id": tenant_id,
-                "inventory_type": "custom_targeting_key",
-                "inventory_id": targeting_key.id,
-                "name": targeting_key.name,
-                "path": [targeting_key.display_name],
-                "status": targeting_key.status,
-                "inventory_metadata": {
-                    "display_name": targeting_key.display_name,
-                    "type": targeting_key.type,  # PREDEFINED or FREEFORM
-                    "reportable_type": targeting_key.reportable_type,
-                },
-                "last_synced": sync_time,
-            }
-
-            batch.append(item_data)
-
-            # Process values for this key
-            values = discovery.custom_targeting_values.get(targeting_key.id, [])
-            for value in values:
-                value_data = {
-                    "tenant_id": tenant_id,
-                    "inventory_type": "custom_targeting_value",
-                    "inventory_id": value.id,
-                    "name": value.name,
-                    "path": [targeting_key.display_name, value.display_name],
-                    "status": value.status,
-                    "inventory_metadata": {
-                        "custom_targeting_key_id": value.custom_targeting_key_id,
-                        "display_name": value.display_name,
-                        "match_type": value.match_type,
-                        "key_name": targeting_key.name,
-                        "key_display_name": targeting_key.display_name,
-                    },
-                    "last_synced": sync_time,
-                }
-
-                batch.append(value_data)
-
-                # Flush batch every BATCH_SIZE items (values can be huge)
-                if len(batch) >= BATCH_SIZE:
-                    flush_batch()
-
-        # Flush remaining targeting keys/values
-        flush_batch()
-        logger.info("Completed saving targeting keys and values")
-
-        # Process audience segments
-        for segment in discovery.audience_segments.values():
-            item_data = {
-                "tenant_id": tenant_id,
-                "inventory_type": "audience_segment",
-                "inventory_id": segment.id,
-                "name": segment.name,
-                "path": [segment.type, segment.name],  # e.g. ["FIRST_PARTY", "Sports Enthusiasts"]
-                "status": segment.status,
-                "inventory_metadata": {
-                    "description": segment.description,
-                    "category_ids": segment.category_ids,
-                    "type": segment.type,  # FIRST_PARTY or THIRD_PARTY
-                    "size": segment.size,
-                    "data_provider_name": segment.data_provider_name,
-                    "segment_type": segment.segment_type,  # RULE_BASED, SHARED, etc.
-                },
-                "last_synced": sync_time,
-            }
-
-            batch.append(item_data)
-
-            # Flush batch every BATCH_SIZE items
-            if len(batch) >= BATCH_SIZE:
-                flush_batch()
-
-        # Flush remaining audience segments
-        flush_batch()
-        logger.info("Completed saving audience segments")
-
-        # Mark old items as potentially stale (but keep ad units active)
-        stale_cutoff = sync_time - timedelta(seconds=1)
-
-        # Don't mark ad units as STALE - they should remain ACTIVE
-        from sqlalchemy import update
-
-        update_stmt = (
-            update(GAMInventory)
-            .where(
-                and_(
-                    GAMInventory.tenant_id == tenant_id,
-                    GAMInventory.last_synced < stale_cutoff,
-                    GAMInventory.inventory_type != "ad_unit",  # Keep ad units active
-                )
-            )
-            .values(status="STALE")
+        self._write_inventory_batch(tenant_id, list(discovery.ad_units.values()), sync_time)
+        self._write_inventory_batch(tenant_id, list(discovery.placements.values()), sync_time)
+        self._write_inventory_batch(tenant_id, list(discovery.labels.values()), sync_time)
+        self._write_inventory_batch(tenant_id, list(keys.values()), sync_time)
+        self._write_inventory_batch(
+            tenant_id,
+            [(key, value) for key in keys.values() for value in discovery.custom_targeting_values.get(key.id, [])],
+            sync_time,
         )
-        self.db.execute(update_stmt)
-        self.db.commit()
-
-        logger.info("Saved inventory to database: %s items written (batched operations - prevents OOM)", total_written)
-
-    def _streaming_sync_all_inventory(self, tenant_id: str, discovery: "GAMInventoryDiscovery") -> dict[str, Any]:
-        """
-        Stream inventory sync: fetch and write each type separately to minimize memory.
-
-        This method syncs inventory types one at a time:
-        1. Fetch ad units from GAM → write to DB → clear from memory
-        2. Fetch placements from GAM → write to DB → clear from memory
-        3. Fetch labels from GAM → write to DB → clear from memory
-        4. Fetch custom targeting keys (values lazy loaded) → write to DB → clear from memory
-        5. Fetch audience segments → write to DB → clear from memory
-
-        Memory usage stays bounded regardless of inventory size.
-
-        Args:
-            tenant_id: Tenant ID
-            discovery: GAMInventoryDiscovery instance (empty at start)
-
-        Returns:
-            Sync summary with counts and timing
-        """
-        from datetime import datetime
-
-        start_time = datetime.now(UTC)
-        sync_time = datetime.now(UTC)
-
-        logger.info(f"Starting streaming inventory sync for tenant {tenant_id}")
-
-        # Track counts
-        counts = {
-            "ad_units": 0,
-            "placements": 0,
-            "labels": 0,
-            "custom_targeting_keys": 0,
-            "custom_targeting_values": 0,
-            "audience_segments": 0,
-        }
-
-        # 1. Sync ad units (stream and write)
-        logger.info("Streaming ad units...")
-        ad_units = discovery.discover_ad_units()
-        self._write_inventory_batch(tenant_id, "ad_unit", ad_units, sync_time)
-        counts["ad_units"] = len(ad_units)
-        discovery.ad_units.clear()  # Clear from memory immediately
-        logger.info(f"Synced {counts['ad_units']} ad units")
-
-        # 2. Sync placements (stream and write)
-        logger.info("Streaming placements...")
-        try:
-            placements = discovery.discover_placements()
-            self._write_inventory_batch(tenant_id, "placement", placements, sync_time)
-            counts["placements"] = len(placements)
-            discovery.placements.clear()  # Clear from memory
-            logger.info(f"Synced {counts['placements']} placements")
-        except Exception as e:
-            logger.error(f"⏰ Placements sync timed out or failed: {e}. Continuing with other inventory types...")
-            counts["placements"] = 0
-
-        # 3. Sync labels (stream and write)
-        logger.info("Streaming labels...")
-        try:
-            labels = discovery.discover_labels()
-            self._write_inventory_batch(tenant_id, "label", labels, sync_time)
-            counts["labels"] = len(labels)
-            discovery.labels.clear()  # Clear from memory
-            logger.info(f"Synced {counts['labels']} labels")
-        except Exception as e:
-            logger.error(f"⏰ Labels sync timed out or failed: {e}. Continuing with other inventory types...")
-            counts["labels"] = 0
-
-        # 4. Sync custom targeting KEYS ONLY (values lazy loaded on demand)
-        logger.info("Streaming custom targeting keys (values lazy loaded)...")
-        try:
-            custom_targeting = discovery.discover_custom_targeting(
-                max_values_per_key=None,
-                fetch_values=False,  # Don't fetch values  # Lazy load values on demand
-            )
-            self._write_custom_targeting_keys(tenant_id, list(discovery.custom_targeting_keys.values()), sync_time)
-            counts["custom_targeting_keys"] = len(discovery.custom_targeting_keys)
-            counts["custom_targeting_values"] = custom_targeting.get("total_values", 0)
-            discovery.custom_targeting_keys.clear()  # Clear from memory
-            discovery.custom_targeting_values.clear()  # Clear from memory
-            logger.info(f"Synced {counts['custom_targeting_keys']} custom targeting keys (values lazy loaded)")
-        except Exception as e:
-            logger.error(f"⏰ Custom targeting sync timed out or failed: {e}. Continuing with other inventory types...")
-            counts["custom_targeting_keys"] = 0
-            counts["custom_targeting_values"] = 0
-
-        # 5. Sync audience segments (first-party only)
-        logger.info("Streaming audience segments...")
-        audience_segments = discovery.discover_audience_segments()
-        self._write_inventory_batch(tenant_id, "audience_segment", audience_segments, sync_time)
-        counts["audience_segments"] = len(audience_segments)
-        discovery.audience_segments.clear()  # Clear from memory
-        logger.info(f"Synced {counts['audience_segments']} audience segments")
-
-        # Mark old items as stale
+        self._write_inventory_batch(tenant_id, list(discovery.audience_segments.values()), sync_time)
         self._mark_stale_inventory(tenant_id, sync_time)
 
-        end_time = datetime.now(UTC)
-        duration = (end_time - start_time).total_seconds()
+    def _write_inventory_batch(self, tenant_id: str, items: Sequence[SyncedItem], sync_time: datetime) -> None:
+        """Write a row per item, ``BATCH_SIZE`` rows to a transaction.
 
-        summary = {
-            "tenant_id": tenant_id,
-            "sync_time": sync_time.isoformat(),
-            "duration_seconds": duration,
-            "ad_units": {"total": counts["ad_units"]},
-            "placements": {"total": counts["placements"]},
-            "labels": {"total": counts["labels"]},
-            "custom_targeting": {
-                "total_keys": counts["custom_targeting_keys"],
-                "total_values": counts["custom_targeting_values"],
-                "note": "Values lazy loaded on demand",
-            },
-            "audience_segments": {"total": counts["audience_segments"]},
-            "streaming": True,
-            "memory_optimized": True,
-        }
-
-        logger.info(f"Streaming sync completed in {duration:.2f}s: {counts}")
-        return summary
-
-    def _write_inventory_batch(self, tenant_id: str, inventory_type: InventoryType, items: list, sync_time: datetime):
-        """Write a batch of inventory items to database efficiently.
+        The one writer of synced items, for the full sync and the background one: each batch
+        goes through :meth:`_flush_batch`, which commits it under a timeout, so memory and a
+        single commit stay bounded however large the inventory is.
 
         Args:
             tenant_id: Tenant ID
-            inventory_type: Type of inventory (ad_unit, placement, label, audience_segment)
-            items: List of inventory items to write
+            items: What discovery read from GAM; a targeting value comes with its key
             sync_time: Sync timestamp
         """
-        if not items:
-            return
-
-        logger.info(f"📊 Writing {len(items)} {inventory_type} items to database...")
-
-        BATCH_SIZE = 500
-
-        batch: list[dict[str, Any]] = []
-        batch_num = 0
-
-        logger.info(f"🔄 Processing {len(items)} items (batch size: {BATCH_SIZE})...")
-        for idx, item in enumerate(items):
-            batch.append(self._convert_item_to_db_format(tenant_id, inventory_type, item, sync_time))
-
-            # Flush batch
-            if len(batch) >= BATCH_SIZE:
-                batch_num += 1
-                logger.info(f"💾 Flushing batch {batch_num} (processed {idx + 1}/{len(items)} items)...")
-                self._flush_batch(tenant_id, batch)
-                batch.clear()
-
-        # Flush remaining
-        if batch:
-            batch_num += 1
-            logger.info("💾 Flushing final batch %s (%s items)...", batch_num, len(batch))
-            self._flush_batch(tenant_id, batch)
-
-        logger.info(f"✅ Completed writing {len(items)} {inventory_type} items in {batch_num} batch(es)")
-
-    def _write_custom_targeting_keys(self, tenant_id: str, keys: list, sync_time: datetime):
-        """Write custom targeting keys to database (values are lazy loaded separately).
-
-        Args:
-            tenant_id: Tenant ID
-            keys: List of CustomTargetingKey objects
-            sync_time: Sync timestamp
-        """
-        if not keys:
-            return
-
-        BATCH_SIZE = 500
-
-        # Explicitly expire_all() and test connection health before querying
-        # This prevents hanging on stale connections in long-running syncs
-        self.db.expire_all()
-
-        # Test connection is alive with a simple query (connection keep-alive)
-        try:
-            self.db.execute(text("SELECT 1")).scalar()
-        except Exception as e:
-            logger.warning(f"Connection test failed, will retry query: {e}")
-            # Connection is stale - SQLAlchemy will automatically reconnect on next query
-
-        batch: list[dict[str, Any]] = []
-
-        for key in keys:
-            item_data = {
-                "tenant_id": tenant_id,
-                "inventory_type": "custom_targeting_key",
-                "inventory_id": key.id,
-                "name": key.name,
-                "path": [key.display_name],
-                "status": key.status,
-                "inventory_metadata": {
-                    "display_name": key.display_name,
-                    "type": key.type,
-                    "reportable_type": key.reportable_type,
-                },
-                "last_synced": sync_time,
-            }
-
-            batch.append(item_data)
-
-            # Flush batch
-            if len(batch) >= BATCH_SIZE:
-                self._flush_batch(tenant_id, batch)
-                batch.clear()
-
-        # Flush remaining
-        self._flush_batch(tenant_id, batch)
+        for start in range(0, len(items), BATCH_SIZE):
+            self._flush_batch(tenant_id, [_synced_row(item, sync_time) for item in items[start : start + BATCH_SIZE]])
+        if items:
+            logger.info("Wrote %s inventory items in batches of %s", len(items), BATCH_SIZE)
 
     def _update_adapter_config_targeting_keys(self, tenant_id: str):
         """Update adapter_config.custom_targeting_keys from gam_inventory table.
@@ -546,93 +235,7 @@ class GAMInventoryService:
         except Exception as e:
             logger.error(f"Failed to update adapter_config.custom_targeting_keys: {e}", exc_info=True)
 
-    def _convert_item_to_db_format(self, tenant_id: str, inventory_type: str, item, sync_time: datetime) -> dict:
-        """Convert inventory item to database format.
-
-        Args:
-            tenant_id: Tenant ID
-            inventory_type: Type of inventory
-            item: Inventory item object
-            sync_time: Sync timestamp
-
-        Returns:
-            Dictionary ready for database insert/update
-        """
-
-        if inventory_type == "ad_unit":
-            return {
-                "tenant_id": tenant_id,
-                "inventory_type": "ad_unit",
-                "inventory_id": item.id,
-                "name": item.name,
-                "path": item.path,
-                "status": item.status.value,
-                "inventory_metadata": {
-                    "ad_unit_code": item.ad_unit_code,
-                    "parent_id": item.parent_id,
-                    "description": item.description,
-                    "target_window": item.target_window,
-                    "explicitly_targeted": item.explicitly_targeted,
-                    "has_children": item.has_children,
-                    "sizes": item.sizes,
-                    "effective_applied_labels": item.effective_applied_labels,
-                },
-                "last_synced": sync_time,
-            }
-        elif inventory_type == "placement":
-            return {
-                "tenant_id": tenant_id,
-                "inventory_type": "placement",
-                "inventory_id": item.id,
-                "name": item.name,
-                "path": [item.name],
-                "status": item.status,
-                "inventory_metadata": {
-                    "placement_code": item.placement_code,
-                    "description": item.description,
-                    "is_ad_sense_targeting_enabled": item.is_ad_sense_targeting_enabled,
-                    "ad_unit_ids": item.ad_unit_ids,
-                    "targeting_description": item.targeting_description,
-                },
-                "last_synced": sync_time,
-            }
-        elif inventory_type == "label":
-            return {
-                "tenant_id": tenant_id,
-                "inventory_type": "label",
-                "inventory_id": item.id,
-                "name": item.name,
-                "path": [item.name],
-                "status": "ACTIVE" if item.is_active else "INACTIVE",
-                "inventory_metadata": {
-                    "description": item.description,
-                    "ad_category": item.ad_category,
-                    "label_type": item.label_type,
-                },
-                "last_synced": sync_time,
-            }
-        elif inventory_type == "audience_segment":
-            return {
-                "tenant_id": tenant_id,
-                "inventory_type": "audience_segment",
-                "inventory_id": item.id,
-                "name": item.name,
-                "path": [item.type, item.name],
-                "status": item.status,
-                "inventory_metadata": {
-                    "description": item.description,
-                    "category_ids": item.category_ids,
-                    "type": item.type,
-                    "size": item.size,
-                    "data_provider_name": item.data_provider_name,
-                    "segment_type": item.segment_type,
-                },
-                "last_synced": sync_time,
-            }
-        else:
-            raise ValueError(f"Unknown inventory type: {inventory_type}")
-
-    def _flush_batch(self, tenant_id: str, rows: list[dict[str, Any]]):
+    def _flush_batch(self, tenant_id: str, rows: Sequence[GAMInventory]) -> None:
         """Write a batch of rows and commit it, with timeout and connection recovery.
 
         Args:
@@ -676,100 +279,23 @@ class GAMInventoryService:
                 "Database connection lost during batch write. This can happen in long-running syncs if the connection times out.",
                 params=None,
                 orig=e.orig if hasattr(e, "orig") and e.orig is not None else Exception("Unknown error"),
-            )
+            ) from e
         except Exception as e:
             logger.error(f"❌ Batch write failed: {e}", exc_info=True)
             logger.error("   Item count: %s", len(rows))
             self.db.rollback()
             raise
 
-    def _mark_stale_inventory(self, tenant_id: str, sync_time: datetime):
+    def _mark_stale_inventory(self, tenant_id: str, sync_time: datetime) -> None:
         """Mark inventory items not updated in this sync as stale.
 
         Args:
             tenant_id: Tenant ID
             sync_time: Current sync timestamp
         """
-        from sqlalchemy import update
-
-        stale_cutoff = sync_time - timedelta(seconds=1)
-
-        # Don't mark ad units as STALE - they should remain ACTIVE
-        stmt = (
-            update(GAMInventory)
-            .where(
-                and_(
-                    GAMInventory.tenant_id == tenant_id,
-                    GAMInventory.last_synced < stale_cutoff,
-                    GAMInventory.inventory_type != "ad_unit",  # Keep ad units active
-                )
-            )
-            .values(status="STALE")
-        )
-        self.db.execute(stmt)
+        GAMInventoryRepository(self.db, tenant_id).mark_stale(sync_time - timedelta(seconds=1))
         self.db.commit()
         logger.info("Marked stale inventory items")
-
-    def _upsert_inventory_item(
-        self,
-        tenant_id: str,
-        inventory_type: str,
-        inventory_id: str,
-        name: str,
-        path: list[str],
-        status: str,
-        inventory_metadata: dict,
-        last_synced: datetime,
-    ):
-        """Insert or update a single inventory item in database.
-
-        Used for lazy loading individual items (e.g., custom targeting values).
-
-        Args:
-            tenant_id: Tenant ID
-            inventory_type: Type of inventory
-            inventory_id: GAM inventory ID
-            name: Item name
-            path: Item path
-            status: Item status
-            inventory_metadata: Item metadata
-            last_synced: Sync timestamp
-        """
-        # Check if item exists
-        stmt = select(GAMInventory).where(
-            and_(
-                GAMInventory.tenant_id == tenant_id,
-                GAMInventory.inventory_type == inventory_type,
-                GAMInventory.inventory_id == inventory_id,
-            )
-        )
-        item = GAMInventory(
-            tenant_id=tenant_id,
-            inventory_type=inventory_type,
-            inventory_id=inventory_id,
-            name=name,
-            path=path,
-            status=status,
-            inventory_metadata=inventory_metadata,
-            last_synced=last_synced,
-        )
-        existing = resolve_or_write(
-            self.db,
-            conflict=lambda: self.db.scalars(stmt).first(),
-            write=lambda: self.db.add(item),
-            constraint="uq_gam_inventory",
-        )
-
-        if existing is not None:
-            # Update existing — also where a sync that lost the insert race lands.
-            existing.name = name
-            existing.path = path
-            existing.status = status
-            existing.inventory_metadata = inventory_metadata
-            # Properly assign datetime to DateTime column
-            existing.last_synced = last_synced
-
-        self.db.commit()
 
     def search_inventory(
         self,

@@ -1,19 +1,21 @@
 """GAM inventory repository — tenant-scoped reads and writes on ``gam_inventory``.
 
 ``gam_inventory`` is the synced copy of a tenant's Google Ad Manager inventory. The sync
-(``GAMInventoryService``) writes it through :meth:`GAMInventoryRepository.upsert` on its own
-session and commits each batch itself; the counts and sync times the admin inventory views
-show come from here too.
+(``GAMInventoryService``) builds each row with :meth:`GAMInventoryRepository.build_row`,
+writes them through :meth:`GAMInventoryRepository.upsert` and marks what a full sync did
+not return through :meth:`GAMInventoryRepository.mark_stale`, on its own session, and
+commits each batch itself; the counts and sync times the admin inventory views show come
+from here too.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -25,7 +27,11 @@ InventoryType = Literal[
 ]
 
 #: The columns of ``uq_gam_inventory``: what names one synced item, so an upsert never rewrites them.
-_ITEM_KEY = frozenset({"tenant_id", "inventory_type", "inventory_id"})
+_ITEM_KEY = ("tenant_id", "inventory_type", "inventory_id")
+
+#: The columns a sync writes on an item beside that key: the rest of what
+#: :meth:`GAMInventoryRepository.build_row` takes, and what an upsert rewrites on a held item.
+_SYNCED_COLUMNS = ("name", "path", "status", "inventory_metadata", "last_synced")
 
 
 @dataclass(frozen=True)
@@ -63,13 +69,40 @@ class GAMInventoryRepository:
         self._session = session
         self._tenant_id = tenant_id
 
-    def upsert(self, rows: Sequence[Mapping[str, Any]]) -> None:
+    @staticmethod
+    def build_row(
+        *,
+        inventory_type: InventoryType,
+        inventory_id: str,
+        name: str,
+        path: list[str],
+        status: str,
+        inventory_metadata: dict[str, Any],
+        last_synced: datetime,
+    ) -> GAMInventory:
+        """The row of one synced item, unattached: what :meth:`upsert` writes.
+
+        The one place a ``gam_inventory`` row is constructed, so every writer states the same
+        columns. The row names no tenant: ``upsert`` writes it to its own repository's.
+        """
+        return GAMInventory(
+            inventory_type=inventory_type,
+            inventory_id=inventory_id,
+            name=name,
+            path=path,
+            status=status,
+            inventory_metadata=inventory_metadata,
+            last_synced=last_synced,
+        )
+
+    def upsert(self, rows: Sequence[GAMInventory]) -> None:
         """Write *rows*: insert each item the tenant does not hold, and update the one it does in place.
 
-        ``uq_gam_inventory`` (tenant, type, GAM id) is the conflict key, so a held item keeps
-        its row id and no read of the held ids comes first. An update rewrites every column a
-        row carries except that key. Each row is written to this repository's tenant, whatever
-        its own ``tenant_id`` says. Nothing is committed: the caller owns the transaction.
+        *rows* come from :meth:`build_row` and stay unattached: their columns are read into one
+        statement and no row joins the session. ``uq_gam_inventory`` (tenant, type, GAM id) is
+        the conflict key, so a held item keeps its row id and no read of the held ids comes
+        first. An update rewrites the synced columns and never that key. Each row is written to
+        this repository's tenant. Nothing is committed: the caller owns the transaction.
 
         Every row draws an id from the table's sequence, a held one included, as PostgreSQL
         does for any ``INSERT ... ON CONFLICT``. A full sync already draws one per item, since
@@ -77,15 +110,38 @@ class GAMInventoryRepository:
         """
         if not rows:
             return
-        values = [{**row, "tenant_id": self._tenant_id} for row in rows]
+        values = [
+            {
+                "tenant_id": self._tenant_id,
+                **{column: getattr(row, column) for column in (*_ITEM_KEY[1:], *_SYNCED_COLUMNS)},
+            }
+            for row in rows
+        ]
         insert = pg_insert(GAMInventory)
-        updated = {column: insert.excluded[column] for column in values[0].keys() - _ITEM_KEY}
+        updated = {column: insert.excluded[column] for column in _SYNCED_COLUMNS}
         # ON CONFLICT runs no column ``onupdate``, so the update stamps updated_at itself. The
         # rows go as one executemany, which SQLAlchemy batches under one compiled statement: a
         # VALUES list per batch compiles anew each time and measured three times slower.
         self._session.execute(
             insert.on_conflict_do_update(constraint="uq_gam_inventory", set_={**updated, "updated_at": func.now()}),
             values,
+        )
+
+    def mark_stale(self, synced_before: datetime) -> None:
+        """Mark every item last synced before *synced_before* as ``STALE``, ad units excepted.
+
+        A full sync calls it once it has written what GAM returned, so an item GAM no longer
+        returns stops reading as live. An ad unit is never marked: it keeps the status it has.
+        Nothing is committed.
+        """
+        self._session.execute(
+            update(GAMInventory)
+            .where(
+                GAMInventory.tenant_id == self._tenant_id,
+                GAMInventory.last_synced < synced_before,
+                GAMInventory.inventory_type != "ad_unit",
+            )
+            .values(status="STALE")
         )
 
     def inventory_ids_by_name(self, inventory_type: InventoryType) -> dict[str, str]:
