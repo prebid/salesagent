@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import pytest
 
+from src.core.exceptions import AdCPBlockedUrlError
 from src.core.security.egress.policy import EgressPolicy
 
 #: One representative per class the policy exists to judge, plus the case the two
@@ -58,6 +59,13 @@ DESTINATIONS = [
     pytest.param("https://10.0.0.5/webhook", id="rfc1918-literal"),
     pytest.param("https://[::1]/webhook", id="ipv6-loopback-literal"),
 ]
+
+
+@pytest.mark.parametrize("allow_loopback", [False, True])
+def test_registration_refuses_unparsable_url(allow_loopback: bool) -> None:
+    """Malformed URLs are refused even when the loopback allowance is enabled."""
+    with pytest.raises(AdCPBlockedUrlError):
+        EgressPolicy.check_registration("https://[::1/hook", allow_loopback=allow_loopback)
 
 
 def _registration_admits(url: str, *, allow_loopback: bool) -> bool:
