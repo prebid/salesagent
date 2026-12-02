@@ -6549,6 +6549,7 @@ _UC003_INLINE_CREATIVES_READBACK_TAGS = frozenset(
         "T-UC-003-alt-creatives-inline",
         "T-UC-003-storyboard-creative-fate-after-cancellation",
         "T-UC-003-media-buy-name",
+        "T-UC-003-media-buy-name-absent",
     }
 )
 
@@ -7177,16 +7178,9 @@ ENV_ROUTES: list[EnvRoute] = [
         seed=_seed_default_tenant_and_principal,
     ),
     EnvRoute(
-        tag="security-wire-error-safety",
-        # BR-SECURITY-001 grades that an UNTYPED exception cannot leak internals to
-        # the wire. It dispatches get_products, so it takes the UC-GET-PRODUCTS branch.
-        when=lambda m: any(t.startswith("T-SECURITY-001") for t in m),
-        env_builder=_build_product_env,
-    ),
-    EnvRoute(
         tag="security-tenant-isolation",
         # BR-SECURITY-002 grades that a credential resolves to exactly one tenant and one
-        # principal. It dispatches get_products, so like BR-SECURITY-001 it takes the
+        # principal. It dispatches get_products, so like UC-001 nfr-001 it takes the
         # UC-GET-PRODUCTS branch -- but it seeds its OWN two tenants rather than relying on
         # the branch's default one, because a single-tenant database cannot exhibit the leak
         # it is looking for.
@@ -7213,7 +7207,7 @@ ENV_ROUTES: list[EnvRoute] = [
         tag="protocol-version-negotiation",
         # BR-PROTOCOL-001 grades that the BOUNDARY refuses a version pin this seller cannot
         # serve, on a tool that is not get_adcp_capabilities — the tool whose own negotiation
-        # was the only one that ever ran. It dispatches get_products, so like BR-SECURITY-001
+        # was the only one that ever ran. It dispatches get_products, so like UC-001 nfr-001
         # it takes the UC-GET-PRODUCTS branch.
         when=lambda m: any(t.startswith("T-PROTOCOL-001") for t in m),
         env_builder=_build_product_env,
@@ -7349,7 +7343,12 @@ ENV_ROUTES: list[EnvRoute] = [
     # it used before the readback was added.
     EnvRoute(
         tag="uc002-inline-creatives-readback",
-        when=_uc("UC-002", lambda m: "T-UC-002-alt-creatives" in m or "T-UC-002-media-buy-name" in m),
+        when=_uc(
+            "UC-002",
+            lambda m: (
+                "T-UC-002-alt-creatives" in m or "T-UC-002-media-buy-name" in m or "T-UC-002-media-buy-name-absent" in m
+            ),
+        ),
         env_builder=_env("tests.harness.media_buy_create_list.MediaBuyCreateListEnv"),
         seed=_seed_media_buy_chain_create_dispatch,
     ),

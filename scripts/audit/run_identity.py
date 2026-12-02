@@ -112,6 +112,9 @@ class Identity(NamedTuple):
     source: str  # "git" | "env" | "absent"
     unidentified_because: str | None
     adcp: dict | None
+    #: When the run started (``meta.json`` ``started_utc``), as ``read`` parses it; None when
+    #: unrecorded or unparseable, and for an identity collected rather than read.
+    started: datetime.datetime | None = None
 
     @property
     def identified(self) -> bool:
@@ -287,6 +290,10 @@ def read(run: pathlib.Path) -> Identity | None:
         return None
     if not isinstance(raw, dict):
         return None
+    try:
+        started = datetime.datetime.fromisoformat(raw["started_utc"])
+    except (KeyError, TypeError, ValueError):
+        started = None
     return Identity(
         commit=raw.get("commit"),
         branch=raw.get("branch"),
@@ -295,7 +302,29 @@ def read(run: pathlib.Path) -> Identity | None:
         source=raw.get("source") or "absent",
         unidentified_because=raw.get("unidentified_because"),
         adcp=raw.get("adcp"),
+        started=started,
     )
+
+
+def newest_run(results: pathlib.Path, holding: str) -> pathlib.Path | None:
+    """The run under ``results`` that started last, among those holding ``holding``.
+
+    ``holding`` is a glob relative to a run directory (``"liveness-sessions"``,
+    ``"storyboard/summary_*.json"``). Ordered by ``started_utc``, the one chronological
+    field a run carries: run names are day-first (``ddmmyy_HHmm``), and a directory's
+    mtime moves whenever a report is written into an old run. A run with no readable
+    ``started_utc`` cannot be placed in time, so it is never chosen; None when no run
+    qualifies.
+    """
+    dated = [
+        (identity.started, run)
+        for run in (results.iterdir() if results.is_dir() else ())
+        if run.is_dir()
+        and any(run.glob(holding))
+        and (identity := read(run)) is not None
+        and identity.started is not None
+    ]
+    return max(dated)[1] if dated else None
 
 
 def _short(commit: str | None) -> str:
