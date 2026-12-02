@@ -73,7 +73,7 @@ import os
 from collections.abc import Iterable, Mapping
 from functools import cache
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 from scripts.ci import shard_split
 from tests.helpers.bdd_transport import IN_NETWORK_TRANSPORTS, transport_of
@@ -220,7 +220,14 @@ def merge_record(into: dict[str, Any], other: dict[str, Any]) -> dict[str, Any]:
 IN_NETWORK_SUITE = "bdd_e2e"
 
 
-def producer_scope() -> dict[str, Any]:
+class ProducerScope(TypedDict):
+    """The producer identity shared by collection and liveness artifacts."""
+
+    suite: str
+    e2e_enabled: bool
+
+
+def producer_scope() -> ProducerScope:
     """Which producer wrote a record: its tox env and whether e2e was enabled.
 
     Written into both the collection manifest and the liveness session's ``run``, so

@@ -159,6 +159,24 @@ def _lose_worker(session: dict) -> dict:
     return session
 
 
+@pytest.mark.parametrize("not_wired_session", [SHARD_SESSION, E2E_SESSION], ids=["shard", "in-network"])
+def test_not_wired_in_either_session_dominates_a_wired_observation(tmp_path: Path, not_wired_session: Path) -> None:
+    """A shard's dormancy must survive a wired observation from another session."""
+    artifacts = tmp_path / "artifacts"
+    shutil.copytree(FIXTURE / "artifacts", artifacts)
+    for session_path in (SHARD_SESSION, E2E_SESSION):
+        path = artifacts / session_path
+        session = json.loads(path.read_text(encoding="utf-8"))
+        record = next(r for r in session["scenarios"] if r["scenario_id"] == "T-UC-900-split")
+        record["harness_wired"] = session_path != not_wired_session
+        for observation in record["observations"]:
+            observation["outcome"] = "xfailed"
+        path.write_text(json.dumps(session), encoding="utf-8")
+
+    board = sb.build(FIXTURE / "repo", artifacts)
+    assert _by_title(board)["Passes in-process, xfails in-network"]["status"] == "dormant"
+
+
 @pytest.mark.parametrize("session", [SHARD_SESSION, E2E_SESSION], ids=["shard", "filtered-e2e"])
 def test_a_session_that_lost_a_worker_is_refused(tmp_path: Path, session: Path) -> None:
     """A partial measurement would turn the lost worker's scenarios into not_collected."""
