@@ -53,7 +53,7 @@ Per-transport ``outcome`` is ``passed``, ``xfailed``, ``failed``, ``skipped``,
 ``mixed`` (an outline whose examples disagree) or ``not_run`` (collected, no outcome); a
 transport the scenario is not parametrized over is absent. ``xfail_reason`` is the
 first xfailed observation's reason. ``xfail_strict`` is ``null`` when the artifact
-predates the field. ``use_case`` is the feature name
+predates the field or the observations disagree. ``use_case`` is the feature name
 's leading upper-case segments
 (``BR-UC-002-create-media-buy`` -> ``BR-UC-002``; ``local-*`` -> ``local``).
 
@@ -79,6 +79,7 @@ import datetime
 import itertools
 import json
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -112,7 +113,7 @@ STATUSES: tuple[tuple[str, str, str], ...] = (
 STATUS_IDS = tuple(s[0] for s in STATUSES)
 
 #: Display order for transports; anything else observed sorts after these.
-_TRANSPORT_ORDER = ("a2a", "mcp", "rest", "e2e_rest", *NODEID_TRANSPORTS, "default")
+_TRANSPORT_ORDER = tuple(dict.fromkeys(("a2a", "mcp", "rest", "e2e_rest", *NODEID_TRANSPORTS, "default")))
 
 _REASON_LIMIT = 400
 NOT_RUN = "not_run"
@@ -265,11 +266,11 @@ def grade(scenario: Scenario, measured: Measurements) -> None:
     if xfails:
         scenario.xfail_reason = str(xfails[0].get("reason") or "")[:_REASON_LIMIT] or None
         stricts = {o["strict"] for o in xfails if isinstance(o.get("strict"), bool)}
-        scenario.xfail_strict = stricts.pop() if len(stricts) == 1 else (None if not stricts else False)
+        scenario.xfail_strict = stricts.pop() if len(stricts) == 1 else None
 
 
-def sort_transports(names: Any) -> list[str]:
-    rank = {name: i for i, name in reversed(list(enumerate(_TRANSPORT_ORDER)))}
+def sort_transports(names: Iterable[str]) -> list[str]:
+    rank = {name: i for i, name in enumerate(_TRANSPORT_ORDER)}
     return sorted(names, key=lambda n: (rank.get(n, len(rank)), n))
 
 

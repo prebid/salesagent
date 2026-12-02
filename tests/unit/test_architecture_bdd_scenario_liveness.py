@@ -23,6 +23,31 @@ import pytest
 from tests.bdd import scenario_liveness as sl
 
 
+@pytest.mark.parametrize(
+    ("marker_kwargs", "ini_strict", "expected"),
+    [
+        (None, True, False),
+        ({}, False, False),
+        ({}, True, True),
+        ({"strict": True}, False, True),
+        ({"strict": False}, True, False),
+    ],
+)
+def test_xfail_strict_respects_marker_and_ini(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    marker_kwargs: dict[str, bool] | None,
+    ini_strict: bool,
+    expected: bool,
+) -> None:
+    item = pytest.Function.from_parent(request.node.parent, name="strict_probe", callobj=lambda: None)
+    if marker_kwargs is not None:
+        item.add_marker(pytest.mark.xfail(**marker_kwargs))
+    with monkeypatch.context() as patch:
+        patch.setattr(item.config, "getini", lambda name: ini_strict)
+        assert sl._xfail_strict(item) is expected
+
+
 def test_classify_reason_none_is_live() -> None:
     assert sl._classify_reason(None) == "live"
 

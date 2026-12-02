@@ -26,6 +26,10 @@ Feature: BR-UC-900 Demo
   Scenario: Has an unbound step
     Then nothing is bound
 
+  @T-UC-900-no-harness
+  Scenario: Has no harness
+    Then no step body runs
+
   @T-UC-900-parked
   Scenario Outline: One example runs, one is parked
     Then <row> passes

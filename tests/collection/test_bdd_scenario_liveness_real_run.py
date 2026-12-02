@@ -67,6 +67,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from scripts.audit import storyboard_spec
+from tests._collection_manifest import read_artifacts
 from tests.bdd.scenario_liveness import _IN_PROCESS_NAMES, load_run, sessions_dir
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -80,6 +81,18 @@ UC006_FEATURE = "BR-UC-006-sync-creatives.feature"
 UC006_MARKER = "uc006-storyboard-routing"
 UC005_FEATURE = "BR-UC-005-discover-creative-formats.feature"
 UC005_SELECTOR = "T-UC-005-storyboard-"
+
+
+def test_filtered_session_records_its_in_network_producer() -> None:
+    scopes = [
+        session["run"]
+        for _, session in read_artifacts(sessions_dir())
+        if session["run"].get("selection") or session["run"].get("markers")
+    ]
+    assert scopes, "the real run published no filtered in-network session"
+    for scope in scopes:
+        assert scope["suite"] == "bdd_e2e"
+        assert scope["e2e_enabled"] is True
 
 
 def _slice_scenarios(feature: str, selector: str) -> list[storyboard_spec.TaggedScenario]:

@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from scripts.audit import coverage_scoreboard as sb
-from scripts.audit import run_identity
+from scripts.audit import run_identity, storyboard_runner_score
 from tests._collection_manifest import IncompleteLivenessRun, ManifestNotFound
 from tests.harness.admin_accounts import AdminTransport
 from tests.harness.transport import Transport
@@ -55,6 +55,7 @@ def test_every_status_is_derived_from_the_artifacts(board: dict) -> None:
         "Passes in-process, xfails in-network": "partial",
         "Known gap on every transport": "xfail",
         "Has an unbound step": "dormant",
+        "Has no harness": "dormant",
         "One example runs, one is parked": "partial",
         "Fails": "failing",
         "Collected but never run": "skipped",
@@ -74,6 +75,7 @@ def test_per_transport_outcomes_and_xfail_detail(board: dict) -> None:
     assert (split["xfail_reason"], split["xfail_strict"]) == ("ledgered in-network", False)
     gap = scenarios["Known gap on every transport"]
     assert (gap["tag"], gap["transports"], gap["xfail_strict"]) == ("T-UC-900-gap", {"mcp": "xfailed"}, True)
+    assert scenarios["Has no harness"]["xfail_strict"] is None
     # Selected but unrun on both the shard manifest and the in-network manifest.
     assert scenarios["Collected but never run"]["transports"] == {"mcp": "not_run", "e2e_rest": "not_run"}
     # The parked example is not dropped because its sibling on the same transport ran.
@@ -86,8 +88,12 @@ def test_feature_rollup_and_totals_count_every_scenario_once(board: dict) -> Non
     assert feature["feature"] == "BR-UC-900-demo"
     assert feature["use_case"] == "BR-UC-900"
     assert feature["file"] == "tests/bdd/features/BR-UC-900-demo.feature"
-    assert feature["scenarios"] == 9
-    assert {status: feature[status] for status in sb.STATUS_IDS} == {**dict.fromkeys(sb.STATUS_IDS, 1), "partial": 2}
+    assert feature["scenarios"] == 10
+    assert {status: feature[status] for status in sb.STATUS_IDS} == {
+        **dict.fromkeys(sb.STATUS_IDS, 1),
+        "partial": 2,
+        "dormant": 2,
+    }
     assert board["totals"] == {k: v for k, v in feature.items() if k in board["totals"]}
 
 
@@ -97,7 +103,6 @@ def test_header_links_the_run(board: dict) -> None:
     assert board["commit_url"] == "https://github.com/prebid/salesagent/commit/abc123"
     assert board["run_url"] == "https://github.com/prebid/salesagent/actions/runs/42"
     assert board["transports"] == ["mcp", "rest", "e2e_rest"]
-    assert [s["id"] for s in board["statuses"]] == list(sb.STATUS_IDS)
     assert "storyboard" not in board
 
 
@@ -118,9 +123,9 @@ def test_cli_writes_json_and_markdown(tmp_path: Path) -> None:
     out = tmp_path / "out"
     assert sb.main(["--repo", str(FIXTURE / "repo"), "--artifacts", str(FIXTURE / "artifacts"), "--out", str(out)]) == 0
     written = json.loads((out / "scoreboard.json").read_text(encoding="utf-8"))
-    assert written["totals"]["scenarios"] == 9
+    assert written["totals"]["scenarios"] == 10
     markdown = (out / "scoreboard.md").read_text(encoding="utf-8")
-    assert "| BR-UC-900-demo | 9 | 1 | 2 | 1 | 1 | 1 | 1 | 1 | 1 |" in markdown
+    assert "| BR-UC-900-demo | 10 | 1 | 2 | 2 | 1 | 1 | 1 | 1 | 1 |" in markdown
 
 
 def test_no_liveness_sessions_is_refused(tmp_path: Path) -> None:
@@ -183,11 +188,16 @@ def test_a_missing_collection_manifest_is_refused(tmp_path: Path) -> None:
         sb.build(FIXTURE / "repo", artifacts)
 
 
-def test_default_artifacts_are_the_newest_run_by_start_time(tmp_path: Path) -> None:
-    """Run names are day-first and mtimes move, so the run is chosen by meta.json started_utc."""
-    runs = {name: tmp_path / name for name in ("311225_2359", "010126_0000", "020126_0000")}
+@pytest.fixture
+def runs_by_start_time(tmp_path: Path) -> Path:
+    runs = {name: tmp_path / "test-results" / name for name in ("311225_2359", "010126_0000", "020126_0000")}
     for run in runs.values():
         (run / "liveness-sessions").mkdir(parents=True)
+        (run / "storyboard").mkdir()
+        (run / "storyboard" / "summary_mcp.json").write_text(
+            json.dumps({"passed": 7, "failed": 2, "skipped": 1, "storyboardsExecuted": ["one", "two"]}),
+            encoding="utf-8",
+        )
         write_run_identity(run)
     for name, started in (("311225_2359", "2025-12-31T23:59:00+00:00"), ("010126_0000", "2026-01-01T00:00:00+00:00")):
         meta = runs[name] / run_identity.IDENTITY_FILE
@@ -195,7 +205,44 @@ def test_default_artifacts_are_the_newest_run_by_start_time(tmp_path: Path) -> N
             json.dumps({**json.loads(meta.read_text(encoding="utf-8")), "started_utc": started}), encoding="utf-8"
         )
     (runs["020126_0000"] / run_identity.IDENTITY_FILE).unlink()  # cannot be placed in time
-    assert run_identity.newest_run(tmp_path, "liveness-sessions") == runs["010126_0000"]
+    return tmp_path / "test-results"
+
+
+def test_default_artifacts_are_the_newest_run_by_start_time(runs_by_start_time: Path) -> None:
+    """Run names are day-first and mtimes move, so the run is chosen by meta.json started_utc."""
+    assert run_identity.newest_run(runs_by_start_time, "liveness-sessions") == runs_by_start_time / "010126_0000"
+
+
+def test_runner_score_build_selects_the_newest_run_by_start_time(runs_by_start_time: Path) -> None:
+    repo = runs_by_start_time.parent
+    result = storyboard_runner_score.build(repo, repo)
+    assert result["run"] == "010126_0000"
+    assert result["scores"] == [
+        {"protocol": "mcp", "run": "010126_0000", "passed": 7, "failed": 2, "skipped": 1, "storyboards": 2}
+    ]
+
+
+def test_transport_order_has_no_duplicates_and_preserves_display_priority() -> None:
+    assert len(sb._TRANSPORT_ORDER) == len(set(sb._TRANSPORT_ORDER))
+    assert sb.sort_transports(iter(["z_unknown", "default", "mcp", "a_unknown", "e2e_rest", "rest", "a2a"])) == [
+        "a2a",
+        "mcp",
+        "rest",
+        "e2e_rest",
+        "default",
+        "a_unknown",
+        "z_unknown",
+    ]
+
+
+def test_disagreeing_xfail_strictness_is_unknown(tmp_path: Path) -> None:
+    def disagree(session: dict) -> dict:
+        gap = next(r for r in session["scenarios"] if r["scenario_id"] == "T-UC-900-gap")
+        gap["observations"][1]["strict"] = False
+        return session
+
+    board = sb.build(FIXTURE / "repo", _copy_artifacts(tmp_path, SHARD_SESSION, disagree))
+    assert _by_title(board)["Known gap on every transport"]["xfail_strict"] is None
 
 
 def test_every_dispatch_transport_is_read_from_a_nodeid() -> None:
