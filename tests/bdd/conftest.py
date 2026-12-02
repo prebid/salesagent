@@ -6542,6 +6542,9 @@ _UC003_REVISION_TAGS = frozenset(
 _UC003_STORYBOARD_CLIENT_TAGS = frozenset(
     {"T-UC-003-storyboard-media-buy-not-found", "T-UC-003-storyboard-not-cancellable-on-recancel"}
 )
+_UC002_INLINE_CREATIVES_READBACK_TAGS = frozenset(
+    {"T-UC-002-alt-creatives", "T-UC-002-media-buy-name", "T-UC-002-media-buy-name-absent"}
+)
 _UC003_INLINE_CREATIVES_READBACK_TAGS = frozenset(
     {
         "T-UC-003-local-inline-creatives-replace",
@@ -7343,12 +7346,7 @@ ENV_ROUTES: list[EnvRoute] = [
     # it used before the readback was added.
     EnvRoute(
         tag="uc002-inline-creatives-readback",
-        when=_uc(
-            "UC-002",
-            lambda m: (
-                "T-UC-002-alt-creatives" in m or "T-UC-002-media-buy-name" in m or "T-UC-002-media-buy-name-absent" in m
-            ),
-        ),
+        when=_uc("UC-002", lambda m: bool(m & _UC002_INLINE_CREATIVES_READBACK_TAGS)),
         env_builder=_env("tests.harness.media_buy_create_list.MediaBuyCreateListEnv"),
         seed=_seed_media_buy_chain_create_dispatch,
     ),
