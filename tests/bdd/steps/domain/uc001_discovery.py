@@ -35,6 +35,7 @@ from pytest_bdd import given, parsers, then, when
 
 from tests.bdd.steps._outcome_helpers import assert_wire_rejection, wire_product_ids
 from tests.bdd.steps.domain.uc_get_products_inventory import given_tenant
+from tests.bdd.steps.generic._brand_param import parse_brand_gherkin_param
 from tests.bdd.steps.generic._dispatch import dispatch_request
 from tests.bdd.steps.generic._table import rows as table_rows
 from tests.factories import AdvertisingPolicyFactory, PricingOptionFactory, ProductFactory
@@ -291,6 +292,25 @@ def when_get_products_with_brief(ctx: dict) -> None:
     dispatch_request(ctx, brief=ctx["env"].scripted_brief(_BRIEF))
 
 
+# ── Catalog-driven discovery (#2710 item 8) ─────────────────────────
+#
+# This seller does not match catalogs (#2710 D3). get_products.mdx at the pinned 3.2.7
+# allows that: catalog_applied is "Absent or `false` if no catalog was provided or the
+# seller does not support catalog matching". Ungraded by any storyboard.
+
+
+@when("the Buyer Agent sends a get_products request with:")
+def when_get_products_with_table(ctx: dict, datatable: list) -> None:
+    """Dispatch get_products with the field/value rows of the step's data table.
+
+    Rows go through the shared table parser (``strict=True``, so a malformed row fails)
+    and each value through the shared cell parser: JSON when it parses, the text otherwise.
+    """
+    table = table_rows(datatable)
+    assert table and set(table[0]) == {"field", "value"}, f"expected a field/value table, got {datatable[0]}"
+    dispatch_request(ctx, **{row["field"].strip(): parse_brand_gherkin_param(row["value"].strip()) for row in table})
+
+
 @when(parsers.parse("the Buyer Agent sends a get_products request with channels filter {partition}"))
 def when_get_products_with_channels_filter(ctx: dict, partition: str) -> None:
     """Dispatch get_products filtering on one channel, on none, or on a list the schema refuses."""
@@ -355,6 +375,7 @@ def then_products_sorted_by_score(ctx: dict) -> None:
 @then("the request should proceed to product discovery without policy check")
 @then("the request should proceed (fail-open behavior)")
 @then("the request should proceed with full product catalog")
+@then("the products should be the catalog, unfiltered by the buyer's catalog")
 def then_full_catalog_in_catalog_order(ctx: dict) -> None:
     """products[] is the whole catalog, in catalog order: nothing ranked, filtered or blocked."""
     expected = ctx["catalog"]

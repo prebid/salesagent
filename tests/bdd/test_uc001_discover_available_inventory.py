@@ -57,6 +57,17 @@ def test_policy_page_save_turns_the_check_off() -> None:
     """Checks saved off on the Policy page skip the check, though the model would block the brief (#2697)."""
 
 
+# ── Catalog-driven discovery (#2710 item 8) ────────────────────────
+# Graded as the conformant "seller does not match catalogs" path: get_products.mdx at the
+# pinned 3.2.7 makes catalog_applied "Absent or false if ... the seller does not support
+# catalog matching". Ungraded by any storyboard.
+
+
+@scenario(FEATURE, "Catalog-driven discovery - typed catalog matching")
+def test_catalog_accepted_without_matching() -> None:
+    """A catalog with a brand is accepted; products[] is not narrowed and no match is claimed."""
+
+
 @scenario(FEATURE, "BR-RULE-005 INV-1 violated - product below 0.1 threshold excluded")
 def test_ranking_excludes_below_threshold() -> None:
     """Ranking runs on the seller's own AI configuration and drops a low score."""
