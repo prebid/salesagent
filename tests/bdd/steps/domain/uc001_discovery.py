@@ -39,6 +39,7 @@ from tests.bdd.steps.generic._brand_param import parse_brand_gherkin_param
 from tests.bdd.steps.generic._dispatch import dispatch_request
 from tests.bdd.steps.generic._table import rows as table_rows
 from tests.factories import AdvertisingPolicyFactory, PricingOptionFactory, ProductFactory
+from tests.factories.request import REFINE_ENTRY
 from tests.helpers.pinned_schema import recovery_by_code
 from tests.helpers.settings_injection import KEYLESS_AI_CONFIG
 
@@ -308,7 +309,7 @@ _BUYING_MODE_REQUESTS: dict[str, Callable[[str], dict[str, Any]]] = {
     "refine": lambda brief: {
         "buying_mode": "refine",
         "brand": {"domain": "acme.com"},
-        "refine": [{"scope": "request", "ask": "more video inventory"}],
+        "refine": [REFINE_ENTRY],
     },
 }
 
@@ -493,8 +494,6 @@ def when_get_products_catalog_brand_boundary(ctx: dict, boundary_point: str) -> 
 # Every row also sends a brand, the search criterion the seller's own check wants when a
 # mode sends no brief.
 
-_REFINE = [{"scope": "request", "ask": "more video inventory"}]
-
 _BRAND = {"brand": _BRAND_REF}
 
 #: The whole payload each row sends, by the wording of its When. An absent key is unset and
@@ -505,7 +504,7 @@ _BUYING_MODE_ROWS: dict[str, dict[str, Any]] = {
     "buying_mode=brief, no brief field": {**_BRAND, "buying_mode": "brief"},
     "buying_mode=wholesale, brief present": {**_BRAND, "buying_mode": "wholesale", "brief": _BRIEF},
     "buying_mode=wholesale, brief null": {**_BRAND, "buying_mode": "wholesale", "brief": None},
-    "buying_mode=wholesale, refine present": {**_BRAND, "buying_mode": "wholesale", "refine": _REFINE},
+    "buying_mode=wholesale, refine present": {**_BRAND, "buying_mode": "wholesale", "refine": [REFINE_ENTRY]},
     "buying_mode=refine, brief present, no refine array": {**_BRAND, "buying_mode": "refine", "brief": _BRIEF},
     "buying_mode=brief, brief present, if_wholesale_feed_version present": {
         **_BRAND,
@@ -524,16 +523,16 @@ _BUYING_MODE_ROWS: dict[str, dict[str, Any]] = {
         **_BRAND,
         "buying_mode": "refine",
         "brief": _BRIEF,
-        "refine": _REFINE,
+        "refine": [REFINE_ENTRY],
     },
     "buying_mode=brief, brief present, refine present": {
         **_BRAND,
         "buying_mode": "brief",
         "brief": _BRIEF,
-        "refine": _REFINE,
+        "refine": [REFINE_ENTRY],
     },
     # A request without a mode is judged as brief, so it may not carry what only another mode admits.
-    "buying_mode absent, refine present": {**_BRAND, "refine": _REFINE},
+    "buying_mode absent, refine present": {**_BRAND, "refine": [REFINE_ENTRY]},
     "buying_mode absent, if_wholesale_feed_version present": {**_BRAND, "if_wholesale_feed_version": "feed-v1"},
     # A dependency (catalog needs brand) and a companion rule broken by one request.
     "buying_mode=wholesale, brief present, catalog present, no brand": {
