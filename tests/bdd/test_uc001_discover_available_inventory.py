@@ -107,6 +107,17 @@ def test_catalog_brand_boundaries() -> None:
     """The catalog/brand boundaries, minimal and full brand references included."""
 
 
+# ── NFR-001: no internal detail in an error (#2710) ─────────────────
+# Graded through the wire-safety steps (tests/bdd/steps/domain/security_wire_safety.py):
+# transport-errors.mdx Security Considerations at the pinned 3.2.7; no storyboard grades it.
+# The one carrier of this obligation: it replaced the hand-authored BR-SECURITY-001 feature.
+
+
+@scenario(FEATURE, "NFR-001 - Security hardening on product discovery")
+def test_untyped_fault_leaks_nothing() -> None:
+    """An untyped fault inside get_products reaches the buyer as INTERNAL_ERROR, its text nowhere."""
+
+
 # BR-RULE-079: buying_mode. Spec grounding: media-buy/get-products-request.json
 # /properties/buying_mode at the pinned 3.2.7; no storyboard grades the enum.
 
