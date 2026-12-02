@@ -95,6 +95,35 @@ def test_filtered_session_records_its_in_network_producer() -> None:
         assert scope["e2e_enabled"] is True
 
 
+def test_real_run_records_strictness_for_ledgered_xfails() -> None:
+    """The collection hook applies strict=True to the live scenario-level ledger."""
+    ledger = _ledgered_reasons()
+    observations = [
+        observation
+        for scenario_id, record in _measured_scenarios().items()
+        if scenario_id in ledger
+        for observation in record["observations"]
+        if observation["outcome"] == "xfailed" and observation["reason"] == ledger[scenario_id]
+    ]
+    assert observations, "the real run recorded no scenario-level ledgered xfails to grade"
+    assert all(observation["strict"] is True for observation in observations)
+
+
+def test_real_run_records_the_high_value_alert_call_phase_skip() -> None:
+    """The Slack-spy Then skips on e2e_rest after create_media_buy ran."""
+    observations = [
+        observation
+        for _, session in read_artifacts(sessions_dir())
+        for record in session["scenarios"]
+        if record["scenario_id"] == "T-UC-002-nfr-highvalue"
+        for observation in record["observations"]
+        if observation["transport"] == "e2e_rest"
+    ]
+    assert observations, "the real run recorded no e2e_rest high-value alert scenario"
+    assert all(observation["outcome"] == "skipped" for observation in observations)
+    assert all(observation["steps_executed"] is True for observation in observations)
+
+
 def _slice_scenarios(feature: str, selector: str) -> list[storyboard_spec.TaggedScenario]:
     """The scenarios of ``feature`` whose tag line carries ``selector``, from its own tags.
 
