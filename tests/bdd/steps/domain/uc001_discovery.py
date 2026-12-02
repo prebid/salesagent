@@ -27,7 +27,8 @@ saved reached the policy prompt (``ProductMixin.set_policy_blocked_if_prompt_nam
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+import re
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
 from pytest_bdd import given, parsers, then, when
@@ -291,6 +292,25 @@ def when_get_products_with_brief(ctx: dict) -> None:
     dispatch_request(ctx, brief=ctx["env"].scripted_brief(_BRIEF))
 
 
+# ── Catalog-driven discovery (#2710 item 8) ─────────────────────────
+#
+# This seller does not match catalogs (#2710 D3). get_products.mdx at the pinned 3.2.7
+# allows that: catalog_applied is "Absent or `false` if no catalog was provided or the
+# seller does not support catalog matching". Ungraded by any storyboard.
+
+
+@when("the Buyer Agent sends a get_products request with:")
+def when_get_products_with_table(ctx: dict, datatable: list) -> None:
+    """Dispatch get_products with the field/value rows of the step's data table.
+
+    Rows go through the shared table parser (``strict=True``, so a malformed row fails)
+    and each value through the shared cell parser: JSON when it parses, the text otherwise.
+    """
+    table = table_rows(datatable)
+    assert table and set(table[0]) == {"field", "value"}, f"expected a field/value table, got {datatable[0]}"
+    dispatch_request(ctx, **{row["field"].strip(): parse_brand_gherkin_param(row["value"].strip()) for row in table})
+
+
 @when(parsers.parse("the Buyer Agent sends a get_products request with channels filter {partition}"))
 def when_get_products_with_channels_filter(ctx: dict, partition: str) -> None:
     """Dispatch get_products filtering on one channel, on none, or on a list the schema refuses."""
@@ -363,23 +383,81 @@ def then_full_catalog_in_catalog_order(ctx: dict) -> None:
     assert actual == expected, f"Expected the catalog {expected} in catalog order, got {actual}"
 
 
-# ── Catalog-driven discovery (#2710 item 8) ─────────────────────────
+# ── BR-RULE-084: a catalog needs a brand ────────────────────────────
 #
-# This seller does not match catalogs (#2710 D3). get_products.mdx at the pinned 3.2.7
-# allows that: catalog_applied is "Absent or `false` if no catalog was provided or the
-# seller does not support catalog matching". Ungraded by any storyboard.
+# ``dependencies: {"catalog": ["brand"]}`` in media-buy/get-products-request.json at the
+# pinned 3.2.7, enforced by ``GetProductsRequest._SCHEMA_DEPENDENCIES``. The seller does no
+# catalog matching, so a catalog with its brand is simply accepted. Graded by the shared
+# outcome Thens (``the request should proceed normally``, ``the result should be``).
+
+_CATALOG_REF = {"type": "product", "catalog_id": "gmc-primary"}
+_BRAND_REF = {"domain": "acme.com"}
+
+#: The catalog and brand each partition sends, each payload written once.
+_CATALOG_BRAND_PARTITIONS: dict[str, dict[str, Any]] = {
+    "catalog_with_brand": {"catalog": _CATALOG_REF, "brand": _BRAND_REF},
+    "catalog_with_full_brand_ref": {"catalog": _CATALOG_REF, "brand": {**_BRAND_REF, "brand_id": "acme_outdoor"}},
+    "catalog_without_brand": {"catalog": _CATALOG_REF},
+    "no_catalog_with_brand": {"brand": _BRAND_REF},
+    "no_catalog_no_brand": {},
+}
+
+#: The invariant scenarios' wordings, onto the partition each sends.
+_CATALOG_BRAND_INVARIANTS = {
+    "with catalog and brand": "catalog_with_brand",
+    "with catalog but no brand": "catalog_without_brand",
+    "without catalog": "no_catalog_no_brand",
+}
+
+#: The boundary outline's labels, onto the partition each sends (the pattern of
+#: ``generic/when_request.py``'s boundary steps). The step claims exactly these labels of
+#: the ``at boundary <boundary_point>`` sentence other UC-001 outlines share, so a label
+#: it does not own is reported by pytest-bdd as a missing step, not raised as a KeyError.
+_CATALOG_BRAND_BOUNDARIES = {
+    "catalog present + brand present (both provided)": "catalog_with_brand",
+    "catalog absent + brand absent (neither provided)": "no_catalog_no_brand",
+    "catalog absent + brand present (brand alone)": "no_catalog_with_brand",
+    "catalog present + brand absent (dependency violation)": "catalog_without_brand",
+    "catalog present + brand with domain only (minimal brand-ref)": "catalog_with_brand",
+    "catalog present + brand with domain and brand_id (full brand-ref)": "catalog_with_full_brand_ref",
+}
 
 
-@when("the Buyer Agent sends a get_products request with:")
-def when_get_products_with_table(ctx: dict, datatable: list) -> None:
-    """Dispatch get_products with the field/value rows of the step's data table.
+def _one_of(labels: Iterable[str]) -> str:
+    """A regex alternation matching exactly *labels*, generated so it cannot drift from them."""
+    return "|".join(re.escape(label) for label in labels)
 
-    Rows go through the shared table parser (``strict=True``, so a malformed row fails)
-    and each value through the shared cell parser: JSON when it parses, the text otherwise.
-    """
-    table = table_rows(datatable)
-    assert table and set(table[0]) == {"field", "value"}, f"expected a field/value table, got {datatable[0]}"
-    dispatch_request(ctx, **{row["field"].strip(): parse_brand_gherkin_param(row["value"].strip()) for row in table})
+
+def _send_catalog_brand(ctx: dict, partition: str) -> None:
+    """Dispatch get_products with a brief and the catalog and brand *partition* names."""
+    dispatch_request(ctx, brief=ctx["env"].scripted_brief(_BRIEF), **_CATALOG_BRAND_PARTITIONS[partition])
+
+
+@when(parsers.re(rf"the Buyer Agent sends a get_products request (?P<wording>{_one_of(_CATALOG_BRAND_INVARIANTS)})"))
+def when_get_products_catalog_brand_invariant(ctx: dict, wording: str) -> None:
+    """The BR-RULE-084 invariant scenarios."""
+    _send_catalog_brand(ctx, _CATALOG_BRAND_INVARIANTS[wording])
+
+
+@when(
+    parsers.re(
+        rf"the Buyer Agent sends a get_products request with (?P<partition>{_one_of(_CATALOG_BRAND_PARTITIONS)})"
+        r" field combination"
+    )
+)
+def when_get_products_catalog_brand_partition(ctx: dict, partition: str) -> None:
+    """The catalog/brand partition outline: the row names its partition."""
+    _send_catalog_brand(ctx, partition)
+
+
+@when(
+    parsers.re(
+        rf"the Buyer Agent sends a get_products request at boundary (?P<boundary_point>{_one_of(_CATALOG_BRAND_BOUNDARIES)})"
+    )
+)
+def when_get_products_catalog_brand_boundary(ctx: dict, boundary_point: str) -> None:
+    """The catalog/brand boundary outline: each label maps onto a partition."""
+    _send_catalog_brand(ctx, _CATALOG_BRAND_BOUNDARIES[boundary_point])
 
 
 # ── BR-RULE-079: buying_mode ────────────────────────────────────────
