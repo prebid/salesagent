@@ -1,0 +1,302 @@
+"""``scripts/audit/coverage_scoreboard.py`` grades each feature scenario from measured outcomes.
+
+The fixture under ``tests/fixtures/coverage_scoreboard`` holds one feature file with a
+scenario per status, laid out the way a CI run uploads its artifacts: a shard's
+unfiltered liveness session and collection manifest, the filtered ``bdd_e2e`` session
+and manifest that carry the ``e2e_rest`` rows, and a stray ``-k`` session that must not
+change any outcome. Every status the scoreboard can report is reached from that data,
+so a change in how one is derived shows up here.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from scripts.audit import coverage_scoreboard as sb
+from scripts.audit import run_identity, storyboard_runner_score
+from tests._collection_manifest import IncompleteLivenessRun, ManifestNotFound
+from tests.harness.admin_accounts import AdminTransport
+from tests.harness.transport import Transport
+from tests.helpers.bdd_transport import NODEID_TRANSPORTS
+from tests.helpers.run_identity_record import write_run_identity
+
+FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "coverage_scoreboard"
+SHARD_SESSION = Path("bdd-shard-1-coverage") / "liveness-sessions" / "s1.json"
+E2E_SESSION = Path("bdd-in-network-collection") / "innet_1" / "liveness-sessions" / "e2e.json"
+E2E_MANIFEST = Path("bdd-in-network-collection") / "innet_1" / "collection-manifest" / "e2e.json"
+NOW = datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.UTC)
+
+
+@pytest.fixture
+def board() -> dict:
+    return sb.build(
+        FIXTURE / "repo",
+        FIXTURE / "artifacts",
+        commit="abc123",
+        run_id="42",
+        repository="prebid/salesagent",
+        now=NOW,
+    )
+
+
+def _by_title(board: dict) -> dict[str, dict]:
+    return {s["title"]: s for s in board["scenarios"]}
+
+
+def test_every_status_is_derived_from_the_artifacts(board: dict) -> None:
+    statuses = {title: s["status"] for title, s in _by_title(board).items()}
+    assert statuses == {
+        "Passes everywhere": "passing",
+        "Passes in-process, xfails in-network": "partial",
+        "Known gap on every transport": "xfail",
+        "Has an unbound step": "dormant",
+        "Has no harness": "dormant",
+        "One example runs, one is parked": "partial",
+        "Fails": "failing",
+        "Collected but never run": "skipped",
+        "No module binds it": "not_collected",
+        "Has no identity tag": "untagged",
+    }
+
+
+def test_per_transport_outcomes_and_xfail_detail(board: dict) -> None:
+    scenarios = _by_title(board)
+    # The stray `-k green` session recorded an mcp and an e2e_rest failure; it is not the
+    # in-network session, so it changes nothing.
+    assert scenarios["Passes everywhere"]["transports"] == {"mcp": "passed", "rest": "passed"}
+    split = scenarios["Passes in-process, xfails in-network"]
+    # e2e_rest comes from the filtered bdd_e2e session, beside the shard's mcp row.
+    assert split["transports"] == {"mcp": "passed", "e2e_rest": "xfailed"}
+    assert (split["xfail_reason"], split["xfail_strict"]) == ("ledgered in-network", False)
+    gap = scenarios["Known gap on every transport"]
+    assert (gap["tag"], gap["transports"], gap["xfail_strict"]) == ("T-UC-900-gap", {"mcp": "xfailed"}, True)
+    assert scenarios["Has no harness"]["xfail_strict"] is None
+    # Selected but unrun on both the shard manifest and the in-network manifest.
+    assert scenarios["Collected but never run"]["transports"] == {"mcp": "not_run", "e2e_rest": "not_run"}
+    # The parked example is not dropped because its sibling on the same transport ran.
+    assert scenarios["One example runs, one is parked"]["transports"] == {"mcp": "mixed"}
+    assert scenarios["No module binds it"]["transports"] == {}
+
+
+def test_feature_rollup_and_totals_count_every_scenario_once(board: dict) -> None:
+    (feature,) = board["features"]
+    assert feature["feature"] == "BR-UC-900-demo"
+    assert feature["use_case"] == "BR-UC-900"
+    assert feature["file"] == "tests/bdd/features/BR-UC-900-demo.feature"
+    assert feature["scenarios"] == 10
+    assert {status: feature[status] for status in sb.STATUS_IDS} == {
+        **dict.fromkeys(sb.STATUS_IDS, 1),
+        "partial": 2,
+        "dormant": 2,
+    }
+    assert board["totals"] == {k: v for k, v in feature.items() if k in board["totals"]}
+
+
+def test_header_links_the_run(board: dict) -> None:
+    assert board["schema_version"] == sb.SCHEMA_VERSION
+    assert board["generated_at"] == "2026-01-02T03:04:05Z"
+    assert board["commit_url"] == "https://github.com/prebid/salesagent/commit/abc123"
+    assert board["run_url"] == "https://github.com/prebid/salesagent/actions/runs/42"
+    assert board["transports"] == ["mcp", "rest", "e2e_rest"]
+    assert "storyboard" not in board
+
+
+@pytest.mark.parametrize(
+    ("feature", "expected"),
+    [
+        ("BR-UC-002-create-media-buy", "BR-UC-002"),
+        ("BR-ADMIN-ACCOUNTS", "BR-ADMIN-ACCOUNTS"),
+        ("BR-UC-GET-PRODUCTS-format-id-filter", "BR-UC-GET-PRODUCTS"),
+        ("local-tls-ask", "local"),
+    ],
+)
+def test_use_case_is_the_upper_case_prefix(feature: str, expected: str) -> None:
+    assert sb.use_case(feature) == expected
+
+
+def test_cli_writes_json_and_markdown(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    assert sb.main(["--repo", str(FIXTURE / "repo"), "--artifacts", str(FIXTURE / "artifacts"), "--out", str(out)]) == 0
+    written = json.loads((out / "scoreboard.json").read_text(encoding="utf-8"))
+    assert written["totals"]["scenarios"] == 10
+    markdown = (out / "scoreboard.md").read_text(encoding="utf-8")
+    assert "| BR-UC-900-demo | 10 | 1 | 2 | 2 | 1 | 1 | 1 | 1 | 1 |" in markdown
+
+
+def test_no_liveness_sessions_is_refused(tmp_path: Path) -> None:
+    """An empty artifact directory is a missing measurement, not a scoreboard of zeros."""
+    with pytest.raises(IncompleteLivenessRun, match="nothing was measured"):
+        sb.build(FIXTURE / "repo", tmp_path)
+
+
+def test_a_shared_identity_tag_is_refused(tmp_path: Path) -> None:
+    """Two scenarios on one @T-* tag would each show the pair's pooled outcome."""
+    repo = tmp_path / "repo"
+    shutil.copytree(FIXTURE / "repo", repo)
+    feature = repo / sb.FEATURES_SUBDIR / "BR-UC-900-demo.feature"
+    text = feature.read_text(encoding="utf-8")
+    feature.write_text(text.replace("@T-UC-900-red\n", "@T-UC-900-green\n"), encoding="utf-8")
+    with pytest.raises(ValueError, match="T-UC-900-green"):
+        sb.feature_scenarios(repo)
+
+
+def _copy_artifacts(tmp_path: Path, session: Path, edit) -> Path:
+    """The fixture artifacts, with one liveness session or manifest rewritten by ``edit``."""
+    artifacts = tmp_path / "artifacts"
+    shutil.copytree(FIXTURE / "artifacts", artifacts)
+    path = artifacts / session
+    path.write_text(json.dumps(edit(json.loads(path.read_text(encoding="utf-8")))), encoding="utf-8")
+    return artifacts
+
+
+def _lose_worker(session: dict) -> dict:
+    session["run"]["workers_missing"] = ["gw1"]
+    return session
+
+
+@pytest.mark.parametrize("session", [SHARD_SESSION, E2E_SESSION], ids=["shard", "filtered-e2e"])
+def test_a_session_that_lost_a_worker_is_refused(tmp_path: Path, session: Path) -> None:
+    """A partial measurement would turn the lost worker's scenarios into not_collected."""
+    with pytest.raises(IncompleteLivenessRun, match="gw1"):
+        sb.build(FIXTURE / "repo", _copy_artifacts(tmp_path, session, _lose_worker))
+
+
+def test_a_call_phase_skip_is_not_a_failure(tmp_path: Path) -> None:
+    def skip_red(session: dict) -> dict:
+        for record in session["scenarios"]:
+            for obs in record["observations"]:
+                if obs["outcome"] == "failed":
+                    obs["outcome"] = "skipped"
+        return session
+
+    board = sb.build(FIXTURE / "repo", _copy_artifacts(tmp_path, SHARD_SESSION, skip_red))
+    fails = _by_title(board)["Fails"]
+    assert (fails["status"], fails["transports"]) == ("skipped", {"mcp": "skipped"})
+
+
+def test_a_missing_collection_manifest_is_refused(tmp_path: Path) -> None:
+    """Without it every collected-but-unrun scenario would read as not_collected."""
+    artifacts = tmp_path / "artifacts"
+    shutil.copytree(FIXTURE / "artifacts", artifacts)
+    shutil.rmtree(artifacts / "bdd-shard-1-coverage" / "collection-manifest")
+    with pytest.raises(ManifestNotFound):
+        sb.build(FIXTURE / "repo", artifacts)
+
+
+@pytest.fixture
+def runs_by_start_time(tmp_path: Path) -> Path:
+    runs = {name: tmp_path / "test-results" / name for name in ("311225_2359", "010126_0000", "020126_0000")}
+    for run in runs.values():
+        (run / "liveness-sessions").mkdir(parents=True)
+        (run / "storyboard").mkdir()
+        (run / "storyboard" / "summary_mcp.json").write_text(
+            json.dumps({"passed": 7, "failed": 2, "skipped": 1, "storyboardsExecuted": ["one", "two"]}),
+            encoding="utf-8",
+        )
+        write_run_identity(run)
+    for name, started in (("311225_2359", "2025-12-31T23:59:00+00:00"), ("010126_0000", "2026-01-01T00:00:00+00:00")):
+        meta = runs[name] / run_identity.IDENTITY_FILE
+        meta.write_text(
+            json.dumps({**json.loads(meta.read_text(encoding="utf-8")), "started_utc": started}), encoding="utf-8"
+        )
+    (runs["020126_0000"] / run_identity.IDENTITY_FILE).unlink()  # cannot be placed in time
+    return tmp_path / "test-results"
+
+
+def test_default_artifacts_are_the_newest_run_by_start_time(runs_by_start_time: Path) -> None:
+    """Run names are day-first and mtimes move, so the run is chosen by meta.json started_utc."""
+    assert run_identity.newest_run(runs_by_start_time, "liveness-sessions") == runs_by_start_time / "010126_0000"
+
+
+def test_runner_score_build_selects_the_newest_run_by_start_time(runs_by_start_time: Path) -> None:
+    repo = runs_by_start_time.parent
+    result = storyboard_runner_score.build(repo, repo)
+    assert result["run"] == "010126_0000"
+    assert result["scores"] == [
+        {"protocol": "mcp", "run": "010126_0000", "passed": 7, "failed": 2, "skipped": 1, "storyboards": 2}
+    ]
+
+
+def test_transport_order_has_no_duplicates_and_preserves_display_priority() -> None:
+    assert len(sb._TRANSPORT_ORDER) == len(set(sb._TRANSPORT_ORDER))
+    assert sb.sort_transports(iter(["z_unknown", "default", "mcp", "a_unknown", "e2e_rest", "rest", "a2a"])) == [
+        "a2a",
+        "mcp",
+        "rest",
+        "e2e_rest",
+        "default",
+        "a_unknown",
+        "z_unknown",
+    ]
+
+
+def test_disagreeing_xfail_strictness_is_unknown(tmp_path: Path) -> None:
+    def disagree(session: dict) -> dict:
+        gap = next(r for r in session["scenarios"] if r["scenario_id"] == "T-UC-900-gap")
+        gap["observations"][1]["strict"] = False
+        return session
+
+    board = sb.build(FIXTURE / "repo", _copy_artifacts(tmp_path, SHARD_SESSION, disagree))
+    assert _by_title(board)["Known gap on every transport"]["xfail_strict"] is None
+
+
+def test_every_dispatch_transport_is_read_from_a_nodeid() -> None:
+    """A transport missing here is labelled ``default`` and its observations drop off the board."""
+    assert {t.value for t in Transport} | {t.value for t in AdminTransport} <= set(NODEID_TRANSPORTS)
+
+
+def _observation(session: dict, transport: str, nodeid: str, outcome: str) -> None:
+    session["scenarios"].append(
+        {
+            "scenario_id": "T-UC-900-green",
+            "steps_bound": True,
+            "harness_wired": True,
+            "observations": [
+                {
+                    "transport": transport,
+                    "nodeid": nodeid,
+                    "outcome": outcome,
+                    "reason": None,
+                    "reason_category": "live",
+                    "steps_executed": True,
+                }
+            ],
+        }
+    )
+
+
+def test_an_e2e_admin_failure_in_the_in_network_session_is_graded(tmp_path: Path) -> None:
+    def admin_fails(session: dict) -> dict:
+        _observation(session, "e2e_admin", "tests/bdd/test_demo.py::test_green[e2e_admin]", "failed")
+        return session
+
+    green = _by_title(sb.build(FIXTURE / "repo", _copy_artifacts(tmp_path, E2E_SESSION, admin_fails)))[
+        "Passes everywhere"
+    ]
+    assert (green["status"], green["transports"]["e2e_admin"]) == ("failing", "failed")
+
+
+def test_an_in_process_observation_in_the_in_network_session_is_refused(tmp_path: Path) -> None:
+    """Only the whole-suite sessions measure in-process transports; a narrowed run cannot change them."""
+
+    def mcp_fails(session: dict) -> dict:
+        _observation(session, "mcp", "tests/bdd/test_demo.py::test_green[mcp]", "failed")
+        return session
+
+    with pytest.raises(IncompleteLivenessRun, match=r"\['mcp'\]"):
+        sb.build(FIXTURE / "repo", _copy_artifacts(tmp_path, E2E_SESSION, mcp_fails))
+
+
+def test_an_in_process_row_selected_by_the_in_network_manifest_is_refused(tmp_path: Path) -> None:
+    def select_mcp(manifest: dict) -> dict:
+        for row in manifest["rows"]:
+            row["selected"] = True
+        return manifest
+
+    with pytest.raises(IncompleteLivenessRun, match=r"\['mcp'\]"):
+        sb.build(FIXTURE / "repo", _copy_artifacts(tmp_path, E2E_MANIFEST, select_mcp))
