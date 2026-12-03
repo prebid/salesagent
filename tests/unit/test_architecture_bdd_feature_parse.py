@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from scripts.audit.coverage_scoreboard import feature_scenarios
+
 FEATURES_DIR = Path("tests/bdd/features")
 
 
@@ -37,3 +39,12 @@ class TestGherkinFeaturesParse:
                 errors.append(f"{path.name}: {exc}")
 
         assert not errors, f"{len(errors)} feature file(s) failed to parse:\n" + "\n".join(f"  {e}" for e in errors)
+
+    @pytest.mark.arch_guard
+    def test_scenario_identity_tags_are_unique(self) -> None:
+        """Run the publisher's tag-uniqueness check in PR CI, before outcomes can pool.
+
+        The shared reader walks storyboard_spec.tagged_scenarios/identity_tag and
+        refuses duplicate identities with both feature:line sites in the error.
+        """
+        assert feature_scenarios(Path(".")), f"No scenarios found in {FEATURES_DIR}"
