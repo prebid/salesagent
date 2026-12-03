@@ -352,22 +352,77 @@ Feature: BR-UC-001 Discover Available Inventory
   Scenario Outline: Extension *d - buying mode constraint violation - <violation>
     Given the Buyer is authenticated with a valid principal_id
     When the Buyer Agent sends a get_products request with <invalid_fields>
-    Then the operation should fail with error code "VALIDATION_ERROR"
-    And the error code should be "VALIDATION_ERROR"
+    Then the operation should fail with error code "INVALID_REQUEST"
+    And the response error field is <field>
+    And the response error issues include keyword <keyword> for field <field>
     And the error should include "suggestion" field
     # POST-F1: System state is unchanged
     # POST-F2: Buyer knows which constraint was violated
     # POST-F3: Buyer knows how to fix the request
+    # LOCAL CORRECTION (mirror upstream in adcp-req): the code lines asserted VALIDATION_ERROR,
+    # and the broken constraint was named only in an unread error_message column. The
+    # companion rules are written in get-products-request.json's field descriptions, so a
+    # request breaking one "violates schema constraints": INVALID_REQUEST in
+    # enums/error-code.json (VALIDATION_ERROR is for checks "beyond schema validation").
+    # The <field> column is the member the refusal names, graded on errors[0].field, and
+    # <keyword> the issues[] entry for it: "required" for a missing companion, "not" for a
+    # ruled-out one (present when sent, null included). The if_wholesale_feed_version row is
+    # the pin's allOf[1]: that token is only valid when buying_mode is wholesale.
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json pointer=/properties/brief
+
+    # LOCAL CORRECTION (mirror upstream in adcp-req): the "missing buying_mode (v3 client)" row is
+    # dropped: a request without buying_mode cannot be told apart from a pre-v3 one (this seller
+    # serves major 3 only, so a client that declares major 2 is refused VERSION_UNSUPPORTED),
+    # and the pin says such a request SHOULD default to 'brief'. This seller does (#2710 D1).
 
     Examples:
-      | violation                              | invalid_fields                                                    | error_message                                              |
-      | missing buying_mode (v3 client)        | no buying_mode field                                              | buying_mode is required                                    |
-      | brief mode without brief               | buying_mode=brief, no brief field                                 | brief is required when buying_mode is 'brief'              |
-      | wholesale mode with brief              | buying_mode=wholesale, brief present                              | brief must not be provided when buying_mode is 'wholesale' |
-      | wholesale mode with refine             | buying_mode=wholesale, refine present                             | refine must not be provided when buying_mode is 'wholesale'|
-      | refine mode without refine array       | buying_mode=refine, no refine array                               | refine array is required when buying_mode is 'refine'      |
-      | refine mode with brief                 | buying_mode=refine, brief present, refine present                 | brief must not be provided when buying_mode is 'refine'    |
-      | brief mode with refine                 | buying_mode=brief, brief present, refine present                  | refine must not be provided when buying_mode is 'brief'    |
+      | violation                         | invalid_fields                                                      | field                     | keyword  |
+      | brief mode without brief          | buying_mode=brief, no brief field                                   | brief                     | required |
+      | wholesale mode with brief         | buying_mode=wholesale, brief present                                | brief                     | not      |
+      | wholesale mode with null brief    | buying_mode=wholesale, brief null                                   | brief                     | not      |
+      | wholesale mode with refine        | buying_mode=wholesale, refine present                               | refine                    | not      |
+      | refine mode without refine array  | buying_mode=refine, no refine array                                 | refine                    | required |
+      | refine mode with brief            | buying_mode=refine, brief present, refine present                   | brief                     | not      |
+      | refine mode with brief, no refine | buying_mode=refine, brief present, no refine array                  | brief                     | not      |
+      | brief mode with refine            | buying_mode=brief, brief present, refine present                    | refine                    | not      |
+      | brief mode with feed version      | buying_mode=brief, brief present, if_wholesale_feed_version present | if_wholesale_feed_version | not      |
+      | brief mode with pricing version   | buying_mode=brief, brief present, if_pricing_version present        | if_pricing_version        | not      |
+      | no mode with refine               | buying_mode absent, refine present                                  | refine                    | not      |
+      | no mode with feed version         | buying_mode absent, if_wholesale_feed_version present               | if_wholesale_feed_version | not      |
+
+  @T-UC-001-ext-d-combined @extension @ext-d @error
+  Scenario: Dependency and buying mode companion violations are reported together
+    # Regression: both rules in the pinned 3.2.7 get-products-request.json apply to one
+    # request: /dependencies/catalog requires brand; /properties/brief forbids brief in
+    # wholesale mode. No upstream storyboard grades their combined refusal (ungraded).
+    Given the Buyer is authenticated with a valid principal_id
+    When the Buyer Agent sends a get_products request with buying_mode=wholesale, brief present, catalog present, no brand
+    Then the operation should fail with error code "INVALID_REQUEST"
+    And the response error issues include keyword required for field brand
+    And the response error issues include keyword not for field brief
+    And the error should include "suggestion" field
+
+  @T-UC-001-ext-d-required-with-dependency @extension @ext-d @error
+  Scenario: A missing mode companion and a missing dependency are reported together
+    # Regression: the mode's required companion is judged beside the dependency rule, so the
+    # buyer is told about both. /properties/brief requires brief in brief mode;
+    # /dependencies/catalog requires brand. No upstream storyboard grades it (ungraded).
+    Given the Buyer is authenticated with a valid principal_id
+    When the Buyer Agent sends a get_products request with buying_mode=brief, no brief field, catalog present, no brand
+    Then the operation should fail with error code "INVALID_REQUEST"
+    And the response error issues include keyword required for field brief
+    And the response error issues include keyword required for field brand
+    And the error should include "suggestion" field
+
+  @T-UC-001-ext-d-required-with-forbidden @extension @ext-d @error
+  Scenario: A missing refine and a forbidden brief are reported together
+    # Regression: refine mode requires refine and rules out brief; both are one refusal.
+    Given the Buyer is authenticated with a valid principal_id
+    When the Buyer Agent sends a get_products request with buying_mode=refine, brief present, no refine array
+    Then the operation should fail with error code "INVALID_REQUEST"
+    And the response error issues include keyword not for field brief
+    And the response error issues include keyword required for field refine
+    And the error should include "suggestion" field
 
   @T-UC-001-inv-001 @invariant @BR-RULE-001 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-001 INV-1 holds - require_auth policy with authenticated caller
