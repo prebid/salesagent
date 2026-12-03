@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import Select, select
 from sqlalchemy.orm import Session
 
 from src.core.database.models import SyncJob
@@ -30,8 +30,7 @@ class SyncJobRepository(Repository):
 
     def latest(self, sync_type: str) -> SyncJob | None:
         """This tenant's most recently started job of *sync_type*, whatever its status, or ``None``."""
-        stmt = select(SyncJob).where(SyncJob.tenant_id == self._tenant_id, SyncJob.sync_type == sync_type)
-        return self._session.scalars(stmt.order_by(SyncJob.started_at.desc()).limit(1)).first()
+        return self._session.scalars(self._of_type(sync_type).order_by(SyncJob.started_at.desc()).limit(1)).first()
 
     def latest_completed(self, sync_type: str) -> SyncJob | None:
         """This tenant's most recently completed job of *sync_type*, or ``None``.
@@ -40,10 +39,13 @@ class SyncJobRepository(Repository):
         one that finished last wrote last. A completed job that records no completion time
         comes after every one that does.
         """
-        stmt = select(SyncJob).where(
-            SyncJob.tenant_id == self._tenant_id, SyncJob.sync_type == sync_type, SyncJob.status == "completed"
-        )
+        stmt = self._of_type(sync_type, status="completed")
         return self._session.scalars(stmt.order_by(SyncJob.completed_at.desc().nulls_last()).limit(1)).first()
+
+    def _of_type(self, sync_type: str, *, status: str | None = None) -> Select[tuple[SyncJob]]:
+        """This tenant's jobs of *sync_type*, unordered; *status* narrows them to the jobs in that status."""
+        stmt = select(SyncJob).where(SyncJob.tenant_id == self._tenant_id, SyncJob.sync_type == sync_type)
+        return stmt if status is None else stmt.where(SyncJob.status == status)
 
     def record_failure(self, sync_id: str, operator_message: str) -> SyncJob | None:
         """Mark the job *sync_id* failed with *operator_message* (:meth:`SyncJob.mark_failed`); ``None`` if there is none."""
