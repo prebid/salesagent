@@ -53,22 +53,33 @@ def token_request_issuer(body: bytes) -> str | None:
     return claims.get("iss")
 
 
-def service_account_json(
-    *, project_id: str = "test-project", token_uri: str = "https://oauth2.googleapis.com/token"
-) -> str:
-    """The JSON string a GAM adapter's ``service_account_json`` config takes.
+def service_account_key(
+    *,
+    project_id: str = "test-project",
+    client_email: str | None = None,
+    token_uri: str = "https://oauth2.googleapis.com/token",
+) -> dict[str, str]:
+    """The service-account key document; ``client_email`` defaults to an address in *project_id*.
 
     *token_uri* is where the google auth library asks for the account's access token.
     """
-    return json.dumps(
-        {
-            "type": "service_account",
-            "project_id": project_id,
-            "private_key_id": "key123",
-            "private_key": throwaway_private_key(),
-            "client_email": service_account_email(project_id),
-            "client_id": "123456789",
-            "auth_uri": "https://accounts.google.com/o/oauth2/auth",
-            "token_uri": token_uri,
-        }
-    )
+    return {
+        "type": "service_account",
+        "project_id": project_id,
+        "private_key_id": "key123",
+        "private_key": throwaway_private_key(),
+        "client_email": client_email or service_account_email(project_id),
+        "client_id": "123456789",
+        "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+        "token_uri": token_uri,
+    }
+
+
+def service_account_json(
+    *,
+    project_id: str = "test-project",
+    client_email: str | None = None,
+    token_uri: str = "https://oauth2.googleapis.com/token",
+) -> str:
+    """The JSON string a GAM adapter's ``service_account_json`` config takes."""
+    return json.dumps(service_account_key(project_id=project_id, client_email=client_email, token_uri=token_uri))
