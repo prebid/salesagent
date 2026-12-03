@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 import factory
-from factory import LazyAttribute, Sequence
+from factory import LazyAttribute, Sequence, SubFactory
 
 from src.core.credentials import hash_token, token_prefix
 from src.core.database.models import Principal, PrincipalSigningKeyid
