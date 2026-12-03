@@ -45,7 +45,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 
 from src.core.schemas import GetProductsResponse
@@ -468,13 +468,10 @@ class ProductEnv(PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin,
         refuses each field. The harness's only job is to put the buyer's bytes on
         the wire unaltered.
 
-        ``None`` means "unset" and is dropped, except for ``REST_NULL_MEMBERS``: those are sent
-        as JSON ``null``, as the a2a and mcp legs send them, so UC-001 ext-d's ``brief: null``
-        in wholesale mode grades the same request on REST.
+        The dispatched kwargs are the wire document on every transport: an absent key is
+        unset, ``None`` is JSON ``null``, as the a2a and mcp legs send it.
         """
-        return {k: v for k, v in kwargs.items() if v is not None or k in self.REST_NULL_MEMBERS}
-
-    REST_NULL_MEMBERS: ClassVar[frozenset[str]] = frozenset({"brief"})
+        return dict(kwargs)
 
     # parse_rest_response: the base's, which revives RESPONSE_MODEL. The one-line override
     # here read GetProductsResponse(**data), which the served document's boundary-stamped

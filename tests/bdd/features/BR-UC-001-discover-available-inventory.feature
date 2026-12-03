@@ -386,6 +386,8 @@ Feature: BR-UC-001 Discover Available Inventory
       | refine mode with brief, no refine | buying_mode=refine, brief present, no refine array                  | brief                     | not      |
       | brief mode with refine            | buying_mode=brief, brief present, refine present                    | refine                    | not      |
       | brief mode with feed version      | buying_mode=brief, brief present, if_wholesale_feed_version present | if_wholesale_feed_version | not      |
+      | no mode with refine               | buying_mode absent, refine present                                  | refine                    | not      |
+      | no mode with feed version         | buying_mode absent, if_wholesale_feed_version present               | if_wholesale_feed_version | not      |
 
   @T-UC-001-ext-d-combined @extension @ext-d @error
   Scenario: Dependency and buying mode companion violations are reported together
@@ -393,7 +395,7 @@ Feature: BR-UC-001 Discover Available Inventory
     # request: /dependencies/catalog requires brand; /properties/brief forbids brief in
     # wholesale mode. No upstream storyboard grades their combined refusal (ungraded).
     Given the Buyer is authenticated with a valid principal_id
-    When the Buyer Agent sends a wholesale get_products request with brief and catalog but no brand
+    When the Buyer Agent sends a get_products request with buying_mode=wholesale, brief present, catalog present, no brand
     Then the operation should fail with error code "INVALID_REQUEST"
     And the response error issues include keyword required for field brand
     And the response error issues include keyword not for field brief
@@ -405,7 +407,7 @@ Feature: BR-UC-001 Discover Available Inventory
     # buyer is told about both. /properties/brief requires brief in brief mode;
     # /dependencies/catalog requires brand. No upstream storyboard grades it (ungraded).
     Given the Buyer is authenticated with a valid principal_id
-    When the Buyer Agent sends a brief get_products request with catalog but no brand and no brief
+    When the Buyer Agent sends a get_products request with buying_mode=brief, no brief field, catalog present, no brand
     Then the operation should fail with error code "INVALID_REQUEST"
     And the response error issues include keyword required for field brief
     And the response error issues include keyword required for field brand
@@ -922,16 +924,10 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
-    # LOCAL CORRECTION (mirror upstream in adcp-req): "request proceeds to <mode> pipeline"
-    # named a routing no wire shows, and the error rows graded message text. A mode sent
-    # with its companions is "success"; a companion the mode requires and lacks, or rules
-    # out and carries, is INVALID_REQUEST naming that companion (get-products-request.json
-    # field descriptions, enums/error-code.json); refine=[] breaks refine's minItems.
-
     Examples: Valid partitions
       | partition         | outcome                          |
-      | brief_mode        | success                          |
-      | wholesale_mode    | success                          |
+      | brief_mode        | request proceeds to brief pipeline |
+      | wholesale_mode    | request proceeds to wholesale pipeline |
       | refine_mode       | request proceeds to refine pipeline |
       | pre_v3_default    | request defaults to brief pipeline |
 
@@ -941,13 +937,13 @@ Feature: BR-UC-001 Discover Available Inventory
       # LOCAL CORRECTION (mirror upstream in adcp-req): a mode outside the pinned enum is a
       # schema violation, INVALID_REQUEST naming buying_mode; the row graded message text.
       | unknown_value                | error INVALID_REQUEST on buying_mode with suggestion |
-      | brief_mode_missing_brief     | error INVALID_REQUEST on brief with suggestion |
-      | brief_mode_with_refine       | error INVALID_REQUEST on refine with suggestion |
-      | wholesale_with_brief         | error INVALID_REQUEST on brief with suggestion |
-      | wholesale_with_refine        | error INVALID_REQUEST on refine with suggestion |
-      | refine_mode_missing_refine   | error INVALID_REQUEST on refine with suggestion |
-      | refine_mode_empty_refine     | error INVALID_REQUEST on refine with suggestion |
-      | refine_mode_with_brief       | error INVALID_REQUEST on brief with suggestion |
+      | brief_mode_missing_brief     | error: brief required for brief mode           |
+      | brief_mode_with_refine       | error: refine prohibited for brief mode        |
+      | wholesale_with_brief         | error: brief prohibited for wholesale mode     |
+      | wholesale_with_refine        | error: refine prohibited for wholesale mode    |
+      | refine_mode_missing_refine   | error: refine required for refine mode         |
+      | refine_mode_empty_refine     | error: refine array must have >= 1 entry       |
+      | refine_mode_with_brief       | error: brief prohibited for refine mode        |
 
   @T-UC-001-partition-brand-policy @partition @brand_manifest_policy @analysis-2026-03-09 @schema-v3.1
   Scenario Outline: brand_manifest_policy partition validation - <partition>
@@ -1279,27 +1275,23 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
-    # LOCAL CORRECTION (mirror upstream in adcp-req): "valid" / "invalid" named no wire fact.
-    # A mode with its companions is "success"; a broken companion rule is INVALID_REQUEST
-    # naming the companion (get-products-request.json field descriptions, refine minItems).
-
     Examples: Boundary values
       | boundary_point                                                            | outcome   |
-      | buying_mode='brief' with brief present (valid brief mode)                 | success |
-      | buying_mode='wholesale' with no brief, no refine (valid wholesale mode)   | success |
+      | buying_mode='brief' with brief present (valid brief mode)                 | valid     |
+      | buying_mode='wholesale' with no brief, no refine (valid wholesale mode)   | valid     |
       | buying_mode='refine' with refine=[1 entry] (valid refine mode, minItems boundary) | valid |
       | buying_mode absent, pre-v3 client (defaulted to brief)                    | valid     |
       | buying_mode absent, v3 client (required field missing)                    | invalid   |
       # LOCAL CORRECTION (mirror upstream in adcp-req): "invalid" named no wire fact; a mode
       # outside the pinned enum is INVALID_REQUEST naming buying_mode.
       | buying_mode='auction' (unknown enum value)                                | error INVALID_REQUEST on buying_mode with suggestion |
-      | buying_mode='brief', brief absent (required companion missing)            | error INVALID_REQUEST on brief with suggestion |
-      | buying_mode='brief', refine present (prohibited companion present)        | error INVALID_REQUEST on refine with suggestion |
-      | buying_mode='wholesale', brief present (prohibited companion present)     | error INVALID_REQUEST on brief with suggestion |
-      | buying_mode='wholesale', refine present (prohibited companion present)    | error INVALID_REQUEST on refine with suggestion |
-      | buying_mode='refine', refine absent (required companion missing)          | error INVALID_REQUEST on refine with suggestion |
-      | buying_mode='refine', refine=[] (minItems:1 boundary violation)           | error INVALID_REQUEST on refine with suggestion |
-      | buying_mode='refine', brief present (prohibited companion present)        | error INVALID_REQUEST on brief with suggestion |
+      | buying_mode='brief', brief absent (required companion missing)            | invalid   |
+      | buying_mode='brief', refine present (prohibited companion present)        | invalid   |
+      | buying_mode='wholesale', brief present (prohibited companion present)     | invalid   |
+      | buying_mode='wholesale', refine present (prohibited companion present)    | invalid   |
+      | buying_mode='refine', refine absent (required companion missing)          | invalid   |
+      | buying_mode='refine', refine=[] (minItems:1 boundary violation)           | invalid   |
+      | buying_mode='refine', brief present (prohibited companion present)        | invalid   |
 
   @T-UC-001-buying-mode-enum @invariant @BR-RULE-079 @error
   Scenario: buying_mode outside the pinned enum is refused

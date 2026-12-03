@@ -37,7 +37,7 @@ from src.core.schemas._base import (
     SalesAgentAdcpResponse,
     SalesAgentBaseModel,
 )
-from src.core.schemas._dependencies import DiscriminatedCompanions, SchemaDependencies, as_local, narrowed_from
+from src.core.schemas._dependencies import CompanionRules, SchemaDependencies, as_local, narrowed_from
 
 # Private alias: product.py is star-imported by the package __init__, and a bare
 # `PricingOption` import here would re-export the pricing wrapper over the legacy
@@ -219,13 +219,6 @@ class ProductMediaBuySupportRequirements(SchemaDependencies, LibraryProductMedia
     _SCHEMA_DEPENDENCIES = {"frequency_cap_constraints": ("frequency_cap",)}
 
 
-#: The two conditional-feed tokens: the pin's ``allOf[1]`` says that when either is present,
-#: buying_mode must be wholesale. This enforces the "not brief or refine" half. The other half,
-#: a token with no ``buying_mode`` at all, is accepted: a request without a mode is a pre-v3
-#: request and takes the brief path (#2710 D1, lenient); #2719 judges that mode-less case.
-_WHOLESALE_ONLY = ("if_wholesale_feed_version", "if_pricing_version")
-
-
 class GetProductsRequest(SchemaDependencies, BuyerRequest, LibraryGetProductsRequest):
     """Extends the pinned library ``GetProductsRequest``.
 
@@ -275,19 +268,22 @@ class GetProductsRequest(SchemaDependencies, BuyerRequest, LibraryGetProductsReq
     # media-buy/get-products-request.json's own ``dependencies``.
     _SCHEMA_DEPENDENCIES = {"catalog": ("brand",), "if_pricing_version": ("if_wholesale_feed_version",)}
 
-    #: Per mode, the companion it requires and the members it rules out. get-products-request.json
-    #: states the companions in field descriptions only ("Required when buying_mode is 'brief'.
-    #: Must not be provided when buying_mode is 'wholesale' or 'refine'"; refine "Only valid when
-    #: buying_mode is 'refine'"), and get_products.mdx makes refine required in refine mode. The
-    #: two conditional-feed tokens are the pin's ``allOf[1]``: when either is present,
-    #: buying_mode must be wholesale.
-    _DISCRIMINATED_COMPANIONS: ClassVar[DiscriminatedCompanions | None] = (
-        "buying_mode",
-        {
-            BuyingMode.brief: ("brief", ("refine", *_WHOLESALE_ONLY)),
-            BuyingMode.wholesale: (None, ("brief", "refine")),
-            BuyingMode.refine: ("refine", ("brief", *_WHOLESALE_ONLY)),
+    #: Each member the pin ties to one ``buying_mode``, one pin sentence per row. ``brief`` and
+    #: ``refine`` are also required with their mode (get_products.mdx: refine "Required when
+    #: `buying_mode` is `"refine"`"). The two feed tokens are ``allOf[1]``: when either is present,
+    #: buying_mode is wholesale. A request without a mode is judged as brief, as the pin says it
+    #: SHOULD be ("SHOULD default to 'brief'", #2710 D1), so it is refused a ``refine`` or a token
+    #: but not required to carry a ``brief``.
+    _COMPANION_RULES: ClassVar[CompanionRules | None] = CompanionRules(
+        discriminator="buying_mode",
+        only_when={
+            "brief": BuyingMode.brief,  # /properties/brief
+            "refine": BuyingMode.refine,  # /properties/refine
+            "if_wholesale_feed_version": BuyingMode.wholesale,  # /properties/if_wholesale_feed_version, allOf[1]
+            "if_pricing_version": BuyingMode.wholesale,  # allOf[1]
         },
+        required=frozenset({"brief", "refine"}),
+        default=BuyingMode.brief,
     )
 
     # Narrowed to the local classes, each of which carries its schema's ``dependencies`` or
@@ -304,30 +300,6 @@ class GetProductsRequest(SchemaDependencies, BuyerRequest, LibraryGetProductsReq
     required_media_buy_support: (
         Annotated[LibraryProductMediaBuySupportRequirements, as_local(ProductMediaBuySupportRequirements)] | None
     ) = narrowed_from(LibraryGetProductsRequest, "required_media_buy_support")
-
-
-def _verify_mode_companions() -> None:
-    """Refuse to import when ``_DISCRIMINATED_COMPANIONS`` is incomplete or names a stranger.
-
-    An SDK bump that adds a mode then fails ``make quality`` here, instead of answering the new
-    mode INTERNAL_ERROR from a ``KeyError`` in ``SchemaDependencies``; a member name that is not
-    a field fails here too, instead of passing silently (forbidden side) or raising
-    ``AttributeError`` per request (required side).
-    """
-    assert GetProductsRequest._DISCRIMINATED_COMPANIONS is not None
-    field, rules = GetProductsRequest._DISCRIMINATED_COMPANIONS
-    problems = [f"mode {m.value}" for m in set(BuyingMode) - set(rules)]
-    named = {field}
-    for required, ruled_out in rules.values():
-        named.update(ruled_out)
-        if required is not None:
-            named.add(required)
-    problems += [f"member {n}" for n in sorted(named - set(GetProductsRequest.model_fields))]
-    if problems:
-        raise RuntimeError(f"GetProductsRequest._DISCRIMINATED_COMPANIONS is wrong about {problems}.")
-
-
-_verify_mode_companions()
 
 
 class GetProductsResponse(NestedModelSerializerMixin, LibraryGetProductsResponse, SalesAgentAdcpResponse):

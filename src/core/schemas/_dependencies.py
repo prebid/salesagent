@@ -6,10 +6,12 @@ not the draft-07 ``dependencies`` keyword: ``adcp.types.FrequencyCap`` accepts
 ``"dependencies": {"max_impressions": ["per", "window"], ...}``. A local subclass supplies the
 schema's map as data and this mixin enforces it; nothing else changes.
 
-``_DISCRIMINATED_COMPANIONS`` also declares, per value of one discriminator field, the
-companion it requires and the members it rules out. Both maps are checked before one refusal is raised, so a missing dependency
-cannot hide a forbidden companion on the same request. A missing mode keeps the existing
-lenient behavior and applies no companion rule.
+``_COMPANION_RULES`` states the rules a pin gives in field descriptions ("Only valid when
+buying_mode is X", "Required when buying_mode is X") one member per row, see ``CompanionRules``.
+Both maps are checked before one refusal is raised, so a missing dependency cannot hide a
+forbidden companion on the same request. A request without the discriminator is judged as the
+rules' ``default`` for the ``only_when`` half; the ``required`` half applies only to a value
+the caller sent, so the seller's own checks still see a request that sent neither.
 
 THE MAP IS COPIED, AND CHECKED. A class states its schema's ``dependencies`` verbatim in
 ``_SCHEMA_DEPENDENCIES``. ``tests/unit/test_schema_dependencies_match_pin.py`` walks every
@@ -58,7 +60,7 @@ from pydantic_core import InitErrorDetails, PydanticCustomError, ValidationError
 
 
 class SchemaDependencies(LibraryAdCPBaseModel):
-    """Mixin: enforce pinned dependencies and optional ``buying_mode`` companion rules.
+    """Mixin: enforce a pinned schema's ``dependencies`` and, where it states them, companion rules.
 
     List it FIRST among a subclass's bases. It declares no field and no config of its own, but
     it inherits ``AdCPBaseModel``'s ``extra="ignore"``, and pydantic merges base configs in
@@ -67,32 +69,64 @@ class SchemaDependencies(LibraryAdCPBaseModel):
     """
 
     _SCHEMA_DEPENDENCIES: ClassVar[Mapping[str, tuple[str, ...]]] = {}
-    _DISCRIMINATED_COMPANIONS: ClassVar[DiscriminatedCompanions | None] = None
+    _COMPANION_RULES: ClassVar[CompanionRules | None] = None
+
+    @classmethod
+    def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
+        super().__pydantic_init_subclass__(**kwargs)
+        if (rules := cls._COMPANION_RULES) is not None:
+            unknown = {rules.discriminator, *rules.only_when, *rules.required} - set(cls.model_fields)
+            if unknown:
+                raise TypeError(f"{cls.__name__}._COMPANION_RULES names {sorted(unknown)}, which are not fields.")
 
     @model_validator(mode="wrap")
     @classmethod
     def _enforce_schema_dependencies(cls, data: Any, handler: ModelWrapValidatorHandler[Self]) -> Self:
         model = handler(data)
         sent = model.model_fields_set
-        refusals = [
+        refusals = cls._companion_refusals(model, data)
+        refusals += [
             Refusal((needed,), data, "Field required", "missing")
             for present, required in cls._SCHEMA_DEPENDENCIES.items()
             if present in sent
             for needed in required
             if needed not in sent
         ]
-        if cls._DISCRIMINATED_COMPANIONS is not None:
-            field, rules = cls._DISCRIMINATED_COMPANIONS
-            value = getattr(model, field)
-            if value is not None:
-                required, ruled_out = rules[value]
-                reason = f"not allowed when {field} is {getattr(value, 'value', value)}"
-                refusals = [Refusal((name,), data, reason, "not") for name in ruled_out if name in sent] + refusals
-                if required is not None and getattr(model, required) is None:
-                    refusals.append(Refusal((required,), data, "Field required", "missing"))
         if refusals:
             raise schema_refusal(cls.__name__, refusals)
         return model
+
+    @classmethod
+    def _companion_refusals(cls, model: Self, data: Any) -> list[Refusal]:
+        """The ``_COMPANION_RULES`` the request breaks, one refusal per member."""
+        if (rules := cls._COMPANION_RULES) is None:
+            return []
+        sent = model.model_fields_set
+        chosen = getattr(model, rules.discriminator)
+        judged_as = chosen if chosen is not None else rules.default
+        refusals = []
+        for member, only in rules.only_when.items():
+            if member in sent and judged_as is not None and judged_as != only:
+                reason = f"only valid when {rules.discriminator} is {only.value}"
+                refusals.append(Refusal((member,), data, reason, "not"))
+            elif chosen == only and member in rules.required and getattr(model, member) is None:
+                refusals.append(Refusal((member,), data, "Field required", "missing"))
+        return refusals
+
+
+class CompanionRules(NamedTuple):
+    """The members one discriminator field admits, as the pin's field descriptions state them.
+
+    ``only_when`` maps a member to the one discriminator value it is valid with; under any other
+    value it is refused as ``not``. A member also listed in ``required`` is refused as ``missing``
+    when that value is sent without it. ``default`` is the value a request without the
+    discriminator is judged as, for ``only_when`` alone.
+    """
+
+    discriminator: str
+    only_when: Mapping[str, Enum]
+    required: frozenset[str] = frozenset()
+    default: Enum | None = None
 
 
 RefusalKeyword = Literal["missing", "not"]
@@ -110,10 +144,6 @@ class Refusal(NamedTuple):
     input: Any
     message: str
     keyword: RefusalKeyword
-
-
-#: ``(discriminator field, {value: (required companion or None, members the value rules out)})``.
-DiscriminatedCompanions = tuple[str, Mapping[Enum | str, tuple[str | None, tuple[str, ...]]]]
 
 
 def schema_refusal(title: str, refusals: Iterable[Refusal]) -> ValidationError:
