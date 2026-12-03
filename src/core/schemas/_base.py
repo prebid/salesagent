@@ -3778,6 +3778,7 @@ class UpdateMediaBuyRequest(BuyerRequest, LibraryUpdateMediaBuyRequest):
                 ("packages", index, required[0]) if len(required) == 1 else ("packages", index),
                 package,
                 f"{' with '.join(required)} is forbidden on a package update",
+                "not",
             )
             for index, package in enumerate(packages)
             if isinstance(package, dict)

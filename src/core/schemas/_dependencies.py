@@ -50,7 +50,7 @@ from collections.abc import Iterable, Mapping
 from copy import copy
 from enum import Enum
 from functools import partial
-from typing import Any, ClassVar, NamedTuple, Self
+from typing import Any, ClassVar, Literal, NamedTuple, Self
 
 from adcp.types.base import AdCPBaseModel as LibraryAdCPBaseModel
 from pydantic import BaseModel, BeforeValidator, ModelWrapValidatorHandler, model_validator
@@ -75,7 +75,7 @@ class SchemaDependencies(LibraryAdCPBaseModel):
         model = handler(data)
         sent = model.model_fields_set
         refusals = [
-            Refusal((needed,), data, keyword="missing")
+            Refusal((needed,), data, "Field required", "missing")
             for present, required in cls._SCHEMA_DEPENDENCIES.items()
             if present in sent
             for needed in required
@@ -87,26 +87,29 @@ class SchemaDependencies(LibraryAdCPBaseModel):
             if value is not None:
                 required, ruled_out = rules[value]
                 reason = f"not allowed when {field} is {getattr(value, 'value', value)}"
-                refusals = [Refusal((name,), data, reason) for name in ruled_out if name in sent] + refusals
+                refusals = [Refusal((name,), data, reason, "not") for name in ruled_out if name in sent] + refusals
                 if required is not None and getattr(model, required) is None:
-                    refusals.append(Refusal((required,), data, keyword="missing"))
+                    refusals.append(Refusal((required,), data, "Field required", "missing"))
         if refusals:
             raise schema_refusal(cls.__name__, refusals)
         return model
 
 
+RefusalKeyword = Literal["missing", "not"]
+
+
 class Refusal(NamedTuple):
     """One entry of a refusal: where it is, the input, the keyword it reaches ``issues[]`` with, and why.
 
-    ``keyword`` is ``missing`` (pydantic's own required-member error) or a
-    ``SELLER_RAISED_KEYWORDS`` key such as ``not``. ``message`` is the text; ``missing`` without
-    one is pydantic's stock "Field required".
+    ``keyword`` is the vocabulary this builder emits to ``issues[]``: ``missing`` for a required
+    member that is absent, ``not`` (a ``SELLER_RAISED_KEYWORDS`` key) for one that is ruled out.
+    A keyword outside it would be dropped by ``issue_from_pydantic_error``, so the type refuses it.
     """
 
     loc: tuple[str | int, ...]
     input: Any
-    message: str | None = None
-    keyword: str = "not"
+    message: str
+    keyword: RefusalKeyword
 
 
 #: ``(discriminator field, {value: (required companion or None, members the value rules out)})``.
@@ -123,9 +126,7 @@ def schema_refusal(title: str, refusals: Iterable[Refusal]) -> ValidationError:
         title,
         [
             InitErrorDetails(
-                type="missing"
-                if r.keyword == "missing" and r.message is None
-                else PydanticCustomError(r.keyword, "{message}", {"message": r.message}),
+                type=PydanticCustomError(r.keyword, "{message}", {"message": r.message}),
                 loc=r.loc,
                 input=r.input,
             )

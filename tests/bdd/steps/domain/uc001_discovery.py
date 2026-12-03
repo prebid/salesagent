@@ -496,28 +496,26 @@ def when_get_products_buying_mode(ctx: dict, row: str) -> None:
     dispatch_request(ctx, brand={"domain": "acme.com"}, **_BUYING_MODE_ROWS[row])
 
 
-@when("the Buyer Agent sends a wholesale get_products request with brief and catalog but no brand")
-def when_get_products_dependency_and_companion_violations(ctx: dict) -> None:
-    """Send one request that breaks both a dependency and a companion constraint."""
+def _dispatch_catalog_without_brand(ctx: dict, *, buying_mode: str, brief: Any) -> None:
+    """Send a catalog with no brand (a broken dependency) in ``buying_mode``, with ``brief`` as given."""
     dispatch_request(
         ctx,
         **GetProductsRequestFactory.payload(
-            buying_mode="wholesale",
+            buying_mode=buying_mode,
+            brief=brief,
             brand=OMIT,
             catalog={"type": "product", "catalog_id": "gmc-primary"},
         ),
     )
+
+
+@when("the Buyer Agent sends a wholesale get_products request with brief and catalog but no brand")
+def when_get_products_dependency_and_companion_violations(ctx: dict) -> None:
+    """Send one request that breaks both a dependency and a companion constraint."""
+    _dispatch_catalog_without_brand(ctx, buying_mode="wholesale", brief=_BRIEF)
 
 
 @when("the Buyer Agent sends a brief get_products request with catalog but no brand and no brief")
 def when_get_products_missing_brief_and_dependency(ctx: dict) -> None:
     """Send one request that omits both brief mode's companion and the catalog's brand."""
-    dispatch_request(
-        ctx,
-        **GetProductsRequestFactory.payload(
-            buying_mode="brief",
-            brief=OMIT,
-            brand=OMIT,
-            catalog={"type": "product", "catalog_id": "gmc-primary"},
-        ),
-    )
+    _dispatch_catalog_without_brand(ctx, buying_mode="brief", brief=OMIT)

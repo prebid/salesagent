@@ -220,7 +220,9 @@ class ProductMediaBuySupportRequirements(SchemaDependencies, LibraryProductMedia
 
 
 #: The two conditional-feed tokens: the pin's ``allOf[1]`` says that when either is present,
-#: buying_mode must be wholesale.
+#: buying_mode must be wholesale. This enforces the "not brief or refine" half. The other half,
+#: a token with no ``buying_mode`` at all, is accepted: a request without a mode is a pre-v3
+#: request and takes the brief path (#2710 D1, lenient); #2719 judges that mode-less case.
 _WHOLESALE_ONLY = ("if_wholesale_feed_version", "if_pricing_version")
 
 
