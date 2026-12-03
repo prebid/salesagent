@@ -28,7 +28,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -122,7 +122,11 @@ def given_seller_sells_through_gam(
         implementation_config=json.loads(product_settings) if product_settings is not None else None,
         product_formats=json.loads(product_formats) if product_formats is not None else None,
         native_template_id=native_template_id,
-        format_templates={templated_format: format_template_id} if templated_format and format_template_id else None,
+        format_templates=(
+            {templated_format: format_template_id}
+            if templated_format is not None and format_template_id is not None
+            else None
+        ),
     )
 
 
@@ -1253,37 +1257,58 @@ def then_line_items_in_package_order(ctx: dict, datatable: Any) -> None:
     )
 
 
+@then(
+    parsers.parse(
+        'the request is refused on the wire with code "{code}" recovery "{recovery}", '
+        'and its one problem names field "{field}" as "{problem_code}"'
+    )
+)
+def then_refused_with_one_problem(ctx: dict, code: str, recovery: str, field: str, problem_code: str) -> None:
+    """The refusal's code and recovery, and ``details.problems[]`` holding exactly one problem at *field*.
+
+    For a refusal the pre-booking check returns as problems: the envelope names no single
+    field, and each problem names its own (``ErrorProblem.field``) and its code. The whole
+    list is compared, so a second problem, or a different refusal with none, fails it.
+    """
+    result = ctx["result"]
+    result.assert_wire_error(code, recovery=recovery)
+    problems = result.wire_error_details(code).get("problems") or []
+    named = [(problem.get("field"), problem.get("code")) for problem in problems]
+    assert named == [(field, problem_code)], (
+        f"the refusal's problems are {named}, not [{(field, problem_code)}]: {problems}"
+    )
+
+
 @then("Google Ad Manager received one line item, whose creative placeholders are:")
 def then_line_item_placeholders(ctx: dict, datatable: Any) -> None:
     """The one line item the seller sent GAM carries exactly these creative placeholders.
 
-    Columns: ``size`` (``<width>x<height>``) | ``creativeSizeType`` | ``creativeTemplateId``,
-    empty for a placeholder that names no creative template. Compared as a multiset
-    (``_assert_holds_exactly``), so a missing, extra or repeated placeholder fails it and their
-    order does not. A placeholder that states no ``creativeSizeType`` is read as PIXEL, GAM's
-    default for one (Ad Manager API v202602, ``CreativePlaceholder.creativeSizeType``).
-    ``creativeTemplateId`` is compared with its type (``_typed``): GAM's is an ``xsd:long``, so a
-    template id sent as text fails it.
+    Columns, each optional but ``size``: ``size`` (``<width>x<height>``) | ``creativeSizeType`` |
+    ``creativeTemplateId``. Only the columns the table names are compared, each as the seller
+    sent it: an empty cell is a placeholder that does not state the key, and the step supplies
+    no default for one. Compared as a multiset (``_assert_holds_exactly``), so a missing, extra
+    or repeated placeholder fails it and their order does not. ``creativeTemplateId`` is
+    compared with its type (``_typed``): GAM's is an ``xsd:long``, so a template id sent as
+    text fails it.
     """
     line_items = ctx["env"].gam_objects_sent("LineItemService", "createLineItems")
     assert len(line_items) == 1, f"expected GAM to receive one line item; it received {len(line_items)}"
+    rows = table_rows(datatable)
+    readers: dict[str, tuple[Callable[[dict[str, Any]], Any], Callable[[str], Any]]] = {
+        "size": (lambda sent: f"{sent['size']['width']}x{sent['size']['height']}", str),
+        "creativeSizeType": (lambda sent: sent.get("creativeSizeType"), lambda cell: cell or None),
+        "creativeTemplateId": (
+            lambda sent: _typed(sent.get("creativeTemplateId")),
+            lambda cell: _typed(int(cell) if cell else None),
+        ),
+    }
+    columns = [column for column in readers if column in rows[0]]
     sent = [
-        (
-            f"{placeholder['size']['width']}x{placeholder['size']['height']}",
-            placeholder.get("creativeSizeType", "PIXEL"),
-            _typed(placeholder.get("creativeTemplateId")),
-        )
+        tuple(readers[column][0](placeholder) for column in columns)
         for placeholder in line_items[0]["creativePlaceholders"]
     ]
-    expected = [
-        (
-            row["size"],
-            row["creativeSizeType"],
-            _typed(int(row["creativeTemplateId"]) if row["creativeTemplateId"] else None),
-        )
-        for row in table_rows(datatable)
-    ]
-    _assert_holds_exactly(sent, expected, "the line item's creative placeholders")
+    expected = [tuple(readers[column][1](row[column]) for column in columns) for row in rows]
+    _assert_holds_exactly(sent, expected, f"the line item's creative placeholders, as {columns}")
 
 
 @then("Google Ad Manager holds each package's line item, under the line item id the package recorded:")

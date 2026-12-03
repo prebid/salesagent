@@ -112,8 +112,11 @@ def _name_templates_the_configured_network_holds(
     gam = self._configured_network()
     return _settings_naming_templates(
         implementation_config,
-        None if native_template_id is None else str(gam.hold_template(native_template_id)),
-        {format_id: str(gam.hold_template(template_id)) for format_id, template_id in (format_templates or {}).items()},
+        None if native_template_id is None else gam.hold_template(template_id=native_template_id),
+        {
+            format_id: gam.hold_template(template_id=template_id)
+            for format_id, template_id in (format_templates or {}).items()
+        },
     )
 
 

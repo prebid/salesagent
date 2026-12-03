@@ -1,13 +1,12 @@
-"""A GAM product's stored ``native_style_id``, read through its declared type.
+"""A GAM product's stored ``native_style_id``, read through the model that declares it.
 
-A unit test because the subject is a pure function: a stored value in, the creative template
-id the line item is booked with (or pydantic's refusal) out. What a buyer sees of it, the
-booking and the CONFIGURATION_ERROR, is graded in
+A unit test because the subject is a pure function: a stored configuration in, the creative
+template id the line item is booked with (or pydantic's refusal) out. What a buyer sees of
+it, the booking and the CONFIGURATION_ERROR, is graded in
 ``tests/bdd/features/local-gam-seller.feature``.
 
-Every row is read twice, through the adapter's reader (``native_style_id``) and through the
-model field (``GAMImplementationConfig.native_style_id``), so the type the model declares is
-the type the booking reads.
+Read through ``GamBookingSettings``, the model the booking reads a stored configuration
+through and ``GAMImplementationConfig`` extends, so there is one field to test.
 """
 
 from typing import Any
@@ -15,10 +14,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from src.adapters.gam_implementation_config_schema import GAMImplementationConfig, native_style_id
-
-#: The one key ``GAMImplementationConfig`` requires.
-_REQUIRED = {"creative_placeholders": [{"width": 300, "height": 250}]}
+from src.adapters.gam_implementation_config_schema import GamBookingSettings, GAMImplementationConfig
 
 _READ = [
     pytest.param({}, None, id="absent"),
@@ -26,6 +22,7 @@ _READ = [
     pytest.param({"native_style_id": ""}, None, id="empty-string"),
     pytest.param({"native_style_id": "987654"}, 987654, id="digits"),
     pytest.param({"native_style_id": 987654}, 987654, id="json-number"),
+    pytest.param({"native_style_id": 2**63 - 1}, 2**63 - 1, id="largest-xsd-long"),
 ]
 
 _REFUSED = [
@@ -36,6 +33,8 @@ _REFUSED = [
     pytest.param("0", id="zero-digits"),
     pytest.param(0, id="zero"),
     pytest.param(-987654, id="negative"),
+    pytest.param(2**63, id="above-xsd-long"),
+    pytest.param(str(2**63), id="digits-above-xsd-long"),
     pytest.param(987654.0, id="float"),
     pytest.param(False, id="false"),
     pytest.param(True, id="true"),
@@ -45,28 +44,24 @@ _REFUSED = [
 
 
 @pytest.mark.parametrize(("stored_config", "template_id"), _READ)
-def test_the_reader_takes_a_stored_native_style_id_as_the_template_id_or_unset(
+def test_a_stored_native_style_id_is_read_as_the_template_id_or_unset(
     stored_config: dict[str, Any], template_id: int | None
 ):
     """Digits and a JSON number are the same id, held as the integer GAM takes; null and empty are unset."""
-    assert native_style_id(stored_config) == template_id
-
-
-@pytest.mark.parametrize(("stored_config", "template_id"), _READ)
-def test_the_model_field_reads_what_the_reader_reads(stored_config: dict[str, Any], template_id: int | None):
-    """``GAMImplementationConfig.native_style_id`` is declared with the type the reader reads through."""
-    assert GAMImplementationConfig.model_validate({**_REQUIRED, **stored_config}).native_style_id == template_id
+    assert GamBookingSettings.model_validate(stored_config).native_style_id == template_id
 
 
 @pytest.mark.parametrize("stored", _REFUSED)
-def test_the_reader_refuses_a_stored_native_style_id_that_is_no_gam_id(stored: Any):
-    """A value that is neither unset nor a positive id in ASCII digits never becomes a template id, or unset."""
-    with pytest.raises(ValidationError):
-        native_style_id({"native_style_id": stored})
+def test_a_stored_native_style_id_that_is_no_gam_id_is_refused_naming_the_setting(stored: Any):
+    """A value that is neither unset nor a positive ``xsd:long`` in ASCII digits never becomes a template id, or unset."""
+    with pytest.raises(ValidationError) as exc_info:
+        GamBookingSettings.model_validate({"native_style_id": stored})
+
+    assert [error["loc"][0] for error in exc_info.value.errors()] == ["native_style_id"]
 
 
-@pytest.mark.parametrize("stored", _REFUSED)
-def test_the_model_field_refuses_what_the_reader_refuses(stored: Any):
-    """The model refuses the same values, so a config that validates is one the booking can read."""
-    with pytest.raises(ValidationError):
-        GAMImplementationConfig.model_validate({**_REQUIRED, "native_style_id": stored})
+def test_the_config_model_declares_the_settings_the_booking_reads():
+    """``GAMImplementationConfig`` extends the model the booking reads through, so it declares no second field."""
+    assert issubclass(GAMImplementationConfig, GamBookingSettings)
+    assert "native_style_id" not in GAMImplementationConfig.__annotations__
+    assert "custom_targeting_keys" not in GAMImplementationConfig.__annotations__

@@ -7,20 +7,21 @@ for Google Ad Manager orders.
 
 import logging
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NotRequired, TypedDict
 
 from adcp.types.domains.core.format_id import FormatReferenceStructuredObject as LibraryFormatId
 from googleads import ad_manager
 from pydantic import ValidationError
+from rich.markup import escape
 
 from src.adapters.gam.creative_plan import placed_sizes, placeholder_sizes
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
 from src.adapters.gam.utils.error_handler import map_gam_exception
 from src.adapters.gam.utils.formatters import format_datetime_for_gam
 from src.adapters.gam.utils.timeout_handler import timeout
-from src.adapters.gam_implementation_config_schema import native_style_id
+from src.adapters.gam_implementation_config_schema import GamBookingSettings
 from src.core.errors.details import CapabilityRefusalDetails
 from src.core.exceptions import (
     AdCPAdapterError,
@@ -41,30 +42,50 @@ GUARANTEED_LINE_ITEM_TYPES = {"STANDARD", "SPONSORSHIP"}
 NON_GUARANTEED_LINE_ITEM_TYPES = {"NETWORK", "BULK", "PRICE_PRIORITY", "HOUSE"}
 
 
-def read_product_setting[S, T](
-    field: str, read: Callable[[S], T], stored: S, package: MediaPackage, log: Callable[[str], None]
-) -> T:
-    """What *read* makes of *stored*, the *field* of a product's stored configuration, or the misconfiguration it is.
+def read_product_settings(
+    stored_config: Mapping[str, Any], package: MediaPackage, log: Callable[[str], None]
+) -> GamBookingSettings:
+    """The typed settings of a product's stored ``implementation_config``, or the misconfiguration one of them is.
 
     A product's ``implementation_config`` is checked against no schema when it is written, so
-    the read of a field through its declared type is the first code that sees a hand-typed
-    value. One the type refuses (``pydantic.ValidationError``) is a seller misconfiguration,
-    which the buyer cannot fix: CONFIGURATION_ERROR naming the field, terminal, with no
-    ``details`` (``docs/snippets/compliance-error-codes.mdx`` § CONFIGURATION_ERROR @ 3.2.7;
-    ungraded at 3.2.7). What was refused goes to the seller's log with its product and
-    package, and the buyer is told the field alone.
+    this read through ``GamBookingSettings`` is the first code that sees a hand-typed value.
+    One a setting's type refuses (``pydantic.ValidationError``) is a seller misconfiguration,
+    which the buyer cannot fix: CONFIGURATION_ERROR, terminal, with no ``details``
+    (``docs/snippets/compliance-error-codes.mdx`` § CONFIGURATION_ERROR @ 3.2.7; ungraded at
+    3.2.7). ``error.field`` names the first refused setting's key. ``core/error.json`` @ 3.2.7
+    defines ``field`` as the "Field path associated with the error in JSONPath-lite format"
+    and does not say which document the path is in. § CONFIGURATION_ERROR asks for the key in
+    ``error.message``; this seller sends it in ``field`` because no raise site authors a
+    message (``AdServerAdapter._require_config`` does the same for adapter configuration).
+    What was refused goes to the seller's log with its product and package.
     """
     try:
-        return read(stored)
+        return GamBookingSettings.model_validate(stored_config)
     except ValidationError as exc:
+        refused = "; ".join(
+            f"{error['loc'][0]}={error['input']!r} ({error['msg']})" for error in exc.errors(include_url=False)
+        )
         log(
             f"[red]Error: product '{package.product_id}' (package '{package.package_id}') stores a "
-            f"{field} GAM cannot take: {exc}[/red]"
+            f"setting GAM cannot take: {escape(refused)}[/red]"
         )
-        raise AdCPConfigurationError(field=field, internal_detail=exc) from exc
+        raise AdCPConfigurationError(field=str(exc.errors()[0]["loc"][0]), internal_detail=exc) from exc
 
 
-def _gam_placeholder(slot: dict[str, Any]) -> dict[str, Any]:
+class GamCreativePlaceholder(TypedDict):
+    """One GAM ``CreativePlaceholder`` as this seller sends it (Ad Manager API v202602).
+
+    A dict, because Google's SOAP client takes one. A placeholder that states no
+    ``creativeSizeType`` is one a format placed with a creative template of its own.
+    """
+
+    size: dict[str, Any]
+    expectedCreativeCount: int
+    creativeSizeType: NotRequired[str]
+    creativeTemplateId: NotRequired[int]
+
+
+def _gam_placeholder(slot: dict[str, Any]) -> GamCreativePlaceholder:
     """One GAM ``creativePlaceholder`` from a slot in this seller's own vocabulary.
 
     The slot shape -- ``{width, height, expected_creative_count, is_native}`` -- is what
@@ -111,7 +132,7 @@ def _legacy_format_placeholder(
     impl_config: dict[str, Any],
     tenant_id: str | None,
     log: Callable[[str], None],
-) -> dict[str, Any]:
+) -> GamCreativePlaceholder:
     """The GAM placeholder for one of a package's deprecated ``format_ids``, read off the format it resolves to."""
     from src.core.format_resolver import format_display as spell_format
     from src.core.format_resolver import format_id_identity, get_format
@@ -301,10 +322,10 @@ def _format_id_dimensions(
 
 
 def _fit_to_creatives(
-    creative_placeholders: list[dict[str, Any]],
+    creative_placeholders: list[GamCreativePlaceholder],
     creatives: Sequence[CreativeToTraffic],
     log: Callable[[str], None],
-) -> list[dict[str, Any]]:
+) -> list[GamCreativePlaceholder]:
     """The placeholders narrowed to the sizes the package's creatives are planned at; built from theirs when there are none.
 
     The creatives are the carriers core read for the package, and the matching is the plan's
@@ -333,18 +354,20 @@ def _fit_to_creatives(
     return filtered
 
 
-def _naming_native_template(placeholders: list[dict[str, Any]], template_id: int | None) -> list[dict[str, Any]]:
+def _naming_native_template(
+    placeholders: list[GamCreativePlaceholder], template_id: int | None
+) -> list[GamCreativePlaceholder]:
     """*placeholders*, each one typed NATIVE naming *template_id* as its creative template.
 
     Only a placeholder typed NATIVE takes it (``GAMOrdersManager.line_item_placeholders``
-    cites why). A format that names a template of its own is placed with that template and no
-    size type (``_legacy_format_placeholder``), so it keeps its own, and a PIXEL placeholder
-    names none. With no *template_id* the placeholders are returned as they are.
+    cites why), and one that already names a template keeps its own: the product's id is
+    written first, under the placeholder's keys. A PIXEL placeholder names none. With no
+    *template_id* the placeholders are returned as they are.
     """
     if template_id is None:
         return placeholders
     return [
-        {**placeholder, "creativeTemplateId": template_id}
+        {"creativeTemplateId": template_id, **placeholder}
         if placeholder.get("creativeSizeType") == "NATIVE"
         else placeholder
         for placeholder in placeholders
@@ -698,7 +721,7 @@ class GAMOrdersManager:
         *,
         tenant_id: str | None,
         log: Callable[[str], None],
-    ) -> list[dict[str, Any]]:
+    ) -> list[GamCreativePlaceholder]:
         """The ``creativePlaceholders`` the line item for *package* is created with.
 
         The one computation: ``create_line_items`` writes them, and
@@ -709,8 +732,8 @@ class GAMOrdersManager:
         a stored creative.
 
         A placeholder typed NATIVE names the product's ``native_style_id`` as its creative
-        template. The field is read here, through its declared type
-        (``gam_implementation_config_schema.native_style_id``), for every package whatever its
+        template. The field is read here, through the model that declares it
+        (``read_product_settings``), for every package whatever its
         product sells, so a value the type refuses is refused by the pre-booking check, before
         anything is written to GAM. GAM facts are Ad Manager API v202602 (googleads 49.0.0
         defaults to it):
@@ -761,9 +784,9 @@ class GAMOrdersManager:
         # either arm; what differs is the input, and on this arm it is the kind the seller
         # recorded rather than a substring of a format's name.
         self._refuse_unsupported_declared_families(package, impl_config, log)
-        template_id = read_product_setting("native_style_id", native_style_id, impl_config, package, log)
+        template_id = read_product_settings(impl_config, package, log).native_style_id
 
-        creative_placeholders: list[dict[str, Any]] = [
+        creative_placeholders: list[GamCreativePlaceholder] = [
             _gam_placeholder(slot) for slot in declared_gam_slots(package.formats_to_provide or ())
         ]
         if creative_placeholders:

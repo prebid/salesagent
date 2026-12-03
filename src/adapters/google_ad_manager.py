@@ -46,7 +46,7 @@ from src.adapters.gam.managers import (
 from src.adapters.gam.managers.orders import (
     GUARANTEED_LINE_ITEM_TYPES,
     NON_GUARANTEED_LINE_ITEM_TYPES,
-    read_product_setting,
+    read_product_settings,
 )
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
 from src.adapters.gam_data_freshness import GAMDataFreshnessValidator
@@ -364,12 +364,13 @@ class GoogleAdManager(AdServerAdapter):
         product setting GAM cannot take) it raises, and core treats that raise as a refusal
         before booking.
 
-        A buy the base checks already refuse keeps their answer. Of such a buy, only the
-        packages that name creatives are computed, to add those creatives' problems: a package
-        that names none has no problem to add, and what its placeholders would raise does not
-        replace the base problems.
+        One precedence holds for every package: a buy the base checks refuse is answered with
+        their problems, and nothing more is computed for it. Those problems are the buyer's to
+        correct in the request, and the corrected request is checked in full.
         """
-        problems = super().validate_media_buy_request(
+        from src.core.database.repositories.uow import ProductUoW
+
+        base_problems = super().validate_media_buy_request(
             request,
             packages,
             start_time,
@@ -377,18 +378,19 @@ class GoogleAdManager(AdServerAdapter):
             package_pricing_info,
             creatives_by_package=creatives_by_package,
         )
-        checked = [package for package in packages if not problems or creatives_by_package.get(package.package_id)]
-        from src.core.database.repositories.uow import ProductUoW
+        if base_problems:
+            return base_problems
+        problems: list[ErrorProblem] = []
 
         # Read and closed before the placeholders are computed: the computation opens a
         # session of its own, which would close one still open here.
         with ProductUoW(self.tenant_id) as uow:
             assert uow.products is not None
             impl_configs = {}
-            for package in checked:
+            for package in packages:
                 product = uow.products.get_by_id(package.product_id) if package.product_id else None
                 impl_configs[package.package_id] = dict((product.implementation_config if product else None) or {})
-        for package in checked:
+        for package in packages:
             creatives = creatives_by_package.get(package.package_id, ())
             placeholders = self.orders_manager.line_item_placeholders(
                 package, impl_configs[package.package_id], creatives, tenant_id=self.tenant_id, log=self.log
@@ -581,25 +583,20 @@ class GoogleAdManager(AdServerAdapter):
                 self.log(f"[red]Error: {error_msg}[/red]")
                 raise AdCPProductUnavailableError()
 
-            # A product's custom targeting is the seller's configuration: one GAM cannot take
-            # is CONFIGURATION_ERROR, which the buyer cannot fix (enums/error-code.json at the
-            # pinned spec), refused here so it precedes the approval branch and every GAM write
-            product_custom_targeting[package.package_id] = read_product_setting(
-                "custom_targeting_keys",
-                CustomTargeting.from_stored,
-                product_impl_config.get("custom_targeting_keys") or {},
-                package,
-                self.log,
-            )
+            # Read here because the line item's targeting is built here. The pre-booking
+            # check has already read the same settings for this package
+            # (``line_item_placeholders``), so a value GAM cannot take was refused there.
+            product_custom_targeting[package.package_id] = read_product_settings(
+                product_impl_config, package, self.log
+            ).custom_targeting_keys
 
         # Validate targeting from MediaPackage objects (targeting_overlay is populated from request)
-        unsupported_features = []
-        for package in packages:
-            if package.targeting_overlay:
-                features = self._validate_targeting(package.targeting_overlay)
-                if features:
-                    unsupported_features.extend(features)
-
+        unsupported_features = [
+            feature
+            for package in packages
+            if package.targeting_overlay
+            for feature in self._validate_targeting(package.targeting_overlay) or ()
+        ]
         if unsupported_features:
             error_msg = f"Unsupported targeting features: {', '.join(unsupported_features)}"
             self.log(f"[red]Error: {error_msg}[/red]")

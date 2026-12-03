@@ -128,15 +128,17 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     When the Buyer Agent sends the create_media_buy request
     Then the response should succeed
     And Google Ad Manager received one line item, whose creative placeholders are:
-      | size | creativeSizeType | creativeTemplateId |
-      | 1x1  | PIXEL            | 12345678           |
+      | size | creativeTemplateId |
+      | 1x1  | 12345678           |
 
   # A creative template id is an integer (CreativePlaceholder.creativeTemplateId is xsd:long,
   # Ad Manager API v202602), so a native_style_id that is not one is the seller's
   # misconfiguration, which the buyer cannot fix: CONFIGURATION_ERROR, terminal, and the
   # operation fails (docs/snippets/compliance-error-codes.mdx § CONFIGURATION_ERROR @ 3.2.7,
-  # "Wire placement"). The seller refuses before it writes anything to GAM. Ungraded at 3.2.7:
-  # no storyboard under dist/compliance/3.2.7/ grades a seller emitting it.
+  # "Wire placement"). error.field names the stored setting: core/error.json @ 3.2.7 defines
+  # field as the "Field path associated with the error in JSONPath-lite format" and does not
+  # say which document the path is in. The seller refuses before it writes anything to GAM.
+  # Ungraded at 3.2.7: no storyboard under dist/compliance/3.2.7/ grades a seller emitting it.
   @T-UC-002-local-gam-native-template-refused @extension
   Scenario: A product whose native_style_id is not a GAM id refuses the buy, and nothing is written to GAM
     Given a valid create_media_buy request
@@ -161,5 +163,51 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     Then the response status should be "submitted"
     When the seller approves the media buy
     Then the seller's approval fails with error code "CONFIGURATION_ERROR" naming field "native_style_id"
+    And the media buy still awaits approval
+    And Google Ad Manager received no order and no line item
+
+  # One precedence in the pre-booking check: a buy the base checks refuse is answered with
+  # their problems, whatever its product stores and whether or not it names creatives. GAM
+  # sells no CPCV, which the buyer can correct (VALIDATION_ERROR, correctable, naming the
+  # pricing option); the product's native_style_id is read once a request passes those checks.
+  @T-UC-002-local-gam-base-problems-precede-setting-refusal @extension
+  Scenario: A buy on a pricing model GAM does not sell is told so, also when its product stores a setting GAM cannot take
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller's guaranteed products have pricing options:
+      | product_id | pricing_option_id | pricing_model | fixed_price | floor_price |
+      | prod_a     | cpcv_usd_fixed    | cpcv          | 0.05        |             |
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product settings '{"native_style_id": "abc"}'
+    And the buyer's packages, over a 14-day flight, are:
+      | product_id | pricing_option_id | budget | bid_price |
+      | prod_a     | cpcv_usd_fixed    | 600    |           |
+    When the Buyer Agent sends the create_media_buy request
+    Then the request is refused on the wire with code "VALIDATION_ERROR" recovery "correctable", and its one problem names field "packages[0].pricing_option_id" as "UNSUPPORTED_FEATURE"
+    And no media buy is persisted for the tenant
+    And Google Ad Manager received no order and no line item
+
+  # custom_targeting_keys is read through the same model as native_style_id, so a stored value
+  # that is none of its three formats is the same refusal at the same point: before booking,
+  # naming the setting (the citations of @T-UC-002-local-gam-native-template-refused apply).
+  @T-UC-002-local-gam-custom-targeting-refused @extension
+  Scenario: A product whose custom_targeting_keys GAM cannot take refuses the buy, and nothing is written to GAM
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product settings '{"custom_targeting_keys": {"groups": "not-a-list"}}'
+    When the Buyer Agent sends the create_media_buy request
+    Then the request is refused on the wire with code "CONFIGURATION_ERROR" recovery "terminal" naming field "custom_targeting_keys"
+    And no media buy is persisted for the tenant
+    And Google Ad Manager received no order and no line item
+
+  @T-UC-002-local-gam-custom-targeting-refused-on-approval @extension
+  Scenario: A held buy on a product whose custom_targeting_keys GAM cannot take is refused at the seller's approval, and the buy still awaits approval
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product settings '{"custom_targeting_keys": {"groups": "not-a-list"}}'
+    And the tenant requires manual approval
+    When the Buyer Agent sends the create_media_buy request
+    Then the response status should be "submitted"
+    When the seller approves the media buy
+    Then the seller's approval fails with error code "CONFIGURATION_ERROR" naming field "custom_targeting_keys"
     And the media buy still awaits approval
     And Google Ad Manager received no order and no line item

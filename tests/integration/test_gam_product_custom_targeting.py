@@ -1,8 +1,9 @@
 """A GAM product's custom targeting reaches the line item in the shape GAM accepts (#1034).
 
 ``implementation_config.custom_targeting_keys`` is internal and never crosses the AdCP wire,
-so no BDD scenario or storyboard can see it: the only observable is what the adapter sends
-GAM. These tests drive the real adapter against a real database, with only the GAM client
+so no BDD scenario or storyboard can see what a valid one books: the only observable is what
+the adapter sends GAM. (The refusal of one GAM cannot take does reach the buyer, and
+``tests/bdd/features/local-gam-seller.feature`` grades it on the wire.) These tests drive the real adapter against a real database, with only the GAM client
 stood in, and read ``customTargeting`` off the line item handed to ``createLineItems``.
 
 GAM allows a custom targeting tree three levels deep, with an OR at the top: an OR set of

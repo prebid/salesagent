@@ -7,7 +7,7 @@ Based on analysis of Prebid Line Item Manager patterns.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -243,22 +243,56 @@ def _stored_template_id(stored: object) -> object:
 #: ``native_style_id`` as a product row stores it: unset (``None`` or an empty string), or the id
 #: of a GAM creative template, written in ASCII digits or as a JSON number. Held as the positive
 #: integer GAM takes: ``CreativePlaceholder.creativeTemplateId`` is ``xsd:long`` (Ad Manager API
-#: v202602). The field and its reader both name this type, so they cannot differ.
-NativeStyleId = Annotated[Annotated[StrictInt, Field(gt=0)] | None, BeforeValidator(_stored_template_id)]
-
-_NATIVE_STYLE_ID: TypeAdapter[int | None] = TypeAdapter(NativeStyleId)
+#: v202602), so an id above 2**63 - 1 is refused.
+NativeStyleId = Annotated[Annotated[StrictInt, Field(gt=0, le=2**63 - 1)] | None, BeforeValidator(_stored_template_id)]
 
 
-def native_style_id(stored_config: Mapping[str, Any]) -> int | None:
-    """The ``native_style_id`` of a product's stored ``implementation_config``, read through its declared type.
+class GamBookingSettings(BaseModel):
+    """The typed settings of a product's stored ``implementation_config`` that the booking reads.
 
-    ``None`` is unset. A value outside the type raises ``pydantic.ValidationError``, as
-    ``CustomTargeting.from_stored`` does for ``custom_targeting_keys``.
+    A stored configuration is checked against no schema when it is written, and the booking
+    reads the rest of it key by key. These settings it reads through this model
+    (``GamBookingSettings.model_validate(stored_config)``), which ``GAMImplementationConfig``
+    extends, so the declared field and the booking cannot differ. Other stored keys are
+    ignored here. A value a field refuses raises ``pydantic.ValidationError`` whose first
+    location element is the setting's key.
     """
-    return _NATIVE_STYLE_ID.validate_python(stored_config.get("native_style_id"))
+
+    # Custom targeting template
+    custom_targeting_keys: CustomTargeting = Field(
+        default_factory=CustomTargeting,
+        description=(
+            "Custom targeting every line item must match, ANDed with the buyer's. Stored in the "
+            "groups format the targeting widget saves, or the older legacy or include/exclude format. "
+            "An absent key or null is no custom targeting"
+        ),
+    )
+
+    # Native ad settings
+    native_style_id: NativeStyleId = Field(
+        None,
+        description=(
+            "Id of the GAM creative template this product's native line item placeholders name: booked as "
+            "CreativePlaceholder.creativeTemplateId on each placeholder typed NATIVE. A creative template's "
+            "id, not the id of a native style"
+        ),
+    )
+
+    @field_validator("custom_targeting_keys", mode="before")
+    @classmethod
+    def read_stored_custom_targeting(cls, stored: object) -> CustomTargeting:
+        """Stored rows keep their format; all three are read into the model, and null is no custom targeting."""
+        if stored is None:
+            return CustomTargeting()
+        return stored if isinstance(stored, CustomTargeting) else CustomTargeting.from_stored(stored)
+
+    @field_serializer("custom_targeting_keys")
+    def write_stored_custom_targeting(self, custom_targeting: CustomTargeting) -> dict[str, Any]:
+        """Written in the groups format, so a dumped config reads back as the same config."""
+        return custom_targeting.to_stored()
 
 
-class GAMImplementationConfig(BaseModel):
+class GAMImplementationConfig(GamBookingSettings):
     """
     Complete configuration for creating GAM line items.
     This config is stored in the products table implementation_config field.
@@ -327,25 +361,6 @@ class GAMImplementationConfig(BaseModel):
     allow_overbook: bool = Field(False, description="Allow overbooking of inventory")
     skip_inventory_check: bool = Field(False, description="Skip inventory availability check")
 
-    # Custom targeting template
-    custom_targeting_keys: CustomTargeting = Field(
-        default_factory=CustomTargeting,
-        description=(
-            "Custom targeting every line item must match, ANDed with the buyer's. Stored in the "
-            "groups format the targeting widget saves, or the older legacy or include/exclude format"
-        ),
-    )
-
-    # Native ad settings
-    native_style_id: NativeStyleId = Field(
-        None,
-        description=(
-            "Id of the GAM creative template this product's native line item placeholders name: booked as "
-            "CreativePlaceholder.creativeTemplateId on each placeholder typed NATIVE. A creative template's "
-            "id, not the id of a native style"
-        ),
-    )
-
     # Creative-level placement targeting
     placement_targeting: list[PlacementTargeting] = Field(
         default_factory=list,
@@ -357,17 +372,6 @@ class GAMImplementationConfig(BaseModel):
         "manual",
         description="Automation mode for non-guaranteed line item types: 'automatic' (instant activation), 'confirmation_required' (human approval then auto-activation), 'manual' (human handles all steps)",
     )
-
-    @field_validator("custom_targeting_keys", mode="before")
-    @classmethod
-    def read_stored_custom_targeting(cls, stored: object) -> CustomTargeting:
-        """Stored rows keep their format; all three are read into the model."""
-        return stored if isinstance(stored, CustomTargeting) else CustomTargeting.from_stored(stored)
-
-    @field_serializer("custom_targeting_keys")
-    def write_stored_custom_targeting(self, custom_targeting: CustomTargeting) -> dict[str, Any]:
-        """Written in the groups format, so a dumped config reads back as the same config."""
-        return custom_targeting.to_stored()
 
     @field_validator("line_item_type")
     def validate_line_item_type(cls, v):
