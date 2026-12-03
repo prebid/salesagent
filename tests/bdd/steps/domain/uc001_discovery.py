@@ -300,24 +300,13 @@ def when_get_products_with_brief(ctx: dict) -> None:
     dispatch_request(ctx, **request)
 
 
-#: One request per buying mode, each valid for that mode at the pinned 3.2.7
-#: (media-buy/get-products-request.json: ``brief`` is required in brief mode and must be
-#: absent in wholesale and refine; ``refine`` carries the change requests).
-_BUYING_MODE_REQUESTS: dict[str, Callable[[str], dict[str, Any]]] = {
-    "brief": lambda brief: {"buying_mode": "brief", "brief": brief},
-    "wholesale": lambda brief: {"buying_mode": "wholesale", "brand": {"domain": "acme.com"}},
-    "refine": lambda brief: {
-        "buying_mode": "refine",
-        "brand": {"domain": "acme.com"},
-        "refine": [REFINE_ENTRY],
-    },
-}
-
-
 @when(parsers.parse("the Buyer Agent sends a get_products request in {buying_mode} buying mode"))
 def when_get_products_in_buying_mode(ctx: dict, buying_mode: str) -> None:
     """Dispatch get_products in the named buying mode through the current transport."""
-    dispatch_request(ctx, **_BUYING_MODE_REQUESTS[buying_mode](ctx["env"].scripted_brief(_BRIEF)))
+    request = _BUYING_MODE_PAYLOADS[f"{buying_mode}_mode"].copy()
+    if buying_mode == "brief":
+        request["brief"] = ctx["env"].scripted_brief(_BRIEF)
+    dispatch_request(ctx, **request)
 
 
 # ── Catalog-driven discovery (#2710 item 8) ─────────────────────────
@@ -491,60 +480,92 @@ def when_get_products_catalog_brand_boundary(ctx: dict, boundary_point: str) -> 
 #
 # get-products-request.json at the pinned 3.2.7 types ``buying_mode`` as the enum brief /
 # wholesale / refine. A request without it keeps the pre-v3 default to brief (#2710 D1).
-# Every row also sends a brand, the search criterion the seller's own check wants when a
-# mode sends no brief.
+# Each token owns its complete request, including deliberate omissions of brand or brief.
 
 _BRAND = {"brand": _BRAND_REF}
 
-#: The whole payload each row sends, by the wording of its When. An absent key is unset and
-#: ``None`` is a JSON null, on every transport.
-_BUYING_MODE_ROWS: dict[str, dict[str, Any]] = {
-    "buying_mode=auction, brief present": {**_BRAND, "buying_mode": "auction", "brief": _BRIEF},
-    # ext-d: the companion rules, written in get-products-request.json's field descriptions.
-    "buying_mode=brief, no brief field": {**_BRAND, "buying_mode": "brief"},
-    "buying_mode=wholesale, brief present": {**_BRAND, "buying_mode": "wholesale", "brief": _BRIEF},
-    "buying_mode=wholesale, brief null": {**_BRAND, "buying_mode": "wholesale", "brief": None},
-    "buying_mode=wholesale, refine present": {**_BRAND, "buying_mode": "wholesale", "refine": [REFINE_ENTRY]},
-    "buying_mode=refine, brief present, no refine array": {**_BRAND, "buying_mode": "refine", "brief": _BRIEF},
-    "buying_mode=brief, brief present, if_wholesale_feed_version present": {
+
+#: Whole request payloads, declared once per partition token. An absent key stays absent;
+#: None is an explicit JSON null on every transport.
+_BUYING_MODE_PAYLOADS: dict[str, dict[str, Any]] = {
+    "brief_mode": {**_BRAND, "buying_mode": "brief", "brief": _BRIEF},
+    "wholesale_mode": {**_BRAND, "buying_mode": "wholesale"},
+    "refine_mode": {**_BRAND, "buying_mode": "refine", "refine": [REFINE_ENTRY]},
+    "refine_mode_without_search_criterion": {"buying_mode": "refine", "refine": [REFINE_ENTRY]},
+    "pre_v3_default": {**_BRAND, "brief": _BRIEF},
+    "pre_v3_default_with_refine": {**_BRAND, "refine": [REFINE_ENTRY]},
+    "unknown_value": {**_BRAND, "buying_mode": "auction", "brief": _BRIEF},
+    "brief_mode_missing_brief": {**_BRAND, "buying_mode": "brief"},
+    "brief_mode_with_refine": {**_BRAND, "buying_mode": "brief", "brief": _BRIEF, "refine": [REFINE_ENTRY]},
+    "wholesale_with_brief": {**_BRAND, "buying_mode": "wholesale", "brief": _BRIEF},
+    "wholesale_with_null_brief": {**_BRAND, "buying_mode": "wholesale", "brief": None},
+    "wholesale_with_refine": {**_BRAND, "buying_mode": "wholesale", "refine": [REFINE_ENTRY]},
+    "refine_mode_missing_refine": {**_BRAND, "buying_mode": "refine"},
+    "refine_mode_with_brief_missing_refine": {**_BRAND, "buying_mode": "refine", "brief": _BRIEF},
+    "brief_mode_with_feed_version": {
         **_BRAND,
         "buying_mode": "brief",
         "brief": _BRIEF,
         "if_wholesale_feed_version": "feed-v1",
     },
-    "buying_mode=brief, brief present, if_pricing_version present": {
+    "refine_mode_empty_refine": {**_BRAND, "buying_mode": "refine", "refine": []},
+    "refine_mode_with_brief": {**_BRAND, "buying_mode": "refine", "brief": _BRIEF, "refine": [REFINE_ENTRY]},
+    "brief_mode_with_pricing_version": {
         **_BRAND,
         "buying_mode": "brief",
         "brief": _BRIEF,
         "if_pricing_version": "pricing-v1",
     },
-    "buying_mode=refine, no refine array": {**_BRAND, "buying_mode": "refine"},
-    "buying_mode=refine, brief present, refine present": {
-        **_BRAND,
-        "buying_mode": "refine",
-        "brief": _BRIEF,
-        "refine": [REFINE_ENTRY],
-    },
-    "buying_mode=brief, brief present, refine present": {
-        **_BRAND,
-        "buying_mode": "brief",
-        "brief": _BRIEF,
-        "refine": [REFINE_ENTRY],
-    },
-    # A request without a mode is judged as brief, so it may not carry what only another mode admits.
-    "buying_mode absent, refine present": {**_BRAND, "refine": [REFINE_ENTRY]},
-    "buying_mode absent, if_wholesale_feed_version present": {**_BRAND, "if_wholesale_feed_version": "feed-v1"},
-    # A dependency (catalog needs brand) and a companion rule broken by one request.
-    "buying_mode=wholesale, brief present, catalog present, no brand": {
+    "pre_v3_default_with_feed_version": {**_BRAND, "if_wholesale_feed_version": "feed-v1"},
+    "wholesale_with_brief_and_catalog_without_brand": {
         "buying_mode": "wholesale",
         "brief": _BRIEF,
         "catalog": _CATALOG_REF,
     },
-    "buying_mode=brief, no brief field, catalog present, no brand": {"buying_mode": "brief", "catalog": _CATALOG_REF},
+    "brief_without_brief_with_catalog_without_brand": {"buying_mode": "brief", "catalog": _CATALOG_REF},
 }
 
 
-@when(parsers.re(r"the Buyer Agent sends a get_products request with (?P<row>buying_mode.+)$"))
+#: Ext-d and boundary wordings mapped to the token of the exact request they send.
+_BUYING_MODE_ROWS: dict[str, str] = {
+    "buying_mode='refine' without brief, brand or filters": "refine_mode_without_search_criterion",
+    "buying_mode=brief, no brief field": "brief_mode_missing_brief",
+    "buying_mode=wholesale, brief present": "wholesale_with_brief",
+    "buying_mode=wholesale, brief null": "wholesale_with_null_brief",
+    "buying_mode=wholesale, refine present": "wholesale_with_refine",
+    "buying_mode=refine, brief present, no refine array": "refine_mode_with_brief_missing_refine",
+    "buying_mode=brief, brief present, if_wholesale_feed_version present": "brief_mode_with_feed_version",
+    "buying_mode=refine, no refine array": "refine_mode_missing_refine",
+    "buying_mode=refine, brief present, refine present": "refine_mode_with_brief",
+    "buying_mode=brief, brief present, refine present": "brief_mode_with_refine",
+    "buying_mode='brief' with brief present (valid brief mode)": "brief_mode",
+    "buying_mode='wholesale' with no brief, no refine (valid wholesale mode)": "wholesale_mode",
+    "buying_mode='refine' with refine=[1 entry] (valid refine mode, minItems boundary)": "refine_mode",
+    "buying_mode absent, pre-v3 client (defaulted to brief)": "pre_v3_default",
+    "buying_mode='auction' (unknown enum value)": "unknown_value",
+    "buying_mode='brief', brief absent (required companion missing)": "brief_mode_missing_brief",
+    "buying_mode='brief', refine present (prohibited companion present)": "brief_mode_with_refine",
+    "buying_mode='wholesale', brief present (prohibited companion present)": "wholesale_with_brief",
+    "buying_mode='wholesale', refine present (prohibited companion present)": "wholesale_with_refine",
+    "buying_mode='refine', refine absent (required companion missing)": "refine_mode_missing_refine",
+    "buying_mode='refine', refine=[] (minItems:1 boundary violation)": "refine_mode_empty_refine",
+    "buying_mode='refine', brief present (prohibited companion present)": "refine_mode_with_brief",
+    "buying_mode=brief, brief present, if_pricing_version present": "brief_mode_with_pricing_version",
+    "buying_mode absent, refine present": "pre_v3_default_with_refine",
+    "buying_mode absent, if_wholesale_feed_version present": "pre_v3_default_with_feed_version",
+    "buying_mode=wholesale, brief present, catalog present, no brand": "wholesale_with_brief_and_catalog_without_brand",
+    "buying_mode=brief, no brief field, catalog present, no brand": "brief_without_brief_with_catalog_without_brand",
+}
+
+
+_PARTITION_WORDING = "buying_mode configuration "
+
+
+@when(parsers.re(r"the Buyer Agent sends a get_products request (?:with |at boundary )(?P<row>buying_mode.+)$"))
 def when_get_products_buying_mode(ctx: dict, row: str) -> None:
-    """Dispatch get_products with exactly the payload the row names."""
-    dispatch_request(ctx, **_BUYING_MODE_ROWS[row])
+    """Dispatch exactly the payload named by the partition, boundary or companion row."""
+    token = row.removeprefix(_PARTITION_WORDING) if row.startswith(_PARTITION_WORDING) else _BUYING_MODE_ROWS[row]
+    request = _BUYING_MODE_PAYLOADS[token]
+    if token == "refine_mode_without_search_criterion":
+        assert not {"brief", "brand", "filters"} & request.keys(), request
+    dispatch_request(ctx, **request)

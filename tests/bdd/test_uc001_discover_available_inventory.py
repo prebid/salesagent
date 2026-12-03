@@ -143,11 +143,6 @@ def test_untyped_fault_leaks_nothing() -> None:
 # /properties/buying_mode at the pinned 3.2.7; no storyboard grades the enum.
 
 
-@scenario(FEATURE, "buying_mode outside the pinned enum is refused")
-def test_buying_mode_outside_enum_refused() -> None:
-    """A mode the pinned enum does not list is refused with INVALID_REQUEST naming buying_mode."""
-
-
 @scenario(FEATURE, "Extension *d - buying mode constraint violation - <violation>")
 def test_buying_mode_companion_violations() -> None:
     """Each broken companion rule is refused with INVALID_REQUEST naming the companion."""
@@ -166,6 +161,16 @@ def test_missing_mode_companion_and_dependency() -> None:
 @scenario(FEATURE, "A missing refine and a forbidden brief are reported together")
 def test_missing_refine_and_forbidden_brief() -> None:
     """The wire issues include refine mode's missing companion and its forbidden brief."""
+
+
+@scenario(FEATURE, "buying_mode partition validation - <partition>")
+def test_buying_mode_partitions() -> None:
+    """brief and wholesale are served, refine is refused as unsupported, and the rest by schema."""
+
+
+@scenario(FEATURE, "buying_mode boundary validation - <boundary_point>")
+def test_buying_mode_boundaries() -> None:
+    """The enum, companion and minItems boundaries of buying_mode."""
 
 
 @scenario(FEATURE, "BR-RULE-079 INV-6 holds - pre-v3 client without buying_mode defaults to brief")
