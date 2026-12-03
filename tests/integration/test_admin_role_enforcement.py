@@ -13,6 +13,7 @@ from typing import Any, NamedTuple
 
 import pytest
 
+from src.admin.utils.helpers import TenantAccessCheck, access_checks
 from src.core.database.models import (
     AdapterConfig,
     Principal,
@@ -221,11 +222,15 @@ def test_an_admin_may_use_an_admin_only_route(rbac_tenant, test_admin_app, endpo
 
 
 def test_the_table_lists_exactly_the_admin_only_routes(test_admin_app):
-    """One list: every endpoint tagged require_tenant_access(role=UserRole.ADMIN) has a row, and only those."""
+    """One list: every endpoint whose view checks require_tenant_access(role=UserRole.ADMIN) has a row, and only those.
+
+    The role is read from the check the decorator records and enforces, so the rows that the
+    requests above refuse are the routes that the route reference shows as admin-only.
+    """
     tagged = {
         endpoint
         for endpoint, view in test_admin_app.view_functions.items()
-        if getattr(view, "tenant_access_role", None) == UserRole.ADMIN
+        if TenantAccessCheck(role=UserRole.ADMIN) in access_checks(view)
     }
     assert set(ADMIN_ONLY_ROUTES) == tagged
 

@@ -26,14 +26,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea  # v4.39.4
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
         with:
           languages: python
           config-file: .github/codeql/codeql-config.yml
 
-      - uses: github/codeql-action/autobuild@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea  # v4.39.4
+      - uses: github/codeql-action/autobuild@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
 
       # Gating mode (PR 6 of #1234 / D10 Path C). Findings block PR merges.
-      - uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea  # v4.39.4
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
         with:
           category: "/language:python"
