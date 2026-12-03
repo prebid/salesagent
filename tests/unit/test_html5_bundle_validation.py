@@ -1,5 +1,6 @@
 """Pure ZIP validation: resource budgets precede any member decompression."""
 
+import struct
 import zipfile
 
 import pytest
@@ -47,3 +48,11 @@ def test_damaged_compressed_member_is_unusable(compression):
 )
 def test_archive_exactly_at_budget_is_accepted(bundle):
     assert _is_intact_zip(bundle)
+
+
+def test_invalid_utf8_directory_filename_is_unusable():
+    bundle = bytearray(html5_zip_bundle())
+    central = bundle.index(b"PK\x01\x02")
+    struct.pack_into("<H", bundle, central + 8, 0x800)
+    bundle[central + 46] = 0xFF
+    assert not _is_intact_zip(bytes(bundle))

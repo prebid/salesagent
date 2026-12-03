@@ -679,7 +679,7 @@ def _is_intact_zip(content: bytes) -> bool:
                     while stream.read(64 * 1024):
                         pass
             return True
-    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError):
+    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError, UnicodeDecodeError):
         return False
 
 
