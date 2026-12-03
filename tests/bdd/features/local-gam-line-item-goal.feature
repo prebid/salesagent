@@ -58,7 +58,8 @@ Feature: A Google Ad Manager seller books each package's own volume, type, prior
       | prod_b     | cpm_usd_standard  | 420    |           |
     When the Buyer Agent sends the create_media_buy request
     Then the response should succeed
-    And Google Ad Manager received these line items, in package order:
+    # Match each package's recorded line item; GAM readback order is not request order.
+    And Google Ad Manager holds each package's line item, under the line item id the package recorded:
       | lineItemType | priority | costType | costPerUnitMicros | goalType | unitType    | units |
       | STANDARD     | 8        | CPM      | 20000000          | LIFETIME | IMPRESSIONS | 30000 |
       | STANDARD     | 8        | CPM      | 12000000          | LIFETIME | IMPRESSIONS | 35000 |
