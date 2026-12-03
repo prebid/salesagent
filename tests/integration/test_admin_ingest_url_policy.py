@@ -69,6 +69,10 @@ METADATA_URL = "https://169.254.169.254/agent"
 # and the scheme is checked before any resolution, so it needs no network.
 INSECURE_PUBLIC_URL = "http://signals.example.com/agent"
 
+# A URL ``urllib.parse`` cannot parse (``ValueError: Invalid IPv6 URL``). It must reach the
+# same refusal as any other blocked destination, not escape as an unhandled error (GH #2706).
+MALFORMED_URL = "https://[::1/agent"
+
 # The reason the operator must NOT be handed back. Any of these appearing in a
 # response body would be the leak point 6 forbids.
 LEAKED_FRAGMENTS = ("169.254.169.254", "reserved", "resolve", "metadata")
@@ -175,7 +179,7 @@ def create_agent_through_the_add_form(client, env, monkeypatch) -> SignalsAgent:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("url", [METADATA_URL, INSECURE_PUBLIC_URL])
+@pytest.mark.parametrize("url", [METADATA_URL, INSECURE_PUBLIC_URL, MALFORMED_URL])
 def test_signals_agent_add_refuses_and_stores_nothing(
     url, authenticated_admin_client, seeded_tenant, monkeypatch, caplog
 ):
@@ -263,8 +267,22 @@ def test_signals_agent_test_connection_refuses_a_stored_url_without_connecting(
     assert response.get_json() == refused("Agent URL")
 
 
+@pytest.mark.parametrize(
+    "url, seam_record_matches, logged_url",
+    [
+        # The metadata reason comes from the SDK's resolver, so only the address is pinned.
+        (METADATA_URL, lambda message: "169.254.169.254" in message, "https://169.254.169.254/..."),
+        # Fixed text, matched exactly: proves the unparsable input is not echoed (GH #2706).
+        (
+            MALFORMED_URL,
+            lambda message: message == "Outbound request refused: URL is malformed",
+            "<unparseable-url>",
+        ),
+    ],
+    ids=["metadata", "malformed"],
+)
 def test_signals_agent_add_refusal_reason_reaches_the_logs(
-    authenticated_admin_client, seeded_tenant, monkeypatch, caplog
+    url, seam_record_matches, logged_url, authenticated_admin_client, seeded_tenant, monkeypatch, caplog
 ):
     """The reason withheld from the operator's screen is present in the operator's logs.
 
@@ -277,17 +295,17 @@ def test_signals_agent_add_refusal_reason_reaches_the_logs(
     set_flags(monkeypatch)
     caplog.set_level(logging.WARNING)
 
-    post_signals_agent(authenticated_admin_client, METADATA_URL)
+    post_signals_agent(authenticated_admin_client, url)
 
     # The refusal-cause log line moved with EgressPolicy.resolve_for_dial into
     # src/core/security/egress/policy.py (salesagent-tbrk.1) -- same seam,
     # different logger name.
-    seam_records = [r for r in caplog.records if r.name == "src.core.security.egress.policy"]
-    assert [r.getMessage() for r in seam_records if "169.254.169.254" in r.getMessage()], (
+    seam_records = [r.getMessage() for r in caplog.records if r.name == "src.core.security.egress.policy"]
+    assert [m for m in seam_records if seam_record_matches(m)], (
         f"the seam did not log the real refusal reason; got {[r.getMessage() for r in caplog.records]}"
     )
     admin_records = [r.getMessage() for r in caplog.records if r.name == "src.admin.utils.url_policy"]
-    assert admin_records == ["[SECURITY] Rejected Agent URL at ingest: https://169.254.169.254/..."]
+    assert admin_records == [f"[SECURITY] Rejected Agent URL at ingest: {logged_url}"]
 
 
 def test_a_refused_url_is_logged_with_its_scheme_and_host_only(

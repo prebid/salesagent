@@ -41,14 +41,12 @@ coercion) that happens to live in this file.
 
 from __future__ import annotations
 
-from urllib.parse import urlparse
-
 from adcp.types import TaskType
 
 from src.core.config import get_settings
 from src.core.exceptions import AdCPBlockedUrlError
 from src.core.logging_config import log_safe
-from src.core.security.egress.policy import EgressPolicy
+from src.core.security.egress.policy import EgressPolicy, parse_url
 
 # Fallback used when an action label is not a member of the SDK's closed
 # TaskType enum. create_mcp_webhook_payload() restricts task_type to that
@@ -106,17 +104,14 @@ def url_for_record(url: str | None, *, keep_path: bool) -> str | None:
       services such as Slack and Discord put the posting credential in the path, so it is
       replaced by ``/...`` when there was one.
 
-    Returns ``None`` rather than raising on a URL ``urlparse`` cannot read (an unterminated
+    Returns ``None`` rather than raising on a URL :func:`parse_url` cannot read (an unterminated
     IPv6 bracket raises ``ValueError``), or one with no scheme or host. An IPv6 host keeps its
     brackets. The result goes through ``log_safe``, so a path cannot forge a second log line.
     """
     if not url:
         return None
-    try:
-        parsed = urlparse(str(url))
-    except ValueError:
-        return None
-    if not (parsed.scheme and parsed.hostname):
+    parsed = parse_url(str(url))
+    if parsed is None or not (parsed.scheme and parsed.hostname):
         return None
     host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
     if keep_path:
