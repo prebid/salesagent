@@ -43,10 +43,10 @@ import pytest
 
 from tests.unit._architecture_helpers import (
     assert_violations_match_allowlist,
+    classes_mapping,
     filtered_columns,
     iter_call_expressions,
     iter_queries,
-    mapped,
     repo_root,
     scan_rows,
     walk_with_enclosing_function,
@@ -55,11 +55,6 @@ from tests.unit._architecture_helpers import (
 #: What the guard scans, repo-relative: the creative repository module and the tools package.
 _CREATIVE_REPO = "src/core/database/repositories/creative.py"
 _TOOLS_DIR = "src/core/tools"
-
-# ORM models whose PK/FK carries principal_id — lookups by creative_id on any
-# of them are principal-ambiguous unless the query also pins principal_id.
-# Checked against the mapper where the detector runs (``mapped``), so a rename fails.
-_CREATIVE_MODELS = ("Creative", "CreativeReview", "CreativeAssignment")
 
 _ADMIN_REPO_METHODS = {"admin_get_by_id", "admin_get_by_ids", "admin_list_all"}
 
@@ -94,7 +89,9 @@ def find_unscoped_creative_queries(tree: ast.Module, relpath: str) -> list[tuple
     cannot read (``s = wrap(s)``) receives the statement with those filters already applied.
     A column counts on any Creative-family class (``filtered_columns``).
     """
-    creative = mapped(*_CREATIVE_MODELS)
+    # The Creative family: every mapped class that carries creative_id. A lookup by creative_id
+    # on any of them is principal-ambiguous unless the query also pins principal_id.
+    creative = classes_mapping("creative_id")
     violations: list[tuple[int, str]] = []
     for query in iter_queries(tree, relpath):
         if query.entity not in creative:

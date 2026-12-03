@@ -484,6 +484,20 @@ def orm_classes() -> Mapping[str, type[DeclarativeBase]]:
     return MappingProxyType({mapper.class_.__name__: mapper.class_ for mapper in Base.registry.mappers})
 
 
+def classes_mapping(column: str) -> frozenset[str]:
+    """The name of every mapped class that maps a column named *column*, and never none.
+
+    A guard about the models that share a column (the Creative family shares ``creative_id``)
+    reads the family here, so a model that gains the column joins it without a guard being
+    edited, and a column no model maps fails here instead of matching nothing.
+    """
+    from sqlalchemy import inspect
+
+    names = frozenset(name for name, cls in orm_classes().items() if column in inspect(cls).column_attrs)
+    assert names, f"no mapped class maps a column named {column!r}"
+    return names
+
+
 def mapped(*names: str) -> frozenset[str]:
     """*names*, each the name of a class the mapper maps, else an ``AssertionError``.
 
@@ -1556,6 +1570,22 @@ def raw_select_rows(tree: ast.Module, relpath: str, models: frozenset[str]) -> I
                 if (id(scope.holder), model) not in reported:
                     reported.add((id(scope.holder), model))
                     yield relpath, scope.function, model, node.lineno
+
+
+#: The repositories package: the one place under ``src/`` an ORM query on a mapped class is written.
+REPOSITORIES_DIR = "src/core/database/repositories/"
+
+#: The session and bootstrap modules, which query below the repositories.
+INFRASTRUCTURE_FILES = frozenset({"src/core/database/database_session.py", "src/core/database/database.py"})
+
+
+def in_data_access_layer(relpath: str) -> bool:
+    """Whether the module at *relpath* is one that may write a raw ``select`` on a mapped class.
+
+    The one statement of that boundary: the raw-select ban skips these modules, and a guard
+    about what they select among themselves scans exactly them.
+    """
+    return relpath.startswith(REPOSITORIES_DIR) or relpath in INFRASTRUCTURE_FILES
 
 
 def find_raw_select_violations(

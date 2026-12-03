@@ -20,19 +20,11 @@ import pytest
 from tests.unit._architecture_helpers import (
     assert_violations_match_allowlist,
     find_raw_select_violations,
+    in_data_access_layer,
     mapped,
     orm_classes,
     raw_select_rows,
 )
-
-# ── Exempt directories and files ────────────────────────────────────
-# These are ALLOWED to use raw select() — they are the abstraction layer.
-REPOSITORY_DIR = "src/core/database/repositories"
-
-INFRASTRUCTURE_FILES = {
-    "src/core/database/database_session.py",
-    "src/core/database/database.py",
-}
 
 # ── ORM models: every mapped class, from the one shared inventory ──
 ORM_MODEL_NAMES = set(orm_classes())
@@ -363,7 +355,7 @@ def _find_raw_selects() -> list[tuple[str, str, str, int]]:
     Returns list of (file_path, function_name, model_name, line_number).
     """
     return find_raw_select_violations(
-        skip=lambda rel_path: rel_path.startswith(REPOSITORY_DIR) or rel_path in INFRASTRUCTURE_FILES,
+        skip=in_data_access_layer,  # the abstraction layer itself: the repositories and the session modules
         models=ORM_MODEL_NAMES,
     )
 

@@ -11,10 +11,7 @@ below keep their own statements, and every one of those must pin tenant_id.
 
 import pytest
 
-from tests.unit._architecture_helpers import extract_select_calls, repo_root
-
-#: The Creative-family models, whose rows a creative_id alone no longer identifies.
-_CREATIVE_MODELS = ("Creative", "CreativeReview", "CreativeAssignment")
+from tests.unit._architecture_helpers import classes_mapping, extract_select_calls, repo_root
 
 #: (path, function, queries): every Creative-family query the function builds, in source
 #: order, each as (model, pins tenant_id). The whole list is compared, so a query that is
@@ -36,7 +33,9 @@ def test_every_creative_query_scopes_by_tenant(path: str, function: str, queries
     ``extract_select_calls`` resolves each query's class by import and reads the tenant filter
     off that query's own filter stages; it raises for a function the file no longer holds.
     """
-    found = extract_select_calls(repo_root() / path, function, models=_CREATIVE_MODELS)
+    # The Creative family: every mapped class that carries creative_id, whose rows a
+    # creative_id alone no longer identifies.
+    found = extract_select_calls(repo_root() / path, function, models=classes_mapping("creative_id"))
     assert [(query.model, query.has_tenant_filter) for query in found] == queries, (
         f"{function}() in {path} builds {found}. Each Creative-family query must filter tenant_id: "
         f"creative_id alone matches another tenant's row."

@@ -9,17 +9,20 @@ from pathlib import Path
 import pytest
 
 from tests.unit._architecture_helpers import (
+    REPOSITORIES_DIR,
     SELECT_CHAIN_METHODS,
     SELECT_FILTER_METHODS,
     SelectCall,
     assert_anchor_consistency,
     assert_violations_match_allowlist,
     call_callee_name,
+    classes_mapping,
     constructed_classes,
     extract_select_calls,
     filtered_columns,
     fold_name,
     imported_object,
+    in_data_access_layer,
     inside_function,
     iter_call_expressions,
     iter_constructions,
@@ -626,6 +629,24 @@ def test_mapped_refuses_a_name_no_mapper_maps() -> None:
     assert mapped("MediaBuy", "Tenant") == frozenset({"MediaBuy", "Tenant"})
     with pytest.raises(AssertionError, match="MediaBuyz"):
         mapped("MediaBuy", "MediaBuyz")
+
+
+@pytest.mark.arch_guard
+def test_classes_mapping_reads_the_family_from_the_mapper_and_refuses_an_unmapped_column() -> None:
+    assert classes_mapping("creative_id") == frozenset({"Creative", "CreativeAssignment", "CreativeReview"})
+    # A relationship of that name is not a column: Tenant has ``adapter_config``, and no class maps it as one.
+    with pytest.raises(AssertionError, match="adapter_config"):
+        classes_mapping("adapter_config")
+
+
+@pytest.mark.arch_guard
+def test_in_data_access_layer_is_the_repositories_package_and_the_session_modules() -> None:
+    assert in_data_access_layer(REPOSITORIES_DIR + "media_buy.py")
+    assert in_data_access_layer("src/core/database/database.py")
+    assert in_data_access_layer("src/core/database/database_session.py")
+    assert not in_data_access_layer("src/core/database/queries.py")
+    assert not in_data_access_layer("src/core/database/repositories.py")  # a sibling module is not the package
+    assert not in_data_access_layer("src/admin/blueprints/inventory.py")
 
 
 @pytest.mark.arch_guard
