@@ -790,14 +790,14 @@ def assert_audit_approval_logged(ctx: dict) -> None:
     created media buy's id -- the auto-approved decision.
     """
     env = ctx["env"]
-    logs = env.get_audit_logs()
-    found = any("pending_approval" in (log.operation or "") for log in logs) or any(
-        (log.operation or "").endswith(".create_media_buy")
-        and log.success is True
-        and "media_buy_id" in (log.details or {})
-        for log in logs
+    found = bool(env.get_audit_logs(operation_substring="pending_approval")) or any(
+        log.success is True and "media_buy_id" in (log.details or {})
+        for log in env.get_audit_logs(operation="create_media_buy")
     )
-    assert found, f"Expected audit entry for approval decision, found: {[(log.operation, log.success) for log in logs]}"
+    assert found, (
+        f"Expected audit entry for approval decision, "
+        f"found: {[(log.operation, log.success) for log in env.get_audit_logs()]}"
+    )
 
 
 def assert_audit_adapter_logged(ctx: dict) -> None:
@@ -807,14 +807,10 @@ def assert_audit_adapter_logged(ctx: dict) -> None:
     correct behavior, and the pending entry is what the trail carries instead.
     """
     env = ctx["env"]
-    logs = env.get_audit_logs()
-    for log in logs:
-        op = log.operation or ""
-        if op.endswith(".create_media_buy") and log.success is True and log.details:
-            return
-        if "pending_approval" in op:
-            return
-    raise AssertionError(
+    found = bool(env.get_audit_logs(operation_substring="pending_approval")) or any(
+        log.success is True and log.details for log in env.get_audit_logs(operation="create_media_buy")
+    )
+    assert found, (
         f"Expected audit entry for adapter execution or pending_approval, "
-        f"found: {[(log.operation, log.success) for log in logs]}"
+        f"found: {[(log.operation, log.success) for log in env.get_audit_logs()]}"
     )
