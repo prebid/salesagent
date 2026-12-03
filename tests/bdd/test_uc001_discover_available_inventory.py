@@ -67,6 +67,17 @@ def test_policy_page_save_turns_the_check_off() -> None:
     """Checks saved off on the Policy page skip the check, though the model would block the brief (#2697)."""
 
 
+# ── Catalog-driven discovery (#2710 item 8) ────────────────────────
+# Graded as the conformant "seller does not match catalogs" path: get_products.mdx at the
+# pinned 3.2.7 makes catalog_applied "Absent or false if ... the seller does not support
+# catalog matching". Ungraded by any storyboard.
+
+
+@scenario(FEATURE, "Catalog-driven discovery - typed catalog matching")
+def test_catalog_accepted_without_matching() -> None:
+    """A catalog with a brand is accepted; products[] is not narrowed and no match is claimed."""
+
+
 @scenario(FEATURE, "BR-RULE-005 INV-1 violated - product below 0.1 threshold excluded")
 def test_ranking_excludes_below_threshold() -> None:
     """Ranking runs on the seller's own AI configuration and drops a low score."""
@@ -85,6 +96,47 @@ def test_ranking_falls_back_to_catalog_order() -> None:
 @scenario(FEATURE, "channels partition validation - <partition>")
 def test_channels_filter_partitions() -> None:
     """A product matches on the channels it stores; one storing none, on the tenant ad server's defaults."""
+
+
+# BR-RULE-084: catalog requires brand. Spec grounding: media-buy/get-products-request.json
+# ``dependencies: {"catalog": ["brand"]}`` and get_products.mdx ("Requires `brand`") at the
+# pinned 3.2.7; no storyboard grades it.
+
+
+@scenario(FEATURE, "BR-RULE-084 INV-1 holds - catalog with brand present")
+def test_catalog_with_brand_accepted() -> None:
+    """A catalog sent with its brand is accepted."""
+
+
+@scenario(FEATURE, "BR-RULE-084 INV-2 violated - catalog without brand")
+def test_catalog_without_brand_refused() -> None:
+    """A catalog without a brand is refused with INVALID_REQUEST naming brand."""
+
+
+@scenario(FEATURE, "BR-RULE-084 INV-3 holds - no catalog, no dependency constraint")
+def test_no_catalog_no_constraint() -> None:
+    """Without a catalog, brand is not required."""
+
+
+@scenario(FEATURE, "catalog brand dependency partition validation - <partition>")
+def test_catalog_brand_partitions() -> None:
+    """Each catalog/brand combination is accepted, except a catalog without a brand."""
+
+
+@scenario(FEATURE, "catalog brand dependency boundary validation - <boundary_point>")
+def test_catalog_brand_boundaries() -> None:
+    """The catalog/brand boundaries, minimal and full brand references included."""
+
+
+# ── NFR-001: no internal detail in an error (#2710) ─────────────────
+# Graded through the wire-safety steps (tests/bdd/steps/domain/security_wire_safety.py):
+# transport-errors.mdx Security Considerations at the pinned 3.2.7; no storyboard grades it.
+# The one carrier of this obligation: it replaced the hand-authored BR-SECURITY-001 feature.
+
+
+@scenario(FEATURE, "NFR-001 - Security hardening on product discovery")
+def test_untyped_fault_leaks_nothing() -> None:
+    """An untyped fault inside get_products reaches the buyer as INTERNAL_ERROR, its text nowhere."""
 
 
 # BR-RULE-079: buying_mode. Spec grounding: media-buy/get-products-request.json

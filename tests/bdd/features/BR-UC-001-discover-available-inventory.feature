@@ -270,11 +270,19 @@ Feature: BR-UC-001 Discover Available Inventory
     | catalog      | {"type": "product", "catalog_id": "gmc-primary"}                               |
     Then the response status should be "completed"
     And the response should contain "products" array
-    And matched products should include "catalog_match" data with matched_count and submitted_count
-    And the response should have "catalog_applied" as true
+    And the products should be the catalog, unfiltered by the buyer's catalog
+    And the response should have "catalog_applied" absent or false
     # POST-S1: Buyer knows matching inventory
     # POST-S5: Status is completed
-    # POST-S8: Buyer knows catalog matching was applied and which items matched
+    # POST-S8: Buyer knows catalog matching was not applied
+    # LOCAL CORRECTION (mirror upstream in adcp-req): the generated Thens required
+    # catalog_match data on matched products and catalog_applied true, i.e. that the seller
+    # implements catalog matching. The pin makes matching optional: catalog_applied is
+    # "Absent or `false` if no catalog was provided or the seller does not support catalog
+    # matching". This seller does not match catalogs (#2710 D3), so the conformant answer
+    # is graded instead: the request is accepted, products[] is not narrowed by the
+    # catalog, and catalog_applied does not claim a match that did not happen.
+    # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/get_products.mdx
 
   @T-UC-001-alt-sparse @alternative @alt-sparse @analysis-2026-03-09 @schema-v3.1
   Scenario: Sparse field selection - lightweight discovery with selected fields
@@ -673,7 +681,9 @@ Feature: BR-UC-001 Discover Available Inventory
     # INV-4 holds: ranking service fails, products returned unranked
     # Reading the seller's own AI configuration adds more ways ranking cannot run: a
     # configuration the model factory refuses to build, a stored row that does not parse,
-    # a row naming a provider with no key, and a provider endpoint that drops the connection.
+    # a row naming a provider with no key, a provider endpoint that drops the connection, and
+    # one whose answer the client cannot decode (an httpx2 error that google-genai and
+    # pydantic-ai leave unwrapped).
     # The scores are what a model WOULD answer, so ranking that ran on any credential would
     # drop the first product (below 0.1) and the catalog order would not hold. The platform's
     # own credential is declared because a seller who configured AI that cannot run gets no
@@ -683,6 +693,7 @@ Feature: BR-UC-001 Discover Available Inventory
       | failure                                                          |
       | the AI ranking service fails                                     |
       | the seller's AI provider drops the connection                    |
+      | the seller's AI provider answers a body that does not decode     |
       | the seller's ai_config is one the model factory refuses to build |
       | the seller's stored ai_config does not parse                     |
       | the seller's ai_config names a provider with no API key          |
@@ -776,28 +787,42 @@ Feature: BR-UC-001 Discover Available Inventory
   Scenario: BR-RULE-084 INV-1 holds - catalog with brand present
     Given the Buyer is authenticated with a valid principal_id
     When the Buyer Agent sends a get_products request with catalog and brand
-    Then the request should proceed to catalog-driven discovery
+    Then the request should proceed normally
     # INV-1 holds: catalog present and brand present
+    # LOCAL CORRECTION (mirror upstream in adcp-req): the Then read "the request should
+    # proceed to catalog-driven discovery". The pin's dependencies make brand the only
+    # condition on catalog, and get_products.mdx lets a seller that does not match catalogs
+    # answer without it ("catalog_applied ... Absent or false if ... the seller does not
+    # support catalog matching"), so what INV-1 grades is that the request is accepted.
+    # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/get_products.mdx
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-084-2v @invariant @BR-RULE-084 @error @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-084 INV-2 violated - catalog without brand
     Given the Buyer is authenticated with a valid principal_id
     When the Buyer Agent sends a get_products request with catalog but no brand
-    Then the operation should fail with validation error
-    And the error code should be "BRAND_REQUIRED"
-    And the error should indicate brand is required when catalog is provided
+    Then the operation should fail with error code "INVALID_REQUEST"
+    And the response error field is brand
     And the error should include "suggestion" field
     # INV-2 violated: catalog present and brand absent
+    # LOCAL CORRECTION (mirror upstream in adcp-req): the code line asserted BRAND_REQUIRED,
+    # and the field was graded by message text. catalog -> brand is the pin's schema
+    # "dependencies" keyword, so a request missing brand "violates schema constraints":
+    # INVALID_REQUEST in enums/error-code.json. BRAND_REQUIRED is for "a billable operation
+    # ... without a brand reference", and get_products bills nothing. The refusal names its
+    # field, which is what tells the buyer what to add.
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-084-3 @invariant @BR-RULE-084 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-084 INV-3 holds - no catalog, no dependency constraint
     Given the Buyer is authenticated with a valid principal_id
     When the Buyer Agent sends a get_products request without catalog
-    Then the catalog-brand dependency should not apply
-    And the request should proceed normally
+    Then the request should proceed normally
     # INV-3 holds: no catalog, no constraint
+    # LOCAL CORRECTION (mirror upstream in adcp-req): "the catalog-brand dependency should
+    # not apply" is dropped. It restated the acceptance the next line grades and has no wire
+    # fact of its own.
 
   @T-UC-001-inv-085 @invariant @BR-RULE-085 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-085 INV-1 holds - refinement_applied length matches refine array
@@ -1061,15 +1086,21 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
+    # LOCAL CORRECTION (mirror upstream in adcp-req): the valid rows read "request proceeds
+    # to ..." and the invalid row graded message text, which comes from the error-code table
+    # and never names the field. Valid rows are "success"; the invalid row is the schema
+    # refusal the pin's dependencies keyword makes it, INVALID_REQUEST naming brand.
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json pointer=/dependencies
+
     Examples: Valid partitions
-      | partition               | outcome                                 |
-      | catalog_with_brand      | request proceeds to catalog discovery   |
-      | no_catalog_no_brand     | request proceeds (no catalog dependency)|
-      | no_catalog_with_brand   | request proceeds (brand-scoped)         |
+      | partition               | outcome |
+      | catalog_with_brand      | success |
+      | no_catalog_no_brand     | success |
+      | no_catalog_with_brand   | success |
 
     Examples: Invalid partitions
       | partition               | outcome                                    |
-      | catalog_without_brand   | error: brand required when catalog provided |
+      | catalog_without_brand   | error INVALID_REQUEST on brand with suggestion |
 
   @T-UC-001-partition-refinement @partition @refinement_applied @analysis-2026-05-25 @schema-v3.1
   Scenario Outline: refinement_applied partition validation - <partition>
@@ -1399,14 +1430,19 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
+    # LOCAL CORRECTION (mirror upstream in adcp-req): "valid" / "invalid" named no wire
+    # fact. "valid" is "success"; "invalid" is the refusal the pin's dependencies keyword
+    # makes it, INVALID_REQUEST naming brand.
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json pointer=/dependencies
+
     Examples: Boundary values
       | boundary_point                                                       | outcome   |
-      | catalog present + brand present (both provided)                      | valid     |
-      | catalog absent + brand absent (neither provided)                     | valid     |
-      | catalog absent + brand present (brand alone)                         | valid     |
-      | catalog present + brand absent (dependency violation)                | invalid   |
-      | catalog present + brand with domain only (minimal brand-ref)         | valid     |
-      | catalog present + brand with domain and brand_id (full brand-ref)    | valid     |
+      | catalog present + brand present (both provided)                      | success   |
+      | catalog absent + brand absent (neither provided)                     | success   |
+      | catalog absent + brand present (brand alone)                         | success   |
+      | catalog present + brand absent (dependency violation)                | error INVALID_REQUEST on brand with suggestion |
+      | catalog present + brand with domain only (minimal brand-ref)         | success   |
+      | catalog present + brand with domain and brand_id (full brand-ref)    | success   |
 
   @T-UC-001-boundary-refinement @boundary @refinement_applied @analysis-2026-05-25 @schema-v3.1
   Scenario Outline: refinement_applied boundary validation - <boundary_point>
@@ -1515,12 +1551,27 @@ Feature: BR-UC-001 Discover Available Inventory
 
   @T-UC-001-nfr-001 @nfr @nfr-001 @analysis-2026-03-09 @schema-v3.1
   Scenario: NFR-001 - Security hardening on product discovery
-    Given the Seller Agent enforces security hardening
-    When the Buyer Agent sends a get_products request
-    Then the request should be validated against schema before processing
-    And authentication should be checked before any data access
-    And no internal system details should leak in error responses
-    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
+    Given an untyped exception is raised inside the dispatched skill's business logic
+    When the Buyer Agent sends a get_products request with a brief
+    Then the error is compliant with the AdCP error spec
+    And the response is an error with code "INTERNAL_ERROR" and no raw exception text
+    # LOCAL CORRECTION (mirror upstream in adcp-req): the generated scenario sent a generic
+    # request under "the Seller Agent enforces security hardening" and asserted three Thens
+    # no wire can grade ("validated against schema before processing", "authentication
+    # checked before any data access", "no internal system details should leak"). The one
+    # obligation the pin states is the last: transport-errors.mdx Security Considerations,
+    # "Implementations MUST NOT include: Internal service names, hostnames, or IP addresses;
+    # Database error text ...". It is graded through the wire-safety steps
+    # (tests/bdd/steps/domain/security_wire_safety.py): an untyped fault carrying a fake DSN
+    # inside get_products reaches the buyer with none of its text anywhere in the envelope,
+    # the fault pinned by type in the boundary log. This scenario replaces the hand-authored
+    # BR-SECURITY-001 feature, which graded the same fault the same way.
+    # The graded obligation is that no-leak scan, NOT the error code: AdCP 3.2.7 defines no
+    # generic INTERNAL_ERROR ("The catalog has no generic `INTERNAL_ERROR` code by design",
+    # error-handling.mdx). "INTERNAL_ERROR" is this seller's own CODE_TABLE code for an
+    # untyped fault and is EXCLUDED from the upstream mirror: adcp-req should state only that
+    # the error carries none of the fault's internal text.
+    # @source repo=adcp ref=v3.2.7 path=docs/building/operating/transport-errors.mdx
 
   @T-UC-001-nfr-002 @nfr @nfr-002 @analysis-2026-03-09 @schema-v3.1
   Scenario: NFR-002 - Prompt injection defense for brief and refine.ask
