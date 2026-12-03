@@ -835,9 +835,12 @@ def _assert_holds_exactly(held: list[Any], expected: list[Any], what: str) -> No
     answer in the order the seller created things: read back in id order, run 025d613f held a
     creative on line items "5000001,5000002" as [5000002, 5000001], and run f18f96f3 held the
     creatives "ready.png, held.png", created in that order, as [held.png, ready.png].
+
+    The message lists both sides in ``repr`` order: an item may hold a cell with its type
+    (``_typed``) or None, and neither orders against the other.
     """
     assert Counter(held) == Counter(expected), (
-        f"expected GAM to hold {what} {sorted(expected)}; it holds {sorted(held)}"
+        f"expected GAM to hold {what} {sorted(expected, key=repr)}; it holds {sorted(held, key=repr)}"
     )
 
 
@@ -1212,18 +1215,23 @@ _LINE_ITEM_READERS = {
 _INTEGER_COLUMNS = frozenset({"priority", "costPerUnitMicros", "units"})
 
 
+def _typed(value: Any) -> tuple[type, Any] | None:
+    """A numeric cell as ``(type, value)``, so 5, 5.0 and "5" are three cells; None for a cell that states nothing."""
+    return None if value is None else (type(value), value)
+
+
 def _expected_line_items(datatable: Any) -> list[dict[str, Any]]:
-    """The booking Then's table, one row per line item, an integer column as ``(int, value)``."""
+    """The booking Then's table, one row per line item, an integer column as ``(int, value)`` (``_typed``)."""
     return [
-        {column: (int, int(cell)) if column in _INTEGER_COLUMNS else cell for column, cell in row.items()}
+        {column: _typed(int(cell)) if column in _INTEGER_COLUMNS else cell for column, cell in row.items()}
         for row in table_rows(datatable)
     ]
 
 
 def _line_item_columns(item: Any) -> dict[str, Any]:
-    """The booking Then's columns read off one GAM line item, an integer column as ``(type, value)``."""
+    """The booking Then's columns read off one GAM line item, an integer column as ``(type, value)`` (``_typed``)."""
     return {
-        column: (type(value), value) if column in _INTEGER_COLUMNS else value
+        column: _typed(value) if column in _INTEGER_COLUMNS else value
         for column, value in ((column, read(item)) for column, read in _LINE_ITEM_READERS.items())
     }
 
@@ -1245,11 +1253,6 @@ def then_line_items_in_package_order(ctx: dict, datatable: Any) -> None:
     )
 
 
-def _typed_template_id(template_id: Any) -> str:
-    """A placeholder's creative template id with its type, or empty for one that names none."""
-    return "" if template_id is None else f"{type(template_id).__name__} {template_id}"
-
-
 @then("Google Ad Manager received one line item, whose creative placeholders are:")
 def then_line_item_placeholders(ctx: dict, datatable: Any) -> None:
     """The one line item the seller sent GAM carries exactly these creative placeholders.
@@ -1259,8 +1262,8 @@ def then_line_item_placeholders(ctx: dict, datatable: Any) -> None:
     (``_assert_holds_exactly``), so a missing, extra or repeated placeholder fails it and their
     order does not. A placeholder that states no ``creativeSizeType`` is read as PIXEL, GAM's
     default for one (Ad Manager API v202602, ``CreativePlaceholder.creativeSizeType``).
-    ``creativeTemplateId`` is compared with its type: GAM's is an ``xsd:long``, so a template id
-    sent as text fails it.
+    ``creativeTemplateId`` is compared with its type (``_typed``): GAM's is an ``xsd:long``, so a
+    template id sent as text fails it.
     """
     line_items = ctx["env"].gam_objects_sent("LineItemService", "createLineItems")
     assert len(line_items) == 1, f"expected GAM to receive one line item; it received {len(line_items)}"
@@ -1268,7 +1271,7 @@ def then_line_item_placeholders(ctx: dict, datatable: Any) -> None:
         (
             f"{placeholder['size']['width']}x{placeholder['size']['height']}",
             placeholder.get("creativeSizeType", "PIXEL"),
-            _typed_template_id(placeholder.get("creativeTemplateId")),
+            _typed(placeholder.get("creativeTemplateId")),
         )
         for placeholder in line_items[0]["creativePlaceholders"]
     ]
@@ -1276,7 +1279,7 @@ def then_line_item_placeholders(ctx: dict, datatable: Any) -> None:
         (
             row["size"],
             row["creativeSizeType"],
-            _typed_template_id(int(row["creativeTemplateId"]) if row["creativeTemplateId"] else None),
+            _typed(int(row["creativeTemplateId"]) if row["creativeTemplateId"] else None),
         )
         for row in table_rows(datatable)
     ]

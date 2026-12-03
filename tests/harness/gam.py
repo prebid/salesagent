@@ -76,14 +76,20 @@ def _the_configured_network_answers(self: Any, **network_answers: Any) -> None:
     self.mock["gam_report_download"].side_effect = _send
 
 
-def _template_settings(native_template_id: str | None, format_templates: Mapping[str, str]) -> dict[str, Any]:
-    """The ``implementation_config`` keys with which a seller names GAM creative templates.
+def _settings_naming_templates(
+    implementation_config: Mapping[str, Any] | None,
+    native_template_id: str | None,
+    format_templates: Mapping[str, str] | None,
+) -> dict[str, Any]:
+    """*implementation_config*, the keys a seller wrote by hand, with the keys that name GAM creative templates.
 
-    The product's native one is its ``native_style_id``, written in digits as the product
-    guide spells it. A format's own is the ``creative_template_id`` of its GAM placeholder
-    (``format_overrides``), a JSON number as the adapter sends it on unread.
+    A template a scenario names replaces a hand-written key of the same name, and this is the
+    one statement of that rule. The product's native template is its ``native_style_id``,
+    written in digits as the product guide spells it. A format's own is the
+    ``creative_template_id`` of its GAM placeholder (``format_overrides``), a JSON number as
+    the adapter sends it on unread.
     """
-    settings: dict[str, Any] = {}
+    settings: dict[str, Any] = dict(implementation_config or {})
     if native_template_id is not None:
         settings["native_style_id"] = native_template_id
     if format_templates:
@@ -97,13 +103,17 @@ def _template_settings(native_template_id: str | None, format_templates: Mapping
 
 
 def _name_templates_the_configured_network_holds(
-    self: Any, native_template_id: str | None, format_templates: Mapping[str, str]
+    self: Any,
+    implementation_config: Mapping[str, Any] | None,
+    native_template_id: str | None,
+    format_templates: Mapping[str, str] | None,
 ) -> dict[str, Any]:
-    """``_gam_template_settings`` on e2e: each template the scenario names is one the configured network holds."""
+    """``_gam_product_settings`` on e2e: each template the scenario names is one the configured network holds."""
     gam = self._configured_network()
-    return _template_settings(
+    return _settings_naming_templates(
+        implementation_config,
         None if native_template_id is None else str(gam.hold_template(native_template_id)),
-        {format_id: str(gam.hold_template(template_id)) for format_id, template_id in format_templates.items()},
+        {format_id: str(gam.hold_template(template_id)) for format_id, template_id in (format_templates or {}).items()},
     )
 
 
@@ -352,7 +362,8 @@ class GamSellerMixin:
         for itself, by format id. A template is a GAM object, so a scenario states it here and
         not among the ``implementation_config`` keys: in process the stand-in network holds any
         id, and on e2e each is a template the configured network holds
-        (``_gam_template_settings``).
+        (``_gam_product_settings``). A template named here replaces an ``implementation_config``
+        key of the same name.
         """
         if network_time_zone is not None or network_fault is not None:
             self._configure_gam_client(
@@ -397,25 +408,27 @@ class GamSellerMixin:
         }
         GAMInventoryFactory(tenant=tenant, inventory_id=ad_unit_id)
         self._gam_ad_unit_id = ad_unit_id
-        settings = {
-            **(implementation_config or {}),
-            **self._gam_template_settings(native_template_id, format_templates or {}),
-        }
+        settings = self._gam_product_settings(implementation_config, native_template_id, format_templates)
         for product in products:
             self._sell_product_through_gam(product, ad_unit_id, settings, product_formats)
         self._commit_factory_data()
         self._run_the_tenant_adapter_here()
 
     @realize_e2e(_name_templates_the_configured_network_holds)
-    def _gam_template_settings(
-        self, native_template_id: str | None, format_templates: Mapping[str, str]
+    def _gam_product_settings(
+        self,
+        implementation_config: Mapping[str, Any] | None,
+        native_template_id: str | None,
+        format_templates: Mapping[str, str] | None,
     ) -> dict[str, Any]:
-        """The ``implementation_config`` keys that name the scenario's GAM creative templates (``_template_settings``).
+        """What the seller wrote over a product's generated GAM configuration (``_settings_naming_templates``).
 
-        In process the stand-in network holds any id, so the keys carry the scenario's own. On
-        e2e each id is a template the configured network holds, reported under the scenario's.
+        *implementation_config* with the keys that name the scenario's GAM creative templates
+        over it. In process the stand-in network holds any id, so those keys carry the
+        scenario's own. On e2e each id is a template the configured network holds, reported
+        under the scenario's.
         """
-        return _template_settings(native_template_id, format_templates)
+        return _settings_naming_templates(implementation_config, native_template_id, format_templates)
 
     def sell_product_through_gam(
         self,
@@ -435,7 +448,7 @@ class GamSellerMixin:
         (*native_template_id*, *format_templates*, as ``sell_through_gam`` takes them).
         """
         assert self._gam_ad_unit_id is not None, "sell_through_gam() must make the tenant a GAM seller first"
-        settings = {**implementation_config, **self._gam_template_settings(native_template_id, format_templates or {})}
+        settings = self._gam_product_settings(implementation_config, native_template_id, format_templates)
         self._sell_product_through_gam(product, self._gam_ad_unit_id, settings, product_formats)
         self._commit_factory_data()
 

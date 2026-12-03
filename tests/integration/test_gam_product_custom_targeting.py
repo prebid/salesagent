@@ -170,7 +170,7 @@ def test_a_name_and_the_id_it_resolves_to_reach_gam_once(bound_factory_session):
 
 
 def test_a_product_config_gam_cannot_take_is_the_sellers_to_fix(bound_factory_session):
-    """The seller's configuration, so CONFIGURATION_ERROR: refused before any GAM call.
+    """The seller's configuration, so CONFIGURATION_ERROR naming the field: refused before any GAM call.
 
     A legacy key saved beside the groups is what the old blueprint merge produced.
     """
@@ -178,9 +178,10 @@ def test_a_product_config_gam_cannot_take_is_the_sellers_to_fix(bound_factory_se
     merged = WIDGET_GROUPS | {"22002": "premium"}
     buyer_overlay = Targeting(custom={"gam": {"key_values": {"22002": "premium"}}})
 
-    with pytest.raises(AdCPConfigurationError):
+    with pytest.raises(AdCPConfigurationError) as exc_info:
         _create_media_buy(client_manager, merged, targeting_overlay=buyer_overlay)
 
+    assert exc_info.value.field == "custom_targeting_keys"
     custom_targeting_service = client_manager.get_service("CustomTargetingService")
     assert custom_targeting_service.getCustomTargetingValuesByStatement.call_args_list == []
     assert client_manager.get_service("OrderService").createOrders.call_args_list == []
