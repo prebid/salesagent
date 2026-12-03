@@ -79,20 +79,12 @@ class SyncJobRepository(Repository):
 
     def find_running(self, sync_type: str) -> SyncJob | None:
         """This tenant's running job of *sync_type*, or ``None``."""
-        return self._session.scalars(
-            select(SyncJob).filter_by(tenant_id=self._tenant_id, sync_type=sync_type, status="running")
-        ).first()
+        return self._session.scalars(self._of_type(sync_type, status="running")).first()
 
     def find_recent(self, sync_type: str, since: datetime) -> SyncJob | None:
         """A job of *sync_type* started at or after *since* that is running or completed, or ``None``."""
-        return self._session.scalars(
-            select(SyncJob).where(
-                SyncJob.tenant_id == self._tenant_id,
-                SyncJob.sync_type == sync_type,
-                SyncJob.status.in_(["running", "completed"]),
-                SyncJob.started_at >= since,
-            )
-        ).first()
+        stmt = self._of_type(sync_type).where(SyncJob.status.in_(["running", "completed"]), SyncJob.started_at >= since)
+        return self._session.scalars(stmt).first()
 
     def mark_running(self, sync_id: str) -> SyncJob | None:
         """Mark the job *sync_id* running; ``None`` if there is none."""
