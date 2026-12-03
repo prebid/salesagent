@@ -37,7 +37,7 @@ from src.core.schemas._base import (
     SalesAgentAdcpResponse,
     SalesAgentBaseModel,
 )
-from src.core.schemas._dependencies import SchemaDependencies, as_local, narrowed_from
+from src.core.schemas._dependencies import CompanionRules, SchemaDependencies, as_local, narrowed_from
 
 # Private alias: product.py is star-imported by the package __init__, and a bare
 # `PricingOption` import here would re-export the pricing wrapper over the legacy
@@ -267,6 +267,24 @@ class GetProductsRequest(SchemaDependencies, BuyerRequest, LibraryGetProductsReq
 
     # media-buy/get-products-request.json's own ``dependencies``.
     _SCHEMA_DEPENDENCIES = {"catalog": ("brand",), "if_pricing_version": ("if_wholesale_feed_version",)}
+
+    #: Each member the pin ties to one ``buying_mode``, one pin sentence per row. ``brief`` and
+    #: ``refine`` are also required with their mode (get_products.mdx: refine "Required when
+    #: `buying_mode` is `"refine"`"). The two feed tokens are ``allOf[1]``: when either is present,
+    #: buying_mode is wholesale. A request without a mode is judged as brief, as the pin says it
+    #: SHOULD be ("SHOULD default to 'brief'", #2710 D1), so it is refused a ``refine`` or a token
+    #: but not required to carry a ``brief``.
+    _COMPANION_RULES: ClassVar[CompanionRules | None] = CompanionRules(
+        discriminator="buying_mode",
+        only_when={
+            "brief": BuyingMode.brief,  # /properties/brief
+            "refine": BuyingMode.refine,  # /properties/refine
+            "if_wholesale_feed_version": BuyingMode.wholesale,  # /properties/if_wholesale_feed_version, allOf[1]
+            "if_pricing_version": BuyingMode.wholesale,  # allOf[1]
+        },
+        required=frozenset({"brief", "refine"}),
+        default=BuyingMode.brief,
+    )
 
     # Narrowed to the local classes, each of which carries its schema's ``dependencies`` or
     # holds one that does.
