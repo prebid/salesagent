@@ -56,9 +56,7 @@ from src.core.schemas import (
 from tests.factories.creative_asset import build_assets, image_spec, url_spec, video_spec
 from tests.factories.media_buy import package_pricing_fields
 from tests.factories.principal import plaintext_token_for
-
-#: One request-scoped get_products refine entry (get-products-request.json /refine/items).
-_REFINE_ENTRY = {"scope": "request", "ask": "more video"}
+from tests.factories.request import REFINE_ENTRY
 
 
 class TestSchemaMatchesLibrary:
@@ -192,7 +190,7 @@ class TestSchemaMatchesLibrary:
         [
             {"buying_mode": "brief", "brief": "video ads"},
             {"buying_mode": "wholesale"},
-            {"buying_mode": "refine", "refine": [_REFINE_ENTRY]},
+            {"buying_mode": "refine", "refine": [REFINE_ENTRY]},
             {"brief": "video ads"},
         ],
         ids=["brief", "wholesale", "refine", "absent"],
@@ -224,6 +222,9 @@ class TestSchemaMatchesLibrary:
         with pytest.raises(ValidationError) as excinfo:
             GetProductsRequest(buying_mode="wholesale", brief="video ads")
         assert [(error["type"], error["loc"]) for error in excinfo.value.errors()] == [("not", ("brief",))]
+        error = excinfo.value.errors()[0]
+        candidate = error["input"]
+        assert candidate == {"buying_mode": "wholesale", "brief": "video ads"}
 
     def test_get_products_request_brand_accepts_domain(self):
         """Verify brand (BrandReference) accepts domain field per adcp 3.6.0."""
