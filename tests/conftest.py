@@ -888,8 +888,8 @@ def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None):
         _known_active_patches.add(id(active))  # blame the culprit, not its victims
 
     # Secondary check for the routes `_active_patches` cannot see: a raw setattr
-    # or `sys.modules[x] = MagicMock()` (live in test_incremental_sync_stale_marking,
-    # test_setup_dev and test_inspect_bdd_steps). These are callables
+    # or `sys.modules[x] = MagicMock()` (live in test_setup_dev and
+    # test_inspect_bdd_steps). These are callables
     # logging.LogRecord reads at construction, so replacing one poisons every
     # later record and therefore every later report.
     #

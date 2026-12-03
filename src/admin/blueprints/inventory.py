@@ -975,6 +975,14 @@ _SEARCH_LIMIT = 1_000
 _LIST_LIMIT = 500
 
 
+def _synced_since(tenant_id: str, timestamp: float) -> bool:
+    """Whether an inventory sync of the tenant has completed since *timestamp* (seconds since the epoch)."""
+    with GAMInventoryUoW(tenant_id) as uow:
+        assert uow.sync_jobs is not None
+        last_sync = uow.sync_jobs.latest_completed("inventory")
+        return bool(last_sync and last_sync.completed_at and last_sync.completed_at.timestamp() > timestamp)
+
+
 @inventory_bp.route("/api/tenant/<tenant_id>/inventory/tree", methods=["GET"])
 @require_tenant_access()
 def get_inventory_tree(tenant_id: str) -> Response:
@@ -1023,20 +1031,12 @@ def get_inventory_tree(tenant_id: str) -> Response:
         cached_result = cache.get(cache_key)
         cached_time = cache.get(cache_time_key)
         if cached_result and cached_time:
-            with GAMInventoryUoW(tenant_id) as uow:
-                assert uow.sync_jobs is not None
-                last_sync = uow.sync_jobs.latest_completed("inventory")
-                if last_sync and last_sync.completed_at:
-                    if last_sync.completed_at.timestamp() > cached_time:
-                        logger.info(f"Invalidating stale cache for tenant {tenant_id}")
-                        cache.delete(cache_key)
-                        cache.delete(cache_time_key)
-                    else:
-                        logger.info(f"Returning cached inventory tree for tenant: {tenant_id}")
-                        return cached_result
-                else:
-                    logger.info(f"Returning cached inventory tree for tenant: {tenant_id}")
-                    return cached_result
+            if not _synced_since(tenant_id, cached_time):
+                logger.info(f"Returning cached inventory tree for tenant: {tenant_id}")
+                return cached_result
+            logger.info(f"Invalidating stale cache for tenant {tenant_id}")
+            cache.delete(cache_key)
+            cache.delete(cache_time_key)
 
     logger.info(f"Building inventory tree for tenant: {tenant_id}, search: '{search}'")
     counts: InventoryCounts | None = None
