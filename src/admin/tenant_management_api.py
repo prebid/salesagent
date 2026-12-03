@@ -157,11 +157,11 @@ class TenantAdapterDetail(TypedDict, total=False):
     triton_station_id: str | None
 
 
-class TenantDetail(TenantSummary):
+class TenantDetailPayload(TenantSummary):
     """The body of ``get_tenant``; ``adapter_config`` is there when the tenant has one."""
 
     billing_contact: str | None
-    updated_at: str | None
+    updated_at: str
     settings: TenantSettingsDetail
     principals_count: int
     adapter_config: NotRequired[TenantAdapterDetail]
@@ -414,10 +414,10 @@ def get_tenant(tenant_id: str) -> Response | tuple[Response, int]:
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 
-        detail: TenantDetail = {
+        payload: TenantDetailPayload = {
             **tenant_summary(tenant),
             "billing_contact": tenant.billing_contact,
-            "updated_at": tenant.updated_at.isoformat() if tenant.updated_at else None,
+            "updated_at": tenant.updated_at.isoformat(),
             "settings": {
                 # Note: max_daily_budget moved to currency_limits table (per models.py line 55)
                 "enable_axe_signals": bool(tenant.enable_axe_signals),
@@ -466,9 +466,9 @@ def get_tenant(tenant_id: str) -> Response | tuple[Response, int]:
                 adapter_data.update(
                     {"triton_station_id": adapter.triton_station_id, "has_api_key": bool(adapter.triton_api_key)}
                 )
-            detail["adapter_config"] = adapter_data
+            payload["adapter_config"] = adapter_data
 
-        return jsonify(detail)
+        return jsonify(payload)
 
 
 @tenant_management_api.route("/tenants/<tenant_id>", methods=["PUT"])
@@ -568,7 +568,7 @@ def update_tenant(tenant_id):
             {
                 "tenant_id": tenant_id,
                 "name": tenant.name,
-                "updated_at": tenant.updated_at.isoformat() if tenant.updated_at else None,
+                "updated_at": tenant.updated_at.isoformat(),
             }
         )
 

@@ -113,7 +113,9 @@ def given_caller_loaded_inventory_tree(ctx: dict) -> None:
     assert response.status_code == 200, f"the inventory tree answered {response.status_code}"
 
 
-@given("an inventory sync has since completed, bringing a new root ad unit into the target tenant")
+@given(
+    "an inventory sync has since completed, bringing a new root ad unit into the target tenant, and a later one is still running"
+)
 def given_resync_completed_since(ctx: dict) -> None:
     """``RESYNCED_ROOT`` in the target tenant, and the completed inventory sync job that brought it in."""
     _env(ctx).seed_completed_resync()

@@ -253,15 +253,13 @@ class TestListingsServeTheOperatorsViews:
         with _RepoEnv() as env:
             busy = TenantFactory(tenant_id="tll_busy", name="A")
             TenantFactory(tenant_id="tll_idle", name="B")
-            MediaBuyFactory(tenant=busy, principal__tenant=busy)  # its packages' products bring tenants of their own
+            MediaBuyFactory(tenant=busy, principal__tenant=busy)
             repo = TenantLookupRepository(env.get_session())
 
-            holding = [t.tenant_id for t in repo.list_active(limit=100, offset=0, has_activity=True)]
-            idle = [t.tenant_id for t in repo.list_active(limit=100, offset=0, has_activity=False)]
-            assert holding == ["tll_busy"]
-            assert "tll_idle" in idle and "tll_busy" not in idle
+            assert [t.tenant_id for t in repo.list_active(limit=100, offset=0, has_activity=True)] == ["tll_busy"]
+            assert [t.tenant_id for t in repo.list_active(limit=100, offset=0, has_activity=False)] == ["tll_idle"]
             assert repo.count_active(has_activity=True) == 1
-            assert repo.count_active(has_activity=False) == len(idle)
+            assert repo.count_active(has_activity=False) == 1
 
     def test_both_filters_keep_the_tenants_that_pass_each(self, integration_db):
         with _RepoEnv() as env:
@@ -284,15 +282,17 @@ class TestListingsServeTheOperatorsViews:
 
             assert kept(True, True) == ["tll_wb"]
             assert kept(False, True) == ["tll_ub"]
-            # A product's own tenant holds no media buy, so the idle halves are read by membership.
-            assert "tll_wi" in kept(True, False) and not {"tll_wb", "tll_ub", "tll_ui"} & set(kept(True, False))
-            assert "tll_ui" in kept(False, False) and not {"tll_wb", "tll_ub", "tll_wi"} & set(kept(False, False))
+            assert kept(True, False) == ["tll_wi"]
+            assert kept(False, False) == ["tll_ui"]
 
     def test_list_all_is_every_tenant_newest_first_with_its_adapter_config(self, integration_db):
         with _RepoEnv() as env:
             now = datetime.now(UTC)
-            older = TenantFactory(tenant_id="tll_old", created_at=now - timedelta(days=1), is_active=False)
-            TenantFactory(tenant_id="tll_new", created_at=now)
+            # Named so that a listing by name would put the older tenant first.
+            older = TenantFactory(
+                tenant_id="tll_old", name="Alpha", created_at=now - timedelta(days=1), is_active=False
+            )
+            TenantFactory(tenant_id="tll_new", name="Bravo", created_at=now)
             AdapterConfigFactory(tenant=older)
             repo = TenantLookupRepository(env.get_session())
 

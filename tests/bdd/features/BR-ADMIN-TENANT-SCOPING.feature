@@ -366,7 +366,7 @@ Feature: BR-ADMIN-TENANT-SCOPING Tenant-scoped admin routes prove membership
     Given the caller is an active member of the target tenant
     And the target tenant holds synced GAM inventory and sync jobs, and another tenant synced after it
     And the caller has loaded the inventory tree of the target tenant
-    And an inventory sync has since completed, bringing a new root ad unit into the target tenant
+    And an inventory sync has since completed, bringing a new root ad unit into the target tenant, and a later one is still running
     When the caller sends GET to the inventory tree API of the target tenant
     Then the page returns status 200
     And the inventory tree lists the new root ad unit too, with the counts and the latest sync that sync left

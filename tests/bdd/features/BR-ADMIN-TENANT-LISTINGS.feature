@@ -1,5 +1,5 @@
 # Hand-authored feature — not compiled from adcp-req
-# Admin UI: the two listings of every tenant a deployment holds
+# Admin UI: the listings of every tenant a deployment holds, and the detail of one
 
 Feature: BR-ADMIN-TENANT-LISTINGS The deployment's tenant listings show the tenants their filters keep
   As the operator of a seller deployment
@@ -18,7 +18,13 @@ Feature: BR-ADMIN-TENANT-LISTINGS The deployment's tenant listings show the tena
   # and its paging links add "page" and "per_page" to them.
   #
   # The tenant management API's list (GET /api/v1/tenant-management/tenants) names every
-  # tenant, active or not, newest first, with whether it has an adapter configuration.
+  # tenant, active or not, newest first, with whether it has an adapter configuration. Its
+  # detail (GET /api/v1/tenant-management/tenants/<id>) answers for one tenant, active or
+  # not: its stored columns and settings, how many principals it holds, and its adapter
+  # configuration when it has one, with the network fields a Google Ad Manager one carries.
+  #
+  # The rows are seeded in an order that is neither by name nor by creation time, and the
+  # newest tenant comes last by name, so a listing in the wrong order shows a different list.
   #
   # The deployment holds the Background's tenants and no other: this env stores no tenant of
   # its own. Each filter keeps two of the four active tenants and the two together keep one, so
@@ -34,11 +40,11 @@ Feature: BR-ADMIN-TENANT-LISTINGS The deployment's tenant listings show the tena
     Given the deployment serves many tenants
     And the deployment holds the tenants:
       | name                 | ad server         | media buy | active | adapter config | created                   |
-      | Alpha Wired Busy     | mock              | yes       | yes    | yes            | 2026-01-05T09:00:00+00:00 |
-      | Bravo Wired Idle     | google_ad_manager | no        | yes    | no             | 2026-01-04T09:00:00+00:00 |
       | Charlie Unwired Busy | (none)            | yes       | yes    | no             | 2026-01-03T09:00:00+00:00 |
-      | Delta Unwired Idle   | (empty)           | no        | yes    | no             | 2026-01-02T09:00:00+00:00 |
-      | Echo Closed Busy     | mock              | yes       | no     | no             | 2026-01-01T09:00:00+00:00 |
+      | Alpha Wired Busy     | mock              | yes       | yes    | yes            | 2026-01-01T09:00:00+00:00 |
+      | Echo Closed Busy     | mock              | yes       | no     | no             | 2026-01-05T09:00:00+00:00 |
+      | Bravo Wired Idle     | google_ad_manager | no        | yes    | yes            | 2026-01-02T09:00:00+00:00 |
+      | Delta Unwired Idle   | (empty)           | no        | yes    | no             | 2026-01-04T09:00:00+00:00 |
 
   @T-ADMIN-LIST-001 @main-flow
   Scenario Outline: The all-tenants index shows the page asked for of the active tenants its two filters keep, and how many they keep
@@ -64,4 +70,23 @@ Feature: BR-ADMIN-TENANT-LISTINGS The deployment's tenant listings show the tena
   Scenario: The tenant management API lists every tenant, newest first, with whether it has an adapter configuration
     When the tenant management API is asked for its list of tenants
     Then the page returns status 200
-    And the tenant list is "Alpha Wired Busy, Bravo Wired Idle, Charlie Unwired Busy, Delta Unwired Idle, Echo Closed Busy", each as stored, with whether it has an adapter configuration
+    And the tenant list is "Echo Closed Busy, Delta Unwired Idle, Charlie Unwired Busy, Bravo Wired Idle, Alpha Wired Busy", each as stored, with whether it has an adapter configuration
+
+  @T-ADMIN-LIST-003 @main-flow
+  Scenario Outline: The tenant management API answers for one tenant with everything it stores of it
+    When the tenant management API is asked for the tenant "<name>"
+    Then the page returns status 200
+    And the tenant detail is that of "<name>", as stored
+
+    Examples:
+      | name                 | what the tenant is                                         |
+      | Bravo Wired Idle     | has a Google Ad Manager adapter configuration, no principal |
+      | Alpha Wired Busy     | has a mock adapter configuration and one principal          |
+      | Charlie Unwired Busy | has no adapter configuration                                |
+      | Echo Closed Busy     | is inactive                                                 |
+
+  @T-ADMIN-LIST-004 @error
+  Scenario: The tenant management API answers 404 for a tenant the deployment does not hold
+    When the tenant management API is asked for a tenant the deployment does not hold
+    Then the page returns status 404
+    And the answer says the tenant was not found

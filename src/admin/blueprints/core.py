@@ -54,7 +54,7 @@ def get_tenant_from_hostname():
         return TenantLookupRepository(db_session).find_active_by_virtual_host(host)
 
 
-def render_super_admin_index():
+def render_super_admin_index() -> str:
     """Render the super admin index page showing all tenants.
 
     This is extracted as a helper to avoid redirect loops when admin_index()

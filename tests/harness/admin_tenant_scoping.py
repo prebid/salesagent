@@ -327,7 +327,7 @@ class SyncRun(NamedTuple):
     sync_type: str
     status: str
     started_at: datetime
-    completed_at: datetime
+    completed_at: datetime | None
     error_message: str | None = None
 
 
@@ -682,11 +682,17 @@ class AdminTenantScopingEnv(AdminAccountEnv):
                         factory(tenant=tenant, **row._asdict())
 
     def seed_completed_resync(self) -> None:
-        """An inventory sync of the target tenant that completed just now, having brought in ``RESYNCED_ROOT``."""
+        """An inventory sync of the target tenant that completed just now, having brought in ``RESYNCED_ROOT``.
+
+        A later inventory sync is still running. It is the tenant's most recently started
+        job and has written nothing yet, so the sync a cached tree is checked against is the
+        completed one before it.
+        """
         with self._seeding(self.target.tenant_id) as (_, target):
             GAMInventoryFactory(tenant=target, **RESYNCED_ROOT._asdict())
             now = datetime.now(UTC)
             SyncJobFactory(tenant=target, **SyncRun("inventory", "completed", now, now)._asdict())
+            SyncJobFactory(tenant=target, **SyncRun("inventory", "running", now + timedelta(seconds=1), None)._asdict())
 
     def target_state(self) -> TenantState:
         """The target tenant's state now, read from the database."""

@@ -1,4 +1,4 @@
-"""BDD step definitions for BR-ADMIN-TENANT-LISTINGS: the two listings of every tenant a deployment holds.
+"""BDD step definitions for BR-ADMIN-TENANT-LISTINGS: the listings of every tenant a deployment holds, and one tenant's detail.
 
 The harness (``AdminTenantListingEnv``) is provided by the ``_harness_env`` fixture in
 tests/bdd/conftest.py. The deployment and sign-in steps (``the deployment serves many
@@ -73,6 +73,16 @@ def when_management_api_lists_tenants(ctx: dict) -> None:
     ctx["admin_page"] = _env(ctx).list_management_api_tenants()
 
 
+@when(parsers.parse('the tenant management API is asked for the tenant "{name}"'))
+def when_management_api_gets_tenant(ctx: dict, name: str) -> None:
+    ctx["admin_page"] = _env(ctx).get_listed_tenant(name)
+
+
+@when("the tenant management API is asked for a tenant the deployment does not hold")
+def when_management_api_gets_unknown_tenant(ctx: dict) -> None:
+    ctx["admin_page"] = _env(ctx).get_management_api_tenant("no-such-tenant")
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # THEN steps
 # ═══════════════════════════════════════════════════════════════════════════
@@ -98,3 +108,14 @@ def then_index_counts_tenants(ctx: dict, count_line: str) -> None:
 def then_tenant_list_is(ctx: dict, names: str) -> None:
     """Exactly today's body: the seeded tenants *names*, in that order, each with its stored columns."""
     _assert_json_body(ctx, _env(ctx).expected_tenant_list_body(comma_list(names)))
+
+
+@then(parsers.parse('the tenant detail is that of "{name}", as stored'))
+def then_tenant_detail_is(ctx: dict, name: str) -> None:
+    """Exactly today's body: every column, setting and count the env stored for the tenant *name*."""
+    _assert_json_body(ctx, _env(ctx).expected_tenant_detail_body(name))
+
+
+@then("the answer says the tenant was not found")
+def then_tenant_not_found(ctx: dict) -> None:
+    _assert_json_body(ctx, {"error": "Tenant not found"})

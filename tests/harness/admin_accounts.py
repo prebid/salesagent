@@ -390,6 +390,10 @@ class AdminAccountEnv:
         """GET the tenant management API's list of every tenant, with a key it accepts."""
         return self._tenant_management_api("get", "tenants")
 
+    def get_management_api_tenant(self, tenant_id: str) -> AdminResponse:
+        """GET the tenant management API's detail of the tenant *tenant_id*, with a key it accepts."""
+        return self._tenant_management_api("get", f"tenants/{tenant_id}")
+
     def _tenant_management_api(
         self,
         method: str,

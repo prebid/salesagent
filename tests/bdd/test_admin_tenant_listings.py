@@ -1,6 +1,6 @@
-"""BDD scenario binding for BR-ADMIN-TENANT-LISTINGS: the two listings of every tenant a deployment holds.
+"""BDD scenario binding for BR-ADMIN-TENANT-LISTINGS: the listings of every tenant a deployment holds, and one tenant's detail.
 
-The all-tenants index and the tenant management API's list, driven through
+The all-tenants index, and the tenant management API's list and its detail of one tenant, driven through
 ``AdminTenantListingEnv`` on both admin transports. Step definitions are in
 tests/bdd/steps/domain/admin_tenant_listings.py.
 """
