@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import json
 import shutil
-import socket
 from collections.abc import Callable, Iterable
 from datetime import timedelta
 from pathlib import Path
@@ -35,6 +34,7 @@ from adcp import AdagentsHTTPError, AdagentsNotFoundError
 
 from src.core.database.models import Publisher, PublisherFormatOption, PublisherProperty, User, UserRole
 from src.core.http_utils import canonical_publisher_domain
+from tests.harness._base import PUBLISHER_FILES_DIR as PUBLISHER_FILES_DIR
 from tests.harness._base import IntegrationEnv
 from tests.harness.admin_client import NO_BROWSER_HEADERS, AdminClient, AdminOperatorMixin, AdminResponse
 from tests.utils.database_helpers import tenant_rows
@@ -45,10 +45,6 @@ if TYPE_CHECKING:
 #: Where the ingest service binds ``fetch_adagents``: the one place the seller reads a
 #: publisher's file.
 _FETCH_ADAGENTS_SITE = "src.services.publisher_ingest.fetch_adagents"
-
-#: The directory ``publisher-origin`` serves, as this runner sees it (the repository is
-#: bind-mounted at the same path in both). ``run_all_tests.sh`` creates and empties it.
-PUBLISHER_FILES_DIR = Path(__file__).resolve().parents[2] / ".test-publishers"
 
 
 def _empty_adagents() -> dict[str, Any]:
@@ -80,14 +76,12 @@ class PublisherAdagentsMixin:
 
     _adagents_documents: dict[str, dict[str, Any]]
     _failure_statuses: dict[str, int]
-    _server_files: Path | None
     _state_before_request: tuple[list[tuple[Any, ...]], ...] | None
 
     def _enter_pre(self) -> None:
         super()._enter_pre()  # type: ignore[misc]
         self._adagents_documents = {}
         self._failure_statuses = {}
-        self._server_files = None
         self._state_before_request = None
         if not self.is_e2e:
             patcher = patch(_FETCH_ADAGENTS_SITE, side_effect=self._serve_adagents)
@@ -125,22 +119,6 @@ class PublisherAdagentsMixin:
         files = self._registered_server_files()
         for address in {*self._adagents_documents, *self._failure_statuses}:
             self._write_origin_files(files / address, address)
-
-    def _registered_server_files(self) -> Path:
-        """This worker's directory at ``publisher-origin``: the address of the server it drives.
-
-        Resolved from the server's own container name (``E2EConfig.server_host``), never
-        written or computed. Creating it is the registration ``publisher-origin`` checks: a
-        request from an address no runner registered is refused, naming the address.
-        """
-        if self._server_files is None:
-            server_host = self.e2e_config.server_host if self.e2e_config is not None else None
-            assert server_host, "the e2e stack names no server container (E2E_SERVER_HOST), so no file can be served"
-            files = PUBLISHER_FILES_DIR / socket.gethostbyname(server_host)
-            files.mkdir(parents=True, exist_ok=True)
-            self._guard(f"publisher_origin:{files.name}", lambda: shutil.rmtree(files, ignore_errors=True))
-            self._server_files = files
-        return self._server_files
 
     def _write_origin_files(self, directory: Path, address: str) -> None:
         shutil.rmtree(directory, ignore_errors=True)

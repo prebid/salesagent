@@ -965,6 +965,29 @@ def then_gam_created_one_image_redirect(ctx: dict, advertiser_id: str, image_url
     assert created == expected, f"expected GAM to create {expected}; it created {created}"
 
 
+@then(
+    parsers.parse(
+        'Google Ad Manager created one HTML5 creative for advertiser "{advertiser_id}" whose html5 asset is the '
+        "buyer's zip bundle, in a file with a zip extension, and which names no image URL"
+    )
+)
+def then_gam_created_one_html5_creative(ctx: dict, advertiser_id: str) -> None:
+    """GAM holds exactly one creative from this scenario: an ``Html5Creative`` carrying the bundle's own bytes.
+
+    Ad Manager API v202602 ``Html5Creative.html5Asset``: the ``assetByteArray`` "must be a
+    zip bundle" and the ``fileName`` "must have a zip extension". In process the bytes are the
+    ones the buyer's bundle host served, so a bundle the seller did not fetch cannot pass; a
+    real network does not read the bytes back, and answers the asset GAM holds by its
+    ``assetId`` (``gam_asset_is_the_bundle``).
+    """
+    created = _creatives_created(ctx)
+    kinds = [(c["xsi_type"], str(c["advertiserId"]), c.get("imageUrl")) for c in created]
+    assert kinds == [("Html5Creative", advertiser_id, None)], f"expected one Html5Creative; GAM created {created}"
+    asset = created[0]["html5Asset"]
+    assert ctx["env"].gam_asset_is_the_bundle(asset, ctx["html5_bundle"]), f"the html5 asset {asset} is not the bundle"
+    assert str(asset.get("fileName", "")).endswith(".zip"), f"the html5 asset's file name {asset.get('fileName')!r}"
+
+
 @then(parsers.re(r"Google Ad Manager created that creative at size (?P<width>\d+)x(?P<height>\d+)$"))
 def then_gam_created_creative_at_size(ctx: dict, width: str, height: str) -> None:
     """The one creative GAM created has this ``size``: GAM keeps a creative's size for life."""
@@ -1435,3 +1458,11 @@ def then_gam_approved_created_order_twice(ctx: dict) -> None:
         if bound["key"] == "orderId"
     ]
     assert approvals == [str(order["id"])] * 2, f"expected two approvals of order {order['id']}; GAM got {approvals}"
+
+
+@then("Google Ad Manager associated that creative with both line items it created")
+def then_gam_associated_with_both_created_line_items(ctx: dict) -> None:
+    """Two separately booked buys reuse one creative, each on its own newly created line item."""
+    line_items = _line_items_created(ctx)
+    assert len(line_items) == 2, f"expected two booked line items, got {len(line_items)}"
+    then_gam_associated_with_line_items(ctx, ", ".join(str(line_item["id"]) for line_item in line_items))
