@@ -10,28 +10,17 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any, Protocol
 
-import zeep.exceptions
-from google.auth.exceptions import GoogleAuthError
 from googleads import ad_manager
-from googleads.errors import GoogleAdsError
 
 from src.core.exceptions import AdCPConfigurationError
 from src.core.operator_errors import UpstreamFailure, safe_error_message
 
 from .auth import GAMAuthManager
+from .utils.error_handler import GAM_CALL_ERRORS as _GAM_CALL_ERRORS
 from .utils.error_handler import map_gam_exception
 from .utils.health_check import GAMHealthChecker, HealthCheckResult, HealthStatus
 
 logger = logging.getLogger(__name__)
-
-#: What a googleads SOAP service call raises when GAM, or the way to it, fails: the
-#: client turns a SOAP fault into ``GoogleAdsServerFault`` (a ``GoogleAdsError``), zeep
-#: raises its own ``Error`` for a reply that is not SOAP, google-auth raises
-#: ``GoogleAuthError`` when the credentials cannot be refreshed, and the transport's
-#: ``requests.RequestException`` is an ``OSError`` (``requests`` itself is banned in
-#: ``src/`` by ruff-egress.toml, so it is not named here). Private: a caller outside
-#: this module catches :class:`GAMCallFailed`.
-_GAM_CALL_ERRORS: tuple[type[Exception], ...] = (GoogleAdsError, zeep.exceptions.Error, GoogleAuthError, OSError)
 
 
 class GAMCallFailed(UpstreamFailure):
