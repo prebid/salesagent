@@ -158,8 +158,19 @@ class ConfiguredGamNetwork:
         return self._select("OrderService", "getOrdersByStatement", f"name LIKE '{self.prefix}%'")
 
     def _line_items(self, order_ids: Iterable[str]) -> list[Any]:
+        """The orders' line items in the order the network created them (ascending id).
+
+        A statement with no ORDER BY comes back in no defined order, so a Then reading
+        "in package order" passed or failed by chance. The seller creates one line item per
+        ``createLineItems`` call, package by package, and the network assigns ids in
+        creation order.
+        """
         ids = ",".join(order_ids)
-        return self._select("LineItemService", "getLineItemsByStatement", f"orderId IN ({ids})") if ids else []
+        return (
+            self._select("LineItemService", "getLineItemsByStatement", f"orderId IN ({ids}) ORDER BY id ASC")
+            if ids
+            else []
+        )
 
     def _scenario_named(self, objects: Sequence[Any]) -> list[dict[str, Any]]:
         return scenario_named(objects, self._scenario_ids)

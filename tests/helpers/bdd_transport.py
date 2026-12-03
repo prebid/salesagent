@@ -44,7 +44,25 @@ import re
 #: parametrization by #1417 and occurs 0 times in 6095 observations -- a member that cannot
 #: fire is the tell that a set was written from imagination rather than from the data it
 #: validates (it was in one hand-written copy of this vocabulary, and nowhere in the tree).
-NODEID_TRANSPORTS: tuple[str, ...] = ("e2e_rest", "admin_integration", "a2a", "mcp", "rest")
+#: ``e2e_mcp``/``e2e_a2a``/``e2e_admin`` are the other ids ``[testenv:bdd_e2e]`` selects
+#: (``tox.ini``); without them an ``e2e_admin`` observation was labelled ``default``.
+#: ``tests/unit/test_coverage_scoreboard.py`` checks every ``Transport`` and
+#: ``AdminTransport`` value is listed.
+NODEID_TRANSPORTS: tuple[str, ...] = (
+    "e2e_rest",
+    "e2e_mcp",
+    "e2e_a2a",
+    "e2e_admin",
+    "admin_integration",
+    "a2a",
+    "mcp",
+    "rest",
+)
+
+#: The members of ``NODEID_TRANSPORTS`` that dispatch over a real socket to a running server.
+#: Only the in-network session (``[testenv:bdd_e2e]``, ``-k e2e_*``) measures them, so a reader
+#: folding that FILTERED session admits it for these transports and nothing else.
+IN_NETWORK_TRANSPORTS: frozenset[str] = frozenset(t for t in NODEID_TRANSPORTS if t.startswith("e2e_"))
 
 #: ``e2e_rest`` is listed before ``rest`` for readability only -- it is NOT what
 #: disambiguates them, and a comment claiming otherwise was wrong. A regex matches at the
