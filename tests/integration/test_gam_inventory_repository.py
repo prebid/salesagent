@@ -2,9 +2,9 @@
 
 The subject is a repository contract -- tenant scoping, the key a sync writes a synced
 item by, the counts the admin inventory views show -- which no wire carries, so BDD
-cannot reach it. The last two classes grade what the sync builds on that key: a re-sync
-updates the items it already holds instead of inserting them again, and a full sync marks
-what GAM no longer returns.
+cannot reach it. The last three classes grade what the sync builds on that key: a re-sync
+updates the items it already holds instead of inserting them again, a full sync marks
+what GAM no longer returns, and the background sync's full reset deletes what the tenant holds.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -181,3 +181,27 @@ class TestMarkStale:
 
         factory_session.refresh(retired)
         assert retired.status == "ACTIVE"
+
+
+class TestDeleteAll:
+    """``delete_all`` deletes what this tenant holds, of every type and status, and no other tenant's."""
+
+    def test_deletes_every_item_of_this_tenant_and_no_other_tenants(self, factory_session):
+        tenant = TenantFactory()
+        GAMInventoryFactory(tenant=tenant, inventory_type="ad_unit")
+        GAMInventoryFactory(tenant=tenant, inventory_type="placement", status="STALE")
+        theirs = GAMInventoryFactory(inventory_type="placement")  # another tenant's
+
+        GAMInventoryRepository(factory_session, tenant.tenant_id).delete_all()
+
+        assert GAMInventoryRepository(factory_session, tenant.tenant_id).counts().total() == 0
+        assert GAMInventoryRepository(factory_session, theirs.tenant_id).counts().total() == 1
+
+    def test_delete_all_leaves_the_commit_to_its_caller(self, factory_session):
+        tenant = TenantFactory()
+        GAMInventoryFactory(tenant=tenant, inventory_type="label")
+
+        GAMInventoryRepository(factory_session, tenant.tenant_id).delete_all()
+        factory_session.rollback()
+
+        assert GAMInventoryRepository(factory_session, tenant.tenant_id).counts().total() == 1

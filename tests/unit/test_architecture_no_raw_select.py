@@ -244,7 +244,8 @@ ALLOWLIST: dict[tuple[str, str], set[str]] = {
     ("src/admin/sync_api.py", "sync_tenant_orders"): {"AdapterConfig", "Tenant"},
     ("src/admin/sync_api.py", "trigger_sync"): {"AdapterConfig", "SyncJob", "Tenant"},
     ("src/admin/tenant_management_api.py", "delete_tenant"): {"Tenant"},
-    ("src/admin/tenant_management_api.py", "get_tenant"): {"AdapterConfig", "Tenant"},
+    # get_tenant removed — the tenant comes through TenantLookupRepository.find_by_id and its
+    # adapter through AdapterConfigRepository.find_by_tenant
     ("src/admin/tenant_management_api.py", "update_tenant"): {"AdapterConfig", "Tenant"},
     # is_super_admin and require_tenant_access fixed — the super-admin rows go through
     # TenantManagementConfigRepository, the caller's User row through TenantConfigRepository
@@ -299,7 +300,8 @@ ALLOWLIST: dict[tuple[str, str], set[str]] = {
     ("src/services/auth_config_service.py", "save_oidc_config"): {"TenantAuthConfig"},
     # _run_approval_polling_thread removed — uses AdapterConfigRepository
     ("src/services/background_sync_service.py", "_mark_sync_complete"): {"SyncJob"},
-    ("src/services/background_sync_service.py", "_run_sync_thread"): {"SyncJob", "Tenant"},
+    # _run_sync_thread removed — the tenant comes through TenantLookupRepository.find_by_id and
+    # the completed sync an incremental run starts from through SyncJobRepository.latest_completed
     ("src/services/background_sync_service.py", "_update_sync_progress"): {"SyncJob"},
     ("src/services/background_sync_service.py", "start_inventory_sync_background"): {"SyncJob"},
     ("src/services/delivery_simulator.py", "restart_active_simulations"): {"MediaBuy", "Product", "Tenant"},

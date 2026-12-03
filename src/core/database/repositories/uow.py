@@ -578,8 +578,10 @@ class GAMInventoryUoW(BaseUoW):
 
     For the admin inventory views, which read both with no session of their own open: the
     synced items, and the inventory sync job a view reports beside them or checks its cached
-    tree against. The sync writes the table through ``GAMInventoryService`` on a session of
-    its own and commits each batch there.
+    tree against. The background sync enters it too: to read the completed sync an
+    incremental run starts from, to delete what the tenant holds before a full one, and to
+    count what the tenant holds for its summary. The sync writes the items it discovers
+    through ``GAMInventoryService`` on a session of its own and commits each batch there.
 
     Args:
         tenant_id: Tenant scope for all repository queries.

@@ -15,6 +15,8 @@ from sqlalchemy import select
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SyncJob
+from src.core.database.repositories.tenant_lookup import TenantLookupRepository
+from src.core.database.repositories.uow import GAMInventoryUoW
 from src.core.operator_errors import StateConflict, safe_error_message
 from src.core.thread_registry import ThreadRegistry
 from src.services.sync_jobs import record_sync_failure
@@ -181,13 +183,11 @@ def _run_sync_thread(
         from googleads import ad_manager, oauth2
 
         from src.adapters.gam_inventory_discovery import GAMInventoryDiscovery
-        from src.core.database.models import Tenant
         from src.services.gam_inventory_service import GAMInventoryService
 
         # Get tenant and adapter config (fresh session per thread)
         with get_db_session() as db:
-            tenant = db.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
-            if not tenant:
+            if TenantLookupRepository(db).find_by_id(tenant_id) is None:
                 record_sync_failure(tenant_id, sync_id, "Tenant not found")
                 return
 
@@ -246,18 +246,9 @@ def _run_sync_thread(
         # Get last successful sync time for incremental mode
         last_sync_time = None
         if sync_mode == "incremental":
-            with get_db_session() as db:
-                from sqlalchemy import desc
-
-                last_successful_sync = db.scalars(
-                    select(SyncJob)
-                    .where(
-                        SyncJob.tenant_id == tenant_id,
-                        SyncJob.sync_type == "inventory",
-                        SyncJob.status == "completed",
-                    )
-                    .order_by(desc(SyncJob.completed_at))
-                ).first()
+            with GAMInventoryUoW(tenant_id) as uow:
+                assert uow.sync_jobs is not None
+                last_successful_sync = uow.sync_jobs.latest_completed("inventory")
 
                 if last_successful_sync and last_successful_sync.started_at:
                     # Use started_at (not completed_at) to avoid missing items modified during the sync
@@ -294,15 +285,10 @@ def _run_sync_thread(
         # Phase 0: Full reset - delete all existing inventory (only for full sync)
         if sync_mode == "full":
             update_progress("Deleting Existing Inventory", 1)
-            with get_db_session() as db:
-                from sqlalchemy import delete
-
-                from src.core.database.models import GAMInventory
-
-                stmt = delete(GAMInventory).where(GAMInventory.tenant_id == tenant_id)
-                db.execute(stmt)
-                db.commit()
-                logger.info(f"[{sync_id}] Full reset: deleted all existing inventory for tenant {tenant_id}")
+            with GAMInventoryUoW(tenant_id) as uow:
+                assert uow.gam_inventory is not None
+                uow.gam_inventory.delete_all()
+            logger.info(f"[{sync_id}] Full reset: deleted all existing inventory for tenant {tenant_id}")
 
         # Initialize inventory service for streaming writes
         with get_db_session() as db:
@@ -386,70 +372,20 @@ def _run_sync_thread(
 
         # For incremental sync, also report total counts from database (not just newly synced items)
         if sync_mode == "incremental":
-            with get_db_session() as db:
-                # Import here to avoid circular imports
-                from sqlalchemy import func
+            with GAMInventoryUoW(tenant_id) as uow:
+                assert uow.gam_inventory is not None
+                held = uow.gam_inventory.counts()
 
-                from src.core.database.models import GAMInventory
-
-                # Count total items by inventory_type
-                total_ad_units = (
-                    db.scalar(
-                        select(func.count())
-                        .select_from(GAMInventory)
-                        .where(GAMInventory.tenant_id == tenant_id, GAMInventory.inventory_type == "ad_unit")
-                    )
-                    or 0
-                )
-
-                total_placements = (
-                    db.scalar(
-                        select(func.count())
-                        .select_from(GAMInventory)
-                        .where(GAMInventory.tenant_id == tenant_id, GAMInventory.inventory_type == "placement")
-                    )
-                    or 0
-                )
-
-                total_labels = (
-                    db.scalar(
-                        select(func.count())
-                        .select_from(GAMInventory)
-                        .where(GAMInventory.tenant_id == tenant_id, GAMInventory.inventory_type == "label")
-                    )
-                    or 0
-                )
-
-                total_audience_segments = (
-                    db.scalar(
-                        select(func.count())
-                        .select_from(GAMInventory)
-                        .where(GAMInventory.tenant_id == tenant_id, GAMInventory.inventory_type == "audience_segment")
-                    )
-                    or 0
-                )
-
-                total_targeting_keys = (
-                    db.scalar(
-                        select(func.count())
-                        .select_from(GAMInventory)
-                        .where(
-                            GAMInventory.tenant_id == tenant_id, GAMInventory.inventory_type == "custom_targeting_key"
-                        )
-                    )
-                    or 0
-                )
-
-                # For incremental, show both synced count and total count
-                ad_units_summary = {"synced": ad_units_count, "total": total_ad_units}
-                placements_summary = {"synced": placements_count, "total": total_placements}
-                labels_summary = {"synced": labels_count, "total": total_labels}
-                targeting_summary = {
-                    "synced": targeting_count,
-                    "total_keys": total_targeting_keys,
-                    "note": "Values lazy loaded on demand",
-                }
-                segments_summary = {"synced": segments_count, "total": total_audience_segments}
+            # For incremental, show both synced count and total count
+            ad_units_summary = {"synced": ad_units_count, "total": held.total("ad_unit")}
+            placements_summary = {"synced": placements_count, "total": held.total("placement")}
+            labels_summary = {"synced": labels_count, "total": held.total("label")}
+            targeting_summary = {
+                "synced": targeting_count,
+                "total_keys": held.total("custom_targeting_key"),
+                "note": "Values lazy loaded on demand",
+            }
+            segments_summary = {"synced": segments_count, "total": held.total("audience_segment")}
         else:
             # For full sync, synced count == total count
             ad_units_summary = {"total": ad_units_count}

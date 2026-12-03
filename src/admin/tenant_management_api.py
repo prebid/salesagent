@@ -23,7 +23,7 @@ from src.core.database.models import (
     Tenant,
     User,
 )
-from src.core.database.repositories import TenantLookupRepository
+from src.core.database.repositories import AdapterConfigRepository, TenantLookupRepository
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.http_utils import validate_virtual_host
@@ -409,8 +409,7 @@ def get_tenant(tenant_id: str) -> Response | tuple[Response, int]:
     """Get details for a specific tenant."""
     with get_db_session() as db_session:
         # Get tenant details
-        stmt = select(Tenant).filter_by(tenant_id=tenant_id)
-        tenant = db_session.scalars(stmt).first()
+        tenant = TenantLookupRepository(db_session).find_by_id(tenant_id)
 
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
@@ -438,8 +437,7 @@ def get_tenant(tenant_id: str) -> Response | tuple[Response, int]:
         }
 
         # Get adapter config
-        adapter_stmt = select(AdapterConfig).filter_by(tenant_id=tenant_id)
-        adapter = db_session.scalars(adapter_stmt).first()
+        adapter = AdapterConfigRepository(db_session, tenant_id).find_by_tenant()
         if adapter:
             adapter_data: TenantAdapterDetail = {
                 "adapter_type": adapter.adapter_type,

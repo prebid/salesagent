@@ -3,18 +3,21 @@
 Two entry points write ``gam_inventory``: ``_run_sync_thread``, the background sync the
 admin UI starts, and ``GAMSyncManager.sync_inventory``, the full sync the sync API runs.
 Both write every kind of item through ``GAMInventoryService._write_inventory_batch``. The
+background sync in ``full`` mode first deletes what the tenant holds, and in ``incremental``
+mode its summary reports what the tenant holds beside what the run synced. The
 only stand-in is Google's SOAP client (``stub_gam_client``), the one patch target
 ``tests/CLAUDE.md`` allows here: the discovery, the writers and the database are
 production's. BDD cannot reach this: the background sync runs on a thread the admin route
 starts and answers with nothing but a sync id, and no wire carries what a sync writes.
 """
 
+import json
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src.core.database.models import GAMInventory, Tenant
+from src.core.database.models import GAMInventory, SyncJob, Tenant
 from src.core.database.repositories.gam_inventory import GAMInventoryRepository
 from src.services.background_sync_service import _run_sync_thread
 from tests.factories import AdapterConfigFactory, GAMInventoryFactory, SyncJobFactory, TenantFactory
@@ -95,36 +98,107 @@ def _assert_renamed_in_place(session, held: dict[str, GAMInventory]) -> None:
         assert row.name == _GAM[kind][0]["name"]
 
 
-def test_incremental_sync_updates_every_held_item_in_place_and_maps_every_synced_key(factory_session):
+def _gam_tenant(**adapter_config) -> Tenant:
+    """A tenant whose adapter is a GAM network the background sync can sign in to."""
     tenant = TenantFactory()
-    config = AdapterConfigFactory(
+    AdapterConfigFactory(
         tenant=tenant,
         adapter_type="google_ad_manager",
         gam_network_code="123456",
         gam_refresh_token="test_refresh_token",
-        custom_targeting_keys={"Old genre": "11"},
+        **adapter_config,
     )
-    # A completed sync keeps the run incremental: a full one deletes the held rows first.
-    SyncJobFactory(tenant=tenant, status="completed", started_at=datetime.now(UTC) - timedelta(days=1))
+    return tenant
+
+
+def _completed_a_day_ago(tenant: Tenant) -> SyncJob:
+    """A completed inventory sync of *tenant*: what keeps its next background sync incremental."""
+    return SyncJobFactory(tenant=tenant, status="completed", started_at=datetime.now(UTC) - timedelta(days=1))
+
+
+def _run_background_sync(session, tenant: Tenant, mode: str) -> dict:
+    """Run the background sync of ``_GAM`` for *tenant* in *mode*; the summary its completed job records."""
     job = SyncJobFactory(tenant=tenant)
-    held = _hold_one_of_each(tenant)
     client = stub_gam_client()
     _serve_gam(client)
 
     with patch(GAM_CLIENT_PATCH["gam_client"], return_value=client):
-        _run_sync_thread(tenant.tenant_id, job.sync_id, "incremental", None, None, None)
+        _run_sync_thread(tenant.tenant_id, job.sync_id, mode, None, None, None)
 
-    factory_session.refresh(job)
+    session.refresh(job)
     assert (job.status, job.error_message) == ("completed", None)
+    return json.loads(job.summary)
+
+
+#: The summary keys that count items, by the inventory type each counts.
+_SUMMARY_KEYS = {
+    "ad_unit": "ad_units",
+    "placement": "placements",
+    "label": "labels",
+    "custom_targeting_key": "custom_targeting",
+    "audience_segment": "audience_segments",
+}
+
+
+def test_incremental_sync_updates_every_held_item_in_place_and_maps_every_synced_key(factory_session):
+    tenant = _gam_tenant(custom_targeting_keys={"Old genre": "11"})
+    # A completed sync keeps the run incremental: a full one deletes the held rows first.
+    _completed_a_day_ago(tenant)
+    held = _hold_one_of_each(tenant)
+
+    _run_background_sync(factory_session, tenant, "incremental")
+
     assert _held_ids(factory_session, tenant.tenant_id) == _SYNCED
     _assert_renamed_in_place(factory_session, held)
+    config = tenant.adapter_config
     factory_session.refresh(config)
     assert config.custom_targeting_keys == _SYNCED["custom_targeting_key"]
 
 
+def test_incremental_sync_reports_what_it_synced_beside_everything_the_tenant_holds(factory_session):
+    tenant = _gam_tenant()
+    _completed_a_day_ago(tenant)
+    # Held items GAM does not return this time: each counts in its type's total, whatever its status.
+    GAMInventoryFactory(tenant=tenant, inventory_type="label", inventory_id="49", status="STALE")
+    GAMInventoryFactory(tenant=tenant, inventory_type="ad_unit", inventory_id="29", status="ARCHIVED")
+    GAMInventoryFactory(
+        tenant=tenant, inventory_type="custom_targeting_value", inventory_id="69"
+    )  # no summary counts it
+    GAMInventoryFactory(inventory_type="placement", inventory_id="39")  # another tenant's
+
+    summary = _run_background_sync(factory_session, tenant, "incremental")
+
+    assert summary["mode"] == "incremental"
+    assert {kind: summary[key] for kind, key in _SUMMARY_KEYS.items()} == {
+        "ad_unit": {"synced": 2, "total": 3},
+        "placement": {"synced": 2, "total": 2},
+        "label": {"synced": 2, "total": 3},
+        "custom_targeting_key": {"synced": 2, "total_keys": 2, "note": "Values lazy loaded on demand"},
+        "audience_segment": {"synced": 2, "total": 2},
+    }
+
+
+def test_background_full_sync_deletes_what_the_tenant_held_and_no_other_tenants_rows(factory_session):
+    tenant = _gam_tenant()
+    _hold_one_of_each(tenant)
+    # What GAM no longer returns: a full reset deletes it, where an upsert would keep it.
+    GAMInventoryFactory(tenant=tenant, inventory_type="placement", inventory_id="39")
+    GAMInventoryFactory(tenant=tenant, inventory_type="custom_targeting_value", inventory_id="69")
+    theirs = GAMInventoryFactory(inventory_type="placement", inventory_id="39")  # another tenant's
+
+    summary = _run_background_sync(factory_session, tenant, "full")
+
+    assert summary["mode"] == "full"
+    held = GAMInventoryRepository(factory_session, tenant.tenant_id)
+    assert _held_ids(factory_session, tenant.tenant_id) == _SYNCED
+    assert held.counts().by_type() == dict.fromkeys(_GAM, 2)
+    assert GAMInventoryRepository(factory_session, theirs.tenant_id).inventory_ids_by_name("placement") == {
+        theirs.name: "39"
+    }
+
+
 def test_full_sync_writes_every_kind_with_its_targeting_values_and_marks_what_gam_no_longer_returns(factory_session):
-    tenant = TenantFactory()
-    AdapterConfigFactory(tenant=tenant, adapter_type="google_ad_manager", gam_network_code="123456")
+    tenant = _gam_tenant()
     held = _hold_one_of_each(tenant)
     held_value = GAMInventoryFactory(
         tenant=tenant, inventory_type="custom_targeting_value", inventory_id="61", name="Old rock"

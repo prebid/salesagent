@@ -4,8 +4,9 @@
 (``GAMInventoryService``) builds each row with :meth:`GAMInventoryRepository.build_row`,
 writes them through :meth:`GAMInventoryRepository.upsert` and marks what a full sync did
 not return through :meth:`GAMInventoryRepository.mark_stale`, on its own session, and
-commits each batch itself; the counts and sync times the admin inventory views show come
-from here too.
+commits each batch itself. The background sync's full reset deletes what the tenant holds
+through :meth:`GAMInventoryRepository.delete_all`. The counts and sync times the admin
+inventory views show come from here too, and so do the totals the background sync reports.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -107,7 +108,8 @@ class GAMInventoryRepository:
 
         Every row draws an id from the table's sequence, a held one included, as PostgreSQL
         does for any ``INSERT ... ON CONFLICT``. The background sync in ``full`` mode already
-        draws one per item, since it deletes the tenant's rows before writing them.
+        draws one per item, since it deletes the tenant's rows (:meth:`delete_all`) before
+        writing them.
         """
         if not rows:
             return
@@ -144,6 +146,14 @@ class GAMInventoryRepository:
             )
             .values(status="STALE")
         )
+
+    def delete_all(self) -> None:
+        """Delete every synced item the tenant holds, of every type and status.
+
+        The background sync in ``full`` mode calls it before it writes what GAM returns.
+        Nothing is committed.
+        """
+        self._session.execute(delete(GAMInventory).where(GAMInventory.tenant_id == self._tenant_id))
 
     def inventory_ids_by_name(self, inventory_type: InventoryType) -> dict[str, str]:
         """The GAM ``inventory_id`` of every synced item of *inventory_type*, keyed by its name."""
