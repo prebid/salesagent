@@ -379,6 +379,18 @@ Feature: BR-UC-001 Discover Available Inventory
       | brief mode with refine            | buying_mode=brief, brief present, refine present                    | refine                    | not      |
       | brief mode with feed version      | buying_mode=brief, brief present, if_wholesale_feed_version present | if_wholesale_feed_version | not      |
 
+  @T-UC-001-ext-d-combined @extension @ext-d @error
+  Scenario: Dependency and buying mode companion violations are reported together
+    # Regression: both rules in the pinned 3.2.7 get-products-request.json apply to one
+    # request: /dependencies/catalog requires brand; /properties/brief forbids brief in
+    # wholesale mode. No upstream storyboard grades their combined refusal (ungraded).
+    Given the Buyer is authenticated with a valid principal_id
+    When the Buyer Agent sends a wholesale get_products request with brief and catalog but no brand
+    Then the operation should fail with error code "INVALID_REQUEST"
+    And the response error issues include keyword required for field brand
+    And the response error issues include keyword not for field brief
+    And the error should include "suggestion" field
+
   @T-UC-001-inv-001 @invariant @BR-RULE-001 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-001 INV-1 holds - require_auth policy with authenticated caller
     Given the tenant brand_manifest_policy is "require_auth"

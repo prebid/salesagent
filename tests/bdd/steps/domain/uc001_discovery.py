@@ -37,6 +37,7 @@ from tests.bdd.steps.domain.uc_get_products_inventory import given_tenant
 from tests.bdd.steps.generic._dispatch import dispatch_request
 from tests.bdd.steps.generic._table import rows as table_rows
 from tests.factories import AdvertisingPolicyFactory, PricingOptionFactory, ProductFactory
+from tests.factories.request import OMIT, GetProductsRequestFactory
 from tests.helpers.pinned_schema import recovery_by_code
 from tests.helpers.settings_injection import KEYLESS_AI_CONFIG
 
@@ -394,3 +395,16 @@ _BUYING_MODE_ROWS: dict[str, dict[str, Any]] = {
 def when_get_products_buying_mode(ctx: dict, row: str) -> None:
     """Dispatch get_products with a brand and the mode and companions the row names."""
     dispatch_request(ctx, brand={"domain": "acme.com"}, **_BUYING_MODE_ROWS[row])
+
+
+@when("the Buyer Agent sends a wholesale get_products request with brief and catalog but no brand")
+def when_get_products_dependency_and_companion_violations(ctx: dict) -> None:
+    """Send one request that breaks both a dependency and a companion constraint."""
+    dispatch_request(
+        ctx,
+        **GetProductsRequestFactory.payload(
+            buying_mode="wholesale",
+            brand=OMIT,
+            catalog={"type": "product", "catalog_id": "gmc-primary"},
+        ),
+    )

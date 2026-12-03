@@ -1,10 +1,15 @@
-"""Enforce a pinned schema's ``dependencies`` keyword on a local subclass of an SDK model.
+"""Enforce a pinned schema's dependencies and companion rules on an SDK model subclass.
 
 The SDK's generated models compile ``required``, ``anyOf`` groups and the field constraints, but
 not the draft-07 ``dependencies`` keyword: ``adcp.types.FrequencyCap`` accepts
 ``{"max_impressions": 3}`` although ``core/frequency-cap.json`` declares
 ``"dependencies": {"max_impressions": ["per", "window"], ...}``. A local subclass supplies the
 schema's map as data and this mixin enforces it; nothing else changes.
+
+``_MODE_COMPANIONS`` also declares the required and forbidden companions for each
+``buying_mode``. Both maps are checked before one refusal is raised, so a missing dependency
+cannot hide a forbidden companion on the same request. A missing mode keeps the existing
+lenient behavior and applies no companion rule.
 
 THE MAP IS COPIED, AND CHECKED. A class states its schema's ``dependencies`` verbatim in
 ``_SCHEMA_DEPENDENCIES``. ``tests/unit/test_schema_dependencies_match_pin.py`` walks every
@@ -46,13 +51,14 @@ from copy import copy
 from functools import partial
 from typing import Any, ClassVar, Self
 
+from adcp.types import BuyingMode
 from adcp.types.base import AdCPBaseModel as LibraryAdCPBaseModel
 from pydantic import BaseModel, BeforeValidator, ModelWrapValidatorHandler, model_validator
 from pydantic_core import InitErrorDetails, PydanticCustomError, ValidationError
 
 
 class SchemaDependencies(LibraryAdCPBaseModel):
-    """Mixin: enforce ``_SCHEMA_DEPENDENCIES``, the pinned schema's ``dependencies`` map.
+    """Mixin: enforce pinned dependencies and optional ``buying_mode`` companion rules.
 
     List it FIRST among a subclass's bases. It declares no field and no config of its own, but
     it inherits ``AdCPBaseModel``'s ``extra="ignore"``, and pydantic merges base configs in
@@ -61,6 +67,7 @@ class SchemaDependencies(LibraryAdCPBaseModel):
     """
 
     _SCHEMA_DEPENDENCIES: ClassVar[Mapping[str, tuple[str, ...]]] = {}
+    _MODE_COMPANIONS: ClassVar[Mapping[BuyingMode, tuple[str | None, tuple[str, ...]]]] = {}
 
     @model_validator(mode="wrap")
     @classmethod
@@ -74,8 +81,15 @@ class SchemaDependencies(LibraryAdCPBaseModel):
             for needed in required
             if needed not in sent
         )
-        if absent:
-            raise schema_refusal(cls.__name__, data, absent=absent)
+        forbidden = {}
+        mode = getattr(model, "buying_mode", None)
+        if cls._MODE_COMPANIONS and mode is not None:
+            required, ruled_out = cls._MODE_COMPANIONS[mode]
+            forbidden = {name: f"not allowed when buying_mode is {mode.value}" for name in ruled_out if name in sent}
+            if required is not None and getattr(model, required) is None:
+                absent[required] = None
+        if forbidden or absent:
+            raise schema_refusal(cls.__name__, data, forbidden=forbidden, absent=absent)
         return model
 
 

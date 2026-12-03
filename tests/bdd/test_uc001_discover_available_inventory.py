@@ -89,3 +89,8 @@ def test_buying_mode_outside_enum_refused() -> None:
 @scenario(FEATURE, "Extension *d - buying mode constraint violation - <violation>")
 def test_buying_mode_companion_violations() -> None:
     """Each broken companion rule is refused with INVALID_REQUEST naming the companion."""
+
+
+@scenario(FEATURE, "Dependency and buying mode companion violations are reported together")
+def test_buying_mode_and_dependency_violations() -> None:
+    """The wire issues include both missing dependencies and forbidden companions."""

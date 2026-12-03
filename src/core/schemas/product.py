@@ -37,7 +37,7 @@ from src.core.schemas._base import (
     SalesAgentAdcpResponse,
     SalesAgentBaseModel,
 )
-from src.core.schemas._dependencies import SchemaDependencies, as_local, narrowed_from, schema_refusal
+from src.core.schemas._dependencies import SchemaDependencies, as_local, narrowed_from
 
 # Private alias: product.py is star-imported by the package __init__, and a bare
 # `PricingOption` import here would re-export the pricing wrapper over the legacy
@@ -280,29 +280,6 @@ class GetProductsRequest(SchemaDependencies, BuyerRequest, LibraryGetProductsReq
         BuyingMode.refine: ("refine", ("brief", "if_wholesale_feed_version", "if_pricing_version")),
     }
 
-    @model_validator(mode="after")
-    def _enforce_mode_companions(self) -> "GetProductsRequest":
-        """Refuse a companion the sent ``buying_mode`` requires and lacks, or rules out and has.
-
-        A request without ``buying_mode`` is checked against nothing: the pin says a pre-v3
-        request without it "SHOULD default to 'brief'", and it keeps the brief path (#2710, D1).
-        A ruled-out member counts as present when the buyer sent it, null included
-        (``model_fields_set``, the presence test ``SchemaDependencies`` uses); it is refused with
-        the keyword ``not``, the required one as ``missing``, so the boundary answers
-        INVALID_REQUEST with ``issues[]`` naming each.
-        """
-        if self.buying_mode is None:
-            return self
-        required, ruled_out = self._MODE_COMPANIONS[self.buying_mode]
-        mode = self.buying_mode.value
-        forbidden = {
-            name: f"not allowed when buying_mode is {mode}" for name in ruled_out if name in self.model_fields_set
-        }
-        absent = [required] if required is not None and getattr(self, required) is None else []
-        if forbidden or absent:
-            raise schema_refusal(type(self).__name__, mode, forbidden=forbidden, absent=absent)
-        return self
-
     # Narrowed to the local classes, each of which carries its schema's ``dependencies`` or
     # holds one that does.
     filters: Annotated[LibraryFilters, as_local(ProductFilters)] | None = narrowed_from(
@@ -323,7 +300,7 @@ def _verify_mode_companions_are_total() -> None:
     """Refuse to import when ``_MODE_COMPANIONS`` misses a ``BuyingMode`` member.
 
     An SDK bump that adds a mode then fails ``make quality`` here, instead of answering the
-    new mode INTERNAL_ERROR from a ``KeyError`` in ``_enforce_mode_companions``.
+    new mode INTERNAL_ERROR from a ``KeyError`` in ``SchemaDependencies``.
     """
     missing = set(BuyingMode) - set(GetProductsRequest._MODE_COMPANIONS)
     if missing:
