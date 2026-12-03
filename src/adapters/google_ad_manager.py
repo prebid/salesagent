@@ -1398,7 +1398,6 @@ class GoogleAdManager(AdServerAdapter):
 
             # Determine if we're pausing or resuming
             is_pause = action.startswith("pause_")
-            new_status = "PAUSED" if is_pause else "READY"
             action_verb = "Pausing" if is_pause else "Resuming"
 
             # Package-level actions
