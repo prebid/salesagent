@@ -177,7 +177,7 @@ def plan_gam_creative(
         isinstance(representation, MediaRepresentation) and representation.asset_type != "image"
     ):
         # Only the display family is planned. A native kind is a GAM native style over a
-        # creative template (PR #2445); audio has no GAM creative; video needs a duration
+        # creative template (#2446); audio has no GAM creative; video needs a duration
         # (VideoRedirectCreative), which the carrier does not hold; a kind GAM has no family for
         # names no GAM creative type.
         return GamCreativeRefusal(ctt.creative_id, GamRefusalReason.NOT_TRAFFICKED, ctt.format_kind)

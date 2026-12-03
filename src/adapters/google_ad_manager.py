@@ -20,7 +20,6 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 if TYPE_CHECKING:
     from src.core.schemas import Snapshot
 
-from pydantic import ValidationError
 
 from src.adapters.base import (
     AdapterCapabilities,
@@ -47,6 +46,7 @@ from src.adapters.gam.managers import (
 from src.adapters.gam.managers.orders import (
     GUARANTEED_LINE_ITEM_TYPES,
     NON_GUARANTEED_LINE_ITEM_TYPES,
+    read_product_settings,
 )
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
 from src.adapters.gam_data_freshness import GAMDataFreshnessValidator
@@ -354,16 +354,24 @@ class GoogleAdManager(AdServerAdapter):
 
         Interim; RFC #2529 folds it into plan(buy).
 
-        Each creative is planned (``plan_or_refuse``, the call the creatives manager makes at
-        upload) against the placeholders the package's line item will be created with
+        Every package's placeholders are computed here
         (``GAMOrdersManager.line_item_placeholders``, the computation ``create_line_items``
-        writes, from the same carriers), so a size or kind refused here is one the upload
-        would refuse after the order and line items were written. Every creative refusal is a
-        problem naming its creative and package; core raises the error. What the placeholder
-        computation itself refuses (a format family the product excludes, audio, a format
-        lookup that fails) it raises, and core treats that raise as a refusal before booking.
+        writes, from the same carriers), whether or not the buy names a creative on it. Each
+        creative is planned (``plan_or_refuse``, the call the creatives manager makes at upload)
+        against them, so a size or kind refused here is one the upload would refuse after the
+        order and line items were written. Every creative refusal is a problem naming its
+        creative and package; core raises the error. What the placeholder computation itself
+        refuses (a format family the product excludes, audio, a format lookup that fails, a
+        product setting GAM cannot take) it raises, and core treats that raise as a refusal
+        before booking.
+
+        One precedence holds for every package: a buy the base checks refuse is answered with
+        their problems, and nothing more is computed for it. Those problems are the buyer's to
+        correct in the request, and the corrected request is checked in full.
         """
-        problems = super().validate_media_buy_request(
+        from src.core.database.repositories.uow import ProductUoW
+
+        base_problems = super().validate_media_buy_request(
             request,
             packages,
             start_time,
@@ -371,21 +379,20 @@ class GoogleAdManager(AdServerAdapter):
             package_pricing_info,
             creatives_by_package=creatives_by_package,
         )
-        planned = [package for package in packages if creatives_by_package.get(package.package_id)]
-        if not planned:
-            return problems
-        from src.core.database.repositories.uow import ProductUoW
+        if base_problems:
+            return base_problems
+        problems: list[ErrorProblem] = []
 
         # Read and closed before the placeholders are computed: the computation opens a
         # session of its own, which would close one still open here.
         with ProductUoW(self.tenant_id) as uow:
             assert uow.products is not None
             impl_configs = {}
-            for package in planned:
+            for package in packages:
                 product = uow.products.get_by_id(package.product_id) if package.product_id else None
                 impl_configs[package.package_id] = dict((product.implementation_config if product else None) or {})
-        for package in planned:
-            creatives = creatives_by_package[package.package_id]
+        for package in packages:
+            creatives = creatives_by_package.get(package.package_id, ())
             placeholders = self.orders_manager.line_item_placeholders(
                 package, impl_configs[package.package_id], creatives, tenant_id=self.tenant_id, log=self.log
             )
@@ -577,24 +584,20 @@ class GoogleAdManager(AdServerAdapter):
                 self.log(f"[red]Error: {error_msg}[/red]")
                 raise AdCPProductUnavailableError()
 
-            # A product's custom targeting is the seller's configuration: one GAM cannot take
-            # is CONFIGURATION_ERROR, which the buyer cannot fix (enums/error-code.json at the
-            # pinned spec), refused here so it precedes the approval branch and every GAM write
-            try:
-                product_custom_targeting[package.package_id] = CustomTargeting.from_stored(
-                    product_impl_config.get("custom_targeting_keys") or {}
-                )
-            except ValidationError as exc:
-                raise AdCPConfigurationError(internal_detail=exc) from exc
+            # Read here because the line item's targeting is built here. The pre-booking
+            # check has already read the same settings for this package
+            # (``line_item_placeholders``), so a value GAM cannot take was refused there.
+            product_custom_targeting[package.package_id] = read_product_settings(
+                product_impl_config, package, self.log
+            ).custom_targeting_keys
 
         # Validate targeting from MediaPackage objects (targeting_overlay is populated from request)
-        unsupported_features = []
-        for package in packages:
-            if package.targeting_overlay:
-                features = self._validate_targeting(package.targeting_overlay)
-                if features:
-                    unsupported_features.extend(features)
-
+        unsupported_features = [
+            feature
+            for package in packages
+            if package.targeting_overlay
+            for feature in self._validate_targeting(package.targeting_overlay) or ()
+        ]
         if unsupported_features:
             error_msg = f"Unsupported targeting features: {', '.join(unsupported_features)}"
             self.log(f"[red]Error: {error_msg}[/red]")

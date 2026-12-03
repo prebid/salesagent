@@ -28,7 +28,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -68,6 +68,8 @@ from tests.helpers.gam_client import gam_delivery_row
         r'(?:, on a network (?:in time zone "(?P<network_time_zone>[^"]+)"'
         r'|that refuses to name its time zone with "(?P<network_fault>[^"]+)"))?'
         r"(?:, with product formats '(?P<product_formats>[^']*)')?"
+        r'(?:, with native creative template "(?P<native_template_id>[^"]+)")?'
+        r'(?:, with format "(?P<templated_format>[^"]+)" on creative template "(?P<format_template_id>[^"]+)")?'
         r"(?:, with product settings '(?P<product_settings>[^']*)')?"
     )
 )
@@ -79,6 +81,9 @@ def given_seller_sells_through_gam(
     network_time_zone: str | None,
     network_fault: str | None,
     product_formats: str | None,
+    native_template_id: str | None,
+    templated_format: str | None,
+    format_template_id: str | None,
     product_settings: str | None,
 ) -> None:
     """Onboard the env's tenant to GAM and sell every product the scenario built on one ad unit.
@@ -92,7 +97,11 @@ def given_seller_sells_through_gam(
     reason with which the network refuses to name it; without it the stand-in network keeps
     its default zone. The optional product-formats clause is a JSON object of the format
     arms each product sells (``format_ids``, ``format_options``; an arm it omits is none),
-    from which the GAM configuration is generated. The optional
+    from which the GAM configuration is generated. The optional template clauses name GAM
+    creative templates by id: the one each product's native placeholders name (its
+    ``native_style_id``), and the one a format names for itself. A template is a GAM object,
+    which the env holds on the network the scenario runs against, so it is stated here and
+    not in the product settings. The optional
     product-settings clause is a JSON object of ``implementation_config`` keys the seller
     wrote over the generated GAM configuration of each product it sells. A scenario that
     needs another seller fact adds a clause to this sentence rather than a second seller
@@ -112,6 +121,12 @@ def given_seller_sells_through_gam(
         network_fault=network_fault,
         implementation_config=json.loads(product_settings) if product_settings is not None else None,
         product_formats=json.loads(product_formats) if product_formats is not None else None,
+        native_template_id=native_template_id,
+        format_templates=(
+            {templated_format: format_template_id}
+            if templated_format is not None and format_template_id is not None
+            else None
+        ),
     )
 
 
@@ -824,9 +839,12 @@ def _assert_holds_exactly(held: list[Any], expected: list[Any], what: str) -> No
     answer in the order the seller created things: read back in id order, run 025d613f held a
     creative on line items "5000001,5000002" as [5000002, 5000001], and run f18f96f3 held the
     creatives "ready.png, held.png", created in that order, as [held.png, ready.png].
+
+    The message lists both sides in ``repr`` order: an item may hold a cell with its type
+    (``_typed``) or None, and neither orders against the other.
     """
     assert Counter(held) == Counter(expected), (
-        f"expected GAM to hold {what} {sorted(expected)}; it holds {sorted(held)}"
+        f"expected GAM to hold {what} {sorted(expected, key=repr)}; it holds {sorted(held, key=repr)}"
     )
 
 
@@ -1224,18 +1242,23 @@ _LINE_ITEM_READERS = {
 _INTEGER_COLUMNS = frozenset({"priority", "costPerUnitMicros", "units"})
 
 
+def _typed(value: Any) -> tuple[type, Any] | None:
+    """A numeric cell as ``(type, value)``, so 5, 5.0 and "5" are three cells; None for a cell that states nothing."""
+    return None if value is None else (type(value), value)
+
+
 def _expected_line_items(datatable: Any) -> list[dict[str, Any]]:
-    """The booking Then's table, one row per line item, an integer column as ``(int, value)``."""
+    """The booking Then's table, one row per line item, an integer column as ``(int, value)`` (``_typed``)."""
     return [
-        {column: (int, int(cell)) if column in _INTEGER_COLUMNS else cell for column, cell in row.items()}
+        {column: _typed(int(cell)) if column in _INTEGER_COLUMNS else cell for column, cell in row.items()}
         for row in table_rows(datatable)
     ]
 
 
 def _line_item_columns(item: Any) -> dict[str, Any]:
-    """The booking Then's columns read off one GAM line item, an integer column as ``(type, value)``."""
+    """The booking Then's columns read off one GAM line item, an integer column as ``(type, value)`` (``_typed``)."""
     return {
-        column: (type(value), value) if column in _INTEGER_COLUMNS else value
+        column: _typed(value) if column in _INTEGER_COLUMNS else value
         for column, value in ((column, read(item)) for column, read in _LINE_ITEM_READERS.items())
     }
 
@@ -1255,6 +1278,60 @@ def then_line_items_in_package_order(ctx: dict, datatable: Any) -> None:
     assert sent == expected, (
         f"expected GAM to receive line items {expected}; it received {sent} (approval: {ctx.get('approval_result')})"
     )
+
+
+@then(
+    parsers.parse(
+        'the request is refused on the wire with code "{code}" recovery "{recovery}", '
+        'and its one problem names field "{field}" as "{problem_code}"'
+    )
+)
+def then_refused_with_one_problem(ctx: dict, code: str, recovery: str, field: str, problem_code: str) -> None:
+    """The refusal's code and recovery, and ``details.problems[]`` holding exactly one problem at *field*.
+
+    For a refusal the pre-booking check returns as problems: the envelope names no single
+    field, and each problem names its own (``ErrorProblem.field``) and its code. The whole
+    list is compared, so a second problem, or a different refusal with none, fails it.
+    """
+    result = ctx["result"]
+    result.assert_wire_error(code, recovery=recovery)
+    problems = result.wire_error_details(code).get("problems") or []
+    named = [(problem.get("field"), problem.get("code")) for problem in problems]
+    assert named == [(field, problem_code)], (
+        f"the refusal's problems are {named}, not [{(field, problem_code)}]: {problems}"
+    )
+
+
+@then("Google Ad Manager received one line item, whose creative placeholders are:")
+def then_line_item_placeholders(ctx: dict, datatable: Any) -> None:
+    """The one line item the seller sent GAM carries exactly these creative placeholders.
+
+    Columns, each optional but ``size``: ``size`` (``<width>x<height>``) | ``creativeSizeType`` |
+    ``creativeTemplateId``. Only the columns the table names are compared, each as the seller
+    sent it: an empty cell is a placeholder that does not state the key, and the step supplies
+    no default for one. Compared as a multiset (``_assert_holds_exactly``), so a missing, extra
+    or repeated placeholder fails it and their order does not. ``creativeTemplateId`` is
+    compared with its type (``_typed``): GAM's is an ``xsd:long``, so a template id sent as
+    text fails it.
+    """
+    line_items = ctx["env"].gam_objects_sent("LineItemService", "createLineItems")
+    assert len(line_items) == 1, f"expected GAM to receive one line item; it received {len(line_items)}"
+    rows = table_rows(datatable)
+    readers: dict[str, tuple[Callable[[dict[str, Any]], Any], Callable[[str], Any]]] = {
+        "size": (lambda sent: f"{sent['size']['width']}x{sent['size']['height']}", str),
+        "creativeSizeType": (lambda sent: sent.get("creativeSizeType"), lambda cell: cell or None),
+        "creativeTemplateId": (
+            lambda sent: _typed(sent.get("creativeTemplateId")),
+            lambda cell: _typed(int(cell) if cell else None),
+        ),
+    }
+    columns = [column for column in readers if column in rows[0]]
+    sent = [
+        tuple(readers[column][0](placeholder) for column in columns)
+        for placeholder in line_items[0]["creativePlaceholders"]
+    ]
+    expected = [tuple(readers[column][1](row[column]) for column in columns) for row in rows]
+    _assert_holds_exactly(sent, expected, f"the line item's creative placeholders, as {columns}")
 
 
 @then("Google Ad Manager holds each package's line item, under the line item id the package recorded:")
