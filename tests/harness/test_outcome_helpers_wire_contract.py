@@ -20,7 +20,14 @@ from __future__ import annotations
 import pytest
 from pydantic import BaseModel
 
-from tests.bdd.steps._outcome_helpers import WIRE_MISSING, wire_absent, wire_dict, wire_field, wire_lookup
+from tests.bdd.steps._outcome_helpers import (
+    WIRE_MISSING,
+    wire_absent,
+    wire_absent_or_false,
+    wire_dict,
+    wire_field,
+    wire_lookup,
+)
 from tests.harness.transport import Transport, TransportResult
 from tests.harness.wire_fixtures import wire_error_result
 from tests.helpers.envelope_assertions import assert_envelope_shape
@@ -108,6 +115,22 @@ class TestWireAbsent:
             wire_absent(_ctx(_WIRE), "media_buy.features.targeting")
 
 
+class TestWireAbsentOrFalse:
+    @pytest.mark.parametrize("path", ["catalog_applied", "media_buy.features.catalog_applied"])
+    def test_absent_passes(self, path):
+        wire_absent_or_false(_ctx(_WIRE), path)
+
+    @pytest.mark.parametrize("path", ["catalog_applied", "features.catalog_applied"])
+    def test_false_passes(self, path):
+        wire = {"catalog_applied": False, "features": {"catalog_applied": False}}
+        wire_absent_or_false(_ctx(wire), path)
+
+    @pytest.mark.parametrize("value", [True, None, 0, 1, "", "false", [], {}])
+    def test_present_value_other_than_false_fails(self, value):
+        with pytest.raises(AssertionError, match="expected absent or false on the wire"):
+            wire_absent_or_false(_ctx({"catalog_applied": value}), "catalog_applied")
+
+
 class TestWireLookup:
     """The tri-state primitive: absent vs present-with-a-value, asserting nothing.
 
@@ -160,7 +183,7 @@ class TestLoudGuardSurvivesTheExtension:
     typed payload instead of grading the wire.
     """
 
-    @pytest.mark.parametrize("helper", [wire_field, wire_absent])
+    @pytest.mark.parametrize("helper", [wire_field, wire_absent, wire_absent_or_false])
     def test_missing_wire_on_real_transport_raises(self, helper):
         with pytest.raises(AssertionError, match="does not stash success-path wire"):
             helper({"transport": Transport.MCP}, "adcp_version")
@@ -206,7 +229,7 @@ class TestMissingWireRaisesLoudly:
     """
 
     @pytest.mark.parametrize("base_ctx", [{}, {"transport": None}], ids=["key-absent", "explicit-none"])
-    @pytest.mark.parametrize("helper", [wire_field, wire_absent])
+    @pytest.mark.parametrize("helper", [wire_field, wire_absent, wire_absent_or_false])
     def test_missing_wire_raises_and_names_the_defect(self, base_ctx, helper):
         ctx = {**base_ctx, "response": _TypedPayload()}
         with pytest.raises(AssertionError, match=r"wire_response missing.*no no-wire fallback"):
