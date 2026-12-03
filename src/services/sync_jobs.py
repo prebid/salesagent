@@ -4,13 +4,16 @@ The GAM sync manager, the admin sync API, the background inventory sync and the 
 approval poller each run a ``SyncJob``'s work and report its failure on the job, where
 the admin UI's status routes read it. They all write it through
 :func:`record_sync_failure`, in a unit of work of its own: a sync's own work by running
-inside :func:`recording_failure`, and a standalone caller directly.
+inside :func:`recording_job_failure`, and a standalone caller directly.
 """
 
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
+from sqlalchemy.orm import Session
+
+from src.core.database.models import SyncJob
 from src.core.operator_errors import RecordedFailure, safe_error_message
 
 
@@ -48,7 +51,7 @@ def record_sync_failure(tenant_id: str, sync_id: str, operator_message: str) -> 
 
 
 @contextmanager
-def recording_failure(tenant_id: str, sync_id: str, context: str) -> Iterator[None]:
+def recording_job_failure(tenant_id: str, sync_id: str, context: str) -> Iterator[None]:
     """Run a sync's work; if it raises, mark the job *sync_id* failed and raise :class:`SyncFailed`.
 
     The cause is logged once, by ``safe_error_message(cause, context)``, unless it is a
@@ -64,3 +67,22 @@ def recording_failure(tenant_id: str, sync_id: str, context: str) -> Iterator[No
         operator_message = e.operator_message if isinstance(e, SyncFailed) else safe_error_message(e, context)
         record_sync_failure(tenant_id, sync_id, operator_message)
         raise SyncFailed(sync_id, operator_message) from e
+
+
+@contextmanager
+def recording_failure(db_session: Session, sync_job: SyncJob, context: str) -> Iterator[None]:
+    """Keep the session-based guard usable while callers migrate to sequential units.
+
+    Capture the job's identity before the work can abort its session. On failure,
+    release that transaction and its locks before the shared guard records the
+    failure in its own unit. Successful work leaves the caller's session untouched;
+    on failure the separate failure unit manages its own session lifecycle.
+    """
+    tenant_id, sync_id = sync_job.tenant_id, sync_job.sync_id
+    try:
+        yield
+    except Exception:  # noqa: BLE001 - release the caller's aborted transaction before recording its failure
+        db_session.rollback()
+        with recording_job_failure(tenant_id, sync_id, context):
+            raise
+        raise

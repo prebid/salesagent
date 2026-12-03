@@ -22,7 +22,7 @@ from src.core.database.models import AdapterConfig, SyncJob, Tenant
 from src.core.database.repositories.uow import SyncJobUoW
 from src.core.operator_errors import FormIssue, InvalidFormInput
 from src.services.gam_inventory_service import db_session as gam_db_session
-from src.services.sync_jobs import recording_failure
+from src.services.sync_jobs import recording_job_failure
 
 logger = logging.getLogger(__name__)
 
@@ -448,7 +448,7 @@ def sync_tenant_orders(tenant_id: str) -> tuple[Response, int]:
 
         # A failure marks the job failed and raises SyncFailed, which the admin error
         # handler answers with the text the job stores.
-        with recording_failure(tenant_id, sync_id, f"Orders sync failed for tenant {tenant_id}"):
+        with recording_job_failure(tenant_id, sync_id, f"Orders sync failed for tenant {tenant_id}"):
             # Initialize GAM client
             from src.adapters.google_ad_manager import GoogleAdManager
             from src.core.schemas import Principal

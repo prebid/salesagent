@@ -26,7 +26,7 @@ from src.adapters.gam.managers.inventory import GAMInventoryManager
 from src.adapters.gam.managers.orders import GAMOrdersManager
 from src.adapters.gam_inventory_discovery import GAMInventoryDiscovery
 from src.core.database.models import SyncJob
-from src.services.sync_jobs import recording_failure
+from src.services.sync_jobs import recording_job_failure
 
 logger = logging.getLogger(__name__)
 
@@ -214,7 +214,7 @@ class GAMSyncManager:
 
         sync_id = self._create_sync_job(sync_type, "api")
 
-        with recording_failure(self.tenant_id, sync_id, f"{label} sync failed for tenant {self.tenant_id}"):
+        with recording_job_failure(self.tenant_id, sync_id, f"{label} sync failed for tenant {self.tenant_id}"):
             with SyncJobUoW(self.tenant_id) as uow:
                 assert uow.sync_jobs is not None
                 uow.sync_jobs.mark_running(sync_id)

@@ -19,7 +19,7 @@ from src.core.database.models import SyncJob
 from src.core.database.repositories.uow import SyncJobUoW
 from src.core.operator_errors import StateConflict
 from src.core.thread_registry import ThreadRegistry
-from src.services.sync_jobs import SyncFailed, recording_failure
+from src.services.sync_jobs import SyncFailed, recording_job_failure
 
 logger = logging.getLogger(__name__)
 
@@ -166,12 +166,12 @@ def _run_sync_thread(
     - Phase 5: Discovering Audience Segments (6/7 or 5/6)
     - Phase 6: Marking Stale Inventory (7/7 or 6/6)
 
-    A failure is recorded on the job by ``recording_failure``, after the session it was
+    A failure is recorded on the job by ``recording_job_failure``, after the session it was
     raised in has closed, and ends the thread there: it has no caller to raise to. The job
     leaves ``_active_syncs`` however the thread ends.
     """
     context = f"Inventory sync {sync_id} failed"
-    with ExitStack() as registered, suppress(SyncFailed), recording_failure(tenant_id, sync_id, context):
+    with ExitStack() as registered, suppress(SyncFailed), recording_job_failure(tenant_id, sync_id, context):
         registered.callback(_active_syncs.remove, sync_id)
         logger.info(f"[{sync_id}] Starting inventory sync for {tenant_id}")
 

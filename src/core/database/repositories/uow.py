@@ -564,7 +564,7 @@ class SyncJobUoW(BaseUoW):
 
     A sync is a sequence of these units, never one unit around its work: every unit shares
     the thread's scoped session, so a unit opened inside another closes the outer one's
-    session (``src.services.sync_jobs.recording_failure``). The adapter config is here for
+    session (``src.services.sync_jobs.recording_job_failure``). The adapter config is here for
     the adapter type a new job records.
 
     Args:
