@@ -36,6 +36,7 @@ from sqlalchemy.orm import Session
 
 from src.core.database.database_session import get_db_session
 from src.core.database.repositories.account import AccountRepository
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.audit_log import AuditLogRepository
 from src.core.database.repositories.creative import CreativeAssignmentRepository, CreativeRepository
 from src.core.database.repositories.currency_limit import CurrencyLimitRepository
@@ -559,38 +560,45 @@ class PublisherUoW(BaseUoW):
 
 
 class SyncJobUoW(BaseUoW):
-    """Unit of Work for a tenant's sync jobs.
+    """Unit of Work for one step of a tenant's sync job: start it, mark it running, complete it, or fail it.
 
-    For a caller that records a job's failure with no session of its own open
-    (``src.services.sync_jobs.record_sync_failure``).
+    A sync is a sequence of these units, never one unit around its work: every unit shares
+    the thread's scoped session, so a unit opened inside another closes the outer one's
+    session (``src.services.sync_jobs.recording_job_failure``). The adapter config is here for
+    the adapter type a new job records.
 
     Args:
         tenant_id: Tenant scope for all repository queries.
     """
 
     sync_jobs: SyncJobRepository | None
+    adapter_config: AdapterConfigRepository | None
 
-    _REPOSITORIES: ClassVar[Mapping[str, type]] = {"sync_jobs": SyncJobRepository}
+    _REPOSITORIES: ClassVar[Mapping[str, type]] = {
+        "sync_jobs": SyncJobRepository,
+        "adapter_config": AdapterConfigRepository,
+    }
 
 
 class GAMInventoryUoW(BaseUoW):
     """Unit of Work for a tenant's synced GAM inventory and the jobs that sync it.
 
-    For the admin inventory views, which read both with no session of their own open: the
-    synced items, and the inventory sync job a view reports beside them or checks its cached
-    tree against. The background sync enters it too: to read the completed sync an
-    incremental run starts from, to delete what the tenant holds before a full one, and to
-    count what the tenant holds for its summary. The sync writes the items it discovers
-    through ``GAMInventoryService`` on a session of its own and commits each batch there.
+    A sync writes what it discovered through it: the repository commits each batch on this
+    unit's session, so a large inventory is never one transaction, and this unit commits what
+    follows the last batch. The admin inventory views read through it with no session of
+    their own open: the synced items, and the inventory sync job a view reports beside them
+    or checks its cached tree against. The background sync enters it too: to read the
+    completed sync an incremental run starts from, to delete what the tenant holds before a
+    full one, and to count what the tenant holds for its summary.
 
     Args:
         tenant_id: Tenant scope for all repository queries.
     """
 
-    gam_inventory: GAMInventoryRepository | None
+    inventory: GAMInventoryRepository | None
     sync_jobs: SyncJobRepository | None
 
     _REPOSITORIES: ClassVar[Mapping[str, type]] = {
-        "gam_inventory": GAMInventoryRepository,
+        "inventory": GAMInventoryRepository,
         "sync_jobs": SyncJobRepository,
     }

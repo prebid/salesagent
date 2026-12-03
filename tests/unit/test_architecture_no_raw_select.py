@@ -53,7 +53,6 @@ ORM_MODEL_NAMES = set(orm_classes())
 ALLOWLIST: dict[tuple[str, str], set[str]] = {
     # ── Adapters ──
     # create_line_items removed — uses pre-loaded template param
-    ("src/adapters/gam/managers/sync.py", "_get_recent_sync"): {"SyncJob"},
     ("src/adapters/gam/managers/sync.py", "get_sync_history"): {"SyncJob"},
     ("src/adapters/gam/managers/sync.py", "get_sync_stats"): {"SyncJob"},
     ("src/adapters/gam/managers/sync.py", "get_sync_status"): {"SyncJob"},
@@ -99,7 +98,6 @@ ALLOWLIST: dict[tuple[str, str], set[str]] = {
     ("src/admin/blueprints/gam.py", "get_gam_custom_targeting_keys"): {"Tenant"},
     ("src/admin/blueprints/gam.py", "get_gam_line_item_api"): {"GAMLineItem", "Tenant"},
     ("src/admin/blueprints/gam.py", "get_latest_sync_status"): {"SyncJob"},
-    ("src/admin/blueprints/gam.py", "reset_stuck_sync"): {"SyncJob"},
     ("src/admin/blueprints/gam.py", "test_gam_connection"): {"AdapterConfig"},
     ("src/admin/blueprints/gam.py", "view_gam_line_item"): {"GAMLineItem", "GAMOrder", "Tenant"},
     ("src/admin/blueprints/inventory.py", "analyze_ad_server_inventory"): {"Tenant"},
@@ -299,11 +297,9 @@ ALLOWLIST: dict[tuple[str, str], set[str]] = {
     ("src/services/auth_config_service.py", "mark_oidc_verified"): {"TenantAuthConfig"},
     ("src/services/auth_config_service.py", "save_oidc_config"): {"TenantAuthConfig"},
     # _run_approval_polling_thread removed — uses AdapterConfigRepository
-    ("src/services/background_sync_service.py", "_mark_sync_complete"): {"SyncJob"},
     # _run_sync_thread removed — the tenant comes through TenantLookupRepository.find_by_id and
     # the completed sync an incremental run starts from through SyncJobRepository.latest_completed
     ("src/services/background_sync_service.py", "_update_sync_progress"): {"SyncJob"},
-    ("src/services/background_sync_service.py", "start_inventory_sync_background"): {"SyncJob"},
     ("src/services/delivery_simulator.py", "restart_active_simulations"): {"MediaBuy", "Product", "Tenant"},
     ("src/services/delivery_webhook_scheduler.py", "_send_report_for_media_buy"): {
         "PushNotificationConfig",
@@ -313,11 +309,10 @@ ALLOWLIST: dict[tuple[str, str], set[str]] = {
     ("src/services/dynamic_products.py", "archive_expired_variants"): {"Product"},
     ("src/services/format_metrics_service.py", "_process_and_store_metrics"): {"FormatPerformanceMetrics"},
     ("src/services/format_metrics_service.py", "aggregate_all_tenants"): {"Tenant"},
-    # _save_inventory_to_db, _update_adapter_config_targeting_keys and _write_inventory_batch removed —
-    # the sync reads and writes gam_inventory through GAMInventoryRepository.
+    # _update_adapter_config_targeting_keys, _write_inventory_batch and _write_custom_targeting_keys
+    # removed — they read gam_inventory through GAMInventoryRepository (inventory_ids_by_name, row_ids).
     # get_ad_unit_tree and get_all_targeting_data deleted: #2571 dropped the endpoints that called them.
-    # _upsert_inventory_item and _write_custom_targeting_keys deleted: nothing called the first, and
-    # the second was the batch writer again.
+    # _upsert_inventory_item deleted: nothing called it.
     ("src/services/gam_inventory_service.py", "get_product_inventory"): {
         "GAMInventory",
         "Product",

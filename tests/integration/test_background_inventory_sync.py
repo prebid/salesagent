@@ -2,8 +2,9 @@
 
 Two entry points write ``gam_inventory``: ``_run_sync_thread``, the background sync the
 admin UI starts, and ``GAMSyncManager.sync_inventory``, the full sync the sync API runs.
-Both write every kind of item through ``GAMInventoryService._write_inventory_batch``. The
-background sync in ``full`` mode first deletes what the tenant holds, and in ``incremental``
+The background sync writes each kind of item through ``GAMInventoryService``'s batch writers
+as it discovers it; the full sync writes a whole discovery through
+``GAMInventoryRepository.save_discovery``. The background sync in ``full`` mode first deletes what the tenant holds, and in ``incremental``
 mode its summary reports what the tenant holds beside what the run synced. The
 only stand-in is Google's SOAP client (``stub_gam_client``), the one patch target
 ``tests/CLAUDE.md`` allows here: the discovery, the writers and the database are
@@ -221,7 +222,7 @@ def test_full_sync_writes_every_kind_with_its_targeting_values_and_marks_what_ga
     )
     sync_manager = build_gam_adapter(client_manager, tenant_id=tenant.tenant_id).sync_manager
 
-    result = sync_manager.sync_inventory(factory_session, force=True, fetch_custom_targeting_values=True)
+    result = sync_manager.sync_inventory(force=True, fetch_custom_targeting_values=True)
 
     assert result["status"] == "completed"
     for row in (retired, retired_unit, theirs):

@@ -498,12 +498,12 @@ class InventorySyncCheck(TypedDict):
 def check_inventory_sync(tenant_id: str) -> Response:
     """Check if GAM inventory has been synced for this tenant."""
     with GAMInventoryUoW(tenant_id) as uow:
-        assert uow.gam_inventory is not None
+        assert uow.inventory is not None
         # Count inventory items
-        inventory_count = uow.gam_inventory.counts().total()
+        inventory_count = uow.inventory.counts().total()
 
         # Get last sync time if available
-        last_sync = uow.gam_inventory.last_synced_at()
+        last_sync = uow.inventory.last_synced_at()
 
     check: InventorySyncCheck = {
         "has_inventory": inventory_count > 0,
@@ -707,8 +707,8 @@ def get_inventory_stats(tenant_id: str) -> Response:
         JSON with counts grouped by inventory_type and status
     """
     with GAMInventoryUoW(tenant_id) as uow:
-        assert uow.gam_inventory is not None
-        counts = uow.gam_inventory.counts()
+        assert uow.inventory is not None
+        counts = uow.inventory.counts()
 
     payload: InventoryStatsPayload = {"tenant_id": tenant_id, "stats": counts.by_type_and_status}
     return jsonify(payload)
@@ -741,7 +741,7 @@ def get_sync_status(tenant_id: str) -> Response:
         JSON with per-type sync status including last sync time, counts, and errors
     """
     with GAMInventoryUoW(tenant_id) as uow:
-        assert uow.gam_inventory is not None and uow.sync_jobs is not None
+        assert uow.inventory is not None and uow.sync_jobs is not None
         # Define inventory types we track
         inventory_types: tuple[InventoryType, ...] = (
             "ad_unit",
@@ -751,7 +751,7 @@ def get_sync_status(tenant_id: str) -> Response:
             "audience_segment",
         )
 
-        inventory = uow.gam_inventory
+        inventory = uow.inventory
         counts = inventory.counts()
 
         # Get most recent sync job for this tenant (one per tenant, shown on every type)
