@@ -207,7 +207,7 @@ def _serve_from_the_publisher_origin(
     import socket
     import uuid
 
-    from tests.harness.publisher_authorization import PUBLISHER_FILES_DIR
+    from tests.harness._base import PUBLISHER_FILES_DIR
 
     if on_fetch is not None:
         return _serve_from_a_loopback_origin(self, bundle, on_fetch)
