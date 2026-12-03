@@ -592,7 +592,7 @@ class TenantProvisioningUoW(BaseUoW):
     publishers: PublisherRepository | None
     products: ProductRepository | None
 
-    _SCOPED: ClassVar[Mapping[str, type]] = {
+    _REPOSITORIES: ClassVar[Mapping[str, type]] = {
         "provisioning": TenantProvisioningRepository,
         "principals": PrincipalRepository,
         "publishers": PublisherRepository,
@@ -600,12 +600,10 @@ class TenantProvisioningUoW(BaseUoW):
     }
 
     def _init_repos(self) -> None:
+        super()._init_repos()
         assert self._session is not None
         self.tenants = TenantLookupRepository(self._session)
-        for attribute, repository in self._SCOPED.items():
-            setattr(self, attribute, repository(self._session, self._tenant_id))
 
     def _clear_repos(self) -> None:
+        super()._clear_repos()
         self.tenants = None
-        for attribute in self._SCOPED:
-            setattr(self, attribute, None)
