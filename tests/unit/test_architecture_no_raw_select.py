@@ -309,10 +309,9 @@ ALLOWLIST: dict[tuple[str, str], set[str]] = {
     ("src/services/dynamic_products.py", "archive_expired_variants"): {"Product"},
     ("src/services/format_metrics_service.py", "_process_and_store_metrics"): {"FormatPerformanceMetrics"},
     ("src/services/format_metrics_service.py", "aggregate_all_tenants"): {"Tenant"},
-    # _update_adapter_config_targeting_keys, _write_inventory_batch and _write_custom_targeting_keys
-    # removed — they read gam_inventory through GAMInventoryRepository (inventory_ids_by_name, row_ids).
+    # _update_adapter_config_targeting_keys, _write_inventory_batch, _write_custom_targeting_keys and
+    # _upsert_inventory_item deleted — the background sync writes through GAMInventoryRepository.upsert.
     # get_ad_unit_tree and get_all_targeting_data deleted: #2571 dropped the endpoints that called them.
-    # _upsert_inventory_item deleted: nothing called it.
     ("src/services/gam_inventory_service.py", "get_product_inventory"): {
         "GAMInventory",
         "Product",

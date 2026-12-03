@@ -2,14 +2,15 @@
 
 Two entry points write ``gam_inventory``: ``_run_sync_thread``, the background sync the
 admin UI starts, and ``GAMSyncManager.sync_inventory``, the full sync the sync API runs.
-The background sync writes each kind of item through ``GAMInventoryService``'s batch writers
-as it discovers it; the full sync writes a whole discovery through
-``GAMInventoryRepository.save_discovery``. The background sync in ``full`` mode first deletes what the tenant holds, and in ``incremental``
-mode its summary reports what the tenant holds beside what the run synced. The
-only stand-in is Google's SOAP client (``stub_gam_client``), the one patch target
-``tests/CLAUDE.md`` allows here: the discovery, the writers and the database are
-production's. BDD cannot reach this: the background sync runs on a thread the admin route
-starts and answers with nothing but a sync id, and no wire carries what a sync writes.
+Both write through ``GAMInventoryRepository``: the background sync one type at a time
+(``upsert``), the full sync a whole discovery (``save_discovery``). The background sync in
+``full`` mode first deletes what the tenant holds; in ``incremental`` mode it marks nothing
+stale, and its summary reports what the tenant holds beside what the run synced. An
+incremental run with no completed sync to start from runs as a full one. The only stand-in
+is Google's SOAP client (``stub_gam_client``), the one patch target ``tests/CLAUDE.md``
+allows here: the discovery, the repository and the database are production's. BDD cannot
+reach this: the background sync runs on a thread the admin route starts and answers with
+nothing but a sync id, and no wire carries what a sync writes.
 """
 
 import json
@@ -177,6 +178,37 @@ def test_incremental_sync_reports_what_it_synced_beside_everything_the_tenant_ho
         "custom_targeting_key": {"synced": 2, "total_keys": 2, "note": "Values lazy loaded on demand"},
         "audience_segment": {"synced": 2, "total": 2},
     }
+
+
+def test_incremental_sync_leaves_what_gam_did_not_return_as_it_was(factory_session):
+    tenant = _gam_tenant()
+    _completed_a_day_ago(tenant)
+    long_ago = datetime.now(UTC) - timedelta(days=2)
+    # GAM returns neither this time. An incremental run fetches only what changed, so neither is retired.
+    unchanged = GAMInventoryFactory(tenant=tenant, inventory_type="placement", inventory_id="39", last_synced=long_ago)
+    unchanged_label = GAMInventoryFactory(
+        tenant=tenant, inventory_type="label", inventory_id="49", last_synced=long_ago
+    )
+
+    summary = _run_background_sync(factory_session, tenant, "incremental")
+
+    assert summary["mode"] == "incremental"
+    for row in (unchanged, unchanged_label):
+        factory_session.refresh(row)
+    assert [(row.status, row.last_synced) for row in (unchanged, unchanged_label)] == [("ACTIVE", long_ago)] * 2
+
+
+def test_incremental_sync_with_no_completed_sync_to_start_from_runs_as_a_full_one(factory_session):
+    tenant = _gam_tenant()
+    # The tenant's only earlier inventory sync failed, so there is no sync time to fetch changes since.
+    SyncJobFactory(tenant=tenant, status="failed", started_at=datetime.now(UTC) - timedelta(days=1))
+    GAMInventoryFactory(tenant=tenant, inventory_type="placement", inventory_id="39")  # GAM no longer returns it
+
+    summary = _run_background_sync(factory_session, tenant, "incremental")
+
+    assert summary["mode"] == "full"
+    # A full run resets what the tenant held, so the row GAM no longer returns is gone.
+    assert _held_ids(factory_session, tenant.tenant_id) == _SYNCED
 
 
 def test_background_full_sync_deletes_what_the_tenant_held_and_no_other_tenants_rows(factory_session):
