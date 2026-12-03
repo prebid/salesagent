@@ -553,7 +553,6 @@ def seed_targeting_test_tenant(
         )
         PrincipalFactory(
             tenant=tenant,
-            tenant_id=tenant_id,
             principal_id=principal_id,
             name=principal_name,
             platform_mappings={"mock": {"advertiser_id": "mock_adv_1"}},
@@ -605,8 +604,6 @@ def add_targeting_test_product(
 
         PricingOptionFactory(
             product=product,
-            tenant_id=tenant_id,
-            product_id=product_id,
             pricing_model="cpm",
             rate=rate,
             currency=currency,
@@ -656,7 +653,6 @@ def seed_media_buy_with_package(
         )
         MediaPackageFactory(
             media_buy=media_buy,
-            media_buy_id=media_buy_id,
             package_id=package_id,
             budget=budget,
             package_config={"product_id": product_id},

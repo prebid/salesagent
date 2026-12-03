@@ -23,6 +23,31 @@ import pytest
 from tests.bdd import scenario_liveness as sl
 
 
+@pytest.mark.parametrize(
+    ("marker_kwargs", "ini_strict", "expected"),
+    [
+        (None, True, False),
+        ({}, False, False),
+        ({}, True, True),
+        ({"strict": True}, False, True),
+        ({"strict": False}, True, False),
+    ],
+)
+def test_xfail_strict_respects_marker_and_ini(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    marker_kwargs: dict[str, bool] | None,
+    ini_strict: bool,
+    expected: bool,
+) -> None:
+    item = pytest.Function.from_parent(request.node.parent, name="strict_probe", callobj=lambda: None)
+    if marker_kwargs is not None:
+        item.add_marker(pytest.mark.xfail(**marker_kwargs))
+    with monkeypatch.context() as patch:
+        patch.setattr(item.config, "getini", lambda name: ini_strict)
+        assert sl._xfail_strict(item) is expected
+
+
 def test_classify_reason_none_is_live() -> None:
     assert sl._classify_reason(None) == "live"
 
@@ -261,6 +286,7 @@ def test_scenario_liveness_to_dict_shape() -> None:
                 "reason": "Step definition not found: a step",
                 "reason_category": "no_steps_bound",
                 "steps_executed": False,
+                "strict": None,
             }
         ],
     }
@@ -382,5 +408,8 @@ def test_in_process_projection_keeps_what_the_observations_measured() -> None:
         {"scenario_id": "T-UC-001-x", "observations": [observation, e2e_observation], "harness_wired": None}
     )
 
+    assert projected is not None
     assert projected["observations"] == [observation]
     assert projected["harness_wired"] is True
+    # A scenario only the in-network session measured has no in-process record at all.
+    assert sl._project_in_process({"scenario_id": "T-UC-001-x", "observations": [e2e_observation]}) is None
