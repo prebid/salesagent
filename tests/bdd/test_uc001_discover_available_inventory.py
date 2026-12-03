@@ -6,8 +6,8 @@ binds by NAME the ones that run, rather than collecting the whole file with
 the next scenario here when its steps exist.
 
 The bound scenarios are BR-RULE-002 (advertising-policy check, including the policy the admin
-Policy page saves) and BR-RULE-005 (AI ranking), both on the seller's own AI configuration,
-and the channels filter partitions.
+Policy page saves) and BR-RULE-005 (AI ranking), both on the seller's own AI configuration, the
+no-saved-policy refusal, and the channels filter partitions.
 Steps: ``tests/bdd/steps/domain/uc001_discovery.py``. Spec grounding: neither rule is in
 AdCP 3.1.1, so no storyboard grades them; ``POLICY_VIOLATION`` is in the pinned 3.1
 error-code enum. ``filters.channels`` is ``core/product-filters.json#/properties/channels``
@@ -27,14 +27,24 @@ def test_policy_blocks_the_brief() -> None:
     """The policy check runs on the seller's own AI configuration, wherever it is stored."""
 
 
-@scenario(FEATURE, "BR-RULE-002 INV-3 holds - policy disabled or no usable seller AI, check skipped")
+@scenario(FEATURE, "BR-RULE-002 INV-3 holds - policy disabled, check skipped")
 def test_policy_check_skipped() -> None:
-    """Disabled, or no AI configuration of the seller's own that can run the check."""
+    """Checks off: the brief is not checked, whatever the model would answer."""
 
 
-@scenario(FEATURE, "BR-RULE-002 INV-4 holds - policy service unavailable, fail-open")
-def test_policy_fails_open() -> None:
-    """The seller's policy model fails, and the request proceeds."""
+@scenario(FEATURE, "BR-RULE-002 INV-3 violated - policy enabled with no usable seller AI, CONFIGURATION_ERROR")
+def test_policy_check_without_seller_ai_refused() -> None:
+    """Checks on with no AI configuration of the seller's own that can run them: setup is incomplete."""
+
+
+@scenario(FEATURE, "BR-RULE-002 INV-4 holds - policy service unavailable, SERVICE_UNAVAILABLE")
+def test_policy_model_unavailable_refused() -> None:
+    """The seller's policy model fails, and the request is refused rather than served unchecked."""
+
+
+@scenario(FEATURE, "Extension - the tenant has saved no advertising policy, <buying_mode> mode")
+def test_no_saved_policy_serves_no_products() -> None:
+    """No saved policy: CONFIGURATION_ERROR naming the advertising_policy task, in every buying mode."""
 
 
 @scenario(FEATURE, "BR-RULE-002 INV-5 holds - policy evaluation returns ALLOWED")
@@ -57,6 +67,17 @@ def test_policy_page_save_turns_the_check_off() -> None:
     """Checks saved off on the Policy page skip the check, though the model would block the brief (#2697)."""
 
 
+# ── Catalog-driven discovery (#2710 item 8) ────────────────────────
+# Graded as the conformant "seller does not match catalogs" path: get_products.mdx at the
+# pinned 3.2.7 makes catalog_applied "Absent or false if ... the seller does not support
+# catalog matching". Ungraded by any storyboard.
+
+
+@scenario(FEATURE, "Catalog-driven discovery - typed catalog matching")
+def test_catalog_accepted_without_matching() -> None:
+    """A catalog with a brand is accepted; products[] is not narrowed and no match is claimed."""
+
+
 @scenario(FEATURE, "BR-RULE-005 INV-1 violated - product below 0.1 threshold excluded")
 def test_ranking_excludes_below_threshold() -> None:
     """Ranking runs on the seller's own AI configuration and drops a low score."""
@@ -77,6 +98,47 @@ def test_channels_filter_partitions() -> None:
     """A product matches on the channels it stores; one storing none, on the tenant ad server's defaults."""
 
 
+# BR-RULE-084: catalog requires brand. Spec grounding: media-buy/get-products-request.json
+# ``dependencies: {"catalog": ["brand"]}`` and get_products.mdx ("Requires `brand`") at the
+# pinned 3.2.7; no storyboard grades it.
+
+
+@scenario(FEATURE, "BR-RULE-084 INV-1 holds - catalog with brand present")
+def test_catalog_with_brand_accepted() -> None:
+    """A catalog sent with its brand is accepted."""
+
+
+@scenario(FEATURE, "BR-RULE-084 INV-2 violated - catalog without brand")
+def test_catalog_without_brand_refused() -> None:
+    """A catalog without a brand is refused with INVALID_REQUEST naming brand."""
+
+
+@scenario(FEATURE, "BR-RULE-084 INV-3 holds - no catalog, no dependency constraint")
+def test_no_catalog_no_constraint() -> None:
+    """Without a catalog, brand is not required."""
+
+
+@scenario(FEATURE, "catalog brand dependency partition validation - <partition>")
+def test_catalog_brand_partitions() -> None:
+    """Each catalog/brand combination is accepted, except a catalog without a brand."""
+
+
+@scenario(FEATURE, "catalog brand dependency boundary validation - <boundary_point>")
+def test_catalog_brand_boundaries() -> None:
+    """The catalog/brand boundaries, minimal and full brand references included."""
+
+
+# ── NFR-001: no internal detail in an error (#2710) ─────────────────
+# Graded through the wire-safety steps (tests/bdd/steps/domain/security_wire_safety.py):
+# transport-errors.mdx Security Considerations at the pinned 3.2.7; no storyboard grades it.
+# The one carrier of this obligation: it replaced the hand-authored BR-SECURITY-001 feature.
+
+
+@scenario(FEATURE, "NFR-001 - Security hardening on product discovery")
+def test_untyped_fault_leaks_nothing() -> None:
+    """An untyped fault inside get_products reaches the buyer as INTERNAL_ERROR, its text nowhere."""
+
+
 # BR-RULE-079: buying_mode. Spec grounding: media-buy/get-products-request.json
 # /properties/buying_mode at the pinned 3.2.7; no storyboard grades the enum.
 
@@ -84,3 +146,23 @@ def test_channels_filter_partitions() -> None:
 @scenario(FEATURE, "buying_mode outside the pinned enum is refused")
 def test_buying_mode_outside_enum_refused() -> None:
     """A mode the pinned enum does not list is refused with INVALID_REQUEST naming buying_mode."""
+
+
+@scenario(FEATURE, "Extension *d - buying mode constraint violation - <violation>")
+def test_buying_mode_companion_violations() -> None:
+    """Each broken companion rule is refused with INVALID_REQUEST naming the companion."""
+
+
+@scenario(FEATURE, "Dependency and buying mode companion violations are reported together")
+def test_buying_mode_and_dependency_violations() -> None:
+    """The wire issues include both missing dependencies and forbidden companions."""
+
+
+@scenario(FEATURE, "A missing mode companion and a missing dependency are reported together")
+def test_missing_mode_companion_and_dependency() -> None:
+    """The wire issues include the mode's missing companion and the catalog's missing brand."""
+
+
+@scenario(FEATURE, "A missing refine and a forbidden brief are reported together")
+def test_missing_refine_and_forbidden_brief() -> None:
+    """The wire issues include refine mode's missing companion and its forbidden brief."""

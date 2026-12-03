@@ -26,6 +26,7 @@ from src.core.database.models import (
     User,
 )
 from src.core.database.repositories.uow import TenantProvisioningUoW
+from src.core.schemas.advertising_policy import AdvertisingPolicy
 from src.services.publisher_ingest import seed_publisher_document, website_document, website_property_id
 
 #: The currencies a new tenant can be bought in. USD is required for budget validation.
@@ -54,6 +55,7 @@ class TenantSetup:
     admin_email: str | None = None
     manual_approval: bool = False
     auto_approve_all: bool = False
+    advertising_policy: AdvertisingPolicy | None = None
 
     @property
     def resolved_tenant_id(self) -> str:
@@ -218,6 +220,7 @@ def _tenant(setup: TenantSetup, admin_email: str | None, now: datetime) -> Tenan
         enable_axe_signals=True,
         auto_approve_format_ids=["display_300x250_image", "display_728x90_image"],
         human_review_required=not setup.auto_approve_all,
+        advertising_policy=setup.advertising_policy,
         authorized_domains=list(setup.authorized_domains) or None,
         authorized_emails=[admin_email] if admin_email else None,
         is_active=True,

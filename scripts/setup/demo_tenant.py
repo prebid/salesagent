@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import sys
 
+from scripts.setup.seed_advertising_policy import unchecked_advertising_policy
 from scripts.setup.seed_products import canonical_declaration
 from scripts.setup.setup_tenant import print_created
 from src.services.tenant_provisioning import CreatedTenant, DemoCatalogue, TenantSetup
@@ -55,6 +56,7 @@ def demo_setup(virtual_host: str) -> TenantSetup:
         tenant_id=DEMO_TENANT_ID,
         adapter="mock",
         auto_approve_all=True,
+        advertising_policy=unchecked_advertising_policy(),
     )
 
 

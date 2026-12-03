@@ -27,6 +27,7 @@ from starlette.testclient import TestClient
 
 from scripts.setup.demo_tenant import DEMO_PRODUCTS, DEMO_TENANT_ID, provision_demo
 from scripts.setup.demo_tenant import main as demo_main
+from scripts.setup.seed_advertising_policy import unchecked_advertising_policy
 from scripts.setup.setup_tenant import (
     DEFAULT_CURRENCIES,
     TenantAlreadyExistsError,
@@ -108,6 +109,7 @@ def test_setup_tenant_creates_exactly_what_it_says(bound_factory_session):
         "acme.adcp.test",
         "mock",
     )
+    assert tenant.advertising_policy is None
     # Lists, not JSON-encoded strings: the old script passed json.dumps() to JSONType columns.
     assert tenant.authorized_emails == ["ops@acme.example"]
     assert tenant.authorized_domains == ["acme.example"]
@@ -174,7 +176,9 @@ def test_the_demo_tenant_answers_a_buyer_with_the_printed_token(bound_factory_se
 
     session = bound_factory_session
     session.expire_all()
-    assert session.get(Tenant, DEMO_TENANT_ID).ad_server == "mock"
+    tenant = session.get(Tenant, DEMO_TENANT_ID)
+    assert tenant.ad_server == "mock"
+    assert tenant.advertising_policy == unchecked_advertising_policy()
     assert sorted(session.scalars(select(Product.product_id).filter_by(tenant_id=DEMO_TENANT_ID))) == sorted(
         p["product_id"] for p in DEMO_PRODUCTS
     )

@@ -149,6 +149,7 @@ With `--profile demo`, the `demo-setup` service creates this tenant on an empty 
 | `virtual_host` | `localhost:8000` (`localhost:$CONDUCTOR_PORT` when that is set) |
 | Currencies | USD, EUR and GBP |
 | Catalogue | one publisher (`psatest.com`, stored without fetching its `adagents.json`) and two sample products |
+| Advertising policy | Saved with checks and manual review disabled |
 | Advertiser | one, with a token minted when the tenant is created |
 
 The advertiser token is printed once. Read it with:
@@ -181,7 +182,9 @@ first media buy, in the order the parts depend on each other:
    publish an `adagents.json`.
 3. **Products**: **Settings > Products > Create Product**, selecting the publisher's
    properties. `get_products` returns an empty list until the tenant has at least one
-   product. See the [products guide](user-guide/products.md).
+   product. A tenant with no saved advertising policy serves no products, so save a policy
+   first; one that accepts briefs without checking them is enough for a local stack. See the
+   [products guide](user-guide/products.md).
 4. **An advertiser and its token**: **Settings > Advertisers > Add Advertiser**. Copy the
    API token when it is shown; see [API Token](user-guide/advertisers.md#api-token).
 
