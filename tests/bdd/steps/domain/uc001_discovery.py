@@ -487,6 +487,12 @@ _BUYING_MODE_ROWS: dict[str, dict[str, Any]] = {
         "brief": _BRIEF,
         "if_wholesale_feed_version": "feed-v1",
     },
+    "buying_mode=brief, brief present, if_pricing_version present": {
+        **_BRAND,
+        "buying_mode": "brief",
+        "brief": _BRIEF,
+        "if_pricing_version": "pricing-v1",
+    },
     "buying_mode=refine, no refine array": {**_BRAND, "buying_mode": "refine"},
     "buying_mode=refine, brief present, refine present": {
         **_BRAND,

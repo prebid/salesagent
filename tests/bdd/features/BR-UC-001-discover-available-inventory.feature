@@ -386,6 +386,7 @@ Feature: BR-UC-001 Discover Available Inventory
       | refine mode with brief, no refine | buying_mode=refine, brief present, no refine array                  | brief                     | not      |
       | brief mode with refine            | buying_mode=brief, brief present, refine present                    | refine                    | not      |
       | brief mode with feed version      | buying_mode=brief, brief present, if_wholesale_feed_version present | if_wholesale_feed_version | not      |
+      | brief mode with pricing version   | buying_mode=brief, brief present, if_pricing_version present        | if_pricing_version        | not      |
       | no mode with refine               | buying_mode absent, refine present                                  | refine                    | not      |
       | no mode with feed version         | buying_mode absent, if_wholesale_feed_version present               | if_wholesale_feed_version | not      |
 
