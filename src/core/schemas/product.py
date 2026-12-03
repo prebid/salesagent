@@ -37,7 +37,7 @@ from src.core.schemas._base import (
     SalesAgentAdcpResponse,
     SalesAgentBaseModel,
 )
-from src.core.schemas._dependencies import SchemaDependencies, as_local, narrowed_from
+from src.core.schemas._dependencies import DiscriminatedCompanions, SchemaDependencies, as_local, narrowed_from
 
 # Private alias: product.py is star-imported by the package __init__, and a bare
 # `PricingOption` import here would re-export the pricing wrapper over the legacy
@@ -219,6 +219,11 @@ class ProductMediaBuySupportRequirements(SchemaDependencies, LibraryProductMedia
     _SCHEMA_DEPENDENCIES = {"frequency_cap_constraints": ("frequency_cap",)}
 
 
+#: The two conditional-feed tokens: the pin's ``allOf[1]`` says that when either is present,
+#: buying_mode must be wholesale.
+_WHOLESALE_ONLY = ("if_wholesale_feed_version", "if_pricing_version")
+
+
 class GetProductsRequest(SchemaDependencies, BuyerRequest, LibraryGetProductsRequest):
     """Extends the pinned library ``GetProductsRequest``.
 
@@ -274,11 +279,14 @@ class GetProductsRequest(SchemaDependencies, BuyerRequest, LibraryGetProductsReq
     #: buying_mode is 'refine'"), and get_products.mdx makes refine required in refine mode. The
     #: two conditional-feed tokens are the pin's ``allOf[1]``: when either is present,
     #: buying_mode must be wholesale.
-    _MODE_COMPANIONS: ClassVar[dict[BuyingMode, tuple[str | None, tuple[str, ...]]]] = {
-        BuyingMode.brief: ("brief", ("refine", "if_wholesale_feed_version", "if_pricing_version")),
-        BuyingMode.wholesale: (None, ("brief", "refine")),
-        BuyingMode.refine: ("refine", ("brief", "if_wholesale_feed_version", "if_pricing_version")),
-    }
+    _DISCRIMINATED_COMPANIONS: ClassVar[DiscriminatedCompanions | None] = (
+        "buying_mode",
+        {
+            BuyingMode.brief: ("brief", ("refine", *_WHOLESALE_ONLY)),
+            BuyingMode.wholesale: (None, ("brief", "refine")),
+            BuyingMode.refine: ("refine", ("brief", *_WHOLESALE_ONLY)),
+        },
+    )
 
     # Narrowed to the local classes, each of which carries its schema's ``dependencies`` or
     # holds one that does.
@@ -296,20 +304,28 @@ class GetProductsRequest(SchemaDependencies, BuyerRequest, LibraryGetProductsReq
     ) = narrowed_from(LibraryGetProductsRequest, "required_media_buy_support")
 
 
-def _verify_mode_companions_are_total() -> None:
-    """Refuse to import when ``_MODE_COMPANIONS`` misses a ``BuyingMode`` member.
+def _verify_mode_companions() -> None:
+    """Refuse to import when ``_DISCRIMINATED_COMPANIONS`` is incomplete or names a stranger.
 
-    An SDK bump that adds a mode then fails ``make quality`` here, instead of answering the
-    new mode INTERNAL_ERROR from a ``KeyError`` in ``SchemaDependencies``.
+    An SDK bump that adds a mode then fails ``make quality`` here, instead of answering the new
+    mode INTERNAL_ERROR from a ``KeyError`` in ``SchemaDependencies``; a member name that is not
+    a field fails here too, instead of passing silently (forbidden side) or raising
+    ``AttributeError`` per request (required side).
     """
-    missing = set(BuyingMode) - set(GetProductsRequest._MODE_COMPANIONS)
-    if missing:
-        raise RuntimeError(
-            f"GetProductsRequest._MODE_COMPANIONS does not cover buying_mode {sorted(m.value for m in missing)}."
-        )
+    assert GetProductsRequest._DISCRIMINATED_COMPANIONS is not None
+    field, rules = GetProductsRequest._DISCRIMINATED_COMPANIONS
+    problems = [f"mode {m.value}" for m in set(BuyingMode) - set(rules)]
+    named = {field}
+    for required, ruled_out in rules.values():
+        named.update(ruled_out)
+        if required is not None:
+            named.add(required)
+    problems += [f"member {n}" for n in sorted(named - set(GetProductsRequest.model_fields))]
+    if problems:
+        raise RuntimeError(f"GetProductsRequest._DISCRIMINATED_COMPANIONS is wrong about {problems}.")
 
 
-_verify_mode_companions_are_total()
+_verify_mode_companions()
 
 
 class GetProductsResponse(NestedModelSerializerMixin, LibraryGetProductsResponse, SalesAgentAdcpResponse):

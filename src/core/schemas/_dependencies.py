@@ -6,8 +6,8 @@ not the draft-07 ``dependencies`` keyword: ``adcp.types.FrequencyCap`` accepts
 ``"dependencies": {"max_impressions": ["per", "window"], ...}``. A local subclass supplies the
 schema's map as data and this mixin enforces it; nothing else changes.
 
-``_MODE_COMPANIONS`` also declares the required and forbidden companions for each
-``buying_mode``. Both maps are checked before one refusal is raised, so a missing dependency
+``_DISCRIMINATED_COMPANIONS`` also declares, per value of one discriminator field, the
+companion it requires and the members it rules out. Both maps are checked before one refusal is raised, so a missing dependency
 cannot hide a forbidden companion on the same request. A missing mode keeps the existing
 lenient behavior and applies no companion rule.
 
@@ -48,10 +48,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from copy import copy
+from enum import Enum
 from functools import partial
-from typing import Any, ClassVar, Self
+from typing import Any, ClassVar, NamedTuple, Self
 
-from adcp.types import BuyingMode
 from adcp.types.base import AdCPBaseModel as LibraryAdCPBaseModel
 from pydantic import BaseModel, BeforeValidator, ModelWrapValidatorHandler, model_validator
 from pydantic_core import InitErrorDetails, PydanticCustomError, ValidationError
@@ -67,48 +67,65 @@ class SchemaDependencies(LibraryAdCPBaseModel):
     """
 
     _SCHEMA_DEPENDENCIES: ClassVar[Mapping[str, tuple[str, ...]]] = {}
-    _MODE_COMPANIONS: ClassVar[Mapping[BuyingMode, tuple[str | None, tuple[str, ...]]]] = {}
+    _DISCRIMINATED_COMPANIONS: ClassVar[DiscriminatedCompanions | None] = None
 
     @model_validator(mode="wrap")
     @classmethod
     def _enforce_schema_dependencies(cls, data: Any, handler: ModelWrapValidatorHandler[Self]) -> Self:
         model = handler(data)
         sent = model.model_fields_set
-        absent = dict.fromkeys(
-            needed
+        refusals = [
+            Refusal((needed,), data)
             for present, required in cls._SCHEMA_DEPENDENCIES.items()
             if present in sent
             for needed in required
             if needed not in sent
-        )
-        forbidden = {}
-        mode = getattr(model, "buying_mode", None)
-        if cls._MODE_COMPANIONS and mode is not None:
-            required, ruled_out = cls._MODE_COMPANIONS[mode]
-            forbidden = {name: f"not allowed when buying_mode is {mode.value}" for name in ruled_out if name in sent}
-            if required is not None and getattr(model, required) is None:
-                absent[required] = None
-        if forbidden or absent:
-            raise schema_refusal(cls.__name__, data, forbidden=forbidden, absent=absent)
+        ]
+        if cls._DISCRIMINATED_COMPANIONS is not None:
+            field, rules = cls._DISCRIMINATED_COMPANIONS
+            value = getattr(model, field)
+            if value is not None:
+                required, ruled_out = rules[value]
+                reason = f"not allowed when {field} is {getattr(value, 'value', value)}"
+                refusals = [Refusal((name,), data, reason) for name in ruled_out if name in sent] + refusals
+                if required is not None and getattr(model, required) is None:
+                    refusals.append(Refusal((required,), data))
+        if refusals:
+            raise schema_refusal(cls.__name__, refusals)
         return model
 
 
-def schema_refusal(
-    title: str, data: Any, *, forbidden: Mapping[str, str] | None = None, absent: Iterable[str] = ()
-) -> ValidationError:
+class Refusal(NamedTuple):
+    """One entry of a refusal: where it is, the input, and why (``None``: a required member is absent)."""
+
+    loc: tuple[str | int, ...]
+    input: Any
+    reason: str | None = None
+
+
+#: ``(discriminator field, {value: (required companion or None, members the value rules out)})``.
+DiscriminatedCompanions = tuple[str, Mapping[Enum | str, tuple[str | None, tuple[str, ...]]]]
+
+
+def schema_refusal(title: str, refusals: Iterable[Refusal]) -> ValidationError:
     """The ``ValidationError`` a pin constraint the SDK does not compile is refused with.
 
-    ``forbidden`` maps each member the constraint rules out to the reason, raised with the
-    keyword ``not`` (a ``SELLER_RAISED_KEYWORDS`` key, so ``issues[]`` carries it); ``absent``
-    names each member it requires, raised as pydantic's own ``missing`` (keyword ``required``).
-    One entry per member, forbidden first, so ``issues[]`` names every offender.
+    A refusal with a ``reason`` is raised with the keyword ``not`` (a ``SELLER_RAISED_KEYWORDS``
+    key, so ``issues[]`` carries it); one without is pydantic's own ``missing`` (keyword
+    ``required``). One entry per member, in the order given, so ``issues[]`` names every
+    offender.
     """
-    errors = [
-        InitErrorDetails(type=PydanticCustomError("not", "{reason}", {"reason": reason}), loc=(name,), input=data)
-        for name, reason in (forbidden or {}).items()
-    ]
-    errors += [InitErrorDetails(type="missing", loc=(name,), input=data) for name in absent]
-    return ValidationError.from_exception_data(title, errors)
+    return ValidationError.from_exception_data(
+        title,
+        [
+            InitErrorDetails(
+                type=PydanticCustomError("not", "{reason}", {"reason": r.reason}) if r.reason else "missing",
+                loc=r.loc,
+                input=r.input,
+            )
+            for r in refusals
+        ],
+    )
 
 
 _KEEP_DEFAULT: Any = object()

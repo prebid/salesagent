@@ -203,7 +203,7 @@ from src.core.exceptions import (
     AdCPSalesAgentError,
     _details_to_wire,
 )
-from src.core.schemas._dependencies import SchemaDependencies, as_local, narrowed_from
+from src.core.schemas._dependencies import Refusal, SchemaDependencies, as_local, narrowed_from, schema_refusal
 from src.core.schemas.notification import PushNotificationConfig
 from src.core.signing.grading import SignedRequestsGrading
 
@@ -3780,13 +3780,11 @@ class UpdateMediaBuyRequest(BuyerRequest, LibraryUpdateMediaBuyRequest):
         packages = data.get("packages") if isinstance(data, dict) else None
         if not isinstance(packages, list):
             return data
-        errors = [
-            InitErrorDetails(
-                type=PydanticCustomError(
-                    "not", "{name} is forbidden on a package update", {"name": " with ".join(required)}
-                ),
-                loc=("packages", index, required[0]) if len(required) == 1 else ("packages", index),
-                input=package,
+        refusals = [
+            Refusal(
+                ("packages", index, required[0]) if len(required) == 1 else ("packages", index),
+                package,
+                f"{' with '.join(required)} is forbidden on a package update",
             )
             for index, package in enumerate(packages)
             if isinstance(package, dict)
@@ -3795,8 +3793,8 @@ class UpdateMediaBuyRequest(BuyerRequest, LibraryUpdateMediaBuyRequest):
             and all(name in package for name in required)
             and all(isinstance(package[name], dict) for name in objects if name in package)
         ]
-        if errors:
-            raise PydanticCoreValidationError.from_exception_data("UpdateMediaBuyRequest", errors)
+        if refusals:
+            raise schema_refusal("UpdateMediaBuyRequest", refusals)
         return data
 
     @model_validator(mode="after")
