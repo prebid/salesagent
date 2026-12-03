@@ -156,6 +156,10 @@ Feature: A Google Ad Manager seller creates each creative as the GAM creative it
       | bundle_host                                  |
       | a bundle host that does not answer           |
       | a bundle host that answers with an HTML page |
+      | a bundle host serving an oversized zip       |
+      | a bundle host serving too many zip members   |
+      | a bundle host serving a damaged bzip2 zip    |
+      | a bundle host serving a damaged lzma zip     |
 
   # Every bundle the buy names is fetched and checked before the buy is refused, so the one
   # refusal names every creative whose bundle the seller cannot use, not only the first.
@@ -502,3 +506,29 @@ Feature: A Google Ad Manager seller creates each creative as the GAM creative it
     And Google Ad Manager created one third-party creative for advertiser "3000001" whose snippet is "<div>Example tag</div>" and which names no image URL
     And Google Ad Manager created that creative at size 728x90
     And Google Ad Manager associated that creative with the line item it created, overriding its size with "728x90,300x250"
+
+
+  @T-UC-002-local-gam-html5-create-reuses-expired-bundle @extension
+  Scenario: A new buy reuses the current HTML5 creative after its original bundle URL expires
+    Given the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product formats '{"format_options": [{"format_kind": "html5", "format_option_id": "html5_300x250", "params": {"width": 300, "height": 250}}]}'
+    And the package references the buyer's approved html5 creative "cr-bundle-reused-buy" bundled by the buyer's bundle host, with backup image "https://cdn.example.com/backup.png"
+    When the Buyer Agent sends the create_media_buy request
+    Then Google Ad Manager created one HTML5 creative for advertiser "3000001" whose html5 asset is the buyer's zip bundle, in a file with a zip extension, and which names no image URL
+    When the buyer's bundle host stops serving its bundle
+    And the Buyer Agent creates another buy with the same creative
+    Then Google Ad Manager created one HTML5 creative for advertiser "3000001" whose html5 asset is the buyer's zip bundle, in a file with a zip extension, and which names no image URL
+    And Google Ad Manager associated that creative with both line items it created
+
+  @T-UC-002-local-gam-html5-approval-reuses-expired-bundle @extension
+  Scenario: Approval of a held buy reuses the current HTML5 creative after its original bundle URL expires
+    Given the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product formats '{"format_options": [{"format_kind": "html5", "format_option_id": "html5_300x250", "params": {"width": 300, "height": 250}}]}'
+    And the package references the buyer's approved html5 creative "cr-bundle-reused-buy" bundled by the buyer's bundle host, with backup image "https://cdn.example.com/backup.png"
+    When the Buyer Agent sends the create_media_buy request
+    Then Google Ad Manager created one HTML5 creative for advertiser "3000001" whose html5 asset is the buyer's zip bundle, in a file with a zip extension, and which names no image URL
+    When the buyer's bundle host stops serving its bundle
+    Given the tenant requires manual approval
+    When the Buyer Agent creates another buy with the same creative
+    Then the response status should be "submitted"
+    When the seller approves the media buy
+    Then Google Ad Manager created one HTML5 creative for advertiser "3000001" whose html5 asset is the buyer's zip bundle, in a file with a zip extension, and which names no image URL
+    And Google Ad Manager associated that creative with both line items it created

@@ -182,7 +182,8 @@ def _serve_from_a_loopback_origin(self: Any, bundle: bytes | None, on_fetch: Cal
         origin.close_without_responding()
     else:
         origin.respond_with(200, body=bundle, content_type="application/zip")
-    return f"{origin.base_url}/bundle.zip"
+    url = f"{origin.base_url}/bundle.zip"
+    return _remember_bundle_expiry(self, url, origin.close_without_responding)
 
 
 def _serve_from_the_publisher_origin(
@@ -219,7 +220,20 @@ def _serve_from_the_publisher_origin(
             bundle_file.parent.mkdir(parents=True, exist_ok=True)
             bundle_file.write_bytes(bundle)
     self._guard("html5 bundle at this runner's address", lambda: shutil.rmtree(runner_files, ignore_errors=True))
-    return f"https://{_BUNDLE_HOST}/bundles/{key}/bundle.zip"
+
+    def expire() -> None:
+        for files in (self._registered_server_files(), runner_files):
+            (files / _BUNDLE_HOST / "bundles" / key / "bundle.zip").unlink(missing_ok=True)
+
+    return _remember_bundle_expiry(self, f"https://{_BUNDLE_HOST}/bundles/{key}/bundle.zip", expire)
+
+
+def _remember_bundle_expiry(self: Any, url: str, expire: Callable[[], None]) -> str:
+    """Keep the buyer origin's expiry action on the scenario's own env."""
+    if not hasattr(self, "_bundle_expirations"):
+        self._bundle_expirations = {}
+    self._bundle_expirations[url] = expire
+    return url
 
 
 def _a_network_asset_is_held(self: Any, asset: Mapping[str, Any], bundle: bytes) -> bool:
@@ -273,6 +287,7 @@ class GamSellerMixin:
         mock: dict[str, MagicMock]
         _tenant_id: str
         _session: Any
+        _bundle_expirations: dict[str, Callable[[], None]]
         is_e2e: bool
 
         def setup_default_data(self, **tenant_kwargs: Any) -> tuple[Any, Any]: ...
@@ -674,6 +689,10 @@ class GamSellerMixin:
         *on_fetch* runs while the seller's fetch waits on the host.
         """
         return _serve_from_a_loopback_origin(self, bundle, on_fetch)
+
+    def expire_html5_bundle(self, url: str) -> None:
+        """The buyer's original bundle URL stops serving its bytes, without revising the creative."""
+        self._bundle_expirations[url]()
 
     def commit_buyer_revision(self, creative_id: str, principal_id: str) -> None:
         """Commit what the buyer's revision of *creative_id* commits: the row back under review, its revision stamped.

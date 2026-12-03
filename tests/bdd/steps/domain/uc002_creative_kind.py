@@ -13,10 +13,11 @@ JSON on every transport.
 from __future__ import annotations
 
 import json
+import zipfile
 from collections.abc import Callable
 from typing import Any
 
-from pytest_bdd import given, parsers, then
+from pytest_bdd import given, parsers, then, when
 
 from src.core.format_resolver import registry_projects
 from src.core.schemas import FormatId
@@ -190,7 +191,8 @@ def given_display_tag_creative(
         r'the package references the buyer\'s approved html5 creative "(?P<creative_id>[^"]+)" bundled '
         r'(?:at "(?P<bundle_url>[^"]+)"|by (?P<hosted>the buyer\'s bundle host)'
         r"|by (?P<silent>a bundle host that does not answer)"
-        r"|by (?P<html_page>a bundle host that answers with an HTML page)|with no url), "
+        r"|by (?P<html_page>a bundle host that answers with an HTML page)"
+        r"|by a bundle host serving (?P<invalid_zip>an oversized zip|too many zip members|a damaged bzip2 zip|a damaged lzma zip)|with no url), "
         r'with backup image "(?P<backup_url>[^"]+)"(?:, sized (?P<width>\d+)x(?P<height>\d+))?$'
     )
 )
@@ -201,6 +203,7 @@ def given_html5_bundle_creative(
     hosted: str | None,
     silent: str | None,
     html_page: str | None,
+    invalid_zip: str | None,
     backup_url: str,
     width: str | None,
     height: str | None,
@@ -220,7 +223,18 @@ def given_html5_bundle_creative(
         bundle_url = ctx["env"].serve_html5_bundle(None)
     elif html_page is not None:
         bundle_url = ctx["env"].serve_html5_bundle(b"<!doctype html><html><body><h1>Not Found</h1></body></html>")
+    elif invalid_zip is not None:
+        bundles = {
+            "an oversized zip": lambda: html5_zip_bundle(
+                content=b"x" * (10 * 1024 * 1024 + 1), compression=zipfile.ZIP_DEFLATED
+            ),
+            "too many zip members": lambda: html5_zip_bundle(members=1025),
+            "a damaged bzip2 zip": lambda: html5_zip_bundle(compression=zipfile.ZIP_BZIP2, damaged=True),
+            "a damaged lzma zip": lambda: html5_zip_bundle(compression=zipfile.ZIP_LZMA, damaged=True),
+        }
+        bundle_url = ctx["env"].serve_html5_bundle(bundles[invalid_zip]())
     size = {} if width is None else {"backup_width": int(width), "backup_height": int(str(height))}
+    ctx["html5_bundle_url"] = bundle_url
     assets = build_assets(*html5_bundle_specs(bundle_url, backup_url=backup_url, **size))
     store_package_creative(ctx, creative_id, assets, kind="html5")
 
@@ -467,6 +481,7 @@ def given_creative_assigned_to_buy(
         ctx["html5_bundle"] = html5_zip_bundle()
         on_fetch = None if revised is None else _revision_on_fetch(ctx, creative_id)
         bundle_url = env.serve_html5_bundle(ctx["html5_bundle"], on_fetch=on_fetch)
+        ctx["html5_bundle_url"] = bundle_url
         kind, assets = "html5", build_assets(*html5_bundle_specs(bundle_url, backup_url=backup_url))
     else:
         kind, assets = "image", _image_assets(int(str(width)), int(str(height)), str(image_url))
@@ -814,3 +829,22 @@ def then_refusal_problems_per_creative(ctx: dict, error_code: str, datatable: An
     )
     expected = sorted(("creative", row["subject_id"], row["field"], row["code"]) for row in table_rows(datatable))
     assert held == expected, f"the refusal's problems are {held}, not {expected}: {problems}"
+
+
+@when("the buyer's bundle host stops serving its bundle")
+def when_bundle_host_expires(ctx: dict) -> None:
+    """Expire the original URL after trafficking, leaving creative content/revision unchanged."""
+    ctx["env"].expire_html5_bundle(ctx["html5_bundle_url"])
+
+
+@when("the Buyer Agent creates another buy with the same creative")
+def when_buyer_creates_another_buy(ctx: dict) -> None:
+    """A new buy rather than a replay of the first request's stable idempotency key."""
+    from uuid import uuid4
+
+    from tests.bdd.steps.domain.uc002_create_media_buy import when_send_create_media_buy
+    from tests.factories.mint import mint
+
+    key = uuid4().hex
+    ctx["request_kwargs"]["idempotency_key"] = mint(f"html5-reuse-{key}")
+    when_send_create_media_buy(ctx)

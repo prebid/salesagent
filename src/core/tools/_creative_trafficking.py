@@ -13,6 +13,7 @@ anything is booked. sync_creatives and update_media_buy reach it through
 Interim, folded into RFC #2529's ``plan(buy)``.
 """
 
+import asyncio
 import io
 import logging
 import zipfile
@@ -43,7 +44,7 @@ from src.core.helpers.creative_helpers import unidentified_url_asset_reason
 from src.core.logging_config import log_safe
 from src.core.schemas import CreativeFormatIdentity, MediaPackage, Package, PackageRequest
 from src.core.security.outbound_http import CounterpartyUrl, OutboundDeliveryFailed, UrlProvenance, asend
-from src.core.traffic_carrier import CreativeToTraffic, Html5BundleRepresentation
+from src.core.traffic_carrier import CreativeToTraffic, Html5BundleRepresentation, creative_requires_upload
 from src.core.validation_helpers import PACKAGES_FIELD, package_field_path
 
 if TYPE_CHECKING:
@@ -490,6 +491,10 @@ def _read_for_packages(
     unidentified = unidentified_url_asset_reason(creative.data or {}, format_spec, creative.creative_id)
     if unidentified:
         logger.warning(log_safe(f"[ASSET] {unidentified}"))
+    data = creative.data or {}
+    requires_upload = creative_requires_upload(
+        data.get("ad_server_creative_id"), bool(data.get("ad_server_creative_outdated"))
+    )
     carriers: dict[CarrierKey, CreativeToTraffic] = {}
     for index in range(len(packages)):
         package = packages[index]
@@ -513,7 +518,7 @@ def _read_for_packages(
         )
         if isinstance(read, TrafficRefusal):
             return f"Creative {cid} (format={identity.label}) cannot be trafficked: {read.reason}"
-        carriers[(package.package_id, cid)] = read
+        carriers[(package.package_id, cid)] = read.model_copy(update={"requires_upload": requires_upload})
     return carriers
 
 
@@ -580,7 +585,9 @@ async def _with_html5_bundles(
 ) -> dict[CarrierKey, CreativeToTraffic]:
     """*carriers*, each html5 bundle carrying its zip's bytes when *adapter* uploads them; or the refusal.
 
-    *carriers* come back as they are when none is an html5 bundle or *adapter* uploads none.
+    Current platform creatives need only association: their repository-state snapshot
+    ``requires_upload`` is false, and their original bundle URL is never fetched again.
+    *carriers* also come back as they are when none is an html5 bundle or *adapter* uploads none.
 
     The create, the approval replay and the retroactive push call this before the ad server is
     written to, so a bundle the seller cannot fetch or unpack is refused before anything is
@@ -595,7 +602,7 @@ async def _with_html5_bundles(
     """
     naming: dict[str, list[CarrierKey]] = {}
     for key, carrier in carriers.items():
-        if isinstance(carrier.representation, Html5BundleRepresentation):
+        if isinstance(carrier.representation, Html5BundleRepresentation) and carrier.requires_upload:
             naming.setdefault(carrier.representation.url, []).append(key)
     if not naming or not adapter.capabilities.uploads_html5_bundles:
         return carriers
@@ -638,24 +645,40 @@ async def _usable_bundle(url: str) -> bytes | None:
     except OutboundDeliveryFailed as failure:
         logger.warning(log_safe(f"[HTML5] Bundle {url} could not be fetched: {failure}"))
         return None
-    if _is_intact_zip(content):
+    if await asyncio.to_thread(_is_intact_zip, content):
         return content
     logger.warning(log_safe(f"[HTML5] Bundle {url} is not an intact zip archive"))
     return None
 
 
-def _is_intact_zip(content: bytes) -> bool:
-    """Whether *content* is a zip archive whose every member reads back with its recorded CRC.
+HTML5_BUNDLE_MAX_EXPANDED_BYTES = 10 * 1024 * 1024
+HTML5_BUNDLE_MAX_MEMBERS = 1024
 
-    ``ZipFile`` refuses a body with no zip directory (``BadZipFile``), which is the check
-    ``zipfile.is_zipfile`` makes; ``testzip`` reads each member and names the first whose CRC or
-    header is wrong. A member that cannot be read at all raises instead: a corrupt deflate stream
-    (``zlib.error``), a truncated one (``EOFError``), an encrypted member (``RuntimeError``), an
-    unsupported compression method (``NotImplementedError``).
+
+def _is_intact_zip(content: bytes) -> bool:
+    """Intact stored/deflated ZIP within the seller's 10 MiB/1024-member work ceiling.
+
+    Check every directory entry before opening a member. BZIP2/LZMA are refused because
+    their ZIP decompressors do not bound output per read. An unusable archive, including
+    one above these seller limits, takes the existing correctable creative-validation path.
+    CRC work runs off the async event loop in :func:`_usable_bundle`.
     """
     try:
         with zipfile.ZipFile(io.BytesIO(content)) as archive:
-            return archive.testzip() is None
+            members = archive.infolist()
+            if (
+                len(members) > HTML5_BUNDLE_MAX_MEMBERS
+                or sum(member.file_size for member in members) > HTML5_BUNDLE_MAX_EXPANDED_BYTES
+                or any(member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) for member in members)
+            ):
+                return False
+            for member in members:
+                # Open the entry itself: testzip opens by name, so duplicate filenames can
+                # make it inflate the final entry repeatedly instead of honoring this budget.
+                with archive.open(member) as stream:
+                    while stream.read(64 * 1024):
+                        pass
+            return True
     except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError):
         return False
 

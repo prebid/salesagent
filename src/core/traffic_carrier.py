@@ -145,6 +145,9 @@ class CreativeToTraffic(BaseModel):
     option_size_ranges: tuple[TrafficSizeRange, ...]
     clickthrough_url: str | None = None
     impression_tracker_urls: tuple[str, ...] = ()
+    #: Repository-state snapshot for pre-booking/association plans, never a request or wire
+    #: field. A current creative already in the ad server consumes no upload content.
+    requires_upload: bool = Field(default=True, exclude=True)
 
 
 #: Each package's creatives as core read them for it, keyed by package id: what an adapter's
@@ -183,3 +186,8 @@ class AdapterCreativeAsset(TypedDict):
     # The carrier's click URL, for the adapters that do not read the carrier yet.
     click_url: str | None
     delivery_settings: NotRequired[dict[str, Any]]
+
+
+def creative_requires_upload(platform_creative_id: str | None, platform_creative_outdated: bool) -> bool:
+    """Upload new/revised content; a current platform creative needs only association."""
+    return not platform_creative_id or platform_creative_outdated

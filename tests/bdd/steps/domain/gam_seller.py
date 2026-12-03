@@ -1381,3 +1381,11 @@ def then_gam_approved_created_order_twice(ctx: dict) -> None:
         if bound["key"] == "orderId"
     ]
     assert approvals == [str(order["id"])] * 2, f"expected two approvals of order {order['id']}; GAM got {approvals}"
+
+
+@then("Google Ad Manager associated that creative with both line items it created")
+def then_gam_associated_with_both_created_line_items(ctx: dict) -> None:
+    """Two separately booked buys reuse one creative, each on its own newly created line item."""
+    line_items = _line_items_created(ctx)
+    assert len(line_items) == 2, f"expected two booked line items, got {len(line_items)}"
+    then_gam_associated_with_line_items(ctx, ", ".join(str(line_item["id"]) for line_item in line_items))

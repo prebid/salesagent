@@ -1699,8 +1699,9 @@ def push_creative_to_existing_buy(
             package_assignments = _package_assignments_by_creative(matching, packages, carriers)[creative_id]
             revision = creative.updated_at
 
-        # The html5 bundle is fetched from the buyer's host with nothing open, as the approval
-        # fetches it, so no session waits on a counterparty (#2652). The read and the write are
+        # A new/outdated html5 bundle is fetched with nothing open, as on approval;
+        # a current platform creative is associated without fetching its original URL.
+        # No session waits on a counterparty (#2652). The read and the write are
         # two units for that reason; the write reads the creative again, and pushes it only if
         # it is still the revision read here.
         try:

@@ -158,7 +158,7 @@ def placeholder_sizes(placeholders: Iterable[Any]) -> tuple[TrafficSize, ...]:
 
 
 def plan_gam_creative(
-    ctt: CreativeToTraffic, placeholder_sizes: Sequence[TrafficSize]
+    ctt: CreativeToTraffic, placeholder_sizes: Sequence[TrafficSize], *, upload_content: bool | None = None
 ) -> GamCreativePlan | GamCreativeRefusal:
     """The GAM creative for *ctt* on line items taking *placeholder_sizes*, or why there is none.
 
@@ -205,10 +205,10 @@ def plan_gam_creative(
             destinationUrl=representation.clickthrough_url,
         )
     elif isinstance(representation, Html5BundleRepresentation):
-        assert representation.bundle is not None, "core fetches an html5 bundle before GAM is handed its carrier"
         creative.update(
-            xsi_type="Html5Creative",
-            html5Asset={"fileName": f"{ctt.creative_id}.zip", "assetByteArray": representation.bundle},
+            _html5_creative(
+                ctt.creative_id, representation, ctt.requires_upload if upload_content is None else upload_content
+            )
         )
     elif not ctt.clickthrough_url:
         return GamCreativeRefusal(ctt.creative_id, GamRefusalReason.NO_CLICKTHROUGH)
@@ -224,8 +224,23 @@ def plan_gam_creative(
     return GamCreativePlan(creative=creative, lica_sizes=lica_sizes)
 
 
+def _html5_creative(
+    creative_id: str, representation: Html5BundleRepresentation, upload_content: bool
+) -> dict[str, Any]:
+    """HTML5 upload fields; an association-only plan consumes no bundle bytes."""
+    creative: dict[str, Any] = {"xsi_type": "Html5Creative"}
+    if upload_content:
+        assert representation.bundle is not None, "core fetches an html5 bundle before GAM is handed its carrier"
+        creative["html5Asset"] = {"fileName": f"{creative_id}.zip", "assetByteArray": representation.bundle}
+    return creative
+
+
 def plan_or_refuse(
-    ctt: CreativeToTraffic, placeholders: Iterable[Any], package_id: str | None = None
+    ctt: CreativeToTraffic,
+    placeholders: Iterable[Any],
+    package_id: str | None = None,
+    *,
+    upload_content: bool | None = None,
 ) -> GamCreativePlan | ErrorProblem:
     """The GAM creative *ctt* becomes on a line item with these *placeholders*, or the problem refusing it.
 
@@ -235,7 +250,7 @@ def plan_or_refuse(
     check approved is the plan the upload executes. A refusal is the problem it is, naming
     *package_id*; core builds the error (``exceptions.problems_refusal``).
     """
-    plan = plan_gam_creative(ctt, placeholder_sizes(placeholders))
+    plan = plan_gam_creative(ctt, placeholder_sizes(placeholders), upload_content=upload_content)
     return plan.problem(package_id) if isinstance(plan, GamCreativeRefusal) else plan
 
 
