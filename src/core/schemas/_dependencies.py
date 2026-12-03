@@ -75,7 +75,7 @@ class SchemaDependencies(LibraryAdCPBaseModel):
         model = handler(data)
         sent = model.model_fields_set
         refusals = [
-            Refusal((needed,), data)
+            Refusal((needed,), data, keyword="missing")
             for present, required in cls._SCHEMA_DEPENDENCIES.items()
             if present in sent
             for needed in required
@@ -89,18 +89,24 @@ class SchemaDependencies(LibraryAdCPBaseModel):
                 reason = f"not allowed when {field} is {getattr(value, 'value', value)}"
                 refusals = [Refusal((name,), data, reason) for name in ruled_out if name in sent] + refusals
                 if required is not None and getattr(model, required) is None:
-                    refusals.append(Refusal((required,), data))
+                    refusals.append(Refusal((required,), data, keyword="missing"))
         if refusals:
             raise schema_refusal(cls.__name__, refusals)
         return model
 
 
 class Refusal(NamedTuple):
-    """One entry of a refusal: where it is, the input, and why (``None``: a required member is absent)."""
+    """One entry of a refusal: where it is, the input, the keyword it reaches ``issues[]`` with, and why.
+
+    ``keyword`` is ``missing`` (pydantic's own required-member error) or a
+    ``SELLER_RAISED_KEYWORDS`` key such as ``not``. ``message`` is the text; ``missing`` without
+    one is pydantic's stock "Field required".
+    """
 
     loc: tuple[str | int, ...]
     input: Any
-    reason: str | None = None
+    message: str | None = None
+    keyword: str = "not"
 
 
 #: ``(discriminator field, {value: (required companion or None, members the value rules out)})``.
@@ -110,16 +116,16 @@ DiscriminatedCompanions = tuple[str, Mapping[Enum | str, tuple[str | None, tuple
 def schema_refusal(title: str, refusals: Iterable[Refusal]) -> ValidationError:
     """The ``ValidationError`` a pin constraint the SDK does not compile is refused with.
 
-    A refusal with a ``reason`` is raised with the keyword ``not`` (a ``SELLER_RAISED_KEYWORDS``
-    key, so ``issues[]`` carries it); one without is pydantic's own ``missing`` (keyword
-    ``required``). One entry per member, in the order given, so ``issues[]`` names every
-    offender.
+    One entry per member, in the order given, so ``issues[]`` names every offender. The one
+    builder in ``src/``: a change to the refusal's shape is made here.
     """
     return ValidationError.from_exception_data(
         title,
         [
             InitErrorDetails(
-                type=PydanticCustomError("not", "{reason}", {"reason": r.reason}) if r.reason else "missing",
+                type="missing"
+                if r.keyword == "missing" and r.message is None
+                else PydanticCustomError(r.keyword, "{message}", {"message": r.message}),
                 loc=r.loc,
                 input=r.input,
             )

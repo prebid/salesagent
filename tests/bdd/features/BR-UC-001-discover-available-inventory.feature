@@ -399,6 +399,28 @@ Feature: BR-UC-001 Discover Available Inventory
     And the response error issues include keyword not for field brief
     And the error should include "suggestion" field
 
+  @T-UC-001-ext-d-required-with-dependency @extension @ext-d @error
+  Scenario: A missing mode companion and a missing dependency are reported together
+    # Regression: the mode's required companion is judged beside the dependency rule, so the
+    # buyer is told about both. /properties/brief requires brief in brief mode;
+    # /dependencies/catalog requires brand. No upstream storyboard grades it (ungraded).
+    Given the Buyer is authenticated with a valid principal_id
+    When the Buyer Agent sends a brief get_products request with catalog but no brand and no brief
+    Then the operation should fail with error code "INVALID_REQUEST"
+    And the response error issues include keyword required for field brief
+    And the response error issues include keyword required for field brand
+    And the error should include "suggestion" field
+
+  @T-UC-001-ext-d-required-with-forbidden @extension @ext-d @error
+  Scenario: A missing refine and a forbidden brief are reported together
+    # Regression: refine mode requires refine and rules out brief; both are one refusal.
+    Given the Buyer is authenticated with a valid principal_id
+    When the Buyer Agent sends a get_products request with buying_mode=refine, brief present, no refine array
+    Then the operation should fail with error code "INVALID_REQUEST"
+    And the response error issues include keyword not for field brief
+    And the response error issues include keyword required for field refine
+    And the error should include "suggestion" field
+
   @T-UC-001-inv-001 @invariant @BR-RULE-001 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-001 INV-1 holds - require_auth policy with authenticated caller
     Given the tenant brand_manifest_policy is "require_auth"

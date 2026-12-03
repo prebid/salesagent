@@ -251,8 +251,7 @@ from pydantic import (
 )
 from pydantic.dataclasses import dataclass as pydantic_dataclass
 from pydantic.json_schema import SkipJsonSchema
-from pydantic_core import InitErrorDetails, PydanticCustomError
-from pydantic_core import ValidationError as PydanticCoreValidationError
+from pydantic_core import PydanticCustomError
 
 # The pricing option types (nine local member subclasses and the AdCPPricingOption
 # union over them) live in src.core.schemas.pricing; the package __init__
@@ -3606,15 +3605,9 @@ class AdCPPackageUpdate(LibraryPackageUpdate):
             # field without saying which package it belonged to, which for a multi-package
             # update is not actionable.
             if not data.get("package_id"):
-                raise PydanticCoreValidationError.from_exception_data(
+                raise schema_refusal(
                     "UpdateMediaBuyPackage",
-                    [
-                        InitErrorDetails(
-                            type=PydanticCustomError("missing", "package_id is required on a package update"),
-                            loc=("package_id",),
-                            input=data,
-                        )
-                    ],
+                    [Refusal(("package_id",), data, "package_id is required on a package update", "missing")],
                 )
         return data
 

@@ -507,3 +507,17 @@ def when_get_products_dependency_and_companion_violations(ctx: dict) -> None:
             catalog={"type": "product", "catalog_id": "gmc-primary"},
         ),
     )
+
+
+@when("the Buyer Agent sends a brief get_products request with catalog but no brand and no brief")
+def when_get_products_missing_brief_and_dependency(ctx: dict) -> None:
+    """Send one request that omits both brief mode's companion and the catalog's brand."""
+    dispatch_request(
+        ctx,
+        **GetProductsRequestFactory.payload(
+            buying_mode="brief",
+            brief=OMIT,
+            brand=OMIT,
+            catalog={"type": "product", "catalog_id": "gmc-primary"},
+        ),
+    )

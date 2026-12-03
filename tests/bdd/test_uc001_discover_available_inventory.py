@@ -146,3 +146,13 @@ def test_buying_mode_companion_violations() -> None:
 @scenario(FEATURE, "Dependency and buying mode companion violations are reported together")
 def test_buying_mode_and_dependency_violations() -> None:
     """The wire issues include both missing dependencies and forbidden companions."""
+
+
+@scenario(FEATURE, "A missing mode companion and a missing dependency are reported together")
+def test_missing_mode_companion_and_dependency() -> None:
+    """The wire issues include the mode's missing companion and the catalog's missing brand."""
+
+
+@scenario(FEATURE, "A missing refine and a forbidden brief are reported together")
+def test_missing_refine_and_forbidden_brief() -> None:
+    """The wire issues include refine mode's missing companion and its forbidden brief."""
