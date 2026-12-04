@@ -386,7 +386,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
   @T-ADMIN-REFUSAL-030 @json @setup-mode
   Scenario: Disabling setup mode for a tenant whose SSO is not enabled is refused
     Given another tenant of this seller
-    And the operator signed in through SSO
+    And the operator signed in through that tenant's SSO
     When the users page disables that tenant's setup mode
     Then the page returns status 409
     And the JSON response has "success" as false

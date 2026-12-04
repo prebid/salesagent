@@ -157,13 +157,15 @@ class AdminClient:
     def authenticate(self, tenant_id: str, *, tenant_user: str | None = None, auth_method: str | None = None) -> None:
         """State a super-admin session for *tenant_id*, or *tenant_user*'s session.
 
-        *auth_method* is how the session says its user signed in (``oidc`` for SSO).
+        *auth_method* is how *tenant_user*'s session says they signed in (``oidc`` for SSO).
+        A super admin has none: a tenant's SSO never issues one.
         """
-        payload = (
-            member_session_payload(tenant_user, tenant_id, auth_method=auth_method)
-            if tenant_user is not None
-            else admin_session_payload(tenant_id, auth_method=auth_method)
-        )
+        if tenant_user is None:
+            if auth_method is not None:
+                raise ValueError("auth_method describes a tenant_user's sign-in; a super-admin session has none")
+            payload = admin_session_payload(tenant_id)
+        else:
+            payload = member_session_payload(tenant_user, tenant_id, auth_method=auth_method)
         self.state_session(payload)
 
     def state_session(self, payload: dict[str, Any]) -> None:

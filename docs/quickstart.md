@@ -272,8 +272,8 @@ All services are reached through the nginx proxy on port 8000:
 
 If you already run PostgreSQL, the published image runs the whole application in one
 container. Put the same variables from step 3 in a file (or reuse `.env`) and add the
-database URL and `FLASK_SECRET_KEY`. `docker-compose.yml` supplies a session-signing key and
-`docker run` does not, so without one every restart signs everybody out. From inside a
+database URL and `FLASK_SECRET_KEY`. Without `FLASK_SECRET_KEY`, each process signs sessions
+with its own random key, so every restart signs everybody out. From inside a
 container, `localhost` is the container itself, so a database on your machine is
 `host.docker.internal`:
 

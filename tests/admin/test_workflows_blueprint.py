@@ -15,6 +15,7 @@ from src.admin.app import create_app
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Context, Principal, Tenant, WorkflowStep
 from tests.factories.principal import plaintext_token_for
+from tests.helpers.admin_session import admin_auth_session
 from tests.helpers.media_buy_approval import (
     ADAPTER_BOUNDARY,
     adapter_success,
@@ -84,11 +85,6 @@ def test_tenant(integration_db):
     return _TENANT_ID
 
 
-def _auth_session(client, tenant_id):
-    """Set up authenticated super-admin session for test client."""
-    login_as(client, tenant_id=tenant_id)
-
-
 def _create_context_and_step(tenant_id: str, status: str = "pending_approval") -> tuple[str, str]:
     """Create a Context + WorkflowStep and return (context_id, step_id)."""
     context_id = f"ctx_{uuid.uuid4().hex[:12]}"
@@ -124,13 +120,13 @@ class TestWorkflowsList:
 
     def test_list_returns_200(self, client, test_tenant):
         """GET /tenant/<tid>/workflows returns 200."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         response = client.get(f"/tenant/{test_tenant}/workflows")
         assert response.status_code == 200
 
     def test_list_shows_pending_steps(self, client, test_tenant):
         """After creating a pending step, the list page shows it."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         _create_context_and_step(test_tenant, status="pending_approval")
 
         response = client.get(f"/tenant/{test_tenant}/workflows")
@@ -143,7 +139,7 @@ class TestWorkflowApproval:
 
     def test_approve_step_sets_status_approved(self, client, test_tenant):
         """POST approve sets the step status to 'approved'."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         context_id, step_id = _create_context_and_step(test_tenant, status="pending_approval")
 
         response = client.post(
@@ -162,7 +158,7 @@ class TestWorkflowApproval:
 
     def test_approve_nonexistent_step_returns_404(self, client, test_tenant):
         """POST approve for a nonexistent step returns 404."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         response = client.post(
             f"/tenant/{test_tenant}/workflows/fake_ctx/steps/nonexistent_step/approve",
             content_type="application/json",
@@ -176,7 +172,7 @@ class TestWorkflowRejection:
 
     def test_reject_step_sets_status_rejected(self, client, test_tenant):
         """POST reject sets the step status to 'rejected'."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         context_id, step_id = _create_context_and_step(test_tenant, status="pending_approval")
 
         response = client.post(
@@ -196,7 +192,7 @@ class TestWorkflowRejection:
 
     def test_reject_step_without_reason_uses_default(self, client, test_tenant):
         """POST reject without a reason body still succeeds (uses default message)."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         context_id, step_id = _create_context_and_step(test_tenant, status="pending_approval")
 
         response = client.post(
@@ -212,7 +208,7 @@ class TestWorkflowRejection:
 
     def test_reject_nonexistent_step_returns_404(self, client, test_tenant):
         """POST reject for a nonexistent step returns 404."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         response = client.post(
             f"/tenant/{test_tenant}/workflows/fake_ctx/steps/nonexistent_step/reject",
             content_type="application/json",
@@ -243,7 +239,7 @@ class TestWorkflowApprovalMovesMediaBuy:
         from tests.factories import CreativeAssignmentFactory, CreativeFactory
 
         seeded = seed_pending_buy(starts_in_days=7)
-        _auth_session(client, seeded.tenant_id)
+        admin_auth_session(client, seeded.tenant_id)
 
         before = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)
         assert before.confirmed_at is None, "fixture must start with an unstamped confirmation instant"
@@ -295,7 +291,7 @@ class TestWorkflowApprovalMovesMediaBuy:
         sibling reddens.
         """
         seeded = seed_pending_buy(starts_in_days=7)
-        _auth_session(client, seeded.tenant_id)
+        admin_auth_session(client, seeded.tenant_id)
 
         before = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)
         assert before.confirmed_at is None, "fixture must start with an unstamped confirmation instant"
@@ -333,7 +329,7 @@ class TestWorkflowApprovalMovesMediaBuy:
         caught it — but the column disagreed with the calendar.
         """
         seeded = seed_pending_buy(starts_in_days=-1)
-        _auth_session(client, seeded.tenant_id)
+        admin_auth_session(client, seeded.tenant_id)
 
         before = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)
 

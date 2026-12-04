@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from tests.harness.admin_client import AdminClient
-from tests.helpers.admin_session import member_session_payload, tenant_user_session
+from tests.helpers.admin_session import admin_session_payload, member_session_payload, tenant_user_session
 
 _MEMBER = member_session_payload("member@example.com", "home")
 
@@ -68,3 +68,18 @@ def test_stating_a_session_in_process_replaces_the_session_the_client_held(
             assert dict(session) == stated
     finally:
         client.close()
+
+
+def test_a_super_admin_session_cannot_claim_a_tenant_sso_sign_in() -> None:
+    """A tenant's SSO never issues a super admin, so the client refuses to state one."""
+    client = AdminClient("http://stack.test:8080")
+    try:
+        with pytest.raises(ValueError, match="tenant_user"):
+            client.authenticate("home", auth_method="oidc")
+    finally:
+        client.close()
+
+
+def test_the_super_admin_payload_writes_no_test_credential_key() -> None:
+    """The login that wrote ``test_user`` is gone, and no key of its session may open a tenant."""
+    assert {key for key in admin_session_payload("tenant_a") if key.startswith("test_")} == set()

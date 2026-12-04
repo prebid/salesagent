@@ -28,6 +28,7 @@ from src.core.operator_errors import InvalidDomainNameError, logged_failure_patt
 from tests.factories import TenantFactory
 from tests.harness.admin_client import BROWSER_PAGE_HEADERS
 from tests.helpers import concurrent_commit_in_write_window, operator_answer
+from tests.helpers.admin_session import admin_auth_session
 
 app = create_app()
 
@@ -44,26 +45,13 @@ def client():
         yield client
 
 
-def _auth_session(client, tenant_id: str) -> None:
-    """Populate a super-admin test-mode session."""
-    with client.session_transaction() as sess:
-        sess["authenticated"] = True
-        sess["user"] = {"email": "test@example.com", "is_super_admin": True}
-        sess["email"] = "test@example.com"
-        sess["tenant_id"] = tenant_id
-        sess["test_user"] = "test@example.com"
-        sess["test_user_role"] = "super_admin"
-        sess["test_user_name"] = "Test User"
-        sess["test_tenant_id"] = tenant_id
-
-
 class TestAuthorizedDomainsAdd:
     """POST /tenant/<id>/settings/domains/add — appends to authorized_domains."""
 
     def test_add_domain_appends_to_list(self, client, factory_session):
         tenant = TenantFactory(authorized_domains=["example.com"])
         factory_session.commit()
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.post(
             f"/tenant/{tenant.tenant_id}/settings/domains/add",
@@ -79,7 +67,7 @@ class TestAuthorizedDomainsAdd:
     def test_add_domain_rejects_missing_field(self, client, factory_session):
         tenant = TenantFactory(authorized_domains=["example.com"])
         factory_session.commit()
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.post(
             f"/tenant/{tenant.tenant_id}/settings/domains/add",
@@ -103,7 +91,7 @@ class TestAuthorizedDomainsAdd:
         """
         tenant = TenantFactory(authorized_domains=["example.com"])
         factory_session.commit()
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         settings_page = f"/tenant/{tenant.tenant_id}/settings"
         response = client.post(
@@ -125,7 +113,7 @@ class TestAuthorizedDomainsAdd:
         """Adding an already-present domain must not duplicate it."""
         tenant = TenantFactory(authorized_domains=["example.com"])
         factory_session.commit()
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         client.post(
             f"/tenant/{tenant.tenant_id}/settings/domains/add",
@@ -145,7 +133,7 @@ class TestAuthorizedDomainsSuperAdminHijackGuard:
         monkeypatch.setenv("SUPER_ADMIN_DOMAIN", "admin-controlled.example")
         tenant = TenantFactory(authorized_domains=[])
         factory_session.commit()
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         client.post(
             f"/tenant/{tenant.tenant_id}/settings/domains/add",
@@ -163,7 +151,7 @@ class TestAuthorizedDomainsRemove:
     def test_remove_existing_domain(self, client, factory_session):
         tenant = TenantFactory(authorized_domains=["example.com", "other.com"])
         factory_session.commit()
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.post(
             f"/tenant/{tenant.tenant_id}/settings/domains/remove",
@@ -179,7 +167,7 @@ class TestAuthorizedDomainsRemove:
     def test_remove_missing_field(self, client, factory_session):
         tenant = TenantFactory(authorized_domains=["example.com"])
         factory_session.commit()
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.post(
             f"/tenant/{tenant.tenant_id}/settings/domains/remove",
@@ -199,7 +187,7 @@ class TestAuthorizedEmailsAdd:
     def test_add_email_appends_to_list(self, client, factory_session):
         tenant = TenantFactory(authorized_emails=[])
         factory_session.commit()
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.post(
             f"/tenant/{tenant.tenant_id}/settings/emails/add",
@@ -214,7 +202,7 @@ class TestAuthorizedEmailsAdd:
     def test_add_email_rejects_malformed(self, client, factory_session):
         tenant = TenantFactory(authorized_emails=[])
         factory_session.commit()
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.post(
             f"/tenant/{tenant.tenant_id}/settings/emails/add",
@@ -233,7 +221,7 @@ class TestAuthorizedEmailsRemove:
     def test_remove_existing_email(self, client, factory_session):
         tenant = TenantFactory(authorized_emails=["test@example.com", "other@example.com"])
         factory_session.commit()
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.post(
             f"/tenant/{tenant.tenant_id}/settings/emails/remove",
@@ -260,7 +248,7 @@ class TestApproximatedToken:
         monkeypatch.delenv("APPROXIMATED_API_KEY", raising=False)
         tenant = TenantFactory()
         factory_session.commit()
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.post(f"/tenant/{tenant.tenant_id}/settings/approximated-token")
         assert response.status_code == 503
@@ -272,7 +260,7 @@ class TestApproximatedToken:
         # Auth against a real tenant (super-admin bypasses tenant scoping).
         tenant = TenantFactory()
         factory_session.commit()
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.post("/tenant/nonexistent_tenant/settings/approximated-token")
         assert response.status_code == 404
@@ -286,7 +274,7 @@ class TestApproximatedToken:
 
         tenant = TenantFactory()
         factory_session.commit()
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         # Patch the SEAM, not get_dns_token: the api-key header is built inside
         # approximated_client._api now, and the security assertion below is
@@ -332,7 +320,7 @@ class TestApproximatedToken:
         monkeypatch.setenv("APPROXIMATED_API_KEY", "fake-api-key")
         tenant = TenantFactory()
         factory_session.commit()
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         # The seam raises on a non-2xx and discards the response. get_dns_token never
         # catches OutboundError -- every status it can receive is a genuine failure --
@@ -378,7 +366,7 @@ class TestGeneralSettingsVirtualHostTaken:
     def test_winner_and_loser_get_the_same_answer(self, client, factory_session):
         tenant = TenantFactory()
         own_host = tenant.virtual_host
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         def commit_conflicting_row():
             TenantFactory(virtual_host=self.VIRTUAL_HOST)
@@ -412,7 +400,7 @@ class TestGeneralSettingsLeavesOtherSectionsAlone:
 
     def test_account_save_keeps_manual_approval_and_axe_signals(self, client, factory_session):
         tenant = TenantFactory(human_review_required=True, enable_axe_signals=True)
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.post(
             f"/tenant/{tenant.tenant_id}/settings/general",
@@ -461,7 +449,7 @@ class TestApproximatedDomainTenantOwnership:
         victim = TenantFactory(virtual_host="victim.example.com")
         attacker = TenantFactory(virtual_host="attacker.example.com")
         factory_session.commit()
-        _auth_session(client, attacker.tenant_id)
+        admin_auth_session(client, attacker.tenant_id)
 
         # Patch the SEAM (same idiom as TestApproximatedToken above): every
         # Approximated call goes through src.services.approximated_client.send,
@@ -507,7 +495,7 @@ class TestApproximatedDomainTenantOwnership:
 
         owner = TenantFactory(virtual_host="owner.example.com")
         factory_session.commit()
-        _auth_session(client, owner.tenant_id)
+        admin_auth_session(client, owner.tenant_id)
 
         vendor_response = MagicMock()
         vendor_response.json.return_value = {

@@ -32,6 +32,7 @@ from src.admin.app import create_app
 from src.core.operator_errors import ConnectionTestFailed
 from src.core.utils.operator_mcp import ProbeResult
 from tests.factories import CreativeAgentFactory, SignalsAgentFactory, TenantFactory
+from tests.helpers.admin_session import admin_auth_session
 from tests.helpers.egress_hatches import UNDIALLED_PUBLIC_HTTPS_ORIGIN
 
 app = create_app()
@@ -62,19 +63,6 @@ def client():
         yield client
 
 
-def _auth_session(client, tenant_id: str) -> None:
-    """Populate a super-admin test-mode session."""
-    with client.session_transaction() as sess:
-        sess["authenticated"] = True
-        sess["user"] = {"email": "test@example.com", "is_super_admin": True}
-        sess["email"] = "test@example.com"
-        sess["tenant_id"] = tenant_id
-        sess["test_user"] = "test@example.com"
-        sess["test_user_role"] = "super_admin"
-        sess["test_user_name"] = "Test User"
-        sess["test_tenant_id"] = tenant_id
-
-
 @pytest.fixture
 def creative_agent(factory_session):
     """A committed creative-agent row, with the client already authenticated for it."""
@@ -88,13 +76,13 @@ def signals_agent(factory_session):
 
 
 def _post_creative_test(client, agent) -> tuple[int, dict]:
-    _auth_session(client, agent.tenant_id)
+    admin_auth_session(client, agent.tenant_id)
     response = client.post(f"/tenant/{agent.tenant_id}/creative-agents/{agent.id}/test")
     return response.status_code, response.get_json()
 
 
 def _post_signals_test(client, agent) -> tuple[int, dict]:
-    _auth_session(client, agent.tenant_id)
+    admin_auth_session(client, agent.tenant_id)
     response = client.post(f"/tenant/{agent.tenant_id}/signals-agents/{agent.id}/test")
     return response.status_code, response.get_json()
 
@@ -141,7 +129,7 @@ class TestCreativeAgentProbeProjection:
 
     def test_missing_agent_row_is_404(self, client, creative_agent):
         """The projection cases cannot be passing against a missing-row path."""
-        _auth_session(client, creative_agent.tenant_id)
+        admin_auth_session(client, creative_agent.tenant_id)
         response = client.post(f"/tenant/{creative_agent.tenant_id}/creative-agents/{creative_agent.id + 9999}/test")
 
         assert response.status_code == 404
@@ -180,7 +168,7 @@ class TestSignalsAgentProbeProjection:
 
     def test_missing_agent_row_is_404(self, client, signals_agent):
         """The projection cases cannot be passing against a missing-row path."""
-        _auth_session(client, signals_agent.tenant_id)
+        admin_auth_session(client, signals_agent.tenant_id)
         response = client.post(f"/tenant/{signals_agent.tenant_id}/signals-agents/{signals_agent.id + 9999}/test")
 
         assert response.status_code == 404

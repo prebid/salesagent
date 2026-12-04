@@ -155,9 +155,7 @@ def admin_client(integration_db):
 def gam_oauth_configured(admin_client, monkeypatch, request):
     """GAM OAuth is set up, and no authorization bypass is available.
 
-    ``require_tenant_access`` waves a ``test_user`` session through on the composed
-    test-login path, and ``is_super_admin`` waves through a configured email or
-    domain. Tests using this fixture never set ``test_user``, and the super-admin
+    ``is_super_admin`` waves through a configured email or domain. The super-admin
     lists are emptied here, so a pass proves membership. The values are set on the
     live settings object the views read (the environment is loaded once).
     """
@@ -195,14 +193,8 @@ def authenticated_admin_session(admin_client, integration_db):
         sess["email"] = "test@example.com"
         sess["user"] = {"email": "test@example.com", "role": "super_admin"}  # Required by require_auth decorator
         sess["is_super_admin"] = True  # Blueprint sets this
-        # Test mode session keys for require_tenant_access() decorator
-        sess["test_user"] = "test@example.com"
-        sess["test_user_role"] = "super_admin"
-        sess["test_user_name"] = "Test Admin"
 
     yield admin_client
-
-    # Clean up test mode
 
 
 @pytest.fixture

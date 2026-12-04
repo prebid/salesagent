@@ -217,15 +217,12 @@ def test_add_product_empty_json_fields(client, test_tenant, integration_db):
 
     with client.session_transaction() as sess:
         # Use consistent session setup pattern from our authentication fixes
-        sess["test_user"] = "test@example.com"
         sess["user"] = {
             "email": "test@example.com",
             "is_super_admin": False,
             "tenant_id": "test_product_tenant",
             "role": "admin",
         }
-        sess["test_user_role"] = "tenant_admin"
-        sess["test_user_name"] = "Test User"
         sess["authenticated"] = True
         sess["email"] = "test@example.com"
         sess["tenant_id"] = "test_product_tenant"
@@ -345,15 +342,12 @@ def test_list_products_json_parsing(client, test_tenant, integration_db):
 
     with client.session_transaction() as sess:
         # Use consistent session setup pattern from our authentication fixes
-        sess["test_user"] = "test@example.com"
         sess["user"] = {
             "email": "test@example.com",
             "is_super_admin": False,
             "tenant_id": tenant_id,
             "role": "admin",
         }
-        sess["test_user_role"] = "tenant_admin"
-        sess["test_user_name"] = "Test User"
         sess["authenticated"] = True
         sess["email"] = "test@example.com"
         sess["tenant_id"] = tenant_id

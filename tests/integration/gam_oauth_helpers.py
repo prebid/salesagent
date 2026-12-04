@@ -6,8 +6,7 @@ flow and comes back with the state it was issued" is written once. Since #2205 t
 callback denies anything else before it exchanges the code, so every test that
 wants to reach the exchange has to arrive this way.
 
-``log_in`` sets only ``session["user"]``. It sets neither ``test_user`` nor
-``test_tenant_id``, which ``require_tenant_access`` accepts in test mode. A request
+``log_in`` sets only ``session["user"]``, with none of the super-admin keys. A request
 that passes did so on membership.
 """
 
@@ -22,7 +21,7 @@ AUTH_CODE = "4/single-use-authorization-code"
 
 
 def log_in(client, user) -> None:
-    """Authenticate *client* as *user* with a plain session and no test-mode keys."""
+    """Authenticate *client* as *user* with a plain member session."""
     tenant_user_session(client, user.email)
 
 
