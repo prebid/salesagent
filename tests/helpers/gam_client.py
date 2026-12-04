@@ -33,6 +33,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 from googleads.errors import GoogleAdsServerFault
+from zeep import xsd
 
 from src.adapters.gam.utils.formatters import format_datetime_for_gam
 from src.adapters.google_ad_manager import GoogleAdManager
@@ -158,6 +159,9 @@ GAM_CREATE_METHODS: frozenset[tuple[str, str]] = frozenset(
 #: unconverted UTC wall clock.
 STAND_IN_NETWORK_TIME_ZONE = "America/Los_Angeles"
 
+#: The GAM user the stand-in client signs in as when a test states none.
+STAND_IN_CURRENT_USER_ID = "2000009"
+
 
 def gam_fault(reason: str) -> GoogleAdsServerFault:
     """What googleads raises for a SOAP fault: GAM's ``[<reason> @ ]`` text, for an ``ApiError`` reason."""
@@ -169,7 +173,8 @@ def stub_gam_client(
     line_items: tuple[SoapObject, ...] | list[SoapObject] = (),
     network_time_zone: str = STAND_IN_NETWORK_TIME_ZONE,
     network_fault: str | None = None,
-    user_fault: str | None = None,
+    current_user_id: str = STAND_IN_CURRENT_USER_ID,
+    current_user_fault: str | None = None,
     custom_targeting_values: dict[tuple[int, str], int] | None = None,
 ) -> MagicMock:
     """An ``AdManagerClient`` stand-in: one recorded GAM network.
@@ -189,8 +194,9 @@ def stub_gam_client(
       reader of the network record fails loudly instead of reading a ``MagicMock``. Given
       ``network_fault``, an ``ApiError`` reason such as ``"QuotaError.EXCEEDED_QUOTA"``, it
       refuses instead, raising ``gam_fault``.
-    * ``UserService.getCurrentUser``, given ``user_fault`` (an ``ApiError`` reason), refuses with
-      ``gam_fault``. Without one it is unconfigured.
+    * ``UserService.getCurrentUser`` answers a Zeep value (item/attribute access, no ``.get``),
+      whose ``id`` is ``current_user_id``. Given ``current_user_fault``, an ``ApiError`` reason, it refuses
+      instead, raising ``gam_fault``.
     * ``LineItemService.getLineItemsByStatement`` answers the line items the network holds,
       read at call time: ``client.line_items`` (seeded from ``line_items``; a test adds held
       line items there), then the line items it created. Each answer is a copy, as a real
@@ -299,7 +305,12 @@ def stub_gam_client(
             )
         ),
         "UserService": MagicMock(
-            getCurrentUser=MagicMock(side_effect=None if user_fault is None else gam_fault(user_fault))
+            getCurrentUser=MagicMock(
+                return_value=xsd.ComplexType(
+                    xsd.Sequence([xsd.Element("id", xsd.Long()), xsd.Element("name", xsd.String())])
+                )(id=int(current_user_id), name="Stand-in trafficker"),
+                side_effect=None if current_user_fault is None else gam_fault(current_user_fault),
+            )
         ),
         "CustomTargetingService": MagicMock(
             getCustomTargetingValuesByStatement=MagicMock(
