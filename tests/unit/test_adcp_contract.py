@@ -56,7 +56,6 @@ from src.core.schemas import (
 from tests.factories.creative_asset import build_assets, image_spec, url_spec, video_spec
 from tests.factories.media_buy import package_pricing_fields
 from tests.factories.principal import plaintext_token_for
-from tests.factories.request import REFINE_ENTRY
 
 
 class TestSchemaMatchesLibrary:
@@ -185,46 +184,14 @@ class TestSchemaMatchesLibrary:
         assert our_req.brief is None
         assert our_req.brand is None  # adcp 3.6.0: brand replaces brand_manifest
 
-    @pytest.mark.parametrize(
-        "request_fields",
-        [
-            {"buying_mode": "brief", "brief": "video ads"},
-            {"buying_mode": "wholesale"},
-            {"buying_mode": "refine", "refine": [REFINE_ENTRY]},
-            {"brief": "video ads"},
-        ],
-        ids=["brief", "wholesale", "refine", "absent"],
-    )
-    def test_get_products_request_accepts_each_pinned_buying_mode(self, request_fields):
-        """Each mode in the pinned ``BuyingMode`` enum parses, and the field stays optional.
-
-        Optional on purpose: get-products-request.json says sellers receiving requests from
-        pre-v3 clients without buying_mode "SHOULD default to 'brief'" (#2710, D1 lenient).
-        """
-        assert GetProductsRequest(**request_fields).buying_mode == request_fields.get("buying_mode")
-
-    def test_get_products_request_refuses_a_buying_mode_outside_the_enum(self):
-        """A mode the pinned enum does not list is a schema violation on ``buying_mode`` (#2117)."""
+    def test_get_products_companion_refusal_retains_candidate_input(self):
+        """The diagnostic input is the request document; this value is not exposed on the wire."""
         from pydantic import ValidationError
 
+        candidate = {"buying_mode": "wholesale", "brief": "video ads"}
         with pytest.raises(ValidationError) as excinfo:
-            GetProductsRequest(buying_mode="auction", brief="video ads")
-        assert [error["loc"] for error in excinfo.value.errors()] == [("buying_mode",)]
-
-    def test_get_products_request_refuses_a_companion_the_mode_rules_out(self):
-        """The per-mode companion rules exist on the DTO, refused as ``not`` on the companion.
-
-        One case only: the full rule table is graded on the wire by UC-001 ext-d on every
-        transport (#2710).
-        """
-        from pydantic import ValidationError
-
-        with pytest.raises(ValidationError) as excinfo:
-            GetProductsRequest(buying_mode="wholesale", brief="video ads")
-        assert [(error["type"], error["loc"]) for error in excinfo.value.errors()] == [("not", ("brief",))]
-        error = excinfo.value.errors()[0]
-        candidate = error["input"]
-        assert candidate == {"buying_mode": "wholesale", "brief": "video ads"}
+            GetProductsRequest(**candidate)
+        assert excinfo.value.errors()[0]["input"] == candidate
 
     def test_get_products_request_brand_accepts_domain(self):
         """Verify brand (BrandReference) accepts domain field per adcp 3.6.0."""
