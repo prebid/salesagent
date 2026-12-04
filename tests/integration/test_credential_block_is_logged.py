@@ -48,12 +48,12 @@ from typing import Any
 import pytest
 from adcp.types import AccountReferenceById
 
+from tests.factories.account import seed_default_account_for
 from tests.helpers.log_capture import capture_logs
 from tests.integration.test_creative_v3 import (
     ACCOUNT_ID,
     _headers,
     _make_creative_dict,
-    _seed_account_for,
     _sync_creatives,
 )
 
@@ -111,7 +111,8 @@ def seeded(integration_db, bound_factory_session):
             capability_declarations={"request_signing": declaration},
         )
         PrincipalFactory(tenant=tenant, principal_id=PRINCIPAL_ID)
-        _seed_account_for(TENANT_ID, (PRINCIPAL_ID,))
+        seed_default_account_for(bound_factory_session, TENANT_ID, PRINCIPAL_ID, account_id=ACCOUNT_ID)
+        bound_factory_session.commit()
         return _headers(TENANT_ID, PRINCIPAL_ID)
 
     return seed

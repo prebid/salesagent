@@ -39,6 +39,7 @@ from src.core.schemas import (
 )
 from src.core.schemas.creative import ListCreativesRequest
 from tests.factories import PricingOptionFactory, stamp_format_identity
+from tests.factories.account import seed_default_account_for
 from tests.factories.creative import DEFAULT_CREATIVE_AGENT_URL
 from tests.factories.creative_asset import build_assets, format_manifest, image_spec
 from tests.factories.principal import plaintext_token_for
@@ -96,20 +97,6 @@ def _asserted_format_id(row: DBCreative) -> str | None:
     """
     assertion = CreativeFormatIdentity.from_row(row).assertion
     return assertion.id if assertion is not None else None
-
-
-def _seed_account(tenant_id: str, principal_ids: tuple[str, ...]) -> None:
-    """Add the Account sync-creatives-request.json requires, and grant these principals access.
-
-    Principal ids are passed in rather than queried: reading them back would need a session
-    in a test body, which test_architecture_repository_pattern.py forbids -- and the caller
-    already knows them, having just created them.
-    """
-    from tests.factories import AccountFactory, AgentAccountAccessFactory
-
-    AccountFactory(tenant_id=tenant_id, account_id=ACCOUNT_ID)
-    for pid in principal_ids:
-        AgentAccountAccessFactory(tenant_id=tenant_id, principal_id=pid, account_id=ACCOUNT_ID)
 
 
 def _list_creatives(**kwargs):
@@ -245,8 +232,11 @@ class TestCreativeLifecycleMCP:
             )
             session.add(principal)
 
+            seed_default_account_for(session, "creative_test", "test_advertiser", account_id=ACCOUNT_ID)
+
             # Create test media buy with packages in raw_request
             media_buy = MediaBuy(
+                account_id=ACCOUNT_ID,
                 tenant_id="creative_test",
                 media_buy_id="test_media_buy_1",
                 principal_id="test_advertiser",
@@ -333,10 +323,6 @@ class TestCreativeLifecycleMCP:
         self.test_tenant_id = "creative_test"
         self.test_principal_id = "test_advertiser"
         self.test_media_buy_id = "test_media_buy_1"
-
-        # ``account`` is in sync-creatives-request.json /required, so every sync call in
-        # this file needs one the calling principal can reach. Factories, per CLAUDE.md.
-        _seed_account("creative_test", ("test_advertiser",))
 
     @pytest.fixture
     def sample_creatives(self):

@@ -34,6 +34,7 @@ from src.core.database.models import (
 )
 from src.core.database.models import Product as DBProduct
 from src.core.schemas import CreativeStatusEnum, SyncCreativesRequest, SyncCreativesResponse
+from tests.factories.account import seed_default_account_for
 from tests.factories.creative import DEFAULT_CREATIVE_AGENT_URL
 from tests.factories.creative_asset import named_format_assets
 from tests.factories.media_buy import booked_on
@@ -100,20 +101,6 @@ def _make_creative_dict(
 
 
 ACCOUNT_ID = "acct_v3"
-
-
-def _seed_account_for(tenant_id: str, principal_ids: tuple[str, ...]) -> None:
-    """Add the Account sync-creatives-request.json requires, and grant these principals access.
-
-    Principal ids are passed in rather than queried: reading them back would need a session
-    in a test body, which test_architecture_repository_pattern.py forbids -- and the caller
-    already knows them, having just created them.
-    """
-    from tests.factories import AccountFactory, AgentAccountAccessFactory
-
-    AccountFactory(tenant_id=tenant_id, account_id=ACCOUNT_ID)
-    for pid in principal_ids:
-        AgentAccountAccessFactory(tenant_id=tenant_id, principal_id=pid, account_id=ACCOUNT_ID)
 
 
 @pytest.fixture(autouse=True)
@@ -216,12 +203,9 @@ class TestCrossPrincipalIsolation:
                     platform_mappings={"mock": {"id": "p2"}},
                 )
             )
+            for principal_id in ("principal_1", "principal_2"):
+                seed_default_account_for(session, self.TENANT_ID, principal_id, account_id=ACCOUNT_ID)
             session.commit()
-
-        # ``account`` is in sync-creatives-request.json /required, so every sync call in
-        # this file needs one that the calling principal can reach. Seeded through the
-        # factories (CLAUDE.md) rather than extending the hand-rolled block above.
-        _seed_account_for(self.TENANT_ID, ("principal_1", "principal_2"))
 
     def _sync_one(self, principal_id: str, creative_id: str = "c_shared") -> SyncCreativesResponse:
         return _sync_creatives(
@@ -320,6 +304,7 @@ class TestApprovalWorkflow:
         ``approval_mode`` has to BE the row's -- which means one tenant per mode rather
         than one tenant and three identities.
         """
+        self._factory_session = bound_factory_session
 
     def _seed(self, tenant_id: str, **tenant_fields) -> str:
         """A tenant with *tenant_fields*, a principal in it, and the account it can reach.
@@ -335,7 +320,8 @@ class TestApprovalWorkflow:
         PrincipalFactory(tenant=tenant, principal_id=principal_id, name="Test Advertiser")
         # ``account`` is in sync-creatives-request.json /required, so every sync call in
         # this file needs one that the calling principal can reach.
-        _seed_account_for(tenant_id, (principal_id,))
+        seed_default_account_for(self._factory_session, tenant_id, principal_id, account_id=ACCOUNT_ID)
+        self._factory_session.commit()
         return principal_id
 
     def _sync(self, tenant_id: str, principal_id: str, creative_id: str) -> SyncCreativesResponse:
@@ -442,12 +428,8 @@ class TestBatchSync:
                     platform_mappings={"mock": {"id": "batch_adv"}},
                 )
             )
+            seed_default_account_for(session, self.TENANT_ID, self.PRINCIPAL_ID, account_id=ACCOUNT_ID)
             session.commit()
-
-        # ``account`` is in sync-creatives-request.json /required, so every sync call in
-        # this file needs one that the calling principal can reach. Seeded through the
-        # factories (CLAUDE.md) rather than extending the hand-rolled block above.
-        _seed_account_for(self.TENANT_ID, (self.PRINCIPAL_ID,))
 
     def _creds(self) -> dict[str, str]:
         return _headers(self.TENANT_ID, self.PRINCIPAL_ID)
@@ -582,8 +564,11 @@ class TestFormatCompatibility:
             )
             session.add(product)
 
+            seed_default_account_for(session, self.TENANT_ID, self.PRINCIPAL_ID, account_id=ACCOUNT_ID)
+
             # Media buy with package pointing to the video-only product
             mb = MediaBuy(
+                account_id=ACCOUNT_ID,
                 tenant_id=self.TENANT_ID,
                 media_buy_id="mb_fmt_test",
                 principal_id=self.PRINCIPAL_ID,
@@ -606,11 +591,6 @@ class TestFormatCompatibility:
             )
             session.add(pkg)
             session.commit()
-
-        # ``account`` is in sync-creatives-request.json /required, so every sync call in
-        # this file needs one that the calling principal can reach. Seeded through the
-        # factories (CLAUDE.md) rather than extending the hand-rolled block above.
-        _seed_account_for(self.TENANT_ID, (self.PRINCIPAL_ID,))
 
     def test_format_mismatch_strict_raises(self):
         """Strict mode: display creative assigned to video-only package raises error.
@@ -717,8 +697,11 @@ class TestMediaBuyStatusTransition:
             )
             session.add(product)
 
+            seed_default_account_for(session, self.TENANT_ID, self.PRINCIPAL_ID, account_id=ACCOUNT_ID)
+
             # Draft media buy WITH approved_at set
             mb = MediaBuy(
+                account_id=ACCOUNT_ID,
                 tenant_id=self.TENANT_ID,
                 media_buy_id="mb_draft_approved",
                 principal_id=self.PRINCIPAL_ID,
@@ -742,11 +725,6 @@ class TestMediaBuyStatusTransition:
             )
             session.add(pkg)
             session.commit()
-
-        # ``account`` is in sync-creatives-request.json /required, so every sync call in
-        # this file needs one that the calling principal can reach. Seeded through the
-        # factories (CLAUDE.md) rather than extending the hand-rolled block above.
-        _seed_account_for(self.TENANT_ID, (self.PRINCIPAL_ID,))
 
     def test_draft_with_approved_at_transitions(self):
         """Draft media buy with approved_at transitions to pending_creatives on assignment.

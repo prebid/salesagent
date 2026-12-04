@@ -21,6 +21,7 @@ from src.core.exceptions import AdCPMediaBuyNotFoundError
 from src.core.schemas import ListCreativesResponse, UpdateMediaBuyRequest
 from src.core.schemas.creative import ListCreativesRequest
 from tests.factories import stamp_format_identity
+from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID, seed_default_account_for
 from tests.factories.principal import PrincipalFactory, plaintext_token_for
 from tests.utils.database_helpers import create_tenant_with_timestamps
 
@@ -66,7 +67,8 @@ class TestCrossPrincipalSecurity:
             )
             session.add_all([principal_a, principal_b])
 
-            # Commit principals before creating dependent data (FK constraint)
+            # Seed the account grant before publishing the principals and dependent data.
+            seed_default_account_for(session, "security_test_tenant", "advertiser_a")
             session.commit()
 
             # Create creative owned by Advertiser A
@@ -89,6 +91,7 @@ class TestCrossPrincipalSecurity:
 
             # Create media buy owned by Advertiser A
             media_buy_a = MediaBuy(
+                account_id=DEFAULT_TEST_ACCOUNT_ID,
                 tenant_id="security_test_tenant",
                 media_buy_id="media_buy_a",
                 principal_id="advertiser_a",
