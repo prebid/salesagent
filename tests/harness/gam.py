@@ -105,11 +105,8 @@ def _sell_through_the_configured_network(
         )
     if network_fault is not None:
         raise E2EUnsupportedSetup("a real network answers getCurrentNetwork as it does: a refusal cannot be injected")
-    if current_user_id is not None or current_user_fault is not None:
-        raise E2EUnsupportedSetup(
-            "the signed-in GAM user is the service account's own: a scenario stating another user, "
-            "or a refusal to name it, cannot be realized on a real network"
-        )
+    if current_user_fault is not None:
+        raise E2EUnsupportedSetup("a real network answers getCurrentUser as it does: a refusal cannot be injected")
     from src.core.config import ToolingSettings
     from tests.harness.gam_network import NO_GAM_NETWORK, ConfiguredGamNetwork
 
@@ -120,8 +117,9 @@ def _sell_through_the_configured_network(
     self._gam_network = gam
     self._guard("gam network: archive the scenario's orders", gam.archive)
     gam.name(network.advertiser_id, advertiser_id)
-    if trafficker_id is not None:
-        gam.name(gam.trafficker_id, trafficker_id)
+    scenario_user_id = current_user_id or trafficker_id
+    if scenario_user_id is not None:
+        gam.name(gam.trafficker_id, scenario_user_id)
     gam.name(network.ad_unit_ids[0], ad_unit_id)
     self._become_gam_seller(
         advertiser_id=network.advertiser_id,

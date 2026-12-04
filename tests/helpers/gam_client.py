@@ -33,6 +33,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 from googleads.errors import GoogleAdsServerFault
+from zeep import xsd
 
 from src.adapters.gam.utils.formatters import format_datetime_for_gam
 from src.adapters.google_ad_manager import GoogleAdManager
@@ -193,8 +194,8 @@ def stub_gam_client(
       reader of the network record fails loudly instead of reading a ``MagicMock``. Given
       ``network_fault``, an ``ApiError`` reason such as ``"QuotaError.EXCEEDED_QUOTA"``, it
       refuses instead, raising ``gam_fault``.
-    * ``UserService.getCurrentUser`` answers the user the client signs in as, whose ``id`` is
-      ``current_user_id``. Given ``current_user_fault``, an ``ApiError`` reason, it refuses
+    * ``UserService.getCurrentUser`` answers a Zeep value (item/attribute access, no ``.get``),
+      whose ``id`` is ``current_user_id``. Given ``current_user_fault``, an ``ApiError`` reason, it refuses
       instead, raising ``gam_fault``.
     * ``LineItemService.getLineItemsByStatement`` answers the line items the network holds,
       read at call time: ``client.line_items`` (seeded from ``line_items``; a test adds held
@@ -305,7 +306,9 @@ def stub_gam_client(
         ),
         "UserService": MagicMock(
             getCurrentUser=MagicMock(
-                return_value=SoapObject(id=int(current_user_id), name="Stand-in trafficker"),
+                return_value=xsd.ComplexType(
+                    xsd.Sequence([xsd.Element("id", xsd.Long()), xsd.Element("name", xsd.String())])
+                )(id=int(current_user_id), name="Stand-in trafficker"),
                 side_effect=None if current_user_fault is None else gam_fault(current_user_fault),
             )
         ),
