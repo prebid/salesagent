@@ -581,15 +581,28 @@ class SyncJobUoW(BaseUoW):
 
 
 class GAMInventoryUoW(BaseUoW):
-    """Unit of Work for writing what a GAM sync discovered as a tenant's inventory.
+    """Unit of Work for a tenant's synced GAM inventory and the jobs that sync it.
 
-    The repository commits each batch on this unit's session, so a large inventory is
-    never one transaction; this unit commits what follows the last batch.
+    A sync writes what it discovered through it: the repository commits each batch on this
+    unit's session, so a large inventory is never one transaction, and this unit commits what
+    follows the last batch. The background sync enters one unit per step: to read the
+    completed sync an incremental run starts from, to delete what the tenant holds before a
+    full one, to write each type as it is discovered, to map the targeting keys the tenant
+    holds onto its adapter config, to mark what a full sync did not return, and to count
+    what the tenant holds for its summary. The admin inventory views read through it with no
+    session of their own open: the synced items, and the inventory sync job a view reports
+    beside them or checks its cached tree against.
 
     Args:
         tenant_id: Tenant scope for all repository queries.
     """
 
     inventory: GAMInventoryRepository | None
+    sync_jobs: SyncJobRepository | None
+    adapter_config: AdapterConfigRepository | None
 
-    _REPOSITORIES: ClassVar[Mapping[str, type]] = {"inventory": GAMInventoryRepository}
+    _REPOSITORIES: ClassVar[Mapping[str, type]] = {
+        "inventory": GAMInventoryRepository,
+        "sync_jobs": SyncJobRepository,
+        "adapter_config": AdapterConfigRepository,
+    }

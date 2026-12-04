@@ -1,13 +1,23 @@
-"""GAM inventory repository: a tenant's ``gam_inventory`` rows, as a GAM sync discovered them."""
+"""GAM inventory repository: a tenant's ``gam_inventory`` rows, as a GAM sync discovered them.
+
+A sync that holds a whole discovery writes it through
+:meth:`GAMInventoryRepository.save_discovery`; the background sync writes one type at a time
+through :meth:`GAMInventoryRepository.upsert`. Both build each row with :func:`inventory_row`
+and write through the same batches, and :meth:`GAMInventoryRepository.mark_stale` holds the
+one stale-marking statement. The background sync's full reset deletes what the tenant holds
+through :meth:`GAMInventoryRepository.delete_all`. The counts and sync times the admin inventory views
+show come from here too, and so do the totals the background sync reports.
+"""
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, assert_never
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from src.core.database.models import GAMInventory
@@ -21,7 +31,37 @@ logger = logging.getLogger(__name__)
 BATCH_SIZE = 500
 
 
-def inventory_row(tenant_id: str, inventory_type: str, item: Any, sync_time: datetime) -> dict[str, Any]:
+#: The kinds of GAM item a sync discovers on their own, as ``gam_inventory.inventory_type`` stores them.
+DiscoveredInventoryType = Literal["ad_unit", "placement", "label", "custom_targeting_key", "audience_segment"]
+
+#: Every kind of row the sync writes: a discovered item, or a targeting value, which comes with its key.
+InventoryType = Literal[DiscoveredInventoryType, "custom_targeting_value"]
+
+
+@dataclass(frozen=True)
+class InventoryCounts:
+    """How many synced items a tenant holds, per inventory type and status (:meth:`GAMInventoryRepository.counts`)."""
+
+    by_type_and_status: dict[str, dict[str, int]]
+
+    def total(self, inventory_type: InventoryType | None = None, *, status: str | None = None) -> int:
+        """How many items there are; *inventory_type* and *status* each narrow the count to one value."""
+        return sum(
+            count
+            for kind, statuses in self.by_type_and_status.items()
+            if inventory_type is None or kind == inventory_type
+            for state, count in statuses.items()
+            if status is None or state == status
+        )
+
+    def by_type(self) -> dict[str, int]:
+        """How many items there are of each inventory type the tenant holds, every status included."""
+        return {kind: sum(statuses.values()) for kind, statuses in self.by_type_and_status.items()}
+
+
+def inventory_row(
+    tenant_id: str, inventory_type: DiscoveredInventoryType, item: Any, sync_time: datetime
+) -> dict[str, Any]:
     """The ``gam_inventory`` row of one discovered *item* of *inventory_type*, synced at *sync_time*."""
     if inventory_type == "ad_unit":
         path, status = item.path, item.status.value
@@ -65,7 +105,7 @@ def inventory_row(tenant_id: str, inventory_type: str, item: Any, sync_time: dat
             "segment_type": item.segment_type,  # RULE_BASED, SHARED, etc.
         }
     else:
-        raise ValueError(f"Unknown inventory type: {inventory_type}")
+        assert_never(inventory_type)
     return _row(tenant_id, inventory_type, item.id, item.name, path, status, metadata, sync_time)
 
 
@@ -86,7 +126,7 @@ def targeting_value_row(
 
 def _row(
     tenant_id: str,
-    inventory_type: str,
+    inventory_type: InventoryType,
     inventory_id: str,
     name: str,
     path: list[str],
@@ -107,7 +147,9 @@ def _row(
 
 
 class GAMInventoryRepository:
-    """Tenant-scoped writes of GAM inventory.
+    """Tenant-scoped access to synced GAM inventory.
+
+    All queries filter by tenant_id automatically, and every write is to that tenant.
 
     Args:
         session: SQLAlchemy session (caller manages lifecycle).
@@ -128,12 +170,7 @@ class GAMInventoryRepository:
         """
         sync_time = datetime.now(UTC)
         tenant_id = self._tenant_id
-        existing = self._session.execute(
-            select(GAMInventory.inventory_type, GAMInventory.inventory_id, GAMInventory.id).where(
-                GAMInventory.tenant_id == tenant_id
-            )
-        ).all()
-        existing_ids = {(row.inventory_type, row.inventory_id): row.id for row in existing}
+        existing_ids = self._held_row_ids()
 
         if not discovery.placements:
             logger.warning(
@@ -148,27 +185,57 @@ class GAMInventoryRepository:
             inserted += batch_inserted
             updated += batch_updated
 
+        self.mark_stale(sync_time - timedelta(seconds=1))
+        logger.info(f"Saved inventory to database: {inserted} new, {updated} updated (batched)")
+
+    def upsert(self, inventory_type: DiscoveredInventoryType, items: Iterable[Any], sync_time: datetime) -> None:
+        """Write the discovered *items* of one type as this tenant's inventory, synced at *sync_time*.
+
+        What the streaming sync writes a type with, as it discovers it. A row this tenant
+        already has for an item is updated in place, and the rows are committed in batches of
+        :data:`BATCH_SIZE`, as :meth:`save_discovery` commits them. Nothing is marked stale:
+        the caller decides whether what it did not discover is gone (:meth:`mark_stale`).
+        """
+        rows = (inventory_row(self._tenant_id, inventory_type, item, sync_time) for item in items)
+        self._write(rows, self._held_row_ids(inventory_type))
+
+    def mark_stale(self, synced_before: datetime) -> None:
+        """Mark every item last synced before *synced_before* as ``STALE``, ad units excepted.
+
+        A full sync calls it once it has written what GAM returned, so an item GAM no longer
+        returns stops reading as live. An ad unit is never marked: it keeps the status it has.
+        Nothing is committed.
+        """
         self._session.execute(
             update(GAMInventory)
             .where(
-                GAMInventory.tenant_id == tenant_id,
-                GAMInventory.last_synced < sync_time - timedelta(seconds=1),
-                GAMInventory.inventory_type != "ad_unit",  # Keep ad units active
+                GAMInventory.tenant_id == self._tenant_id,
+                GAMInventory.last_synced < synced_before,
+                GAMInventory.inventory_type != "ad_unit",
             )
             .values(status="STALE")
         )
-        logger.info(f"Saved inventory to database: {inserted} new, {updated} updated (batched)")
+
+    def _held_row_ids(self, inventory_type: InventoryType | None = None) -> dict[tuple[str, str], int]:
+        """The row id of every item the tenant holds, keyed by its type and GAM id; *inventory_type* narrows it to one type."""
+        stmt = select(GAMInventory.inventory_type, GAMInventory.inventory_id, GAMInventory.id).where(
+            GAMInventory.tenant_id == self._tenant_id
+        )
+        if inventory_type is not None:
+            stmt = stmt.where(GAMInventory.inventory_type == inventory_type)
+        return {(kind, inventory_id): row_id for kind, inventory_id, row_id in self._session.execute(stmt).tuples()}
 
     def _rows_by_type(
         self, discovery: GAMInventoryDiscovery, sync_time: datetime
     ) -> Iterator[Iterator[dict[str, Any]]]:
         """The rows of *discovery*, one group per type; a custom targeting key's values follow the key."""
         tenant_id = self._tenant_id
-        for inventory_type, items in (
+        hierarchy_free: tuple[tuple[DiscoveredInventoryType, dict[str, Any]], ...] = (
             ("ad_unit", discovery.ad_units),
             ("placement", discovery.placements),
             ("label", discovery.labels),
-        ):
+        )
+        for inventory_type, items in hierarchy_free:
             yield (inventory_row(tenant_id, inventory_type, item, sync_time) for item in items.values())
         yield (
             row
@@ -217,3 +284,41 @@ class GAMInventoryRepository:
         self._session.commit()
         to_insert.clear()
         to_update.clear()
+
+    def delete_all(self) -> None:
+        """Delete every synced item the tenant holds, of every type and status.
+
+        The background sync in ``full`` mode calls it before it writes what GAM returns.
+        Nothing is committed.
+        """
+        self._session.execute(delete(GAMInventory).where(GAMInventory.tenant_id == self._tenant_id))
+
+    def inventory_ids_by_name(self, inventory_type: InventoryType) -> dict[str, str]:
+        """The GAM ``inventory_id`` of every synced item of *inventory_type*, keyed by its name."""
+        stmt = select(GAMInventory.name, GAMInventory.inventory_id).where(
+            GAMInventory.tenant_id == self._tenant_id,
+            GAMInventory.inventory_type == inventory_type,
+        )
+        return dict(self._session.execute(stmt).tuples().all())
+
+    def counts(self) -> InventoryCounts:
+        """How many synced items there are of each inventory type, per status."""
+        stmt = (
+            select(GAMInventory.inventory_type, GAMInventory.status, func.count())
+            .where(GAMInventory.tenant_id == self._tenant_id)
+            .group_by(GAMInventory.inventory_type, GAMInventory.status)
+        )
+        by_type_and_status: dict[str, dict[str, int]] = {}
+        for inventory_type, status, count in self._session.execute(stmt).tuples():
+            by_type_and_status.setdefault(inventory_type, {})[status] = count
+        return InventoryCounts(by_type_and_status)
+
+    def last_synced_at(self, inventory_type: InventoryType | None = None) -> datetime | None:
+        """When the most recently synced item was synced; None before the first sync.
+
+        *inventory_type* narrows it to one type.
+        """
+        stmt = select(func.max(GAMInventory.last_synced)).where(GAMInventory.tenant_id == self._tenant_id)
+        if inventory_type is not None:
+            stmt = stmt.where(GAMInventory.inventory_type == inventory_type)
+        return self._session.scalar(stmt)

@@ -20,6 +20,7 @@ shrink as invariants move into types and lint rules.
   - [Schema inheritance guard](#schema-inheritance-guard)
   - [Boundary completeness guard](#boundary-completeness-guard)
   - [Query type safety guard](#query-type-safety-guard)
+  - [filter_by mapped-attributes guard](#filter_by-mapped-attributes-guard)
   - [No model_dump() in _impl guard](#no-model_dump-in-_impl-guard)
   - [Repository pattern guard](#repository-pattern-guard)
   - [BDD step quality guards](#bdd-step-quality-guards)
@@ -247,6 +248,61 @@ The fix is to cast at the boundary: `[int(x) for x in pricing_option_ids]`.
 | File | Pattern | Tracked by |
 |------|---------|------------|
 | `media_buy_delivery.py` | `PricingOption.id.in_(string_list)` | salesagent-mq3n |
+
+### filter_by mapped-attributes guard
+
+**File:** `tests/unit/test_architecture_filter_by_mapped_attributes.py`
+
+**What it enforces:** Every keyword a `filter_by()` call under `src/` or `scripts/`
+passes names an attribute of the entity that call addresses: a column, relationship,
+synonym or hybrid in `sqlalchemy.inspect(M).all_orm_descriptors`.
+
+**Why it matters:** `filter_by` takes attribute names as keyword strings, and
+SQLAlchemy looks them up only when the query runs, so a name the model does not map
+raises `InvalidRequestError` at call time rather than at import. In #2206 a helper
+filtered `User` on an `is_admin` column `User` never had, inside its own
+`except Exception: return False`, so it answered False for every non-super-admin for
+fourteen months, and it had no callers, so nothing noticed even that. A static
+scan can check each keyword against the live mapper.
+
+#### How it works
+
+The guard asks the shared resolver which queries a module builds (`iter_queries`) and
+which entity each `filter_by` looks its keywords up on (`filter_by_entity`). That
+entity follows `Select._filter_by_zero`: the last `join`, `outerjoin` or `join_from`
+target before the call, else the first `select_from`, else the class the statement
+root addresses: `select(M)`, `select(M.column)`, `select(models.M)` or a legacy
+`session.query(M)`. Resolution is closed-world:
+
+- `select` and the model resolve by import, as the scope that reads them binds it:
+  `select` from `sqlalchemy`, the model from `models.py` under any alias or through the
+  models module. A parameter, a local `def select`, a rebinding or a local import of
+  the same name shadows the import, and an import inside one function binds nothing in
+  another.
+- A chain is walked only through the `Select` methods in `SELECT_CHAIN_METHODS`, which
+  keep the entity; `with_only_columns`, `subquery` and any other method ends it.
+- A local name resolves through `fold_name` only when its plain assignments hold one
+  statement, `stmt = stmt.where(...)` folded onto it. When a read of the name may see
+  another statement (a second statement bound in a branch, or a rebind the fold cannot
+  read), a site reached through the name is skipped, never guessed.
+
+Only the installed mapper (`orm_classes`) is consulted, so the inventory of models and
+attributes cannot go stale. The scan runs through `scan_rows` over `src/` and
+`scripts/`, and a row is `(path, function, "Model.keyword")`, the function being the
+one `iter_scopes` names for the site's scope.
+
+#### Tests
+
+| Test | What it checks |
+|------|---------------|
+| `test_filter_by_names_only_mapped_attributes` | No `filter_by` keyword under `src/` or `scripts/` names an attribute its entity does not map |
+| `TestDetectorMetaTests::test_rows_per_shape` | One table row per shape, run through the live detector against its exact rows: the phantom column, each spelling that reaches the entity, each join form, each scope, and the valid and unresolved queries that must report nothing |
+| `TestDetectorMetaTests::test_live_scan_reaches_real_sites` | The scan the guard runs grades a `select(M)` site and a `db.query(M)` site under `src/`, and a site under `scripts/` |
+
+#### No allowlist
+
+`ALLOWLIST` is empty. The only violation at creation was the #2206 site, which #2689
+deleted on main.
 
 ### internal_detail is an exception
 
@@ -576,11 +632,66 @@ guards use:
   and call-node filtering.
 - `walk_with_enclosing_function()` — yields each node with the name of its
   enclosing function, for rules scoped to `_impl` or step functions.
+- `inside_function()` — the nodes inside the function a guard names by string, a
+  nested `def` included. It raises when the module holds no function of that name,
+  so a guard cannot read a renamed function as an empty one.
 - `assert_violations_match_allowlist()` — the standard
   new-violation/stale-entry comparison.
 - `format_failure()` — the standard failure-message formatter.
 - `assert_detector_catches_ast_snippets()` — feeds known-bad inline snippets
   to your detector and fails if any go unflagged.
+- `scan_rows()` — the scan for a guard whose rows are keys such as
+  `(path, function, ...)`: it runs a `detector(tree, relpath)` over the given roots,
+  each a directory or one module's file, owns the parse, the walk and the
+  accumulation, and raises on a root that does not exist and on a scan that grades
+  no module. A guard that grades named modules reads them through it too.
+
+A new guard that asks a question about an ORM query or a construction reads the shared
+resolver's answer rather than building its own, so a fix reaches every guard that reads it
+at once. These guards read it today: the `filter_by()` guard, the raw-select ban and its
+`MediaPackage` rule, the creative-lookup guard, both tenant-isolation scans
+(`test_cross_tenant_query_isolation.py`, `test_creative_query_tenant_isolation.py`), the
+uniqueness-index, constructor-kwargs and `json.dumps` guards, and the account-row and
+fixture-tenant guards. Two guards that predate the resolver do not read it yet and keep
+their own answers: the query type safety guard, with a hand-written list of integer keys
+and a text match for legacy `.query(`, and the workflow tenant isolation guard, with
+regular expressions over a method's text. The resolver answers the questions below. Its
+helpers that read a whole module (`query_bindings()`, `iter_scopes()`, `orm_references()`,
+`iter_constructions()`, `iter_imported_calls()`, `constructed_classes()` and
+`iter_queries()`) take the module as `(tree, relpath)`, the order a `scan_rows()` detector
+receives, and its records of a site (`Scope`, `Construction`, `ImportedCall`, `Query`) name
+the function that holds the site (`function`) and carry that function's `def` (`holder`):
+
+- `orm_classes()` — every mapped class by name, from the live SQLAlchemy registry;
+  `mapped()` checks the model names a guard writes down against it, so a renamed
+  model fails the guard instead of emptying its scan.
+- `query_bindings()` and `iter_scopes()` — what each scope's imports let a resolver
+  see, an import binding only the scope that holds it, and the function that holds
+  each scope by `enclosing_function()`, the one holder rule
+  `walk_with_enclosing_function()` also applies. A scope is a `Scope` record.
+- `select_chain()` — the one chain walker; it crosses only the `Select` methods in
+  the set it is given (`SELECT_CHAIN_METHODS`, `SELECT_FILTER_METHODS`,
+  `SELECT_JOIN_METHODS`).
+- `fold_name()` — the statement a local name holds, folded from its plain
+  assignments.
+- `statement_root()` and `statement_entity()` — where a statement starts
+  (`select(...)` or a legacy `session.query(...)`) and the class it addresses.
+- `orm_references()` — which mapped class a node denotes: a class imported from
+  `models.py`, `models.M` through the models module, or a statement root on one.
+  `iter_queries()` reads a query's classes from it.
+- `iter_constructions()` — every call that constructs a mapped class, with the class
+  and the function that holds the call: the answer for a guard that asks which model
+  a call builds.
+- `iter_imported_calls()` — every call whose callee its own scope binds by import,
+  with what the name imports and the function that holds the call.
+  `imported_object()` resolves that import to the object.
+- `constructed_classes()` — the classes of a package that a named function
+  constructs, each resolved through those two: a repository, a unit of work. Given a
+  method, a construction counts only as the receiver of a call to it.
+- `iter_queries()` — every query a module builds, once, with its root, entity,
+  chain calls and filter stages. `filter_by_entity()` is the entity a `filter_by`
+  looks its keywords up on, and `filtered_columns()` the columns a query's filter
+  stages pin to a value.
 
 `assert_detector_catches_ast_snippets` matters more than it looks: a
 detector nobody proved can fire is a guard that passes vacuously. A green
