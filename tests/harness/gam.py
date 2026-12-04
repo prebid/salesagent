@@ -25,7 +25,6 @@ from src.core.security.outbound_http import send as _send
 from tests.harness._realize import E2EUnsupportedSetup, e2e_unsupported, realize_e2e
 from tests.helpers.gam_client import (
     GAM_REPORT_DOWNLOAD_TARGET,
-    STAND_IN_NETWORK_TIME_ZONE,
     serve_gam_report,
     stub_gam_client,
 )
@@ -81,10 +80,12 @@ def _sell_through_the_configured_network(
     *,
     advertiser_id: str,
     products: Iterable[Any],
-    trafficker_id: str = DEFAULT_GAM_TRAFFICKER_ID,
+    trafficker_id: str | None = DEFAULT_GAM_TRAFFICKER_ID,
     ad_unit_id: str = DEFAULT_GAM_AD_UNIT_ID,
     network_time_zone: str | None = None,
     network_fault: str | None = None,
+    current_user_id: str | None = None,
+    current_user_fault: str | None = None,
     implementation_config: Mapping[str, Any] | None = None,
     product_formats: Mapping[str, Any] | None = None,
 ) -> None:
@@ -104,6 +105,8 @@ def _sell_through_the_configured_network(
         )
     if network_fault is not None:
         raise E2EUnsupportedSetup("a real network answers getCurrentNetwork as it does: a refusal cannot be injected")
+    if current_user_fault is not None:
+        raise E2EUnsupportedSetup("a real network answers getCurrentUser as it does: a refusal cannot be injected")
     from src.core.config import ToolingSettings
     from tests.harness.gam_network import NO_GAM_NETWORK, ConfiguredGamNetwork
 
@@ -114,7 +117,9 @@ def _sell_through_the_configured_network(
     self._gam_network = gam
     self._guard("gam network: archive the scenario's orders", gam.archive)
     gam.name(network.advertiser_id, advertiser_id)
-    gam.name(gam.trafficker_id, trafficker_id)
+    scenario_user_id = current_user_id or trafficker_id
+    if scenario_user_id is not None:
+        gam.name(gam.trafficker_id, scenario_user_id)
     gam.name(network.ad_unit_ids[0], ad_unit_id)
     self._become_gam_seller(
         advertiser_id=network.advertiser_id,
@@ -353,10 +358,12 @@ class GamSellerMixin:
         *,
         advertiser_id: str,
         products: Iterable[Any],
-        trafficker_id: str = DEFAULT_GAM_TRAFFICKER_ID,
+        trafficker_id: str | None = DEFAULT_GAM_TRAFFICKER_ID,
         ad_unit_id: str = DEFAULT_GAM_AD_UNIT_ID,
         network_time_zone: str | None = None,
         network_fault: str | None = None,
+        current_user_id: str | None = None,
+        current_user_fault: str | None = None,
         implementation_config: Mapping[str, Any] | None = None,
         product_formats: Mapping[str, Any] | None = None,
     ) -> None:
@@ -373,9 +380,14 @@ class GamSellerMixin:
         answers through the stand-in client, and does not combine with the Givens that
         configure the ``MagicMock`` adapter.
 
+        A ``trafficker_id`` of ``None`` is a seller that configured no trafficker: the adapter
+        takes the GAM user it signs in as.
+
         ``network_time_zone`` is the GAM network's own zone (``Network.timeZone``), and
-        ``network_fault`` the ``ApiError`` reason with which the network refuses to name it
-        (``stub_gam_client``). Given either, they replace the default stand-in network that
+        ``network_fault`` the ``ApiError`` reason with which the network refuses to name it;
+        ``current_user_id`` is the GAM user the seller signs in as, and ``current_user_fault``
+        the reason with which the network refuses to name that user (``stub_gam_client``).
+        Given any of them, they replace the default stand-in network that
         ``_configure_gam_client`` built, through ``_configure_gam_client``, so the replacement
         also serves the finished, empty report; a report the scenario states comes after this
         method. Omitted, the default network (``STAND_IN_NETWORK_TIME_ZONE``) stays. Either way
@@ -391,10 +403,18 @@ class GamSellerMixin:
         ``format_options`` as ``core/product.json`` names them; an arm it leaves out is none.
         Omitted, every product sells ``display_300x250_image``.
         """
-        if network_time_zone is not None or network_fault is not None:
-            self._configure_gam_client(
-                network_time_zone=network_time_zone or STAND_IN_NETWORK_TIME_ZONE, network_fault=network_fault
+        network_answers = {
+            name: answer
+            for name, answer in (
+                ("network_time_zone", network_time_zone),
+                ("network_fault", network_fault),
+                ("current_user_id", current_user_id),
+                ("current_user_fault", current_user_fault),
             )
+            if answer is not None
+        }
+        if network_answers:
+            self._configure_gam_client(**network_answers)
         self._become_gam_seller(
             advertiser_id=advertiser_id,
             ad_unit_id=ad_unit_id,
