@@ -180,7 +180,7 @@ class FirstRunEnv(AccountListDispatchMixin, IntegrationEnv):
             for table in Base.metadata.sorted_tables
         }
 
-    def admin_page(self, path: str) -> Any:
+    def admin_page(self, path: str) -> httpx.Response:
         headers = {**credential_headers(host="unclaimed.adcp.test"), "Accept": "text/html"}
         if not self.is_e2e:
             from starlette.testclient import TestClient

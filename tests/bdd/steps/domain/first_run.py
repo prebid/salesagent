@@ -2,6 +2,7 @@
 
 from urllib.parse import urlsplit
 
+from httpx import Response
 from pytest_bdd import given, parsers, then, when
 
 from tests.bdd.steps._outcome_helpers import require_payload, wire_dict
@@ -59,14 +60,12 @@ def demo_writes_nothing(ctx: dict) -> None:
     assert env.demo_token is None, env.demo_output
 
 
-@when(parsers.parse("a browser opens the installation path {path}"))
-def browse_installation(ctx: dict, path: str) -> None:
-    ctx["admin_response"] = ctx["env"].admin_page(path)
+@when("a browser opens the installation entry points")
+def browse_installation(ctx: dict) -> None:
+    ctx["admin_responses"] = {path: ctx["env"].admin_page(path) for path in ("/", "/login", "/admin/")}
 
 
-@then(parsers.parse("the browser receives status {status:d} with destination {destination}"))
-def browser_destination(ctx: dict, status: int, destination: str) -> None:
-    response = ctx["admin_response"]
+def _assert_browser_destination(response: Response, status: int, destination: str) -> None:
     assert response.status_code == status, response.text
     if status == 302:
         # Both the root Flask mount and its /admin alias serve these routes.
@@ -79,3 +78,12 @@ def browser_destination(ctx: dict, status: int, destination: str) -> None:
     else:
         assert destination == "login"
         assert "Administrator Access" in response.text
+
+
+@then("the browser receives these entry point destinations:")
+def browser_destinations(ctx: dict, datatable: list[list[str]]) -> None:
+    assert datatable[0] == ["path", "status", "destination"]
+    expected = {path: (int(status), destination) for path, status, destination in datatable[1:]}
+    assert ctx["admin_responses"].keys() == expected.keys()
+    for path, (status, destination) in expected.items():
+        _assert_browser_destination(ctx["admin_responses"][path], status, destination)

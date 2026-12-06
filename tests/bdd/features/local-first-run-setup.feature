@@ -29,25 +29,21 @@ Feature: An operator explicitly provisions a new installation
     Then every application row is unchanged and no credential is printed
 
   @T-FIRST-RUN-ADMIN-EMPTY
-  Scenario Outline: Admin entry points work before a tenant exists
+  Scenario: Admin entry points work before a tenant exists
     Given a fresh installation with migrations applied
-    When a browser opens the installation path <path>
-    Then the browser receives status <status> with destination <destination>
-
-    Examples:
+    When a browser opens the installation entry points
+    Then the browser receives these entry point destinations:
       | path    | status | destination |
       | /       | 302    | /login      |
       | /login  | 200    | login       |
       | /admin/ | 302    | /login      |
 
   @T-FIRST-RUN-ADMIN-SOLE
-  Scenario Outline: Admin entry points find a sole tenant whose id is not default
+  Scenario: Admin entry points find a sole tenant whose id is not default
     Given a fresh installation with migrations applied
     And an existing sole tenant named acme
-    When a browser opens the installation path <path>
-    Then the browser receives status <status> with destination <destination>
-
-    Examples:
+    When a browser opens the installation entry points
+    Then the browser receives these entry point destinations:
       | path    | status | destination  |
       | /       | 200    | acme         |
       | /login  | 200    | acme-login   |
