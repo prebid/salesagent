@@ -46,8 +46,10 @@ from typing import NamedTuple
 
 from tests.unit._architecture_helpers import (
     REPO_ROOT,
+    called_function_names,
     format_failure,
     handles_integrity_error,
+    import_map,
     iter_call_expressions,
     iter_statement_scoped_nodes,
     orm_model_class_defs,
@@ -155,22 +157,40 @@ def _prechecked_keys(func: ast.AST) -> dict[str, list[frozenset[str]]]:
 # ── Writes ──────────────────────────────────────────────────────────
 
 
-def _constructed_models(func: ast.AST) -> dict[str, str]:
+def _model_constructors(tree: ast.Module, path: str) -> dict[str, str]:
+    """Constructors plus imported builders that declare and construct an ORM row."""
+    constructors = {name: name for name in _ORM_MODEL_NAMES}
+    for local, (module, name) in import_map(path, tree).items():
+        if not module.startswith("src."):
+            continue
+        source = REPO_ROOT.joinpath(*module.split(".")).with_suffix(".py")
+        if not source.is_file():
+            continue
+        for function in parse_module(source).body:
+            if not isinstance(function, ast.FunctionDef) or function.name != name:
+                continue
+            model = function.returns.id if isinstance(function.returns, ast.Name) else None
+            if model in _ORM_MODEL_NAMES and model in called_function_names(function):
+                constructors[local] = model
+    return constructors
+
+
+def _constructed_models(func: ast.AST, constructors: dict[str, str]) -> dict[str, str]:
     """Local name → ORM model class it was constructed from."""
     built: dict[str, str] = {}
     for node in ast.walk(func):
         if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Call):
             continue
         constructor = getattr(node.value.func, "id", None)
-        if constructor not in _ORM_MODEL_NAMES:
+        if constructor not in constructors:
             continue
         for target in node.targets:
             if isinstance(target, ast.Name):
-                built[target.id] = constructor
+                built[target.id] = constructors[constructor]
     return built
 
 
-def _write_model(call: ast.Call, constructed: dict[str, str]) -> str | None:
+def _write_model(call: ast.Call, constructed: dict[str, str], constructors: dict[str, str]) -> str | None:
     """Model written by a ``session.add(...)`` call, else None."""
     if not isinstance(call.func, ast.Attribute) or call.func.attr != "add" or len(call.args) != 1:
         return None
@@ -179,7 +199,7 @@ def _write_model(call: ast.Call, constructed: dict[str, str]) -> str | None:
         return constructed.get(arg.id)
     if isinstance(arg, ast.Call):
         constructor = getattr(arg.func, "id", None)
-        return constructor if constructor in _ORM_MODEL_NAMES else None
+        return constructors.get(constructor)
     return None
 
 
@@ -222,17 +242,18 @@ def find_unhandled_index_verdicts(
     """
     marked_lines = _marked_line_numbers(source, structural_guard_marker_re(GUARD_NAME))
     unique_keys = usable_unique_keys_by_model()
+    constructors = _model_constructors(tree, path)
     violations: dict[tuple[str, str, str], IndexVerdictViolation] = {}
 
     for func in _outermost_functions(tree):
         prechecked = _prechecked_keys(func)
         if not prechecked:
             continue
-        constructed = _constructed_models(func)
+        constructed = _constructed_models(func, constructors)
         exempt = _exempt_node_ids(func) if apply_exemptions else set()
 
         for call in iter_call_expressions(func, name="add"):
-            model = _write_model(call, constructed)
+            model = _write_model(call, constructed, constructors)
             if model is None or model not in unique_keys:
                 continue
             covered = any(
@@ -379,6 +400,17 @@ def _find(source: str) -> list[IndexVerdictViolation]:
 
 class TestGuardMetaCases:
     """Inline known-good/known-bad snippets, using real models and real indexes."""
+
+    def test_flags_an_aliased_row_builder_write(self):
+        source = (
+            "from src.services.tenant_provisioning import build_admin_user as build_user\n"
+            "def signup(session, setup, tenant_id, email):\n"
+            "    existing = session.scalars(select(User).filter_by(tenant_id=tenant_id, email=email)).first()\n"
+            "    if existing:\n"
+            "        return existing\n"
+            "    session.add(build_user(setup))\n"
+        )
+        assert [v.model for v in _find(source)] == ["User"]
 
     def test_flags_filter_by_precheck_then_write(self):
         source = (

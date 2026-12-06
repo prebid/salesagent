@@ -3,13 +3,13 @@
 Graded end to end against real PostgreSQL and read back from the rows, with the commands
 driven through the same entry points the operator and docker compose use:
 
-* the serving start's database step (``scripts/ops/migrate.py``) on an empty database
-  creates no tenant, even with a deployment host declared in single-tenant mode, which is
-  exactly the configuration in which it used to create ``default``;
 * ``setup_tenant`` creates what its docstring lists and nothing else, and refuses a
   second run for a taken key without writing anything;
 * ``demo_tenant`` runs only while no tenant exists, is a no-op after that, and the tenant
   it creates answers a buyer presenting the token it printed and ``x-adcp-tenant``.
+
+The complete serving start and first-run routing contract live in
+``tests/bdd/features/local-first-run-setup.feature``.
 
 None of this mirrors argparse. ``setup_tenant`` is driven through :class:`TenantSetup`, whose
 fields all default but two, so a new CLI option does not touch these tests (the deleted
@@ -20,9 +20,10 @@ with the one option docker compose passes it.
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 
 import pytest
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from starlette.testclient import TestClient
 
 from scripts.setup.demo_tenant import DEMO_PRODUCTS, DEMO_TENANT_ID, provision_demo
@@ -37,6 +38,7 @@ from scripts.setup.setup_tenant import (
 from src.core.credentials import hash_token
 from src.core.database.models import AdapterConfig, CurrencyLimit, PricingOption, Product, Tenant, User
 from src.core.database.repositories.principal_lookup import find_principal_by_token_hash
+from src.services.tenant_provisioning import CurrencyLimitSetup
 from tests.factories import TenantFactory
 from tests.harness.admin_client import BROWSER_PAGE_HEADERS
 from tests.helpers.credentials import credential_headers
@@ -51,35 +53,6 @@ _COUNTED = (Tenant, AdapterConfig, CurrencyLimit, User, Product, PricingOption)
 def _counts(session) -> dict[str, int]:
     session.expire_all()
     return {model.__name__: session.scalar(select(func.count()).select_from(model)) for model in _COUNTED}
-
-
-def test_the_serving_start_creates_no_tenant_on_an_empty_database(migration_db, monkeypatch):
-    """Migrations on an empty database leave it without a tenant.
-
-    Declares ``ADCP_AGENT_URL`` in single-tenant mode: before #2260 that made the migration
-    step create a ``default`` tenant (``ensure_default_tenant_exists``) and ``init_db`` a
-    second path to one, so a deployment always had a tenant nobody created.
-    """
-    from scripts.ops.migrate import run_migrations
-    from src.core.database.database_session import reset_engine
-
-    engine, db_url = migration_db
-    monkeypatch.setenv("DATABASE_URL", db_url)
-    monkeypatch.setenv("ADCP_AGENT_URL", "https://first-run.adcp.test")
-    monkeypatch.delenv("ADCP_MULTI_TENANT", raising=False)
-    # The settings and the engine are process-wide caches; drop both so this run reads the
-    # environment above, and restore them afterwards.
-    monkeypatch.setattr("src.core.config._settings", None)
-    reset_engine()
-    try:
-        run_migrations(exit_on_error=False)
-    finally:
-        reset_engine()
-
-    with engine.connect() as conn:
-        assert conn.execute(text("SELECT count(*) FROM alembic_version")).scalar() == 1, "migrations did not run"
-        tenants = conn.execute(text("SELECT tenant_id FROM tenants")).scalars().all()
-    assert tenants == [], f"the serving start created tenants {tenants}; it must provision nothing"
 
 
 def test_setup_tenant_creates_exactly_what_it_says(bound_factory_session):
@@ -124,6 +97,40 @@ def test_setup_tenant_creates_exactly_what_it_says(bound_factory_session):
     assert principal is not None, "the printed token does not resolve to a principal"
     assert (principal.tenant_id, principal.principal_id) == ("acme", created.principal_id)
     assert principal.platform_mappings == {"mock": {"advertiser_id": "mock_acme"}}
+
+
+def test_explicit_provisioning_preserves_the_callers_seed_configuration(bound_factory_session):
+    """Fixed CI credentials and caller-specific flags/budgets survive shared row construction."""
+    setup = TenantSetup(
+        name="Seeded Publisher",
+        tenant_id="seeded",
+        virtual_host="seeded.adcp.test",
+        principal_token="explicit-seed-credential",
+        principal_id="seed_buyer",
+        principal_name="Seed Buyer",
+        auth_setup_mode=False,
+        billing_plan="test",
+        human_review_required=False,
+        authorized_emails=[],
+        admin_email="Ops@Seeded.example",
+        admin_name="Publisher Operations",
+        currency_limits=(CurrencyLimitSetup("USD", Decimal("100"), Decimal("10000")),),
+    )
+    created = create_tenant(setup)
+    session = bound_factory_session
+    tenant = session.get(Tenant, "seeded")
+    assert (tenant.auth_setup_mode, tenant.billing_plan, tenant.human_review_required) == (False, "test", False)
+    assert tenant.authorized_emails == []
+    assert created.token == setup.principal_token
+    principal = find_principal_by_token_hash(session, hash_token(created.token))
+    assert principal is not None
+    assert (principal.tenant_id, principal.principal_id, principal.name) == ("seeded", "seed_buyer", "Seed Buyer")
+    limits = session.scalars(select(CurrencyLimit).filter_by(tenant_id="seeded")).all()
+    assert [(limit.currency_code, limit.min_package_budget, limit.max_daily_package_spend) for limit in limits] == [
+        ("USD", Decimal("100"), Decimal("10000"))
+    ]
+    admin = session.scalars(select(User).filter_by(tenant_id="seeded")).one()
+    assert (admin.email, admin.name) == ("ops@seeded.example", "Publisher Operations")
 
 
 @pytest.mark.parametrize(

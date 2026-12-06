@@ -213,11 +213,13 @@ def run_migrations():
 
 def run_mcp_server():
     """Run the MCP server."""
-    print("Starting MCP server on port 8080...")
-    # nginx proxies to 8080 whatever ADCP_SALES_PORT says, so the port is passed as an
-    # argument rather than by rewriting the child's environment.
+    runtime = get_settings().runtime
+    # nginx's upstream is fixed at 8080. A deployment serving directly can choose
+    # its listener using the same setting as scripts/run_server.py.
+    port = runtime.adcp_sales_port if runtime.skip_nginx else 8080
+    print(f"Starting MCP server on port {port}...")
     proc = subprocess.Popen(
-        [sys.executable, "scripts/run_server.py", "--port", "8080"],
+        [sys.executable, "scripts/run_server.py", "--port", str(port)],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
     )
@@ -381,10 +383,11 @@ def main():
         print("\nPress Ctrl+C to stop all services")
     else:
         print("\n✅ Services started (nginx skipped):")
-        print("  - Unified server: http://localhost:8080")
-        print("    - MCP: http://localhost:8080/mcp")
-        print("    - A2A: http://localhost:8080/a2a")
-        print("    - Admin: http://localhost:8080/admin")
+        origin = f"http://localhost:{runtime.adcp_sales_port}"
+        print(f"  - Unified server: {origin}")
+        print(f"    - MCP: {origin}/mcp")
+        print(f"    - A2A: {origin}/a2a")
+        print(f"    - Admin: {origin}/admin")
         print("\nℹ️  Nginx reverse proxy skipped (SKIP_NGINX=true)")
         print("Press Ctrl+C to stop all services")
 

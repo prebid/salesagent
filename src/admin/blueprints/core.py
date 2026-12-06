@@ -25,6 +25,7 @@ from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant
 from src.core.database.repositories import TenantLookupRepository
 from src.core.http_utils import requested_host
+from src.services.tenant_provisioning import TenantSetup, build_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +63,7 @@ def _tenant_host() -> str | None:
     return host
 
 
-def single_tenant_admin_tenant():
+def single_tenant_admin_tenant() -> Tenant | None:
     """The tenant a single-tenant deployment's Admin UI serves, or None.
 
     The tenant this request's host names, else the deployment's one active tenant whatever
@@ -74,7 +75,8 @@ def single_tenant_admin_tenant():
     host = _tenant_host()
     with get_db_session() as db_session:
         lookup = TenantLookupRepository(db_session)
-        return (host and lookup.find_active_by_virtual_host(host)) or lookup.find_sole_active()
+        tenant = lookup.find_active_by_virtual_host(host) if host else None
+        return tenant or lookup.find_sole_active()
 
 
 def render_super_admin_index():
@@ -428,18 +430,29 @@ def create_tenant():
 
     with get_db_session() as db_session:
         # Create new tenant
-        new_tenant = Tenant(
+        # Authorization is input to the shared builder; the model validates domains.
+        authorized_emails = request.form.get("authorized_emails", "")
+        email_list = [email.strip() for email in authorized_emails.split(",") if email.strip()]
+        creator_email = session.get("user")
+        if creator_email and creator_email not in email_list:
+            email_list.append(creator_email)
+        domains = [domain.strip() for domain in request.form.get("authorized_domains", "").split(",") if domain.strip()]
+
+        tenant_setup = TenantSetup(
             tenant_id=tenant_id,
             name=tenant_name,
             subdomain=subdomain,
             virtual_host=virtual_host,
             is_active=True,
-            ad_server=ad_server,
-            created_at=datetime.now(UTC),
-            updated_at=datetime.now(UTC),
-            # Set default measurement provider (Publisher Ad Server)
             measurement_providers={"providers": ["Publisher Ad Server"], "default": "Publisher Ad Server"},
+            adapter=ad_server,
+            authorized_emails=email_list or None,
+            authorized_domains=domains,
+            auto_approve_format_ids=None,
+            enable_axe_signals="enable_axe_signals" in request.form,
+            human_review_required="human_review_required" in request.form,
         )
+        new_tenant = build_tenant(tenant_setup, now=datetime.now(UTC))
 
         # Set default configuration based on ad server
         if ad_server == "google_ad_manager":
@@ -449,28 +462,6 @@ def create_tenant():
 
         # Set feature flags
         new_tenant.max_daily_budget = float(request.form.get("max_daily_budget", "10000"))
-        new_tenant.enable_axe_signals = "enable_axe_signals" in request.form
-        new_tenant.human_review_required = "human_review_required" in request.form
-
-        # Set authorization settings
-        authorized_emails = request.form.get("authorized_emails", "")
-        email_list = [e.strip() for e in authorized_emails.split(",") if e.strip()]
-
-        # Automatically add the creator's email to authorized list
-        creator_email = session.get("user")
-        if creator_email and creator_email not in email_list:
-            email_list.append(creator_email)
-
-        # JSONType/JSONB columns take the list directly — json.dumps here
-        # stores a JSON-encoded STRING, which breaks the jsonb operators
-        # behind TenantConfigRepository's atomic list mutations.
-        if email_list:
-            new_tenant.authorized_emails = email_list  # noqa: authorized-list-assign — construction of a not-yet-persisted tenant, race-free
-
-        # The column refuses a value that is not a domain name with InvalidDomainNameError, an
-        # OperatorRefusal the admin error handler answers.
-        raw_domains = request.form.get("authorized_domains", "")
-        new_tenant.authorized_domains = [d.strip() for d in raw_domains.split(",") if d.strip()]  # noqa: authorized-list-assign — construction of a not-yet-persisted tenant, race-free
 
         conflict = resolve_or_write(
             db_session,

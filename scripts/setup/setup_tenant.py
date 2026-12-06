@@ -123,10 +123,11 @@ def main(argv: list[str] | None = None) -> int:
         gam_refresh_token=args.gam_refresh_token,
         kevel_network_id=args.kevel_network_id,
         kevel_api_key=args.kevel_api_key,
-        authorized_domains=tuple(args.authorized_domain or ()),
+        authorized_domains=tuple(args.authorized_domain) if args.authorized_domain else None,
         admin_email=args.admin_email,
-        manual_approval=args.manual_approval,
-        auto_approve_all=args.auto_approve_all,
+        gam_manual_approval_required=args.manual_approval,
+        kevel_manual_approval_required=args.manual_approval,
+        human_review_required=not args.auto_approve_all,
     )
     try:
         created = create_tenant(setup)

@@ -15,10 +15,13 @@ from __future__ import annotations
 import argparse
 import sys
 
+from adcp.types import DeliveryType as LibraryDeliveryType
+from adcp.types import PricingModel as LibraryPricingModel
+
 from scripts.setup.seed_advertising_policy import unchecked_advertising_policy
 from scripts.setup.seed_products import canonical_declaration
 from scripts.setup.setup_tenant import print_created
-from src.services.tenant_provisioning import CreatedTenant, DemoCatalogue, TenantSetup
+from src.services.tenant_provisioning import CreatedTenant, DemoCatalogue, ProductSpec, TenantSetup
 from src.services.tenant_provisioning import provision_demo as provision_demo_tenant
 
 DEMO_TENANT_ID = "demo"
@@ -26,15 +29,15 @@ DEMO_TENANT_ID = "demo"
 #: The publisher the sample products sell, whole. Its adagents.json is stored without a fetch.
 DEMO_PUBLISHER = "psatest.com"
 
-DEMO_PRODUCTS = (
+DEMO_PRODUCTS: tuple[ProductSpec, ...] = (
     {
         "product_id": "demo_display_news",
         "name": "Premium Display - News",
         "description": "Premium news site display inventory",
         "format_options": [canonical_declaration("image", "display_300x250_image", width=300, height=250)],
         "targeting_template": {"geo_countries": ["US", "CA"]},
-        "delivery_type": "guaranteed",
-        "pricing": {"model": "cpm", "rate": 8.0, "is_fixed": True},
+        "delivery_type": LibraryDeliveryType.guaranteed,
+        "pricing": {"model": LibraryPricingModel.cpm, "rate": 8.0, "is_fixed": True},
     },
     {
         "product_id": "demo_display_ros",
@@ -42,8 +45,8 @@ DEMO_PRODUCTS = (
         "description": "General display inventory across all properties",
         "format_options": [canonical_declaration("image", "display_728x90_image", width=728, height=90)],
         "targeting_template": {"geo_countries": ["US", "CA"]},
-        "delivery_type": "guaranteed",
-        "pricing": {"model": "cpm", "rate": 2.5, "is_fixed": True},
+        "delivery_type": LibraryDeliveryType.guaranteed,
+        "pricing": {"model": LibraryPricingModel.cpm, "rate": 2.5, "is_fixed": True},
     },
 )
 
@@ -55,7 +58,7 @@ def demo_setup(virtual_host: str) -> TenantSetup:
         virtual_host=virtual_host,
         tenant_id=DEMO_TENANT_ID,
         adapter="mock",
-        auto_approve_all=True,
+        human_review_required=False,
         advertising_policy=unchecked_advertising_policy(),
     )
 

@@ -20,18 +20,20 @@ from __future__ import annotations
 
 from typing import Any
 
+from adcp.types.domains.core.product_format_declaration import ProductFormatDeclaration as LibraryFormatDeclaration
+from pydantic import TypeAdapter
 from sqlalchemy import select
 
 from src.core.database.models import Product, ProductPublisherSelection
 from src.core.database.repositories.publisher import PublisherRepository
-from src.services.tenant_provisioning import ProductSpec, seeded_product
+from src.services.tenant_provisioning import ProductSpec, seeded_product, whole_publisher_selectors
 
 #: The canonical creative agent, which the pin names as the namespace for IAB-standard
 #: ``v1_format_ref`` entries (core/product-format-declaration.json, "AAO-hosted convention").
 AAO_CREATIVE_AGENT_URL = "https://creative.adcontextprotocol.org"
 
 
-def canonical_declaration(format_kind: str, v1_format_id: str, **params: Any) -> dict[str, Any]:
+def canonical_declaration(format_kind: str, v1_format_id: str, **params: Any) -> LibraryFormatDeclaration:
     """One canonical format declaration that asserts its legacy projection.
 
     Seeders author products canonically (core/product.json: "New products MUST author
@@ -39,11 +41,13 @@ def canonical_declaration(format_kind: str, v1_format_id: str, **params: Any) ->
     ``v1_format_ref`` is the seller's assertion of the named format this declaration is, so
     a legacy buyer is served ``format_ids`` derived from it.
     """
-    return {
-        "format_kind": format_kind,
-        "params": params,
-        "v1_format_ref": [{"agent_url": AAO_CREATIVE_AGENT_URL, "id": v1_format_id}],
-    }
+    return TypeAdapter(LibraryFormatDeclaration).validate_python(
+        {
+            "format_kind": format_kind,
+            "params": params,
+            "v1_format_ref": [{"agent_url": AAO_CREATIVE_AGENT_URL, "id": v1_format_id}],
+        }
+    )
 
 
 def seed_product(session, tenant_id: str, spec: ProductSpec) -> bool:
@@ -68,10 +72,9 @@ def publishers_whole(session, tenant_id: str) -> list[dict]:
     the publishers first; a tenant with none gets ``[]``, a product buyers are not offered.
     """
     session.flush()  # the session may not autoflush, and the caller has just added the publishers
-    return [
-        {"publisher_domain": publisher.domain, "selection_type": "all"}
-        for publisher in PublisherRepository(session, tenant_id).list_all()
-    ]
+    return whole_publisher_selectors(
+        publisher.domain for publisher in PublisherRepository(session, tenant_id).list_all()
+    )
 
 
 def whole_publisher_selections(session, tenant_id: str) -> list[ProductPublisherSelection]:
