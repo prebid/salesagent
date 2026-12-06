@@ -13,9 +13,11 @@ JSON on every transport.
 from __future__ import annotations
 
 import json
+import zipfile
+from collections.abc import Callable
 from typing import Any
 
-from pytest_bdd import given, parsers, then
+from pytest_bdd import given, parsers, then, when
 
 from src.core.format_resolver import registry_projects
 from src.core.schemas import FormatId
@@ -41,6 +43,7 @@ from tests.factories.creative_asset import (
     build_assets,
     display_tag_spec,
     html5_bundle_specs,
+    html5_zip_bundle,
     html_spec,
     image_spec,
     legacy_tag_url_spec,
@@ -186,17 +189,53 @@ def given_display_tag_creative(
 @given(
     parsers.re(
         r'the package references the buyer\'s approved html5 creative "(?P<creative_id>[^"]+)" bundled '
-        r'(?:at "(?P<bundle_url>[^"]+)"|with no url), '
-        r'with backup image "(?P<backup_url>[^"]+)"$'
+        r'(?:at "(?P<bundle_url>[^"]+)"|by (?P<hosted>the buyer\'s bundle host)'
+        r"|by (?P<silent>a bundle host that does not answer)"
+        r"|by (?P<html_page>a bundle host that answers with an HTML page)"
+        r"|by a bundle host serving (?P<invalid_zip>an oversized zip|too many zip members|a damaged bzip2 zip|a damaged lzma zip)|with no url), "
+        r'with backup image "(?P<backup_url>[^"]+)"(?:, sized (?P<width>\d+)x(?P<height>\d+))?$'
     )
 )
-def given_html5_bundle_creative(ctx: dict, creative_id: str, bundle_url: str | None, backup_url: str) -> None:
+def given_html5_bundle_creative(
+    ctx: dict,
+    creative_id: str,
+    bundle_url: str | None,
+    hosted: str | None,
+    silent: str | None,
+    html_page: str | None,
+    invalid_zip: str | None,
+    backup_url: str,
+    width: str | None,
+    height: str | None,
+) -> None:
     """A canonical ``html5`` creative: slots ``html5_bundle`` (zip) and ``backup_image`` (formats/canonical/html5.json).
 
-    The zip is at *bundle_url*, or it names no ``url``, the member core/assets/zip-asset.json
-    requires. The backup image is 300x250.
+    The zip is at *bundle_url*; or served by the buyer's bundle host (``serve_html5_bundle``),
+    its bytes kept to compare with what the ad server receives; or at a host that does not
+    answer (``serve_html5_bundle(None)``); or at a host that answers 200 with an HTML page
+    where the zip should be; or it names no ``url``, the member core/assets/zip-asset.json
+    requires. The backup image is 300x250 unless sized.
     """
-    assets = build_assets(*html5_bundle_specs(bundle_url, backup_url=backup_url))
+    if hosted is not None:
+        ctx["html5_bundle"] = html5_zip_bundle()
+        bundle_url = ctx["env"].serve_html5_bundle(ctx["html5_bundle"])
+    elif silent is not None:
+        bundle_url = ctx["env"].serve_html5_bundle(None)
+    elif html_page is not None:
+        bundle_url = ctx["env"].serve_html5_bundle(b"<!doctype html><html><body><h1>Not Found</h1></body></html>")
+    elif invalid_zip is not None:
+        bundles = {
+            "an oversized zip": lambda: html5_zip_bundle(
+                content=b"x" * (10 * 1024 * 1024 + 1), compression=zipfile.ZIP_DEFLATED
+            ),
+            "too many zip members": lambda: html5_zip_bundle(members=1025),
+            "a damaged bzip2 zip": lambda: html5_zip_bundle(compression=zipfile.ZIP_BZIP2, damaged=True),
+            "a damaged lzma zip": lambda: html5_zip_bundle(compression=zipfile.ZIP_LZMA, damaged=True),
+        }
+        bundle_url = ctx["env"].serve_html5_bundle(bundles[invalid_zip]())
+    size = {} if width is None else {"backup_width": int(width), "backup_height": int(str(height))}
+    ctx["html5_bundle_url"] = bundle_url
+    assets = build_assets(*html5_bundle_specs(bundle_url, backup_url=backup_url, **size))
     store_package_creative(ctx, creative_id, assets, kind="html5")
 
 
@@ -395,7 +434,9 @@ def given_live_booked_buy(
         r"the buyer's creative \"(?P<creative_id>[^\"]+)\", (?P<status>approved|under review), "
         r'(?:a display_tag carrying the tag URL "(?P<tag_url>[^"]+)"'
         r'|a (?P<width>\d+)x(?P<height>\d+) image showing "(?P<image_url>[^"]+)"'
-        r'(?: in the reference format "(?P<unserved_format>[^"]+)", which the creative agent does not serve)?), '
+        r'(?: in the reference format "(?P<unserved_format>[^"]+)", which the creative agent does not serve)?'
+        r"|an html5 creative bundled by the buyer's bundle host"
+        r'(?P<revised>, which the buyer revises while the seller fetches it)?, with backup image "(?P<backup_url>[^"]+)"), '
         r'is assigned to (?:packages? "(?P<package_ids>[^"]+)" of the live media buy|the media buy awaiting approval)$'
     )
 )
@@ -408,13 +449,19 @@ def given_creative_assigned_to_buy(
     height: str | None,
     image_url: str | None,
     unserved_format: str | None,
+    revised: str | None,
+    backup_url: str | None,
     package_ids: str | None,
 ) -> None:
     """A creative already assigned to a stored buy: the live one's named packages, or the held buy's one package.
 
     The rows create leaves for a creative it held back (under review), or a creative assigned
     to the buy before the product's option changed (approved). Either way it was never pushed:
-    the seller's approval of the creative, or of the buy, is what pushes it.
+    the seller's approval of the creative, or of the buy, is what pushes it. An html5 bundle's
+    zip is served by the buyer's bundle host (``serve_html5_bundle``), and its bytes are kept
+    to compare with what the ad server receives. A bundle the buyer revises while the seller
+    fetches it has the buyer's revision committed while the fetch waits on the host
+    (:func:`_revision_on_fetch`).
 
     An image in a reference format the creative agent does not serve was stored when the agent
     still declared it as an image format, and the product still lists that reference. Neither
@@ -430,6 +477,12 @@ def given_creative_assigned_to_buy(
         packages = [package.package_id for package in media_buy.packages]
     if tag_url is not None:
         kind, assets = "display_tag", build_assets(display_tag_spec("tag_url", url=tag_url))
+    elif backup_url is not None:
+        ctx["html5_bundle"] = html5_zip_bundle()
+        on_fetch = None if revised is None else _revision_on_fetch(ctx, creative_id)
+        bundle_url = env.serve_html5_bundle(ctx["html5_bundle"], on_fetch=on_fetch)
+        ctx["html5_bundle_url"] = bundle_url
+        kind, assets = "html5", build_assets(*html5_bundle_specs(bundle_url, backup_url=backup_url))
     else:
         kind, assets = "image", _image_assets(int(str(width)), int(str(height)), str(image_url))
     identity: dict[str, Any] = {"kind": kind}
@@ -448,6 +501,28 @@ def given_creative_assigned_to_buy(
     for package_id in packages:
         CreativeAssignmentFactory(creative=creative, media_buy=media_buy, package_id=package_id)
     env._commit_factory_data()
+
+
+def _revision_on_fetch(ctx: dict, creative_id: str) -> Callable[[], None]:
+    """What runs when the seller fetches *creative_id*'s bundle: the buyer's revision of it commits.
+
+    Recorded in ``ctx["revised_during_fetch"]`` once committed, so a Then can tell a revision
+    that committed from a fetch that never arrived or a revision that failed.
+    """
+    principal_id = ctx["principal"].principal_id
+
+    def revise() -> None:
+        ctx["env"].commit_buyer_revision(creative_id, principal_id)
+        ctx.setdefault("revised_during_fetch", []).append(creative_id)
+
+    return revise
+
+
+@then(parsers.parse('the buyer\'s revision of creative "{creative_id}" committed while the seller fetched its bundle'))
+def then_revision_committed_during_fetch(ctx: dict, creative_id: str) -> None:
+    """The seller's fetch of the bundle reached the buyer's host, and the revision it set off committed."""
+    revised = ctx.get("revised_during_fetch", [])
+    assert revised == [creative_id], f"expected one committed revision of {creative_id}; committed: {revised}"
 
 
 @given(
@@ -742,15 +817,34 @@ def then_refusal_problems_per_creative(ctx: dict, error_code: str, datatable: An
 
     Columns: ``subject_id | field | code``. ``ErrorProblem`` (src/core/errors/details.py) names
     its subject (``subject_type``, ``subject_id``), the manifest path within that subject the
-    problem is about (``field``, e.g. ``assets.image_main.width``) and its code from the code
-    table. Two creatives can fail at the same path, so the problems are told apart by their
-    subject. The whole list is compared, so a missing creative, an invented one, or one
-    creative's problem repeated in place of another's fails it.
+    problem is about (``field``, e.g. ``assets.image_main.width``; an empty cell for a problem
+    that names none) and its code from the code table. Two creatives can fail at the same path,
+    so the problems are told apart by their subject. The whole list is compared, so a missing
+    creative, an invented one, or one creative's problem repeated in place of another's fails it.
     """
     problems = ctx["result"].wire_error_details(error_code).get("problems") or []
     held = sorted(
-        (str(p.get("subject_type")), str(p.get("subject_id")), str(p.get("field")), str(p.get("code")))
+        (str(p.get("subject_type")), str(p.get("subject_id")), str(p.get("field") or ""), str(p.get("code")))
         for p in problems
     )
     expected = sorted(("creative", row["subject_id"], row["field"], row["code"]) for row in table_rows(datatable))
     assert held == expected, f"the refusal's problems are {held}, not {expected}: {problems}"
+
+
+@when("the buyer's bundle host stops serving its bundle")
+def when_bundle_host_expires(ctx: dict) -> None:
+    """Expire the original URL after trafficking, leaving creative content/revision unchanged."""
+    ctx["env"].expire_html5_bundle(ctx["html5_bundle_url"])
+
+
+@when("the Buyer Agent creates another buy with the same creative")
+def when_buyer_creates_another_buy(ctx: dict) -> None:
+    """A new buy rather than a replay of the first request's stable idempotency key."""
+    from uuid import uuid4
+
+    from tests.bdd.steps.domain.uc002_create_media_buy import when_send_create_media_buy
+    from tests.factories.mint import mint
+
+    key = uuid4().hex
+    ctx["request_kwargs"]["idempotency_key"] = mint(f"html5-reuse-{key}")
+    when_send_create_media_buy(ctx)

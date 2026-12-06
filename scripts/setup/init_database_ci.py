@@ -119,7 +119,16 @@ def ci_products() -> list[dict]:
 
 
 def init_db_ci():
-    """Initialize database with migrations only for CI testing."""
+    """Initialize database with migrations only for CI testing.
+
+    REFUSES on a production deployment, before the migrations run: the principals it
+    creates authenticate with bearer tokens written in this repository.
+    """
+    from scripts.setup.production_guard import refuse_on_production
+
+    refuse_on_production(
+        "seed the CI tenants", "it would create principals whose bearer tokens are published in this repository"
+    )
     try:
         # Import here to ensure path is set up first
         import uuid
@@ -129,6 +138,7 @@ def init_db_ci():
         from sqlalchemy import select
 
         from scripts.ops.migrate import run_migrations
+        from scripts.setup.seed_advertising_policy import unchecked_advertising_policy
         from scripts.setup.seed_products import canonical_declaration
         from src.core.credentials import hash_token
         from src.core.database.database_session import get_db_session
@@ -168,6 +178,12 @@ def init_db_ci():
                     existing_tenant.authorized_emails = ["ci-test@example.com"]
                     session.flush()
                     print("   ✓ Access control configured")
+
+                # A tenant with no saved policy serves no products (#2698).
+                if existing_tenant.advertising_policy is None:
+                    existing_tenant.advertising_policy = unchecked_advertising_policy()
+                    session.flush()
+                    print("   ✓ Advertising policy saved")
 
                 # Check if principal exists GLOBALLY by token hash (it's unique across all tenants)
                 existing_principal = find_principal_by_token_hash(session, hash_token(CI_TEST_TOKEN))
@@ -247,6 +263,7 @@ def init_db_ci():
                     is_active=True,  # Explicitly set for auth lookup
                     authorized_emails=["ci-test@example.com"],  # Required by setup checklist
                     authorized_domains=None,  # Optional when emails are set
+                    advertising_policy=unchecked_advertising_policy(),  # serves no products without one (#2698)
                     signals_agent_config=None,  # SQL NULL
                     ai_policy=None,  # SQL NULL
                     auto_approve_format_ids=["display_300x250_image", "display_728x90_image"],
@@ -555,6 +572,9 @@ def init_db_ci():
 
             if existing_iso:
                 iso_tenant_id = existing_iso.tenant_id
+                if existing_iso.advertising_policy is None:
+                    existing_iso.advertising_policy = unchecked_advertising_policy()
+                    iso_session.commit()
                 print(f"Isolation tenant already exists (ID: {iso_tenant_id})")
             else:
                 iso_tenant_id = str(uuid.uuid4())
@@ -570,6 +590,7 @@ def init_db_ci():
                     is_active=True,
                     authorized_emails=["iso-test@example.com"],
                     authorized_domains=None,
+                    advertising_policy=unchecked_advertising_policy(),
                     signals_agent_config=None,
                     ai_policy=None,
                     auto_approve_format_ids=["display_300x250_image"],
@@ -690,4 +711,7 @@ def init_db_ci():
 
 
 if __name__ == "__main__":
+    from src.core.config import load_settings
+
+    load_settings()
     init_db_ci()

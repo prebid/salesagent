@@ -224,13 +224,25 @@ def account_id_for(brand_domain: str, sandbox: bool) -> str:
 
 
 def seed_storyboard_tenant() -> str:
-    """Create (or converge) the storyboard tenant and everything it needs. Returns its id."""
+    """Create (or converge) the storyboard tenant and everything it needs. Returns its id.
+
+    REFUSES on a production deployment, before it reads the bundle or opens a session: the
+    principal it creates authenticates with :data:`STORYBOARD_TOKEN`, which is written in
+    this repository.
+    """
+    from scripts.setup.production_guard import refuse_on_production
+
+    refuse_on_production(
+        "seed the storyboard tenant", "it would create a principal whose bearer token is published in this repository"
+    )
+
     import uuid
     from datetime import UTC, datetime
 
     from adcp.types import BrandReference
     from sqlalchemy import select
 
+    from scripts.setup.seed_advertising_policy import unchecked_advertising_policy
     from scripts.setup.seed_products import canonical_declaration, seed_product, seed_verified_website
     from src.core.credentials import hash_token
     from src.core.database.database_session import get_db_session
@@ -278,6 +290,9 @@ def seed_storyboard_tenant() -> str:
                 session.flush()
                 print(f"  ✓ Re-asserted virtual_host: {STORYBOARD_VIRTUAL_HOST}")
             existing.account_sandbox = account_sandbox
+            # A tenant with no saved policy serves no products (#2698).
+            if existing.advertising_policy is None:
+                existing.advertising_policy = unchecked_advertising_policy()
             print(f"  ✓ Tenant already exists (ID: {tenant_id})")
         else:
             tenant_id = str(uuid.uuid4())
@@ -297,6 +312,7 @@ def seed_storyboard_tenant() -> str:
                     is_active=True,
                     authorized_emails=["storyboard@example.com"],
                     authorized_domains=None,
+                    advertising_policy=unchecked_advertising_policy(),
                     signals_agent_config=None,
                     ai_policy=None,
                     auto_approve_format_ids=["display_300x250_image", "display_728x90_image", "video_standard_30s"],
@@ -462,6 +478,9 @@ def seed_storyboard_tenant() -> str:
 
 
 if __name__ == "__main__":
+    from src.core.config import load_settings
+
+    load_settings()
     try:
         seed_storyboard_tenant()
     except Exception as e:

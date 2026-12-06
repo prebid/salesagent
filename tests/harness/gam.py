@@ -16,7 +16,7 @@ be made into declares that, with its own reason.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from googleads.ad_manager import AdManagerClient as _AD_MANAGER_CLIENT
@@ -25,7 +25,6 @@ from src.core.security.outbound_http import send as _send
 from tests.harness._realize import E2EUnsupportedSetup, e2e_unsupported, realize_e2e
 from tests.helpers.gam_client import (
     GAM_REPORT_DOWNLOAD_TARGET,
-    STAND_IN_NETWORK_TIME_ZONE,
     serve_gam_report,
     stub_gam_client,
 )
@@ -81,10 +80,12 @@ def _sell_through_the_configured_network(
     *,
     advertiser_id: str,
     products: Iterable[Any],
-    trafficker_id: str = DEFAULT_GAM_TRAFFICKER_ID,
+    trafficker_id: str | None = DEFAULT_GAM_TRAFFICKER_ID,
     ad_unit_id: str = DEFAULT_GAM_AD_UNIT_ID,
     network_time_zone: str | None = None,
     network_fault: str | None = None,
+    current_user_id: str | None = None,
+    current_user_fault: str | None = None,
     implementation_config: Mapping[str, Any] | None = None,
     product_formats: Mapping[str, Any] | None = None,
 ) -> None:
@@ -104,6 +105,8 @@ def _sell_through_the_configured_network(
         )
     if network_fault is not None:
         raise E2EUnsupportedSetup("a real network answers getCurrentNetwork as it does: a refusal cannot be injected")
+    if current_user_fault is not None:
+        raise E2EUnsupportedSetup("a real network answers getCurrentUser as it does: a refusal cannot be injected")
     from src.core.config import ToolingSettings
     from tests.harness.gam_network import NO_GAM_NETWORK, ConfiguredGamNetwork
 
@@ -114,7 +117,9 @@ def _sell_through_the_configured_network(
     self._gam_network = gam
     self._guard("gam network: archive the scenario's orders", gam.archive)
     gam.name(network.advertiser_id, advertiser_id)
-    gam.name(gam.trafficker_id, trafficker_id)
+    scenario_user_id = current_user_id or trafficker_id
+    if scenario_user_id is not None:
+        gam.name(gam.trafficker_id, scenario_user_id)
     gam.name(network.ad_unit_ids[0], ad_unit_id)
     self._become_gam_seller(
         advertiser_id=network.advertiser_id,
@@ -158,6 +163,87 @@ def _book_on_the_configured_network(
 def _hold_on_the_configured_network(self: Any, gam_id: str, image_url: str) -> str:
     """``hold_gam_creative`` on e2e: the creative is created on the configured network, named under *gam_id*."""
     return self._configured_network().hold_creative(creative_id=gam_id, image_url=image_url)
+
+
+#: The buyer's bundle host on e2e: a tls-proxy alias ``publisher-origin`` serves (see
+#: ``tests/harness/publisher_authorization.py``). Bundles live under ``/bundles/<key>/``, a
+#: path no adagents.json shares.
+_BUNDLE_HOST = "pub-psatest.com"
+
+
+def _serve_from_a_loopback_origin(self: Any, bundle: bytes | None, on_fetch: Callable[[], None] | None) -> str:
+    """``serve_html5_bundle`` in this process: a loopback origin over TLS serves *bundle*'s bytes as the zip.
+
+    With no *bundle* the host does not answer: it closes every connection before a status line.
+    Bytes that are no zip archive (an HTML page) are answered 200 all the same. *on_fetch* runs
+    on the origin's thread when the seller's fetch arrives, before it is answered.
+    """
+    from tests.helpers.tls_material import start_tls_origin
+
+    self._reach_the_bundle_host()
+    origin = start_tls_origin(self._guard, "html5 bundle origin")
+    origin.on_request = on_fetch
+    if bundle is None:
+        origin.close_without_responding()
+    else:
+        origin.respond_with(200, body=bundle, content_type="application/zip")
+    url = f"{origin.base_url}/bundle.zip"
+    return _remember_bundle_expiry(self, url, origin.close_without_responding)
+
+
+def _serve_from_the_publisher_origin(
+    self: Any, bundle: bytes | None, on_fetch: Callable[[], None] | None = None
+) -> str:
+    """``serve_html5_bundle`` on e2e: the bundle is a file ``publisher-origin`` serves, at a per-scenario path.
+
+    ``publisher-origin`` serves a dialer only the files written under that dialer's address,
+    and two processes fetch the bundle: the live server, on create, and this process, on a
+    seller's approval it runs itself. So the file is written under both addresses, whatever its
+    bytes: an HTML page written there is answered 200 like a zip. With no *bundle* nothing is
+    written, and the path answers 404 (``publisher_authorization.py``): the seller fetches no
+    bundle there either.
+
+    ``publisher-origin`` runs nothing when a file is fetched, so a bundle with *on_fetch* is
+    served from this process's loopback origin instead. Only a fetch this process makes, the
+    seller's approval, reaches it; the live server's fetch on create does not, and its scenario
+    then sees no *on_fetch* run.
+    """
+    import shutil
+    import socket
+    import uuid
+
+    from tests.harness._base import PUBLISHER_FILES_DIR
+
+    if on_fetch is not None:
+        return _serve_from_a_loopback_origin(self, bundle, on_fetch)
+    self._reach_the_bundle_host()
+    key = uuid.uuid4().hex
+    runner_files = PUBLISHER_FILES_DIR / socket.gethostbyname(socket.gethostname())
+    if bundle is not None:
+        for files in (self._registered_server_files(), runner_files):
+            bundle_file = files / _BUNDLE_HOST / "bundles" / key / "bundle.zip"
+            bundle_file.parent.mkdir(parents=True, exist_ok=True)
+            bundle_file.write_bytes(bundle)
+    self._guard("html5 bundle at this runner's address", lambda: shutil.rmtree(runner_files, ignore_errors=True))
+
+    def expire() -> None:
+        for files in (self._registered_server_files(), runner_files):
+            (files / _BUNDLE_HOST / "bundles" / key / "bundle.zip").unlink(missing_ok=True)
+
+    return _remember_bundle_expiry(self, f"https://{_BUNDLE_HOST}/bundles/{key}/bundle.zip", expire)
+
+
+def _remember_bundle_expiry(self: Any, url: str, expire: Callable[[], None]) -> str:
+    """Keep the buyer origin's expiry action on the scenario's own env."""
+    if not hasattr(self, "_bundle_expirations"):
+        self._bundle_expirations = {}
+    self._bundle_expirations[url] = expire
+    return url
+
+
+def _a_network_asset_is_held(self: Any, asset: Mapping[str, Any], bundle: bytes) -> bool:
+    """``gam_asset_is_the_bundle`` on e2e: GAM holds the asset, by its reference. It does not read the bytes back."""
+    return asset.get("assetId") is not None
 
 
 def _read_a_line_item_on_the_configured_network(self: Any, line_item_id: str) -> Mapping[str, Any]:
@@ -206,6 +292,7 @@ class GamSellerMixin:
         mock: dict[str, MagicMock]
         _tenant_id: str
         _session: Any
+        _bundle_expirations: dict[str, Callable[[], None]]
         is_e2e: bool
 
         def setup_default_data(self, **tenant_kwargs: Any) -> tuple[Any, Any]: ...
@@ -271,10 +358,12 @@ class GamSellerMixin:
         *,
         advertiser_id: str,
         products: Iterable[Any],
-        trafficker_id: str = DEFAULT_GAM_TRAFFICKER_ID,
+        trafficker_id: str | None = DEFAULT_GAM_TRAFFICKER_ID,
         ad_unit_id: str = DEFAULT_GAM_AD_UNIT_ID,
         network_time_zone: str | None = None,
         network_fault: str | None = None,
+        current_user_id: str | None = None,
+        current_user_fault: str | None = None,
         implementation_config: Mapping[str, Any] | None = None,
         product_formats: Mapping[str, Any] | None = None,
     ) -> None:
@@ -291,9 +380,14 @@ class GamSellerMixin:
         answers through the stand-in client, and does not combine with the Givens that
         configure the ``MagicMock`` adapter.
 
+        A ``trafficker_id`` of ``None`` is a seller that configured no trafficker: the adapter
+        takes the GAM user it signs in as.
+
         ``network_time_zone`` is the GAM network's own zone (``Network.timeZone``), and
-        ``network_fault`` the ``ApiError`` reason with which the network refuses to name it
-        (``stub_gam_client``). Given either, they replace the default stand-in network that
+        ``network_fault`` the ``ApiError`` reason with which the network refuses to name it;
+        ``current_user_id`` is the GAM user the seller signs in as, and ``current_user_fault``
+        the reason with which the network refuses to name that user (``stub_gam_client``).
+        Given any of them, they replace the default stand-in network that
         ``_configure_gam_client`` built, through ``_configure_gam_client``, so the replacement
         also serves the finished, empty report; a report the scenario states comes after this
         method. Omitted, the default network (``STAND_IN_NETWORK_TIME_ZONE``) stays. Either way
@@ -309,10 +403,18 @@ class GamSellerMixin:
         ``format_options`` as ``core/product.json`` names them; an arm it leaves out is none.
         Omitted, every product sells ``display_300x250_image``.
         """
-        if network_time_zone is not None or network_fault is not None:
-            self._configure_gam_client(
-                network_time_zone=network_time_zone or STAND_IN_NETWORK_TIME_ZONE, network_fault=network_fault
+        network_answers = {
+            name: answer
+            for name, answer in (
+                ("network_time_zone", network_time_zone),
+                ("network_fault", network_fault),
+                ("current_user_id", current_user_id),
+                ("current_user_fault", current_user_fault),
             )
+            if answer is not None
+        }
+        if network_answers:
+            self._configure_gam_client(**network_answers)
         self._become_gam_seller(
             advertiser_id=advertiser_id,
             ad_unit_id=ad_unit_id,
@@ -582,6 +684,59 @@ class GamSellerMixin:
 
         line_items = self.mock["gam_client"].return_value.GetService("LineItemService")
         line_items.getLineItemsByStatement.side_effect = gam_fault(reason)
+
+    def _reach_the_bundle_host(self) -> None:
+        """This process may fetch the buyer's bundle host: it trusts the shared test CA and opens the private-range hatch.
+
+        The seller fetches a bundle through the egress seam, and the bundle host is a private
+        address on a test certificate. Both released with the env.
+        """
+        from unittest.mock import patch
+
+        from src.core.config import get_settings
+        from tests.helpers.tls_material import trust_test_ca
+
+        trust_test_ca(self._guard)
+        hatch = patch.object(get_settings().limits, "adcp_outbound_allow_private", True)
+        hatch.start()
+        self._guard("html5 bundle egress hatch", hatch.stop)
+
+    @realize_e2e(_serve_from_the_publisher_origin)
+    def serve_html5_bundle(self, bundle: bytes | None, on_fetch: Callable[[], None] | None = None) -> str:
+        """Serve *bundle* from the buyer's bundle host, which the seller fetches it from; return its URL.
+
+        In this process the host is a loopback origin (:func:`_serve_from_a_loopback_origin`).
+        *on_fetch* runs while the seller's fetch waits on the host.
+        """
+        return _serve_from_a_loopback_origin(self, bundle, on_fetch)
+
+    def expire_html5_bundle(self, url: str) -> None:
+        """The buyer's original bundle URL stops serving its bytes, without revising the creative."""
+        self._bundle_expirations[url]()
+
+    def commit_buyer_revision(self, creative_id: str, principal_id: str) -> None:
+        """Commit what the buyer's revision of *creative_id* commits: the row back under review, its revision stamped.
+
+        A content-bearing resync stamps ``updated_at`` and returns the creative to
+        ``pending_review`` (``_update_existing_creative``: "an accepted content-bearing
+        unversioned update enters the ordinary review lifecycle"). Committed in a unit of its
+        own, as the buyer's sync is, on whichever thread calls this.
+        """
+        from datetime import UTC, datetime
+
+        from src.core.database.repositories.uow import AdminCreativeUoW
+
+        with AdminCreativeUoW(self._tenant_id) as uow:
+            assert uow.creatives is not None
+            creative = uow.creatives.get_by_id(creative_id, principal_id)
+            assert creative is not None, f"creative {creative_id} is not stored for principal {principal_id}"
+            creative.status = "pending_review"
+            creative.updated_at = datetime.now(UTC)
+
+    @realize_e2e(_a_network_asset_is_held)
+    def gam_asset_is_the_bundle(self, asset: Mapping[str, Any], bundle: bytes) -> bool:
+        """Whether GAM's *asset* of a creative is *bundle*: the stand-in holds the bytes the seller sent."""
+        return asset.get("assetByteArray") == bundle
 
     @realize_e2e(_read_back_what_the_network_holds)
     def gam_objects_sent(self, service: str, method: str) -> list[Any]:

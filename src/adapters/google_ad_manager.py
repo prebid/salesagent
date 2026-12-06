@@ -49,6 +49,7 @@ from src.adapters.gam.managers.orders import (
     NON_GUARANTEED_LINE_ITEM_TYPES,
 )
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
+from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_exception
 from src.adapters.gam_data_freshness import GAMDataFreshnessValidator
 from src.adapters.gam_implementation_config_schema import CustomTargeting
 from src.core.audit_logger import AuditLogger
@@ -100,6 +101,7 @@ class GoogleAdManager(AdServerAdapter):
     capabilities = AdapterCapabilities(
         supports_realtime_reporting=True,  # Snapshots via cached GAM line item stats
         supports_creative_trafficking=True,
+        uploads_html5_bundles=True,  # Html5Creative.html5Asset.assetByteArray
     )
 
     # GAM supports display, olv (online video), and social advertising
@@ -189,18 +191,6 @@ class GoogleAdManager(AdServerAdapter):
         # Legacy client property for backward compatibility
         self.client = self.client_manager.get_client()
 
-        # Auto-detect trafficker_id if not provided
-        if not self.trafficker_id:
-            try:
-                user_service = self.client.GetService("UserService")
-                current_user = user_service.getCurrentUser()
-                self.trafficker_id = str(current_user["id"])
-                logger.info(
-                    f"Auto-detected trafficker_id: {self.trafficker_id} ({current_user.get('name', 'Unknown')})"
-                )
-            except Exception as e:
-                logger.warning(f"Could not auto-detect trafficker_id: {e}")
-
         # Initialize manager components with pre-loaded config
         self.targeting_manager = GAMTargetingManager(
             self.tenant_id, gam_client=self.client, targeting_config=self._targeting_config
@@ -224,6 +214,24 @@ class GoogleAdManager(AdServerAdapter):
             self.client_manager, self.inventory_manager, self.orders_manager, self.tenant_id
         )
         self.workflow_manager = GAMWorkflowManager(self.tenant_id, principal, audit_logger, self.log)
+
+    def _ensure_trafficker_id(self) -> None:
+        """Take the GAM user the adapter signs in as for trafficker_id, when the tenant configured none.
+
+        Asked when an order operation first needs it, not in ``__init__``: the adapter is also
+        built for inventory sync and queries, which need no trafficker. A refused lookup raises
+        the fault's own classification (a quota fault is RATE_LIMITED), never a missing-config
+        error.
+        """
+        if self.trafficker_id:
+            return
+        try:
+            current_user = self.client.GetService("UserService").getCurrentUser()
+        except GAM_CALL_ERRORS as fault:
+            raise map_gam_exception(fault) from fault
+        # A zeep User reads by item; it has no ``.get``.
+        self.trafficker_id = self.orders_manager.trafficker_id = str(current_user["id"])
+        logger.info(f"Auto-detected trafficker_id: {self.trafficker_id} ({current_user['name']})")
 
     # Legacy methods for backward compatibility - delegated to managers
     def _init_client(self):
@@ -443,6 +451,7 @@ class GoogleAdManager(AdServerAdapter):
                 )
 
         # Validate that advertiser_id and trafficker_id are configured
+        self._ensure_trafficker_id()
         if not self.advertiser_id or not self.trafficker_id:
             error_msg = "GAM adapter is not fully configured for order creation. Missing required configuration: "
             missing = []
@@ -819,6 +828,7 @@ class GoogleAdManager(AdServerAdapter):
 
     def archive_order(self, order_id: str) -> bool:
         """Archive a GAM order for cleanup purposes (delegated to orders manager)."""
+        self._ensure_trafficker_id()
         if not self.advertiser_id or not self.trafficker_id:
             self.log(
                 "[red]Error: GAM adapter not configured for order operations (missing advertiser_id or trafficker_id)[/red]"
@@ -1572,21 +1582,21 @@ class GoogleAdManager(AdServerAdapter):
         return self.inventory_manager.validate_inventory_access(ad_unit_ids)
 
     # Sync management methods - delegated to sync manager
-    def sync_inventory(self, db_session, force=False, custom_targeting_limit=1000):
+    def sync_inventory(self, force=False, custom_targeting_limit=1000):
         """Synchronize inventory data from GAM (delegated to sync manager)."""
-        return self.sync_manager.sync_inventory(db_session, force, custom_targeting_limit)
+        return self.sync_manager.sync_inventory(force, custom_targeting_limit)
 
-    def sync_orders(self, db_session, force=False):
+    def sync_orders(self, force=False):
         """Synchronize orders data from GAM (delegated to sync manager)."""
-        return self.sync_manager.sync_orders(db_session, force)
+        return self.sync_manager.sync_orders(force)
 
-    def sync_full(self, db_session, force=False, custom_targeting_limit=1000):
+    def sync_full(self, force=False, custom_targeting_limit=1000):
         """Perform full synchronization (delegated to sync manager)."""
-        return self.sync_manager.sync_full(db_session, force, custom_targeting_limit)
+        return self.sync_manager.sync_full(force, custom_targeting_limit)
 
-    def sync_selective(self, db_session, sync_types, custom_targeting_limit=1000, audience_segment_limit=None):
+    def sync_selective(self, sync_types, custom_targeting_limit=1000, audience_segment_limit=None):
         """Perform selective synchronization (delegated to sync manager)."""
-        return self.sync_manager.sync_selective(db_session, sync_types, custom_targeting_limit, audience_segment_limit)
+        return self.sync_manager.sync_selective(sync_types, custom_targeting_limit, audience_segment_limit)
 
     def get_sync_status(self, db_session, sync_id):
         """Get sync status (delegated to sync manager)."""
