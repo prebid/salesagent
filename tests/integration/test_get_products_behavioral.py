@@ -35,6 +35,7 @@ from tests.factories import (
 )
 from tests.harness._identity import make_identity
 from tests.harness.product import ProductEnv
+from tests.helpers.pricing_assertions import assert_anonymous_pricing
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -698,8 +699,8 @@ class TestPricingSuppressionPipelineLevel:
     """
 
     @pytest.mark.asyncio
-    async def test_anonymous_principal_gets_empty_pricing(self, integration_db):
-        """Anonymous user at pipeline level gets pricing_options=[]."""
+    async def test_anonymous_principal_gets_redacted_pricing(self, integration_db):
+        """Anonymous products retain valid pricing metadata without price values."""
         with ProductEnv(tenant_id="anon-price", principal_id=None) as env:
             tenant = TenantFactory(
                 tenant_id="anon-price",
@@ -714,7 +715,7 @@ class TestPricingSuppressionPipelineLevel:
             response = await env.call_impl(brief="Athletic footwear")
 
         assert len(response.products) == 1
-        assert response.products[0].pricing_options == []
+        assert_anonymous_pricing(response)
 
     @pytest.mark.asyncio
     async def test_authenticated_principal_retains_pricing(self, integration_db):
