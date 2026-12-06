@@ -85,14 +85,23 @@ Feature: BR-UC-001 Discover Available Inventory
   Scenario: Anonymous discovery - pricing suppressed
     Given the Buyer has no authentication credentials
     And the tenant brand_manifest_policy is "public"
+    And the catalog also contains a product restricted to an authenticated buyer
+    And the catalog also contains a product with only CPA pricing
     When the Buyer Agent sends a get_products request with:
     | field        | value                           |
     | buying_mode  | brief                           |
     | brief        | Looking for display ad inventory |
-    Then the response status should be "completed"
-    And the response should contain "products" array
-    And every product should have pricing_options as an empty array
+    Then the discovery result should be products prod_a_banner
+    And every product should have pricing options without price values
     And no products with allowed_principal_ids restrictions should be visible
+    # LOCAL CORRECTION (mirror upstream in adcp-req): get_products.mdx's Authentication
+    # Behavior says "no pricing" for anonymous callers, but core/product.json requires
+    # at least one option. Retain required option metadata and omit commercial values.
+    # CPA requires fixed_price; a CPA-only product cannot be announced without pricing.
+    # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/get_products.mdx section="Authentication Behavior"
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/product.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/pricing-options/cpm-option.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/pricing-options/cpa-option.json
     # POST-S1: Buyer knows what unrestricted inventory is available
     # POST-S4: Only unrestricted products visible
     # POST-S5: Status is completed
@@ -437,11 +446,9 @@ Feature: BR-UC-001 Discover Available Inventory
   Scenario: BR-RULE-001 INV-1 violated - require_auth policy with unauthenticated caller
     Given the tenant brand_manifest_policy is "require_auth"
     And the Buyer has no authentication credentials
-    When the Buyer Agent sends a get_products request
-    Then the operation should fail
-    And the error code should be "AUTH_MISSING"
-    And the error should indicate authentication is required
-    And the error should include "suggestion" field
+    When the Buyer Agent sends a valid get_products request
+    Then the discovery result should be error AUTH_MISSING
+    And the error recovery should be "correctable"
     # INV-1 violated: policy is require_auth and request is unauthenticated
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
@@ -460,19 +467,21 @@ Feature: BR-UC-001 Discover Available Inventory
     Given the tenant brand_manifest_policy is "require_brand"
     And the Buyer is authenticated with a valid principal_id
     And the request does NOT include a brand field
-    When the Buyer Agent sends a get_products request
-    Then the operation should fail
-    And the error code should be "VALIDATION_ERROR"
-    And the error should indicate brand is required
-    And the error should include "suggestion" field
+    When the Buyer Agent sends a valid get_products request
+    Then the discovery result should be error PERMISSION_DENIED
+    And the error recovery should be "correctable"
     # INV-2 violated: policy is require_brand and no brand provided
+    # LOCAL CORRECTION (mirror upstream in adcp-req): this seller's brand access policy
+    # is implementation-only; refusal is PERMISSION_DENIED, not a schema validation error.
+    # Grade the code and recovery on the wire, rather than the error's message text.
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-001-3 @invariant @BR-RULE-001 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-001 INV-3 holds - public policy allows any caller
     Given the tenant brand_manifest_policy is "public"
     And the Buyer has no authentication credentials
-    When the Buyer Agent sends a get_products request
+    When the Buyer Agent sends a valid get_products request
     Then the request should proceed to product discovery
     # INV-3 holds: policy is public, request proceeds regardless
 
@@ -966,15 +975,27 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
-    # LOCAL CORRECTION (mirror upstream in adcp-req): a request without buying_mode
-    # cannot be distinguished from a pre-v3 request. Per #2710 D1 and the pin's
-    # SHOULD default to 'brief', missing mode succeeds and is not a required-field error.
+    # LOCAL CORRECTION (mirror upstream in adcp-req): "request proceeds to <mode> pipeline"
+    # named a routing no wire shows, and the error rows graded message text. A mode sent
+    # with its companions is "success"; a companion the mode requires and lacks, or rules
+    # out and carries, is INVALID_REQUEST naming that companion (get-products-request.json
+    # field descriptions, enums/error-code.json); refine=[] breaks refine's minItems.
+
+    # LOCAL CORRECTION (mirror upstream in adcp-req): pre_v3_default is "success" and the
+    # missing_buying_mode row is dropped; and refine_mode, a well-formed refine request,
+    # is refused: refine is refused UNSUPPORTED_FEATURE naming
+    # buying_mode: this seller declares no media_buy.buying_modes, so it does not offer
+    # refine (#2710 D2). enums/error-code.json: UNSUPPORTED_FEATURE, "check
+    # get_adcp_capabilities and remove unsupported fields".
+    # The missing_buying_mode row's reason: a request without buying_mode cannot be told apart from a pre-v3 one (this seller
+    # serves major 3 only, so a client that declares major 2 is refused VERSION_UNSUPPORTED),
+    # and the pin says such a request SHOULD default to 'brief'. This seller does (#2710 D1).
 
     Examples: Valid partitions
       | partition         | outcome                          |
-      | brief_mode        | request proceeds to brief pipeline |
-      | wholesale_mode    | request proceeds to wholesale pipeline |
-      | refine_mode       | request proceeds to refine pipeline |
+      | brief_mode        | success                          |
+      | wholesale_mode    | success                          |
+      | refine_mode       | error UNSUPPORTED_FEATURE on buying_mode with suggestion |
       | pre_v3_default    | success                          |
 
     Examples: Invalid partitions
@@ -982,34 +1003,35 @@ Feature: BR-UC-001 Discover Available Inventory
       # LOCAL CORRECTION (mirror upstream in adcp-req): a mode outside the pinned enum is a
       # schema violation, INVALID_REQUEST naming buying_mode; the row graded message text.
       | unknown_value                | error INVALID_REQUEST on buying_mode with suggestion |
-      | brief_mode_missing_brief     | error: brief required for brief mode           |
-      | brief_mode_with_refine       | error: refine prohibited for brief mode        |
-      | wholesale_with_brief         | error: brief prohibited for wholesale mode     |
-      | wholesale_with_refine        | error: refine prohibited for wholesale mode    |
-      | refine_mode_missing_refine   | error: refine required for refine mode         |
-      | refine_mode_empty_refine     | error: refine array must have >= 1 entry       |
-      | refine_mode_with_brief       | error: brief prohibited for refine mode        |
+      | brief_mode_missing_brief     | error INVALID_REQUEST on brief with suggestion |
+      | brief_mode_with_refine       | error INVALID_REQUEST on refine with suggestion |
+      | wholesale_with_brief         | error INVALID_REQUEST on brief with suggestion |
+      | wholesale_with_refine        | error INVALID_REQUEST on refine with suggestion |
+      | refine_mode_missing_refine   | error INVALID_REQUEST on refine with suggestion |
+      | refine_mode_empty_refine     | error INVALID_REQUEST on refine with suggestion |
+      | refine_mode_with_brief       | error INVALID_REQUEST on brief with suggestion |
 
   @T-UC-001-partition-brand-policy @partition @brand_manifest_policy @analysis-2026-03-09 @schema-v3.1
   Scenario Outline: brand_manifest_policy partition validation - <partition>
-    Given the tenant brand_manifest_policy is configured
-    When the Buyer Agent sends a get_products request under <partition> conditions
-    Then the result should be <outcome>
-    # ----------------------------------------------------------
-    # brief_policy partitions
-    # ----------------------------------------------------------
-    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
+    Given the tenant brand_manifest_policy is "<policy>"
+    And the Buyer <authentication>
+    And the request <brand>
+    When the Buyer Agent sends a valid get_products request
+    Then the discovery result should be <outcome>
+    # LOCAL CORRECTION (mirror upstream in adcp-req): declare each row's actual policy,
+    # credentials and brand presence, then grade product IDs or a wire refusal. The policy
+    # names are seller configuration, not fields of the AdCP request. AUTH_MISSING is the
+    # missing-credential refusal; require_brand is this seller's PERMISSION_DENIED gate.
+    # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/get_products.mdx section="Authentication Behavior"
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json
 
-    Examples: Valid partitions
-      | partition                      | outcome                                  |
-      | public_policy                  | request proceeds (no restrictions)       |
-      | require_auth_authenticated     | request proceeds (auth satisfied)        |
-      | require_brand_with_brand       | request proceeds (brand satisfied)       |
-
-    Examples: Invalid partitions
-      | partition                      | outcome                                  |
-      | require_auth_anonymous         | error: authentication required            |
-      | require_brand_no_brand         | error: brand required by policy           |
+    Examples:
+      | partition                  | policy        | authentication                             | brand                                  | outcome                 |
+      | public_policy              | public        | has no authentication credentials          | does NOT include a brand field         | products prod_a_banner  |
+      | require_auth_authenticated | require_auth  | is authenticated with a valid principal_id | does NOT include a brand field         | products prod_a_banner  |
+      | require_brand_with_brand   | require_brand | is authenticated with a valid principal_id | includes brand {"domain": "acme.com"}   | products prod_a_banner  |
+      | require_auth_anonymous     | require_auth  | has no authentication credentials          | does NOT include a brand field         | error AUTH_MISSING      |
+      | require_brand_no_brand     | require_brand | is authenticated with a valid principal_id | does NOT include a brand field         | error PERMISSION_DENIED |
 
   @T-UC-001-partition-brief-policy @partition @brief_policy @analysis-2026-05-25 @schema-v3.1
   Scenario Outline: brief_policy partition validation - <partition>
@@ -1320,40 +1342,36 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
-    # LOCAL CORRECTION (mirror upstream in adcp-req): a request without buying_mode
-    # cannot be distinguished from a pre-v3 request. Per #2710 D1 and the pin's
-    # SHOULD default to 'brief', missing mode succeeds and is not a required-field error.
+    # LOCAL CORRECTION (mirror upstream in adcp-req): "valid" / "invalid" named no wire fact.
+    # A mode with its companions is "success"; a broken companion rule is INVALID_REQUEST
+    # naming the companion (get-products-request.json field descriptions, refine minItems).
+    # A well-formed refine request is refused: refine is refused UNSUPPORTED_FEATURE naming
+    # buying_mode: this seller declares no media_buy.buying_modes, so it does not offer
+    # refine (#2710 D2). enums/error-code.json: UNSUPPORTED_FEATURE, "check
+    # get_adcp_capabilities and remove unsupported fields".
+    # The "buying_mode absent, v3 client" row is dropped: a request without buying_mode cannot be told apart from a pre-v3 one (this seller
+    # serves major 3 only, so a client that declares major 2 is refused VERSION_UNSUPPORTED),
+    # and the pin says such a request SHOULD default to 'brief'. This seller does (#2710 D1).
 
     Examples: Boundary values
       | boundary_point                                                            | outcome   |
-      | buying_mode='brief' with brief present (valid brief mode)                 | valid     |
-      | buying_mode='wholesale' with no brief, no refine (valid wholesale mode)   | valid     |
-      | buying_mode='refine' with refine=[1 entry] (valid refine mode, minItems boundary) | valid |
+      | buying_mode='brief' with brief present (valid brief mode)                 | success |
+      | buying_mode='wholesale' with no brief, no refine (valid wholesale mode)   | success |
+      | buying_mode='refine' with refine=[1 entry] (valid refine mode, minItems boundary) | error UNSUPPORTED_FEATURE on buying_mode with suggestion |
+      # LOCALLY-ADDED: refinement is unsupported even without brief, brand or filters.
+      # AdCP 3.2.7 enums/error-code.json: UNSUPPORTED_FEATURE; no storyboard grades this refusal.
+      | buying_mode='refine' without brief, brand or filters                     | error UNSUPPORTED_FEATURE on buying_mode with suggestion |
       | buying_mode absent, pre-v3 client (defaulted to brief)                    | success   |
       # LOCAL CORRECTION (mirror upstream in adcp-req): "invalid" named no wire fact; a mode
       # outside the pinned enum is INVALID_REQUEST naming buying_mode.
       | buying_mode='auction' (unknown enum value)                                | error INVALID_REQUEST on buying_mode with suggestion |
-      | buying_mode='brief', brief absent (required companion missing)            | invalid   |
-      | buying_mode='brief', refine present (prohibited companion present)        | invalid   |
-      | buying_mode='wholesale', brief present (prohibited companion present)     | invalid   |
-      | buying_mode='wholesale', refine present (prohibited companion present)    | invalid   |
-      | buying_mode='refine', refine absent (required companion missing)          | invalid   |
-      | buying_mode='refine', refine=[] (minItems:1 boundary violation)           | invalid   |
-      | buying_mode='refine', brief present (prohibited companion present)        | invalid   |
-
-  @T-UC-001-buying-mode-enum @invariant @BR-RULE-079 @error
-  Scenario: buying_mode outside the pinned enum is refused
-    Given the Buyer is authenticated with a valid principal_id
-    When the Buyer Agent sends a get_products request with buying_mode=auction, brief present
-    Then the operation should fail with error code "INVALID_REQUEST"
-    And the response error field is buying_mode
-    And the error should include "suggestion" field
-    # LOCALLY-ADDED beside the generated buying_mode partition and boundary outlines, which
-    # carry the same case as one row each but cannot be bound until their other rows have
-    # behaviour (#2710). get-products-request.json at v3.2.7 types buying_mode as the enum
-    # brief / wholesale / refine, so any other value "violates schema constraints":
-    # INVALID_REQUEST (enums/error-code.json), naming the field.
-    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json pointer=/properties/buying_mode
+      | buying_mode='brief', brief absent (required companion missing)            | error INVALID_REQUEST on brief with suggestion |
+      | buying_mode='brief', refine present (prohibited companion present)        | error INVALID_REQUEST on refine with suggestion |
+      | buying_mode='wholesale', brief present (prohibited companion present)     | error INVALID_REQUEST on brief with suggestion |
+      | buying_mode='wholesale', refine present (prohibited companion present)    | error INVALID_REQUEST on refine with suggestion |
+      | buying_mode='refine', refine absent (required companion missing)          | error INVALID_REQUEST on refine with suggestion |
+      | buying_mode='refine', refine=[] (minItems:1 boundary violation)           | error INVALID_REQUEST on refine with suggestion |
+      | buying_mode='refine', brief present (prohibited companion present)        | error INVALID_REQUEST on brief with suggestion |
 
   @T-UC-001-boundary-brand-policy @boundary @brand_manifest_policy @analysis-2026-03-09 @schema-v3.1
   Scenario Outline: brand_manifest_policy boundary validation - <boundary_point>

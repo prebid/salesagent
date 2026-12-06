@@ -74,6 +74,7 @@ from tests.factories.principal import plaintext_token_for
 from tests.harness._base import INVALID_TOKEN, IntegrationEnv
 from tests.helpers.credentials import credential_headers
 from tests.helpers.envelope_assertions import raises_adcp
+from tests.helpers.pricing_assertions import assert_anonymous_pricing
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -915,7 +916,7 @@ class TestAnonymousDiscovery:
 
     @pytest.mark.asyncio
     async def test_anonymous_public_policy_returns_products_without_pricing(self, uc001_products):
-        """Anonymous request with public policy returns products with empty pricing.
+        """Anonymous public discovery returns products with price values suppressed.
 
         Covers: UC-001-ALT-ANONYMOUS-DISCOVERY-01
         """
@@ -926,9 +927,7 @@ class TestAnonymousDiscovery:
             tenant_overrides={"brand_manifest_policy": "public"},
         )
         assert len(result.products) > 0
-        # Pricing should be suppressed for anonymous users
-        for product in result.products:
-            assert product.pricing_options == [] or len(product.pricing_options) == 0
+        assert_anonymous_pricing(result)
 
     @pytest.mark.asyncio
     async def test_anonymous_principal_id_is_null(self, uc001_products):
@@ -958,13 +957,11 @@ class TestAnonymousDiscovery:
             brand={"domain": "example.com"},
             tenant_overrides={"brand_manifest_policy": "public"},
         )
-        # Pricing is empty for anonymous, so no annotation to check
-        for product in result.products:
-            assert len(product.pricing_options) == 0
+        assert_anonymous_pricing(result)
 
     @pytest.mark.asyncio
-    async def test_anonymous_with_brief_ranking_still_applied(self, uc001_products):
-        """Anonymous with brief still gets ranking applied (pricing still suppressed).
+    async def test_anonymous_with_brief_has_redacted_pricing(self, uc001_products):
+        """Anonymous requests with a brief retain price-free option metadata.
 
         Covers: UC-001-ALT-ANONYMOUS-DISCOVERY-08
         """
@@ -975,13 +972,11 @@ class TestAnonymousDiscovery:
             tenant_overrides={"brand_manifest_policy": "public"},
         )
         assert result is not None
-        # Pricing still suppressed
-        for product in result.products:
-            assert len(product.pricing_options) == 0
+        assert_anonymous_pricing(result)
 
     @pytest.mark.asyncio
-    async def test_anonymous_proposals_pricing_suppressed(self, uc001_products):
-        """Anonymous proposals have pricing data suppressed.
+    async def test_anonymous_campaign_discovery_pricing_suppressed(self, uc001_products):
+        """Anonymous campaign discovery has pricing values suppressed.
 
         Covers: UC-001-ALT-ANONYMOUS-DISCOVERY-09
         """
@@ -991,8 +986,7 @@ class TestAnonymousDiscovery:
             brand={"domain": "example.com"},
             tenant_overrides={"brand_manifest_policy": "public"},
         )
-        for product in result.products:
-            assert len(product.pricing_options) == 0
+        assert_anonymous_pricing(result)
 
     @pytest.mark.asyncio
     async def test_anonymous_require_auth_rejected(self, uc001_products):
