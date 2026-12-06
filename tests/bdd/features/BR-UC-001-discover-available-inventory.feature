@@ -85,14 +85,23 @@ Feature: BR-UC-001 Discover Available Inventory
   Scenario: Anonymous discovery - pricing suppressed
     Given the Buyer has no authentication credentials
     And the tenant brand_manifest_policy is "public"
+    And the catalog also contains a product restricted to an authenticated buyer
+    And the catalog also contains a product with only CPA pricing
     When the Buyer Agent sends a get_products request with:
     | field        | value                           |
     | buying_mode  | brief                           |
     | brief        | Looking for display ad inventory |
-    Then the response status should be "completed"
-    And the response should contain "products" array
-    And every product should have pricing_options as an empty array
+    Then the discovery result should be products prod_a_banner
+    And every product should have pricing options without price values
     And no products with allowed_principal_ids restrictions should be visible
+    # LOCAL CORRECTION (mirror upstream in adcp-req): get_products.mdx's Authentication
+    # Behavior says "no pricing" for anonymous callers, but core/product.json requires
+    # at least one option. Retain required option metadata and omit commercial values.
+    # CPA requires fixed_price; a CPA-only product cannot be announced without pricing.
+    # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/get_products.mdx section="Authentication Behavior"
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/product.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/pricing-options/cpm-option.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/pricing-options/cpa-option.json
     # POST-S1: Buyer knows what unrestricted inventory is available
     # POST-S4: Only unrestricted products visible
     # POST-S5: Status is completed
@@ -437,11 +446,9 @@ Feature: BR-UC-001 Discover Available Inventory
   Scenario: BR-RULE-001 INV-1 violated - require_auth policy with unauthenticated caller
     Given the tenant brand_manifest_policy is "require_auth"
     And the Buyer has no authentication credentials
-    When the Buyer Agent sends a get_products request
-    Then the operation should fail
-    And the error code should be "AUTH_MISSING"
-    And the error should indicate authentication is required
-    And the error should include "suggestion" field
+    When the Buyer Agent sends a valid get_products request
+    Then the discovery result should be error AUTH_MISSING
+    And the error recovery should be "correctable"
     # INV-1 violated: policy is require_auth and request is unauthenticated
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
@@ -460,19 +467,21 @@ Feature: BR-UC-001 Discover Available Inventory
     Given the tenant brand_manifest_policy is "require_brand"
     And the Buyer is authenticated with a valid principal_id
     And the request does NOT include a brand field
-    When the Buyer Agent sends a get_products request
-    Then the operation should fail
-    And the error code should be "VALIDATION_ERROR"
-    And the error should indicate brand is required
-    And the error should include "suggestion" field
+    When the Buyer Agent sends a valid get_products request
+    Then the discovery result should be error PERMISSION_DENIED
+    And the error recovery should be "correctable"
     # INV-2 violated: policy is require_brand and no brand provided
+    # LOCAL CORRECTION (mirror upstream in adcp-req): this seller's brand access policy
+    # is implementation-only; refusal is PERMISSION_DENIED, not a schema validation error.
+    # Grade the code and recovery on the wire, rather than the error's message text.
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-001-3 @invariant @BR-RULE-001 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-001 INV-3 holds - public policy allows any caller
     Given the tenant brand_manifest_policy is "public"
     And the Buyer has no authentication credentials
-    When the Buyer Agent sends a get_products request
+    When the Buyer Agent sends a valid get_products request
     Then the request should proceed to product discovery
     # INV-3 holds: policy is public, request proceeds regardless
 
@@ -1004,24 +1013,25 @@ Feature: BR-UC-001 Discover Available Inventory
 
   @T-UC-001-partition-brand-policy @partition @brand_manifest_policy @analysis-2026-03-09 @schema-v3.1
   Scenario Outline: brand_manifest_policy partition validation - <partition>
-    Given the tenant brand_manifest_policy is configured
-    When the Buyer Agent sends a get_products request under <partition> conditions
-    Then the result should be <outcome>
-    # ----------------------------------------------------------
-    # brief_policy partitions
-    # ----------------------------------------------------------
-    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
+    Given the tenant brand_manifest_policy is "<policy>"
+    And the Buyer <authentication>
+    And the request <brand>
+    When the Buyer Agent sends a valid get_products request
+    Then the discovery result should be <outcome>
+    # LOCAL CORRECTION (mirror upstream in adcp-req): declare each row's actual policy,
+    # credentials and brand presence, then grade product IDs or a wire refusal. The policy
+    # names are seller configuration, not fields of the AdCP request. AUTH_MISSING is the
+    # missing-credential refusal; require_brand is this seller's PERMISSION_DENIED gate.
+    # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/get_products.mdx section="Authentication Behavior"
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json
 
-    Examples: Valid partitions
-      | partition                      | outcome                                  |
-      | public_policy                  | request proceeds (no restrictions)       |
-      | require_auth_authenticated     | request proceeds (auth satisfied)        |
-      | require_brand_with_brand       | request proceeds (brand satisfied)       |
-
-    Examples: Invalid partitions
-      | partition                      | outcome                                  |
-      | require_auth_anonymous         | error: authentication required            |
-      | require_brand_no_brand         | error: brand required by policy           |
+    Examples:
+      | partition                  | policy        | authentication                             | brand                                  | outcome                 |
+      | public_policy              | public        | has no authentication credentials          | does NOT include a brand field         | products prod_a_banner  |
+      | require_auth_authenticated | require_auth  | is authenticated with a valid principal_id | does NOT include a brand field         | products prod_a_banner  |
+      | require_brand_with_brand   | require_brand | is authenticated with a valid principal_id | includes brand {"domain": "acme.com"}   | products prod_a_banner  |
+      | require_auth_anonymous     | require_auth  | has no authentication credentials          | does NOT include a brand field         | error AUTH_MISSING      |
+      | require_brand_no_brand     | require_brand | is authenticated with a valid principal_id | does NOT include a brand field         | error PERMISSION_DENIED |
 
   @T-UC-001-partition-brief-policy @partition @brief_policy @analysis-2026-05-25 @schema-v3.1
   Scenario Outline: brief_policy partition validation - <partition>

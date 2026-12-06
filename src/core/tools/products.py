@@ -52,6 +52,7 @@ from src.core.schemas import (
     LibraryErrorSource,
     Product,  # Extends library Product
 )
+from src.core.schemas.pricing import without_prices
 from src.services.ai import AIServiceFactory
 from src.services.ai.factory import AIProviderError
 from src.services.policy_check_service import PolicyCheckService, PolicyStatus
@@ -849,13 +850,15 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
             # log_safe: a provider exception carries the remote response body verbatim.
             logger.warning(f"Failed to apply AI product ranking: {log_safe(e)}. Returning unranked products.")
 
-    # Filter pricing data for anonymous users
-    # Do this BEFORE serialization to avoid reconstruction issues
-    if principal_id is None:  # Anonymous user
-        # Remove pricing data from products for anonymous users
-        # Set to empty list to hide pricing (will be excluded during serialization)
+    # Anonymous discovery exposes no price values (get_products.mdx, Authentication
+    # Behavior), while core/product.json still requires at least one pricing option.
+    if principal_id is None:
         for product in eligible_products:
-            product.pricing_options = []
+            product.pricing_options = [
+                public for option in product.pricing_options if (public := without_prices(option)) is not None
+            ]
+        # CPA requires a fixed_price: a CPA-only product has no price-free representation.
+        eligible_products = [product for product in eligible_products if product.pricing_options]
 
     # FORMAT_DECLARATION_DIVERGENT, on a POPULATED SUCCESS. The pinned enum calls the code a
     # "Non-fatal advisory", says "Hard-failing the entire get_products response is

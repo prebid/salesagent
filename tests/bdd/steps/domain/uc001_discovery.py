@@ -28,18 +28,19 @@ saved reached the policy prompt (``ProductMixin.set_policy_blocked_if_prompt_nam
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from pytest_bdd import given, parsers, then, when
 
-from tests.bdd.steps._outcome_helpers import assert_wire_rejection, wire_product_ids
+from tests.bdd.steps._outcome_helpers import wire_field, wire_product_ids
 from tests.bdd.steps.domain.uc_get_products_inventory import given_tenant
 from tests.bdd.steps.generic._brand_param import parse_brand_gherkin_param
 from tests.bdd.steps.generic._dispatch import dispatch_request
 from tests.bdd.steps.generic._table import rows as table_rows
-from tests.factories import AdvertisingPolicyFactory, PricingOptionFactory, ProductFactory
-from tests.factories.request import REFINE_ENTRY
+from tests.factories import AdvertisingPolicyFactory, PrincipalFactory
+from tests.factories.product import priced_product
+from tests.factories.request import OMIT, REFINE_ENTRY, GetProductsRequestFactory
 from tests.helpers.pinned_schema import recovery_by_code
 from tests.helpers.settings_injection import KEYLESS_AI_CONFIG
 
@@ -53,17 +54,24 @@ _CATALOG: tuple[tuple[str, str], ...] = (
 
 _BRIEF = "video campaign for a sports launch"
 _RANKING_PROMPT = "Prefer video inventory"
+_REQUEST_BRAND = "uc001_request_brand"
 
 
-def _add_catalog_product(ctx: dict, product_id: str, name: str, **columns: Any) -> None:
+def _add_catalog_product(
+    ctx: dict,
+    product_id: str,
+    name: str,
+    *,
+    pricing_options: Iterable[Mapping[str, Any]] = ({},),
+    **columns: Any,
+) -> None:
     """Create a priced product (pricing so it survives conversion) at the end of the catalog."""
     catalog: list[str] = ctx.setdefault("catalog", [])
     assert not catalog or product_id > catalog[-1], (
         f"{product_id!r} does not sort after {catalog[-1]!r}; ProductRepository.list_all orders by "
         "product_id, so a product added 'after it in catalog order' must sort after it"
     )
-    product = ProductFactory(tenant=ctx["tenant"], product_id=product_id, name=name, **columns)
-    PricingOptionFactory(product=product)
+    priced_product(ctx["tenant"], product_id=product_id, name=name, pricing_options=pricing_options, **columns)
     catalog.append(product_id)
 
 
@@ -146,6 +154,45 @@ def given_tenant_with_a_product(ctx: dict) -> None:
     """The discovery tenant and principal, and one priced product: the scenarios' "a product"."""
     given_tenant(ctx)
     _add_catalog_product(ctx, *_CATALOG[0])
+
+
+@given(parsers.parse('the tenant brand_manifest_policy is "{policy}"'))
+def given_brand_policy(ctx: dict, policy: str) -> None:
+    """Configure the real seller policy that the resolver and product tool read."""
+    assert policy in {"public", "require_auth", "require_brand"}, policy
+    ctx["env"].configure_tenant_field("brand_manifest_policy", policy)
+
+
+@given(parsers.parse("the request includes brand {brand}"))
+def given_discovery_brand(ctx: dict, brand: str) -> None:
+    """Remember the brand the buyer will actually send."""
+    ctx[_REQUEST_BRAND] = parse_brand_gherkin_param(brand)
+
+
+@given("the request does NOT include a brand field")
+def given_discovery_without_brand(ctx: dict) -> None:
+    """Omit brand even though the request factory's baseline provides one."""
+    ctx[_REQUEST_BRAND] = OMIT
+
+
+@given("the catalog also contains a product restricted to an authenticated buyer")
+def given_restricted_catalog_product(ctx: dict) -> None:
+    """A priced private product makes anonymous visibility and pricing non-vacuous."""
+    buyer = PrincipalFactory(tenant=ctx["tenant"])
+    product_id, name = _CATALOG[1]
+    _add_catalog_product(ctx, product_id, name, allowed_principal_ids=[buyer.principal_id])
+    ctx["restricted_product_ids"] = [product_id]
+
+
+@given("the catalog also contains a product with only CPA pricing")
+def given_cpa_catalog_product(ctx: dict) -> None:
+    """CPA requires a price, so a CPA-only offer cannot appear in anonymous discovery."""
+    _add_catalog_product(
+        ctx,
+        "prod_c_action",
+        "Action Campaign",
+        pricing_options=[{"pricing_model": "cpa", "parameters": {"event_type": "qualify_lead"}}],
+    )
 
 
 @given(parsers.re(r"the tenant has advertising_policy (?P<state>enabled|disabled)"))
@@ -278,6 +325,18 @@ def given_product_declaring_a_channel(ctx: dict, product_id: str, channel: str) 
 # ── When steps ──────────────────────────────────────────────────────
 
 
+@when("the Buyer Agent sends a valid get_products request")
+def when_get_products_valid_request(ctx: dict) -> None:
+    """Dispatch a valid brief request with exactly the brand presence the Given names."""
+    brand = ctx.get(_REQUEST_BRAND, OMIT)
+    request = GetProductsRequestFactory.payload(brief=ctx["env"].scripted_brief(_BRIEF), brand=brand)
+    if brand is OMIT:
+        assert "brand" not in request, request
+    else:
+        assert request["brand"] == brand, request
+    dispatch_request(ctx, **request)
+
+
 @when("the system applies AI ranking")
 @when("the Buyer Agent sends a get_products request with a brief")
 @when("the Buyer Agent sends a get_products request with a brief and no buying_mode")
@@ -346,17 +405,23 @@ def when_get_products_with_channels_filter(ctx: dict, partition: str) -> None:
 # ── Then steps ──────────────────────────────────────────────────────
 
 
+@then(parsers.parse("the discovery result should be {outcome}"))
 @then(parsers.parse("the filter result should be {outcome}"))
 def then_filter_result(ctx: dict, outcome: str) -> None:
     """products[] is exactly the products the row names, or the request is refused as it says.
 
     ``products a, b`` and ``no products`` read products[], whose order is not graded;
-    ``error CODE naming FIELD`` reads the error envelope, with the recovery the pinned
-    error-code enum gives CODE.
+    ``error CODE`` with optional ``naming FIELD`` grades the wire code and pinned recovery,
+    the field when named, and a corrective suggestion for access-policy refusals.
     """
     if outcome.startswith("error "):
-        code, field = outcome.removeprefix("error ").split(" naming ")
-        assert_wire_rejection(ctx, code, recovery=recovery_by_code()[code], field=field)
+        code, _, field = outcome.removeprefix("error ").partition(" naming ")
+        ctx["result"].assert_wire_error(
+            code,
+            recovery=recovery_by_code()[code],
+            field=field or None,
+            require_suggestion=code in {"AUTH_MISSING", "PERMISSION_DENIED"},
+        )
     else:
         assert outcome == "no products" or outcome.startswith("products "), f"no grading for {outcome!r}"
         expected = [] if outcome == "no products" else outcome.removeprefix("products ").split(", ")
@@ -388,6 +453,21 @@ def then_products_sorted_by_score(ctx: dict) -> None:
     assert actual == expected, f"Expected products[] sorted by score {expected}, got {actual}"
 
 
+@then("every product should have pricing options without price values")
+def then_anonymous_pricing_suppressed(ctx: dict) -> None:
+    """A nonempty public result retains option metadata and exposes no price values."""
+    assert [product["pricing_options"] for product in wire_field(ctx, "products")] == [
+        [{"pricing_option_id": "cpm_usd_fixed", "pricing_model": "cpm", "currency": "USD", "max_bid": False}]
+    ]
+
+
+@then("no products with allowed_principal_ids restrictions should be visible")
+def then_anonymous_products_unrestricted(ctx: dict) -> None:
+    """None of the deliberately seeded private products reaches the anonymous buyer."""
+    assert set(wire_product_ids(ctx)).isdisjoint(ctx["restricted_product_ids"])
+
+
+@then("the request should proceed to product discovery")
 @then("products should be returned unranked with no threshold applied")
 @then("the request should proceed to product discovery without policy check")
 @then("the request should proceed with full product catalog")
