@@ -10,7 +10,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from adcp.types import PropertyListReference
+from adcp.types import BuyingMode, PropertyListReference
 from adcp.types.legacy import LegacyProduct as LibraryProduct
 
 # The FIXME(#1388) import of FormatReferenceStructuredObject that stood here is gone with
@@ -20,9 +20,10 @@ from adcp.types.legacy import LegacyProduct as LibraryProduct
 from src.adapters import get_adapter_default_channels
 from src.core.audit_logger import get_audit_logger
 from src.core.errors.codes import ErrorCode
-from src.core.errors.details import ErrorDetails, PolicyViolationDetails
+from src.core.errors.details import CapabilityRefusalDetails, ErrorDetails, PolicyViolationDetails
 from src.core.exceptions import (
     AdCPAuthorizationError,
+    AdCPCapabilityNotSupportedError,
     AdCPInternalError,
     AdCPPolicyViolationError,
     AdCPSalesAgentError,
@@ -51,12 +52,16 @@ from src.core.schemas import (
     LibraryErrorSource,
     Product,  # Extends library Product
 )
+from src.core.schemas.pricing import without_prices
 from src.services.ai import AIServiceFactory
 from src.services.ai.factory import AIProviderError
 from src.services.policy_check_service import PolicyCheckService, PolicyStatus
 from src.services.setup_checklist_service import require_advertising_policy
 
 logger = logging.getLogger(__name__)
+
+#: The buying modes this seller serves; ``refine`` is not one of them (#2710 D2).
+_SERVED_BUYING_MODES: frozenset[BuyingMode] = frozenset({BuyingMode.brief, BuyingMode.wholesale})
 
 
 def get_recommended_cpm(product: Product) -> float | None:
@@ -228,17 +233,30 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
     """
     start_time = time.time()
 
+    # A seller must have an enforceable policy in every mode (#2698), including a mode
+    # it does not serve. The boundary has already resolved the tenant.
+    tenant = identity.tenant
+    require_advertising_policy(tenant.tenant_id, tenant.advertising_policy, tenant.ai_config)
+
+    # refine is a buying mode this seller does not serve (#2710 D2): it declares no
+    # media_buy.buying_modes, so it does not offer refine (refine_products.yaml requires it
+    # there), and get_products is deprecated in 3.2 for refine_proposals. Refused rather than
+    # answered as a brief, which would drop the refine array and its refinement_applied.
+    if req.buying_mode is not None and req.buying_mode not in _SERVED_BUYING_MODES:
+        raise AdCPCapabilityNotSupportedError(
+            field="buying_mode",
+            details=CapabilityRefusalDetails(
+                capability="buying_mode",
+                rejected_value=req.buying_mode.value,
+                accepted_values=sorted(mode.value for mode in _SERVED_BUYING_MODES),
+            ),
+        )
+
     # Require at least one search criterion (brief, brand, or filters)
     if not req.brief and not req.brand and not req.filters:
         raise AdCPValidationError()
 
     principal_id: str | None = identity.principal_id
-    # Always a tenant: a request naming no seller is refused CONFIGURATION_ERROR by the
-    # resolver, so there is no empty-catalog answer for one.
-    tenant = identity.tenant
-    # No enforceable policy, no products, in every buying mode (#2698).
-    require_advertising_policy(tenant.tenant_id, tenant.advertising_policy, tenant.ai_config)
-
     # Extract offering text from brand (the pinned SDK: brand replaces brand_manifest).
     # req.brand is BrandReference | None (Pydantic model with .domain attribute).
     offering = None
@@ -832,13 +850,15 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
             # log_safe: a provider exception carries the remote response body verbatim.
             logger.warning(f"Failed to apply AI product ranking: {log_safe(e)}. Returning unranked products.")
 
-    # Filter pricing data for anonymous users
-    # Do this BEFORE serialization to avoid reconstruction issues
-    if principal_id is None:  # Anonymous user
-        # Remove pricing data from products for anonymous users
-        # Set to empty list to hide pricing (will be excluded during serialization)
+    # Anonymous discovery exposes no price values (get_products.mdx, Authentication
+    # Behavior), while core/product.json still requires at least one pricing option.
+    if principal_id is None:
         for product in eligible_products:
-            product.pricing_options = []
+            product.pricing_options = [
+                public for option in product.pricing_options if (public := without_prices(option)) is not None
+            ]
+        # CPA requires a fixed_price: a CPA-only product has no price-free representation.
+        eligible_products = [product for product in eligible_products if product.pricing_options]
 
     # FORMAT_DECLARATION_DIVERGENT, on a POPULATED SUCCESS. The pinned enum calls the code a
     # "Non-fatal advisory", says "Hard-failing the entire get_products response is
