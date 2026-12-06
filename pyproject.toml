@@ -52,7 +52,7 @@ dependencies = [
     # Security patches for transitive dependencies
     "mcp>=2.2.0",  # CVE-2026-59951 / GHSA-84m7-p3x7-pcfv, fixed in 2.2.0 on the 2.x line (via fastmcp); 2.0 floor required by adcp 9; earlier CVE-2026-59950
     "pyjwt>=2.15.0",  # GHSA-42vr-xj54-vc7v (fixed in 2.15.0) + 11 more fixed in 2.14.0, GHSA-w6j9-cwv2-h6wq et al.; earlier GHSA-752w-5fwx-jx9f
-    "filelock>=4.2.1",  # GHSA-v4x8-3wr5-3wq8, GHSA-9vhv-jxww-xfm5, GHSA-567q-5qvw-pf92; earlier GHSA-qmgc-5h2g-mvrw
+    "filelock>=4.3.0",  # Includes the security fixes required by pip-audit.
     "opentelemetry-api>=1.45.2",  # GHSA-mf5v-w3w3-f6cg; earlier GHSA-xcq7-p3pf-p88h (moves logfire to 5.x and the opentelemetry family with it)
     "urllib3>=2.8.0",  # GHSA-8988-9cw3-xx77 + GHSA-gh4c-6fx4-qh6g + GHSA-vxq7-64xx-v4gw; earlier GHSA-38jv-5279-wg99 + GHSA-qccp-gfcp-xxvc + GHSA-mf9v-mfxr-j63j
     "werkzeug>=3.1.9",  # GHSA-g6x2-hccm-hh4m; earlier GHSA-87hc-h4r5-73f7 + GHSA-29vq-49wr-vm6x
