@@ -33,10 +33,11 @@ from src.admin.app import create_app
 from src.core.agent_identity import AGENT_CARD_PATH
 from src.core.auth_middleware import AuthChallengeResponder
 from src.core.config import Settings, get_settings, load_settings
+from src.core.domain_config import is_admin_domain
 from src.core.domain_routing import route_landing_page
 from src.core.errors.issues import issues_from_validation_error, pointer_for_pydantic_error
 from src.core.exceptions import AdCPInvalidRequestError, AdCPSalesAgentError
-from src.core.http_utils import path_from_asgi_scope
+from src.core.http_utils import path_from_asgi_scope, requested_host
 from src.core.lifecycle import run_all_shutdown_callbacks
 from src.core.main import mcp
 from src.core.resolved_identity import TransportProtocol, public_identity_for
@@ -659,12 +660,14 @@ class _RootLandingApp:
     """Use the Admin's first-run landing logic for a single-tenant installation."""
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if get_settings().runtime.is_single_tenant:
+        request = Request(scope, receive)
+        admin_host = is_admin_domain(requested_host(request.headers) or "")
+        if get_settings().runtime.is_single_tenant and not admin_host:
             # The same Flask index owns empty-install sign-in and sole-tenant
             # fallback at both mounts; do not repeat its tenant lookup here.
             await admin_wsgi(scope, receive, send)
         else:
-            response = await _handle_landing_page(Request(scope, receive))
+            response = await _handle_landing_page(request)
             await response(scope, receive, send)
 
 
