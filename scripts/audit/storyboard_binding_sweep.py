@@ -332,9 +332,7 @@ def render_markdown(result: dict[str, Any]) -> str:
         identifier = b["identifier"] or "—"
         findings = "<br>".join(b["findings"]) or "—"
         unverified = "<br>".join(b["unverified"]) or "—"
-        out.append(
-            f"| `{identifier}` | {b['feature']}:{b['line']} | **{b['bucket']}** | {findings} | {unverified} |"
-        )
+        out.append(f"| `{identifier}` | {b['feature']}:{b['line']} | **{b['bucket']}** | {findings} | {unverified} |")
     return "\n".join(out) + "\n"
 
 
