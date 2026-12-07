@@ -17,14 +17,15 @@ from sqlalchemy.orm import Session
 
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Account, AgentAccountAccess
+from src.core.database.repositories.base import Repository
+from src.core.errors.details import ConflictDetails
+from src.core.exceptions import AdCPConflictError
 from src.core.helpers.brand_key import brand_key_parts
+from src.core.operator_errors import AccountNotFound
 
 #: The index that IS the natural-key invariant. ``_find_natural_key_conflict`` is
 #: only the fast path in front of it.
 NATURAL_KEY_INDEX = "uq_accounts_natural_key"
-
-from src.core.errors.details import ConflictDetails
-from src.core.exceptions import AdCPConflictError
 
 
 class NaturalKeyConflict(AdCPConflictError, ValueError):
@@ -85,7 +86,7 @@ class NaturalKey:
         return cls(brand_domain, brand_id, operator, sandbox)
 
 
-class AccountRepository:
+class AccountRepository(Repository):
     """Tenant-scoped data access for Account and AgentAccountAccess.
 
     All queries filter by tenant_id automatically. Callers cannot bypass
@@ -98,6 +99,8 @@ class AccountRepository:
         session: SQLAlchemy session (caller manages lifecycle).
         tenant_id: Tenant scope for all queries.
     """
+
+    NOT_FOUND = AccountNotFound
 
     #: Fields ``update_fields`` refuses. Beyond the PK and creation stamp, this
     #: includes the NATURAL-KEY components: ``get_by_natural_key`` resolves a
@@ -369,7 +372,12 @@ class AccountRepository:
         status: str,
         brand_domain: str,
         brand_id: str | None,
-        operator: str,
+        # ``str | None``, matching the NULLABLE column this writes (``models.py`` :864).
+        # It was declared ``str`` and the sync path simply never passed None, so the
+        # narrowing never surfaced; routing the admin blueprint — which writes
+        # ``operator or None`` so an empty form field becomes SQL NULL rather than "" —
+        # through the shared builder is what exposed a pre-existing type lie (#1878).
+        operator: str | None,
         principal_id: str | None,
         created_fields: Mapping[str, object],
     ) -> Account:
@@ -392,7 +400,12 @@ class AccountRepository:
             account_id=account_id,
             name=name,
             status=status,
-            brand={"domain": brand_domain, **({"brand_id": brand_id} if brand_id else {})},
+            # No domain means NO brand reference, not a reference with an empty domain:
+            # ``Account.brand`` is nullable and a ``{"domain": ""}`` row is a different
+            # value from ``None``. A no-op whenever a domain is present, which is every
+            # sync/provisioning call; it is the admin form that can legitimately omit one
+            # (#1878).
+            brand=({"domain": brand_domain, **({"brand_id": brand_id} if brand_id else {})} if brand_domain else None),
             operator=operator,
             principal_id=principal_id,
             # Every settable field comes from the one walk in the caller -- naming

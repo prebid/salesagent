@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -22,6 +23,7 @@ from src.core.exceptions import (
 )
 from src.core.schemas import *
 from src.core.security.outbound_http import OperatorEndpoint, OutboundError, send
+from src.core.traffic_carrier import CreativesByPackage
 
 
 class TritonDigital(AdServerAdapter):
@@ -134,6 +136,8 @@ class TritonDigital(AdServerAdapter):
         start_time: datetime,
         end_time: datetime,
         package_pricing_info: dict[str, dict[str, Any]] | None = None,
+        *,
+        creatives_by_package: CreativesByPackage | None = None,
     ) -> AdapterCreateResult:
         """Creates a new Campaign and Flights in the Triton TAP API."""
         # Log operation
@@ -202,6 +206,9 @@ class TritonDigital(AdServerAdapter):
                 "rateType": "CPM",
                 "startDate": start_time.date().isoformat(),
                 "endDate": end_time.date().isoformat(),
+                # The create-time pause, through the same flag ``pause_package`` flips
+                # below: a flight created with active=false does not deliver.
+                "active": not package.paused,
             }
 
             # Add targeting if provided (from package-level targeting_overlay per AdCP spec)
@@ -220,7 +227,7 @@ class TritonDigital(AdServerAdapter):
         return self._build_create_success(media_buy_id, packages)
 
     def add_creative_assets(
-        self, media_buy_id: str, assets: list[dict[str, Any]], today: datetime
+        self, media_buy_id: str, assets: Sequence[Mapping[str, Any]], today: datetime
     ) -> list[AssetStatus]:
         """Uploads creatives and associates them with flights in a campaign."""
         self.log(f"TritonDigital.add_creative_assets for media buy '{media_buy_id}'")
@@ -450,8 +457,6 @@ class TritonDigital(AdServerAdapter):
                         AffectedPackage(
                             package_id=package_id,
                             paused=not is_resume,
-                            changes_applied=None,
-                            buyer_package_ref=None,
                         )
                     ],
                 )
@@ -492,7 +497,7 @@ class TritonDigital(AdServerAdapter):
             from src.core.helpers.outbound_error_mapping import raise_mapped_outbound_error
 
             # The vendor's URL/response body is an upstream API response from a
-            # seller-internal integration; AdCP 3.1.1 transport-errors.mdx
+            # seller-internal integration; transport-errors.mdx
             # § Security Considerations forbids it on the buyer wire. The mapper
             # keeps it off: it names only the OperatorEndpoint role and chains the
             # OutboundError as ``__cause__`` for the log, never the buyer envelope.

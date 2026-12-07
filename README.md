@@ -4,8 +4,8 @@ An open-source implementation of the [Ad Context Protocol (AdCP)](https://adcont
 sales-agent role, maintained under Prebid.org. It lets AI agents discover and buy advertising
 inventory through standardized MCP and A2A interfaces.
 
-> **Status: alpha.** A pre-1.0 implementation of a pre-release protocol
-> (AdCP 3.1.1), under active development. APIs still change between
+> **Status: alpha.** A pre-1.0 implementation of a pre-release protocol,
+> under active development. APIs still change between
 > releases — `v2.0.0` introduced breaking changes — so pin a version and expect
 > to adapt on upgrade. It is one of several AdCP sales-agent implementations,
 > not a sole or canonical reference. The codebase is substantial and functional
@@ -22,11 +22,11 @@ The Prebid Sales Agent is a server that:
 
 ## AdCP Compatibility
 
-This implementation targets **AdCP spec version 3.1.1** via the `adcp==6.6.0`
-Python SDK. The protocol is pre-1.0 — request/response shapes still move between
-spec releases, and SDK bumps can change them. See
-[docs/adcp-spec-version.md](docs/adcp-spec-version.md) for the SDK-to-spec mapping
-and bump procedure. The pin is enforced by a CI guard
+This implementation targets AdCP through the `adcp` Python SDK, pinned exactly in
+`pyproject.toml`. The protocol is pre-1.0 — request/response shapes still move
+between spec releases, and SDK bumps can change them. See
+[docs/adcp-spec-version.md](docs/adcp-spec-version.md) for how to resolve the pin
+and for the bump procedure. The pin is enforced by a CI guard
 (`tests/unit/test_adcp_spec_version.py`), which fails on drift.
 
 ## Choose Your Path
@@ -34,32 +34,18 @@ and bump procedure. The pin is enforced by a CI guard
 | I want to... | Start here |
 |--------------|------------|
 | **Deploy my own sales agent** (publisher) | [Quickstart Guide](docs/quickstart.md) |
-| **Evaluate or develop locally** | [Quick Start](#quick-start-evaluation) below |
+| **Evaluate locally** | [Quickstart Guide](docs/quickstart.md) |
+| **Develop the sales agent** | [Getting Started](docs/development/GETTING_STARTED.md) |
 | **Run a multi-tenant platform** | [Deployment Guide](docs/deployment/multi-tenant.md) |
 
 ---
 
-## Quick Start (Evaluation)
+## Quick Start
 
-Try the sales agent locally:
-
-```bash
-# Clone and start
-git clone https://github.com/prebid/salesagent.git
-cd salesagent
-docker compose up -d
-
-# Test the MCP interface
-uvx adcp http://localhost:8000/mcp/ --auth test-token list_tools
-uvx adcp http://localhost:8000/mcp/ --auth test-token get_products '{"brief":"video"}'
-```
-
-Access services at http://localhost:8000:
-- **Admin UI:** `/admin` or just click "Log in to Dashboard" (test credentials: `test123`)
-- **MCP Server:** `/mcp/`
-- **A2A Server:** `/a2a`
-
-For production deployment, see the [Quickstart Guide](docs/quickstart.md).
+The [Quickstart Guide](docs/quickstart.md) runs the sales agent locally with Docker Compose,
+from cloning the repository through signing in to the Admin UI and making a first
+`get_products` call from an AI agent. Sign-in is Google OAuth (or another OIDC provider)
+only, so the guide sets up an OAuth client before the first start.
 
 ---
 
@@ -72,6 +58,8 @@ Publishers deploy their own sales agent. Choose based on your needs:
 | **Docker** (local/on-prem) | 2 min | Easy | [quickstart.md](docs/quickstart.md) |
 | **Fly.io** (cloud) | 10-15 min | Medium | [fly.md](docs/deployment/walkthroughs/fly.md) |
 | **Google Cloud Run** | 15-20 min | Medium | [gcp.md](docs/deployment/walkthroughs/gcp.md) |
+| **AWS** (ECS Fargate, RDS) | 30 min | Medium | [aws.md](docs/deployment/aws.md) |
+| **Single VM** (Docker Compose + Caddy) | 30-45 min | Medium | [vm.md](docs/deployment/vm.md) |
 
 **Docker is the fastest** - it bundles PostgreSQL and just works. Cloud platforms require separate database setup.
 
@@ -89,10 +77,10 @@ and re-test after every upgrade — minor releases can carry breaking changes.
 ### After Deployment
 
 Configure via the Admin UI:
-1. Configure your ad server (Settings → Adapters)
+1. Configure your ad server (Settings → Ad Server)
 2. Set up products that match your GAM line items
 3. Add advertisers who will use the MCP API
-4. Set your custom domain (Settings → General)
+4. Set your custom domain (Settings → Account)
 
 ---
 
@@ -124,7 +112,7 @@ For GAM integration, choose your authentication method:
    GAM_OAUTH_CLIENT_ID=your-client-id.apps.googleusercontent.com
    GAM_OAUTH_CLIENT_SECRET=your-client-secret
    ```
-3. Configure in Admin UI: Settings → Adapters → Google Ad Manager
+3. Configure in Admin UI: Settings → Ad Server → Google Ad Manager
 
 ---
 
@@ -137,13 +125,18 @@ Add to your Claude config (`~/Library/Application Support/Claude/claude_desktop_
   "mcpServers": {
     "adcp": {
       "command": "uvx",
-      "args": ["mcp-remote", "http://localhost:8000/mcp/", "--header", "Authorization: Bearer YOUR_TOKEN"]
+      "args": [
+        "mcp-remote", "http://localhost:8000/mcp/",
+        "--header", "Authorization: Bearer YOUR_TOKEN"
+      ]
     }
   }
 }
 ```
 
-Your token is shown once, when the advertiser is created in Admin UI → Advertisers; rotate it there if it is lost.
+Replace `YOUR_TOKEN` with a token of an advertiser of the `default` tenant
+([API Token](docs/user-guide/advertisers.md#api-token)). To reach another tenant, see
+[quickstart step 7](docs/quickstart.md#7-connect-an-ai-agent).
 
 ---
 
@@ -156,7 +149,7 @@ docker compose logs adcp-server | head -50
 
 **GAM OAuth error?**
 - Verify `GAM_OAUTH_CLIENT_ID` and `GAM_OAUTH_CLIENT_SECRET` in `.env`
-- Restart: `docker compose restart`
+- Recreate the containers so they read `.env` again: `docker compose up -d --force-recreate`
 
 **More help:** [Troubleshooting Guide](docs/development/troubleshooting.md)
 
@@ -166,6 +159,8 @@ docker compose logs adcp-server | head -50
 - **[Quickstart](docs/quickstart.md)** - Docker deployment (2 min)
 - **[Fly.io](docs/deployment/walkthroughs/fly.md)** - Cloud deployment (10-15 min)
 - **[Google Cloud Run](docs/deployment/walkthroughs/gcp.md)** - GCP deployment (15-20 min)
+- **[AWS](docs/deployment/aws.md)** - ECS Fargate, RDS and ALB with Terraform (30 min)
+- **[Single VM](docs/deployment/vm.md)** - Docker Compose and Caddy on one Linux VM, multi-tenant
 - **[Single-Tenant](docs/deployment/single-tenant.md)** - Single publisher deployment
 - **[Multi-Tenant](docs/deployment/multi-tenant.md)** - Platform deployment
 
@@ -231,7 +226,7 @@ The primary interface for AI agents. Built with FastMCP over HTTP/SSE transport.
 
 ### A2A (Agent-to-Agent Protocol)
 JSON-RPC 2.0 server for agent-to-agent communication:
-- **Endpoint**: `/a2a` (also served on port 8091)
+- **Endpoint**: `/a2a`
 - **Discovery**: `/.well-known/agent.json` (also `/.well-known/agent-card.json`, `/agent.json`)
 - **Authentication**: Bearer tokens via Authorization header
 - **Library**: Built with `a2a-sdk[http-server]`
@@ -255,38 +250,9 @@ a buyer sent it; the only difference between them is the tenant's adapter.
 
 ## Using the MCP Client
 
-```python
-from fastmcp.client import Client
-from fastmcp.client.transports import StreamableHttpTransport
-
-# Connect to the server
-transport = StreamableHttpTransport(
-    url="http://localhost:8000/mcp/",
-    headers={"Authorization": "Bearer your_token"},
-)
-client = Client(transport=transport)
-
-async with client:
-    # 1. Discover products. Each product carries one or more `pricing_options`.
-    products = await client.tools.get_products(brief="video ads for sports content")
-
-    # 2. Book a media buy. Each package references a product and one of its
-    #    pricing options. `idempotency_key` is REQUIRED (16-255 chars) — reusing
-    #    the same key makes retries safe (returns the original buy, no duplicate).
-    result = await client.tools.create_media_buy(
-        brand="acme.com",                     # domain shorthand for a BrandReference
-        start_time="2026-08-01T00:00:00Z",    # ISO 8601, or "asap"
-        end_time="2026-08-31T23:59:59Z",
-        packages=[
-            {
-                "product_id": "ctv_sports",
-                "pricing_option_id": "cpm_usd",  # from product.pricing_options
-                "budget": 50000,                 # amount in the pricing option's currency
-            }
-        ],
-        idempotency_key="acme-ctv-2026-08-0001",
-    )
-```
+Make a first call with the script in
+[quickstart step 7](docs/quickstart.md#7-connect-an-ai-agent). The other tools take the request shapes in the
+[AdCP specification](https://github.com/adcontextprotocol/adcp).
 
 ## Project Structure
 

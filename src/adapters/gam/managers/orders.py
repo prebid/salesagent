@@ -6,13 +6,18 @@ for Google Ad Manager orders.
 """
 
 import logging
-from collections.abc import Callable
-from datetime import datetime
+import math
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from adcp.types.domains.core.format_id import FormatReferenceStructuredObject as LibraryFormatId
 from googleads import ad_manager
 
+from src.adapters.gam.creative_plan import placed_sizes, placeholder_sizes
+from src.adapters.gam.pricing_compatibility import PricingCompatibility
 from src.adapters.gam.utils.error_handler import map_gam_exception
+from src.adapters.gam.utils.formatters import format_datetime_for_gam
 from src.adapters.gam.utils.timeout_handler import timeout
 from src.core.errors.details import CapabilityRefusalDetails
 from src.core.exceptions import (
@@ -21,8 +26,11 @@ from src.core.exceptions import (
     AdCPConfigurationError,
     AdCPNotFoundError,
     AdCPSalesAgentError,
-    AdCPValidationError,
 )
+from src.core.helpers.pricing_helpers import impressions_for_budget, unit_price
+from src.core.schemas import Format, MediaPackage
+from src.core.traffic_carrier import CreativesByPackage, CreativeToTraffic
+from src.core.utils.frequency_cap import suppress_cooldown_minutes
 
 logger = logging.getLogger(__name__)
 
@@ -31,8 +39,331 @@ GUARANTEED_LINE_ITEM_TYPES = {"STANDARD", "SPONSORSHIP"}
 NON_GUARANTEED_LINE_ITEM_TYPES = {"NETWORK", "BULK", "PRICE_PRIORITY", "HOUSE"}
 
 
+def _gam_placeholder(slot: dict[str, Any]) -> dict[str, Any]:
+    """One GAM ``creativePlaceholder`` from a slot in this seller's own vocabulary.
+
+    The slot shape -- ``{width, height, expected_creative_count, is_native}`` -- is what
+    ``gam_product_config_service`` produces, both when it SEEDS a product's
+    ``implementation_config["creative_placeholders"]`` and when it reads a format
+    declaration's params. One translation serves both, which is what keeps a seeded slot and
+    a declared slot from reaching GAM in two different shapes: the conversion used to be
+    inline in the ``implementation_config`` fallback only, so the declaration path had no
+    way to reuse it.
+
+    ``creativeSizeType`` is GAM's, and the native row of
+    ``gam_product_config_service._GAM_FAMILY_BY_KIND`` is where ``is_native`` is decided --
+    a native line item takes a 1x1 slot and lets its creative template size the render.
+    """
+    return {
+        "size": {"width": slot["width"], "height": slot["height"]},
+        "expectedCreativeCount": slot.get("expected_creative_count", 1),
+        "creativeSizeType": "NATIVE" if slot.get("is_native") else "PIXEL",
+    }
+
+
+def _line_item_flight(start_time: datetime, end_time: datetime, time_zone: str) -> dict[str, Any]:
+    """A line item's flight, written in the network's time zone.
+
+    GAM requires ``startDateTime`` to be in the future, so a start that is not (an "asap"
+    buy, a buy approved after its start) starts ``IMMEDIATELY``, with no ``startDateTime``.
+
+    Ceiling: the comparison reads this server's clock as the line item is built. A start a
+    few seconds ahead of that moment is sent as an explicit ``startDateTime`` and can have
+    passed by the time GAM receives it, and GAM then refuses it. A margin would close that
+    window at the cost of starting such a buy early by the margin.
+    """
+    flight: dict[str, Any] = {"endDateTime": format_datetime_for_gam(end_time, time_zone)}
+    if start_time <= datetime.now(UTC):
+        flight["startDateTimeType"] = "IMMEDIATELY"
+    else:
+        flight["startDateTime"] = format_datetime_for_gam(start_time, time_zone)
+    return flight
+
+
+def _legacy_format_placeholder(
+    format_id_obj: LibraryFormatId,
+    package: MediaPackage,
+    impl_config: dict[str, Any],
+    tenant_id: str | None,
+    log: Callable[[str], None],
+) -> dict[str, Any]:
+    """The GAM placeholder for one of a package's deprecated ``format_ids``, read off the format it resolves to."""
+    from src.core.format_resolver import format_display as spell_format
+    from src.core.format_resolver import format_id_identity, get_format
+
+    # Validate format types against product supported types
+    supported_format_types = impl_config.get("supported_format_types", ["display", "video", "native"])
+
+    # format_id_obj is a FormatId object with agent_url and id fields
+    # Extract the ID string and agent_url for format lookup
+    format_id_str = format_id_obj.id
+    agent_url = format_id_obj.agent_url
+
+    # How this format is spelled in every refusal below, asked of the ONE
+    # renderer rather than rebuilt here. The local f-string this replaces
+    # joined the RAW agent_url, so a canonical URL with an empty path --
+    # which the canonicalization leaves ending in "/" -- rendered
+    # "https://x.org//display_300x250" in the capability refusals at the
+    # bottom of this loop, spelled differently from the identity the request
+    # was actually compared on. ``format_display``'s docstring exists to make
+    # one format spell the same way in every refusal; shadowing its name with
+    # a different rule in this file defeated that (audit P3).
+    format_display = spell_format(format_id_identity(format_id_obj))
+
+    try:
+        # Pass product_id (not package_id) to enable format_overrides lookup
+        product_id_for_format = package.product_id if hasattr(package, "product_id") else package.package_id
+        format_obj = get_format(
+            format_id_str, agent_url=agent_url, tenant_id=tenant_id, product_id=product_id_for_format
+        )
+    except (AdCPNotFoundError, AdCPAdapterError):
+        # Already typed by get_format. Re-raise rather than flatten:
+        # wrapping it in a builtin cost the buyer the very code that
+        # says whether the format is unknown or the agent is down.
+        log(f"[red]Error: format lookup failed for '{format_display}'[/red]")
+        raise
+
+    _refuse_legacy_format_type(
+        _legacy_format_type(format_obj), supported_format_types, str(format_display), package.package_id, log
+    )
+
+    # Check if format has GAM-specific config
+    platform_cfg = format_obj.platform_config or {}
+    gam_cfg = platform_cfg.get("gam", {})
+    placeholder_cfg = gam_cfg.get("creative_placeholder", {})
+
+    # Check for GAM custom creative template (1x1 placeholder)
+    if "creative_template_id" in placeholder_cfg:
+        log(f"  Custom template placeholder: 1x1 with template_id={placeholder_cfg['creative_template_id']}")
+        # Use 1x1 placeholder with custom template
+        return {
+            "expectedCreativeCount": 1,
+            "size": {"width": 1, "height": 1, "isAspectRatio": False},
+            "creativeTemplateId": placeholder_cfg["creative_template_id"],
+        }
+
+    width, height, creative_size_type = _legacy_format_dimensions(
+        format_obj, format_id_obj, format_id_str, placeholder_cfg, log
+    )
+    if not (width and height):
+        # For formats without dimensions
+        error_msg = (
+            f"Format '{format_display}' has no width/height configuration for GAM. "
+            f"For parameterized formats like 'display_image', specify width/height in the FormatId "
+            f"(e.g., {{'id': 'display_image', 'width': 300, 'height': 250}}), "
+            f"or add 'platform_config.gam.creative_placeholder' to the format definition."
+        )
+        log(f"[red]Error: {error_msg}[/red]")
+        raise AdCPConfigurationError()
+
+    # Log video-specific info
+    if "video" in format_id_str.lower():
+        aspect_ratio = format_obj.requirements.get("aspect_ratio", "unknown") if format_obj.requirements else "unknown"
+        log(f"  Video placeholder: {width}x{height} ({aspect_ratio} aspect ratio)")
+    return {
+        "expectedCreativeCount": 1,
+        "size": {"width": width, "height": height},
+        "creativeSizeType": creative_size_type,
+    }
+
+
+def _legacy_format_type(format_obj: Format) -> str:
+    """The creative family of a resolved deprecated format: the pinned SDK removed Format.type, so read off its id."""
+    fid_str = format_obj.format_id.id if hasattr(format_obj.format_id, "id") else str(format_obj.format_id)
+    if "video" in fid_str:
+        return "video"
+    if "native" in fid_str:
+        return "native"
+    if "audio" in fid_str:
+        return "audio"
+    return "display"
+
+
+def _refuse_legacy_format_type(
+    format_type_str: str,
+    supported_format_types: list[str],
+    format_display: str,
+    package_id: str | None,
+    log: Callable[[str], None],
+) -> None:
+    """Refuse a deprecated format whose family the product does not support, or audio, which GAM cannot place."""
+    if format_type_str not in supported_format_types:
+        error_msg = (
+            f"Format '{format_display}' (type: {format_type_str}) is not supported by product {package_id}. "
+            f"Product supports: {', '.join(supported_format_types)}. "
+            f"Configure 'supported_format_types' in product implementation_config if this should be supported."
+        )
+        log(f"[red]Error: {error_msg}[/red]")
+        raise AdCPCapabilityNotSupportedError(
+            details=CapabilityRefusalDetails(
+                capability="format",
+                rejected_value=format_display,
+                accepted_values=sorted(supported_format_types),
+            )
+        )
+
+    # Audio formats are not supported in GAM (no creative placeholders)
+    if format_type_str == "audio":
+        error_msg = (
+            f"Audio format '{format_display}' is not supported. "
+            f"GAM does not support standalone audio line items. "
+            f"Audio can only be used as companion creatives to video ads. "
+            f"To deliver audio ads, use a different ad server (e.g., Triton, Kevel) that supports audio."
+        )
+        log(f"[red]Error: {error_msg}[/red]")
+        raise AdCPCapabilityNotSupportedError(
+            details=CapabilityRefusalDetails(capability="format", rejected_value=format_display)
+        )
+
+
+def _legacy_format_dimensions(
+    format_obj: Format,
+    format_id_obj: LibraryFormatId,
+    format_id_str: str,
+    placeholder_cfg: dict[str, Any],
+    log: Callable[[str], None],
+) -> tuple[Any, Any, str]:
+    """(width, height, creativeSizeType) of a deprecated format; a missing dimension is falsy."""
+    # Use platform config if available, otherwise fall back to requirements
+    if placeholder_cfg:
+        width = placeholder_cfg.get("width")
+        height = placeholder_cfg.get("height")
+        creative_size_type = placeholder_cfg.get("creative_size_type", "PIXEL")
+    else:
+        # Fallback to requirements (legacy formats)
+        requirements = format_obj.requirements or {}
+        width = requirements.get("width")
+        height = requirements.get("height")
+        # Infer creative size type from format_id name since Format.type was removed in the pinned SDK
+        creative_size_type = "NATIVE" if "native" in format_id_str.lower() else "PIXEL"
+
+    # Check FormatId parameters (parameterized formats)
+    # The buyer can specify width/height directly in the FormatId object
+    if not (width and height):
+        width, height = _format_id_dimensions(format_id_obj, log, default=(width, height))
+
+    # Last resort: Try to extract dimensions from format_id (e.g., "display_970x250_image")
+    if not (width and height):
+        import re
+
+        match = re.search(r"(\d+)x(\d+)", format_id_str)
+        if match:
+            width = int(match.group(1))
+            height = int(match.group(2))
+            log(f"  [yellow]Extracted dimensions from format ID: {width}x{height}[/yellow]")
+    return width, height, creative_size_type
+
+
+def _format_id_dimensions(
+    format_id_obj: LibraryFormatId, log: Callable[[str], None], *, default: tuple[Any, Any]
+) -> tuple[Any, Any]:
+    """The width and height a parameterized FormatId states, or *default* when it states not both."""
+    # Handle both FormatId objects and dicts (from database JSONB)
+    if hasattr(format_id_obj, "width") and hasattr(format_id_obj, "height"):
+        if format_id_obj.width and format_id_obj.height:
+            log(
+                f"  [blue]Using dimensions from FormatId parameters: {format_id_obj.width}x{format_id_obj.height}[/blue]"
+            )
+            return format_id_obj.width, format_id_obj.height
+    elif isinstance(format_id_obj, dict):
+        # Fallback for dict format (shouldn't happen after fix, but defensive)
+        dict_width = format_id_obj.get("width")
+        dict_height = format_id_obj.get("height")
+        if dict_width and dict_height:
+            log(f"  [blue]Using dimensions from FormatId dict: {int(dict_width)}x{int(dict_height)}[/blue]")
+            return int(dict_width), int(dict_height)
+    return default
+
+
+def _fit_to_creatives(
+    creative_placeholders: list[dict[str, Any]],
+    creatives: Sequence[CreativeToTraffic],
+    log: Callable[[str], None],
+) -> list[dict[str, Any]]:
+    """The placeholders narrowed to the sizes the package's creatives are planned at; built from theirs when there are none.
+
+    The creatives are the carriers core read for the package, and the matching is the plan's
+    own (``creative_plan.placed_sizes``), so the line item takes the sizes its creatives are
+    created at and no other: one placeholder per size, which keeps GAM from waiting on a
+    creative for a size none of them serves. A 1x1 placeholder is a size like any other. When
+    no placeholder is one a creative is planned at, they are kept as they are, and the plan
+    refuses each creative against them, naming why.
+    """
+    if not creatives:
+        return creative_placeholders
+    if not creative_placeholders:
+        sizes = dict.fromkeys(size for ctt in creatives for size in ctt.sizes)
+        built = [_gam_placeholder({"width": size.width, "height": size.height}) for size in sizes]
+        log(f"  [blue]Created {len(built)} placeholders from the package's creative sizes (no format_ids)[/blue]")
+        return built
+    placed = placed_sizes(creatives, placeholder_sizes(creative_placeholders))
+    filtered = [placeholder for placeholder in creative_placeholders if placeholder_sizes([placeholder])[0] in placed]
+    if not filtered:
+        return creative_placeholders
+    if len(filtered) < len(creative_placeholders):
+        log(
+            f"  [blue]Filtered placeholders from {len(creative_placeholders)} to {len(filtered)} "
+            f"by the package's creative sizes[/blue]"
+        )
+    return filtered
+
+
 class GAMOrdersManager:
     """Manages Google Ad Manager order operations."""
+
+    @staticmethod
+    def _refuse_unsupported_declared_families(package, impl_config: dict[str, Any], log: Callable) -> None:
+        """Refuse a package whose RECORDED declarations name a family GAM will not traffic.
+
+        The same gate the deprecated arm has always applied, reached through the canonical
+        identifier instead of a guess at one. Two refusals, both already raised on the legacy
+        path for the same two facts:
+
+        * AUDIO. GAM has no standalone audio line item -- audio is only a companion to video
+          -- so a package declaring an audio kind cannot be placed at all.
+        * A FAMILY THE OPERATOR EXCLUDED. ``implementation_config["supported_format_types"]``
+          is the product's own statement of what it traffics, and a declaration outside it is
+          a configuration disagreement to surface rather than silently place.
+
+        A kind the family table does not classify is NOT refused, and the table says why: GAM
+        makes no claim it cannot place a composition contract or a seller-defined ``custom``
+        shape, so a refusal would have nothing to cite. Such a declaration simply contributes
+        no slot, and the deprecated arm or the product's seeded config answers.
+
+        Raised rather than logged, per ``.claude/rules/patterns/code-patterns.md`` § No Quiet
+        Failures: the alternative is a line item whose slot contradicts the creative the
+        buyer is about to send.
+        """
+        from src.services.gam_product_config_service import gam_format_family
+
+        supported = impl_config.get("supported_format_types", ["display", "video", "native"])
+        for declaration in package.formats_to_provide or ():
+            kind = str(declaration.format_kind)
+            family = gam_format_family(kind)
+            if family is None:
+                continue
+
+            if family == "audio":
+                log(
+                    f"[red]Error: declared format kind '{kind}' is audio. GAM does not support "
+                    f"standalone audio line items; audio can only be a companion to video.[/red]"
+                )
+                raise AdCPCapabilityNotSupportedError(
+                    details=CapabilityRefusalDetails(capability="format", rejected_value=kind)
+                )
+
+            if family not in supported:
+                log(
+                    f"[red]Error: declared format kind '{kind}' is a {family} format, which product "
+                    f"{package.package_id} does not support.[/red]"
+                )
+                raise AdCPCapabilityNotSupportedError(
+                    details=CapabilityRefusalDetails(
+                        capability="format",
+                        rejected_value=kind,
+                        accepted_values=sorted(supported),
+                    )
+                )
 
     def __init__(self, client_manager, advertiser_id: str | None = None, trafficker_id: str | None = None):
         """Initialize orders manager.
@@ -51,8 +382,6 @@ class GAMOrdersManager:
         self,
         order_name: str,
         total_budget: float,
-        start_time: datetime,
-        end_time: datetime,
         currency: str = "USD",
         applied_team_ids: list[str] | None = None,
         po_number: str | None = None,
@@ -62,8 +391,6 @@ class GAMOrdersManager:
         Args:
             order_name: Name for the order
             total_budget: Total budget amount
-            start_time: Order start datetime
-            end_time: Order end datetime
             currency: Currency code for budget (ISO 4217, default: USD)
             applied_team_ids: Optional list of team IDs to apply
             po_number: Optional PO number
@@ -86,18 +413,7 @@ class GAMOrdersManager:
             "traffickerId": self.trafficker_id,
             "status": "DRAFT",  # Start as DRAFT - will approve after line items are created
             "totalBudget": {"currencyCode": currency, "microAmount": int(total_budget * 1_000_000)},
-            "startDateTime": {
-                "date": {"year": start_time.year, "month": start_time.month, "day": start_time.day},
-                "hour": start_time.hour,
-                "minute": start_time.minute,
-                "second": start_time.second,
-            },
-            "endDateTime": {
-                "date": {"year": end_time.year, "month": end_time.month, "day": end_time.day},
-                "hour": end_time.hour,
-                "minute": end_time.minute,
-                "second": end_time.second,
-            },
+            # No startDateTime/endDateTime: GAM derives an order's flight from its line items.
         }
 
         # Add PO number if provided
@@ -117,7 +433,7 @@ class GAMOrdersManager:
         except Exception as fault:
             # The ad server refused. Classify the SOAP fault into the code the
             # buyer should act on -- a quota is not a permission problem is not
-            # a missing ad unit. AdCP 3.1.1 transport-errors.mdx Rule 1:
+            # a missing ad unit. The spec's transport-errors.mdx Rule 1:
             # "Translate upstream errors into AdCP error codes. Do not pass
             # through raw upstream errors."
             #
@@ -331,6 +647,89 @@ class GAMOrdersManager:
         statement_builder.WithBindVariable("orderId", order_id)
         return statement_builder.ToStatement()
 
+    def line_item_placeholders(
+        self,
+        package: MediaPackage,
+        impl_config: dict[str, Any],
+        creatives: Sequence[CreativeToTraffic],
+        *,
+        tenant_id: str | None,
+        log: Callable[[str], None],
+    ) -> list[dict[str, Any]]:
+        """The ``creativePlaceholders`` the line item for *package* is created with.
+
+        The one computation: ``create_line_items`` writes them, and
+        ``GoogleAdManager.validate_media_buy_request`` plans each creative against them
+        before anything is written, so the size a creative is refused or created at is the
+        size its line item takes. *creatives* are the package's creatives as core read them
+        for it, which narrow the placeholders (:func:`_fit_to_creatives`); nothing here reads
+        a stored creative.
+        """
+        # --- Creative placeholders, canonical arm first ----------------------------
+        #
+        # THE PACKAGE'S OWN RECORDED CONTRACT ANSWERS BEFORE THE DEPRECATED ARM.
+        # ``core/package.json`` calls ``formats_to_provide`` the package's "immutable
+        # canonical creative contracts" and says "the live Product is never substituted
+        # for the package snapshot", and each snapshot states its slot in ``params``,
+        # where width and height are first-class. So this needs no format lookup, no
+        # type inference from an id substring, and no regex: it reads what the seller
+        # selected when the request was graded.
+        #
+        # WHY THE PRECEDENCE MATTERS RATHER THAN BEING TIDIER. A canonical-only
+        # declaration -- one asserting no ``v1_format_ref`` -- cannot be expressed in
+        # ``package.format_ids`` at all, so such a package used to arrive here with an
+        # empty legacy arm and fall through to ``impl_config["creative_placeholders"]``
+        # at the bottom of this block: the PRODUCT's seeded slot, trafficked for a
+        # package whose own declaration may state a different size. That is the one
+        # substitution the snapshot exists to prevent.
+        #
+        # ``declared_gam_slots`` is the same reader that seeds that config, so a
+        # declaration reaching GAM through a package and the same declaration reaching
+        # it through a seeded product cannot disagree (CLAUDE.md § DRY). A declaration
+        # stating only a RANGE, or one of the four kinds GAM has no creative family for,
+        # yields no slot -- and then the two branches below answer exactly as before.
+        from src.services.gam_product_config_service import declared_gam_slots
+
+        # The operator's gate runs on BOTH arms, which is the reason the kind -> family
+        # table exists rather than a bare native check. Letting the canonical arm answer
+        # ahead of the deprecated one would otherwise BYPASS this gate for a package
+        # carrying both: the check below used to be reachable only inside the
+        # ``package.format_ids`` branch, so a dual-armed package would have stopped being
+        # gated the moment the snapshot answered first. The gate reads the same way on
+        # either arm; what differs is the input, and on this arm it is the kind the seller
+        # recorded rather than a substring of a format's name.
+        self._refuse_unsupported_declared_families(package, impl_config, log)
+
+        creative_placeholders: list[dict[str, Any]] = [
+            _gam_placeholder(slot) for slot in declared_gam_slots(package.formats_to_provide or ())
+        ]
+        if creative_placeholders:
+            log(
+                f"  [blue]{len(creative_placeholders)} placeholder(s) from the package's "
+                f"recorded format declarations[/blue]"
+            )
+
+        if not creative_placeholders and package.format_ids:
+            creative_placeholders = [
+                _legacy_format_placeholder(format_id_obj, package, impl_config, tenant_id, log)
+                for format_id_obj in package.format_ids
+            ]
+
+        # Fall back to the PRODUCT's seeded slots only when the package declared none
+        # of its own on either arm. ``gam_product_config_service`` seeds them in the
+        # same vocabulary ``_gam_placeholder`` translates, which is why this is now one
+        # call rather than a second spelling of the same three keys.
+        if not creative_placeholders and impl_config.get("creative_placeholders"):
+            creative_placeholders.extend(_gam_placeholder(slot) for slot in impl_config["creative_placeholders"])
+
+        if creatives:
+            creative_placeholders = _fit_to_creatives(creative_placeholders, creatives, log)
+        # No creatives in package - placeholders are optional
+        # Allow empty array if no format_ids and no creatives
+        elif not creative_placeholders:
+            log("  [yellow]No creatives and no format_ids - line item will have no creative placeholders[/yellow]")
+        return creative_placeholders
+
     @timeout(seconds=300)  # 5 minutes timeout for batch line item creation
     def create_line_items(
         self,
@@ -338,6 +737,7 @@ class GAMOrdersManager:
         packages: list,
         start_time: datetime,
         end_time: datetime,
+        network_time_zone: str,
         products_map: dict[str, Any],
         log_func: Callable | None = None,
         tenant_id: str | None = None,
@@ -345,6 +745,7 @@ class GAMOrdersManager:
         package_pricing_info: dict[str, dict] | None = None,
         package_targeting: dict[str, dict] | None = None,
         line_item_name_template: str | None = None,
+        creatives_by_package: CreativesByPackage | None = None,
     ) -> list[str]:
         """Create line items for an order.
 
@@ -353,6 +754,7 @@ class GAMOrdersManager:
             packages: List of MediaPackage objects (each has targeting_overlay)
             start_time: Flight start datetime
             end_time: Flight end datetime
+            network_time_zone: The network's time zone, from ``current_network_time_zone``
             products_map: Map of product_id to product config
             log_func: Optional logging function
             tenant_id: Tenant ID for fetching naming templates
@@ -360,7 +762,11 @@ class GAMOrdersManager:
             package_pricing_info: Optional pricing info per package (AdCP PR #88)
                 Maps package_id → {pricing_model, rate, currency, is_fixed, bid_price}
             package_targeting: Pre-built GAM targeting dicts per package
-                Maps package_id → GAM targeting dict (built by adapter from targeting_overlay)
+                Maps package_id → GAM targeting dict (built by adapter from targeting_overlay
+                and the product's custom_targeting_keys)
+            creatives_by_package: Each package's creatives as core read them for it, the
+                carriers the pre-booking check planned: they narrow each line item's
+                placeholders exactly as they did there (``line_item_placeholders``).
 
         Returns:
             List of created line item IDs
@@ -383,7 +789,10 @@ class GAMOrdersManager:
             line_item_name_template = "{product_name}"
 
         created_line_item_ids: list[str] = []
-        flight_duration_days = (end_time - start_time).days
+        # The line item serves from this instant, so its per-day figures are sized from it too. Part
+        # of a day counts as a day: rounding down would spread more than was sold over the days served.
+        serving_start = max(start_time, datetime.now(UTC))
+        flight_duration_days = max(math.ceil((end_time - serving_start) / timedelta(days=1)), 1)
 
         for package_index, package in enumerate(packages, start=1):
             # Get product-specific configuration
@@ -440,292 +849,13 @@ class GAMOrdersManager:
                 log(f"[red]Error: {error_msg}[/red]")
                 raise AdCPConfigurationError()
 
-            # Add custom targeting from product config
-            # IMPORTANT: Merge without overwriting the buyer's own custom targeting
-            if impl_config.get("custom_targeting_keys"):
-                if "customTargeting" not in line_item_targeting:
-                    line_item_targeting["customTargeting"] = {}
-                # Add product custom targeting, but don't overwrite existing keys from buyer
-                for key, value in impl_config["custom_targeting_keys"].items():
-                    if key not in line_item_targeting["customTargeting"]:
-                        line_item_targeting["customTargeting"][key] = value
-                    else:
-                        log(
-                            f"[yellow]Product config custom targeting key '{key}' conflicts with buyer targeting, keeping buyer value[/yellow]"
-                        )
-
-            # Build creative placeholders from format_ids
-            # First try to get from package.format_ids (buyer-specified)
-            creative_placeholders: list[dict[str, Any]] = []
-
-            if package.format_ids:
-                from src.core.format_resolver import get_format
-
-                # Validate format types against product supported types
-                supported_format_types = impl_config.get("supported_format_types", ["display", "video", "native"])
-
-                for format_id_obj in package.format_ids:
-                    # format_id_obj is a FormatId object with agent_url and id fields
-                    # Extract the ID string and agent_url for format lookup
-                    format_id_str = format_id_obj.id
-                    agent_url = format_id_obj.agent_url
-
-                    # Use format resolver to support custom formats and product overrides
-                    # Include agent_url in format strings for clarity (different agents may have same format IDs)
-                    format_display = f"{agent_url}/{format_id_str}" if agent_url else format_id_str
-
-                    try:
-                        # Pass product_id (not package_id) to enable format_overrides lookup
-                        product_id_for_format = (
-                            package.product_id if hasattr(package, "product_id") else package.package_id
-                        )
-                        format_obj = get_format(
-                            format_id_str, agent_url=agent_url, tenant_id=tenant_id, product_id=product_id_for_format
-                        )
-                    except (AdCPNotFoundError, AdCPAdapterError):
-                        # Already typed by get_format. Re-raise rather than flatten:
-                        # wrapping it in a builtin cost the buyer the very code that
-                        # says whether the format is unknown or the agent is down.
-                        log(f"[red]Error: format lookup failed for '{format_display}'[/red]")
-                        raise
-
-                    # Check if format type is supported by product
-                    # adcp 3.12: Format.type removed. Infer from format_id string.
-                    fid_str = (
-                        format_obj.format_id.id if hasattr(format_obj.format_id, "id") else str(format_obj.format_id)
-                    )
-                    if "video" in fid_str:
-                        format_type_str = "video"
-                    elif "native" in fid_str:
-                        format_type_str = "native"
-                    elif "audio" in fid_str:
-                        format_type_str = "audio"
-                    else:
-                        format_type_str = "display"
-                    if format_type_str not in supported_format_types:
-                        error_msg = (
-                            f"Format '{format_display}' (type: {format_type_str}) is not supported by product {package.package_id}. "
-                            f"Product supports: {', '.join(supported_format_types)}. "
-                            f"Configure 'supported_format_types' in product implementation_config if this should be supported."
-                        )
-                        log(f"[red]Error: {error_msg}[/red]")
-                        raise AdCPCapabilityNotSupportedError(
-                            details=CapabilityRefusalDetails(
-                                capability="format",
-                                rejected_value=str(format_display),
-                                accepted_values=sorted(supported_format_types),
-                            )
-                        )
-
-                    # Audio formats are not supported in GAM (no creative placeholders)
-                    if format_type_str == "audio":
-                        error_msg = (
-                            f"Audio format '{format_display}' is not supported. "
-                            f"GAM does not support standalone audio line items. "
-                            f"Audio can only be used as companion creatives to video ads. "
-                            f"To deliver audio ads, use a different ad server (e.g., Triton, Kevel) that supports audio."
-                        )
-                        log(f"[red]Error: {error_msg}[/red]")
-                        raise AdCPCapabilityNotSupportedError(
-                            details=CapabilityRefusalDetails(capability="format", rejected_value=str(format_display))
-                        )
-
-                    # Check if format has GAM-specific config
-                    platform_cfg = format_obj.platform_config or {}
-                    gam_cfg = platform_cfg.get("gam", {})
-                    placeholder_cfg = gam_cfg.get("creative_placeholder", {})
-
-                    # Build creative placeholder
-                    placeholder: dict[str, Any] = {
-                        "expectedCreativeCount": 1,
-                    }
-
-                    # Check for GAM custom creative template (1x1 placeholder)
-                    if "creative_template_id" in placeholder_cfg:
-                        # Use 1x1 placeholder with custom template
-                        placeholder["size"] = {
-                            "width": 1,
-                            "height": 1,
-                            "isAspectRatio": False,
-                        }
-                        placeholder["creativeTemplateId"] = placeholder_cfg["creative_template_id"]
-                        log(
-                            f"  Custom template placeholder: 1x1 with template_id={placeholder_cfg['creative_template_id']}"
-                        )
-
-                    else:
-                        # Use platform config if available, otherwise fall back to requirements
-                        if placeholder_cfg:
-                            width = placeholder_cfg.get("width")
-                            height = placeholder_cfg.get("height")
-                            creative_size_type = placeholder_cfg.get("creative_size_type", "PIXEL")
-                        else:
-                            # Fallback to requirements (legacy formats)
-                            requirements = format_obj.requirements or {}
-                            width = requirements.get("width")
-                            height = requirements.get("height")
-                            # Infer creative size type from format_id name since Format.type was removed in adcp 3.12
-                            creative_size_type = "NATIVE" if "native" in format_id_str.lower() else "PIXEL"
-
-                        # Check FormatId parameters (AdCP 2.5 parameterized formats)
-                        # The buyer can specify width/height directly in the FormatId object
-                        if not (width and height):
-                            # Handle both FormatId objects and dicts (from database JSONB)
-                            if hasattr(format_id_obj, "width") and hasattr(format_id_obj, "height"):
-                                if format_id_obj.width and format_id_obj.height:
-                                    width = format_id_obj.width
-                                    height = format_id_obj.height
-                                    log(f"  [blue]Using dimensions from FormatId parameters: {width}x{height}[/blue]")
-                            elif isinstance(format_id_obj, dict):
-                                # Fallback for dict format (shouldn't happen after fix, but defensive)
-                                dict_width = format_id_obj.get("width")
-                                dict_height = format_id_obj.get("height")
-                                if dict_width and dict_height:
-                                    width = int(dict_width)
-                                    height = int(dict_height)
-                                    log(f"  [blue]Using dimensions from FormatId dict: {width}x{height}[/blue]")
-
-                        # Last resort: Try to extract dimensions from format_id (e.g., "display_970x250_image")
-                        if not (width and height):
-                            import re
-
-                            match = re.search(r"(\d+)x(\d+)", format_id_str)
-                            if match:
-                                width = int(match.group(1))
-                                height = int(match.group(2))
-                                log(f"  [yellow]Extracted dimensions from format ID: {width}x{height}[/yellow]")
-
-                        if width and height:
-                            placeholder["size"] = {"width": width, "height": height}
-                            placeholder["creativeSizeType"] = creative_size_type
-
-                            # Log video-specific info
-                            if "video" in format_id_str.lower():
-                                aspect_ratio = (
-                                    format_obj.requirements.get("aspect_ratio", "unknown")
-                                    if format_obj.requirements
-                                    else "unknown"
-                                )
-                                log(f"  Video placeholder: {width}x{height} ({aspect_ratio} aspect ratio)")
-                        else:
-                            # For formats without dimensions
-                            error_msg = (
-                                f"Format '{format_display}' has no width/height configuration for GAM. "
-                                f"For parameterized formats like 'display_image', specify width/height in the FormatId "
-                                f"(e.g., {{'id': 'display_image', 'width': 300, 'height': 250}}), "
-                                f"or add 'platform_config.gam.creative_placeholder' to the format definition."
-                            )
-                            log(f"[red]Error: {error_msg}[/red]")
-                            raise AdCPConfigurationError()
-
-                    creative_placeholders.append(placeholder)
-
-            # Fall back to product config only if no valid placeholders from format_ids
-            if not creative_placeholders and impl_config.get("creative_placeholders"):
-                for placeholder in impl_config["creative_placeholders"]:
-                    creative_placeholders.append(
-                        {
-                            "size": {"width": placeholder["width"], "height": placeholder["height"]},
-                            "expectedCreativeCount": placeholder.get("expected_creative_count", 1),
-                            "creativeSizeType": "NATIVE" if placeholder.get("is_native") else "PIXEL",
-                        }
-                    )
-
-            # If package has creatives, filter placeholders to match actual creative sizes
-            # This prevents "X out of Y expected" issues and ensures one placeholder per unique size
-            if package.creative_ids:
-                from src.core.database.database_session import get_db_session
-
-                # Collect unique creative sizes from uploaded creatives
-                creative_sizes = set()
-
-                # Get creative sizes from database if using creative_ids
-                if package.creative_ids:
-                    with get_db_session() as session:
-                        from src.core.database.repositories.creative import CreativeRepository
-
-                        # No tenant, no rows: the raw query this replaced compared
-                        # tenant_id against NULL and matched nothing.
-                        db_creatives = (
-                            CreativeRepository(session, tenant_id).admin_get_by_ids(list(package.creative_ids))
-                            if tenant_id
-                            else []
-                        )
-
-                        for db_creative in db_creatives:
-                            creative_data = db_creative.data or {}
-                            # Try to get dimensions from creative data
-                            width = creative_data.get("width")
-                            height = creative_data.get("height")
-
-                            # Also check in assets (AdCP v2.4 structure)
-                            if not (width and height) and creative_data.get("assets"):
-                                for _asset_id, asset in creative_data["assets"].items():
-                                    if isinstance(asset, dict):
-                                        width = asset.get("width")
-                                        height = asset.get("height")
-                                        if width and height:
-                                            break
-
-                            if width and height:
-                                creative_sizes.add((int(width), int(height)))
-
-                # Build or filter placeholders based on actual creative sizes
-                if creative_sizes:
-                    if not creative_placeholders:
-                        # No format_ids specified - create placeholders directly from creative sizes
-                        # One placeholder per unique size
-                        for width, height in sorted(creative_sizes):
-                            creative_placeholders.append(
-                                {
-                                    "size": {"width": width, "height": height},
-                                    "expectedCreativeCount": 1,
-                                    "creativeSizeType": "PIXEL",
-                                }
-                            )
-                        log(
-                            f"  [blue]Created {len(creative_placeholders)} placeholders from actual creative sizes (no format_ids)[/blue]"
-                        )
-                    else:
-                        # Filter existing placeholders to only include sizes that have creatives
-                        filtered_placeholders = []
-                        for placeholder in creative_placeholders:
-                            placeholder_width = placeholder.get("size", {}).get("width")
-                            placeholder_height = placeholder.get("size", {}).get("height")
-
-                            # 1x1 placeholders are special (templates, native) - always include
-                            if placeholder_width == 1 and placeholder_height == 1:
-                                filtered_placeholders.append(placeholder)
-                            # Include if we have creatives of this size
-                            elif (placeholder_width, placeholder_height) in creative_sizes:
-                                filtered_placeholders.append(placeholder)
-
-                        if filtered_placeholders:
-                            original_count = len(creative_placeholders)
-                            creative_placeholders = filtered_placeholders
-                            if len(creative_placeholders) < original_count:
-                                log(
-                                    f"  [blue]Filtered placeholders from {original_count} to {len(creative_placeholders)} based on actual creative sizes[/blue]"
-                                )
-                        # If filtering removed all placeholders, keep originals (fail-safe)
-                        # This shouldn't happen if creatives have valid dimensions
-            # No creatives in package - placeholders are optional
-            # Allow empty array if no format_ids and no creatives
-            elif not creative_placeholders:
-                log("  [yellow]No creatives and no format_ids - line item will have no creative placeholders[/yellow]")
-
-            # Determine goal type and units
-            goal_type = impl_config.get("primary_goal_type", "LIFETIME")
-            goal_unit_type = impl_config.get("primary_goal_unit_type", "IMPRESSIONS")
-
-            if goal_type == "LIFETIME":
-                goal_units = package.impressions
-            elif goal_type == "DAILY":
-                # For DAILY goals, divide total impressions by flight days
-                goal_units = int(package.impressions / max(flight_duration_days, 1))
-            else:
-                # For other goal types (NONE, etc), use package impressions
-                goal_units = package.impressions
+            creative_placeholders = self.line_item_placeholders(
+                package,
+                impl_config,
+                (creatives_by_package or {}).get(package.package_id, ()),
+                tenant_id=tenant_id,
+                log=log,
+            )
 
             # Apply line item naming template
             from src.adapters.gam.utils.constants import GAM_NAME_LIMITS
@@ -748,132 +878,49 @@ class GAMOrdersManager:
                 full_line_item_name, GAM_NAME_LIMITS["max_line_item_name_length"]
             )
 
-            # Determine pricing configuration - use package_pricing_info if available, else fallback
+            # The package's validated pricing, from the request's selected pricing option
             pricing_info = package_pricing_info.get(package.package_id) if package_pricing_info else None
-
-            if pricing_info:
-                # Use pricing info from AdCP request (AdCP PR #88)
-                from src.adapters.gam.pricing_compatibility import PricingCompatibility
-
-                pricing_model = pricing_info["pricing_model"]
-                is_fixed_price = pricing_info["is_fixed"]  # Fixed vs auction pricing (pricing type)
-                currency = pricing_info["currency"]
-
-                # Determine delivery guarantee from product (not pricing)
-                # IMPORTANT: delivery_type (guaranteed/non-guaranteed inventory) is SEPARATE from
-                # is_fixed (fixed vs auction pricing). A product can be:
-                # - guaranteed inventory with fixed pricing (STANDARD with CPM)
-                # - guaranteed inventory with auction pricing (STANDARD with bid_price)
-                # - non-guaranteed inventory with fixed pricing (PRICE_PRIORITY with CPM)
-                # - non-guaranteed inventory with auction pricing (PRICE_PRIORITY with bid_price)
-                delivery_type = product.get("delivery_type") if product else None
-                is_guaranteed = delivery_type == "guaranteed"
-
-                # Determine rate based on pricing type (fixed vs auction)
-                if is_fixed_price:
-                    # Fixed pricing: use rate directly
-                    rate = pricing_info["rate"]
-                else:
-                    # Auction pricing: bid_price is REQUIRED
-                    rate = pricing_info.get("bid_price")
-                    if rate is None:
-                        # No fallback - this is a client error
-                        error_msg = (
-                            f"Package '{package.package_id}' has auction pricing but no bid_price provided. "
-                            f"Auction pricing (is_fixed=False) requires explicit bid_price in the request. "
-                            f"Either provide bid_price or use fixed pricing."
-                        )
-                        log(f"[red]Error: {error_msg}[/red]")
-                        raise AdCPValidationError(field=f"packages[{package.package_id}].bid_price")
-
-                # Validate rate is not None
-                if rate is None:
-                    error_msg = f"Package '{package.package_id}' has no valid rate. Pricing info: {pricing_info}"
-                    log(f"[red]Error: {error_msg}[/red]")
-                    raise AdCPConfigurationError()
-
-                # Map AdCP pricing model to GAM cost type
-                gam_cost_type = PricingCompatibility.get_gam_cost_type(pricing_model)
-
-                # Handle FLAT_RATE → CPD conversion
-                # AdCP FLAT_RATE rate = total campaign cost (e.g., $100 for entire campaign)
-                # GAM CPD = cost per day (e.g., $10/day for 10-day campaign)
-                if pricing_model == "flat_rate":
-                    campaign_days = (end_time - start_time).days
-                    campaign_days = max(campaign_days, 1)  # Minimum 1 day for same-day campaigns
-
-                    cpd_rate = rate / campaign_days
-                    log(f"  FLAT_RATE: ${rate:,.2f} total cost / {campaign_days} days → ${cpd_rate:,.2f} CPD")
-                    cost_type = "CPD"
-                    cost_per_unit_micro = int(cpd_rate * 1_000_000)
-                else:
-                    # For other pricing models, use rate directly (CPM, CPC, VCPM)
-                    cost_type = gam_cost_type
-                    cost_per_unit_micro = int(rate * 1_000_000)
-                    log(f"  Pricing: {pricing_model.upper()} @ ${rate:,.2f} {currency} → GAM {cost_type}")
-
-                # Select appropriate line item type based on pricing + guarantees
-                # Automatically select based on pricing model and product's delivery guarantee
-                # The select_line_item_type method ensures compatibility between pricing and line item type
-                line_item_type = PricingCompatibility.select_line_item_type(pricing_model, is_guaranteed)
-                priority = PricingCompatibility.get_default_priority(line_item_type)
-
-                # Set goal type based on line item type (per GAM API documentation)
-                # SPONSORSHIP: Only supports DAILY goal type (percentage-based)
-                # NETWORK: Only supports DAILY goal type (percentage-based)
-                # STANDARD: Supports LIFETIME goal type (impression-based)
-                # PRICE_PRIORITY: Supports NONE, LIFETIME, DAILY goal types (impression-based)
-                if line_item_type == "SPONSORSHIP":
-                    # SPONSORSHIP line items require DAILY goals with percentage-based units
-                    goal_type = "DAILY"
-
-                    # For FLAT_RATE (CPD pricing), use 100% impression share
-                    # This means: serve on 100% of matching ad requests
-                    if pricing_model == "flat_rate":
-                        goal_unit_type = "IMPRESSIONS"
-                        goal_units = 100  # 100% impression share for flat rate sponsorships
-                        log(
-                            "  SPONSORSHIP (FLAT_RATE): DAILY goal with 100% impression share (serves on all matching requests)"
-                        )
-                    else:
-                        log(f"  {line_item_type} line item: Using DAILY goal type (required by GAM API)")
-                elif line_item_type == "STANDARD":
-                    # STANDARD line items use LIFETIME goals for guaranteed delivery
-                    goal_type = "LIFETIME"
-                else:
-                    # PRICE_PRIORITY, BULK, HOUSE can use configured goal type or default to LIFETIME
-                    pass  # Keep goal_type from impl_config (set earlier)
-
-                # Update goal units based on pricing model (for non-SPONSORSHIP or non-FLAT_RATE)
-                if pricing_model != "flat_rate":
-                    if pricing_model == "cpc":
-                        # CPC: goal should be in clicks, not impressions
-                        goal_unit_type = "CLICKS"
-                        # Keep goal_units as-is (package.impressions serves as click goal)
-                    elif pricing_model == "vcpm":
-                        # VCPM: goal should be in viewable impressions
-                        goal_unit_type = "VIEWABLE_IMPRESSIONS"
-                        # Keep goal_units as-is (package.impressions serves as viewable impression goal)
-                    else:
-                        # CPM: use impressions (already set above)
-                        pass
-
-                log(
-                    f"  Package pricing: {pricing_model.upper()} @ ${rate:,.2f} {currency} "
-                    f"→ GAM {cost_type} @ ${rate:,.2f}, line_item_type={line_item_type}, priority={priority}"
-                )
-            else:
-                # No pricing info provided - this is an error
-                # We require explicit pricing info (either from request or product pricing options)
-                error_msg = (
-                    f"Package '{package.package_id}' has no pricing information. "
-                    f"Pricing info must be provided either:\n"
-                    f"  1. In the request (bid_price for auction pricing)\n"
-                    f"  2. Via product pricing_options in database\n"
-                    f"This package has no valid pricing configuration."
-                )
-                log(f"[red]Error: {error_msg}[/red]")
+            if not pricing_info:
+                log(f"[red]Error: Package '{package.package_id}' has no pricing information[/red]")
                 raise AdCPConfigurationError()
+            pricing_model = pricing_info["pricing_model"]
+            currency = pricing_info["currency"]
+            rate = unit_price(pricing_info)
+
+            # Handle FLAT_RATE → CPD conversion
+            # AdCP FLAT_RATE rate = total campaign cost (e.g., $100 for entire campaign)
+            # GAM CPD = cost per day (e.g., $10/day for 10-day campaign)
+            if pricing_model == "flat_rate":
+                cpd_rate = rate / flight_duration_days
+                log(f"  FLAT_RATE: ${rate:,.2f} total cost / {flight_duration_days} days → ${cpd_rate:,.2f} CPD")
+                cost_type = "CPD"
+                cost_per_unit_micro = int(cpd_rate * 1_000_000)
+            else:
+                # For other pricing models, use rate directly (CPM, CPC, VCPM)
+                cost_type = PricingCompatibility.get_gam_cost_type(pricing_model)
+                cost_per_unit_micro = int(rate * 1_000_000)
+                log(f"  Pricing: {pricing_model.upper()} @ ${rate:,.2f} {currency} → GAM {cost_type}")
+
+            # Type, priority, goal type and unit type are decided first; the goal units
+            # follow the planned goal type, from the core's lifetime volume.
+            # delivery_type (guaranteed or not) is the product's, separate from fixed vs auction pricing.
+            plan = PricingCompatibility.plan_line_item(
+                pricing_model,
+                is_guaranteed=(product.get("delivery_type") if product else None) == "guaranteed",
+                implementation_config=impl_config,
+                product_id=product_name,
+            )
+            goal = {
+                "goalType": plan.goal_type,
+                "unitType": plan.unit_type,
+                "units": PricingCompatibility.goal_units(
+                    plan, lifetime_units=package.impressions, flight_days=flight_duration_days
+                ),
+            }
+            log(
+                f"  Package pricing: {pricing_model.upper()} @ ${rate:,.2f} {currency} → GAM {cost_type}, "
+                f"line_item_type={plan.line_item_type}, priority={plan.priority}, goal={goal}"
+            )
 
             # Build line item object
             line_item = {
@@ -881,34 +928,20 @@ class GAMOrdersManager:
                 "orderId": int(order_id),
                 "targeting": line_item_targeting,
                 "creativePlaceholders": creative_placeholders,
-                "lineItemType": line_item_type,
-                "priority": priority,
+                "lineItemType": plan.line_item_type,
+                "priority": plan.priority,
                 "costType": cost_type,
                 "costPerUnit": {"currencyCode": currency, "microAmount": cost_per_unit_micro},
-                "primaryGoal": {
-                    "goalType": goal_type,
-                    "unitType": goal_unit_type,
-                    "units": goal_units,
-                },
+                "primaryGoal": goal,
                 "creativeRotationType": impl_config.get("creative_rotation_type", "EVEN"),
                 "deliveryRateType": impl_config.get("delivery_rate_type", "EVENLY"),
-                "startDateTime": {
-                    "date": {"year": start_time.year, "month": start_time.month, "day": start_time.day},
-                    "hour": start_time.hour,
-                    "minute": start_time.minute,
-                    "second": start_time.second,
-                    "timeZoneId": impl_config.get("time_zone", "America/New_York"),
-                },
-                "endDateTime": {
-                    "date": {"year": end_time.year, "month": end_time.month, "day": end_time.day},
-                    "hour": end_time.hour,
-                    "minute": end_time.minute,
-                    "second": end_time.second,
-                    "timeZoneId": impl_config.get("time_zone", "America/New_York"),
-                },
-                # Set status based on whether manual approval is required
-                # DRAFT = needs manual approval, READY = ready to serve (when creatives added)
-                "status": "READY",  # Always create as READY since creatives will be added
+                **_line_item_flight(serving_start, end_time, network_time_zone),
+                # READY = ready to serve once creatives are added; PAUSED = created held,
+                # which is what media-buy/package-request.json's create-time ``paused``
+                # means ("Paused packages do not deliver impressions"). Reporting the ask
+                # without setting this would have been worse than ignoring it: the buyer
+                # would read paused=true off a line item GAM was serving.
+                "status": "PAUSED" if package.paused else "READY",
             }
 
             # Add frequency caps - merge buyer's frequency cap with product config
@@ -932,30 +965,38 @@ class GAMOrdersManager:
                 and package.targeting_overlay.frequency_cap
             ):
                 freq_cap = package.targeting_overlay.frequency_cap
-                # Convert AdCP FrequencyCap (suppress_minutes) to GAM format
-                # AdCP: suppress_minutes (e.g., 60 = 1 hour)
+                # Convert the cap's COOLDOWN to GAM's shape.
+                # AdCP: suppress (a duration) or the deprecated suppress_minutes
                 # GAM: maxImpressions=1, numTimeUnits=X, timeUnit="MINUTE"/"HOUR"/"DAY"
-
-                # Determine best GAM time unit (int() cast needed because
-                # suppress_minutes is float after library type inheritance, GAM API expects int)
-                if freq_cap.suppress_minutes < 60:
-                    time_unit = "MINUTE"
-                    num_time_units = int(freq_cap.suppress_minutes)
-                elif freq_cap.suppress_minutes < 1440:  # Less than 24 hours
-                    time_unit = "HOUR"
-                    num_time_units = int(freq_cap.suppress_minutes // 60)
+                #
+                # Read through the shared helper rather than off ``suppress_minutes``: the pin
+                # deprecates that field in favour of ``suppress``, and types it nullable, so a
+                # cap sent the preferred way was ignored here and a max_impressions-only cap
+                # (valid per the schema's anyOf) raised TypeError comparing None to an int.
+                cooldown_minutes = suppress_cooldown_minutes(freq_cap)
+                if cooldown_minutes is None:
+                    log("Buyer frequency cap carries no cooldown to translate; omitting GAM frequencyCap")
                 else:
-                    time_unit = "DAY"
-                    num_time_units = int(freq_cap.suppress_minutes // 1440)
+                    # Determine best GAM time unit (int() cast because the cooldown is a
+                    # float and the GAM API expects an int)
+                    if cooldown_minutes < 60:
+                        time_unit = "MINUTE"
+                        num_time_units = int(cooldown_minutes)
+                    elif cooldown_minutes < 1440:  # Less than 24 hours
+                        time_unit = "HOUR"
+                        num_time_units = int(cooldown_minutes // 60)
+                    else:
+                        time_unit = "DAY"
+                        num_time_units = int(cooldown_minutes // 1440)
 
-                frequency_caps.append(
-                    {
-                        "maxImpressions": 1,  # Suppress after 1 impression
-                        "numTimeUnits": num_time_units,
-                        "timeUnit": time_unit,
-                    }
-                )
-                log(f"Added buyer frequency cap: 1 impression per {num_time_units} {time_unit.lower()}(s)")
+                    frequency_caps.append(
+                        {
+                            "maxImpressions": 1,  # Suppress after 1 impression
+                            "numTimeUnits": num_time_units,
+                            "timeUnit": time_unit,
+                        }
+                    )
+                    log(f"Added buyer frequency cap: 1 impression per {num_time_units} {time_unit.lower()}(s)")
 
             if frequency_caps:
                 line_item["frequencyCaps"] = frequency_caps
@@ -1107,7 +1148,7 @@ class GAMOrdersManager:
                 # Calculate new goal units based on pricing model
                 if pricing_model in ["cpm", "vcpm"]:
                     # CPM/VCPM: budget = (rate / 1000) * impressions → impressions = budget / (rate / 1000)
-                    new_goal_units = int((new_budget * 1000) / current_cost_per_unit)
+                    new_goal_units = impressions_for_budget(new_budget, current_cost_per_unit)
                 elif pricing_model == "cpc":
                     # CPC: budget = rate * clicks → clicks = budget / rate
                     new_goal_units = int(new_budget / current_cost_per_unit)

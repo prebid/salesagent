@@ -42,6 +42,7 @@ SPEC_AMBIGUOUS (2 tests):
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
@@ -56,15 +57,24 @@ from src.core.exceptions import (
     AdCPAuthorizationError,
     AdCPAuthRequiredError,
     AdCPPolicyViolationError,
+    AdCPServiceUnavailableError,
 )
 from src.core.product_conversion import convert_product_model_to_schema
 from src.core.resolved_identity import ResolvedIdentity
 from src.core.schemas import GetProductsRequest
-from tests.factories import PricingOptionFactory, PrincipalFactory, ProductFactory, TenantFactory
+from src.services.ai.factory import AIProviderError
+from tests.factories import (
+    AdvertisingPolicyFactory,
+    PricingOptionFactory,
+    PrincipalFactory,
+    ProductFactory,
+    TenantFactory,
+)
 from tests.factories.principal import plaintext_token_for
 from tests.harness._base import INVALID_TOKEN, IntegrationEnv
 from tests.helpers.credentials import credential_headers
 from tests.helpers.envelope_assertions import raises_adcp
+from tests.helpers.pricing_assertions import assert_anonymous_pricing
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -508,9 +518,12 @@ class TestMainFlow:
         result = await _call_get_products(brief="adapter test")
         for product in result.products:
             for po in product.pricing_options:
-                inner = po.root
-                # Mock adapter supports CPM, so should be annotated
-                assert hasattr(inner, "supported") or hasattr(inner, "pricing_model")
+                # No ``.root``: adcp 9 types ``Product.pricing_options`` as a discriminated
+                # union of the ARMS (CpmPricingOption | VcpmPricingOption | ...), not a
+                # RootModel wrapping them, so the element already IS the inner model.
+                # At adcp 6.6.0 it was ``list[PricingOption]`` with a ``root``, which is why
+                # this read used to work.
+                assert hasattr(po, "supported") or hasattr(po, "pricing_model")
 
     @pytest.mark.asyncio
     async def test_adapter_pricing_option_lookup_correctness(self, uc001_products):
@@ -523,9 +536,9 @@ class TestMainFlow:
         for product in result.products:
             assert len(product.pricing_options) > 0
             for po in product.pricing_options:
-                inner = po.root
-                assert inner.pricing_option_id is not None
-                assert inner.currency is not None
+                # The element IS the arm at adcp 9 -- see test_adapter_support_annotation.
+                assert po.pricing_option_id is not None
+                assert po.currency is not None
 
 
 # ===========================================================================
@@ -560,13 +573,13 @@ class TestExtensionA:
             # PERMISSION_DENIED says the CALLER is not authorized. Different subjects.
             # The failure shape is defined for this task: get-products-response.json's
             # `status == "failed"` branch requires errors[]. Graded on every transport by
-            # @T-UC-001-ext-a / @T-UC-001-inv-002 in
+            # @T-UC-001-inv-002 (which folds in Extension *a) in
             # tests/bdd/features/BR-UC-001-discover-available-inventory.feature.
             with raises_adcp(AdCPPolicyViolationError):
                 await _call_get_products(
                     brief="tobacco advertising campaign",
                     tenant_overrides={
-                        "advertising_policy": {"enabled": True},
+                        "advertising_policy": AdvertisingPolicyFactory(),
                         "gemini_api_key": "test-key",
                     },
                 )
@@ -595,33 +608,30 @@ class TestExtensionA:
                 await _call_get_products(
                     brief="craft beer advertising",
                     tenant_overrides={
-                        "advertising_policy": {
-                            "enabled": True,
-                            "require_manual_review": True,
-                        },
+                        "advertising_policy": AdvertisingPolicyFactory(require_manual_review=True),
                         "gemini_api_key": "test-key",
                     },
                 )
 
     @pytest.mark.asyncio
-    async def test_policy_service_unavailable_fail_open(self, uc001_products):
-        """When policy service is unreachable, pipeline continues.
+    async def test_policy_service_unavailable_refuses(self, uc001_products):
+        """When policy service is unreachable, the request is refused SERVICE_UNAVAILABLE (#2698).
 
         Covers: UC-001-EXT-A-03
         """
         with patch("src.core.tools.products.PolicyCheckService") as MockService:
             mock_instance = MockService.return_value
-            mock_instance.check_brief_compliance = AsyncMock(side_effect=ConnectionError("Service unavailable"))
+            # What the real service raises when the provider fails the check (run_agent).
+            mock_instance.check_brief_compliance = AsyncMock(side_effect=AIProviderError("Service unavailable"))
 
-            # Should NOT raise - fail open
-            result = await _call_get_products(
-                brief="safe advertising",
-                tenant_overrides={
-                    "advertising_policy": {"enabled": True},
-                    "gemini_api_key": "test-key",
-                },
-            )
-            assert len(result.products) > 0
+            with raises_adcp(AdCPServiceUnavailableError):
+                await _call_get_products(
+                    brief="safe advertising",
+                    tenant_overrides={
+                        "advertising_policy": AdvertisingPolicyFactory(),
+                        "gemini_api_key": "test-key",
+                    },
+                )
 
     @pytest.mark.asyncio
     async def test_policy_blocked_error_carries_recovery_the_buyer_can_act_on(self, uc001_products):
@@ -634,8 +644,8 @@ class TestExtensionA:
         authors no text (``AdCPSalesAgentError.__init__`` is keyword-only with no
         ``message``), so the buyer-facing message and suggestion come from CODE_TABLE.
         What the buyer is owed is the code and an actionable recovery, which is also what
-        @T-UC-001-ext-a grades ("the error should include suggestion field"). The old
-        name promised the LLM reason and then asserted nothing at all.
+        @T-UC-001-inv-002 grades (its recovery comes from the pinned error-code enum). The
+        old name promised the LLM reason and then asserted nothing at all.
         """
         with patch("src.core.tools.products.PolicyCheckService") as MockService:
             from src.services.policy_check_service import PolicyCheckResult, PolicyStatus
@@ -653,7 +663,7 @@ class TestExtensionA:
                 await _call_get_products(
                     brief="online gambling ads",
                     tenant_overrides={
-                        "advertising_policy": {"enabled": True},
+                        "advertising_policy": AdvertisingPolicyFactory(),
                         "gemini_api_key": "test-key",
                     },
                 )
@@ -906,7 +916,7 @@ class TestAnonymousDiscovery:
 
     @pytest.mark.asyncio
     async def test_anonymous_public_policy_returns_products_without_pricing(self, uc001_products):
-        """Anonymous request with public policy returns products with empty pricing.
+        """Anonymous public discovery returns products with price values suppressed.
 
         Covers: UC-001-ALT-ANONYMOUS-DISCOVERY-01
         """
@@ -917,9 +927,7 @@ class TestAnonymousDiscovery:
             tenant_overrides={"brand_manifest_policy": "public"},
         )
         assert len(result.products) > 0
-        # Pricing should be suppressed for anonymous users
-        for product in result.products:
-            assert product.pricing_options == [] or len(product.pricing_options) == 0
+        assert_anonymous_pricing(result)
 
     @pytest.mark.asyncio
     async def test_anonymous_principal_id_is_null(self, uc001_products):
@@ -949,13 +957,11 @@ class TestAnonymousDiscovery:
             brand={"domain": "example.com"},
             tenant_overrides={"brand_manifest_policy": "public"},
         )
-        # Pricing is empty for anonymous, so no annotation to check
-        for product in result.products:
-            assert len(product.pricing_options) == 0
+        assert_anonymous_pricing(result)
 
     @pytest.mark.asyncio
-    async def test_anonymous_with_brief_ranking_still_applied(self, uc001_products):
-        """Anonymous with brief still gets ranking applied (pricing still suppressed).
+    async def test_anonymous_with_brief_has_redacted_pricing(self, uc001_products):
+        """Anonymous requests with a brief retain price-free option metadata.
 
         Covers: UC-001-ALT-ANONYMOUS-DISCOVERY-08
         """
@@ -966,13 +972,11 @@ class TestAnonymousDiscovery:
             tenant_overrides={"brand_manifest_policy": "public"},
         )
         assert result is not None
-        # Pricing still suppressed
-        for product in result.products:
-            assert len(product.pricing_options) == 0
+        assert_anonymous_pricing(result)
 
     @pytest.mark.asyncio
-    async def test_anonymous_proposals_pricing_suppressed(self, uc001_products):
-        """Anonymous proposals have pricing data suppressed.
+    async def test_anonymous_campaign_discovery_pricing_suppressed(self, uc001_products):
+        """Anonymous campaign discovery has pricing values suppressed.
 
         Covers: UC-001-ALT-ANONYMOUS-DISCOVERY-09
         """
@@ -982,8 +986,7 @@ class TestAnonymousDiscovery:
             brand={"domain": "example.com"},
             tenant_overrides={"brand_manifest_policy": "public"},
         )
-        for product in result.products:
-            assert len(product.pricing_options) == 0
+        assert_anonymous_pricing(result)
 
     @pytest.mark.asyncio
     async def test_anonymous_require_auth_rejected(self, uc001_products):
@@ -1061,7 +1064,7 @@ class TestEmptyResults:
             result = await _call_get_products(
                 brief="policy test",
                 tenant_overrides={
-                    "advertising_policy": {"enabled": True},
+                    "advertising_policy": AdvertisingPolicyFactory(),
                     "gemini_api_key": "test-key",
                 },
             )
@@ -1075,8 +1078,7 @@ class TestEmptyResults:
         """
         with patch("src.services.ai.factory.get_factory") as mock_factory:
             mock_ai = Mock()
-            mock_ai.is_ai_enabled.return_value = True
-            mock_ai.create_model.return_value = Mock()
+            mock_ai.build.return_value = Mock()
             mock_factory.return_value = mock_ai
 
             with patch("src.services.ai.agents.ranking_agent.create_ranking_agent") as mock_agent:
@@ -1163,9 +1165,11 @@ class TestFilteredDiscovery:
         Spec: product-filters.json — "true = products offering fixed pricing
         (at least one option with fixed_price)"
 
-        Bug: — getattr(po, "is_fixed", None) returns None on
-        PricingOption RootModel wrappers because fixed_price lives on po.root,
-        not po directly.
+        Bug: — getattr(po, "is_fixed", None) returns None because the filter
+        reads a field the pricing option does not carry; ``fixed_price`` lives on
+        the option itself. (At adcp 6.6.0 the option was a ``PricingOption``
+        RootModel and the field lived on ``po.root``; adcp 9 types the list as a
+        discriminated union of the arms, so there is no wrapper.)
         """
         result = await _call_get_products(
             brief="display ads",
@@ -1519,9 +1523,13 @@ class TestProductRepository:
         """
         with ProductUoW("uc001_tenant") as uow:
             assert uow.products is not None
+            assert uow.publishers is not None
             products = uow.products.list_all()
+            catalog = uow.publishers.catalog(datetime.now(UTC))
             for product in products:
-                schema = convert_product_model_to_schema(product)
+                schema = convert_product_model_to_schema(
+                    product, publisher_properties=product.resolve_publisher_properties(catalog.refs)
+                )
                 assert schema.product_id == product.product_id
                 assert schema.name == product.name
                 assert len(schema.pricing_options) > 0

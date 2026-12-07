@@ -40,6 +40,19 @@ def e2e_host() -> str:
     return os.getenv("ADCP_TEST_HOST", "localhost")
 
 
+def e2e_in_network() -> bool:
+    """Whether this process runs INSIDE the compose network rather than on the host.
+
+    The in-network runner addresses the stack by service name (:func:`e2e_host` is a
+    compose alias); the host path reaches published ports on localhost and cannot
+    resolve a compose alias at all. Any claim that depends on compose DNS — reaching a
+    service that publishes NO host port, or resolving a network alias — is only
+    meaningful here. ``./run_all_tests.sh`` runs every suite in-network, so this is the
+    normal path and the host path is the developer convenience.
+    """
+    return e2e_host() not in {"localhost", "127.0.0.1"}
+
+
 def e2e_tls_host() -> str:
     """Host the stack's TLS listener answers at — DOTTED, and not loopback-literal.
 
@@ -62,6 +75,21 @@ def e2e_ca_bundle() -> str:
     the very file the host generator wrote.
     """
     return os.getenv("E2E_CA_BUNDLE") or str(REPO_ROOT / ".test-tls" / "ca.pem")
+
+
+def e2e_combined_ca_bundle() -> str:
+    """ABSOLUTE path to the public roots CONCATENATED with that CA — for ``SSL_CERT_FILE``.
+
+    The sibling of :func:`e2e_ca_bundle`, and the two are not interchangeable.
+    ``SSL_CERT_FILE`` REPLACES the file half of the process's default trust store, so
+    pointing it at the private CA alone would break every real HTTPS connection the
+    same process makes (``uv sync`` against pypi.org, for one). Written as a path
+    rather than imported from ``scripts/dev/gen_test_tls.py``: that module is named
+    ``test_*`` where it is re-exported, and the sibling-import guard admits only three
+    deferred importers of it. ``ensure_test_tls()`` rebuilds this file on every call,
+    so the path is all a caller needs.
+    """
+    return str(REPO_ROOT / ".test-tls" / "combined-ca.pem")
 
 
 def e2e_tls_base_url(tls_port: int | None) -> str | None:
@@ -209,6 +237,18 @@ def docker_services_e2e(request):
     # so a stack already serving the existing leaf is never disturbed.
     ensure_test_tls()
     os.environ.setdefault("E2E_CA_BUNDLE", e2e_ca_bundle())
+    # And the trust anchor for a client whose context we CANNOT pass a cafile into.
+    # ``adcp.signing``'s own fetchers build ``ssl.create_default_context()`` with no
+    # cafile (``ip_pinned_transport._build_ssl_context``) and hop 3
+    # (``async_default_jwks_fetcher``) takes no client-factory seam at all, so
+    # SSL_CERT_FILE — honoured at the OpenSSL level — is the only way the SDK can
+    # verify this stack's leaf (``test_trust_root_e2e`` walks it). COMBINED, never
+    # ``ca.pem``: this variable REPLACES the process's default cafile, so the private
+    # CA alone would break every real HTTPS connection this process makes (see
+    # docs/design/webhook-testing-architecture.md § Choose the bundle by what the
+    # client is checking). ``setdefault`` because the in-network runner already sets
+    # it to the same file (``docker-compose.e2e.yml``); this is the host path's parity.
+    os.environ.setdefault("SSL_CERT_FILE", e2e_combined_ca_bundle())
 
     if use_existing_services:
         print("Using existing Docker services (ADCP_TESTING=true or --skip-docker)")
@@ -286,8 +326,8 @@ def docker_services_e2e(request):
         # clear of the Linux ephemeral range (32768+), which the 20000-30000
         # choice for those two was already picked to avoid.
         tls_port = int(os.getenv("ADCP_TLS_PORT")) if os.getenv("ADCP_TLS_PORT") else find_free_port(15000, 20000)
-        # webhook-capture's plain-HTTP READBACK control-plane (salesagent-amht.3)
-        # — same dynamic-allocation reasoning as tls_port above (a fixed default
+        # webhook-capture's plain-HTTP READBACK control-plane — same
+        # dynamic-allocation reasoning as tls_port above (a fixed default
         # would let two concurrent stacks cross-wire onto the same host port).
         # DELIVERY never uses this port; it goes through tls_port above.
         webhook_capture_port = (
@@ -792,57 +832,33 @@ async def adcp_validator():
 # GAM E2E Test Fixtures (real GAM API)
 # ============================================================================
 
-GAM_TEST_NETWORK_CODE = "23341594478"
-GAM_TEST_ADVERTISER_ID = "6007567433"
-GAM_TEST_AD_UNIT_IDS = ["23340594484", "23340594268"]
 
+@pytest.fixture(scope="session")
+def gam_suite_network():
+    """The GAM network the environment configures (``ToolingSettings.gam_suite_network``).
 
-def _get_gam_service_account_json():
-    """Get GAM service account JSON from environment variables.
-
-    Checks (in order):
-    1. GAM_SERVICE_ACCOUNT_JSON env var (raw JSON string)
-    2. GAM_SERVICE_ACCOUNT_KEY_FILE env var (path to JSON file)
+    Configuration, never a constant: each contributor names their own network. With no GAM
+    setting at all every test that needs the network is an expected failure, declared
+    ``NO_GAM_NETWORK``, and never a skip; a partial configuration fails every such test,
+    naming each setting that is unset.
     """
-    import json
+    from src.core.config import GamSuiteNetworkUnconfigured, ToolingSettings
+    from tests.harness.gam_network import NO_GAM_NETWORK
 
-    # 1. Raw JSON from env var
-    sa_json = os.environ.get("GAM_SERVICE_ACCOUNT_JSON")
-    if sa_json:
-        json.loads(sa_json)  # Validate it's valid JSON
-        return sa_json
-
-    # 2. File path from env var
-    key_file = os.environ.get("GAM_SERVICE_ACCOUNT_KEY_FILE")
-    if key_file and os.path.exists(key_file):
-        with open(key_file) as f:
-            return f.read()
-
-    return None
+    try:
+        network = ToolingSettings().gam_suite_network()
+    except GamSuiteNetworkUnconfigured as unconfigured:
+        pytest.fail(str(unconfigured), pytrace=False)
+    if network is None:
+        pytest.xfail(NO_GAM_NETWORK)
+    return network
 
 
 @pytest.fixture(scope="session")
-def gam_service_account_json():
-    """Provide GAM service account JSON for real API tests.
+def gam_client_manager(gam_suite_network):
+    """The client manager a seller onboarded to the configured network has, built as the server builds it."""
+    from scripts.gam_prerequisites_check import network_client_manager
 
-    Skips tests if no credentials are available.
-    """
-    sa_json = _get_gam_service_account_json()
-    if sa_json is None:
-        pytest.skip("GAM credentials not available. Set GAM_SERVICE_ACCOUNT_JSON or GAM_SERVICE_ACCOUNT_KEY_FILE")
-    return sa_json
-
-
-@pytest.fixture(scope="session")
-def gam_client_manager(gam_service_account_json):
-    """Provide an initialized GAMClientManager connected to the test network."""
-    from src.adapters.gam.client import GAMClientManager
-
-    config = {"service_account_json": gam_service_account_json}
-    manager = GAMClientManager(config, network_code=GAM_TEST_NETWORK_CODE)
-
-    # Verify connection works
-    client = manager.get_client()
-    assert client is not None, "GAM client failed to initialize"
-
+    manager = network_client_manager(gam_suite_network)
+    assert manager.get_client() is not None, "GAM client failed to initialize"
     return manager

@@ -11,7 +11,7 @@ one shared value, not two independently-maintained copies, which is the
 disease this module exists to make structurally impossible (GH #974,
 GH #974).
 
-AdCP 3.1.1, ``building/by-layer/L1/security.mdx``: a fetcher MUST (1) reject
+``building/by-layer/L1/security.mdx``: a fetcher MUST (1) reject
 non-HTTPS in production, (2) reject reserved ranges — including RFC 6598
 CGNAT — (6) never echo the refusal cause back to the party that supplied the
 URL. Neither verdict tells the caller WHY it refused — that is point 6. The cause
@@ -32,7 +32,7 @@ from urllib.parse import ParseResult, urlparse
 
 from adcp.signing import SSRFValidationError, resolve_and_validate_host
 
-from src.core.exceptions import AdCPBlockedUrlError, AdCPSalesAgentError
+from src.core.exceptions import AdCPBlockedUrlError
 
 logger = logging.getLogger(__name__)
 
@@ -98,13 +98,42 @@ _BLOCKED_HOSTNAMES = frozenset(
 # It classifies what we are willing to DIAL, never what we accept as a NAME. A
 # brand.domain is an identifier and is graded by `core/brand-ref.json`'s hostname
 # pattern alone.
-RESERVED_TLDS: frozenset[str] = frozenset({".test", ".invalid", ".example", ".localhost"})
+#
+# SIX entries, not four. ``.local`` (RFC 6762 §3, multicast DNS) and ``.internal`` (RFC 8375
+# / ICANN SAC113, private-use) are special-use names exactly as much as the RFC 2606 four,
+# and a name under either resolves only inside somebody's LAN -- which is the whole class
+# this gate exists to refuse. They were dropped when this policy moved out of the retired
+# ``url_validator``; restoring them is fail-closed and is what
+# ``tests/unit/test_architecture_reserved_tld_single_matcher.py`` grades the set against.
+RESERVED_TLDS: frozenset[str] = frozenset({".test", ".invalid", ".example", ".localhost", ".local", ".internal"})
+
+
+def reserved_tld_for_host(hostname: str) -> str | None:
+    """Which reserved TLD *hostname* sits under, or None.
+
+    THE single matcher for this policy, and the reason it returns the TLD rather than a
+    bool: a caller that has to tell the operator WHICH name class it refused would
+    otherwise re-derive it with its own ``endswith`` loop, and a bare ``endswith`` is the
+    defect this function exists to prevent -- it matches ``notlocal`` for ``.local`` unless
+    the dot is included, and misses the bare label ``test``.
+
+    Normalizes case and a trailing root dot, and matches a bare reserved LABEL (``test``)
+    as well as a suffix (``acme.test``); all three are spellings a caller meets.
+    """
+    lowered = hostname.lower().rstrip(".")
+    for tld in RESERVED_TLDS:
+        if lowered == tld.lstrip(".") or lowered.endswith(tld):
+            return tld
+    return None
 
 
 def is_reserved_tld_host(hostname: str) -> bool:
-    """Whether *hostname* sits under an RFC 2606/6761 reserved TLD."""
-    lowered = hostname.lower().rstrip(".")
-    return any(lowered == tld.lstrip(".") or lowered.endswith(tld) for tld in RESERVED_TLDS)
+    """Whether *hostname* sits under a reserved / special-use TLD.
+
+    The boolean gate, expressed over :func:`reserved_tld_for_host` so the two cannot
+    disagree about what counts.
+    """
+    return reserved_tld_for_host(hostname) is not None
 
 
 class PinnedHost(NamedTuple):
@@ -229,6 +258,21 @@ def _scheme_error(parsed: ParseResult) -> str | None:
     return None
 
 
+def parse_url(url: str) -> ParseResult | None:
+    """*url* parsed, or ``None`` when ``urlparse`` cannot parse it.
+
+    The one malformed-URL rule in ``src/core``: both verdicts here and
+    ``webhook_validator.url_for_record`` use it. ``urlsplit`` raises
+    ``ValueError`` for a URL it cannot parse ("Invalid IPv6 URL" for
+    ``"https://[::1"``); each verdict maps ``None`` to its own refusal type,
+    and neither logs the exception's text, which can echo the input (GH #2706).
+    """
+    try:
+        return urlparse(url)
+    except ValueError:
+        return None
+
+
 def _is_rescuable_loopback(url: str) -> bool:
     """True when *url* names ``localhost`` or a literal loopback IP.
 
@@ -244,8 +288,8 @@ def _is_rescuable_loopback(url: str) -> bool:
     scheme hatch entirely, so a plain ``http://`` URL is never rescued
     regardless of ``ADCP_TESTING``.
     """
-    parsed = urlparse(url)
-    if _scheme_error(parsed):
+    parsed = parse_url(url)
+    if parsed is None or _scheme_error(parsed):
         return False
     hostname = parsed.hostname
     if hostname is None:
@@ -266,7 +310,9 @@ def _registration_error(url: str) -> str | None:
     see the module docstring's point-6 rationale for why registration may
     name the class of range while dial-time cannot.
     """
-    parsed = urlparse(url)
+    parsed = parse_url(url)
+    if parsed is None:
+        return "URL is malformed"
     scheme_err = _scheme_error(parsed)
     if scheme_err:
         return scheme_err
@@ -318,20 +364,7 @@ class EgressPolicy:
 
         Raises :class:`~src.core.exceptions.AdCPBlockedUrlError` on refusal.
         """
-        try:
-            error = _registration_error(url)
-        except AdCPSalesAgentError:
-            raise
-        except ValueError as exc:
-            # ValueError, not Exception, and a FIXED sentence rather than the
-            # exception's text. urlsplit raises ValueError for a malformed URL
-            # ("Invalid IPv6 URL" for "https://[oops/hook"), and interpolating
-            # that put stdlib phrasing this module did not author into a
-            # buyer-facing refusal. Anything that is NOT a ValueError is not a
-            # malformed URL and has no business being reported as one -- it now
-            # escapes loudly instead of being relabelled.
-            logger.warning("Refusing URL at registration: malformed (%r)", exc)
-            raise AdCPBlockedUrlError() from exc
+        error = _registration_error(url)
         if error is None:
             return
         if allow_loopback and _is_rescuable_loopback(url):
@@ -366,13 +399,20 @@ class EgressPolicy:
         name rather than by position; :func:`validate_url` (which sends nothing)
         discards it.
 
-        Raises :class:`OutboundRequestBlocked` — never lets
+        Raises :class:`OutboundRequestBlocked` — for a URL :func:`parse_url` cannot
+        parse too — and never lets
         ``SSRFValidationError`` out, because its message names the resolved
         IP (spec point 6). Opaque :data:`_BLOCKED_MESSAGE` regardless of
         cause, unlike :meth:`check_registration`, which may name the class of
         range because the caller already supplied that literal information.
         """
-        if _scheme_error(urlparse(url)) is not None:
+        parsed = parse_url(url)
+        if parsed is None:
+            # A refusal like any other: every caller of this verdict catches
+            # OutboundRequestBlocked and nothing else (GH #2706).
+            logger.warning("Outbound request refused: URL is malformed")
+            raise OutboundRequestBlocked(field=field)
+        if _scheme_error(parsed) is not None:
             logger.warning("Outbound request refused: scheme is not https")
             raise OutboundRequestBlocked(field=field)
 

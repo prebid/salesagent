@@ -10,8 +10,11 @@ from sqlalchemy import delete
 
 from src.admin.services.media_buy_readiness_service import MediaBuyReadinessService
 from src.core.database.database_session import get_db_session
-from src.core.database.models import Creative, CreativeAssignment, MediaBuy, Principal, Tenant
+from src.core.database.models import Creative, CreativeAssignment, MediaBuy, MediaPackage, Principal, Tenant
+from tests.factories import stamp_format_identity
+from tests.factories.media_buy import bare_package_row
 from tests.factories.principal import plaintext_token_for
+from tests.utils.database_helpers import vhost_for
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -21,7 +24,15 @@ def test_tenant(integration_db, request):
     """Create a test tenant (requires integration_db fixture)."""
     tenant_id = f"test_readiness_{request.node.name[-20:]}"  # Truncate to avoid long names
     with get_db_session() as session:
-        tenant = Tenant(tenant_id=tenant_id, name="Test Tenant", subdomain="test", is_active=True, ad_server="mock")
+        # Required (NOT NULL) and UNIQUE. Nothing routes to this host; it exists to satisfy the column.
+        tenant = Tenant(
+            tenant_id=tenant_id,
+            name="Test Tenant",
+            subdomain="test",
+            virtual_host=vhost_for(tenant_id),
+            is_active=True,
+            ad_server="mock",
+        )
         session.add(tenant)
         session.commit()
 
@@ -197,6 +208,8 @@ class TestMediaBuyReadinessService:
                 raw_request={"packages": [{"package_id": "pkg_1", "product_id": "prod_1"}]},
             )
             session.add(media_buy)
+            # An assignment's package is a foreign key to the buy's own package rows.
+            media_buy.packages.append(bare_package_row(media_buy_id, "pkg_1"))
             session.flush()  # Ensure media buy exists before creating creative assignment
 
             # Create approved creative
@@ -205,11 +218,10 @@ class TestMediaBuyReadinessService:
                 tenant_id=test_tenant,
                 principal_id=test_principal,
                 name="Approved Creative",
-                agent_url="https://test-agent.example.com",
-                format="display_300x250",
                 status="approved",
                 data={},
             )
+            stamp_format_identity(creative, format_id="display_300x250")
             session.add(creative)
 
             # Create assignment
@@ -235,6 +247,7 @@ class TestMediaBuyReadinessService:
         with get_db_session() as session:
             session.execute(delete(CreativeAssignment).where(CreativeAssignment.media_buy_id == media_buy_id))
             session.execute(delete(Creative).where(Creative.creative_id == creative_id))
+            session.execute(delete(MediaPackage).where(MediaPackage.media_buy_id == media_buy_id))
             session.execute(delete(MediaBuy).where(MediaBuy.media_buy_id == media_buy_id))
             session.commit()
 
@@ -261,6 +274,8 @@ class TestMediaBuyReadinessService:
                 raw_request={"packages": [{"package_id": "pkg_1", "product_id": "prod_1"}]},
             )
             session.add(media_buy)
+            # An assignment's package is a foreign key to the buy's own package rows.
+            media_buy.packages.append(bare_package_row(media_buy_id, "pkg_1"))
             session.flush()  # Ensure media buy exists before creating creative assignment
 
             # Create approved creative
@@ -269,11 +284,10 @@ class TestMediaBuyReadinessService:
                 tenant_id=test_tenant,
                 principal_id=test_principal,
                 name="Live Creative",
-                agent_url="https://test-agent.example.com",
-                format="display_300x250",
                 status="approved",
                 data={},
             )
+            stamp_format_identity(creative, format_id="display_300x250")
             session.add(creative)
 
             # Create assignment
@@ -297,6 +311,7 @@ class TestMediaBuyReadinessService:
         with get_db_session() as session:
             session.execute(delete(CreativeAssignment).where(CreativeAssignment.media_buy_id == media_buy_id))
             session.execute(delete(Creative).where(Creative.creative_id == creative_id))
+            session.execute(delete(MediaPackage).where(MediaPackage.media_buy_id == media_buy_id))
             session.execute(delete(MediaBuy).where(MediaBuy.media_buy_id == media_buy_id))
             session.commit()
 

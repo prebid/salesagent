@@ -22,22 +22,13 @@ def create_tenant(args):
     subdomain = args.subdomain or tenant_id
 
     # Extract configuration values
-    auto_approve_format_ids = ["display_300x250", "display_728x90"]
+    auto_approve_format_ids = ["display_300x250_image", "display_728x90_image"]
     human_review_required = not args.auto_approve_all
 
     # Process access control options
     authorized_domains = args.authorized_domain or []
     admin_email = args.admin_email
     authorized_emails = [admin_email] if admin_email else []
-
-    # Policy settings
-    policy_settings = {
-        "enabled": True,
-        "require_manual_review": False,
-        "prohibited_advertisers": [],
-        "prohibited_categories": [],
-        "prohibited_tactics": [],
-    }
 
     with get_db_session() as session:
         # Check if tenant exists (use SQLAlchemy 2.0 syntax)
@@ -58,11 +49,11 @@ def create_tenant(args):
             tenant_id=tenant_id,
             name=args.name,
             subdomain=subdomain,
+            virtual_host=args.virtual_host,
             ad_server=args.adapter,
             enable_axe_signals=True,
             auto_approve_format_ids=auto_approve_format_ids,
             human_review_required=human_review_required,
-            policy_settings=policy_settings,
             authorized_domains=json.dumps(authorized_domains) if authorized_domains else None,
             authorized_emails=json.dumps(authorized_emails) if authorized_emails else None,
             is_active=True,
@@ -179,8 +170,8 @@ AUTHENTICATION TOKENS
 Principal Token (for MCP/A2A API):
    {principal_token}
 
-Copy and use with:
-   uvx adcp http://localhost:8080/mcp/ --auth {principal_token} list_tools
+It is shown only now. Use it in the script from docs/quickstart.md step 7, with
+   Host: {args.virtual_host}
 {gam_note}
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -188,7 +179,7 @@ Copy and use with:
 Access Control:
 {access_info}
 
-Admin UI: http://localhost:8001
+Admin UI: http://localhost:8000/tenant/{tenant_id}
    {f"Login as {admin_email} to manage this publisher" if admin_email else "Login with your Google account to manage this publisher"}
 
 Next Steps:
@@ -208,6 +199,14 @@ def main():
     parser.add_argument("name", help='Tenant display name (e.g., "New York Times")')
     parser.add_argument("--tenant-id", help="Tenant ID (default: generated from name)")
     parser.add_argument("--subdomain", help="Subdomain (default: same as tenant ID)")
+    parser.add_argument(
+        "--virtual-host",
+        required=True,
+        help="The host this tenant is served at, port included when not the scheme's "
+        'default (e.g. "nytimes.example.com" or "nytimes.example.com:8443"). The agent '
+        "card publishes this string verbatim, and it is the only way a request can name "
+        "the tenant.",
+    )
     parser.add_argument(
         "--adapter", choices=["mock", "google_ad_manager", "kevel"], default="mock", help="Primary ad server adapter"
     )

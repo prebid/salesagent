@@ -19,6 +19,7 @@ from unittest.mock import MagicMock, patch
 
 from src.core.database.repositories.media_buy import MediaBuyRepository
 from src.core.tools.media_buy_create import ApprovalOutcome
+from tests.factories import TenantFactory
 
 _MODULE = "src.core.tools.media_buy_create"
 
@@ -65,7 +66,7 @@ class TestExecuteApprovedPendingReviewFilter:
 
         with (
             patch("src.core.database.repositories.MediaBuyUoW", return_value=uow1),
-            patch("src.core.config_loader.get_tenant_by_id", return_value={"tenant_id": "t1"}),
+            patch("src.core.config_loader.get_tenant_context", return_value=TenantFactory.make_tenant(tenant_id="t1")),
             patch(f"{_MODULE}.get_adapter", return_value=mock_adapter),
             patch(f"{_MODULE}._execute_adapter_media_buy_creation") as adapter_boundary,
             # The held write is a different obligation (the integration tests grade the
@@ -82,8 +83,9 @@ class TestExecuteApprovedPendingReviewFilter:
         assert result.outcome is ApprovalOutcome.HELD_PENDING_CREATIVES, (
             f"a pending_review creative must hold the buy, got {result}"
         )
-        assert "cre_pending" in (result.error_msg or ""), (
-            f"the held result must name the creative that is holding it: {result.error_msg!r}"
+        held_by = [problem.subject_id for problem in result.error.details.problems] if result.error else []
+        assert held_by == ["cre_pending"], (
+            f"the held result must name the creative that is holding it: {result.error!r}"
         )
         # The whole point of holding: nothing is created in the ad server. Asserting on
         # the BOUNDARY rather than on the creative upload is what makes this real — the

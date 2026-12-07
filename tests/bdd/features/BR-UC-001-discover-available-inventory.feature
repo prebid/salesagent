@@ -85,14 +85,23 @@ Feature: BR-UC-001 Discover Available Inventory
   Scenario: Anonymous discovery - pricing suppressed
     Given the Buyer has no authentication credentials
     And the tenant brand_manifest_policy is "public"
+    And the catalog also contains a product restricted to an authenticated buyer
+    And the catalog also contains a product with only CPA pricing
     When the Buyer Agent sends a get_products request with:
     | field        | value                           |
     | buying_mode  | brief                           |
     | brief        | Looking for display ad inventory |
-    Then the response status should be "completed"
-    And the response should contain "products" array
-    And every product should have pricing_options as an empty array
+    Then the discovery result should be products prod_a_banner
+    And every product should have pricing options without price values
     And no products with allowed_principal_ids restrictions should be visible
+    # LOCAL CORRECTION (mirror upstream in adcp-req): get_products.mdx's Authentication
+    # Behavior says "no pricing" for anonymous callers, but core/product.json requires
+    # at least one option. Retain required option metadata and omit commercial values.
+    # CPA requires fixed_price; a CPA-only product cannot be announced without pricing.
+    # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/get_products.mdx section="Authentication Behavior"
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/product.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/pricing-options/cpm-option.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/pricing-options/cpa-option.json
     # POST-S1: Buyer knows what unrestricted inventory is available
     # POST-S4: Only unrestricted products visible
     # POST-S5: Status is completed
@@ -130,7 +139,7 @@ Feature: BR-UC-001 Discover Available Inventory
     # POST-S5: Status is completed
     # POST-S11: Unfinished scopes signaled via incomplete[], not an error
     # INT-006 (MINIMAL guarantee) / INT-013 (SUCCESS): partial completion signaled
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-preferred-delivery-types @alternative @schema-v3.1 @analysis-2026-05-26
   Scenario: preferred_delivery_types orders curation preference without hard-excluding other delivery types
@@ -146,7 +155,7 @@ Feature: BR-UC-001 Discover Available Inventory
     And products with other delivery types should not be excluded from the response
     # Contrast with filters.delivery_type which hard-excludes; preferred_delivery_types is a soft curation preference
     # INT-002: scope via mode/filters/catalog/property_list/preferred_delivery_types
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-required-policies @main-flow @schema-v3.1 @analysis-2026-05-26
   Scenario: required_policies filters products to those complying with every requested registry policy
@@ -160,7 +169,7 @@ Feature: BR-UC-001 Discover Available Inventory
     And the response should contain "products" array
     And every returned product should comply with each requested registry policy id
     # INT-007: policy-compliant inventory only (incl. buyer required_policies)
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-filter-diagnostics @alternative @alt-empty @schema-v3.1 @analysis-2026-05-26
   Scenario: filter_diagnostics distinguishes filter-excluded from no-inventory on an empty result
@@ -212,7 +221,7 @@ Feature: BR-UC-001 Discover Available Inventory
     # POST-S1: Buyer knows what inventory matches (partial)
     # POST-S5: Status is completed
     # POST-S7: Buyer knows more results are available and has cursor
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-alt-paginated-next @alternative @alt-paginated @analysis-2026-03-09 @schema-v3.1
   Scenario: Paginated discovery - subsequent page via cursor
@@ -227,7 +236,7 @@ Feature: BR-UC-001 Discover Available Inventory
     And the response should contain the next page of products
     And the pagination should indicate whether more results exist
     # POST-S7: Buyer knows if more pages available
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-alt-paginated-last @alternative @alt-paginated @analysis-2026-03-09 @schema-v3.1
   Scenario: Paginated discovery - last page with no more results
@@ -270,11 +279,19 @@ Feature: BR-UC-001 Discover Available Inventory
     | catalog      | {"type": "product", "catalog_id": "gmc-primary"}                               |
     Then the response status should be "completed"
     And the response should contain "products" array
-    And matched products should include "catalog_match" data with matched_count and submitted_count
-    And the response should have "catalog_applied" as true
+    And the products should be the catalog, unfiltered by the buyer's catalog
+    And the response should have "catalog_applied" absent or false
     # POST-S1: Buyer knows matching inventory
     # POST-S5: Status is completed
-    # POST-S8: Buyer knows catalog matching was applied and which items matched
+    # POST-S8: Buyer knows catalog matching was not applied
+    # LOCAL CORRECTION (mirror upstream in adcp-req): the generated Thens required
+    # catalog_match data on matched products and catalog_applied true, i.e. that the seller
+    # implements catalog matching. The pin makes matching optional: catalog_applied is
+    # "Absent or `false` if no catalog was provided or the seller does not support catalog
+    # matching". This seller does not match catalogs (#2710 D3), so the conformant answer
+    # is graded instead: the request is accepted, products[] is not narrowed by the
+    # catalog, and catalog_applied does not claim a match that did not happen.
+    # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/get_products.mdx
 
   @T-UC-001-alt-sparse @alternative @alt-sparse @analysis-2026-03-09 @schema-v3.1
   Scenario: Sparse field selection - lightweight discovery with selected fields
@@ -291,24 +308,6 @@ Feature: BR-UC-001 Discover Available Inventory
     # POST-S5: Status is completed
     # POST-S10: Buyer receives only requested fields
 
-  @T-UC-001-ext-a @extension @ext-a @error @analysis-2026-03-09 @schema-v3.1
-  Scenario: Extension *a - brief blocked by advertising policy
-    Given the Buyer is authenticated with a valid principal_id
-    And the tenant has an advertising_policy configured and enabled
-    And the brief content violates the advertising policy (LLM returns BLOCKED)
-    When the Buyer Agent sends a get_products request with:
-    | field        | value                               |
-    | buying_mode  | brief                               |
-    | brief        | Tobacco advertising for teens        |
-    Then the operation should fail with error code "POLICY_VIOLATION"
-    And the error code should be "POLICY_VIOLATION"
-    And the error should include "suggestion" field
-    And the suggestion should contain "revise" or "comply"
-    # POST-F1: System state is unchanged
-    # POST-F2: Buyer knows brief violated policy
-    # POST-F3: Buyer knows to revise brief
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
-
   @T-UC-001-ext-a-restricted @extension @ext-a @error @analysis-2026-03-09 @schema-v3.1
   Scenario: Extension *a - brief restricted with manual review required
     Given the Buyer is authenticated with a valid principal_id
@@ -324,20 +323,7 @@ Feature: BR-UC-001 Discover Available Inventory
     # POST-F1: System state is unchanged
     # POST-F2: Buyer knows brief was restricted
     # POST-F3: Buyer knows how to revise
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
-
-  @T-UC-001-ext-a-failopen @extension @ext-a @degradation @analysis-2026-03-09 @schema-v3.1
-  Scenario: Extension *a - policy service unavailable (fail-open)
-    Given the Buyer is authenticated with a valid principal_id
-    And the tenant has an advertising_policy configured
-    And the policy LLM service is unavailable
-    When the Buyer Agent sends a get_products request with:
-    | field        | value                               |
-    | buying_mode  | brief                               |
-    | brief        | Standard display campaign            |
-    Then the response status should be "completed"
-    And the response should contain "products" array
-    # Policy check fails open - request proceeds normally
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-ext-b @extension @ext-b @error @analysis-2026-03-09 @schema-v3.1
   Scenario: Extension *b - authentication required but caller is anonymous
@@ -375,22 +361,77 @@ Feature: BR-UC-001 Discover Available Inventory
   Scenario Outline: Extension *d - buying mode constraint violation - <violation>
     Given the Buyer is authenticated with a valid principal_id
     When the Buyer Agent sends a get_products request with <invalid_fields>
-    Then the operation should fail with error code "VALIDATION_ERROR"
-    And the error code should be "VALIDATION_ERROR"
+    Then the operation should fail with error code "INVALID_REQUEST"
+    And the response error field is <field>
+    And the response error issues include keyword <keyword> for field <field>
     And the error should include "suggestion" field
     # POST-F1: System state is unchanged
     # POST-F2: Buyer knows which constraint was violated
     # POST-F3: Buyer knows how to fix the request
+    # LOCAL CORRECTION (mirror upstream in adcp-req): the code lines asserted VALIDATION_ERROR,
+    # and the broken constraint was named only in an unread error_message column. The
+    # companion rules are written in get-products-request.json's field descriptions, so a
+    # request breaking one "violates schema constraints": INVALID_REQUEST in
+    # enums/error-code.json (VALIDATION_ERROR is for checks "beyond schema validation").
+    # The <field> column is the member the refusal names, graded on errors[0].field, and
+    # <keyword> the issues[] entry for it: "required" for a missing companion, "not" for a
+    # ruled-out one (present when sent, null included). The if_wholesale_feed_version row is
+    # the pin's allOf[1]: that token is only valid when buying_mode is wholesale.
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json pointer=/properties/brief
+
+    # LOCAL CORRECTION (mirror upstream in adcp-req): the "missing buying_mode (v3 client)" row is
+    # dropped: a request without buying_mode cannot be told apart from a pre-v3 one (this seller
+    # serves major 3 only, so a client that declares major 2 is refused VERSION_UNSUPPORTED),
+    # and the pin says such a request SHOULD default to 'brief'. This seller does (#2710 D1).
 
     Examples:
-      | violation                              | invalid_fields                                                    | error_message                                              |
-      | missing buying_mode (v3 client)        | no buying_mode field                                              | buying_mode is required                                    |
-      | brief mode without brief               | buying_mode=brief, no brief field                                 | brief is required when buying_mode is 'brief'              |
-      | wholesale mode with brief              | buying_mode=wholesale, brief present                              | brief must not be provided when buying_mode is 'wholesale' |
-      | wholesale mode with refine             | buying_mode=wholesale, refine present                             | refine must not be provided when buying_mode is 'wholesale'|
-      | refine mode without refine array       | buying_mode=refine, no refine array                               | refine array is required when buying_mode is 'refine'      |
-      | refine mode with brief                 | buying_mode=refine, brief present, refine present                 | brief must not be provided when buying_mode is 'refine'    |
-      | brief mode with refine                 | buying_mode=brief, brief present, refine present                  | refine must not be provided when buying_mode is 'brief'    |
+      | violation                         | invalid_fields                                                      | field                     | keyword  |
+      | brief mode without brief          | buying_mode=brief, no brief field                                   | brief                     | required |
+      | wholesale mode with brief         | buying_mode=wholesale, brief present                                | brief                     | not      |
+      | wholesale mode with null brief    | buying_mode=wholesale, brief null                                   | brief                     | not      |
+      | wholesale mode with refine        | buying_mode=wholesale, refine present                               | refine                    | not      |
+      | refine mode without refine array  | buying_mode=refine, no refine array                                 | refine                    | required |
+      | refine mode with brief            | buying_mode=refine, brief present, refine present                   | brief                     | not      |
+      | refine mode with brief, no refine | buying_mode=refine, brief present, no refine array                  | brief                     | not      |
+      | brief mode with refine            | buying_mode=brief, brief present, refine present                    | refine                    | not      |
+      | brief mode with feed version      | buying_mode=brief, brief present, if_wholesale_feed_version present | if_wholesale_feed_version | not      |
+      | brief mode with pricing version   | buying_mode=brief, brief present, if_pricing_version present        | if_pricing_version        | not      |
+      | no mode with refine               | buying_mode absent, refine present                                  | refine                    | not      |
+      | no mode with feed version         | buying_mode absent, if_wholesale_feed_version present               | if_wholesale_feed_version | not      |
+
+  @T-UC-001-ext-d-combined @extension @ext-d @error
+  Scenario: Dependency and buying mode companion violations are reported together
+    # Regression: both rules in the pinned 3.2.7 get-products-request.json apply to one
+    # request: /dependencies/catalog requires brand; /properties/brief forbids brief in
+    # wholesale mode. No upstream storyboard grades their combined refusal (ungraded).
+    Given the Buyer is authenticated with a valid principal_id
+    When the Buyer Agent sends a get_products request with buying_mode=wholesale, brief present, catalog present, no brand
+    Then the operation should fail with error code "INVALID_REQUEST"
+    And the response error issues include keyword required for field brand
+    And the response error issues include keyword not for field brief
+    And the error should include "suggestion" field
+
+  @T-UC-001-ext-d-required-with-dependency @extension @ext-d @error
+  Scenario: A missing mode companion and a missing dependency are reported together
+    # Regression: the mode's required companion is judged beside the dependency rule, so the
+    # buyer is told about both. /properties/brief requires brief in brief mode;
+    # /dependencies/catalog requires brand. No upstream storyboard grades it (ungraded).
+    Given the Buyer is authenticated with a valid principal_id
+    When the Buyer Agent sends a get_products request with buying_mode=brief, no brief field, catalog present, no brand
+    Then the operation should fail with error code "INVALID_REQUEST"
+    And the response error issues include keyword required for field brief
+    And the response error issues include keyword required for field brand
+    And the error should include "suggestion" field
+
+  @T-UC-001-ext-d-required-with-forbidden @extension @ext-d @error
+  Scenario: A missing refine and a forbidden brief are reported together
+    # Regression: refine mode requires refine and rules out brief; both are one refusal.
+    Given the Buyer is authenticated with a valid principal_id
+    When the Buyer Agent sends a get_products request with buying_mode=refine, brief present, no refine array
+    Then the operation should fail with error code "INVALID_REQUEST"
+    And the response error issues include keyword not for field brief
+    And the response error issues include keyword required for field refine
+    And the error should include "suggestion" field
 
   @T-UC-001-inv-001 @invariant @BR-RULE-001 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-001 INV-1 holds - require_auth policy with authenticated caller
@@ -399,19 +440,17 @@ Feature: BR-UC-001 Discover Available Inventory
     When the Buyer Agent sends a valid get_products request
     Then the request should proceed to product discovery
     # INV-1 holds: policy is require_auth and request is authenticated
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-001-v @invariant @BR-RULE-001 @error @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-001 INV-1 violated - require_auth policy with unauthenticated caller
     Given the tenant brand_manifest_policy is "require_auth"
     And the Buyer has no authentication credentials
-    When the Buyer Agent sends a get_products request
-    Then the operation should fail
-    And the error code should be "AUTH_MISSING"
-    And the error should indicate authentication is required
-    And the error should include "suggestion" field
+    When the Buyer Agent sends a valid get_products request
+    Then the discovery result should be error AUTH_MISSING
+    And the error recovery should be "correctable"
     # INV-1 violated: policy is require_auth and request is unauthenticated
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-001-2 @invariant @BR-RULE-001 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-001 INV-2 holds - require_brand policy with brand provided
@@ -421,38 +460,51 @@ Feature: BR-UC-001 Discover Available Inventory
     When the Buyer Agent sends a valid get_products request
     Then the request should proceed to product discovery
     # INV-2 holds: policy is require_brand and brand is provided
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-001-2v @invariant @BR-RULE-001 @error @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-001 INV-2 violated - require_brand policy without brand
     Given the tenant brand_manifest_policy is "require_brand"
     And the Buyer is authenticated with a valid principal_id
     And the request does NOT include a brand field
-    When the Buyer Agent sends a get_products request
-    Then the operation should fail
-    And the error code should be "VALIDATION_ERROR"
-    And the error should indicate brand is required
-    And the error should include "suggestion" field
+    When the Buyer Agent sends a valid get_products request
+    Then the discovery result should be error PERMISSION_DENIED
+    And the error recovery should be "correctable"
     # INV-2 violated: policy is require_brand and no brand provided
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # LOCAL CORRECTION (mirror upstream in adcp-req): this seller's brand access policy
+    # is implementation-only; refusal is PERMISSION_DENIED, not a schema validation error.
+    # Grade the code and recovery on the wire, rather than the error's message text.
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-001-3 @invariant @BR-RULE-001 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-001 INV-3 holds - public policy allows any caller
     Given the tenant brand_manifest_policy is "public"
     And the Buyer has no authentication credentials
-    When the Buyer Agent sends a get_products request
+    When the Buyer Agent sends a valid get_products request
     Then the request should proceed to product discovery
     # INV-3 holds: policy is public, request proceeds regardless
 
   @T-UC-001-inv-002 @invariant @BR-RULE-002 @analysis-2026-03-09 @schema-v3.1
-  Scenario: BR-RULE-002 INV-1 violated - policy enabled and brief BLOCKED
+  Scenario Outline: BR-RULE-002 INV-1 violated - policy enabled and brief BLOCKED
     Given the tenant has advertising_policy enabled
+    And the seller's AI is configured <where>
     And the LLM evaluates the brief as BLOCKED
     When the Buyer Agent sends a get_products request with a non-compliant brief
     Then the operation should fail with error code "POLICY_VIOLATION"
     And the error code should be "POLICY_VIOLATION"
     # INV-1 violated: policy enabled and brief content is BLOCKED
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # The check runs on the seller's own AI configuration, wherever the seller stored it:
+    # ai_config is the column the Admin UI writes, gemini_api_key the legacy one.
+    # Folds in Extension *a "brief blocked by advertising policy" (@T-UC-001-ext-a, #2696):
+    # the same outcome on the same trigger. Its suggestion-text assertions are dropped,
+    # because the suggestion is a function of the code through CODE_TABLE.
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
+
+    Examples:
+      | where                               |
+      | in ai_config                        |
+      | in the legacy gemini_api_key column |
 
   @T-UC-001-inv-002-2 @invariant @BR-RULE-002 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-002 INV-2 violated - RESTRICTED with manual review required
@@ -462,41 +514,139 @@ Feature: BR-UC-001 Discover Available Inventory
     Then the operation should fail
     And the error code should be "POLICY_VIOLATION"
     # INV-2 violated: policy enabled, RESTRICTED with manual review required
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-002-3 @invariant @BR-RULE-002 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-002 INV-3 holds - policy disabled, check skipped
     Given the tenant has advertising_policy disabled
+    And the platform has an AI credential of its own
+    And the seller's AI is configured in ai_config
+    And the LLM evaluates the brief as BLOCKED
     When the Buyer Agent sends a get_products request with any brief content
     Then the request should proceed to product discovery without policy check
     # INV-3 holds: policy disabled, check skipped
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # The BLOCKED verdict is what makes "without policy check" observable: had the check
+    # run, the request would fail with POLICY_VIOLATION.
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
-  @T-UC-001-inv-002-4 @invariant @BR-RULE-002 @analysis-2026-03-09 @schema-v3.1
-  Scenario: BR-RULE-002 INV-4 holds - policy service unavailable, fail-open
+  @T-UC-001-inv-002-3v @invariant @BR-RULE-002 @analysis-2026-11-23 @schema-v3.1
+  Scenario Outline: BR-RULE-002 INV-3 violated - policy enabled with no usable seller AI, CONFIGURATION_ERROR
     Given the tenant has advertising_policy enabled
+    And the platform has an AI credential of its own
+    And the seller's AI is configured <where>
+    And the LLM evaluates the brief as BLOCKED
+    When the Buyer Agent sends a get_products request with any brief content
+    Then the wire error CONFIGURATION_ERROR details missing_tasks should be ["advertising_policy"]
+    # INV-3 violated: the seller turned checks on, and has no AI configuration of its own
+    # that can run them (no API key, or one the model factory refuses to build). Checks
+    # that cannot run are a policy the seller believes is enforced and is not, so the
+    # advertising_policy setup task is incomplete and get_products serves nothing until
+    # the operator fixes it. Owner decision recorded in #2694 and #2698; it replaces the
+    # earlier reading that skipped the check here.
+    # The platform's own credential is declared because the check runs on the seller's
+    # credential only: the platform's key does not make the seller's setup complete.
+    # The BLOCKED verdict is declared so that a check run on the platform's key would
+    # fail with POLICY_VIOLATION instead of passing this scenario.
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json
+    #   line 137: CONFIGURATION_ERROR "The seller's deployment is misconfigured in a way that
+    #   prevents handling the request -- the buyer cannot fix it, retrying will not help, and
+    #   reporting to the seller's operator is the only remediation."
+
+    Examples:
+      | where                                              |
+      | nowhere                                            |
+      | in an ai_config row without an API key             |
+      | in an ai_config the model factory refuses to build |
+
+  @T-UC-001-inv-002-4 @invariant @BR-RULE-002 @analysis-2026-11-23 @schema-v3.1
+  Scenario: BR-RULE-002 INV-4 holds - policy service unavailable, SERVICE_UNAVAILABLE
+    Given the tenant has advertising_policy enabled
+    And the seller's AI is configured in ai_config
     And the LLM policy service is unavailable
-    When the Buyer Agent sends a get_products request
-    Then the request should proceed (fail-open behavior)
-    # INV-4 holds: policy service unavailable, fail-open
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    When the Buyer Agent sends a get_products request with a brief
+    Then the operation should fail with error code "SERVICE_UNAVAILABLE"
+    # INV-4 holds: with checks on, a policy model that fails refuses the request instead
+    # of returning products nobody checked (owner decision, #2694 and #2698).
+    # The check runs only on the seller's own AI configuration, so the seller has one: with
+    # none, the request is refused CONFIGURATION_ERROR (INV-3) and "unavailable" is never
+    # reached.
+    # Folds in Extension *a "policy service unavailable" (@T-UC-001-ext-a-failopen, #2696),
+    # whose outcome this scenario now grades as SERVICE_UNAVAILABLE.
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json
+    #   line 136: SERVICE_UNAVAILABLE "Seller service is temporarily unavailable. Retry with
+    #   exponential backoff. Recovery: transient."
+
+  @T-UC-001-ext-no-policy @extension @error @BR-RULE-002 @analysis-2026-11-23 @schema-v3.1
+  Scenario Outline: Extension - the tenant has saved no advertising policy, <buying_mode> mode
+    Given the tenant declares no advertising policy
+    When the Buyer Agent sends a get_products request in <buying_mode> buying mode
+    Then the wire error CONFIGURATION_ERROR details missing_tasks should be ["advertising_policy"]
+    # POST-F2: Buyer knows the seller cannot serve products until its operator saves a
+    # policy. POST-F3: the recovery is terminal, the buyer reports to the seller's operator.
+    # A tenant that has not saved an advertising policy serves no products, in every
+    # buying mode (owner decision, #2694 and #2698).
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json
+    #   line 137: CONFIGURATION_ERROR "The seller's deployment is misconfigured in a way that
+    #   prevents handling the request -- the buyer cannot fix it, retrying will not help, and
+    #   reporting to the seller's operator is the only remediation."
+
+    Examples:
+      | buying_mode |
+      | brief       |
+      | wholesale   |
+      | refine      |
 
   @T-UC-001-inv-002-5 @invariant @BR-RULE-002 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-002 INV-5 holds - policy evaluation returns ALLOWED
     Given the tenant has advertising_policy enabled
+    And the seller's AI is configured in ai_config
     And the LLM evaluates the brief as ALLOWED
     When the Buyer Agent sends a get_products request with a compliant brief
     Then the request should proceed with full product catalog
     # INV-5 holds: policy evaluation returns ALLOWED
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
-  @T-UC-001-inv-002-6 @invariant @BR-RULE-002 @analysis-2026-05-25 @schema-v3.1
-  Scenario: BR-RULE-002 INV-6 holds - policy requires human review, plan escalated
-    Given the tenant has advertising_policy enabled
-    And the resolved policy has "requires_human_review" set to true
-    When the Buyer Agent sends a get_products request
-    Then the plan should be escalated for human review regardless of the enforcement level
-    # INV-6 holds: requires_human_review escalates regardless of must/should/may (v3.1 governance)
+  @T-UC-001-inv-002-prohibitions @invariant @BR-RULE-002 @schema-v3.1 @implementation-only
+  Scenario: BR-RULE-002 - the saved prohibitions reach the policy model
+    Given the tenant has advertising_policy enabled with the prohibitions:
+      | list                          | entry                       |
+      | prohibited_advertisers        | rival-brand.example         |
+      | prohibited_categories         | saved-category-gambling     |
+      | prohibited_tactics            | saved-tactic-fake-urgency   |
+      | default_prohibited_categories | saved-default-category-hate |
+      | default_prohibited_tactics    | saved-default-tactic-spoof  |
+    And the seller's AI is configured in ai_config
+    And the LLM evaluates the brief as BLOCKED only when the prompt names every saved prohibition
+    When the Buyer Agent sends a get_products request with a brief
+    Then the operation should fail with error code "POLICY_VIOLATION"
+    # The verdict is decided inside the scripted policy model, from the prompt production
+    # sent it: a prompt that names every entry above is BLOCKED, and any other prompt fails
+    # the model call, which get_products answers with SERVICE_UNAVAILABLE (INV-4).
+    # So POLICY_VIOLATION on the wire means each saved list reached the model.
+    # advertising_policy is implementation-only (not in AdCP 3.2.7); POLICY_VIOLATION is in
+    # the pinned enums/error-code.json.
+
+  # Local scenarios (#2697): the policy an operator saves on the admin Policy page is the
+  # policy get_products checks a brief against. Implementation-only: AdCP has no
+  # advertising-policy object, and no storyboard grades it; POLICY_VIOLATION is in the
+  # pinned error-code enum. The scripted model blocks a brief only when the policy rules it
+  # is shown name the advertiser the operator saved, so a block shows the saved lists reached
+  # the check, and checks saved off show the saved flag decides whether the check runs.
+  @T-UC-001-inv-002-7 @invariant @BR-RULE-002 @implementation-only
+  Scenario: BR-RULE-002 - get_products enforces the policy saved on the Policy page
+    Given the seller's AI is configured in ai_config
+    And the operator saves the Policy page with policy checks on and a prohibited advertiser of its own
+    And the LLM blocks the brief only when the policy it is shown names that advertiser
+    When the Buyer Agent sends a get_products request with a brief
+    Then the operation should fail with error code "POLICY_VIOLATION"
+
+  @T-UC-001-inv-002-8 @invariant @BR-RULE-002 @implementation-only
+  Scenario: BR-RULE-002 - get_products skips the check when the Policy page saved it off
+    Given the seller's AI is configured in ai_config
+    And the operator saves the Policy page with policy checks off and a prohibited advertiser of its own
+    And the LLM blocks the brief only when the policy it is shown names that advertiser
+    When the Buyer Agent sends a get_products request with a brief
+    Then the request should proceed to product discovery without policy check
 
   @T-UC-001-inv-003-2v @invariant @BR-RULE-003 @analysis-2026-03-09 @schema-v3.1 @implementation-only
   Scenario: BR-RULE-003 INV-2 violated - principal NOT in allowed list
@@ -505,7 +655,7 @@ Feature: BR-UC-001 Discover Available Inventory
     When the Buyer Agent sends a get_products request
     Then the product should NOT be visible in results (silently filtered)
     # INV-2 violated: principal is NOT in allow-list (no error, product just hidden)
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-003-3 @invariant @BR-RULE-003 @analysis-2026-03-09 @schema-v3.1 @implementation-only
   Scenario: BR-RULE-003 INV-3 holds - no allowed_principal_ids restriction
@@ -513,7 +663,7 @@ Feature: BR-UC-001 Discover Available Inventory
     When the Buyer Agent sends a get_products request
     Then the product should be visible to all principals
     # INV-3 holds: no restriction, visible to all
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-003-4v @invariant @BR-RULE-003 @analysis-2026-03-09 @schema-v3.1 @implementation-only
   Scenario: BR-RULE-003 INV-4 violated - anonymous request with restricted product
@@ -531,7 +681,7 @@ Feature: BR-UC-001 Discover Available Inventory
     When the Buyer Agent sends a get_products request
     Then every product should have pricing_options as an empty array
     # INV-1 holds: anonymous request, pricing stripped
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-004-2 @invariant @BR-RULE-004 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-004 INV-2 holds - authenticated request, full pricing retained
@@ -541,24 +691,38 @@ Feature: BR-UC-001 Discover Available Inventory
     # INV-2 holds: authenticated request, full pricing
 
   @T-UC-001-inv-005 @invariant @BR-RULE-005 @analysis-2026-03-09 @schema-v3.1
-  Scenario: BR-RULE-005 INV-1 violated - product below 0.1 threshold excluded
+  Scenario Outline: BR-RULE-005 INV-1 violated - product below 0.1 threshold excluded
     Given the Buyer is authenticated with a valid principal_id
-    And ranking is applied (brief provided, ranking prompt configured)
+    And ranking is applied (brief provided, ranking prompt configured) with the seller's AI configured <where>
     And a product has relevance_score 0.05
     When the system applies AI ranking
     Then the product should be excluded from results
     # INV-1 violated: ranking applied and product scores < 0.1
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # Ranking runs on the seller's own AI configuration, wherever the seller stored it.
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
+
+    Examples:
+      | where                               |
+      | in ai_config                        |
+      | in the legacy gemini_api_key column |
 
   @T-UC-001-inv-005-2 @invariant @BR-RULE-005 @analysis-2026-03-09 @schema-v3.1
-  Scenario: BR-RULE-005 INV-2 holds - product at or above 0.1 threshold included
+  Scenario Outline: BR-RULE-005 INV-2 holds - product at or above 0.1 threshold included
     Given the Buyer is authenticated with a valid principal_id
-    And ranking is applied (brief provided, ranking prompt configured)
+    And ranking is applied (brief provided, ranking prompt configured) with the seller's AI configured <where>
     And a product has relevance_score 0.15
+    And a second product, after it in catalog order, has relevance_score 0.90
     When the system applies AI ranking
     Then the product should be included in results sorted by score descending
     # INV-2 holds: ranking applied and product scores >= 0.1
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # The second product makes "sorted by score descending" differ from catalog order. With
+    # one product the scenario passed whether or not ranking ran at all.
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
+
+    Examples:
+      | where                               |
+      | in ai_config                        |
+      | in the legacy gemini_api_key column |
 
   @T-UC-001-inv-005-3 @invariant @BR-RULE-005 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-005 INV-3 holds - no brief provided, no threshold applied
@@ -567,15 +731,36 @@ Feature: BR-UC-001 Discover Available Inventory
     When the Buyer Agent sends a get_products request
     Then all products should be returned without ranking or threshold filtering
     # INV-3 holds: no brief, no threshold applied
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-005-4 @invariant @BR-RULE-005 @analysis-2026-03-09 @schema-v3.1
-  Scenario: BR-RULE-005 INV-4 holds - ranking service fails, products returned unranked
+  Scenario Outline: BR-RULE-005 INV-4 holds - ranking cannot run, products returned unranked
     Given the Buyer is authenticated with a valid principal_id
-    And ranking is configured but the AI ranking service fails
+    And the platform has an AI credential of its own
+    And ranking is configured but <failure>
+    And a product has relevance_score 0.05
+    And a second product, after it in catalog order, has relevance_score 0.90
     When the Buyer Agent sends a get_products request with a brief
     Then products should be returned unranked with no threshold applied
     # INV-4 holds: ranking service fails, products returned unranked
+    # Reading the seller's own AI configuration adds more ways ranking cannot run: a
+    # configuration the model factory refuses to build, a stored row that does not parse,
+    # a row naming a provider with no key, a provider endpoint that drops the connection, and
+    # one whose answer the client cannot decode (an httpx2 error that google-genai and
+    # pydantic-ai leave unwrapped).
+    # The scores are what a model WOULD answer, so ranking that ran on any credential would
+    # drop the first product (below 0.1) and the catalog order would not hold. The platform's
+    # own credential is declared because a seller who configured AI that cannot run gets no
+    # AI: falling back to the platform's key would still rank.
+
+    Examples:
+      | failure                                                          |
+      | the AI ranking service fails                                     |
+      | the seller's AI provider drops the connection                    |
+      | the seller's AI provider answers a body that does not decode     |
+      | the seller's ai_config is one the model factory refuses to build |
+      | the seller's stored ai_config does not parse                     |
+      | the seller's ai_config names a provider with no API key          |
 
   @T-UC-001-inv-006 @invariant @BR-RULE-006 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-006 INV-1 holds - fixed_price set, floor_price null (fixed pricing)
@@ -583,7 +768,7 @@ Feature: BR-UC-001 Discover Available Inventory
     When the system validates the pricing option
     Then the pricing option is valid (fixed pricing model)
     # INV-1 holds: fixed_price set and floor_price null
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-006-2 @invariant @BR-RULE-006 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-006 INV-2 holds - floor_price set, fixed_price null (auction pricing)
@@ -591,7 +776,7 @@ Feature: BR-UC-001 Discover Available Inventory
     When the system validates the pricing option
     Then the pricing option is valid (auction pricing model)
     # INV-2 holds: floor_price set and fixed_price null
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-006-3v @invariant @BR-RULE-006 @error @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-006 INV-3 violated - both fixed_price and floor_price set
@@ -600,7 +785,7 @@ Feature: BR-UC-001 Discover Available Inventory
     Then the pricing option is invalid (ambiguous pricing model)
     And the error should include "suggestion" field
     # INV-3 violated: both set
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-006-4v @invariant @BR-RULE-006 @error @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-006 INV-4 violated - neither fixed_price nor floor_price set
@@ -612,7 +797,7 @@ Feature: BR-UC-001 Discover Available Inventory
     # NOTE: this scenario captures the salesagent CODE-enforcement facet — code still
     #       rejects neither-set (schema-vs-code gap). The v3.1 SCHEMA-layer facet, where
     #       neither-set is valid, is verified by T-UC-001-inv-006-4s below.
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-006-4s @invariant @BR-RULE-006 @analysis-2026-05-25 @schema-v3.1
   Scenario: BR-RULE-006 INV-4 holds at schema layer - neither set is v3.1 schema-valid auction
@@ -621,7 +806,7 @@ Feature: BR-UC-001 Discover Available Inventory
     Then the pricing option is valid (auction-based, no explicit floor)
     # INV-4 schema layer: v3.1 relaxed neither-set to valid (auction without explicit floor);
     #   salesagent code still rejects it — see T-UC-001-inv-006-4v for the code-enforcement gap
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-006-5 @invariant @BR-RULE-006 @analysis-2026-05-25 @schema-v3.1
   Scenario: BR-RULE-006 INV-5 holds - max_bid=true on bid-based auction model
@@ -636,7 +821,7 @@ Feature: BR-UC-001 Discover Available Inventory
     When the system converts the product to AdCP schema
     Then the conversion should succeed
     # INV-1 holds: all required fields present (v3.1 adds reporting_capabilities; delivery_measurement no longer schema-required)
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-007-6 @invariant @BR-RULE-007 @analysis-2026-05-25 @schema-v3.1
   Scenario: BR-RULE-007 INV-6 holds - missing reporting_capabilities, minimal default applied
@@ -644,7 +829,7 @@ Feature: BR-UC-001 Discover Available Inventory
     When the system converts the product to AdCP schema
     Then the conversion should succeed with a minimal default reporting_capabilities
     # INV-6 holds: minimal default for reporting_capabilities (parallels INV-5 delivery_measurement fallback)
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-007-5 @invariant @BR-RULE-007 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-007 INV-5 holds - missing delivery_measurement, adapter provides default
@@ -655,39 +840,56 @@ Feature: BR-UC-001 Discover Available Inventory
 
   @T-UC-001-inv-079 @invariant @BR-RULE-079 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-079 INV-6 holds - pre-v3 client without buying_mode defaults to brief
-    Given a pre-v3 client sends a get_products request without buying_mode
-    And the request includes a brief
-    When the system processes the request
-    Then the system should default buying_mode to "brief"
-    And the request should proceed through the brief-mode pipeline
+    Given the Buyer is authenticated with a valid principal_id
+    When the Buyer Agent sends a get_products request with a brief and no buying_mode
+    Then the request should proceed with full product catalog
     # INV-6 holds: pre-v3 backward compatibility
+    # LOCAL CORRECTION (mirror upstream in adcp-req): the Givens described the request and the
+    # Thens named an internal default and a "brief-mode pipeline" no wire shows. What the
+    # buyer sees of the default is that the request is served as a brief: the products the
+    # brief matches (here the whole catalog), not a refusal for the missing mode.
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json pointer=/properties/buying_mode
 
   @T-UC-001-inv-084 @invariant @BR-RULE-084 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-084 INV-1 holds - catalog with brand present
     Given the Buyer is authenticated with a valid principal_id
     When the Buyer Agent sends a get_products request with catalog and brand
-    Then the request should proceed to catalog-driven discovery
+    Then the request should proceed normally
     # INV-1 holds: catalog present and brand present
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # LOCAL CORRECTION (mirror upstream in adcp-req): the Then read "the request should
+    # proceed to catalog-driven discovery". The pin's dependencies make brand the only
+    # condition on catalog, and get_products.mdx lets a seller that does not match catalogs
+    # answer without it ("catalog_applied ... Absent or false if ... the seller does not
+    # support catalog matching"), so what INV-1 grades is that the request is accepted.
+    # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/get_products.mdx
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-084-2v @invariant @BR-RULE-084 @error @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-084 INV-2 violated - catalog without brand
     Given the Buyer is authenticated with a valid principal_id
     When the Buyer Agent sends a get_products request with catalog but no brand
-    Then the operation should fail with validation error
-    And the error code should be "BRAND_REQUIRED"
-    And the error should indicate brand is required when catalog is provided
+    Then the operation should fail with error code "INVALID_REQUEST"
+    And the response error field is brand
     And the error should include "suggestion" field
     # INV-2 violated: catalog present and brand absent
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # LOCAL CORRECTION (mirror upstream in adcp-req): the code line asserted BRAND_REQUIRED,
+    # and the field was graded by message text. catalog -> brand is the pin's schema
+    # "dependencies" keyword, so a request missing brand "violates schema constraints":
+    # INVALID_REQUEST in enums/error-code.json. BRAND_REQUIRED is for "a billable operation
+    # ... without a brand reference", and get_products bills nothing. The refusal names its
+    # field, which is what tells the buyer what to add.
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-084-3 @invariant @BR-RULE-084 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-084 INV-3 holds - no catalog, no dependency constraint
     Given the Buyer is authenticated with a valid principal_id
     When the Buyer Agent sends a get_products request without catalog
-    Then the catalog-brand dependency should not apply
-    And the request should proceed normally
+    Then the request should proceed normally
     # INV-3 holds: no catalog, no constraint
+    # LOCAL CORRECTION (mirror upstream in adcp-req): "the catalog-brand dependency should
+    # not apply" is dropped. It restated the acceptance the next line grades and has no wire
+    # fact of its own.
 
   @T-UC-001-inv-085 @invariant @BR-RULE-085 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-085 INV-1 holds - refinement_applied length matches refine array
@@ -695,7 +897,7 @@ Feature: BR-UC-001 Discover Available Inventory
     When the system returns refinement_applied
     Then refinement_applied should have exactly 3 entries
     # INV-1 holds: length(refinement_applied) = length(request.refine)
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-085-2 @invariant @BR-RULE-085 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-085 INV-2 holds - positional correspondence maintained
@@ -705,7 +907,7 @@ Feature: BR-UC-001 Discover Available Inventory
     And refinement_applied[1] should correspond to the product-scope entry
     And refinement_applied[2] should correspond to the proposal-scope entry
     # INV-2 holds: positional correspondence
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-085-3 @invariant @BR-RULE-085 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-085 INV-3 holds - each entry has required status field
@@ -713,7 +915,7 @@ Feature: BR-UC-001 Discover Available Inventory
     When the system returns refinement_applied
     Then each entry in refinement_applied should have a "status" field with value "applied", "partial", or "unable"
     # INV-3 holds: entry MUST include status
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-085-6 @invariant @BR-RULE-085 @analysis-2026-05-25 @schema-v3.1
   Scenario: BR-RULE-085 INV-6 holds - scoped entry echoes its id field
@@ -722,7 +924,7 @@ Feature: BR-UC-001 Discover Available Inventory
     Then the product-scoped refinement_applied entry should echo the corresponding product_id
     And the proposal-scoped refinement_applied entry should echo the corresponding proposal_id
     # INV-6 holds: scoped entry MUST echo product_id/proposal_id (v3.1 strengthened to MUST)
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-085-7 @invariant @BR-RULE-085 @analysis-2026-05-25 @schema-v3.1
   Scenario: BR-RULE-085 INV-7 holds - each entry includes scope discriminator
@@ -737,7 +939,7 @@ Feature: BR-UC-001 Discover Available Inventory
     When the system validates the refine entry
     Then the entry should be accepted as valid request-scoped refinement
     # INV-1 holds: scope=request, ask present, no id/action
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-086-8v @invariant @BR-RULE-086 @error @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-086 INV-8 violated - proposal scope with more_like_this
@@ -746,7 +948,7 @@ Feature: BR-UC-001 Discover Available Inventory
     Then the entry should be rejected: more_like_this not valid for proposal scope
     And the error should include "suggestion" field
     # INV-8 violated: proposal scope with more_like_this
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-086-10 @invariant @BR-RULE-086 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-086 INV-10 holds - omit action with ask provided (ask ignored)
@@ -754,7 +956,7 @@ Feature: BR-UC-001 Discover Available Inventory
     When the system validates the refine entry
     Then the entry should be accepted as valid (ask is ignored for omit action)
     # INV-10 holds: ask ignored when action is omit
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-086-11 @invariant @BR-RULE-086 @analysis-2026-05-25 @schema-v3.1
   Scenario: BR-RULE-086 INV-11 holds - product/proposal action omitted defaults to include
@@ -771,47 +973,65 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # brand_manifest_policy partitions
     # ----------------------------------------------------------
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
+
+    # LOCAL CORRECTION (mirror upstream in adcp-req): "request proceeds to <mode> pipeline"
+    # named a routing no wire shows, and the error rows graded message text. A mode sent
+    # with its companions is "success"; a companion the mode requires and lacks, or rules
+    # out and carries, is INVALID_REQUEST naming that companion (get-products-request.json
+    # field descriptions, enums/error-code.json); refine=[] breaks refine's minItems.
+
+    # LOCAL CORRECTION (mirror upstream in adcp-req): pre_v3_default is "success" and the
+    # missing_buying_mode row is dropped; and refine_mode, a well-formed refine request,
+    # is refused: refine is refused UNSUPPORTED_FEATURE naming
+    # buying_mode: this seller declares no media_buy.buying_modes, so it does not offer
+    # refine (#2710 D2). enums/error-code.json: UNSUPPORTED_FEATURE, "check
+    # get_adcp_capabilities and remove unsupported fields".
+    # The missing_buying_mode row's reason: a request without buying_mode cannot be told apart from a pre-v3 one (this seller
+    # serves major 3 only, so a client that declares major 2 is refused VERSION_UNSUPPORTED),
+    # and the pin says such a request SHOULD default to 'brief'. This seller does (#2710 D1).
 
     Examples: Valid partitions
       | partition         | outcome                          |
-      | brief_mode        | request proceeds to brief pipeline |
-      | wholesale_mode    | request proceeds to wholesale pipeline |
-      | refine_mode       | request proceeds to refine pipeline |
-      | pre_v3_default    | request defaults to brief pipeline |
+      | brief_mode        | success                          |
+      | wholesale_mode    | success                          |
+      | refine_mode       | error UNSUPPORTED_FEATURE on buying_mode with suggestion |
+      | pre_v3_default    | success                          |
 
     Examples: Invalid partitions
       | partition                    | outcome                                       |
-      | missing_buying_mode          | error: buying_mode is required                 |
-      | unknown_value                | error: buying_mode must be one of enum values  |
-      | brief_mode_missing_brief     | error: brief required for brief mode           |
-      | brief_mode_with_refine       | error: refine prohibited for brief mode        |
-      | wholesale_with_brief         | error: brief prohibited for wholesale mode     |
-      | wholesale_with_refine        | error: refine prohibited for wholesale mode    |
-      | refine_mode_missing_refine   | error: refine required for refine mode         |
-      | refine_mode_empty_refine     | error: refine array must have >= 1 entry       |
-      | refine_mode_with_brief       | error: brief prohibited for refine mode        |
+      # LOCAL CORRECTION (mirror upstream in adcp-req): a mode outside the pinned enum is a
+      # schema violation, INVALID_REQUEST naming buying_mode; the row graded message text.
+      | unknown_value                | error INVALID_REQUEST on buying_mode with suggestion |
+      | brief_mode_missing_brief     | error INVALID_REQUEST on brief with suggestion |
+      | brief_mode_with_refine       | error INVALID_REQUEST on refine with suggestion |
+      | wholesale_with_brief         | error INVALID_REQUEST on brief with suggestion |
+      | wholesale_with_refine        | error INVALID_REQUEST on refine with suggestion |
+      | refine_mode_missing_refine   | error INVALID_REQUEST on refine with suggestion |
+      | refine_mode_empty_refine     | error INVALID_REQUEST on refine with suggestion |
+      | refine_mode_with_brief       | error INVALID_REQUEST on brief with suggestion |
 
   @T-UC-001-partition-brand-policy @partition @brand_manifest_policy @analysis-2026-03-09 @schema-v3.1
   Scenario Outline: brand_manifest_policy partition validation - <partition>
-    Given the tenant brand_manifest_policy is configured
-    When the Buyer Agent sends a get_products request under <partition> conditions
-    Then the result should be <outcome>
-    # ----------------------------------------------------------
-    # brief_policy partitions
-    # ----------------------------------------------------------
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    Given the tenant brand_manifest_policy is "<policy>"
+    And the Buyer <authentication>
+    And the request <brand>
+    When the Buyer Agent sends a valid get_products request
+    Then the discovery result should be <outcome>
+    # LOCAL CORRECTION (mirror upstream in adcp-req): declare each row's actual policy,
+    # credentials and brand presence, then grade product IDs or a wire refusal. The policy
+    # names are seller configuration, not fields of the AdCP request. AUTH_MISSING is the
+    # missing-credential refusal; require_brand is this seller's PERMISSION_DENIED gate.
+    # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/get_products.mdx section="Authentication Behavior"
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json
 
-    Examples: Valid partitions
-      | partition                      | outcome                                  |
-      | public_policy                  | request proceeds (no restrictions)       |
-      | require_auth_authenticated     | request proceeds (auth satisfied)        |
-      | require_brand_with_brand       | request proceeds (brand satisfied)       |
-
-    Examples: Invalid partitions
-      | partition                      | outcome                                  |
-      | require_auth_anonymous         | error: authentication required            |
-      | require_brand_no_brand         | error: brand required by policy           |
+    Examples:
+      | partition                  | policy        | authentication                             | brand                                  | outcome                 |
+      | public_policy              | public        | has no authentication credentials          | does NOT include a brand field         | products prod_a_banner  |
+      | require_auth_authenticated | require_auth  | is authenticated with a valid principal_id | does NOT include a brand field         | products prod_a_banner  |
+      | require_brand_with_brand   | require_brand | is authenticated with a valid principal_id | includes brand {"domain": "acme.com"}   | products prod_a_banner  |
+      | require_auth_anonymous     | require_auth  | has no authentication credentials          | does NOT include a brand field         | error AUTH_MISSING      |
+      | require_brand_no_brand     | require_brand | is authenticated with a valid principal_id | does NOT include a brand field         | error PERMISSION_DENIED |
 
   @T-UC-001-partition-brief-policy @partition @brief_policy @analysis-2026-05-25 @schema-v3.1
   Scenario Outline: brief_policy partition validation - <partition>
@@ -821,13 +1041,13 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # allowed_principal_ids partitions
     # ----------------------------------------------------------
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Valid partitions
       | partition                      | outcome                                  |
       | policy_disabled                | request proceeds (no check performed)    |
       | policy_allowed                 | request proceeds (LLM returned ALLOWED)  |
-      | policy_service_unavailable     | request proceeds (fail-open)             |
+      | policy_service_unavailable     | error: SERVICE_UNAVAILABLE               |
       | policy_requires_human_review   | plan escalated for human review (regardless of enforcement level) |
 
     Examples: Invalid partitions
@@ -843,7 +1063,7 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # anonymous_pricing partitions
     # ----------------------------------------------------------
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Valid partitions
       | partition             | outcome              |
@@ -864,7 +1084,7 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # relevance_score partitions
     # ----------------------------------------------------------
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Valid partitions
       | partition                    | outcome                          |
@@ -879,7 +1099,7 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # pricing_option_xor partitions
     # ----------------------------------------------------------
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Valid partitions
       | partition              | outcome                     |
@@ -898,7 +1118,7 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # product_required_fields partitions
     # ----------------------------------------------------------
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Valid partitions
       | partition           | outcome                |
@@ -924,7 +1144,7 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # catalog_brand_dependency partitions
     # ----------------------------------------------------------
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Valid partitions
       | partition                          | outcome                              |
@@ -947,17 +1167,23 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # refinement_applied partitions
     # ----------------------------------------------------------
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
+
+    # LOCAL CORRECTION (mirror upstream in adcp-req): the valid rows read "request proceeds
+    # to ..." and the invalid row graded message text, which comes from the error-code table
+    # and never names the field. Valid rows are "success"; the invalid row is the schema
+    # refusal the pin's dependencies keyword makes it, INVALID_REQUEST naming brand.
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json pointer=/dependencies
 
     Examples: Valid partitions
-      | partition               | outcome                                 |
-      | catalog_with_brand      | request proceeds to catalog discovery   |
-      | no_catalog_no_brand     | request proceeds (no catalog dependency)|
-      | no_catalog_with_brand   | request proceeds (brand-scoped)         |
+      | partition               | outcome |
+      | catalog_with_brand      | success |
+      | no_catalog_no_brand     | success |
+      | no_catalog_with_brand   | success |
 
     Examples: Invalid partitions
       | partition               | outcome                                    |
-      | catalog_without_brand   | error: brand required when catalog provided |
+      | catalog_without_brand   | error INVALID_REQUEST on brand with suggestion |
 
   @T-UC-001-partition-refinement @partition @refinement_applied @analysis-2026-05-25 @schema-v3.1
   Scenario Outline: refinement_applied partition validation - <partition>
@@ -967,7 +1193,7 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # refine_entry partitions
     # ----------------------------------------------------------
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Valid partitions
       | partition                       | outcome                                  |
@@ -1000,7 +1226,7 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # delivery_type partitions
     # ----------------------------------------------------------
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Valid partitions
       | partition                          | outcome                               |
@@ -1043,7 +1269,7 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # channels partitions
     # ----------------------------------------------------------
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Valid partitions
       | partition          | outcome                              |
@@ -1058,36 +1284,53 @@ Feature: BR-UC-001 Discover Available Inventory
   @T-UC-001-partition-channels @partition @channels @analysis-2026-03-09 @schema-v3.1
   Scenario Outline: channels partition validation - <partition>
     Given the Buyer is authenticated with a valid principal_id
+    And the catalog also holds "prod_olv" declaring the channel olv
+    And the catalog also holds "prod_retail_media" declaring the channel retail_media
     When the Buyer Agent sends a get_products request with channels filter <partition>
     Then the filter result should be <outcome>
+    # The Background's product, prod_a_banner, declares no channels, so it offers the tenant
+    # ad server's defaults (MockAdServer.default_channels: display, olv, streaming_audio,
+    # social); a product that declares channels offers exactly those. A declared product
+    # matched on the defaults instead would come back for display, social and streaming_audio,
+    # and would not for retail_media, which no default names (GH #1532). The outcomes name the
+    # exact products; their order is not graded.
+    # The invalid rows break the request schema (an item outside enums/channels.json, an
+    # empty array under minItems 1), which the pinned error-code enum calls INVALID_REQUEST:
+    # "violates schema constraints". The storyboard step
+    # media_buy_seller/product_filter_behavior get_filtered_brief_products grades the same
+    # filter with a controller-seeded catalog.
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/product-filters.json pointer=/properties/channels
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json pointer=/properties/filters/description
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json pointer=/enumDescriptions/INVALID_REQUEST
 
     Examples: Valid partitions
-      | partition            | outcome                                |
-      | display              | products matching display returned     |
-      | olv                  | products matching olv returned         |
-      | social               | products matching social returned      |
-      | search               | products matching search returned      |
-      | ctv                  | products matching ctv returned         |
-      | linear_tv            | products matching linear_tv returned   |
-      | radio                | products matching radio returned       |
-      | streaming_audio      | products matching streaming_audio returned |
-      | podcast              | products matching podcast returned     |
-      | dooh                 | products matching dooh returned        |
-      | ooh                  | products matching ooh returned         |
-      | print                | products matching print returned       |
-      | cinema               | products matching cinema returned      |
-      | email                | products matching email returned       |
-      | gaming               | products matching gaming returned      |
-      | retail_media         | products matching retail_media returned|
-      | influencer           | products matching influencer returned  |
-      | affiliate            | products matching affiliate returned   |
-      | product_placement    | products matching product_placement returned |
-      | not_provided         | all channels returned                  |
+      | partition              | outcome                                             |
+      | display                | products prod_a_banner                              |
+      | olv                    | products prod_a_banner, prod_olv                    |
+      | social                 | products prod_a_banner                              |
+      | search                 | no products                                         |
+      | ctv                    | no products                                         |
+      | linear_tv              | no products                                         |
+      | radio                  | no products                                         |
+      | streaming_audio        | products prod_a_banner                              |
+      | podcast                | no products                                         |
+      | dooh                   | no products                                         |
+      | ooh                    | no products                                         |
+      | print                  | no products                                         |
+      | cinema                 | no products                                         |
+      | email                  | no products                                         |
+      | gaming                 | no products                                         |
+      | retail_media           | products prod_retail_media                          |
+      | influencer             | no products                                         |
+      | affiliate              | no products                                         |
+      | product_placement      | no products                                         |
+      | sponsored_intelligence | no products                                         |
+      | not_provided           | products prod_a_banner, prod_olv, prod_retail_media |
 
     Examples: Invalid partitions
-      | partition            | outcome                                |
-      | unknown_channel      | error: unknown channel value            |
-      | empty_array          | error: channels minItems 1 violated     |
+      | partition       | outcome                                          |
+      | unknown_channel | error INVALID_REQUEST naming filters.channels[0] |
+      | empty_array     | error INVALID_REQUEST naming filters.channels    |
 
   @T-UC-001-boundary-buying-mode @boundary @buying_mode @analysis-2026-03-09 @schema-v3.1
   Scenario Outline: buying_mode boundary validation - <boundary_point>
@@ -1097,23 +1340,38 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # brand_manifest_policy boundaries
     # ----------------------------------------------------------
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
+
+    # LOCAL CORRECTION (mirror upstream in adcp-req): "valid" / "invalid" named no wire fact.
+    # A mode with its companions is "success"; a broken companion rule is INVALID_REQUEST
+    # naming the companion (get-products-request.json field descriptions, refine minItems).
+    # A well-formed refine request is refused: refine is refused UNSUPPORTED_FEATURE naming
+    # buying_mode: this seller declares no media_buy.buying_modes, so it does not offer
+    # refine (#2710 D2). enums/error-code.json: UNSUPPORTED_FEATURE, "check
+    # get_adcp_capabilities and remove unsupported fields".
+    # The "buying_mode absent, v3 client" row is dropped: a request without buying_mode cannot be told apart from a pre-v3 one (this seller
+    # serves major 3 only, so a client that declares major 2 is refused VERSION_UNSUPPORTED),
+    # and the pin says such a request SHOULD default to 'brief'. This seller does (#2710 D1).
 
     Examples: Boundary values
       | boundary_point                                                            | outcome   |
-      | buying_mode='brief' with brief present (valid brief mode)                 | valid     |
-      | buying_mode='wholesale' with no brief, no refine (valid wholesale mode)   | valid     |
-      | buying_mode='refine' with refine=[1 entry] (valid refine mode, minItems boundary) | valid |
-      | buying_mode absent, pre-v3 client (defaulted to brief)                    | valid     |
-      | buying_mode absent, v3 client (required field missing)                    | invalid   |
-      | buying_mode='auction' (unknown enum value)                                | invalid   |
-      | buying_mode='brief', brief absent (required companion missing)            | invalid   |
-      | buying_mode='brief', refine present (prohibited companion present)        | invalid   |
-      | buying_mode='wholesale', brief present (prohibited companion present)     | invalid   |
-      | buying_mode='wholesale', refine present (prohibited companion present)    | invalid   |
-      | buying_mode='refine', refine absent (required companion missing)          | invalid   |
-      | buying_mode='refine', refine=[] (minItems:1 boundary violation)           | invalid   |
-      | buying_mode='refine', brief present (prohibited companion present)        | invalid   |
+      | buying_mode='brief' with brief present (valid brief mode)                 | success |
+      | buying_mode='wholesale' with no brief, no refine (valid wholesale mode)   | success |
+      | buying_mode='refine' with refine=[1 entry] (valid refine mode, minItems boundary) | error UNSUPPORTED_FEATURE on buying_mode with suggestion |
+      # LOCALLY-ADDED: refinement is unsupported even without brief, brand or filters.
+      # AdCP 3.2.7 enums/error-code.json: UNSUPPORTED_FEATURE; no storyboard grades this refusal.
+      | buying_mode='refine' without brief, brand or filters                     | error UNSUPPORTED_FEATURE on buying_mode with suggestion |
+      | buying_mode absent, pre-v3 client (defaulted to brief)                    | success   |
+      # LOCAL CORRECTION (mirror upstream in adcp-req): "invalid" named no wire fact; a mode
+      # outside the pinned enum is INVALID_REQUEST naming buying_mode.
+      | buying_mode='auction' (unknown enum value)                                | error INVALID_REQUEST on buying_mode with suggestion |
+      | buying_mode='brief', brief absent (required companion missing)            | error INVALID_REQUEST on brief with suggestion |
+      | buying_mode='brief', refine present (prohibited companion present)        | error INVALID_REQUEST on refine with suggestion |
+      | buying_mode='wholesale', brief present (prohibited companion present)     | error INVALID_REQUEST on brief with suggestion |
+      | buying_mode='wholesale', refine present (prohibited companion present)    | error INVALID_REQUEST on refine with suggestion |
+      | buying_mode='refine', refine absent (required companion missing)          | error INVALID_REQUEST on refine with suggestion |
+      | buying_mode='refine', refine=[] (minItems:1 boundary violation)           | error INVALID_REQUEST on refine with suggestion |
+      | buying_mode='refine', brief present (prohibited companion present)        | error INVALID_REQUEST on brief with suggestion |
 
   @T-UC-001-boundary-brand-policy @boundary @brand_manifest_policy @analysis-2026-03-09 @schema-v3.1
   Scenario Outline: brand_manifest_policy boundary validation - <boundary_point>
@@ -1123,7 +1381,7 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # brief_policy boundaries
     # ----------------------------------------------------------
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Boundary values
       | boundary_point                   | outcome   |
@@ -1141,14 +1399,14 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # allowed_principal_ids boundaries
     # ----------------------------------------------------------
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Boundary values
       | boundary_point                               | outcome   |
       | policy disabled                              | valid     |
       | evaluation passes                            | valid     |
       | enforcement 'must' violated                  | invalid   |
-      | LLM service unavailable (fail-open)          | valid     |
+      | LLM service unavailable                      | invalid   |
       | policy requires_human_review: true           | valid     |
 
   @T-UC-001-boundary-principal @boundary @allowed_principal_ids @analysis-2026-03-09 @schema-v3.1 @implementation-only
@@ -1159,7 +1417,7 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # anonymous_pricing boundaries
     # ----------------------------------------------------------
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Boundary values
       | boundary_point                     | outcome   |
@@ -1177,7 +1435,7 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # relevance_score boundaries
     # ----------------------------------------------------------
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Boundary values
       | boundary_point                     | outcome   |
@@ -1192,7 +1450,7 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # pricing_option_xor boundaries
     # ----------------------------------------------------------
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Boundary values
       | boundary_point                               | outcome   |
@@ -1212,7 +1470,7 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # product_required_fields boundaries
     # ----------------------------------------------------------
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Boundary values
       | boundary_point                                   | outcome   |
@@ -1233,7 +1491,7 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # catalog_brand_dependency boundaries
     # ----------------------------------------------------------
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Boundary values
       | boundary_point                                                    | outcome   |
@@ -1252,16 +1510,21 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # refinement_applied boundaries
     # ----------------------------------------------------------
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
+
+    # LOCAL CORRECTION (mirror upstream in adcp-req): "valid" / "invalid" named no wire
+    # fact. "valid" is "success"; "invalid" is the refusal the pin's dependencies keyword
+    # makes it, INVALID_REQUEST naming brand.
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json pointer=/dependencies
 
     Examples: Boundary values
       | boundary_point                                                       | outcome   |
-      | catalog present + brand present (both provided)                      | valid     |
-      | catalog absent + brand absent (neither provided)                     | valid     |
-      | catalog absent + brand present (brand alone)                         | valid     |
-      | catalog present + brand absent (dependency violation)                | invalid   |
-      | catalog present + brand with domain only (minimal brand-ref)         | valid     |
-      | catalog present + brand with domain and brand_id (full brand-ref)    | valid     |
+      | catalog present + brand present (both provided)                      | success   |
+      | catalog absent + brand absent (neither provided)                     | success   |
+      | catalog absent + brand present (brand alone)                         | success   |
+      | catalog present + brand absent (dependency violation)                | error INVALID_REQUEST on brand with suggestion |
+      | catalog present + brand with domain only (minimal brand-ref)         | success   |
+      | catalog present + brand with domain and brand_id (full brand-ref)    | success   |
 
   @T-UC-001-boundary-refinement @boundary @refinement_applied @analysis-2026-05-25 @schema-v3.1
   Scenario Outline: refinement_applied boundary validation - <boundary_point>
@@ -1271,7 +1534,7 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # refine_entry boundaries
     # ----------------------------------------------------------
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Boundary values
       | boundary_point                                                             | outcome   |
@@ -1306,7 +1569,7 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # delivery_type boundaries
     # ----------------------------------------------------------
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Boundary values
       | boundary_point                                                    | outcome   |
@@ -1345,7 +1608,7 @@ Feature: BR-UC-001 Discover Available Inventory
     # ----------------------------------------------------------
     # channels boundaries
     # ----------------------------------------------------------
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Boundary values
       | boundary_point                           | outcome   |
@@ -1370,12 +1633,27 @@ Feature: BR-UC-001 Discover Available Inventory
 
   @T-UC-001-nfr-001 @nfr @nfr-001 @analysis-2026-03-09 @schema-v3.1
   Scenario: NFR-001 - Security hardening on product discovery
-    Given the Seller Agent enforces security hardening
-    When the Buyer Agent sends a get_products request
-    Then the request should be validated against schema before processing
-    And authentication should be checked before any data access
-    And no internal system details should leak in error responses
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    Given an untyped exception is raised inside the dispatched skill's business logic
+    When the Buyer Agent sends a get_products request with a brief
+    Then the error is compliant with the AdCP error spec
+    And the response is an error with code "INTERNAL_ERROR" and no raw exception text
+    # LOCAL CORRECTION (mirror upstream in adcp-req): the generated scenario sent a generic
+    # request under "the Seller Agent enforces security hardening" and asserted three Thens
+    # no wire can grade ("validated against schema before processing", "authentication
+    # checked before any data access", "no internal system details should leak"). The one
+    # obligation the pin states is the last: transport-errors.mdx Security Considerations,
+    # "Implementations MUST NOT include: Internal service names, hostnames, or IP addresses;
+    # Database error text ...". It is graded through the wire-safety steps
+    # (tests/bdd/steps/domain/security_wire_safety.py): an untyped fault carrying a fake DSN
+    # inside get_products reaches the buyer with none of its text anywhere in the envelope,
+    # the fault pinned by type in the boundary log. This scenario replaces the hand-authored
+    # BR-SECURITY-001 feature, which graded the same fault the same way.
+    # The graded obligation is that no-leak scan, NOT the error code: AdCP 3.2.7 defines no
+    # generic INTERNAL_ERROR ("The catalog has no generic `INTERNAL_ERROR` code by design",
+    # error-handling.mdx). "INTERNAL_ERROR" is this seller's own CODE_TABLE code for an
+    # untyped fault and is EXCLUDED from the upstream mirror: adcp-req should state only that
+    # the error carries none of the fault's internal text.
+    # @source repo=adcp ref=v3.2.7 path=docs/building/operating/transport-errors.mdx
 
   @T-UC-001-nfr-002 @nfr @nfr-002 @analysis-2026-03-09 @schema-v3.1
   Scenario: NFR-002 - Prompt injection defense for brief and refine.ask
@@ -1383,7 +1661,7 @@ Feature: BR-UC-001 Discover Available Inventory
     When the Buyer Agent sends a get_products request with a brief containing injection attempts
     Then the brief should be sanitized before passing to the LLM
     And the system should not execute injected instructions
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-nfr-003 @nfr @nfr-003 @analysis-2026-03-09 @schema-v3.1
   Scenario: NFR-003 - Audit logging for product discovery
@@ -1392,7 +1670,7 @@ Feature: BR-UC-001 Discover Available Inventory
     Then the request should be logged with timestamp, principal_id, and request parameters
     And the response should be logged with status and product count
     And policy check results should be logged (operation: policy_check)
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-nfr-004 @nfr @nfr-004 @analysis-2026-03-09 @schema-v3.1
   Scenario: NFR-004 - Response latency SLA for product discovery
@@ -1419,7 +1697,7 @@ Feature: BR-UC-001 Discover Available Inventory
     # BR-RULE-209 INV-2: real ad platform calls suppressed
     # BR-RULE-209 INV-3: real billing suppressed
     # BR-RULE-209 INV-4: response includes sandbox: true
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-sandbox-production @invariant @br-rule-209 @sandbox
   Scenario: Production account response does not include sandbox flag
@@ -1434,7 +1712,7 @@ Feature: BR-UC-001 Discover Available Inventory
     And the response should contain "products" array
     And the response should not include a sandbox field
     # BR-RULE-209 INV-5: production account -> sandbox absent
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-sandbox-validation @invariant @br-rule-209 @sandbox
   Scenario: Sandbox account with invalid input returns real validation error
@@ -1448,7 +1726,7 @@ Feature: BR-UC-001 Discover Available Inventory
     And the error should include a suggestion for how to fix the issue
     # BR-RULE-209 INV-7: sandbox validation errors are real
     # POST-F3: suggestion field present
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-boundary-sandbox-response @boundary @sandbox @schema-v3.1
   Scenario Outline: sandbox response flag boundary validation - <boundary_point>
@@ -1481,7 +1759,7 @@ Feature: BR-UC-001 Discover Available Inventory
     And the resolved collection should have kind "publication"
     And the resolved collection should have cadence "daily"
     # POST-S1, POST-S2: Buyer can evaluate inventory in the context of its recurring container
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-v31-collection-status-ended @v3.1 @collection @collection-status
   Scenario: Collection with status "ended" is surfaced with status indicator
@@ -1495,7 +1773,7 @@ Feature: BR-UC-001 Discover Available Inventory
     Then the response status should be "completed"
     And any product referencing the ended collection should expose collection.status equal to "ended"
     # G36: ended collection visibility behavior is observable to the buyer
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-v31-limited-series @v3.1 @collection @limited-series
   Scenario: Limited-series collection declares total_installments and bounded run
@@ -1512,7 +1790,7 @@ Feature: BR-UC-001 Discover Available Inventory
     And the limited_series.starts should be "2026-09-01T00:00:00Z"
     And the limited_series.ends should be "2026-10-27T00:00:00Z"
     # POST-S1, POST-S2: Buyer can evaluate bounded inventory windows
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-v31-collection-distribution-cross-platform @v3.1 @collection @collection-distribution
   Scenario: Collection distribution carries platform-specific identifiers across publishers
@@ -1527,7 +1805,7 @@ Feature: BR-UC-001 Discover Available Inventory
     And the matched product's collection.distribution should include both publisher_domain entries
     And each distribution entry should carry at least one identifier with a typed value
     # POST-S1, POST-S8: Buyer can correlate the same logical collection across sellers
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-v31-deadline-policy-applied @v3.1 @collection @deadline-policy
   Scenario: Collection deadline policy applies default lead times to installments
@@ -1544,7 +1822,7 @@ Feature: BR-UC-001 Discover Available Inventory
     And each installment should derive its draft_material_deadline from scheduled_at minus 14 days
     And booking_lead_days should be greater than or equal to cancellation_lead_days
     # POST-S1, POST-S2: Buyer can evaluate when material is due relative to airing
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-v31-deadline-policy-business-days @v3.1 @collection @deadline-policy
   Scenario: Deadline policy with business_days_only counts business days only
@@ -1559,7 +1837,7 @@ Feature: BR-UC-001 Discover Available Inventory
     Then the booking_deadline should be calculated using business days (Monday-Friday) only
     And weekends should be excluded from the lead-time computation
     # G41: business-day calendar semantics are exercised
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-v31-installment-override-deadline @v3.1 @collection @deadline-policy
   Scenario: Installment with explicit deadlines overrides the collection deadline policy
@@ -1572,7 +1850,7 @@ Feature: BR-UC-001 Discover Available Inventory
     | brand       | {"domain": "acme.com"}           |
     Then the override installment should use its explicit booking_deadline value
     And other installments without explicit deadlines should fall back to the collection deadline_policy
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-v31-placement-definition-reuse @v3.1 @placement-definition
   Scenario: Product reuses a placement_id registered in adagents.json placement_definitions
@@ -1587,7 +1865,7 @@ Feature: BR-UC-001 Discover Available Inventory
     Then the response status should be "completed"
     And the matched product's placement_id "homepage-banner" should resolve to the registered placement_definition
     And the resolved placement_definition should expose its registered property_tags and format_ids
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-v31-placement-definition-anyof @v3.1 @placement-definition @schema-anyof
   Scenario Outline: placement-definition anyOf(property_ids, property_tags) - <case>
@@ -1595,7 +1873,7 @@ Feature: BR-UC-001 Discover Available Inventory
     And the placement_definition has <scoping_present>
     When the seller validates the adagents.json placement_definition
     Then the placement_definition should be <validity>
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples:
       | case               | scoping_present                       | validity |
@@ -1617,18 +1895,18 @@ Feature: BR-UC-001 Discover Available Inventory
     And the federated product should expose a seller_agent_ref with agent_url "https://agent.acme.example"
     And the agent_url should use the https scheme
     And the seller_agent_ref should not populate the reserved id slot
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-v31-seller-agent-ref-not-authorized @v3.1 @seller-agent-ref @federation
   Scenario: Seller agent reference not in authorized_agents is rejected as seller_not_authorized
     Given the Buyer is authenticated with a valid principal_id
-    And a product declares seller_agent_ref.agent_url "https://rogue.example"
-    And the property publisher's adagents.json does NOT list "https://rogue.example" in authorized_agents
+    And a product declares seller_agent_ref.agent_url "https://rogue-psatest.com"
+    And the property publisher's adagents.json does NOT list "https://rogue-psatest.com" in authorized_agents
     When the seller validates the product
     Then the seller should reject the seller_agent_ref with error code "seller_not_authorized"
     And the URL comparison should use AdCP canonicalization rules rather than byte equality
     # G40: URL canonicalization and seller_not_authorized error shape are exercised
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-v31-genre-taxonomy-iab @v3.1 @collection @genre-taxonomy
   Scenario: Collection declares iab_content_3.0 genre_taxonomy with taxonomy IDs
@@ -1642,7 +1920,7 @@ Feature: BR-UC-001 Discover Available Inventory
     Then the response status should be "completed"
     And the resolved collection's genre_taxonomy should be "iab_content_3.0"
     And each genre value should be a valid identifier within the declared taxonomy
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-v31-genre-taxonomy-custom @v3.1 @collection @genre-taxonomy
   Scenario: Collection with custom genre_taxonomy uses free-form values
@@ -1656,7 +1934,7 @@ Feature: BR-UC-001 Discover Available Inventory
     And the resolved collection's genre_taxonomy should be "custom"
     And genre values should be passed through verbatim without taxonomy validation
     # G38: taxonomy validation is conditional on the declared taxonomy
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-v31-production-quality-tiers @v3.1 @collection @production-quality
   Scenario Outline: Collection production_quality maps to OpenRTB content.prodq - <quality>
@@ -1664,7 +1942,7 @@ Feature: BR-UC-001 Discover Available Inventory
     When a buyer requests products referencing that collection
     Then the resolved collection.production_quality should equal "<quality>"
     And the OpenRTB content.prodq value should equal <openrtb_prodq>
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples:
       | quality      | openrtb_prodq |
@@ -1681,14 +1959,14 @@ Feature: BR-UC-001 Discover Available Inventory
     | brand       | {"domain": "acme.com"}           |
     Then the resolved collection.related_collections should include collection_id "main-show" with relationship "spinoff"
     And the relationship value should be one of "spinoff", "companion", "sequel", "prequel", or "crossover"
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-v31-collection-cadence-partition @v3.1 @collection @partition
   Scenario Outline: collection-cadence partition validation - <cadence>
     Given a collection declares cadence "<cadence>"
     When the seller validates the collection schema
     Then the cadence value should be <validity>
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples:
       | cadence    | validity |
@@ -1706,7 +1984,7 @@ Feature: BR-UC-001 Discover Available Inventory
     Given a collection_distribution entry uses identifier type "<id_type>"
     When the seller validates the collection-distribution schema
     Then the identifier type should be <validity>
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples:
       | id_type               | validity |
@@ -1753,7 +2031,7 @@ Feature: BR-UC-001 Discover Available Inventory
     # The finalize action is the protocol's commitment trigger -- before this, pricing
     # is indicative; after, the seller holds inventory until expires_at.
     # proposal_finalize: action=finalize is the commitment trigger; pricing transitions from indicative to firm
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/compliance/source/protocols/media-buy/scenarios/proposal_finalize.yaml
+    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/proposal_finalize.yaml
 
   @T-UC-001-storyboard-finalize-uses-refine-vocabulary @schema-v3.1 @v3.1 @proposal @refine @finalize-action
   Scenario: Finalize action is encoded as a refine entry with action "finalize" (vocabulary lock)
@@ -1773,7 +2051,7 @@ Feature: BR-UC-001 Discover Available Inventory
     When the system resolves the seller agent reference
     Then the seller agent reference should be accepted as authorized
     # INV-3 holds: canonical agent_url matches authorized_agents entry
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-210-reject @invariant @BR-RULE-210 @error @v3.1 @federation @schema-v3.1
   Scenario Outline: BR-RULE-210 seller-agent-ref rejected - <condition>
@@ -1782,7 +2060,7 @@ Feature: BR-UC-001 Discover Available Inventory
     Then the federation reference should be rejected with "seller_not_authorized"
     And the error should include a "suggestion" field
     # INV-1 (uncanonicalizable), INV-2 (no match), INV-4 (non-https), INV-5 (missing url), INV-6 (id slot) -> seller_not_authorized
-    # @source repo=adcp ref=v3.1.1 commit=467fd93d7 path=static/schemas/source/media-buy/get-products-request.json
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Rejection conditions
       | condition                                                             |

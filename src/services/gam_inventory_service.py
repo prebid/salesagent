@@ -12,21 +12,30 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import String, and_, create_engine, delete, func, or_, select, text
+from sqlalchemy import Engine, String, and_, delete, func, or_, select, text
 from sqlalchemy.orm import Session, scoped_session, sessionmaker
 
 from src.adapters.gam_inventory_discovery import (
     GAMInventoryDiscovery,
 )
-from src.core.database.db_config import DatabaseConfig
+from src.core.database.database_session import get_engine
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import GAMInventory, Product, ProductInventoryMapping
+from src.core.database.repositories.gam_inventory import inventory_row
+from src.services.gam_product_config_service import product_gam_slots
 
-# Create database session factory
-engine = create_engine(DatabaseConfig.get_connection_string())
-SessionLocal = sessionmaker(bind=engine)
-# Use scoped_session for thread-local sessions
-db_session = scoped_session(SessionLocal)
+
+class _ProcessEngineSession(Session):
+    """A session on the process's one engine (``get_engine``), looked up when it connects, not at import."""
+
+    def get_bind(self, *args: Any, **kwargs: Any) -> Engine:
+        return get_engine()
+
+
+#: Thread-local sessions for the sync API, separate from ``get_db_session``'s, on the same
+#: engine: a sync route holds this one open while the sync's units of work open and close
+#: ``get_db_session``'s, and a unit's exit closes only the session it opened.
+db_session: scoped_session[Session] = scoped_session(sessionmaker(class_=_ProcessEngineSession))
 
 logger = logging.getLogger(__name__)
 
@@ -66,287 +75,6 @@ class GAMInventoryService:
         sync_summary = self._streaming_sync_all_inventory(tenant_id, discovery)
 
         return sync_summary
-
-    def _save_inventory_to_db(self, tenant_id: str, discovery: GAMInventoryDiscovery):
-        """Save discovered inventory to database using batched operations to prevent memory issues.
-
-        Writes to database incrementally in batches rather than loading everything into memory.
-        This prevents OOM errors with large inventories (10k+ items).
-        """
-        sync_time = datetime.now(UTC)
-        BATCH_SIZE = 500  # Write every 500 items to keep memory usage low
-
-        # Load ALL existing inventory IDs once (1 query instead of N)
-        stmt = select(GAMInventory.inventory_type, GAMInventory.inventory_id, GAMInventory.id).where(
-            GAMInventory.tenant_id == tenant_id
-        )
-        existing_inventory = self.db.execute(stmt).all()
-        existing_ids = {(row.inventory_type, row.inventory_id): row.id for row in existing_inventory}
-
-        # Track totals for logging
-        total_inserted = 0
-        total_updated = 0
-
-        # Prepare batch insert and update lists
-        to_insert: list[dict[str, Any]] = []
-        to_update: list[dict[str, Any]] = []
-
-        def flush_batch():
-            """Flush current batch to database with error handling."""
-            nonlocal total_inserted, total_updated
-            try:
-                if to_insert:
-                    self.db.bulk_insert_mappings(GAMInventory, to_insert)
-                    batch_inserted = len(to_insert)
-                    total_inserted += batch_inserted
-                    logger.info(f"Batch inserted {batch_inserted} inventory items")
-                    to_insert.clear()
-                if to_update:
-                    self.db.bulk_update_mappings(GAMInventory, to_update)
-                    batch_updated = len(to_update)
-                    total_updated += batch_updated
-                    logger.info(f"Batch updated {batch_updated} inventory items")
-                    to_update.clear()
-                self.db.commit()  # Commit each batch
-            except Exception as e:
-                logger.error(
-                    f"Batch write failed at {total_inserted + total_updated} items: {e}",
-                    exc_info=True,
-                )
-                self.db.rollback()
-                raise  # Re-raise to fail the sync properly
-
-        # Process ad units
-        for ad_unit in discovery.ad_units.values():
-            item_data = {
-                "tenant_id": tenant_id,
-                "inventory_type": "ad_unit",
-                "inventory_id": ad_unit.id,
-                "name": ad_unit.name,
-                "path": ad_unit.path,
-                "status": ad_unit.status.value,
-                "inventory_metadata": {
-                    "ad_unit_code": ad_unit.ad_unit_code,
-                    "parent_id": ad_unit.parent_id,
-                    "description": ad_unit.description,
-                    "target_window": ad_unit.target_window,
-                    "explicitly_targeted": ad_unit.explicitly_targeted,
-                    "has_children": ad_unit.has_children,
-                    "sizes": ad_unit.sizes,
-                    "effective_applied_labels": ad_unit.effective_applied_labels,
-                },
-                "last_synced": sync_time,
-            }
-
-            key = ("ad_unit", ad_unit.id)
-            if key in existing_ids:
-                # Add database ID for update
-                item_data["id"] = existing_ids[key]
-                to_update.append(item_data)
-            else:
-                to_insert.append(item_data)
-
-            # Flush batch every BATCH_SIZE items
-            if (len(to_insert) + len(to_update)) >= BATCH_SIZE:
-                flush_batch()
-
-        # Flush remaining ad units
-        flush_batch()
-        logger.info(f"Completed saving ad units: {len(discovery.ad_units)} total")
-
-        # Process placements
-        placements_count = len(discovery.placements)
-        logger.info(f"Processing {placements_count} placements for database save")
-
-        if placements_count == 0:
-            logger.warning(
-                f"No placements found in discovery object for tenant {tenant_id}. "
-                f"This could indicate: (1) no placements exist in GAM, (2) placement discovery failed, "
-                f"or (3) all placements are ARCHIVED"
-            )
-
-        for placement in discovery.placements.values():
-            item_data = {
-                "tenant_id": tenant_id,
-                "inventory_type": "placement",
-                "inventory_id": placement.id,
-                "name": placement.name,
-                "path": [placement.name],  # Placements don't have hierarchy
-                "status": placement.status,
-                "inventory_metadata": {
-                    "placement_code": placement.placement_code,
-                    "description": placement.description,
-                    "is_ad_sense_targeting_enabled": placement.is_ad_sense_targeting_enabled,
-                    "ad_unit_ids": placement.ad_unit_ids,
-                    "targeting_description": placement.targeting_description,
-                },
-                "last_synced": sync_time,
-            }
-
-            key = ("placement", placement.id)
-            if key in existing_ids:
-                item_data["id"] = existing_ids[key]
-                to_update.append(item_data)
-            else:
-                to_insert.append(item_data)
-
-            # Flush batch every BATCH_SIZE items
-            if (len(to_insert) + len(to_update)) >= BATCH_SIZE:
-                flush_batch()
-
-        # Flush remaining placements
-        flush_batch()
-        logger.info(f"Completed saving placements: {placements_count} total processed")
-
-        # Process labels
-        for label in discovery.labels.values():
-            item_data = {
-                "tenant_id": tenant_id,
-                "inventory_type": "label",
-                "inventory_id": label.id,
-                "name": label.name,
-                "path": [label.name],
-                "status": "ACTIVE" if label.is_active else "INACTIVE",
-                "inventory_metadata": {
-                    "description": label.description,
-                    "ad_category": label.ad_category,
-                    "label_type": label.label_type,
-                },
-                "last_synced": sync_time,
-            }
-
-            key = ("label", label.id)
-            if key in existing_ids:
-                item_data["id"] = existing_ids[key]
-                to_update.append(item_data)
-            else:
-                to_insert.append(item_data)
-
-            # Flush batch every BATCH_SIZE items
-            if (len(to_insert) + len(to_update)) >= BATCH_SIZE:
-                flush_batch()
-
-        # Flush remaining labels
-        flush_batch()
-        logger.info("Completed saving labels")
-
-        # Process custom targeting keys
-        for targeting_key in discovery.custom_targeting_keys.values():
-            item_data = {
-                "tenant_id": tenant_id,
-                "inventory_type": "custom_targeting_key",
-                "inventory_id": targeting_key.id,
-                "name": targeting_key.name,
-                "path": [targeting_key.display_name],
-                "status": targeting_key.status,
-                "inventory_metadata": {
-                    "display_name": targeting_key.display_name,
-                    "type": targeting_key.type,  # PREDEFINED or FREEFORM
-                    "reportable_type": targeting_key.reportable_type,
-                },
-                "last_synced": sync_time,
-            }
-
-            item_key = ("custom_targeting_key", targeting_key.id)
-            if item_key in existing_ids:
-                item_data["id"] = existing_ids[item_key]
-                to_update.append(item_data)
-            else:
-                to_insert.append(item_data)
-
-            # Process values for this key
-            values = discovery.custom_targeting_values.get(targeting_key.id, [])
-            for value in values:
-                value_data = {
-                    "tenant_id": tenant_id,
-                    "inventory_type": "custom_targeting_value",
-                    "inventory_id": value.id,
-                    "name": value.name,
-                    "path": [targeting_key.display_name, value.display_name],
-                    "status": value.status,
-                    "inventory_metadata": {
-                        "custom_targeting_key_id": value.custom_targeting_key_id,
-                        "display_name": value.display_name,
-                        "match_type": value.match_type,
-                        "key_name": targeting_key.name,
-                        "key_display_name": targeting_key.display_name,
-                    },
-                    "last_synced": sync_time,
-                }
-
-                value_key = ("custom_targeting_value", value.id)
-                if value_key in existing_ids:
-                    value_data["id"] = existing_ids[value_key]
-                    to_update.append(value_data)
-                else:
-                    to_insert.append(value_data)
-
-                # Flush batch every BATCH_SIZE items (values can be huge)
-                if (len(to_insert) + len(to_update)) >= BATCH_SIZE:
-                    flush_batch()
-
-        # Flush remaining targeting keys/values
-        flush_batch()
-        logger.info("Completed saving targeting keys and values")
-
-        # Process audience segments
-        for segment in discovery.audience_segments.values():
-            item_data = {
-                "tenant_id": tenant_id,
-                "inventory_type": "audience_segment",
-                "inventory_id": segment.id,
-                "name": segment.name,
-                "path": [segment.type, segment.name],  # e.g. ["FIRST_PARTY", "Sports Enthusiasts"]
-                "status": segment.status,
-                "inventory_metadata": {
-                    "description": segment.description,
-                    "category_ids": segment.category_ids,
-                    "type": segment.type,  # FIRST_PARTY or THIRD_PARTY
-                    "size": segment.size,
-                    "data_provider_name": segment.data_provider_name,
-                    "segment_type": segment.segment_type,  # RULE_BASED, SHARED, etc.
-                },
-                "last_synced": sync_time,
-            }
-
-            key = ("audience_segment", segment.id)
-            if key in existing_ids:
-                item_data["id"] = existing_ids[key]
-                to_update.append(item_data)
-            else:
-                to_insert.append(item_data)
-
-            # Flush batch every BATCH_SIZE items
-            if (len(to_insert) + len(to_update)) >= BATCH_SIZE:
-                flush_batch()
-
-        # Flush remaining audience segments
-        flush_batch()
-        logger.info("Completed saving audience segments")
-
-        # Mark old items as potentially stale (but keep ad units active)
-        stale_cutoff = sync_time - timedelta(seconds=1)
-
-        # Don't mark ad units as STALE - they should remain ACTIVE
-        from sqlalchemy import update
-
-        update_stmt = (
-            update(GAMInventory)
-            .where(
-                and_(
-                    GAMInventory.tenant_id == tenant_id,
-                    GAMInventory.last_synced < stale_cutoff,
-                    GAMInventory.inventory_type != "ad_unit",  # Keep ad units active
-                )
-            )
-            .values(status="STALE")
-        )
-        self.db.execute(update_stmt)
-        self.db.commit()
-
-        logger.info(
-            f"Saved inventory to database: {total_inserted} new, {total_updated} updated (batched operations - prevents OOM)"
-        )
 
     def _streaming_sync_all_inventory(self, tenant_id: str, discovery: "GAMInventoryDiscovery") -> dict[str, Any]:
         """
@@ -500,7 +228,7 @@ class GAMInventoryService:
 
         logger.info(f"🔄 Processing {len(items)} items (batch size: {BATCH_SIZE})...")
         for idx, item in enumerate(items):
-            item_data = self._convert_item_to_db_format(tenant_id, inventory_type, item, sync_time)
+            item_data = inventory_row(tenant_id, inventory_type, item, sync_time)
 
             if item.id in existing_ids:
                 item_data["id"] = existing_ids[item.id]
@@ -561,20 +289,7 @@ class GAMInventoryService:
         to_update: list[dict[str, Any]] = []
 
         for key in keys:
-            item_data = {
-                "tenant_id": tenant_id,
-                "inventory_type": "custom_targeting_key",
-                "inventory_id": key.id,
-                "name": key.name,
-                "path": [key.display_name],
-                "status": key.status,
-                "inventory_metadata": {
-                    "display_name": key.display_name,
-                    "type": key.type,
-                    "reportable_type": key.reportable_type,
-                },
-                "last_synced": sync_time,
-            }
+            item_data = inventory_row(tenant_id, "custom_targeting_key", key, sync_time)
 
             if key.id in existing_ids:
                 item_data["id"] = existing_ids[key.id]
@@ -626,92 +341,6 @@ class GAMInventoryService:
         except Exception as e:
             logger.error(f"Failed to update adapter_config.custom_targeting_keys: {e}", exc_info=True)
 
-    def _convert_item_to_db_format(self, tenant_id: str, inventory_type: str, item, sync_time: datetime) -> dict:
-        """Convert inventory item to database format.
-
-        Args:
-            tenant_id: Tenant ID
-            inventory_type: Type of inventory
-            item: Inventory item object
-            sync_time: Sync timestamp
-
-        Returns:
-            Dictionary ready for database insert/update
-        """
-
-        if inventory_type == "ad_unit":
-            return {
-                "tenant_id": tenant_id,
-                "inventory_type": "ad_unit",
-                "inventory_id": item.id,
-                "name": item.name,
-                "path": item.path,
-                "status": item.status.value,
-                "inventory_metadata": {
-                    "ad_unit_code": item.ad_unit_code,
-                    "parent_id": item.parent_id,
-                    "description": item.description,
-                    "target_window": item.target_window,
-                    "explicitly_targeted": item.explicitly_targeted,
-                    "has_children": item.has_children,
-                    "sizes": item.sizes,
-                    "effective_applied_labels": item.effective_applied_labels,
-                },
-                "last_synced": sync_time,
-            }
-        elif inventory_type == "placement":
-            return {
-                "tenant_id": tenant_id,
-                "inventory_type": "placement",
-                "inventory_id": item.id,
-                "name": item.name,
-                "path": [item.name],
-                "status": item.status,
-                "inventory_metadata": {
-                    "placement_code": item.placement_code,
-                    "description": item.description,
-                    "is_ad_sense_targeting_enabled": item.is_ad_sense_targeting_enabled,
-                    "ad_unit_ids": item.ad_unit_ids,
-                    "targeting_description": item.targeting_description,
-                },
-                "last_synced": sync_time,
-            }
-        elif inventory_type == "label":
-            return {
-                "tenant_id": tenant_id,
-                "inventory_type": "label",
-                "inventory_id": item.id,
-                "name": item.name,
-                "path": [item.name],
-                "status": "ACTIVE" if item.is_active else "INACTIVE",
-                "inventory_metadata": {
-                    "description": item.description,
-                    "ad_category": item.ad_category,
-                    "label_type": item.label_type,
-                },
-                "last_synced": sync_time,
-            }
-        elif inventory_type == "audience_segment":
-            return {
-                "tenant_id": tenant_id,
-                "inventory_type": "audience_segment",
-                "inventory_id": item.id,
-                "name": item.name,
-                "path": [item.type, item.name],
-                "status": item.status,
-                "inventory_metadata": {
-                    "description": item.description,
-                    "category_ids": item.category_ids,
-                    "type": item.type,
-                    "size": item.size,
-                    "data_provider_name": item.data_provider_name,
-                    "segment_type": item.segment_type,
-                },
-                "last_synced": sync_time,
-            }
-        else:
-            raise ValueError(f"Unknown inventory type: {inventory_type}")
-
     def _flush_batch(self, to_insert: list, to_update: list):
         """Flush a batch of inserts and updates to database with timeout and connection recovery.
 
@@ -748,7 +377,7 @@ class GAMInventoryService:
             logger.error(f"   Insert count: {len(to_insert)}, Update count: {len(to_update)}")
             logger.error("   This usually indicates: lost connection, lock contention, or large transaction")
             self.db.rollback()
-            # A DB commit timeout is SERVICE_UNAVAILABLE, per AdCP 3.1.1
+            # A DB commit timeout is SERVICE_UNAVAILABLE, per AdCP.1
             # transport-errors.mdx Rule 1, which names this exact translation.
             raise AdCPServiceUnavailableError(internal_detail=e) from e
         except (OperationalError, DBAPIError) as e:
@@ -1241,17 +870,28 @@ class GAMInventoryService:
         if not product:
             return []
 
-        # Extract product characteristics
-        creative_sizes: list[dict[str, int]] = []
-        if product.format_ids:
-            # Parse formats to get sizes
-            for format_id in product.format_ids:
-                if isinstance(format_id, str) and "display" in format_id:
-                    # Extract size from format like "display_300x250"
-                    parts = format_id.split("_")
-                    if len(parts) > 1 and "x" in parts[1]:
-                        width, height = parts[1].split("x")
-                        creative_sizes.append({"width": int(width), "height": int(height)})
+        # The slots this product's format declarations state, asked of the ONE reader that
+        # answers that question for GAM -- the same one that seeds a product's
+        # implementation_config and that the order manager reads a package's snapshot with.
+        # The size match below scores an ad unit against them.
+        #
+        # Read off ``Product.format_contract``, not the product's own columns: a product
+        # linked to an inventory profile is served and graded against the PROFILE's
+        # declarations, so sizing it from its own arms scored ad units against a contract no
+        # buyer was ever offered.
+        #
+        # THE LOOP THIS REPLACES WAS DEAD, not merely legacy-only. It tested
+        # ``isinstance(format_id, str)`` while ``models.py:402`` types the column
+        # ``Mapped[list[dict[str, str]] | None]`` and every writer stores FormatId DOCUMENTS,
+        # so the body never ran and ``creative_sizes`` was ALWAYS empty -- every ad unit was
+        # scored with no size signal at all. That is the same defect shape as the GAM seeder's
+        # deleted dimension map, which read a ``format_id`` key the stored entries do not
+        # carry (salesagent-ne2t3, salesagent-ki6a4).
+        contract = product.format_contract
+        creative_sizes: list[dict[str, int]] = [
+            {"width": slot["width"], "height": slot["height"]}
+            for slot in product_gam_slots(contract.format_ids, contract.format_options)
+        ]
 
         # Get keywords from product name and description
         keywords: list[str] = []
@@ -1457,350 +1097,3 @@ class GAMInventoryService:
             ],
             "last_sync": last_sync,
         }
-
-
-def create_inventory_endpoints(app):
-    """Create Flask endpoints for inventory management.
-
-    NOTE: These endpoints are DEPRECATED and cause route conflicts.
-    The inventory blueprint (src/admin/blueprints/inventory.py) now handles
-    all inventory routes with better implementations (caching, auth decorators, etc.)
-
-    This function is kept for backward compatibility but does nothing.
-    TODO: Remove this function entirely after confirming no other code depends on it.
-    """
-    logger.info("Skipping GAM inventory endpoint registration (handled by inventory blueprint)")
-    return
-
-    # DEPRECATED CODE BELOW - DO NOT USE
-    # These routes conflict with inventory.py blueprint routes:
-    # - /api/tenant/<tenant_id>/inventory/sync → Use inventory.sync_inventory instead
-    # - /api/tenant/<tenant_id>/inventory/tree → Use inventory.get_inventory_tree instead
-    # - /api/tenant/<tenant_id>/inventory/search → Use inventory.get_inventory_list with search param
-
-    # Check if endpoints already exist to avoid duplicate registration
-    if "gam_inventory_tree" in app.view_functions:
-        logger.info("Inventory endpoints already registered, skipping")
-        return
-
-    logger.info("Registering GAM inventory endpoints...")
-
-    @app.route("/api/tenant/<tenant_id>/inventory/sync", methods=["POST"], endpoint="gam_inventory_sync")
-    def sync_inventory(tenant_id):
-        """Trigger inventory sync for tenant."""
-        from flask import jsonify
-
-        # Remove any existing session to start fresh
-        db_session.remove()
-
-        try:
-            # Get GAM client
-            from src.adapters.google_ad_manager import GoogleAdManager
-            from src.core.database.models import Tenant
-
-            stmt = select(Tenant).filter_by(tenant_id=tenant_id)
-            tenant = db_session.scalars(stmt).first()
-            if not tenant:
-                db_session.remove()
-                return jsonify({"error": "Tenant not found"}), 404
-
-            # Check if GAM is the active adapter
-            if tenant.ad_server != "google_ad_manager":
-                db_session.remove()
-                return jsonify({"error": "GAM not enabled for tenant"}), 400
-
-            # Get GAM config via repository
-            from src.core.database.repositories.adapter_config import AdapterConfigRepository
-
-            adapter_repo = AdapterConfigRepository(db_session, tenant_id)
-            adapter_config = adapter_repo.find_by_tenant()
-
-            if not adapter_config:
-                db_session.remove()
-                return jsonify({"error": "GAM configuration not found"}), 400
-
-            gam_config = adapter_repo.get_gam_config(adapter_config)
-
-            # Create dummy principal for client initialization
-            from src.core.schemas import Principal
-
-            principal = Principal(
-                principal_id="system",
-                name="System",
-                access_token="system_token",  # Required field
-                platform_mappings={},  # No advertiser_id needed for inventory sync
-            )
-
-            # Validate required fields for inventory sync (only network code is required)
-            if not adapter_config.gam_network_code:
-                return jsonify({"error": "GAM network code not configured"}), 400
-            # Note: company_id and trafficker_id are only required for order operations, not inventory sync
-
-            adapter = GoogleAdManager(
-                config=gam_config,
-                principal=principal,
-                network_code=adapter_config.gam_network_code,
-                advertiser_id=None,  # Not needed for inventory sync
-                trafficker_id=None,  # Not needed for inventory sync
-                tenant_id=tenant_id,
-            )
-
-            # Perform sync
-            service = GAMInventoryService(db_session)
-            summary = service.sync_tenant_inventory(tenant_id, adapter.client)
-
-            # Commit the transaction
-            db_session.commit()
-
-            return jsonify(summary)
-
-        except Exception as e:
-            logger.error(f"Inventory sync failed: {e}", exc_info=True)
-            db_session.rollback()
-            return jsonify({"error": str(e)}), 500
-        finally:
-            # Always remove the session to clean up
-            db_session.remove()
-
-    @app.route("/api/tenant/<tenant_id>/inventory/tree", endpoint="gam_inventory_tree")
-    def get_inventory_tree(tenant_id):
-        """Get ad unit tree for tenant."""
-        from flask import jsonify
-
-        # Remove any existing session to start fresh
-        db_session.remove()
-
-        try:
-            service = GAMInventoryService(db_session)
-            tree = service.get_ad_unit_tree(tenant_id)
-            return jsonify(tree)
-
-        except Exception as e:
-            logger.error(f"Failed to get inventory tree: {e}", exc_info=True)
-            db_session.rollback()
-            return jsonify({"error": str(e)}), 500
-        finally:
-            db_session.remove()
-
-    @app.route("/api/tenant/<tenant_id>/inventory/search", endpoint="gam_inventory_search")
-    def search_inventory(tenant_id):
-        """Search inventory with filters."""
-        from flask import jsonify, request
-
-        # Remove any existing session to start fresh
-        db_session.remove()
-
-        try:
-            service = GAMInventoryService(db_session)
-            results = service.search_inventory(
-                tenant_id=tenant_id,
-                query=request.args.get("q"),
-                inventory_type=request.args.get("type"),
-                status=request.args.get("status"),
-            )
-            return jsonify({"results": results, "total": len(results)})
-
-        except Exception as e:
-            logger.error(f"Inventory search failed: {e}", exc_info=True)
-            db_session.rollback()
-            return jsonify({"error": str(e)}), 500
-        finally:
-            db_session.remove()
-
-    @app.route("/api/tenant/<tenant_id>/product/<product_id>/inventory")
-    def get_product_inventory(tenant_id, product_id):
-        """Get inventory configuration for a product."""
-        from flask import jsonify
-
-        try:
-            service = GAMInventoryService(db_session)
-            config = service.get_product_inventory(tenant_id, product_id)
-            if not config:
-                return jsonify({"error": "Product not found"}), 404
-            return jsonify(config)
-
-        except Exception as e:
-            logger.error(f"Failed to get product inventory: {e}", exc_info=True)
-            return jsonify({"error": str(e)}), 500
-
-    @app.route("/api/tenant/<tenant_id>/product/<product_id>/inventory", methods=["POST"])
-    def update_product_inventory(tenant_id, product_id):
-        """Update inventory mappings for a product."""
-        from flask import jsonify, request
-
-        try:
-            data = request.get_json()
-
-            service = GAMInventoryService(db_session)
-            success = service.update_product_inventory(
-                tenant_id=tenant_id,
-                product_id=product_id,
-                ad_unit_ids=data.get("ad_unit_ids", []),
-                placement_ids=data.get("placement_ids"),
-                primary_ad_unit_id=data.get("primary_ad_unit_id"),
-            )
-
-            if success:
-                return jsonify({"status": "success"})
-            else:
-                return jsonify({"error": "Update failed"}), 400
-
-        except Exception as e:
-            logger.error(f"Failed to update product inventory: {e}", exc_info=True)
-            return jsonify({"error": str(e)}), 500
-
-    @app.route("/api/tenant/<tenant_id>/product/<product_id>/inventory/suggest")
-    def suggest_product_inventory(tenant_id, product_id):
-        """Get inventory suggestions for a product."""
-        from flask import jsonify
-
-        try:
-            service = GAMInventoryService(db_session)
-            suggestions = service.suggest_inventory_for_product(tenant_id=tenant_id, product_id=product_id)
-            return jsonify({"suggestions": suggestions, "total": len(suggestions)})
-
-        except Exception as e:
-            logger.error(f"Failed to get inventory suggestions: {e}", exc_info=True)
-            return jsonify({"error": str(e)}), 500
-
-    @app.route("/api/tenant/<tenant_id>/targeting/all")
-    def get_all_targeting(tenant_id):
-        """Get all targeting data for browsing."""
-        from flask import jsonify
-
-        try:
-            service = GAMInventoryService(db_session)
-            targeting_data = service.get_all_targeting_data(tenant_id)
-            return jsonify(targeting_data)
-
-        except Exception as e:
-            logger.error(f"Failed to get targeting data: {e}", exc_info=True)
-            return jsonify({"error": str(e)}), 500
-
-    @app.route("/api/tenant/<tenant_id>/targeting/values/<key_id>", methods=["GET", "POST"])
-    def fetch_custom_targeting_values(tenant_id, key_id):
-        """Fetch custom targeting values for a specific key (lazy loading)."""
-        from flask import jsonify, request
-
-        try:
-            # Get optional limit parameter
-            max_values = request.args.get("limit", type=int, default=None)
-
-            # Validate that the key exists in our database
-            stmt = select(GAMInventory).where(
-                and_(
-                    GAMInventory.tenant_id == tenant_id,
-                    GAMInventory.inventory_type == "custom_targeting_key",
-                    GAMInventory.inventory_id == key_id,
-                )
-            )
-            key_item = db_session.scalars(stmt).first()
-            if not key_item:
-                db_session.remove()
-                return jsonify({"error": f"Custom targeting key {key_id} not found"}), 404
-
-            # Get key display name for consistent path construction
-            key_display_name = key_item.inventory_metadata.get("display_name", key_item.name)
-
-            # Get GAM client
-            from src.adapters.google_ad_manager import GoogleAdManager
-            from src.core.database.models import Tenant
-
-            stmt = select(Tenant).filter_by(tenant_id=tenant_id)
-            tenant = db_session.scalars(stmt).first()
-            if not tenant:
-                db_session.remove()
-                return jsonify({"error": "Tenant not found"}), 404
-
-            # Check if GAM is the active adapter
-            if tenant.ad_server != "google_ad_manager":
-                db_session.remove()
-                return jsonify({"error": "GAM not enabled for tenant"}), 400
-
-            # Get GAM config via repository
-            from src.core.database.repositories.adapter_config import AdapterConfigRepository
-
-            adapter_repo = AdapterConfigRepository(db_session, tenant_id)
-            adapter_config = adapter_repo.find_by_tenant()
-
-            if not adapter_config:
-                db_session.remove()
-                return jsonify({"error": "GAM configuration not found"}), 400
-
-            gam_config = adapter_repo.get_gam_config(adapter_config)
-
-            # Create dummy principal
-            from src.core.schemas import Principal
-
-            principal = Principal(
-                principal_id="system",
-                name="System",
-                access_token="system_token",
-                platform_mappings={},
-            )
-
-            adapter = GoogleAdManager(
-                config=gam_config,
-                principal=principal,
-                network_code=adapter_config.gam_network_code,
-                advertiser_id=None,
-                trafficker_id=None,
-                tenant_id=tenant_id,
-            )
-
-            # Fetch values using GAM API
-            from src.adapters.gam_inventory_discovery import GAMInventoryDiscovery
-
-            discovery = GAMInventoryDiscovery(adapter.client, tenant_id)
-            values = discovery.discover_custom_targeting_values_for_key(key_id, max_values)
-
-            # Save to database
-            service = GAMInventoryService(db_session)
-            sync_time = datetime.now(UTC)
-
-            for value in values:
-                service._upsert_inventory_item(
-                    tenant_id=tenant_id,
-                    inventory_type="custom_targeting_value",
-                    inventory_id=value.id,
-                    name=value.name,
-                    path=[key_display_name, value.display_name],  # Use key display name for consistency
-                    status=value.status,
-                    inventory_metadata={
-                        "custom_targeting_key_id": value.custom_targeting_key_id,
-                        "display_name": value.display_name,
-                        "match_type": value.match_type,
-                        "key_name": key_item.name,
-                        "key_display_name": key_display_name,
-                    },
-                    last_synced=sync_time,
-                )
-
-            db_session.commit()
-
-            return jsonify(
-                {
-                    "key_id": key_id,
-                    "values_count": len(values),
-                    "max_values": max_values,
-                    "values": [
-                        {
-                            "id": v.id,
-                            "name": v.name,
-                            "display_name": v.display_name,
-                            "match_type": v.match_type,
-                            "status": v.status,
-                        }
-                        for v in values
-                    ],
-                }
-            )
-
-        except Exception as e:
-            logger.error(f"Failed to fetch custom targeting values: {e}", exc_info=True)
-            db_session.rollback()
-            return jsonify({"error": str(e)}), 500
-        finally:
-            db_session.remove()
-
-    logger.info("GAM inventory endpoints successfully registered")

@@ -19,7 +19,7 @@ from tests.integration.conftest import (
     add_required_setup_data,
     create_test_product_with_pricing,
 )
-from tests.utils.database_helpers import create_tenant_with_timestamps
+from tests.utils.database_helpers import create_tenant_with_timestamps, vhost_for
 
 
 # Test fixtures
@@ -47,7 +47,6 @@ class TestSessionManagement:
                 authorized_emails=["admin@test.com"],
                 authorized_domains=["test.com"],
                 auto_approve_format_ids=["display_300x250"],
-                policy_settings={"enabled": True},
             )
             session.add(tenant)
             session.commit()
@@ -69,8 +68,8 @@ class TestSessionManagement:
                     tenant_id=tenant_id,
                     name=name,
                     subdomain=tenant_id.lower(),
+                    virtual_host=vhost_for(tenant_id.lower()),
                     authorized_emails=[],
-                    policy_settings={},
                     created_at=now,
                     updated_at=now,
                 )
@@ -97,8 +96,8 @@ class TestSessionManagement:
                 tenant_id="test3",
                 name="Test 3",
                 subdomain="test3",
+                virtual_host="test3.adcp.test",
                 authorized_emails=[],
-                policy_settings={},
                 created_at=now,
                 updated_at=now,
             )
@@ -122,7 +121,11 @@ class TestSessionManagement:
             tenant1, created1 = get_or_create(
                 session,
                 Tenant,
-                defaults={"name": "Created Tenant", "authorized_emails": [], "policy_settings": {}},
+                defaults={
+                    "name": "Created Tenant",
+                    "authorized_emails": [],
+                    "virtual_host": "test4.adcp.test",
+                },
                 tenant_id="test4",
                 subdomain="test4",
             )
@@ -201,10 +204,10 @@ class TestJSONValidation:
                 tenant_id="json_test",
                 name="JSON Test",
                 subdomain="jsontest",
+                virtual_host="json-test.adcp.test",
                 authorized_emails=["test@example.com"],  # Valid array
                 authorized_domains=["example.com"],  # Valid array
                 auto_approve_format_ids=["display_300x250"],  # Valid array
-                policy_settings={"enabled": True},  # Valid object
                 created_at=now,
                 updated_at=now,
             )
@@ -214,10 +217,6 @@ class TestJSONValidation:
             # Retrieve and verify
             retrieved = session.scalars(select(Tenant).filter_by(tenant_id="json_test")).first()
             assert retrieved.authorized_emails == ["test@example.com"]
-            # PolicySettingsModel adds default values
-            assert retrieved.policy_settings["enabled"] is True
-            assert "require_approval" in retrieved.policy_settings  # Default added
-            assert "blocked_categories" in retrieved.policy_settings  # Default added
 
     def test_principal_platform_mappings(self, test_db):
         """Test Principal platform_mappings validation."""
@@ -228,8 +227,8 @@ class TestJSONValidation:
                 tenant_id="test_tenant",
                 name="Test",
                 subdomain="test",
+                virtual_host="json-principal.adcp.test",
                 authorized_emails=[],
-                policy_settings={},
                 created_at=now,
                 updated_at=now,
             )
@@ -256,7 +255,14 @@ class TestJSONValidation:
         with get_db_session() as session:
             # Create tenant and principal first (required for foreign key)
 
-            tenant = Tenant(tenant_id="test", name="Test Tenant", subdomain="test", ad_server="mock", is_active=True)
+            tenant = Tenant(
+                tenant_id="test",
+                name="Test Tenant",
+                subdomain="test",
+                virtual_host="workflow-comments.adcp.test",
+                ad_server="mock",
+                is_active=True,
+            )
             session.add(tenant)
             principal = Principal.with_token(
                 plaintext_token_for("test"),
@@ -306,10 +312,10 @@ class TestIntegration:
                     tenant_id="workflow_test",
                     name="Workflow Test",
                     subdomain="workflow",
+                    virtual_host="workflow-test.adcp.test",
                     authorized_emails=["admin@workflow.com"],
                     authorized_domains=["workflow.com"],
                     auto_approve_format_ids=["display_300x250", "video_16x9"],
-                    policy_settings={"enabled": True, "require_approval": False, "max_daily_budget": 10000.0},
                     created_at=now,
                     updated_at=now,
                 )
@@ -362,7 +368,6 @@ class TestIntegration:
             t = session.scalars(select(Tenant).filter_by(tenant_id="workflow_test")).first()
             assert t is not None
             assert t.auto_approve_format_ids == ["display_300x250", "video_16x9"]
-            assert t.policy_settings["max_daily_budget"] == 10000.0
 
             # Check product
             p = session.scalars(select(Product).filter_by(product_id="prod_1")).first()

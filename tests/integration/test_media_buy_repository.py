@@ -15,8 +15,10 @@ from sqlalchemy import delete
 
 from src.core.database.database_session import get_db_session
 from src.core.database.models import MediaBuy, PersistedMediaBuyStatus, Principal, Tenant
+from tests.factories import CreativeAssignmentFactory
 from tests.factories.principal import plaintext_token_for
-from tests.integration.conftest import cleanup_tenant, make_media_buy, make_package
+from tests.integration.conftest import make_media_buy, make_package
+from tests.utils.database_helpers import delete_tenant, tenant_row_counts, vhost_for
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -31,11 +33,19 @@ def tenant_a(integration_db):
     """Create tenant A."""
     tenant_id = "repo_test_tenant_a"
     with get_db_session() as session:
-        tenant = Tenant(tenant_id=tenant_id, name="Tenant A", subdomain="tenant-a", is_active=True, ad_server="mock")
+        # Required (NOT NULL) and UNIQUE. Nothing routes to this host; it exists to satisfy the column.
+        tenant = Tenant(
+            tenant_id=tenant_id,
+            name="Tenant A",
+            subdomain="tenant-a",
+            virtual_host=vhost_for(tenant_id),
+            is_active=True,
+            ad_server="mock",
+        )
         session.add(tenant)
         session.commit()
     yield tenant_id
-    cleanup_tenant(tenant_id)
+    delete_tenant(tenant_id)
 
 
 @pytest.fixture
@@ -43,11 +53,18 @@ def tenant_b(integration_db):
     """Create tenant B (for cross-tenant isolation tests)."""
     tenant_id = "repo_test_tenant_b"
     with get_db_session() as session:
-        tenant = Tenant(tenant_id=tenant_id, name="Tenant B", subdomain="tenant-b", is_active=True, ad_server="mock")
+        tenant = Tenant(
+            tenant_id=tenant_id,
+            name="Tenant B",
+            subdomain="tenant-b",
+            virtual_host=vhost_for(tenant_id),
+            is_active=True,
+            ad_server="mock",
+        )
         session.add(tenant)
         session.commit()
     yield tenant_id
-    cleanup_tenant(tenant_id)
+    delete_tenant(tenant_id)
 
 
 @pytest.fixture
@@ -420,6 +437,7 @@ class TestIdempotencyKeyLookup:
         mock_req = MagicMock()
         mock_req.model_dump.return_value = {"test": True}
         mock_req.po_number = None
+        mock_req.name = None
         mock_req.idempotency_key = idem_key
 
         from datetime import datetime
@@ -475,3 +493,15 @@ class TestIdempotencyKeyLookup:
             # account-scoped row (the silent narrowing the threading prevents).
             assert repo.get_by_id_or_idempotency_key(idem_key, principal_id) is None
             assert repo.get_by_id_or_idempotency_key(idem_key, principal_id, account_id="other") is None
+
+
+class TestDeleteTenant:
+    """The teardown helper the fixtures above call."""
+
+    def test_deletes_a_tenant_whose_package_holds_a_creative_assignment(self, bound_factory_session):
+        """An assignment references its package, so the helper deletes it before the package."""
+        tenant_id = CreativeAssignmentFactory().tenant_id
+
+        delete_tenant(tenant_id)
+
+        assert not any(tenant_row_counts(bound_factory_session, tenant_id).values())

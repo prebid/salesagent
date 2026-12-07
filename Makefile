@@ -7,10 +7,9 @@ setup:
 
 # Recapture the reference format fixture from the pinned creative agent. Run only when
 # the pin or the agent's catalog changes; the reviewed fixture diff is the drift gate.
-# Brings up the pinned agent if needed (idempotent). See issue #1418.
+# Runs inside the e2e compose network and tears it down afterwards. See issue #1418.
 creative-formats-refresh:
-	@./scripts/creative-agent-stack.sh up
-	uv run python scripts/refresh-reference-formats.py --url $$(./scripts/creative-agent-stack.sh url)
+	./scripts/dev/refresh-reference-formats.sh
 
 quality-ci:
 	uv run ruff format --check .
@@ -27,7 +26,7 @@ quality-ci:
 	# the hook declares, because this repo's workflow merges locally and never pushes, so
 	# a pre-push-only rule never executes at all.
 	uv run ast-grep scan --config sgconfig.yml
-	uv run mypy src/ --config-file=mypy.ini
+	uv run mypy src/ .claude/scripts/ --config-file=mypy.ini
 	# Layer-2 ratchets. These are declared stages:[pre-push] in .pre-commit-config.yaml, and
 	# this repo's documented workflow (ephemeral branches merged LOCALLY, `git push` never run)
 	# means the pre-push stage NEVER FIRES. They therefore ran nowhere, and drift accumulated
@@ -88,7 +87,7 @@ lint:
 	uv run ruff check .
 
 typecheck:
-	uv run mypy src/ --config-file=mypy.ini
+	uv run mypy src/ .claude/scripts/ --config-file=mypy.ini
 
 test-fast:
 	uv run pytest tests/unit/ -x

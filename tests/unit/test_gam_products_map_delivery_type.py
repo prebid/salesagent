@@ -33,9 +33,6 @@ def _make_db_session(product_mock):
         elif call_count == 3:
             # AdapterConfig lookup
             result.first.return_value = None
-        elif call_count == 4:
-            # Tenant lookup
-            result.first.return_value = None
         else:
             result.first.return_value = None
             result.all.return_value = []
@@ -56,6 +53,7 @@ def _run_create_media_buy(mock_product):
     mock_adapter.trafficker_id = "traff_123"
     mock_adapter.log = Mock()
     mock_adapter.orders_manager = Mock()
+    mock_adapter.client_manager = Mock()
     mock_adapter.workflow_manager = Mock()
     mock_adapter._requires_manual_approval = Mock(return_value=False)
     mock_adapter._validate_targeting = Mock(return_value=[])
@@ -63,6 +61,7 @@ def _run_create_media_buy(mock_product):
     mock_adapter._placement_targeting_map = {}
     mock_adapter._order_name_template = None
     mock_adapter._line_item_name_template = None
+    mock_adapter._tenant_ai_config = None
     mock_adapter.targeting_manager = Mock()
 
     # Create a MediaPackage

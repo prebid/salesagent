@@ -6,11 +6,14 @@ Used by creative sync tests instead of hand-crafted dicts.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import re
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 import factory
-from adcp.types import CreativeAsset, FormatId
+from adcp.types import LegacyCreativeAsset as CreativeAsset
+from adcp.types.domains.core.format_id import FormatReferenceStructuredObject as FormatId
 
 from tests.factories.format import AGENT_URL
 
@@ -23,8 +26,8 @@ def make_legacy_asset_dict(asset_id: str, **fields: object) -> dict:
     ``url_type``, ``content``, ``duration_ms``). The pinned SDK's discriminated
     asset union rejects this shape. The legacy adapter converter that consumed it,
     ``_convert_creative_to_adapter_asset``, is deleted; the live path is
-    ``media_buy_create._build_adapter_asset_from_creative``, which reads the ORM
-    row rather than a schema object.
+    ``_creative_trafficking._read_for_packages``, which reads the ORM row rather than a
+    schema object.
 
     Use this ONLY for legacy-input / negative tests that deliberately exercise the
     old shape. New or valid creative assets must use the AssetSpec mechanism
@@ -94,7 +97,7 @@ class CreativeAssetFactory(factory.Factory):
     creative_id = factory.Sequence(lambda n: f"c_{n:04d}")
     name = factory.Sequence(lambda n: f"Test Creative {n}")
     format_id = factory.LazyFunction(lambda: FormatId(id="display_300x250_image", agent_url=AGENT_URL))
-    assets = factory.LazyFunction(lambda: build_assets(image_spec("banner")))
+    assets = factory.LazyFunction(lambda: named_format_assets("display_300x250_image"))
 
 
 # ---------------------------------------------------------------------------
@@ -159,6 +162,26 @@ def image_spec(
     return AssetSpec(role, "image", {"url": url, "width": width, "height": height}, multiple)
 
 
+#: The file size a canonical manifest's image states: under the smallest cap any scenario
+#: declares (200 KB). ``core/assets/image-asset.json``: ``file_size_bytes`` is "Required by
+#: agents that advertise a max_file_size_kb constraint", and the seller refuses a manifest
+#: silent about a cap the selected declaration states.
+MANIFEST_IMAGE_BYTES = 50 * 1024
+
+
+def manifest_image_spec(
+    role: str = "image_main", *, width: int = 300, height: int = 250, multiple: bool = False
+) -> AssetSpec:
+    """An image as a canonical manifest carries it: its dimensions and its file size.
+
+    ``multiple=True`` makes it one rendition of an array-valued slot; several such specs for
+    one role build the array (:func:`build_assets`).
+    """
+    return image_spec(role, width=width, height=height, multiple=multiple).with_fields(
+        file_size_bytes=MANIFEST_IMAGE_BYTES
+    )
+
+
 def text_spec(role: str, *, content: str, multiple: bool = False) -> AssetSpec:
     """AssetSpec for a text asset."""
     return AssetSpec(role, "text", {"content": content}, multiple)
@@ -192,12 +215,213 @@ def asset_spec(role: str, asset_type: str, *, multiple: bool = False, **fields: 
     return AssetSpec(role, asset_type, dict(fields), multiple)
 
 
+#: The slot an option accepting inline or paired delivery replaces the display_tag kind's
+#: slots with (formats/canonical/display_tag.json: "Format options accepting inline or paired
+#: delivery override `slots` with a `display_tag` asset"), under the name display.mdx gives it.
+DISPLAY_TAG_SLOT = "serving_tag"
+
+
+#: The click-through a creative carries when its scenario states none. A real ad server checks
+#: it: Google Ad Manager refuses ``example.com`` (``InvalidUrlError.INVALID_FORMAT`` on
+#: ``destinationUrl``), so it names a domain the network accepts.
+CLICKTHROUGH_URL = "https://prebid.org/landing"
+
+
+def display_tag_spec(delivery_type: str, *, role: str = DISPLAY_TAG_SLOT, **fields: object) -> AssetSpec:
+    """A ``display_tag`` asset of *delivery_type* (core/assets/display-tag-asset.json).
+
+    ``tag_url`` takes ``url``; ``inline_markup`` takes ``markup`` and ``markup_type``;
+    ``paired_redirect`` takes ``ad_request_url`` and ``clickthrough_url``. A tag URL creative is
+    this asset with ``delivery_type="tag_url"``; the kind's legacy ``tag_url`` url slot is
+    :func:`legacy_tag_url_spec`.
+    """
+    return asset_spec(role, "display_tag", delivery_type=delivery_type, **fields)
+
+
+def legacy_tag_url_spec(url: str, *, url_type: str | None = None) -> AssetSpec:
+    """The display_tag kind's backward-compatible default slot: a url asset under ``tag_url``.
+
+    formats/canonical/display_tag.json: "The backward-compatible default slot remains
+    `tag_url` (`url_type: ad_request`)". *url_type* is the asset's own mechanism, or none.
+    """
+    return url_spec("tag_url", url=url, url_type=url_type)
+
+
+def html_spec(role: str, *, content: str) -> AssetSpec:
+    """An inline ``html`` asset (core/assets/html-asset.json: ``content`` is its one required member)."""
+    return asset_spec(role, "html", content=content)
+
+
+def html5_bundle_specs(
+    bundle_url: str | None, *, backup_url: str, backup_width: int = 300, backup_height: int = 250
+) -> tuple[AssetSpec, AssetSpec]:
+    """The html5 kind's two slots (formats/canonical/html5.json): ``html5_bundle`` (zip) and ``backup_image``.
+
+    *bundle_url* ``None`` stores a zip asset carrying no ``url``, the member
+    core/assets/zip-asset.json requires.
+    """
+    bundle = asset_spec("html5_bundle", "zip", **({} if bundle_url is None else {"url": bundle_url}))
+    return bundle, image_spec("backup_image", url=backup_url, width=backup_width, height=backup_height)
+
+
+def html5_zip_bundle(
+    *, content: bytes | None = None, compression: int = 0, members: int = 1, damaged: bool = False
+) -> bytes:
+    """A stable HTML5 zip; overrides exercise compressed size and member validation."""
+    import io
+    import zipfile
+
+    if content is None:
+        content = b'<html><body><a href="javascript:window.open(clickTag)">Example ad</a></body></html>'
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as bundle:
+        for index in range(members):
+            info = zipfile.ZipInfo(
+                "index.html" if index == 0 else f"asset-{index}.html", date_time=(2026, 1, 1, 0, 0, 0)
+            )
+            info.compress_type = compression
+            bundle.writestr(info, content)
+    result = bytearray(buffer.getvalue())
+    if damaged:
+        with zipfile.ZipFile(io.BytesIO(result)) as archive:
+            info = archive.infolist()[0]
+            start = info.header_offset + 30 + len(info.filename.encode()) + len(info.extra)
+            result[start : start + min(16, info.compress_size)] = b"\xff" * min(16, info.compress_size)
+    return bytes(result)
+
+
+#: The reference-catalog format of the approved library creative scenarios reference by id: a
+#: format the committed capture serves and the harness's default product accepts.
+LIBRARY_IMAGE_FORMAT = "display_300x250_image"
+
+
+def library_image_assets(url: str = "https://example.com/banner.png") -> dict:
+    """A :data:`LIBRARY_IMAGE_FORMAT` creative's assets: its 300x250 ``banner_image`` showing *url*, and its click-through.
+
+    The format's manifest (:func:`named_format_assets`), so the creative carries every asset
+    the format requires: the ``click_url`` is :data:`CLICKTHROUGH_URL`, which an ad server that
+    requires a click-through (Google Ad Manager's image creatives) accepts.
+    """
+    return named_format_assets(LIBRARY_IMAGE_FORMAT, media_url=url)
+
+
+def parse_sizes(text: str) -> list[dict[str, int]]:
+    """``"300x250, 728x90"`` as ``{width, height}`` objects, in order: a format option's ``sizes``."""
+    return [{"width": int(w), "height": int(h)} for w, h in re.findall(r"(\d+)x(\d+)", text)]
+
+
 def build_assets(*specs: AssetSpec) -> dict:
-    """Merge specs into one ``assets`` slot map for a creative payload."""
+    """Merge specs into one ``assets`` slot map for a creative payload.
+
+    Specs sharing a role with ``multiple=True`` each append one item to that slot's array, in
+    order -- the shape of a slot holding several assets, such as an image rendition set
+    (creative-manifest.json: "an array of asset objects (slots with ``min``/``max`` counts")).
+    Any other repeated role is replaced by the later spec.
+    """
     out: dict = {}
     for spec in specs:
-        out.update(spec.payload())
+        for role, value in spec.payload().items():
+            held = out.get(role)
+            out[role] = [*held, *value] if spec.multiple and isinstance(held, list) else value
     return out
+
+
+def canonical_assets(kind: str) -> dict:
+    """The ``assets`` a manifest of canonical *kind* must carry: one asset per REQUIRED slot.
+
+    Read off the pin, not listed here: ``declared_slots_by_kind`` is the seller's own reader
+    of each canonical schema's ``slots`` default, so the slot ids and asset types are the
+    ones the seller grades against (``image`` -> ``image_main``, ``video_hosted`` ->
+    ``video_main``). creative-manifests.mdx § Basic structure: "``assets`` is keyed by
+    ``asset_group_id`` from the matched declaration's ``params.slots[]``".
+
+    Only the media types have a builder; a kind requiring anything else raises ``KeyError``
+    naming the type, so a scenario cannot silently send an incomplete manifest.
+    """
+    from src.core.format_satisfaction import declared_slots_by_kind
+
+    builders = {
+        "image": manifest_image_spec,
+        "video": video_spec,
+        "audio": lambda group: asset_spec(group, "audio", url="https://example.com/spot.mp3"),
+    }
+    return build_assets(
+        *(
+            builders[str(slot["asset_type"])](str(slot["asset_group_id"]))
+            for slot in declared_slots_by_kind()[kind]
+            if slot.get("required")
+        )
+    )
+
+
+def named_format_assets(
+    format_id: str = "display_300x250_image",
+    *,
+    media_url: str | None = None,
+    prompt: str | None = None,
+    url_type: str | None = None,
+) -> dict:
+    """The ``assets`` a manifest naming legacy *format_id* must carry: one per REQUIRED asset.
+
+    The deprecated branch's sibling of :func:`canonical_assets`, for a format the committed
+    capture carries (``load_reference_formats``) -- the one the harness serves -- so the asset
+    ids and types are the ones the seller grades against (``display_300x250_image`` ->
+    ``banner_image`` image plus ``click_url`` url). :func:`format_manifest` builds it.
+    """
+    from src.core.format_cache import load_reference_formats
+
+    (fmt,) = (fmt for fmt in load_reference_formats() if fmt.format_id.id == format_id)
+    return format_manifest(fmt, media_url=media_url, prompt=prompt, url_type=url_type)
+
+
+def prompt_assets(content: str, *also: AssetSpec, format_id: str = "display_300x250_generative") -> dict:
+    """A generative creative's assets: what its named format requires, the prompt carrying *content*.
+
+    The captured generative formats require a ``generation_prompt`` text asset, so a creative
+    in one carries it whatever other prompt role (``message``, ``brief``) a test also sends.
+    *also* are those further assets; give a prompt role the same *content* and the build's
+    prompt is *content* whichever asset production reads it from.
+    """
+    return {**named_format_assets(format_id, prompt=content), **build_assets(*also)}
+
+
+def format_manifest(
+    fmt: Any, *, media_url: str | None = None, prompt: str | None = None, url_type: str | None = None
+) -> dict:
+    """The ``assets`` that fill *fmt*'s required assets, each keyed by its ``asset_id``.
+
+    core/format.json: each asset's ``asset_id`` "must be used as the key in creative
+    manifests", and "Required assets must be provided for a valid creative". Read off the
+    format, not listed by the caller, so a manifest cannot drift from the format it names.
+
+    *media_url* replaces the default URL of the image, video or audio asset, for a caller
+    whose creatives must differ in what they serve; *prompt* is the content of the text
+    asset, for a generative format whose required text asset is the build's prompt;
+    *url_type* is the url asset's own mechanism (core/assets/url-asset.json), or none.
+
+    A required type with no builder raises ``KeyError`` naming it, so a scenario cannot
+    silently send an incomplete manifest.
+    """
+    media = {} if media_url is None else {"url": media_url}
+    builders: dict[str, Callable[[str], AssetSpec]] = {
+        "image": lambda asset_id: image_spec(asset_id, **media),
+        "url": lambda asset_id: url_spec(asset_id, url=CLICKTHROUGH_URL, url_type=url_type),
+        "text": lambda asset_id: text_spec(asset_id, content=prompt or "Test copy"),
+        "video": lambda asset_id: video_spec(asset_id, **media),
+        "audio": lambda asset_id: asset_spec(asset_id, "audio", url=media_url or "https://example.com/spot.mp3"),
+        "html": lambda asset_id: html_spec(asset_id, content="<div>ad</div>"),
+        "vast": lambda asset_id: asset_spec(asset_id, "vast", delivery_type="url", url="https://example.com/vast.xml"),
+        "daast": lambda asset_id: asset_spec(
+            asset_id, "daast", delivery_type="url", url="https://example.com/daast.xml"
+        ),
+    }
+    return build_assets(
+        *(
+            builders[str(asset.asset_type)](asset.asset_id)
+            for asset in fmt.assets or ()
+            if getattr(asset, "item_type", None) == "individual" and asset.required
+        )
+    )
 
 
 def assert_assets(stored_assets: Mapping, *specs: AssetSpec) -> None:
@@ -207,16 +431,24 @@ def assert_assets(stored_assets: Mapping, *specs: AssetSpec) -> None:
 
 
 def make_test_banner_creative(**overrides: object) -> CreativeAsset:
-    """Minimal valid banner CreativeAsset (``c_test_1`` / ``display_300x250``) for sync tests.
+    """Minimal valid banner CreativeAsset (``c_test_1`` / ``display_300x250_image``).
 
     Canonical replacement for per-module ``_make_creative_asset`` helpers —
     see #1430 DRY extraction.
+
+    FOR SYNC TESTS, which is why the format must be one the reference agent actually
+    serves. This defaulted to ``display_300x250`` — a format that is NOT among those in
+    ``tests/fixtures/creative_formats/reference_formats.json``, so every creative built
+    here is refused by ``_validation.py`` with ``AdCPFormatNotFoundError`` and comes back
+    ``action='failed'``. That was invisible while the harness served a stand-in
+    catalogue; it is the real catalogue now, in process and on the wire alike.
+    ``CreativeAssetFactory`` above, in this same file, already named the served id.
     """
     defaults: dict = {
         "creative_id": "c_test_1",
         "name": "Test Banner",
-        "format_id": FormatId(agent_url=AGENT_URL, id="display_300x250"),
-        "assets": build_assets(image_spec("banner")),
+        "format_id": FormatId(agent_url=AGENT_URL, id="display_300x250_image"),
+        "assets": named_format_assets("display_300x250_image"),
     }
     defaults.update(overrides)
     return make_creative_asset_minimal(**defaults)
