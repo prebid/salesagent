@@ -456,6 +456,12 @@ def check_database_health(force: bool = False) -> tuple[bool, str]:
     if not force and time.time() - _last_health_check < _health_check_interval:
         return _is_healthy, "cached"
 
+    # Inside the fail-fast window get_db_session refuses without trying the database. Answer
+    # that without touching the timestamp: a probe that reset it on every refusal would keep
+    # the window open for as long as something polls faster than FAIL_FAST_WINDOW_S.
+    if not _is_healthy and time.time() - _last_health_check < FAIL_FAST_WINDOW_S:
+        return False, "Database unhealthy: failing fast"
+
     try:
         # Use a very short timeout for health check
         with get_db_session() as session:

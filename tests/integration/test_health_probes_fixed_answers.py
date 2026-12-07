@@ -23,10 +23,11 @@ pytestmark = [pytest.mark.integration]
 
 @pytest.fixture
 def client_with_database_down(monkeypatch):
-    inject_database(monkeypatch, database_url="postgresql://probe:probe@127.0.0.1:1/probe", database_connect_timeout=1)
-    reset_engine()
+    # create_app() loads the settings afresh, so the outage is injected after it.
     app = create_app()
     app.config["TESTING"] = True
+    inject_database(monkeypatch, database_url="postgresql://probe:probe@127.0.0.1:1/probe", database_connect_timeout=1)
+    reset_engine()
     with app.test_client() as client:
         yield client
     # The probe marked the database unhealthy, and the engine points at the refused port.
@@ -52,6 +53,19 @@ def test_api_health_answers_a_database_outage_with_its_unhealthy_body(client_wit
 
     assert (response.status_code, response.get_json()) == (500, {"status": "unhealthy"})
     assert _tracebacks(caplog) == []
+
+
+def test_a_probe_inside_the_fail_fast_window_does_not_extend_it(client_with_database_down):
+    """A refused probe marks the database unhealthy once; later probes in the window answer without resetting it."""
+    from src.core.database import database_session
+
+    client_with_database_down.get("/health")
+    failed_at = database_session._last_health_check
+
+    response = client_with_database_down.get("/api/health")
+
+    assert (response.status_code, response.get_json()) == (500, {"status": "unhealthy"})
+    assert database_session._last_health_check == failed_at
 
 
 def test_config_health_answers_settings_that_do_not_validate_with_its_unhealthy_body(monkeypatch, caplog):
