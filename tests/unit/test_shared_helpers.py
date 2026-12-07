@@ -12,8 +12,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import MagicMock
 
+import pytest
+from sqlalchemy.orm.attributes import set_committed_value
+
 from src.adapters.constants import _OLD_FIELD_MAP, ADAPTER_PLATFORM_MAP, resolve_adapter_id
 from src.core.schemas import MediaPackage
+from tests.factories import PrincipalFactory
 
 # ---------------------------------------------------------------------------
 # resolve_adapter_id
@@ -73,10 +77,11 @@ class TestResolveAdapterId:
         mappings = {"mock": {"id": "second", "company_id": "third"}}
         assert resolve_adapter_id(mappings, "mock") == "second"
 
-    def test_old_field_name_fallback_gam(self):
+    @pytest.mark.parametrize("adapter_name", ("gam", "google_ad_manager"))
+    def test_old_field_name_fallback_gam(self, adapter_name):
         """Falls back to legacy gam_advertiser_id field."""
         mappings = {"gam_advertiser_id": "legacy-gam-99"}
-        assert resolve_adapter_id(mappings, "gam") == "legacy-gam-99"
+        assert resolve_adapter_id(mappings, adapter_name) == "legacy-gam-99"
 
     def test_old_field_name_fallback_kevel(self):
         """Falls back to legacy kevel_advertiser_id field."""
@@ -98,10 +103,23 @@ class TestResolveAdapterId:
         mappings = {"mock_advertiser_id": "legacy-mock-7"}
         assert resolve_adapter_id(mappings, "mock") == "legacy-mock-7"
 
-    def test_nested_takes_priority_over_old_field(self):
+    @pytest.mark.parametrize("adapter_name", ("gam", "google_ad_manager"))
+    @pytest.mark.parametrize("nested_id", ("nested-1", None))
+    def test_nested_takes_priority_over_old_field(self, adapter_name, nested_id):
         """Nested format is preferred over legacy flat field."""
-        mappings = {"google_ad_manager": {"advertiser_id": "nested-1"}, "gam_advertiser_id": "legacy-2"}
-        assert resolve_adapter_id(mappings, "gam") == "nested-1"
+        mappings = {"google_ad_manager": {"advertiser_id": nested_id}, "gam_advertiser_id": "legacy-2"}
+        assert resolve_adapter_id(mappings, adapter_name) == nested_id
+
+    @pytest.mark.parametrize("adapter_name", ("gam", "google_ad_manager"))
+    def test_orm_and_schema_principals_resolve_the_same_legacy_gam_id(self, adapter_name):
+        mappings = {"gam_advertiser_id": "legacy-gam-99"}
+        orm_principal = PrincipalFactory.build()
+        # Hydrate an existing legacy row as the ORM loader does. Today's writer
+        # accepts nested mappings only; that does not change old stored JSON.
+        set_committed_value(orm_principal, "platform_mappings", mappings)
+        schema_principal = PrincipalFactory.make_identity(platform_mappings=mappings).principal
+        assert orm_principal.get_adapter_id(adapter_name) == "legacy-gam-99"
+        assert schema_principal.get_adapter_id(adapter_name) == "legacy-gam-99"
 
     def test_unknown_adapter_returns_none(self):
         """Unknown adapter name returns None immediately."""

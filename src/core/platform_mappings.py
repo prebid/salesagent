@@ -19,7 +19,7 @@ ADAPTER_PLATFORM_MAP: dict[str, str] = {
 
 # Legacy field names for backwards-compatible advertiser ID lookup
 _OLD_FIELD_MAP: dict[str, str] = {
-    "gam": "gam_advertiser_id",
+    "google_ad_manager": "gam_advertiser_id",
     "kevel": "kevel_advertiser_id",
     "triton": "triton_advertiser_id",
     "broadstreet": "broadstreet_advertiser_id",
@@ -44,7 +44,7 @@ def resolve_adapter_id(platform_mappings: dict, adapter_name: str) -> str | None
                 return str(platform_data[field]) if platform_data[field] else None
 
     # Fallback to old format for backwards compatibility
-    old_field = _OLD_FIELD_MAP.get(adapter_name)
+    old_field = _OLD_FIELD_MAP.get(platform_key)
     if old_field and old_field in platform_mappings:
         return str(platform_mappings[old_field]) if platform_mappings[old_field] else None
 

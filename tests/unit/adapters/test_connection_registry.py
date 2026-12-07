@@ -8,6 +8,7 @@ import pytest
 from src.adapters import ADAPTER_REGISTRY, get_adapter_class
 from src.adapters.mock_ad_server import MockAdServer
 from src.core.exceptions import AdCPConfigurationError
+from tests.factories import PrincipalFactory
 from tests.helpers.adapter_connections import connection_identity
 
 pytestmark = pytest.mark.unit
@@ -151,3 +152,11 @@ def test_typed_gam_targeting_retains_preloaded_planning_values(no_connection_io)
     adapter = get_adapter_class("gam").from_connection_config(config, identity=connection_identity())
     assert adapter.targeting_manager.axe_include_key == "include"
     assert adapter.targeting_manager.custom_targeting_key_ids == {"segment": "123"}
+
+
+def test_typed_gam_constructor_retains_root_only_legacy_advertiser_mapping(no_connection_io):
+    identity = PrincipalFactory.make_identity(platform_mappings={"gam_advertiser_id": "123"})
+    config = _config("src.adapters.gam.connection_config", "GAMConnectionConfig", {})
+    adapter = get_adapter_class("gam").from_connection_config(config, identity=identity)
+    assert adapter.advertiser_id == "123"
+    assert adapter.adapter_principal_id == "123"
