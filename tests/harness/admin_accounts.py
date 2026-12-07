@@ -1134,4 +1134,18 @@ class AdminAccountEnv:
             ("gam_oauth_client_secret", "GOCSPX-bdd-gam-oauth-client-secret"),
         ):
             self._in_process_cleanups.enter_context(patch.object(gam_auth, field, value))
-        self._in_process_cleanups.enter_context(patch("googleads.oauth2.GoogleRefreshTokenClient"))
+        self._gam_refresh_token_client = self._in_process_cleanups.enter_context(
+            patch("googleads.oauth2.GoogleRefreshTokenClient")
+        )
+
+    @realize_e2e(_NO_GAM_OAUTH_CLIENT_ON_E2E)
+    def reject_gam_refresh_tokens(self) -> None:
+        """Google rejects every refresh token the stand-in OAuth client exchanges, as it does a mistyped or revoked one.
+
+        Follows :meth:`serve_gam_oauth_client`. ``Refresh()`` raises what google-auth raises
+        for that answer: ``RefreshError`` with Google's ``invalid_grant``.
+        """
+        from google.auth.exceptions import RefreshError
+
+        refresh = self._gam_refresh_token_client.return_value.Refresh
+        refresh.side_effect = RefreshError("invalid_grant: Token has been expired or revoked.")

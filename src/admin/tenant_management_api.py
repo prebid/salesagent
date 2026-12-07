@@ -28,6 +28,7 @@ from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.http_utils import validate_virtual_host
 from src.core.operator_errors import FormIssue, InvalidFormInput
 from src.core.schemas.advertising_policy import AdvertisingPolicy
+from src.services.tenant_provisioning import TenantSetup, build_adapter_config, build_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -147,8 +148,6 @@ def list_tenants():
 def create_tenant():
     """Create a new tenant."""
 
-    from src.core.database.models import AdapterConfig
-
     with get_db_session() as db_session:
         data = request.get_json()
 
@@ -199,21 +198,15 @@ def create_tenant():
                 )
 
         # Create tenant
-        new_tenant = Tenant(
+        tenant_setup = TenantSetup(
             tenant_id=tenant_id,
             name=data["name"],
             subdomain=data["subdomain"],
             virtual_host=data["virtual_host"],
-            ad_server=data["ad_server"],
             is_active=data.get("is_active", True),
             billing_plan=data.get("billing_plan", "standard"),
             billing_contact=data.get("billing_contact"),
-            # Note: max_daily_budget moved to currency_limits table (per models.py line 55)
             enable_axe_signals=data.get("enable_axe_signals", True),
-            # JSONType/JSONB columns take lists/dicts directly. json.dumps
-            # here hands the type a STRING, which its bind coerces to {} —
-            # an object the tenants array CHECK constraints reject, so on a
-            # migrated schema these writes failed outright.
             authorized_emails=email_list,
             authorized_domains=domain_list,
             slack_webhook_url=data.get("slack_webhook_url"),
@@ -221,11 +214,20 @@ def create_tenant():
             hitl_webhook_url=data.get("hitl_webhook_url"),
             auto_approve_format_ids=data.get("auto_approve_format_ids", ["display_300x250_image"]),
             human_review_required=data.get("human_review_required", True),
-            created_at=datetime.now(UTC),
-            updated_at=datetime.now(UTC),
-            # Set default measurement provider (Publisher Ad Server)
             measurement_providers={"providers": ["Publisher Ad Server"], "default": "Publisher Ad Server"},
+            adapter=data["ad_server"],
+            advertising_policy=advertising_policy,
+            gam_network_code=data.get("gam_network_code"),
+            gam_refresh_token=data.get("gam_refresh_token"),
+            gam_trafficker_id=data.get("gam_trafficker_id"),
+            gam_manual_approval_required=data.get("gam_manual_approval_required", False),
+            kevel_network_id=data.get("kevel_network_id"),
+            kevel_api_key=data.get("kevel_api_key"),
+            kevel_manual_approval_required=data.get("kevel_manual_approval_required", False),
+            triton_station_id=data.get("triton_station_id"),
+            triton_api_key=data.get("triton_api_key"),
         )
+        new_tenant = build_tenant(tenant_setup, now=datetime.now(UTC))
 
         # This route had no duplicate-subdomain pre-check at all, so every
         # collision — race or not — fell through to the 500 below. The
@@ -255,51 +257,11 @@ def create_tenant():
         )
         if conflict is not None:
             return conflict
-        if advertising_policy is not None:
-            TenantConfigRepository(db_session, tenant_id).save_advertising_policy(advertising_policy)
 
         # Create adapter config
         adapter_type = data["ad_server"]
 
-        # Insert adapter config with appropriate fields based on type
-        if adapter_type == "google_ad_manager":
-            new_adapter = AdapterConfig(
-                tenant_id=tenant_id,
-                adapter_type=adapter_type,
-                gam_network_code=data.get("gam_network_code"),
-                gam_refresh_token=data.get("gam_refresh_token"),
-                gam_trafficker_id=data.get("gam_trafficker_id"),
-                gam_manual_approval_required=data.get("gam_manual_approval_required", False),
-                created_at=datetime.now(UTC),
-                updated_at=datetime.now(UTC),
-            )
-            # NOTE: gam_company_id removed - advertiser_id is per-principal in platform_mappings
-        elif adapter_type == "kevel":
-            new_adapter = AdapterConfig(
-                tenant_id=tenant_id,
-                adapter_type=adapter_type,
-                kevel_network_id=data.get("kevel_network_id"),
-                kevel_api_key=data.get("kevel_api_key"),
-                kevel_manual_approval_required=data.get("kevel_manual_approval_required", False),
-                created_at=datetime.now(UTC),
-                updated_at=datetime.now(UTC),
-            )
-        elif adapter_type == "triton":
-            new_adapter = AdapterConfig(
-                tenant_id=tenant_id,
-                adapter_type=adapter_type,
-                triton_station_id=data.get("triton_station_id"),
-                triton_api_key=data.get("triton_api_key"),
-                created_at=datetime.now(UTC),
-                updated_at=datetime.now(UTC),
-            )
-        else:  # mock or other
-            new_adapter = AdapterConfig(
-                tenant_id=tenant_id,
-                adapter_type=adapter_type,
-                created_at=datetime.now(UTC),
-                updated_at=datetime.now(UTC),
-            )
+        new_adapter = build_adapter_config(tenant_setup)
 
         db_session.add(new_adapter)
 

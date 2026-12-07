@@ -6,8 +6,32 @@ from googleads import ad_manager
 
 from src.core.database.database_session import get_db_session
 from src.core.database.models import AdapterConfig, Tenant
+from src.core.operator_errors import StateConflict, TenantNotFound
 
 logger = logging.getLogger(__name__)
+
+
+class TenantNotOnGAM(StateConflict):
+    """The tenant's ad server is not Google Ad Manager, so it has no GAM client."""
+
+    MESSAGE = "This tenant does not use Google Ad Manager"
+
+
+class GAMConnectionNotSetUp(StateConflict):
+    """The tenant has no GAM adapter config, or no network code in it."""
+
+    MESSAGE = (
+        "This tenant's Google Ad Manager connection is not set up: configure its network in the ad server settings"
+    )
+
+
+class GAMRefreshTokenRequired(StateConflict):
+    """The tenant has no GAM refresh token; a service-account tenant never has one."""
+
+    MESSAGE = (
+        "GAM reporting needs a Google Ad Manager connection made with OAuth, and this tenant has no refresh token. "
+        "A tenant that connects with a service account cannot use it."
+    )
 
 
 def get_ad_manager_client_for_tenant(tenant_id: str) -> ad_manager.AdManagerClient | None:
@@ -27,7 +51,9 @@ def get_ad_manager_client_for_tenant(tenant_id: str) -> ad_manager.AdManagerClie
         An initialized Google Ad Manager client, or None if configuration is missing
 
     Raises:
-        ValueError: If required configuration is missing
+        TenantNotFound, TenantNotOnGAM, GAMConnectionNotSetUp, GAMRefreshTokenRequired:
+            the tenant is not set up for a GAM client
+        ValueError: If the deployment's GAM OAuth configuration cannot be read
         Exception: If OAuth token refresh fails
     """
     # Get tenant and adapter config
@@ -35,29 +61,29 @@ def get_ad_manager_client_for_tenant(tenant_id: str) -> ad_manager.AdManagerClie
         # Get tenant
         tenant = db_session.query(Tenant).filter_by(tenant_id=tenant_id).first()
         if not tenant:
-            raise ValueError(f"Tenant {tenant_id} not found")
+            raise TenantNotFound(f"Tenant {tenant_id} not found")
 
         tenant_name = tenant.name
         ad_server = tenant.ad_server
 
-        if ad_server != "google_ad_manager":
-            raise ValueError(f"Tenant {tenant_id} is not configured for Google Ad Manager (using {ad_server})")
+        if not tenant.is_gam_tenant:
+            raise TenantNotOnGAM(f"Tenant {tenant_id} is not configured for Google Ad Manager (using {ad_server})")
 
         # Get adapter config
         adapter_config = (
             db_session.query(AdapterConfig).filter_by(tenant_id=tenant_id, adapter_type="google_ad_manager").first()
         )
         if not adapter_config:
-            raise ValueError(f"No adapter configuration found for tenant {tenant_id}")
+            raise GAMConnectionNotSetUp(f"No adapter configuration found for tenant {tenant_id}")
 
         gam_network_code = adapter_config.gam_network_code
         gam_refresh_token = adapter_config.gam_refresh_token
 
         # Validate required GAM fields
         if not gam_network_code:
-            raise ValueError(f"GAM network code not configured for tenant {tenant_id}")
+            raise GAMConnectionNotSetUp(f"GAM network code not configured for tenant {tenant_id}")
         if not gam_refresh_token:
-            raise ValueError(f"GAM refresh token not configured for tenant {tenant_id}")
+            raise GAMRefreshTokenRequired(f"GAM refresh token not configured for tenant {tenant_id}")
 
         # Get OAuth client credentials from validated configuration
         try:
