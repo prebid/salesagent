@@ -281,6 +281,7 @@ credential blast radius on fork PRs).
 | Variables | `GAM_SUITE_NETWORK_CODE`, `GAM_SUITE_ADVERTISER_ID`, `GAM_SUITE_AD_UNIT_IDS` on the `gam-nightly` environment: the network the tests book against, an advertiser on it, and comma-separated ACTIVE ad units on it |
 | Preflight | `scripts/gam_prerequisites_check.py --suite-network` before the tests; the job fails if the secret is unset or a check fails |
 | Command | `pytest tests/e2e/ -m requires_gam` (tests that request `docker_services_e2e` still start the e2e stack via conftest) |
+| BDD job | `gam-bdd-in-network`, after `gam-e2e`: `./run_all_tests.sh bdd_e2e -- -k "..."` runs the e2e_rest items of the `local-gam-*` and `local-uc006-gam-*` features and the e2e_admin item of T-ADMIN-REFUSAL-041 on the in-network stack; reports uploaded as the `gam-bdd-in-network-results` artifact |
 | `DATABASE_URL` | `postgresql://adcp_user:secure_password_change_me@127.0.0.1:5435/postgres` — GHA `services.postgres` on host port 5435 |
 
 Failures notify repository watchers via GitHub's default workflow notifications.
