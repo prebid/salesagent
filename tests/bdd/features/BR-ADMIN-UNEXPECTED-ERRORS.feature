@@ -189,23 +189,26 @@ Feature: BR-ADMIN-UNEXPECTED-ERRORS Unexpected failures in the admin app
 
   # A sync whose thread died (running for over an hour with no progress) is recorded as failed
   # when the next sync starts (src/services/background_sync_service.py
-  # start_inventory_sync_background). This tenant names a service account whose key it never
-  # stored, so the new sync stops at its first step, before any call to Google.
+  # start_inventory_sync_background). Its local token endpoint refuses the new sync,
+  # so the background job stops before any call to Google.
   @T-ADMIN-FAULT-013 @json @inventory-sync
   Scenario: A sync started over a stale one records the stale sync as failed
-    Given another tenant of this seller, onboarded to Google Ad Manager with a service account whose key it never stored
+    Given another tenant of this seller, on a GAM service account whose token endpoint refuses its token
     And that tenant's inventory sync has been running for two hours with no progress
     When a script starts that tenant's inventory sync with no body, sending Accept "*/*"
     Then the page returns status 202
     And the sync API reports that tenant's running sync as failed with "Sync thread died (stale after 1+ hour with no progress) - marked as failed to allow fresh sync"
+    And the sync API reports the started sync as failed with a reference
+    And the service account's token endpoint was asked for a token as that service account
 
   # The background sync's thread records a refusal on its own job after the session it read
   # the tenant's GAM configuration on has closed (src/services/background_sync_service.py
-  # _run_sync_thread, under recording_failure), never from inside that session.
+  # _run_sync_thread, under recording_job_failure), never from inside that session.
   @T-ADMIN-FAULT-014 @json @inventory-sync
   Scenario: A background sync that cannot authenticate to GAM records the refusal on its job
-    Given another tenant of this seller, onboarded to Google Ad Manager with a service account whose key it never stored
+    Given another tenant of this seller, on a GAM service account whose token endpoint refuses its token
     And that tenant's inventory sync has been running for two hours with no progress
     When a script starts that tenant's inventory sync with no body, sending Accept "*/*"
     Then the page returns status 202
-    And the sync API reports the started sync as failed with "Service account JSON not found"
+    And the sync API reports the started sync as failed with a reference
+    And the service account's token endpoint was asked for a token as that service account
