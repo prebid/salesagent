@@ -33,8 +33,8 @@ from src.adapters.base import (
     AdapterCreateRequest,
     AdapterCreateResult,
     AdapterUpdateResult,
-    AdServerAdapter,
     CreativeEngineAdapter,
+    LegacyAdServerAdapter,
     TargetingCapabilities,
 )
 from src.adapters.broadstreet.client import BroadstreetClient
@@ -48,6 +48,7 @@ from src.adapters.broadstreet.managers import (
 )
 from src.adapters.broadstreet.schemas import BroadstreetConnectionConfig, BroadstreetProductConfig
 from src.adapters.constants import require_supported_update_action
+from src.core.adapter_types import NoProductConfig
 from src.core.errors.codes import AppErrorCode
 from src.core.errors.details import (
     AdapterFailureDetails,
@@ -75,7 +76,7 @@ from src.core.schemas import (
     ReportingPeriod,
 )
 from src.core.stored_package import StoredPackage, stored_package
-from src.core.traffic_carrier import AdapterCreativeAsset, CreativesByPackage
+from src.core.traffic_carrier import AdapterCreativeAsset, CreativesByPackage, HtmlRepresentation
 
 logger = logging.getLogger(__name__)
 
@@ -126,7 +127,7 @@ def _make_format_asset(
     )
 
 
-class BroadstreetAdapter(AdServerAdapter):
+class BroadstreetAdapter(LegacyAdServerAdapter[NoProductConfig]):
     """Adapter for interacting with the Broadstreet Ads API.
 
     Broadstreet is a simple ad server focused on local and B2B publishers.
@@ -134,6 +135,8 @@ class BroadstreetAdapter(AdServerAdapter):
     """
 
     adapter_name = "broadstreet"
+    # Its current manager consumes only this typed representation (#2416).
+    legacy_representation_types = (HtmlRepresentation,)
 
     # Broadstreet specializes in display advertising
     default_channels = ["display"]
@@ -495,7 +498,11 @@ class BroadstreetAdapter(AdServerAdapter):
             if info.status == "failed":
                 results.append(AssetStatus(creative_id=info.creative_id, status="failed"))
             else:
-                results.append(AssetStatus(creative_id=info.creative_id, status="approved"))
+                results.append(
+                    AssetStatus(
+                        creative_id=info.creative_id, platform_creative_id=info.broadstreet_id, status="approved"
+                    )
+                )
 
         # Get Broadstreet advertisement IDs for placement creation
         broadstreet_ad_ids = self.advertisement_manager.get_broadstreet_ids(media_buy_id)
@@ -601,10 +608,11 @@ class BroadstreetAdapter(AdServerAdapter):
         media_buy_id: str,
         action: str,
         package_id: str | None,
-        budget: int | None,
+        budget: int | float | None,
         today: datetime,
         *,
         packages: Sequence[StoredPackage],
+        already_approved: bool = False,
     ) -> AdapterUpdateResult:
         """Update a media buy with a specific action.
 

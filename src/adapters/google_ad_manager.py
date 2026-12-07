@@ -15,7 +15,7 @@ __all__ = [
 import logging
 import uuid
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, cast
 
@@ -34,7 +34,7 @@ from src.adapters.base import (
     AdapterCreateRequest,
     AdapterCreateResult,
     AdapterUpdateResult,
-    AdServerAdapter,
+    LegacyAdServerAdapter,
     TargetingCapabilities,
 )
 
@@ -59,6 +59,7 @@ from src.adapters.gam.pricing_compatibility import PricingCompatibility
 from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_exception
 from src.adapters.gam_data_freshness import GAMDataFreshnessValidator
 from src.adapters.gam_implementation_config_schema import CustomTargeting
+from src.core.adapter_types import Activate, NoProductConfig, Placement
 from src.core.audit_logger import AuditLogger
 from src.core.errors.codes import AppErrorCode
 from src.core.errors.details import (
@@ -71,6 +72,7 @@ from src.core.errors.details import (
 )
 from src.core.exceptions import (
     AdCPActivationWorkflowError,
+    AdCPAdapterError,
     AdCPAuthorizationError,
     AdCPBulkUpdateError,
     AdCPCapabilityNotSupportedError,
@@ -90,6 +92,7 @@ from src.core.schemas import (
     CheckMediaBuyStatusResponse,
     MediaPackage,
     ReportingPeriod,
+    Snapshot,
 )
 from src.core.stored_package import StoredPackage, stored_package
 from src.core.traffic_carrier import AdapterCreativeAsset, CreativesByPackage
@@ -99,7 +102,7 @@ from src.services.ai.config import SellerAIConfig
 logger = logging.getLogger(__name__)
 
 
-class GoogleAdManager(AdServerAdapter):
+class GoogleAdManager(LegacyAdServerAdapter[NoProductConfig]):
     """Google Ad Manager adapter using modular architecture."""
 
     key = "google_ad_manager"
@@ -107,6 +110,32 @@ class GoogleAdManager(AdServerAdapter):
     legacy_review_required_field: ClassVar[str | None] = "gam_manual_approval_required"
     connection_config_class = GAMConnectionConfig
     adapter_name = "google_ad_manager"
+    legacy_serving_holds = True
+    legacy_creative_trackers = True
+    legacy_creative_weights = True
+    legacy_creative_reuse = True
+    legacy_requires_line_items = True
+
+    def _legacy_activate(self, placed: Placement, change: Activate) -> None:
+        if not self.orders_manager.approve_order(placed.order_id):
+            raise AdCPAdapterError()
+
+    def _legacy_upload_assets(self, placed: Placement, assets: list[AdapterCreativeAsset]) -> list[AssetStatus]:
+        # Core already decided approval. The old public method still retains its
+        # workflow branch for unmigrated callers; the bridge uses the same manager.
+        if self.creatives_manager is None:
+            raise AdCPConfigurationError(field="advertiser_id")
+        return self.creatives_manager.add_creative_assets(
+            placed.order_id,
+            assets,
+            datetime.now(UTC),
+            placement_targeting_map=getattr(self, "_placement_targeting_map", None),
+        )
+
+    def _legacy_set_serving(self, platform_creative_id: str, *, serving: bool) -> None:
+        if self.creatives_manager is None:
+            raise AdCPConfigurationError(field="advertiser_id")
+        self.creatives_manager.set_creative_serving(platform_creative_id, serving=serving)
 
     capabilities = AdapterCapabilities(
         supports_inventory_sync=True,
@@ -401,7 +430,7 @@ class GoogleAdManager(AdServerAdapter):
         self,
         request: AdapterCreateRequest,
         packages: list[MediaPackage],
-        start_time: datetime,
+        start_time: datetime | Literal["asap"],
         end_time: datetime,
         package_pricing_info: dict[str, dict] | None = None,
         *,
@@ -1305,10 +1334,11 @@ class GoogleAdManager(AdServerAdapter):
         media_buy_id: str,
         action: str,
         package_id: str | None,
-        budget: int | None,
+        budget: int | float | None,
         today: datetime,
         *,
         packages: Sequence[StoredPackage],
+        already_approved: bool = False,
     ) -> AdapterUpdateResult:
         """Update a media buy in GAM.
 
@@ -1323,7 +1353,7 @@ class GoogleAdManager(AdServerAdapter):
             raise AdCPAuthorizationError()
 
         # Check if manual approval is required for media buy updates
-        if self._requires_manual_approval("update_media_buy"):
+        if self._requires_manual_approval("update_media_buy") and not already_approved:
             self.log("[yellow]Manual approval mode - creating workflow step for media buy update approval[/yellow]")
 
             # Create approval workflow step for the update action

@@ -10,6 +10,7 @@ from decimal import Decimal
 from typing import Annotated, Any, Literal
 
 from adcp.types import BrandReference as LibraryBrandReference
+from adcp.types.domains.core.format_id import FormatReferenceStructuredObject as LibraryFormatId
 from adcp.types.domains.core.package_format_snapshot import PackageFormatSnapshot as LibraryPackageFormatSnapshot
 from adcp.types.domains.core.placement_ref import PlacementReference as LibraryPlacementReference
 from adcp.types.domains.enums.delivery_type import DeliveryType as LibraryDeliveryType
@@ -72,6 +73,8 @@ class PackageToPlace[ProductConfigT: ProductConfig](_AdapterValue):
     pacing: LibraryPacing = LibraryPacing.even
     paused: bool = False
     formats_to_provide: tuple[LibraryPackageFormatSnapshot, ...] = ()
+    # Transitional references still read by unmigrated adapters; snapshots remain authoritative.
+    format_ids: tuple[LibraryFormatId, ...] = ()
     targeting_overlay: ResolvedTargeting | None = None
     creatives: tuple[CreativeToTraffic, ...] = ()
 
@@ -196,6 +199,9 @@ class AssignmentToTraffic(_AdapterValue):
 class CreativeTrafficSuccess(_AdapterValue):
     kind: Literal["success"] = "success"
     platform_creatives: tuple[PlatformCreative, ...]
+    concept_id: str | None = None
+    concept_name: str | None = None
+    concept_source: str | None = None
 
 
 class CreativeTrafficFailure(_AdapterValue):

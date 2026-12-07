@@ -16,11 +16,12 @@ from src.adapters.base import (
     AdapterCreateRequest,
     AdapterCreateResult,
     AdapterUpdateResult,
-    AdServerAdapter,
+    LegacyAdServerAdapter,
     StoredPackage,
 )
 from src.adapters.utils.pricing import resolve_package_rate
 from src.adapters.vendor_http import VendorHttpClient, require_vendor
+from src.core.adapter_types import NoProductConfig
 from src.core.exceptions import AdCPAdapterError, AdCPConfigurationError, AdCPInternalError
 from src.core.helpers.brand_key import brand_key_parts
 from src.core.schemas import (
@@ -211,7 +212,7 @@ class CreativeAsset:
 logger = logging.getLogger(__name__)
 
 
-class XandrAdapter(AdServerAdapter):
+class XandrAdapter(LegacyAdServerAdapter[NoProductConfig]):
     """Adapter for Microsoft Xandr (formerly AppNexus) platform."""
 
     def __init__(self, config: dict[str, Any], principal: Principal, tenant_id: str | None = None):
@@ -649,10 +650,11 @@ class XandrAdapter(AdServerAdapter):
         media_buy_id: str,
         action: str,
         package_id: str | None,
-        budget: int | None,
+        budget: int | float | None,
         today: datetime,
         *,
         packages: Sequence[StoredPackage],
+        already_approved: bool = False,
     ) -> AdapterUpdateResult:
         """Update insertion order in Xandr."""
         # NOTE: This is a stub implementation - needs full refactor to match current API

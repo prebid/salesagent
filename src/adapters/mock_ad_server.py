@@ -2,7 +2,8 @@ import logging
 import random
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Any, ClassVar, Self
+from typing import Any, ClassVar, Literal, Self
+from uuid import uuid4
 
 logger = logging.getLogger(__name__)
 
@@ -14,14 +15,14 @@ from src.adapters.base import (
     AdapterCreateRequest,
     AdapterCreateResult,
     AdapterUpdateResult,
-    AdServerAdapter,
     BaseConnectionConfig,
     BaseProductConfig,
+    LegacyAdServerAdapter,
     TargetingCapabilities,
 )
 from src.adapters.constants import REQUIRED_UPDATE_ACTIONS
 from src.adapters.utils.pricing import resolve_package_rate
-from src.core.adapter_types import ConnectionConfig
+from src.core.adapter_types import ConnectionConfig, NoProductConfig
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import (
     CapabilityRefusalDetails,
@@ -129,7 +130,7 @@ class MockProductConfig(BaseProductConfig):
     scenario: str = Field(default="normal")
 
 
-class MockAdServer(AdServerAdapter):
+class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
     """
     A mock ad server that simulates the lifecycle of a media buy.
     It conforms to the AdServerAdapter interface.
@@ -138,6 +139,22 @@ class MockAdServer(AdServerAdapter):
     key = "mock"
     legacy_review_required_field: ClassVar[str | None] = "mock_manual_approval_required"
     adapter_name = "mock"
+    legacy_core_only_changes = True
+    legacy_serving_holds = True
+    legacy_creative_trackers = True
+    legacy_creative_weights = True
+    legacy_creative_reuse = True
+    update_handlers = {
+        **LegacyAdServerAdapter.update_handlers,
+        "flight": "_legacy_core_change",
+        "targeting": "_legacy_core_change",
+        "pacing": "_legacy_core_change",
+        "cancel": "_legacy_core_change",
+    }
+
+    def _legacy_set_serving(self, platform_creative_id: str, *, serving: bool) -> None:
+        # The mock has no separate association state: core's hold/clear state is authoritative.
+        return None
 
     # Mock adapter supports all common channels for testing
     # V3 channel names: display, olv, streaming_audio, social
@@ -236,7 +253,7 @@ class MockAdServer(AdServerAdapter):
         self,
         request: AdapterCreateRequest,
         packages: list[MediaPackage],
-        start_time: datetime,
+        start_time: datetime | Literal["asap"],
         end_time: datetime,
         package_pricing_info: dict[str, dict] | None = None,
         *,
@@ -255,7 +272,7 @@ class MockAdServer(AdServerAdapter):
         )
 
         # Date validation (like GAM)
-        if start_time >= end_time:
+        if start_time != "asap" and start_time >= end_time:
             problems.append(
                 ErrorProblem(
                     code=ErrorCode.VALIDATION_ERROR,
@@ -1112,6 +1129,13 @@ class MockAdServer(AdServerAdapter):
         self.log(f"✅ SYNC delay completed, proceeding with {len(approved_assets)} approved creatives")
         return self._add_creative_assets_immediate(media_buy_id, approved_assets, today)
 
+    @staticmethod
+    def _approved_creative_status(asset: AdapterCreativeAsset) -> AssetStatus:
+        # This uploader owns the simulated vendor object and its ID, including reuse.
+        identifier = asset["platform_creative_id"] or f"mock_creative_{uuid4().hex}"
+        asset["platform_creative_id"] = identifier
+        return AssetStatus(creative_id=asset["creative_id"], platform_creative_id=identifier, status="approved")
+
     def _add_creative_assets_immediate(
         self, media_buy_id: str, assets: list[AdapterCreativeAsset], today: datetime
     ) -> list[AssetStatus]:
@@ -1155,13 +1179,14 @@ class MockAdServer(AdServerAdapter):
         if media_buy_id not in self._media_buys:
             raise AdCPMediaBuyNotFoundError(details=EntityRefDetails(media_buy_id=media_buy_id))
 
-        self._media_buys[media_buy_id]["creatives"].extend(assets)
+        recorded_assets = [asset.copy() for asset in assets]
+        self._media_buys[media_buy_id]["creatives"].extend(recorded_assets)
         self.log(f"✓ Successfully uploaded {len(assets)} creatives")
 
         # Process each creative individually with keyword-based test scenarios
         # Keywords: [APPROVE], [REJECT:reason], [ASK:field needed]
         results = []
-        for asset in assets:
+        for asset in recorded_assets:
             creative_name = asset.get("name", "")
 
             # Check for test keywords in creative name
@@ -1187,11 +1212,11 @@ class MockAdServer(AdServerAdapter):
                         continue
                     elif action_type == "approve":
                         self.log(f"   ✅ Approving creative '{creative_name}'")
-                        results.append(AssetStatus(creative_id=asset["creative_id"], status="approved"))
+                        results.append(self._approved_creative_status(asset))
                         continue
 
             # Default behavior - auto-approve
-            results.append(AssetStatus(creative_id=asset["creative_id"], status="approved"))
+            results.append(self._approved_creative_status(asset))
 
         return results
 
@@ -1458,10 +1483,11 @@ class MockAdServer(AdServerAdapter):
         media_buy_id: str,
         action: str,
         package_id: str | None,
-        budget: int | None,
+        budget: int | float | None,
         today: datetime,
         *,
         packages: Sequence[StoredPackage],
+        already_approved: bool = False,
     ) -> AdapterUpdateResult:
         """Apply the update in the simulated ad server and report the package it changed.
 
