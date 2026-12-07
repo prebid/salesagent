@@ -715,8 +715,8 @@ Feature: BR-UC-006 Sync Creative Assets
     And validation_mode is "strict"
     When the Buyer Agent syncs the creative
     Then the response is compliant with the sync_creatives error spec
-    And the assignment should fail with "PACKAGE_NOT_FOUND"
-    And no assignment should be written for that package
+    And the assignment processing should abort with an error
+    And no assignments should be created
     And that package's media buy status should remain "draft"
 
     Examples:

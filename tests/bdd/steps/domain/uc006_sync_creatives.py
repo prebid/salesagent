@@ -33,7 +33,7 @@ import json
 import re
 from collections.abc import Callable
 from contextlib import contextmanager
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from urllib.parse import SplitResult, urlsplit
 
@@ -715,6 +715,10 @@ _DEFAULT_APPROVAL_MODE = "require-human"
 #: ``webhook_deliveries`` row the live server writes before it dials) is recorded
 #: ahead of the network, so reachability is not part of what is graded.
 _SLACK_WEBHOOK_URL = "https://hooks.slack.test/approval"
+
+# The approved_at a draft buy carries when an assignment should move it to pending_creatives
+# (BR-RULE-038 INV-4).
+_APPROVED_AT = datetime(2025, 1, 15, 12, 0, 0, tzinfo=UTC)
 
 
 @given(parsers.parse('the tenant has approval_mode "{mode}"'))
@@ -1545,73 +1549,46 @@ def given_assignments_referencing_same_package(ctx: dict) -> None:
     ctx["assignments"] = {creative_id: [package_id]}
 
 
-def _seed_foreign_package(ctx: dict, tenant: object, principal: object) -> None:
+def _seed_foreign_package(ctx: dict, tenant: Any, principal: Any) -> None:
     """Seed a package on a buy *principal* owns, which the caller must not resolve.
 
     The buy is draft with approved_at set, so an assignment that wrongly lands on it
     also moves it to pending_creatives (BR-RULE-038 INV-4) -- the status is observable.
+    AdCP 3.2.7 L3/error-handling.mdx ("Uniform response for inaccessible references")
+    answers it exactly as a package that does not exist, so it is the scenario's
+    ``nonexistent_package_id``.
     """
-    from datetime import UTC, datetime
-
-    from tests.factories import MediaBuyFactory, MediaPackageFactory, ProductFactory
-
-    env = ctx["env"]
     if not ctx.get("creatives"):
         given_creative_with_format(ctx)
-
-    mb_kwargs: dict = {
-        "tenant": tenant,
-        "principal": principal,
-        "status": "draft",
-        "approved_at": datetime(2025, 1, 15, 12, 0, 0, tzinfo=UTC),
-    }
-    prod_kwargs: dict = {"tenant": tenant, "format_ids": [_product_format_entry(ctx, env)]}
-    pkg_kwargs: dict = {}
-    if is_e2e(ctx):
-        mb_kwargs["media_buy_id"] = mint_id("mb")
-        prod_kwargs["product_id"] = mint_id("prod")
-        pkg_kwargs["package_id"] = mint_id("pkg")
-    media_buy = MediaBuyFactory(**mb_kwargs)
-    product = ProductFactory(**prod_kwargs)
-    package = MediaPackageFactory(
-        media_buy=media_buy,
-        package_config={"product_id": product.product_id, "budget": 1000.0},
-        **pkg_kwargs,
+    _media_buy, package = _setup_assignment_package(
+        ctx, tenant=tenant, principal=principal, status="draft", approved_at=_APPROVED_AT
     )
-    env._commit_factory_data()
-    ctx["foreign_media_buy"] = media_buy
-    ctx["foreign_package_id"] = package.package_id
+    ctx["nonexistent_package_id"] = package.package_id
 
 
 @given("a package exists in a different tenant")
 def given_package_in_different_tenant(ctx: dict) -> None:
     """Seed a second tenant with its own principal, media buy and package."""
-    from tests.factories import PrincipalFactory, TenantFactory
+    from tests.factories import TenantFactory
 
     ensure_tenant_principal(ctx, ctx["env"])
-    other_tenant = TenantFactory(tenant_id="other_tenant_xtz", subdomain="other_xtz")
-    other_principal = PrincipalFactory(tenant=other_tenant, principal_id="other_principal_xtz")
-    _seed_foreign_package(ctx, other_tenant, other_principal)
+    other_tenant = TenantFactory(tenant_id=mint_id("tenant"))
+    _seed_foreign_package(ctx, other_tenant, PrincipalFactory(tenant=other_tenant, principal_id=mint_id("prin")))
 
 
 @given("a package exists on another principal's media buy in the same tenant")
 def given_package_on_other_principals_buy(ctx: dict) -> None:
     """Seed a package on a buy another principal in the caller's tenant owns (GH #2417)."""
-    from tests.factories import PrincipalFactory
-
     ensure_tenant_principal(ctx, ctx["env"])
-    principal_kwargs: dict = {"tenant": ctx["tenant"]}
-    if is_e2e(ctx):
-        principal_kwargs["principal_id"] = mint_id("prin")
-    _seed_foreign_package(ctx, ctx["tenant"], PrincipalFactory(**principal_kwargs))
+    tenant = ctx["tenant"]
+    _seed_foreign_package(ctx, tenant, PrincipalFactory(tenant=tenant, principal_id=mint_id("prin")))
 
 
 @given("assignments referencing that package_id")
 def given_assignments_referencing_that_package(ctx: dict) -> None:
     """Wire assignments to the package a 'a package exists ...' step seeded for someone else."""
-    package_id = ctx["foreign_package_id"]
     creative_id = latest_creative_id(ctx)
-    ctx["assignments"] = {creative_id: [package_id]}
+    ctx["assignments"] = {creative_id: [ctx["package"].package_id]}
 
 
 # --- ceox: assignments-structure boundary (single entry + invalid structures) ---
@@ -1745,6 +1722,8 @@ def _setup_assignment_package(
     *,
     package_id: str | None = None,
     product_format: Callable[[dict, Any], dict[str, str]] = _product_format_entry,
+    tenant: Any = None,
+    principal: Any = None,
     **buy: Any,
 ) -> tuple[Any, Any]:
     """Create media_buy + product + package for assignment Given steps.
@@ -1753,13 +1732,14 @@ def _setup_assignment_package(
     ctx["package"] as well.  Avoids the repeated 10-line setup block in
     every assignment Given step (DRY invariant). The product declares
     *product_format*, and *buy* overrides the buy's columns, which default to an active buy.
+    *tenant* and *principal* own the buy and the product; they default to the caller's.
     """
     from tests.factories import MediaBuyFactory, MediaPackageFactory, ProductFactory
 
     env = ctx["env"]
     ensure_tenant_principal(ctx, env)
-    tenant = ctx["tenant"]
-    principal = ctx["principal"]
+    tenant = tenant or ctx["tenant"]
+    principal = principal or ctx["principal"]
 
     # Use UUID-based IDs for e2e_rest to avoid collisions with Docker's persistent DB.
     mb_kwargs: dict = {"tenant": tenant, "principal": principal, "status": "active", **buy}
@@ -2062,37 +2042,10 @@ def then_existing_assignment_updated_not_duplicated(ctx: dict) -> None:
         )
 
 
-@then("no assignment should be written for that package")
-def then_no_assignment_for_foreign_package(ctx: dict) -> None:
-    """No creative_assignments row names the other owner's package under the caller's tenant.
-
-    Isolation is a security invariant -- a leaked assignment is a hard failure.
-    """
-    from sqlalchemy import select
-
-    from src.core.database.models import CreativeAssignment
-
-    foreign_pkg = ctx["foreign_package_id"]
-    with _readback(ctx) as session:
-        assignment = session.scalars(
-            select(CreativeAssignment).filter_by(
-                tenant_id=ctx["tenant"].tenant_id,
-                package_id=foreign_pkg,
-            )
-        ).first()
-        assert assignment is None, (
-            f"isolation violation: package {foreign_pkg} belongs to another owner, but an assignment "
-            f"was created: assignment_id={assignment.assignment_id if assignment else 'N/A'}"
-        )
-
-
 @then(parsers.parse('that package\'s media buy status should remain "{expected_status}"'))
-def then_foreign_media_buy_status_should_remain(ctx: dict, expected_status: str) -> None:
-    """The other owner's buy is untouched by the caller's sync."""
-    actual = _get_media_buy_status_from_db(ctx, ctx["foreign_media_buy"])
-    assert actual == expected_status, (
-        f"Expected the other owner's media buy to remain '{expected_status}', but got '{actual}'"
-    )
+def then_package_media_buy_status_should_remain(ctx: dict, expected_status: str) -> None:
+    """The scenario's buy is untouched; unlike the media buy status step, this holds when the sync ended in an error."""
+    _assert_media_buy_status(ctx, expected_status)
 
 
 @then("no assignment processing should occur")
@@ -2535,7 +2488,7 @@ def then_no_assignments_created(ctx: dict) -> None:
             )
         ).all()
         assert not assignments, (
-            f"Strict mode should create no assignments on error, but found "
+            f"Expected no assignments, but found "
             f"{len(assignments)} assignment(s) for creative={creative_id}: "
             f"{[a.package_id for a in assignments]}"
         )
@@ -2997,8 +2950,6 @@ def _create_media_buy_with_status(
     approved_at_set: bool,
 ) -> None:
     """Create a media buy with given status and approved_at state."""
-    from datetime import UTC, datetime
-
     from tests.factories import MediaBuyFactory
 
     env = ctx["env"]
@@ -3007,7 +2958,7 @@ def _create_media_buy_with_status(
     principal = ctx["principal"]
     mb_kwargs: dict = {"tenant": tenant, "principal": principal, "status": status}
     if approved_at_set:
-        mb_kwargs["approved_at"] = datetime(2025, 1, 15, 12, 0, 0, tzinfo=UTC)
+        mb_kwargs["approved_at"] = _APPROVED_AT
     else:
         mb_kwargs["approved_at"] = None
     media_buy = MediaBuyFactory(**mb_kwargs)
@@ -3189,7 +3140,7 @@ def when_sync_creative_with_assignments(ctx: dict) -> None:
     dispatch_request(ctx, **kwargs)
 
 
-def _get_media_buy_status_from_db(ctx: dict, media_buy: Any = None) -> str:
+def _get_media_buy_status_from_db(ctx: dict) -> str:
     """Re-read the media buy status from the DB after sync.
 
     The row is the only observable: sync-creatives-response.json describes the
@@ -3202,7 +3153,7 @@ def _get_media_buy_status_from_db(ctx: dict, media_buy: Any = None) -> str:
 
     from src.core.database.models import MediaBuy
 
-    media_buy = media_buy or ctx["media_buy"]
+    media_buy = ctx["media_buy"]
     with _readback(ctx) as session:
         mb = session.scalars(
             select(MediaBuy).filter_by(
@@ -3235,6 +3186,11 @@ def then_media_buy_status_should_remain(ctx: dict, expected_status: str) -> None
     assert error is None, (
         f"SPEC-PRODUCTION GAP: expected media buy to remain '{expected_status}' but sync raised {type(error).__name__}: {error}"
     )
+    _assert_media_buy_status(ctx, expected_status)
+
+
+def _assert_media_buy_status(ctx: dict, expected_status: str) -> None:
+    """The scenario's media buy, read back from the DB, is still in *expected_status*."""
     actual = _get_media_buy_status_from_db(ctx)
     assert actual == expected_status, f"Expected media buy status to remain '{expected_status}', but got '{actual}'"
 
