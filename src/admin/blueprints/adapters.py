@@ -11,6 +11,7 @@ from src.adapters import get_adapter_schemas
 from src.admin.form_validation import form_number, json_object_body, required_values
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
+from src.admin.utils.helpers import error_code_message
 from src.core.database.database_session import get_db_session
 from src.core.database.models import AdapterConfig, UserRole
 from src.core.database.repositories.product import ProductRepository
@@ -187,7 +188,7 @@ def test_broadstreet_connection(tenant_id, **kwargs):
         logger.info("Broadstreet connection test for tenant %s failed", tenant_id, exc_info=True)
         raise ConnectionTestFailed(
             f"Broadstreet network {network_id} lookup failed: {e.error_code}",
-            details=(f"{e.error_code}: {e.message}",),
+            details=(error_code_message(e),),
         ) from e
 
     if not network_info:
