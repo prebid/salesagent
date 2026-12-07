@@ -3,7 +3,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from functools import cached_property
-from typing import Any
+from typing import Any, ClassVar
 
 from pydantic import AliasChoices, AliasPath, ConfigDict, Field, JsonValue
 
@@ -65,6 +65,7 @@ class Kevel(AdServerAdapter):
 
     key = "kevel"
     aliases = ()
+    legacy_review_required_field: ClassVar[str | None] = "kevel_manual_approval_required"
     connection_config_class = KevelConnectionConfig
     adapter_name = "kevel"
 

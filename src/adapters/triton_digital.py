@@ -2,7 +2,7 @@ import logging
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from functools import cached_property
-from typing import Any
+from typing import Any, ClassVar
 
 from pydantic import AliasChoices, AliasPath, ConfigDict, Field, JsonValue
 
@@ -51,6 +51,7 @@ class TritonDigital(AdServerAdapter):
 
     key = "triton"
     aliases = ("triton_digital",)
+    legacy_review_required_field: ClassVar[str | None] = None
     connection_config_class = TritonConnectionConfig
     adapter_name = "triton"
 

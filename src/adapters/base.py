@@ -324,6 +324,8 @@ class AdServerAdapter(ABC):
 
     key: ClassVar[str] = ""
     aliases: ClassVar[tuple[str, ...]] = ()
+    # Temporary persisted source for core review policy; retire with the legacy columns.
+    legacy_review_required_field: ClassVar[str | None] = None
 
     @classmethod
     def from_connection_config(cls, config: ConnectionConfig, *, identity: ResolvedIdentity) -> Self:

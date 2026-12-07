@@ -8,7 +8,7 @@ import pytest
 from src.adapters import ADAPTER_REGISTRY, get_adapter_class
 from src.adapters.mock_ad_server import MockAdServer
 from src.core.exceptions import AdCPConfigurationError
-from tests.factories import PrincipalFactory
+from tests.factories import AdapterConfigFactory, PrincipalFactory
 from tests.helpers.adapter_connections import connection_identity
 
 pytestmark = pytest.mark.unit
@@ -103,6 +103,41 @@ def test_gam_readiness_uses_credential_presence_without_materializing_it():
 def test_final_mock_document_does_not_declare_review_policy():
     config = _config("src.adapters.mock_ad_server", "MockConnectionConfig", {})
     assert "manual_approval_required" not in type(config).model_fields
+
+
+@pytest.mark.parametrize(
+    ("key", "field"),
+    (
+        ("google_ad_manager", "gam_manual_approval_required"),
+        ("mock", "mock_manual_approval_required"),
+        ("kevel", "kevel_manual_approval_required"),
+        ("triton", None),
+    ),
+)
+def test_registered_adapter_declares_its_legacy_review_source_outside_connection_config(key, field):
+    adapter_class = get_adapter_class(key)
+
+    assert adapter_class.__dict__["legacy_review_required_field"] == field
+    assert "legacy_review_required_field" not in adapter_class.connection_config_class.model_fields
+    assert "manual_approval_required" not in adapter_class.connection_config_class.model_fields
+
+
+@pytest.mark.parametrize("key", tuple(ADAPTER_REGISTRY))
+def test_sandbox_factory_returns_the_mock_legacy_review_source(key, no_connection_io):
+    from src.core.helpers.adapter_helpers import build_adapter
+
+    identity = connection_identity(sandbox=True, vendor_mappings=False)
+    row = AdapterConfigFactory.build(
+        tenant_id=identity.tenant_id,
+        adapter_type=key,
+        mock_manual_approval_required=True,
+    )
+
+    adapter = build_adapter(identity, row)
+
+    assert type(adapter) is MockAdServer
+    assert adapter.legacy_review_required_field == "mock_manual_approval_required"
+    assert getattr(row, adapter.legacy_review_required_field) is True
 
 
 @pytest.mark.parametrize("key", ("unregistered", "broadstreet", "creative_engine"))

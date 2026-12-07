@@ -2,7 +2,7 @@ import logging
 import random
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Any, Self
+from typing import Any, ClassVar, Self
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +136,7 @@ class MockAdServer(AdServerAdapter):
     """
 
     key = "mock"
+    legacy_review_required_field: ClassVar[str | None] = "mock_manual_approval_required"
     adapter_name = "mock"
 
     # Mock adapter supports all common channels for testing

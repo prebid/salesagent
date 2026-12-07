@@ -17,7 +17,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, Literal, Self, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, cast
 
 from src.adapters.connection_config import ConnectionConfigView, ConnectionReadiness
 from src.adapters.gam.connection_config import GAMConnectionConfig
@@ -104,6 +104,7 @@ class GoogleAdManager(AdServerAdapter):
 
     key = "google_ad_manager"
     aliases = ("gam",)
+    legacy_review_required_field: ClassVar[str | None] = "gam_manual_approval_required"
     connection_config_class = GAMConnectionConfig
     adapter_name = "google_ad_manager"
 
