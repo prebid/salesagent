@@ -176,6 +176,7 @@ def stub_gam_client(
     current_user_id: str = STAND_IN_CURRENT_USER_ID,
     current_user_fault: str | None = None,
     custom_targeting_values: dict[tuple[int, str], int] | None = None,
+    all_networks: tuple[SoapObject, ...] = (),
 ) -> MagicMock:
     """An ``AdManagerClient`` stand-in: one recorded GAM network.
 
@@ -194,6 +195,8 @@ def stub_gam_client(
       reader of the network record fails loudly instead of reading a ``MagicMock``. Given
       ``network_fault``, an ``ApiError`` reason such as ``"QuotaError.EXCEEDED_QUOTA"``, it
       refuses instead, raising ``gam_fault``.
+    * ``NetworkService.getAllNetworks`` answers ``all_networks``, the networks an OAuth
+      user's token reaches.
     * ``UserService.getCurrentUser`` answers a Zeep value (item/attribute access, no ``.get``),
       whose ``id`` is ``current_user_id``. Given ``current_user_fault``, an ``ApiError`` reason, it refuses
       instead, raising ``gam_fault``.
@@ -302,7 +305,8 @@ def stub_gam_client(
             getCurrentNetwork=MagicMock(
                 return_value=SoapObject(timeZone=network_time_zone),
                 side_effect=None if network_fault is None else gam_fault(network_fault),
-            )
+            ),
+            getAllNetworks=MagicMock(return_value=list(all_networks)),
         ),
         "UserService": MagicMock(
             getCurrentUser=MagicMock(
