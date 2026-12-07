@@ -401,6 +401,28 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     And the JSON details are the logged failure "GAM current user lookup failed" with a reference
     And the answer does not carry GAM's fault text
 
+  # The Broadstreet client raises a typed error for a key Broadstreet refuses or a host it
+  # cannot reach. The connection test answers with it as its detail: the error's code and the
+  # code table's sentence, never Broadstreet's own text. Broadstreet is a fixed third-party
+  # host, so its stand-in is the egress seam's send, in-process only.
+  @T-ADMIN-REFUSAL-062 @json @connection-test @broadstreet
+  Scenario: A Broadstreet connection test whose key Broadstreet refuses is answered with the error's line
+    Given the Broadstreet API answers every call with HTTP 403
+    When the adapter page tests a Broadstreet connection to network "4242" with the API key "bdd-broadstreet-key"
+    Then the page returns status 502
+    And the JSON response has "success" as false
+    And the JSON error is the "ConnectionTestFailed" refusal
+    And the JSON details are only the "PERMISSION_DENIED" error's line
+
+  @T-ADMIN-REFUSAL-063 @json @connection-test @broadstreet
+  Scenario: A Broadstreet connection test that cannot reach Broadstreet is answered with the error's line
+    Given the Broadstreet API cannot be reached
+    When the adapter page tests a Broadstreet connection to network "4242" with the API key "bdd-broadstreet-key"
+    Then the page returns status 502
+    And the JSON response has "success" as false
+    And the JSON error is the "ConnectionTestFailed" refusal
+    And the JSON details are only the "SERVICE_UNAVAILABLE" error's line
+
   # Neither test deployment sets APPROXIMATED_API_KEY.
   @T-ADMIN-REFUSAL-028 @json @approximated
   Scenario: A DNS widget token on a deployment with no Approximated key is refused

@@ -14,6 +14,7 @@ from src.admin.utils.audit_decorator import log_admin_action
 from src.core.database.database_session import get_db_session
 from src.core.database.models import AdapterConfig, UserRole
 from src.core.database.repositories.product import ProductRepository
+from src.core.exceptions import AdCPSalesAgentError
 from src.core.operator_errors import ConnectionTestFailed, FormIssue, InvalidFormInput
 
 logger = logging.getLogger(__name__)
@@ -178,7 +179,16 @@ def test_broadstreet_connection(tenant_id, **kwargs):
     from src.adapters.broadstreet import BroadstreetClient
 
     client = BroadstreetClient(access_token=api_key, network_id=network_id)
-    network_info = client.get_network()
+    try:
+        network_info = client.get_network()
+    except AdCPSalesAgentError as e:
+        # A rejected key or an unreachable host: the client's typed error. Its detail is the
+        # code and the code table's sentence, never Broadstreet's own text.
+        logger.info("Broadstreet connection test for tenant %s failed", tenant_id, exc_info=True)
+        raise ConnectionTestFailed(
+            f"Broadstreet network {network_id} lookup failed: {e.error_code}",
+            details=(f"{e.error_code}: {e.message}",),
+        ) from e
 
     if not network_info:
         raise ConnectionTestFailed(
