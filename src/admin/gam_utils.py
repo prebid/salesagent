@@ -3,7 +3,7 @@
 import logging
 from datetime import datetime
 
-from src.core.operator_errors import ServerNotConfigured
+from src.core.operator_errors import OperatorRefusal, ServerNotConfigured
 
 logger = logging.getLogger(__name__)
 
@@ -15,6 +15,12 @@ class GAMOAuthNotConfigured(ServerNotConfigured):
         "GAM OAuth credentials not configured. "
         "Please set GAM_OAUTH_CLIENT_ID and GAM_OAUTH_CLIENT_SECRET environment variables."
     )
+
+
+class InvalidGAMRefreshToken(OperatorRefusal):
+    """Google refused the GAM refresh token (``RefreshError``): most often it is mistyped or was revoked."""
+
+    MESSAGE = "Google did not accept the GAM refresh token. Check it, or reconnect to Google Ad Manager for a new one."
 
 
 def extract_frequency_caps(line_item):
