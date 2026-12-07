@@ -80,6 +80,9 @@ def test_products_map_includes_delivery_type():
     mock_package.package_id = "pkg_prod_abc_001"
     mock_package.product_id = "prod_abc"
     mock_package.targeting_overlay = None
+    # ``MediaPackage.paused`` is a bool; a bare Mock would answer a truthy Mock, and the
+    # adapter would read the package as created paused.
+    mock_package.paused = False
 
     # Create request packages (need real string attributes for Pydantic response construction)
     mock_req_package = Mock()

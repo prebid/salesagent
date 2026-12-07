@@ -2,12 +2,14 @@
 
 GAM requires time (0-120 seconds) to run inventory forecasting before an order
 can be approved. This service polls GAM in the background and notifies via webhook
-when approval completes or fails.
+when approval completes or fails. After its approval the job pauses the line items of
+packages the buyer created paused, because GAM takes a pause only on an approved order.
 """
 
 import logging
 import threading
 import time
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -87,6 +89,7 @@ def start_order_approval_background(
     webhook_url: str | None = None,
     max_attempts: int = 12,
     poll_interval_seconds: int = 10,
+    line_item_ids_to_pause: Sequence[str] = (),
 ) -> str:
     """Start background order approval polling.
 
@@ -98,6 +101,9 @@ def start_order_approval_background(
         webhook_url: Optional webhook URL to notify on completion
         max_attempts: Maximum polling attempts (default: 12 = 2 minutes)
         poll_interval_seconds: Seconds between polling attempts (default: 10)
+        line_item_ids_to_pause: The line items of packages the buyer created paused.
+            GAM takes a pause only once the order is approved, so the job pauses them
+            after its approval succeeds.
 
     Returns:
         approval_id: The approval job ID for tracking progress
@@ -163,6 +169,7 @@ def start_order_approval_background(
             webhook_url,
             max_attempts,
             poll_interval_seconds,
+            tuple(line_item_ids_to_pause),
         ),
         daemon=True,
         name=f"approval-{approval_id}",
@@ -185,12 +192,14 @@ def _run_approval_thread(
     webhook_url: str | None,
     max_attempts: int,
     poll_interval_seconds: int,
+    line_item_ids_to_pause: Sequence[str],
 ):
     """Run the actual approval polling in a background thread.
 
     This function runs in a separate thread and polls GAM every 10 seconds
     for up to 2 minutes (12 attempts) to approve the order. Updates the SyncJob
-    record as it progresses.
+    record as it progresses. After the approval it pauses ``line_item_ids_to_pause``;
+    a pause GAM does not apply archives the order and fails the job.
     """
     try:
         logger.info(f"[{approval_id}] Starting order approval polling for order {order_id}")
@@ -232,6 +241,19 @@ def _run_approval_thread(
                 success = orders_manager.approve_order(order_id, max_retries=1)
 
                 if success:
+                    # GAM takes a pause only once the order is approved, so the line items
+                    # of packages created paused are paused here.
+                    pause_failure = (
+                        orders_manager.pause_created_paused_or_archive(order_id, line_item_ids_to_pause)
+                        if line_item_ids_to_pause
+                        else None
+                    )
+                    if pause_failure is not None:
+                        _mark_approval_failed(
+                            approval_id, pause_failure, webhook_url, tenant_id, principal_id, media_buy_id
+                        )
+                        return
+
                     # Approval succeeded
                     _mark_approval_complete(
                         approval_id,

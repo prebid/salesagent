@@ -54,7 +54,9 @@ def _row():
     buy.tenant_id = "test_tenant"
     buy.principal_id = "test_principal"
     buy.status = "active"
-    buy.is_paused = True
+    # Not paused: both updates below are sent to a serving buy, and this seller refuses a
+    # pause of a buy that is already paused.
+    buy.is_paused = False
     buy.revision = 4
     buy.currency = "USD"
     buy.start_time = datetime(2026, 3, 1, tzinfo=UTC)

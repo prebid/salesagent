@@ -42,6 +42,7 @@ from tests.bdd.steps._outcome_helpers import (
     wire_entry_errors,
     wire_field,
 )
+from tests.bdd.steps.domain.uc003_update_media_buy import apply_required_update_fields
 from tests.bdd.steps.domain.uc006_sync_creatives import _ask_assignment_terms, when_sync_creative_with_assignments
 from tests.bdd.steps.generic._account_resolution import ensure_tenant_principal
 from tests.bdd.steps.generic._creative_seeding import store_creative, store_package_creative
@@ -188,6 +189,14 @@ def given_buyer_packages_over_flight(ctx: dict, days: int, datatable: Any) -> No
             for row in rows
         ],
     )
+
+
+@given("the buyer asks for the first of those packages to be created paused")
+def given_first_package_created_paused(ctx: dict) -> None:
+    """``paused: true`` on the first package of the request (media-buy/package-request.json)."""
+    from tests.bdd.steps.generic.given_media_buy import _ensure_request_defaults
+
+    _ensure_request_defaults(ctx)["packages"][0]["paused"] = True
 
 
 @given("the buyer already has another active media buy with this seller")
@@ -798,6 +807,17 @@ def given_gam_refuses_creative_updates(ctx: dict, reason: str) -> None:
     ctx["env"].refuse_gam_creative_updates(reason)
 
 
+@when(parsers.re(r'the Buyer Agent (?P<verb>pauses|resumes) (?:package "(?P<package_id>[^"]+)" of )?the buy$'))
+def when_buyer_pauses_or_resumes(ctx: dict, verb: str, package_id: str | None) -> None:
+    """update_media_buy on the buy the Given booked, with ``paused`` on that one package or on the buy."""
+    paused = verb == "pauses"
+    change: dict[str, Any] = (
+        {"paused": paused} if package_id is None else {"packages": [{"package_id": package_id, "paused": paused}]}
+    )
+    request = {"media_buy_id": ctx["live_media_buy"].media_buy_id, **change}
+    dispatch_request(ctx, **apply_required_update_fields(ctx, request))
+
+
 @when("Google Ad Manager takes creative updates again")
 def when_gam_takes_creative_updates(ctx: dict) -> None:
     """The fault has cleared."""
@@ -1181,6 +1201,38 @@ def then_gam_line_item_manual_rotation(ctx: dict, line_item: str) -> None:
     """GAM holds the line item on MANUAL rotation (``LineItem.creativeRotationType``), which it needs to honour weights."""
     rotation = ctx["env"].gam_line_item(line_item).get("creativeRotationType")
     assert rotation == "MANUAL", f"expected GAM to hold line item {line_item} on MANUAL rotation; it holds {rotation}"
+
+
+@then(parsers.parse('Google Ad Manager holds line item "{line_item}" as {status}'))
+def then_gam_line_item_status(ctx: dict, line_item: str, status: str) -> None:
+    """GAM holds the line item in this ``LineItem.status``, read back from the network."""
+    held = ctx["env"].gam_line_item(line_item).get("status")
+    assert held == status, f"expected GAM to hold line item {line_item} as {status}; it holds it as {held}"
+
+
+@then(parsers.parse('Google Ad Manager was asked to pause line item "{line_item}", then to resume it'))
+def then_gam_pause_then_resume(ctx: dict, line_item: str) -> None:
+    """GAM received exactly a pause action and then a resume action, each on that one line item."""
+    sent = [
+        (action["xsi_type"], [v["value"]["value"] for v in statement["values"] if v["key"] == "lineItemId"])
+        for action, statement in ctx["env"].gam_actions_performed("LineItemService", "performLineItemAction")
+    ]
+    expected = [("PauseLineItems", [int(line_item)]), ("ResumeLineItems", [int(line_item)])]
+    assert sent == expected, f"expected GAM to receive {expected}; it received {sent}"
+
+
+@then("Google Ad Manager holds the first line item paused and the second not paused")
+def then_gam_holds_first_line_item_paused(ctx: dict) -> None:
+    """The status GAM holds per created line item; one no action touched carries none."""
+    held = [line_item.get("status") for line_item in _line_items_created(ctx)]
+    assert held == ["PAUSED", None], f"expected the first line item PAUSED and the second untouched; GAM holds {held}"
+
+
+@then("Google Ad Manager was sent no status with a new line item")
+def then_gam_was_sent_no_line_item_status(ctx: dict) -> None:
+    """``LineItem.status`` is read-only in GAM: a status sent with a create is ignored, so none is sent."""
+    sent = ctx["env"].gam_objects_sent("LineItemService", "createLineItems")
+    assert sent and all("status" not in line_item for line_item in sent), f"line items sent to GAM: {sent}"
 
 
 @then("Google Ad Manager changed no line item")

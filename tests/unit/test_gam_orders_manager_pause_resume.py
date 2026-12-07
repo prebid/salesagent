@@ -110,3 +110,21 @@ def test_an_action_that_changes_nothing_fails_when_the_line_item_is_not_found(
 
     assert orders_manager.pause_line_item("123456") is False
     assert orders_manager.resume_line_item("123456") is False
+
+
+def test_pausing_the_line_items_created_paused_returns_the_ones_gam_did_not_pause(
+    orders_manager, line_item_service
+) -> None:
+    """GAM refuses a pause on a line item of a draft order with ``NOT_APPLICABLE``."""
+
+    def perform(_action, statement):
+        (line_item_id,) = [value["value"]["value"] for value in statement["values"] if value["key"] == "lineItemId"]
+        if line_item_id != 111:
+            raise RuntimeError("[LineItemOperationError.NOT_APPLICABLE @ id]")
+        return {"numChanges": 1}
+
+    line_item_service.performLineItemAction.side_effect = perform
+
+    assert orders_manager.pause_line_items_created_paused(["111", "222"]) == ["222"]
+    assert orders_manager.pause_line_items_created_paused(["111"]) == []
+    assert orders_manager.pause_line_items_created_paused([]) == []

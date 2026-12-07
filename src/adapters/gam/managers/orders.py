@@ -7,7 +7,7 @@ for Google Ad Manager orders.
 
 import logging
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -24,6 +24,7 @@ from src.core.exceptions import (
     AdCPAdapterError,
     AdCPCapabilityNotSupportedError,
     AdCPConfigurationError,
+    AdCPLineItemError,
     AdCPNotFoundError,
     AdCPSalesAgentError,
 )
@@ -945,12 +946,9 @@ class GAMOrdersManager:
                 "creativeRotationType": impl_config.get("creative_rotation_type", "EVEN"),
                 "deliveryRateType": impl_config.get("delivery_rate_type", "EVENLY"),
                 **_line_item_flight(serving_start, end_time, network_time_zone),
-                # READY = ready to serve once creatives are added; PAUSED = created held,
-                # which is what media-buy/package-request.json's create-time ``paused``
-                # means ("Paused packages do not deliver impressions"). Reporting the ask
-                # without setting this would have been worse than ignoring it: the buyer
-                # would read paused=true off a line item GAM was serving.
-                "status": "PAUSED" if package.paused else "READY",
+                # No ``status``: it is read-only in GAM and ignored here. A package created
+                # paused is paused by ``pause_line_items_created_paused`` once the order is
+                # approved, because GAM refuses the action on a line item of a draft order.
             }
 
             # Add frequency caps - merge buyer's frequency cap with product config
@@ -1069,10 +1067,13 @@ class GAMOrdersManager:
             try:
                 line_item_service = self.client_manager.get_service("LineItemService")
                 created_line_items = line_item_service.createLineItems([line_item])
-                if created_line_items:
-                    line_item_id = str(created_line_items[0]["id"])
-                    created_line_item_ids.append(line_item_id)
-                    log(f"✓ Created LineItem ID: {line_item_id} for {package.name}")
+                if not created_line_items:
+                    # Stop at the first package GAM answers with no line item: the caller
+                    # pairs packages with line item ids by position.
+                    raise AdCPLineItemError()
+                line_item_id = str(created_line_items[0]["id"])
+                created_line_item_ids.append(line_item_id)
+                log(f"✓ Created LineItem ID: {line_item_id} for {package.name}")
             except Exception as e:
                 error_msg = f"Failed to create LineItem for {package.name}: {str(e)}"
                 log(f"[red]Error: {error_msg}[/red]")
@@ -1217,6 +1218,45 @@ class GAMOrdersManager:
         """
         return self._perform_line_item_action(
             line_item_id, "PauseLineItems", applied_when=lambda status: status in _PAUSED_STATUSES
+        )
+
+    def pause_line_items_created_paused(self, line_item_ids: Iterable[str]) -> list[str]:
+        """Pause the line items of packages the buyer created paused; return the ids GAM did not pause.
+
+        Call it after the order is approved. On a line item of a draft order GAM refuses
+        ``PauseLineItems`` with ``LineItemOperationError.NOT_APPLICABLE`` (observed
+        2026-12-03), and a ``status`` sent with ``createLineItems`` is ignored, so approval
+        is the first moment a pause can be applied. Safe to repeat: a line item that is
+        already paused counts as paused.
+        """
+        return [line_item_id for line_item_id in line_item_ids if not self.pause_line_item(line_item_id)]
+
+    def pause_created_paused_or_archive(self, order_id: str, line_item_ids: Iterable[str]) -> str | None:
+        """Pause the line items of packages created paused in an approved order; return why it failed, or None.
+
+        media-buy/package-request.json: "Paused packages do not deliver impressions". Every
+        path that approves an order calls this right after its approval, because GAM takes
+        the pause only then.
+
+        A line item GAM did not pause is tried a second time: one path may run next to
+        another that approves the same order, and one transient GAM error must not undo a
+        buy the other has completed. When a line item is still not paused, the order is
+        archived, because the caller is about to report a failure and nothing may stay live
+        in GAM behind it. The returned text names the line items and says whether the
+        archive worked.
+        """
+        not_paused = self.pause_line_items_created_paused(line_item_ids)
+        if not_paused:
+            not_paused = self.pause_line_items_created_paused(not_paused)
+        if not not_paused:
+            return None
+        try:
+            archived = self.archive_order(order_id)
+        except Exception as exception:
+            logger.error(f"Archiving order {order_id} after a failed pause raised: {exception}")
+            archived = False
+        return (
+            f"Order {order_id} was approved, but GAM did not pause line items {not_paused}; order archived: {archived}"
         )
 
     def resume_line_item(self, line_item_id: str) -> bool:
