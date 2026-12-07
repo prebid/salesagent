@@ -394,23 +394,6 @@ def given_gam_refuses_current_lookup(ctx: dict, lookup: str, reason: str) -> Non
     _env(ctx).serve_gam_network(**{_GAM_LOOKUP_FAULTS[lookup]: reason})
 
 
-@given(parsers.parse("the Broadstreet API answers every call with HTTP {status:d}"))
-def given_broadstreet_answers_with_status(ctx: dict, status: int) -> None:
-    _env(ctx).serve_broadstreet_failure(status)
-
-
-@given("the Broadstreet API cannot be reached")
-def given_broadstreet_unreachable(ctx: dict) -> None:
-    _env(ctx).serve_broadstreet_failure(None)
-
-
-@when(
-    parsers.parse('the adapter page tests a Broadstreet connection to network "{network_id}" with the API key "{key}"')
-)
-def when_test_broadstreet_connection(ctx: dict, network_id: str, key: str) -> None:
-    ctx["admin_page"] = _env(ctx).post_broadstreet_connection_test(network_id, key)
-
-
 @given("the deployment has a GAM OAuth client")
 def given_gam_oauth_client(ctx: dict) -> None:
     _env(ctx).serve_gam_oauth_client()
@@ -536,3 +519,20 @@ def when_settings_form_adds_authorized_domain(ctx: dict, domain: str) -> None:
 def then_tenant_authorizes_only(ctx: dict, domain: str) -> None:
     stored = _env(ctx).authorized_domains_of(_other_tenant_id(ctx))
     assert stored == [domain], f"Expected the tenant to authorize only {domain!r}, it authorizes {stored!r}"
+
+
+@given(parsers.parse("the Broadstreet API answers every call with HTTP {status:d}"))
+def given_broadstreet_answers_with_status(ctx: dict, status: int) -> None:
+    _env(ctx).serve_broadstreet_failure(status)
+
+
+@given("the Broadstreet API cannot be reached")
+def given_broadstreet_unreachable(ctx: dict) -> None:
+    _env(ctx).serve_broadstreet_failure(None)
+
+
+@when(
+    parsers.parse('the adapter page tests a Broadstreet connection to network "{network_id}" with the API key "{key}"')
+)
+def when_test_broadstreet_connection(ctx: dict, network_id: str, key: str) -> None:
+    ctx["admin_page"] = _env(ctx).post_broadstreet_connection_test(network_id, key)
