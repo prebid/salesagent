@@ -7,9 +7,10 @@ This package contains modular helper functions extracted from main.py for better
 - enum_helpers: Re-exported from src.core.enum_helpers (zero project imports, safe from circular deps)
 """
 
+from typing import TYPE_CHECKING
+
 from src.core.enum_helpers import enum_value
 from src.core.helpers.activity_helpers import log_tool_activity
-from src.core.helpers.adapter_helpers import get_adapter
 from src.core.helpers.creative_helpers import (
     MEDIA_ASSET_FALLBACK_IDS,
     MEDIA_ASSET_TYPES,
@@ -22,6 +23,19 @@ from src.core.helpers.creative_helpers import (
     unidentified_url_asset_reason,
     url_asset_identification,
 )
+
+if TYPE_CHECKING:
+    from src.core.helpers.adapter_helpers import get_adapter as get_adapter
+
+
+def __getattr__(name: str) -> object:
+    # Pricing helpers are also imported while adapter classes are initializing.
+    if name == "get_adapter":
+        from src.core.helpers.adapter_helpers import get_adapter
+
+        return get_adapter
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     "get_adapter",
