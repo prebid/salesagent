@@ -191,6 +191,7 @@ SAN_DNS_NAMES = (
     "*.adcp-e2e.dev",
     "localhost",
     "agent.localhost",
+    "creative-agent.localhost",
     "*.localhost",
     # The test publishers whose adagents.json the SERVER fetches on e2e, at the domain the
     # scenario names (salesagent-ts3gk.9). Exact names, one per publisher: no wildcard here

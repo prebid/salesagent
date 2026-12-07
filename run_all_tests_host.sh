@@ -110,23 +110,28 @@ elif [ "$MODE" = "ci" ]; then
     validate_imports
     if [ -n "$_saved_db" ]; then export DATABASE_URL="$_saved_db"; fi
 
+    # Pin the image before compose starts its project-owned creative agent.
+    ./scripts/creative-agent-stack.sh build
     # Start Docker stack (writes .test-stack.env)
     ./scripts/test-stack.sh up
     source .test-stack.env
+    # From here on every failure, including creative-agent TLS, releases only
+    # this project. A fixed-name standalone stack may belong to another run.
+    trap './scripts/test-stack.sh down 2>/dev/null || true' EXIT
 
     # Pinned reference creative agent (salesagent-kczg): the authoritative run
     # must NOT silently hit the live public agent (its catalog drifts). This
     # mirrors the CI `creative` matrix group exactly — the commit pin is
-    # single-sourced in scripts/creative-agent-stack.sh. Idempotent (reuses a
-    # healthy stack across runs); torn down with the Docker stack on EXIT.
-    ./scripts/creative-agent-stack.sh up
+    # single-sourced in scripts/creative-agent-stack.sh. The compose stack
+    # already owns this agent and a TLS front with this checkout's CA.
     # CREATIVE_AGENT_URL, CREATIVE_AGENT_ORIGIN and SSL_CERT_FILE, from the one
     # recipe the stack prints.
-    eval "$(./scripts/creative-agent-stack.sh env)"
+    eval "$(./scripts/creative-agent-stack.sh env "https://creative-agent.localhost:${ADCP_TLS_PORT}/api/creative-agent/mcp")"
+    ./scripts/creative-agent-stack.sh verify "${CREATIVE_AGENT_URL%/mcp}/health"
 
     # ─── Outbound egress escape hatch — TEST PATH ONLY (#1589, salesagent-e6h0) ──
-    # The env above exports an https://agent.localhost:<port>/... URL
-    # (scripts/creative-agent-stack.sh's own TLS front, salesagent-40qh) at a
+    # The env above exports an https://creative-agent.localhost:<port>/... URL
+    # (this compose project's TLS front) at a
     # reserved loopback address, which src/core/security/outbound_http.py
     # refuses for the ADDRESS reason. docker-compose.e2e.yml opens the same
     # hatch for the in-network runner; tox.ini only PASSES it through
@@ -156,8 +161,6 @@ elif [ "$MODE" = "ci" ]; then
     # Literal "true" — the seam compares the lowercased string. This setting is
     # being deleted (salesagent-0o5xs): the origins get resolvable hosts instead.
     export ADCP_OUTBOUND_ALLOW_PRIVATE="true"
-
-    trap './scripts/creative-agent-stack.sh down 2>/dev/null || true; ./scripts/test-stack.sh down 2>/dev/null || true' EXIT
 
     if [ -n "$PYTEST_TARGET" ]; then
         # Targeted test run — see "set +eo pipefail / PIPESTATUS[0]" rationale in quick mode.

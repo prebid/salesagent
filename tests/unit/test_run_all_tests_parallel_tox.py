@@ -30,8 +30,11 @@ absent from the other.
 
 import json
 import shutil
+import socket
+import ssl
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -40,6 +43,8 @@ from scripts import check_truncated_reports
 from scripts.check_truncated_reports import truncation_report
 from scripts.ci.shard_split import SHARD_COUNTS
 from tests.helpers.bash_stubs import run_bash_with_stubs
+from tests.helpers.local_http_origin import run_local_origin
+from tests.helpers.tls_material import load_gen_test_tls, server_ssl_context
 from tests.unit._run_all_tests_helpers import REPO_ROOT, RUNNER
 
 _DOCKER_STUB = """#!/usr/bin/env bash
@@ -68,6 +73,8 @@ _DOCKER_STUB = """#!/usr/bin/env bash
 # them anywhere else would grade a runner that looks in the wrong place.
 printf '%s\\n' "$*" >> "$DOCKER_STUB_LOG"
 case "$*" in
+  *"port tls-proxy 8443") printf '127.0.0.1:55343\\n' ;;
+  *build*) printf 'Building external image\\n' ;;
   *tox*)
     _reports="${SUITE_REPORT_DIR#/app/}"
     mkdir -p "$_reports/payloads"
@@ -149,6 +156,10 @@ exit 0
 #:                             simulation of the CI box, where git cannot name a
 #:                             commit either.
 _REAL_HOST_SCRIPTS = (
+    "run_all_tests_host.sh",
+    "scripts/test-stack.sh",
+    "scripts/security-audit.sh",
+    "scripts/security-ignored-vulns.sh",
     "scripts/creative-agent-stack.sh",
     "scripts/dev/alloc-e2e-subnet.sh",
     "scripts/check_truncated_reports.py",
@@ -242,7 +253,9 @@ def _provision_runner_dependencies(workdir: Path) -> None:
         _make_executable(destination)
 
 
-def _run_with_stubbed_docker(tmp_path: Path, **extra_env: str) -> tuple[subprocess.CompletedProcess, Path]:
+def _run_with_stubbed_docker(
+    tmp_path: Path, *, args: tuple[str, ...] = (), **extra_env: str
+) -> tuple[subprocess.CompletedProcess, Path]:
     """Runs the real run_all_tests.sh default invocation with `docker` stubbed.
 
     Returns the completed process and the path to the log of every command the
@@ -256,11 +269,54 @@ def _run_with_stubbed_docker(tmp_path: Path, **extra_env: str) -> tuple[subproce
     docker_log.touch()
 
     proc = run_bash_with_stubs(
-        ["run_all_tests.sh"],
+        ["run_all_tests.sh", *args],
         stub_dir=tmp_path / "stub_bin",
-        stubs={"docker": _DOCKER_STUB},
+        stubs={
+            "docker": _DOCKER_STUB,
+            "docker-compose": _DOCKER_STUB,
+            "curl": """#!/usr/bin/env bash
+printf 'curl %s\\n' "$*" >> "$DOCKER_STUB_LOG"
+case "$*" in
+  *creative-agent.localhost*health*)
+    count="$(cat "$CREATIVE_HEALTH_STUB_COUNT" 2>/dev/null || echo 0)"
+    count=$((count + 1))
+    printf '%s' "$count" > "$CREATIVE_HEALTH_STUB_COUNT"
+    [ "$count" -le "${CREATIVE_HEALTH_STUB_DELAY:-0}" ] && exit 7
+    exit "${CREATIVE_HEALTH_STUB_EXIT:-0}" ;;
+  */health*) exit 0 ;;
+  *) echo "unexpected curl command: $*" >&2; exit 97 ;;
+esac
+""",
+            "uv": """#!/usr/bin/env bash
+[ "$1" = run ] || exit 97
+shift
+[ "$1" = --quiet ] && shift
+case "$1" in
+  python)
+    shift
+    case "$*" in
+      *"from src.core.tools._boundary import invoke_tool"*) exit 0 ;;
+      *) exec "$RUNNER_TEST_PYTHON" "$@" ;;
+    esac ;;
+  pytest)
+    printf '%s\\n' "$CREATIVE_AGENT_URL" "$CREATIVE_AGENT_ORIGIN" "$SSL_CERT_FILE" \\
+      "$ADCP_TLS_PORT" "$COMPOSE_PROJECT_NAME" > "$RUNNER_TEST_ENV_OBSERVATION"
+    for arg in "$@"; do
+      case "$arg" in --json-report-file=*) report="${arg#*=}" ;; esac
+    done
+    printf '%s' '{"summary":{"collected":1,"total":1,"passed":1},"exitcode":0}' > "$report"
+    ;;
+  *) echo "unexpected uv command: $*" >&2; exit 97 ;;
+esac
+""",
+            "uvx": '#!/usr/bin/env bash\n[ "$1" = uv-secure ] || exit 97\nexit 0\n',
+            "sleep": "#!/usr/bin/env bash\nexit 0\n",
+        },
         env={
             "DOCKER_STUB_LOG": str(docker_log),
+            "RUNNER_TEST_PYTHON": sys.executable,
+            "RUNNER_TEST_ENV_OBSERVATION": str(tmp_path / "pytest-env.txt"),
+            "CREATIVE_HEALTH_STUB_COUNT": str(tmp_path / "creative-health-count.txt"),
             # The dedicated CI security-audit check already owns this scan; skip it
             # here so a missing/real uvx on the test box can't affect this test.
             "RUN_ALL_SKIP_AUDIT": "1",
@@ -286,6 +342,77 @@ def _run_with_stubbed_docker(tmp_path: Path, **extra_env: str) -> tuple[subproce
     )
 
     return proc, docker_log
+
+
+@_RUNS_THE_BASH_RUNNER
+@pytest.mark.parametrize("health_exit", [0, 60], ids=["healthy", "untrusted-certificate"])
+def test_host_runner_uses_only_its_project_creative_tls_and_cleans_up(tmp_path, health_exit):
+    proc, docker_log = _run_with_stubbed_docker(
+        tmp_path,
+        args=("ci", "tests/test_stub.py"),
+        CREATIVE_HEALTH_STUB_EXIT=str(health_exit),
+        CREATIVE_HEALTH_STUB_DELAY="2" if health_exit == 0 else "0",
+    )
+    calls = docker_log.read_text().splitlines()
+    assert (proc.returncode == 0) == (health_exit == 0), proc.stdout + proc.stderr
+    assert not any("agent.localhost:9443" in call or "localhost:9999" in call for call in calls), calls
+    assert not any("rm -f creative-agent" in call or "--name creative-agent" in call for call in calls), calls
+    image_check = next(i for i, call in enumerate(calls) if call.startswith("image inspect adcp-creative-agent:"))
+    stack_start = next(i for i, call in enumerate(calls) if " up -d" in call)
+    assert image_check < stack_start, calls
+    assert any(
+        "--cacert .test-tls/ca.pem" in call
+        and "https://creative-agent.localhost:55343/api/creative-agent/health" in call
+        for call in calls
+    ), calls
+    cleanup = [call for call in calls[stack_start + 1 :] if " down -v" in call]
+    assert len(cleanup) == 1 and "-p adcp-test-" in cleanup[0], calls
+    observation = tmp_path / "pytest-env.txt"
+    assert observation.exists() == (health_exit == 0)
+    assert (tmp_path / "creative-health-count.txt").read_text() == ("3" if health_exit == 0 else "60")
+    if health_exit == 0:
+        endpoint, origin, ca_bundle, port, project = observation.read_text().splitlines()
+        assert endpoint == f"https://creative-agent.localhost:{port}/api/creative-agent/mcp"
+        assert origin == "https://creative.adcontextprotocol.org"
+        assert ca_bundle == str(tmp_path / "workdir/.test-tls/combined-ca.pem")
+        assert project.startswith("adcp-test-")
+
+
+@_RUNS_THE_BASH_RUNNER
+def test_creative_agent_env_preserves_literal_endpoint_and_checkout_path(tmp_path):
+    workdir = tmp_path / 'checkout "$(touch injected)"'
+    workdir.mkdir()
+    _provision_runner_dependencies(workdir)
+    endpoint = 'https://creative-agent.localhost:55343/mcp?literal=$(touch injected)&quote="'
+    proc = run_bash_with_stubs(
+        [
+            "-c",
+            'eval "$(./scripts/creative-agent-stack.sh env "$1")"; '
+            'printf "%s\\n" "$CREATIVE_AGENT_URL" "$CREATIVE_AGENT_ORIGIN" "$SSL_CERT_FILE"',
+            "env-check",
+            endpoint,
+        ],
+        stub_dir=tmp_path / "stub_bin",
+        stubs={},
+        cwd=workdir,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.splitlines() == [
+        endpoint,
+        "https://creative.adcontextprotocol.org",
+        str(workdir / ".test-tls/combined-ca.pem"),
+    ]
+    assert not (workdir / "injected").exists()
+
+
+def test_project_creative_agent_hostname_completes_a_verified_tls_handshake():
+    generator = load_gen_test_tls()
+    generator.ensure_test_tls()
+    client = ssl.create_default_context(cafile=str(generator.CA_CERT))
+    with run_local_origin(ssl_context=server_ssl_context(generator)) as origin:
+        with socket.create_connection(("127.0.0.1", origin.port), timeout=3) as raw:
+            with client.wrap_socket(raw, server_hostname="creative-agent.localhost") as verified:
+                assert verified.version() is not None
 
 
 def _tox_invocation_tokens(docker_log: Path) -> list[str]:

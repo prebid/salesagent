@@ -466,6 +466,7 @@ services:
         aliases:
           - proxy.adcp.test
           - creative-agent.adcp.test
+          - creative-agent.localhost
           # The e2e webhook-capture origin, under BOTH namespaces
           # (salesagent-amht.3 named it .adcp.test; salesagent-mp53.9 moved the
           # name the SERVER actually dials to .adcp-e2e.dev, because the
