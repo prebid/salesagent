@@ -102,7 +102,7 @@ def test_header_links_the_run(board: dict) -> None:
     assert board["generated_at"] == "2026-01-02T03:04:05Z"
     assert board["commit_url"] == "https://github.com/prebid/salesagent/commit/abc123"
     assert board["run_url"] == "https://github.com/prebid/salesagent/actions/runs/42"
-    assert board["transports"] == ["mcp", "rest", "e2e_rest"]
+    assert board["transports"] == ["e2e_rest", "mcp", "rest"]
     assert "storyboard" not in board
 
 
