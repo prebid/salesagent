@@ -37,6 +37,7 @@ from typing import Any, Protocol
 from adcp.server.idempotency import EXCLUDED_FIELDS as _EXCLUDED_FIELDS
 from adcp.server.idempotency import canonical_json_sha256 as _canonical_json_sha256
 from adcp.server.idempotency import strip_excluded_fields
+from pydantic import BaseModel
 
 from src.core.exceptions import AdCPValidationError
 
@@ -89,7 +90,7 @@ def canonical_request_hash(request: SupportsModelDump) -> str:
     return canonical_payload_hash(request.model_dump(mode="json"))
 
 
-def canonical_plan_hash(plan: SupportsModelDump) -> str:
+def canonical_plan_hash(plan: BaseModel) -> str:
     """Hash current executable plan content without request-field exclusions.
 
     The plan namespace keeps the SDK's top-level/request-path exclusions away
