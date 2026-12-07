@@ -1095,6 +1095,7 @@ class AdminAccountEnv:
         client = stub_gam_client(**network_answers)
         self._in_process_cleanups.enter_context(patch(GAM_CLIENT_PATCH["gam_client"], return_value=client))
 
+    # FIXME(#2800): realize the Broadstreet failure on e2e through a stand-in Broadstreet origin.
     @realize_e2e(_NO_BROADSTREET_STAND_IN_ON_E2E)
     def serve_broadstreet_failure(self, http_status: int | None) -> None:
         """Every Broadstreet API call fails at the egress seam, until ``__exit__``.
