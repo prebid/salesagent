@@ -134,6 +134,14 @@ def given_ai_provider_answers_with_status(ctx: dict, status: int) -> None:
     ctx["admin_ai_api_key"] = _env(ctx).script_ai_connection_test({"fail_status": status})
 
 
+@given("the AI provider answers the connection test only after the test stops waiting")
+def given_ai_provider_answers_too_late(ctx: dict) -> None:
+    from src.admin.blueprints.settings import AI_CONNECTION_TEST_TIMEOUT_SECONDS
+
+    entry = {"delay_seconds": AI_CONNECTION_TEST_TIMEOUT_SECONDS + 1, "output": {"word": "late"}}
+    ctx["admin_ai_api_key"] = _env(ctx).script_ai_connection_test(entry)
+
+
 @when("the settings page tests the AI connection with that key")
 def when_test_ai_connection_with_scripted_key(ctx: dict) -> None:
     body = {"provider": "gemini", "api_key": ctx["admin_ai_api_key"]}

@@ -580,6 +580,27 @@ def update_ai(tenant_id):
     return redirect(url_for("tenants.tenant_settings", tenant_id=tenant_id, section="integrations"))
 
 
+def _model_to_test(test_config: dict[str, Any], provider: object) -> Any:
+    """The model the AI connection test runs; a configuration that cannot build one is the form's to fix."""
+    from pydantic import ValidationError
+
+    from src.services.ai import AIServiceFactory
+
+    try:
+        ai_config = TenantAIConfig.model_validate(test_config)
+    except ValidationError as e:
+        # A provider or model that is not a string. The issues name the field, never the value.
+        raise InvalidFormInput(*FormIssue.from_validation_error("body", e, test_config)) from e
+    model_string = AIServiceFactory().build(ai_config)
+    if model_string is None:
+        raise InvalidFormInput(FormIssue("provider", f"Cannot build a model for provider {provider!r}"))
+    return model_string
+
+
+#: How long the AI connection test waits for the provider's answer.
+AI_CONNECTION_TEST_TIMEOUT_SECONDS = 30
+
+
 @settings_bp.route("/ai/test", methods=["POST"])
 @require_tenant_access()
 def test_ai_connection(tenant_id):
@@ -590,7 +611,6 @@ def test_ai_connection(tenant_id):
     from pydantic import BaseModel
     from pydantic_ai import Agent
 
-    from src.services.ai import AIServiceFactory
     from src.services.ai.factory import AIProviderError, run_agent
 
     data = json_object_body()
@@ -617,9 +637,7 @@ def test_ai_connection(tenant_id):
     if not test_config.get("api_key"):
         raise InvalidFormInput(FormIssue("api_key", "No API key provided"))
 
-    model_string = AIServiceFactory().build(TenantAIConfig.model_validate(test_config))
-    if model_string is None:
-        raise InvalidFormInput(FormIssue("provider", f"Cannot build a model for provider {provider!r}"))
+    model_string = _model_to_test(test_config, provider)
 
     # Simple test: ask the model to respond with a single word
     class TestResponse(BaseModel):
@@ -646,7 +664,7 @@ def test_ai_connection(tenant_id):
     with concurrent.futures.ThreadPoolExecutor() as executor:
         future = executor.submit(run_in_thread)
         try:
-            response = future.result(timeout=30)
+            response = future.result(timeout=AI_CONNECTION_TEST_TIMEOUT_SECONDS)
         except AIProviderError as e:
             # The provider failed the call (run_agent classifies it). A refusal the operator
             # can act on is chosen on the HTTP status it answered; anything else goes to the
@@ -655,6 +673,8 @@ def test_ai_connection(tenant_id):
             if refusal is None:
                 raise
             raise refusal(f"AI connection test for {provider}/{model}: HTTP {e.status_code}") from e
+        except concurrent.futures.TimeoutError as e:
+            raise AIProviderTimedOut(f"AI connection test for {provider}/{model}: no answer in time") from e
 
     return jsonify(
         {
@@ -682,6 +702,12 @@ class AIProviderRateLimited(UpstreamFailure):
     """The AI provider refused the call for its rate limit or quota (HTTP 429)."""
 
     MESSAGE = "Rate limit exceeded. Please try again later."
+
+
+class AIProviderTimedOut(UpstreamFailure):
+    """The AI provider did not answer the connection test within its 30-second limit."""
+
+    MESSAGE = "The AI provider did not answer within 30 seconds. Please try again later."
 
 
 class AIProviderRefusedRequest(OperatorRefusal):
