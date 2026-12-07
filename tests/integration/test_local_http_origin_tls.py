@@ -59,7 +59,9 @@ not allowed to make.
 
 from __future__ import annotations
 
+import socket
 import ssl
+from threading import Event, Thread
 
 import httpx
 import pytest
@@ -100,6 +102,56 @@ class TestLocalOriginTLSFront:
     There is no scheme hatch to open or close anymore — it was deleted
     entirely, exactly because this front existing made it unnecessary.
     """
+
+    def test_incomplete_handshake_cannot_hold_fixture_shutdown(self, monkeypatch):
+        """A peer that stops mid-TLS cannot keep the receiver's accept loop alive."""
+        tls = load_gen_test_tls()
+        tls.ensure_test_tls()
+        set_flags(monkeypatch, private=True)
+        monkeypatch.setenv("SSL_CERT_FILE", str(tls.COMBINED_CERT))
+        context = run_local_origin(listen_host="localhost", ssl_context=server_ssl_context(tls))
+        origin = context.__enter__()
+        closed = Event()
+        errors: list[BaseException] = []
+
+        def close_origin() -> None:
+            try:
+                context.__exit__(None, None, None)
+            except BaseException as exc:
+                errors.append(exc)
+            finally:
+                closed.set()
+
+        closer = Thread(target=close_origin, daemon=True)
+        try:
+            response = send(f"{origin.base_url}/webhook", json={"healthy": True}, max_attempts=1)
+            assert response.http_status == 200
+            assert origin.last_request.json() == {"healthy": True}
+
+            with socket.create_connection((origin.host, origin.port), timeout=2.0) as peer:
+                incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+                client = ssl.create_default_context(cafile=str(tls.CA_CERT)).wrap_bio(
+                    incoming, outgoing, server_hostname="localhost"
+                )
+                with pytest.raises(ssl.SSLWantReadError):
+                    client.do_handshake()
+                peer.sendall(outgoing.read())
+                # The server's handshake record proves accept entered TLS before shutdown.
+                assert peer.recv(1) == b"\x16"
+                closer.start()
+                stopped_with_peer_open = closed.wait(3.0)
+            # Closing the stalled peer also releases the broken implementation,
+            # so the pre-fix assertion fails without leaving pytest hung.
+            closer.join(timeout=3.0)
+        finally:
+            if closer.ident is None:
+                closer.start()
+            closer.join(timeout=3.0)
+
+        assert closer.is_alive() is False
+        assert errors == []
+        assert stopped_with_peer_open is True
+        assert origin.hits == 1
 
     @pytest.mark.parametrize(
         "cert_attr",
