@@ -14,13 +14,13 @@ from flask import (
     session,
     url_for,
 )
-from sqlalchemy import select, text
+from sqlalchemy import select
 
 from src.admin.utils import is_super_admin, require_auth
 from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.helpers import session_caller_email
 from src.core.config import get_settings
-from src.core.database.database_session import get_db_session
+from src.core.database.database_session import check_database_health, get_db_session
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant
 from src.core.database.repositories import TenantLookupRepository
@@ -308,10 +308,11 @@ def admin_index():
 
 @core_bp.route("/health")
 def health():
-    """Health check endpoint."""
-    with get_db_session() as db_session:
-        db_session.execute(text("SELECT 1"))
-        return "OK", 200
+    """Health check endpoint: a fixed answer, and a log line without a traceback when the database is down."""
+    healthy, _ = check_database_health(force=True)
+    if not healthy:
+        return "Database connection failed", 500
+    return "OK", 200
 
 
 @core_bp.route("/health/config")
@@ -319,7 +320,21 @@ def health_config():
     """Configuration health check endpoint."""
     from src.core.startup import validate_startup_requirements
 
-    validate_startup_requirements()
+    try:
+        validate_startup_requirements()
+    except ValueError:
+        # Settings that do not validate (pydantic's ValidationError); already logged, without a traceback.
+        return (
+            jsonify(
+                {
+                    "status": "unhealthy",
+                    "service": "admin-ui",
+                    "component": "configuration",
+                    "error": "Configuration validation failed; the server log has the details",
+                }
+            ),
+            500,
+        )
     return (
         jsonify(
             {
