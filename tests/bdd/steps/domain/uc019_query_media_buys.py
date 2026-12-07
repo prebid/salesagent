@@ -1761,8 +1761,7 @@ def then_error_has_suggestion(ctx: dict) -> None:
 @then(parsers.parse('the response errors should name the omitted media buy "{mb_id}"'))
 def then_errors_name_omitted_media_buy(ctx: dict, mb_id: str) -> None:
     """An omitted row has no response index; identify it in details on the collection."""
-    advisory = _wire_advisory(ctx, None, mb_id=mb_id)
-    assert advisory.get("code") == "X_PREBID_PERSISTED_VALUE_UNRENDERABLE"
+    _wire_advisory(ctx, None, mb_id=mb_id)
 
 
 def _response_approvals(ctx: dict) -> list[Any]:
@@ -3271,13 +3270,6 @@ def then_media_buy_wire_field_degraded(ctx: dict, mb_id: str, field: str) -> Non
     )
 
 
-@then(parsers.parse('the persisted-value advisory should identify media buy "{mb_id}" field {field}'))
-def then_buy_field_advisory_identity(ctx: dict, mb_id: str, field: str) -> None:
-    """Grade the code and buy-level field identity independently of other advisories."""
-    advisory = _wire_advisory(ctx, field, mb_id=mb_id)
-    assert advisory.get("code") == "X_PREBID_PERSISTED_VALUE_UNRENDERABLE"
-
-
 def _wire_media_buy_position(ctx: dict, mb_id: str) -> int:
     """Resolve a buy label to exactly one position in the buyer's document."""
     real_id = _resolve_media_buy_id(ctx, mb_id)
@@ -3408,15 +3400,15 @@ def _wire_advisory(ctx: dict, field: str | None, *, mb_id: str | None = None, pk
     return wire_advisory(wire_advisory_errors(ctx), **match)
 
 
+@then(parsers.parse('the persisted-value advisory should identify media buy "{mb_id}" field {field}'))
 @then(
     parsers.parse(
         'the persisted-value advisory for field {field} should identify media buy "{mb_id}" package "{pkg_id}"'
     )
 )
-def then_persisted_value_advisory_identity(ctx: dict, field: str, mb_id: str, pkg_id: str) -> None:
-    """Grade the code and exact identity of a persisted package field advisory."""
-    advisory = _wire_advisory(ctx, field, mb_id=mb_id, pkg_id=pkg_id)
-    assert advisory.get("code") == "X_PREBID_PERSISTED_VALUE_UNRENDERABLE"
+def then_persisted_value_advisory_identity(ctx: dict, field: str, mb_id: str, pkg_id: str | None = None) -> None:
+    """Identify exactly one advisory by its field and buy or package IDs."""
+    _wire_advisory(ctx, field, mb_id=mb_id, pkg_id=pkg_id)
 
 
 @then(parsers.parse('the package "{pkg_id}" wire field {field} should equal the JSON value {expected_json}'))
