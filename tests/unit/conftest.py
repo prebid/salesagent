@@ -34,6 +34,13 @@ def mock_all_external_dependencies():
     mock_first_result = MagicMock()
     mock_first_result.gemini_api_key = None  # Prevents str type validation errors in naming
     mock_first_result.order_name_template = None
+    # Every row this blanket mock answers with is the SAME object, so it is also the
+    # ``AdapterConfig`` every ``read_adapter_config`` sees — and a MagicMock
+    # ``adapter_type`` is TRUTHY while naming no adapter in ``ADAPTER_REGISTRY``, so
+    # ``get_adapter_class`` refuses it. ``None`` is the honest answer for a suite that
+    # persists nothing: no row's adapter_type, which is the "no adapter configured" state
+    # ``resolve_tenant_adapter_type`` already falls back from.
+    mock_first_result.adapter_type = None
     mock_session.scalars.return_value.first.return_value = mock_first_result
 
     with patch("src.core.database.database_session.get_db_session") as mock_db:
@@ -173,3 +180,50 @@ def make_users_test_client():
                 yield client, mock_session
 
     return _factory
+
+
+@pytest.fixture
+def tenant_row(monkeypatch):
+    """An unsaved ORM ``Tenant`` row, built the way production reads one.
+
+    ``Tenant.gemini_api_key`` encrypts on write and decrypts on read, so a row carrying the
+    legacy column needs an ``ENCRYPTION_KEY``; a per-test Fernet key round-trips through the
+    real property rather than stubbing it.
+    """
+    from cryptography.fernet import Fernet
+
+    monkeypatch.setenv("ENCRYPTION_KEY", Fernet.generate_key().decode())
+
+    def make(**fields):
+        from tests.factories import TenantFactory
+
+        return TenantFactory.build(**{"tenant_id": "t1", **fields})
+
+    return make
+
+
+@pytest.fixture
+def scalars_by_entity():
+    """A ``session.scalars`` side effect that answers each query with the row of its entity.
+
+    A unit test that mocks the session used to set ``scalars.return_value.first.return_value``
+    to its tenant, which then answered every ``scalars(...)`` query the code made, whatever
+    the selected model: a signing-key lookup got the tenant back. This answers a
+    ``select(Model)`` with the row of that model passed in, and with nothing for a model it
+    was not given (``first()`` is ``None``, ``all()`` is empty), as an empty table would.
+    """
+    from unittest.mock import MagicMock
+
+    def make(*rows):
+        by_entity = {type(row): row for row in rows}
+
+        def scalars(stmt):
+            row = by_entity.get(stmt.column_descriptions[0].get("entity"))
+            result = MagicMock()
+            result.first.return_value = row
+            result.all.return_value = [] if row is None else [row]
+            return result
+
+        return scalars
+
+    return make

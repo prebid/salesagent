@@ -48,7 +48,7 @@ enforcement. It is not one now, on both halves:
   this verifier never sees;
 * the escalation the namespace was worth protecting —
   ``tasks/pushNotificationConfig/set`` registering a webhook and its credentials outside
-  any skill invocation (security.mdx @ v3.1.1 :1462-1465) — is a channel this agent
+  any skill invocation (security.mdx :1462-1465) — is a channel this agent
   DECLINES wholesale: the card advertises ``push_notifications=False``, all four
   ``tasks/pushNotificationConfig/*`` handlers refuse, and the ``message/send`` envelope
   field is refused too (``src.a2a_server.adcp_a2a_server._refuse_envelope_push_config``).
@@ -56,10 +56,10 @@ enforcement. It is not one now, on both halves:
   body, where the escalation IS enforced (:mod:`src.core.signing.webhook_credentials`,
   read off the validated request).
 
-Spec grounding: AdCP 3.1.1 via ``adcp==6.6.0``;
-``v3.1.1:docs/building/by-layer/L1/security.mdx`` (there is no ``dist/docs/3.1.1/`` at that
+Spec grounding: via ``adcp==6.6.0``;
+``<pin>:docs/building/by-layer/L1/security.mdx`` (there is no ``dist/docs/<pin>/`` at that
 tag — ``dist/docs/`` stops at 3.1.0) and
-``v3.1.1:dist/compliance/3.1.1/universal/signed-requests.yaml`` (12 positive / 28 negative
+``<pin>:dist/compliance/<pin>/universal/signed-requests.yaml`` (its positive and negative
 vectors, graded on 2xx / 401 + the ``WWW-Authenticate`` code byte-for-byte).
 """
 
@@ -70,19 +70,18 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
-from adcp.signing.agent_resolver import AgentResolution, AgentResolverError, resolve_agent
+from adcp.signing import SIG_LABEL_DEFAULT
+from adcp.signing.agent_resolver import (
+    AgentResolution,
+    AgentResolverError,
+    request_signature_code,
+    resolve_agent,
+)
 from adcp.signing.canonical import split_structured_field
 from adcp.signing.errors import (
-    REQUEST_SIGNATURE_AGENT_NOT_IN_BRAND_JSON,
-    REQUEST_SIGNATURE_BRAND_JSON_AMBIGUOUS,
-    REQUEST_SIGNATURE_BRAND_JSON_MALFORMED,
-    REQUEST_SIGNATURE_BRAND_JSON_UNREACHABLE,
-    REQUEST_SIGNATURE_BRAND_JSON_URL_MISSING,
-    REQUEST_SIGNATURE_CAPABILITIES_UNREACHABLE,
     REQUEST_SIGNATURE_HEADER_MALFORMED,
-    REQUEST_SIGNATURE_JWKS_UNAVAILABLE,
     REQUEST_SIGNATURE_JWKS_UNTRUSTED,
     REQUEST_SIGNATURE_REQUIRED,
     SignatureVerificationError,
@@ -98,15 +97,17 @@ from adcp.signing.verifier import (
     verify_request_signature,
 )
 
-from src.core.config import CounterpartyRegistryEntry, SigningSettings, get_settings
+from src.core.config import SigningSettings, get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.repositories.replay_nonce import ReplayNonceRepository
 from src.core.exceptions import adcp_error_for
 from src.core.metrics import record_request_unsigned, record_signature_failed, record_signature_verified
 from src.core.schemas import Principal
 from src.core.signing.agent_cache import AGENT_RESOLUTION_CACHE
-from src.core.signing.canonical import malformed_authority_reason, origin_of, reject_malformed_target
+from src.core.signing.algorithms import request_signing_profile
+from src.core.signing.canonical import origin_of, reject_malformed_target
 from src.core.signing.capture import HttpExchange, SignatureSubject
+from src.core.signing.grading import SignedRequestsGrading
 from src.core.signing.posture import PostureBucket, RequestSigningPosture, posture_for_tenant
 from src.core.signing.replay_store import PostgresReplayStore
 from src.core.signing.revocation import checker_for
@@ -141,14 +142,6 @@ class _ResolutionFailure:
 _RESOLUTION_FAILURES: dict[str, _ResolutionFailure] = {}
 
 
-@dataclass(frozen=True)
-class _CounterpartyResolution:
-    """A resolved (or unresolved) counterparty, tagged with WHERE it came from."""
-
-    resolution: AgentResolution | None
-    source: Literal["walk", "registry"]
-
-
 class _FailedDiscoveryJwksResolver:
     """Raise the discovery failure's MAPPED code from ``__call__``, not the generic ``key_unknown``.
 
@@ -175,14 +168,16 @@ def verify_inbound_signature(
     subject: SignatureSubject,
     *,
     headers: Mapping[str, str],
-    tenant: TenantContext | None,
+    tenant: TenantContext,
     principal: Principal | None,
-) -> VerifiedSigner | None:
+    signer_by_keyid: Callable[[str], Principal | None],
+) -> Principal | None:
     """Read the signature credential this request presents, if any. THE verifier entry.
 
-    Returns the verified signer when a signature was PRESENTED and ACCEPTED, and ``None``
-    when the request presented none or when this seller's posture does not grade it. Raises
-    :class:`~src.core.exceptions.AdCPRequestSignatureError` when it refuses.
+    Returns the counterparty whose keys verified the signature when one was PRESENTED and
+    ACCEPTED, and ``None`` when the request presented none or when this seller's posture
+    does not grade it. Raises :class:`~src.core.exceptions.AdCPRequestSignatureError` when
+    it refuses.
 
     SYNCHRONOUS on purpose. ``_resolve_identity`` is synchronous and the boundary already
     runs it in a worker thread because it hits the database; the counterparty walk is blocking
@@ -198,6 +193,12 @@ def verify_inbound_signature(
     taking the signer's agent URL from a header or a body field, because that would let the
     signer choose which brand.json (and therefore which key set) it is verified against, so
     the only legitimate source is what onboarding recorded.
+
+    *signer_by_keyid* is the tenant's onboarding lookup, bound by the resolver: the
+    counterparty this tenant onboarded a keyid for (security.mdx L1323-1325,
+    "Discovery MAY come from prior onboarding"). It runs only when no bearer resolved a
+    principal (L1456), on the keyid of the label the checklist verifies (L1209), and its
+    answer is a candidate until the signature verifies against that counterparty's keys.
     """
     config = get_settings().signing
     if not config.verifier_enabled:
@@ -209,14 +210,13 @@ def verify_inbound_signature(
     posture = posture_for_tenant(tenant)
     bucket = _bucket_for(posture, subject)
     exchange = subject.exchange
-    agent_url = principal.agent_url if principal is not None else None
 
     if exchange is None or not exchange.presents_signature():
         _refuse_unsigned_if_required(posture, subject, bucket, authenticated=principal is not None)
         record_request_unsigned(subject.operation, "absent")
         return None
 
-    if agent_url is None and principal is not None:
+    if principal is not None and principal.agent_url is None:
         # Onboarding recorded no agent URL for this counterparty, so there is no brand.json to
         # walk and therefore no key. The checklist still runs — a malformed signature must
         # still be refused (:1226) — and reaches ``request_signature_key_unknown`` on its
@@ -227,7 +227,14 @@ def verify_inbound_signature(
         )
 
     return _verify_signed(
-        posture, subject, exchange, bucket=bucket, headers=headers, agent_url=agent_url, config=config
+        posture,
+        subject,
+        exchange,
+        bucket=bucket,
+        headers=headers,
+        principal=principal,
+        signer_by_keyid=signer_by_keyid,
+        config=config,
     )
 
 
@@ -254,7 +261,7 @@ def _refuse_unsigned_if_required(
     *,
     authenticated: bool,
 ) -> None:
-    """The composition rule, security.mdx @ v3.1.1 :1268-1271.
+    """The composition rule, security.mdx :1268-1271.
 
     The SDK cannot decide this — its ``_precheck_presence`` raises
     ``request_signature_required`` on the absent branch UNCONDITIONALLY, which is the strict
@@ -290,10 +297,19 @@ def _verify_signed(
     *,
     bucket: PostureBucket,
     headers: Mapping[str, str],
-    agent_url: str | None,
+    principal: Principal | None,
+    signer_by_keyid: Callable[[str], Principal | None],
     config: SigningSettings,
-) -> VerifiedSigner | None:
-    """At least one signature header present: run the pre-check, then the checklist."""
+) -> Principal | None:
+    """At least one signature header present: run the pre-check, then the checklist.
+
+    Returns the counterparty the signature verified against. Outside the pre-check, the
+    COUNTERPARTY is the bearer's principal when one resolved, and otherwise the one this
+    tenant onboarded the keyid of the verified label for. Everything else is read off it:
+    its ``agent_url`` for the walk, and, when it is the signed-requests test counterparty,
+    its record's accepted JWKS in place of the walk and its replay cap and TTL
+    (:mod:`src.core.signing.grading`).
+    """
     operation = subject.operation
 
     # ``bucket_for`` collapses TWO situations into ``none``: a seller declaring
@@ -332,9 +348,11 @@ def _verify_signed(
         # the headers collapse into a dict, and refusing them here also spares an unresolved
         # counterparty a three-hop outbound walk on a request that cannot be accepted.
         _strict_header_precheck(exchange.raw_headers)
-        if precheck_only:
-            counterparty = _CounterpartyResolution(None, source="registry")
-        else:
+        counterparty: Principal | None = None
+        agent_url: str | None = None
+        resolution: AgentResolution | None = None
+        tuning: SignedRequestsGrading | None = None
+        if not precheck_only:
             # The layer's target-URI gate, in FRONT of the SDK verifier: the pinned 6.6.0
             # verifier canonicalizes internally without the fixes the vendored copy carries,
             # so the layer gates the effective request URI with its own comparer semantics
@@ -346,29 +364,41 @@ def _verify_signed(
             # target-URI malformation, so hoisting it would make ``none`` refuse beyond the
             # requirement.
             reject_malformed_target(exchange.url)
-            counterparty = _resolution_for(agent_url, config, keyid=_parse_keyid(headers))
+            if principal is not None:
+                counterparty = principal
+            else:
+                keyid = _parse_keyid(headers)
+                counterparty = signer_by_keyid(keyid) if keyid else None
+            if counterparty is not None:
+                # The ONE derivation of the counterparty's agent URL: the walk keys its cache and
+                # its failure record on it, and the checklist's resolver reads that record by it.
+                agent_url = counterparty.agent_url
+                tuning = counterparty.signed_requests_grading
+            resolution = _resolution_for(agent_url, pinned=tuning, config=config)
         signer = _run_verifier(
             exchange=exchange,
             headers=headers,
             capability=posture.to_verifier_capability(),
             operation=operation,
             bucket=bucket,
-            resolution=counterparty.resolution,
+            resolution=resolution,
             agent_url=agent_url,
+            tuning=tuning,
             config=config,
             precheck_only=precheck_only,
         )
     except SignatureVerificationError as exc:
-        return _handle_rejection(exc, operation, bucket)
+        _handle_rejection(exc, operation, bucket)
+        return None
 
     record_signature_verified(operation, signer.key_id)
-    return signer
+    return counterparty
 
 
-def _handle_rejection(exc: SignatureVerificationError, operation: str, bucket: PostureBucket) -> VerifiedSigner | None:
+def _handle_rejection(exc: SignatureVerificationError, operation: str, bucket: PostureBucket) -> None:
     """The ONE owner of rejection policy: the spec's two phases, as one branch.
 
-    AdCP 3.1.1 ``security.mdx`` puts header well-formedness in a PRE-CHECK above the operation
+    ``security.mdx`` puts header well-formedness in a PRE-CHECK above the operation
     bucket (:1226) and signature validity in a checklist inside it. The SDK collapses presence
     and parse into a single call, so the phase boundary cannot be drawn by ordering two calls.
     It is drawn on WHICH EXCEPTION bypasses the narrowed ``none`` bucket's pass-through —
@@ -416,7 +446,7 @@ def _refuse(exc: SignatureVerificationError, operation: str, *, recorded: bool =
     ``AdCPSalesAgentError.__new__`` had an exception in it. Nothing names a code now.
 
     The SDK's exception goes to ``internal_detail``: it carries the checklist step and a
-    diagnostic sentence, which are server-log facts. AdCP 3.1.1 ``transport-errors.mdx``
+    diagnostic sentence, which are server-log facts. ``transport-errors.mdx``
     § Security Considerations forbids them reaching the buyer, and on #1721 there is nowhere
     for them to leak to — ``AdCPSalesAgentError`` has no ``message`` parameter at all.
     """
@@ -439,19 +469,17 @@ def _refuse(exc: SignatureVerificationError, operation: str, *, recorded: bool =
 WELL_KNOWN_JWKS_PATH = "/.well-known/jwks.json"
 
 
-def build_registry_resolution(entry: CounterpartyRegistryEntry) -> AgentResolution:
-    """The :class:`AgentResolution` a configured counterparty registry entry projects to.
+def build_pinned_resolution(agent_url: str, jwks: dict[str, Any]) -> AgentResolution:
+    """The :class:`AgentResolution` for keys already in hand: *jwks*, at *agent_url*.
 
-    The two subscripts cannot raise ``KeyError``:
-    :class:`~src.core.config.CounterpartyRegistryEntry` is the setting's type, so an entry
-    missing one is refused at config load, where an operator sees it.
+    The test counterparty's accepted JWKS is the one production source of such keys
+    (:mod:`src.core.signing.grading`).
 
     Both document locations are DERIVED from the agent URL rather than declared beside it.
-    That is what makes this path answer the same question as the walk: a registry entry
-    cannot name a JWKS location :func:`_jwks_is_well_known` would refuse, because it names
-    no location at all.
+    That is what makes this path answer the same question as the walk: pinned keys cannot
+    name a JWKS location :func:`_jwks_is_well_known` would refuse, because they name no
+    location at all.
     """
-    agent_url = entry["agent_url"]
     origin = origin_of(agent_url)
     jwks_uri = f"{origin}{WELL_KNOWN_JWKS_PATH}"
     return AgentResolution(
@@ -459,7 +487,7 @@ def build_registry_resolution(entry: CounterpartyRegistryEntry) -> AgentResoluti
         brand_json_url=f"{origin}/.well-known/brand.json",
         agent_entry={"type": "sales", "url": agent_url, "jwks_uri": jwks_uri},
         jwks_uri=jwks_uri,
-        jwks=entry["jwks"],
+        jwks=jwks,
         fetched_at=time.time(),
     )
 
@@ -467,7 +495,7 @@ def build_registry_resolution(entry: CounterpartyRegistryEntry) -> AgentResoluti
 def _jwks_is_well_known(resolution: AgentResolution) -> bool:
     """Is the resolved JWKS at the ONE place this seller accepts keys from?
 
-    ``<agent origin>/.well-known/jwks.json``, and nowhere else. security.mdx @ v3.1.1
+    ``<agent origin>/.well-known/jwks.json``, and nowhere else. security.mdx
     step 6 makes that the DEFAULT — "defaulting to ``/.well-known/jwks.json`` at the
     origin of ``A`` when absent" — and permits ``agents[].jwks_uri`` to name somewhere
     else instead. This seller declines the second half, so key discovery is a pure
@@ -495,22 +523,30 @@ def _jwks_is_well_known(resolution: AgentResolution) -> bool:
 
     So nothing here reads ``identity.key_origins``. With one possible location there is
     no origin to pin: the map's whole purpose is to declare where keys live when that can
-    vary. The subset this seller implements -- this narrowing, the enforcement narrowing
-    beside it, and the one that was MEASURED AND NOT TAKEN (``covers_content_digest`` stays
-    ``either``) -- is stated with its measurements in
-    ``docs/design/request-signing-subset.md``.
+    vary. The subset this seller implements -- this narrowing and the enforcement narrowing
+    beside it -- is stated with its measurements in
+    ``docs/design/request-signing-subset.md``. ``covers_content_digest`` used to be listed
+    here as a third narrowing, measured and not taken; it is no longer one of them, because
+    the 3.2 pin leaves a verifier that advertises signing exactly one value and the posture
+    derives it (``src/core/signing/posture.py``).
     """
     origin = origin_of(resolution.agent_url)
     return bool(origin) and resolution.jwks_uri == f"{origin}{WELL_KNOWN_JWKS_PATH}"
 
 
 def _parse_keyid(headers: Mapping[str, str]) -> str | None:
-    """The keyid named in the (unverified) ``Signature-Input`` header, or None.
+    """The keyid of the ``Signature-Input`` label the checklist verifies, or None.
 
-    Used ONLY to look up the counterparty registry fallback below — the signature must still
-    cryptographically verify against whatever key this resolves to, so reading an unverified
-    header here is not a bypass; it is exactly as safe as any other keyid-based key lookup
-    (the SDK's own checklist resolves a JWKS entry off the same unverified field).
+    That label is ``sig1`` (:data:`adcp.signing.SIG_LABEL_DEFAULT`, the value
+    :func:`_run_verifier` passes to ``VerifyOptions.label``), read through the SDK parser
+    the checklist itself uses. security.mdx L1209: verifiers MUST process exactly
+    one label and MUST ignore any other; a label other than the verified one is covered by
+    no signature, so reading it would let an on-path party choose the counterparty.
+
+    The answer selects the bearer-less counterparty, and it is the keyid the checklist resolves at step 7, so the SDK's ``VerifiedSigner.key_id``
+    equals it by construction. It is unverified when read; the signature must still verify
+    against the keys it selects. A missing ``sig1`` or a non-string keyid answers ``None``,
+    and the checklist then refuses the request on its own merits.
     """
     raw = headers.get("signature-input")
     if not raw:
@@ -519,21 +555,27 @@ def _parse_keyid(headers: Mapping[str, str]) -> str | None:
         labels = parse_signature_input_header(raw)
     except ValueError:
         return None
-    for label in labels.values():
-        keyid = label.params.get("keyid")
-        if isinstance(keyid, str):
-            return keyid
-    return None
+    label = labels.get(SIG_LABEL_DEFAULT)
+    keyid = label.params.get("keyid") if label is not None else None
+    return keyid if isinstance(keyid, str) else None
 
 
 def _resolution_for(
-    agent_url: str | None, config: SigningSettings, *, keyid: str | None = None
-) -> _CounterpartyResolution:
-    """The counterparty's cached resolution, resolving on a cold entry, tagged by source.
+    agent_url: str | None, *, pinned: SignedRequestsGrading | None, config: SigningSettings
+) -> AgentResolution | None:
+    """The keys to verify a signature from the counterparty at *agent_url* against.
 
-    ``agent_url -> capabilities -> identity.brand_json_url -> brand.json agents[] -> jwks_uri
-    -> JWKS`` is a three-hop outbound walk, so it is done once per counterparty per TTL and
-    never per request.
+    No counterparty, or one onboarded with no ``agent_url``, has no ``agents[]`` entry and
+    gets no keys: the checklist then answers ``request_signature_key_unknown`` at step 7
+    (security.mdx L1329).
+
+    *pinned* is the counterparty's grading record when it is the signed-requests test
+    counterparty. Its accepted JWKS is then the key source, at the counterparty's own
+    ``agent_url``.
+
+    Otherwise the walk: ``agent_url -> capabilities -> identity.brand_json_url -> brand.json
+    agents[] -> jwks_uri -> JWKS`` is a three-hop outbound walk, so it is done once per
+    counterparty per TTL and never per request (L1326-1327).
 
     A failure is not a rejection — it returns whatever is cached (possibly nothing) and lets
     the checklist decide, carrying the MAPPED discovery code alongside it in
@@ -544,30 +586,19 @@ def _resolution_for(
 
     The SSRF pin stays at the SDK default: the walk follows a URL that ultimately came from a
     counterparty document, and ``allow_private_destinations`` is a test argument.
-
-    The registry fallback: when *agent_url* is falsy (no bearer resolved a principal, or an
-    onboarded principal recorded none — exactly what a bearer-less conformance runner
-    produces), *keyid* is looked up in ``config.counterparty_registry``. This branch is the
-    ONLY place the registry is consulted. A principal that DOES carry an ``agent_url`` never
-    reaches it, even when that walk fails below and returns ``cached`` (possibly ``None``) —
-    the registry is a fallback for a walk with no INPUT, never an override for a walk that
-    FAILED, or a counterparty with a briefly unreachable brand.json would be silently
-    re-identified from config.
     """
     if not agent_url:
-        if keyid is not None:
-            entry = config.counterparty_registry.get(keyid)
-            if entry is not None:
-                return _CounterpartyResolution(build_registry_resolution(entry), source="registry")
-        return _CounterpartyResolution(None, source="registry")
+        return None
+    if pinned is not None:
+        return build_pinned_resolution(agent_url, pinned.jwks)
 
     now = time.time()
     cached = AGENT_RESOLUTION_CACHE.get(agent_url)
     if cached is not None and now - cached.fetched_at <= config.agent_resolution_ttl_seconds:
-        return _CounterpartyResolution(cached, source="walk")
+        return cached
     failure = _RESOLUTION_FAILURES.get(agent_url)
     if failure is not None and now - failure.at < config.agent_resolution_refetch_cooldown_seconds:
-        return _CounterpartyResolution(cached, source="walk")
+        return cached
 
     try:
         resolution = resolve_agent(
@@ -580,7 +611,7 @@ def _resolution_for(
         mapped = _map_agent_resolver_error(exc)
         _RESOLUTION_FAILURES[agent_url] = _ResolutionFailure(at=now, code=mapped)
         logger.warning("Could not resolve signing keys for counterparty %r (%s): %s", agent_url, exc.code, exc)
-        return _CounterpartyResolution(cached, source="walk")
+        return cached
 
     if not _jwks_is_well_known(resolution):
         # The counterparty's brand.json pointed its keys somewhere other than the one
@@ -593,61 +624,63 @@ def _resolution_for(
             resolution.jwks_uri,
             WELL_KNOWN_JWKS_PATH,
         )
-        return _CounterpartyResolution(cached, source="walk")
+        return cached
 
     AGENT_RESOLUTION_CACHE[agent_url] = resolution
     _RESOLUTION_FAILURES.pop(agent_url, None)
-    return _CounterpartyResolution(resolution, source="walk")
+    return resolution
 
 
 def _map_agent_resolver_error(exc: AgentResolverError) -> str:
-    """``AgentResolverError.code`` -> the ``request_signature_*`` code security.mdx assigns it.
+    """``AgentResolverError`` -> the ``request_signature_*`` code security.mdx assigns it.
 
-    ``adcp/signing/errors.py``'s "brand.json discovery chain" block gives each hop of the
-    3-hop walk its own code precisely so a caller can tell a retryable transport failure
-    (``*_unreachable``) apart from a misconfiguration (``*_missing`` / ``*_malformed``) —
-    collapsing all of them onto ``request_signature_key_unknown`` erases that distinction and
-    gives a counterparty with a briefly unreachable capabilities endpoint the wrong diagnosis
-    AND the wrong retry advice.
+    Delegation, because the SDK owns this table and reads one thing a copy here cannot:
+    ``request_signature_code`` consults ``exc.signature_code`` FIRST and only then the
+    per-resolver-code table (``adcp/signing/agent_resolver.py``). That precedence is the
+    whole mechanism — one resolver code fans out to several spec codes, so the resolver
+    attaches the hop's specific outcome to the exception, and a caller re-deriving from
+    ``exc.code`` alone cannot see it.
+
+    Which is what the hand-written copy this replaces got wrong. Keying on ``exc.code``
+    only, it answered an https ``agent_url`` pointing at a private destination with
+    ``request_signature_capabilities_unreachable`` — the resolver code — while the
+    exception carried ``signature_code=request_signature_jwks_untrusted``, because an
+    SSRF-refused destination is terminal. The pinned enum classifies
+    ``capabilities_unreachable`` as ``transient`` with "retry once after a 1-5 s jittered
+    backoff", so the copy told a caller to retry a destination this verifier refuses every
+    time. Giving a discovery failure the wrong retry advice is the exact disease this
+    mapping exists to cure; the copy had it pointing the other way.
+
+    ONE row moves by adopting the SDK's table, recorded here because nothing else records
+    it: ``brand_json_resolution_failed`` carrying ``jwks_origin_mismatch`` now answers
+    ``request_signature_brand_json_unreachable`` rather than
+    ``request_signature_jwks_unavailable``. The SDK leaves that outcome out of its
+    brand.json table deliberately (``_BRAND_JSON_SPEC_CODES``' own comment, ``agent_resolver.py``
+    :988-993 — the document parsed and matched, and no ``jwks_uri`` could be derived from the
+    matched entry, which the discovery-chain table does not describe), so it falls through to the brand.json hop's
+    own code. Both codes carry ``recovery: transient`` in the pinned enum, so the recovery
+    class does NOT change and no caller's retry behaviour moves with this row.
+
+    AND THE CORRECT CODE FOR THAT OUTCOME IS AN OPEN QUESTION, filed as
+    prebid/salesagent#2346. Neither candidate's pinned description is true of it:
+    ``brand_json_unreachable`` is "a DNS, TCP, TLS, timeout, or non-2xx failure" and the
+    document WAS fetched and parsed; ``jwks_unavailable`` is "a transient network or
+    service failure" and no JWKS fetch was attempted. Both say ``transient``, while an
+    origin mismatch is an operator misconfiguration that no retry can fix, so the real
+    defect is the recovery class and it is the same inversion this function fixes one row
+    over. Two terminal codes are shaped like the condition
+    (``key_origin_mismatch``, ``brand_origin_mismatch``) and the comment deleted with the
+    hand-written table had already rejected the first on step-7 grounds. Choosing between
+    them is a protocol-behaviour decision needing the spec text and a version citation, so
+    this function does not make it.
+
+    No default arm, also deliberately. ``_SPEC_CODE_BY_RESOLVER_CODE`` has a row for every
+    member of ``AgentResolverErrorCode`` and the SDK's lookup takes no default, so a
+    resolver code added upstream fails loudly here instead of being absorbed into whichever
+    code a fallback happened to name — which is how a failed capabilities fetch came to be
+    reported as ``jwks_unavailable`` in the first place.
     """
-    if exc.code == "invalid_agent_url":
-        # Trust-boundary rejection (URL wouldn't canonicalize / SSRF-banned host) — matches
-        # the SDK's own reference choice for this ONE code, even though that function's
-        # blanket JWKS_UNAVAILABLE treatment of everything else is the disease this fixes.
-        return REQUEST_SIGNATURE_JWKS_UNTRUSTED
-    if exc.code == "capabilities_unreachable":
-        return REQUEST_SIGNATURE_CAPABILITIES_UNREACHABLE
-    if exc.code in ("capabilities_invalid", "brand_json_url_missing"):
-        # Step 2 reads identity.brand_json_url off the capabilities body; a body we cannot
-        # parse at all means that field was never obtainable either.
-        return REQUEST_SIGNATURE_BRAND_JSON_URL_MISSING
-    if exc.code == "jwks_fetch_failed":
-        return REQUEST_SIGNATURE_JWKS_UNAVAILABLE
-    if exc.code == "brand_json_resolution_failed":
-        return _map_brand_json_resolver_error(exc.__cause__)
-    logger.warning("Unmapped AgentResolverError code %r; defaulting to JWKS_UNAVAILABLE", exc.code)
-    return REQUEST_SIGNATURE_JWKS_UNAVAILABLE
-
-
-def _map_brand_json_resolver_error(cause: BaseException | None) -> str:
-    """``BrandJsonResolverError.code`` -> the ``request_signature_*`` code security.mdx assigns it."""
-    code = getattr(cause, "code", None)
-    if code in ("fetch_failed", "redirect_loop", "redirect_depth_exceeded"):
-        return REQUEST_SIGNATURE_BRAND_JSON_UNREACHABLE
-    if code in ("invalid_body", "schema_invalid", "invalid_house", "invalid_url"):
-        return REQUEST_SIGNATURE_BRAND_JSON_MALFORMED
-    if code == "agent_ambiguous":
-        return REQUEST_SIGNATURE_BRAND_JSON_AMBIGUOUS
-    if code == "agent_not_found":
-        return REQUEST_SIGNATURE_AGENT_NOT_IN_BRAND_JSON
-    if code == "jwks_origin_mismatch":
-        # Fires when agent.url's origin != brand.json's origin and the agents[] entry declares
-        # no explicit jwks_uri — genuinely "no valid jwks_uri could be derived" rather than a
-        # key-origin consistency failure on an already-resolved key (that check is separate,
-        # step 7, and runs on a resolution this failure never produces).
-        return REQUEST_SIGNATURE_JWKS_UNAVAILABLE
-    logger.warning("Unmapped BrandJsonResolverError code %r; defaulting to JWKS_UNAVAILABLE", code)
-    return REQUEST_SIGNATURE_JWKS_UNAVAILABLE
+    return request_signature_code(exc)
 
 
 def _jwks_resolver(resolution: AgentResolution | None, *, agent_url: str | None = None) -> Any:
@@ -682,6 +715,7 @@ def _run_verifier(
     bucket: PostureBucket,
     resolution: AgentResolution | None,
     agent_url: str | None,
+    tuning: SignedRequestsGrading | None,
     config: SigningSettings,
     precheck_only: bool,
 ) -> VerifiedSigner:
@@ -705,10 +739,14 @@ def _run_verifier(
     one decision. Step 9 runs before crypto verify because the SDK calls it that way; nothing
     here may reorder it.
     """
-    with _verifier_dependencies(resolution, agent_url=agent_url, config=config, precheck_only=precheck_only) as deps:
+    with _verifier_dependencies(
+        resolution, agent_url=agent_url, tuning=tuning, config=config, precheck_only=precheck_only
+    ) as deps:
         jwks_resolver, replay_store, revocation_checker = deps
         options = VerifyOptions(
             now=time.time(),
+            # The label :func:`_parse_keyid` reads the counterparty's keyid from, named once.
+            label=SIG_LABEL_DEFAULT,
             capability=capability,
             operation=operation,
             jwks_resolver=jwks_resolver,
@@ -719,6 +757,14 @@ def _run_verifier(
             signing_purpose=_SIGNING_PURPOSE,
             posture=bucket,
             revocation_checker=revocation_checker,
+            # ``VerifyOptions`` DEFAULTS this to "3.1", and the default is the one keyword
+            # whose omission is silently wrong rather than loud: it leaves the SDK's
+            # ``allow_legacy_base64url`` fallback on, so step 1 accepts a Base64URL
+            # ``sf-binary`` that requires it to reject as
+            # ``request_signature_header_malformed`` — and accepts it with a signature that
+            # is cryptographically VALID for the base, so nothing downstream notices.
+            # Read from the same function the outbound signer reads.
+            signing_profile_version=request_signing_profile(),
         )
         return verify_request_signature(
             method=exchange.method, url=exchange.url, headers=headers, body=exchange.body, options=options
@@ -730,6 +776,7 @@ def _verifier_dependencies(
     resolution: AgentResolution | None,
     *,
     agent_url: str | None,
+    tuning: SignedRequestsGrading | None,
     config: SigningSettings,
     precheck_only: bool,
 ) -> Iterator[tuple[JwksResolver, ReplayStore | None, RevocationChecker | None]]:
@@ -755,7 +802,7 @@ def _verifier_dependencies(
     with get_db_session() as session:
         yield (
             _jwks_resolver(resolution, agent_url=agent_url),
-            PostgresReplayStore(ReplayNonceRepository(session), config),
+            PostgresReplayStore(ReplayNonceRepository(session), config, tuning),
             checker_for(resolution, config),
         )
 
@@ -855,20 +902,22 @@ def _duplicate_digest_algorithm(value: str) -> str | None:
     return None
 
 
-#: ``header -> what makes ONE of its values malformed``. A table rather than five
+#: ``header -> what makes ONE of its values malformed``. A table rather than four
 #: near-identical blocks: each rule is the same shape (read a value, name a reason or pass),
-#: and five copies is five chances for one of them to stop rejecting.
+#: and four copies is four chances for one of them to stop rejecting.
 #:
-#: ``host`` shares :func:`~src.core.signing.canonical.malformed_authority_reason` with the
-#: canonicalization seam so the authority rule has exactly ONE definition. Only the CODE
-#: differs by caller — checklist step 1 here, ``request_target_uri_malformed`` there — and
-#: that difference is deliberate (``negative/026`` grades the former).
+#: ``host`` is deliberately NOT a row. A malformed authority is not a malformed signature
+#: header: security.mdx's error table files "raw non-ASCII host" and "bare IPv6" under
+#: ``request_target_uri_malformed``, and checklist step 10 is where ``@authority`` is derived
+#: from the as-received ``Host``. :func:`~src.core.signing.capture._target_uri` builds the URL
+#: FROM that header, so :func:`~src.core.signing.canonical.reject_malformed_target` judges the
+#: header's value with the one authority rule and the one code (``negative/026``,
+#: ``negative/031``).
 _MALFORMED_VALUE_RULES: tuple[tuple[bytes, Callable[[str], str | None]], ...] = (
     (b"signature", _duplicate_signature_label),
     (b"signature-input", _duplicate_signature_input_label),
     (b"content-type", _multi_valued_content_type),
     (b"content-digest", _duplicate_digest_algorithm),
-    (b"host", malformed_authority_reason),
 )
 
 #: Headers that MUST arrive on exactly one line when a signature covers the request. Not a
@@ -878,10 +927,12 @@ _MALFORMED_VALUE_RULES: tuple[tuple[bytes, Callable[[str], str | None]], ...] = 
 #: last on MCP. The join makes the repeat visible; this list is what refuses it, on the fields
 #: where a silently-chosen line changes what was verified.
 #:
-#: DERIVED from the table above, so a field gains both rules at once. ``signature`` was the
-#: field that had neither: the header carrying the credential itself was the one repeat
-#: nothing checked.
-_SINGLE_LINE_SIGNED_HEADERS: tuple[bytes, ...] = tuple(name for name, _rule in _MALFORMED_VALUE_RULES)
+#: The table's fields, so a field gains both rules at once, plus ``host``: its VALUE is the
+#: target gate's to judge, but a second ``Host`` line joins into an authority no value rule
+#: refuses, so the repeat itself is refused here — the same field set the SDK's own step-1
+#: precheck holds singular. ``signature`` was the field that had neither: the header carrying
+#: the credential itself was the one repeat nothing checked.
+_SINGLE_LINE_SIGNED_HEADERS: tuple[bytes, ...] = (*(name for name, _rule in _MALFORMED_VALUE_RULES), b"host")
 
 
 def _strict_header_precheck(raw_headers: tuple[tuple[bytes, bytes], ...]) -> None:
@@ -893,19 +944,19 @@ def _strict_header_precheck(raw_headers: tuple[tuple[bytes, bytes], ...]) -> Non
     four of them while missing the threat their ``$comment``s actually describe: a SECOND
     header LINE, which last-wins before any check runs.
 
-    Why OURS and not the SDK's: measured against ``adcp==6.6.0``, the SDK answers these four
-    vectors with the wrong graded artifact — ``request_signature_components_incomplete`` for
-    ``negative/021`` (its RFC 8941 parser last-wins on the duplicate dictionary key) and
-    ``request_signature_invalid`` for ``022``/``023``/``026`` (no single-value check on a
-    covered non-list field, no RFC 9530 duplicate-algorithm check, no A-label enforcement
-    anywhere on the authority path). Filed upstream as SDK divergence #6.
+    Why it runs HERE as well as inside the SDK: the pinned SDK's ``verify_request_signature``
+    carries an equivalent step-1 check, but it runs after :func:`_resolution_for` has already
+    walked the counterparty's discovery chain. Refusing first spares an unresolved counterparty
+    a three-hop outbound walk on a request that cannot be accepted. It was written when the SDK
+    answered ``021``/``022``/``023`` with the wrong code (SDK divergence #6).
+
+    It judges no AUTHORITY. ``Host``'s value is the target gate's (see
+    :data:`_MALFORMED_VALUE_RULES`); only a repeated ``Host`` line is refused here.
 
     Spec grounding, stated honestly rather than implied:
 
-    * the non-ASCII authority and the malformed-authority family are well grounded —
-      ``url-canonicalization.mdx`` steps 2-3, MUST-reject, shared with
-      :mod:`src.core.signing.canonical` so the rule has ONE definition;
-    * ``negative/023`` rests on RFC 9530 §2's Dictionary semantics;
+    * ``negative/023``, ``029`` and ``030`` rest on the Dictionary semantics of RFC 9530 §2 and
+      RFC 9421 §4.2, whose keys RFC 8941 §3.2 makes unique and §3.1.2 lowercase;
     * ``negative/021`` and ``negative/022`` are grounded ONLY in the vectors' own ``$comment``
       plus checklist step 1's bare "Reject if malformed" — no prose enumerates them. Do not
       cite prose support that is not there.

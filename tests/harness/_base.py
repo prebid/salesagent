@@ -23,9 +23,12 @@ Multi-transport support (subclasses may also override):
 from __future__ import annotations
 
 import os
+import shutil
+import socket
 import uuid
 from collections.abc import Callable, Sequence
 from contextlib import suppress
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self, cast, get_type_hints
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -36,6 +39,10 @@ from tests.harness._realize import e2e_unsupported, realize_e2e
 #: production's SSRF gate. The e2e answer is a capture-origin key — see
 #: :meth:`BaseTestEnv.webhook_destination`.
 IN_PROCESS_WEBHOOK_URL = "https://buyer.example.com/webhook"
+
+#: Shared per-worker files served by publisher-origin (repository bind-mounted in the stack).
+#: run_all_tests.sh creates and empties this directory.
+PUBLISHER_FILES_DIR = Path(__file__).resolve().parents[2] / ".test-publishers"
 
 # The MCP transport boots the real FastMCP app lifespan, which starts the
 # background schedulers. Those run a batch immediately on the *real* wall clock
@@ -103,6 +110,29 @@ def json_safe(value: Any) -> Any:
     if isinstance(value, list | tuple):
         return [json_safe(v) for v in value]
     return value
+
+
+def rest_body_from_kwargs(kwargs: dict[str, Any], flat_fields: tuple[str, ...]) -> dict[str, Any]:
+    """The REST body for a verb a step dispatches in either call shape.
+
+    Steps send some verbs as flat kwargs (scenarios grading how the route treats one wire
+    field) and others as a built ``req=<Request>(...)`` (the composite envs route on the
+    request type). A builder serving only the flat form returns ``{}`` for a ``req=``
+    dispatch, which the route reads as an unfiltered request: the REST leg then grades a
+    different request than the other transports.
+
+    Not ``BaseTestEnv.build_rest_body``: that dumps with ``exclude_none`` and returns ``{}``
+    for the flat form, so it can shape neither call.
+    """
+    req = kwargs.get("req")
+    if req is not None:
+        # exclude_unset, not exclude_none: a request model re-based on its library type
+        # inherits defaults of False rather than None (GetMediaBuysRequest.include_snapshot,
+        # GetMediaBuyDeliveryRequest.include_package_daily_breakdown), so exclude_none adds
+        # keys the caller never set. exclude_unset is "send only what was set", which is
+        # what the flat branch does too.
+        return req.model_dump(mode="json", exclude_unset=True)
+    return {key: kwargs[key] for key in flat_fields if kwargs.get(key) is not None}
 
 
 def _presents_a_credential(credential: Any) -> bool:
@@ -809,6 +839,7 @@ class BaseTestEnv:
         self._tenant_overrides = tenant_overrides
         self.mock: dict[str, MagicMock] = {}
         self._enter_cleanups: list[tuple[str, Callable[[], None]]] = []
+        self._server_files: Path | None = None
         self._session: Session | None = None
         # Unit mode has no Principal row to read a token from, so the env holds the
         # principal the factory BUILT for it, keyed by the (principal, tenant) pair so a
@@ -841,6 +872,10 @@ class BaseTestEnv:
         # override that omits the declaration leaks ``signed`` into the body —
         # that defect has happened; the declaration is the contract.
         self._signed_dispatch: SignatureRealization = False
+        # Whether ``wire_request`` names this env's tenant by ``x-adcp-tenant`` on the
+        # dialed origin's own ``Host`` instead of by the tenant's ``Host``. Set only by
+        # :meth:`name_tenant_by_header`, for the scenario that grades the header.
+        self._names_tenant_by_header = False
 
     # -- Transport mode -----------------------------------------------------
 
@@ -959,6 +994,22 @@ class BaseTestEnv:
         """
         return publisher
 
+    def _registered_server_files(self) -> Path:
+        """This worker's directory at ``publisher-origin``: the address of the server it drives.
+
+        Resolved from the server's own container name (``E2EConfig.server_host``), never
+        written or computed. Creating it is the registration ``publisher-origin`` checks: a
+        request from an address no runner registered is refused, naming the address.
+        """
+        if self._server_files is None:
+            server_host = self.e2e_config.server_host if self.e2e_config is not None else None
+            assert server_host, "the e2e stack names no server container (E2E_SERVER_HOST), so no file can be served"
+            files = PUBLISHER_FILES_DIR / socket.gethostbyname(server_host)
+            files.mkdir(parents=True, exist_ok=True)
+            self._guard(f"publisher_origin:{files.name}", lambda: shutil.rmtree(files, ignore_errors=True))
+            self._server_files = files
+        return self._server_files
+
     def _tenant_virtual_host(self) -> str | None:
         """The host this env's tenant answers on, READ off the row.
 
@@ -1030,8 +1081,8 @@ class BaseTestEnv:
         - ``src.core.auth_utils.get_principal_from_token`` answers the env principal for the
           env principal's token, scoped to the env's tenant (or unscoped), and nothing for
           anything else. Read by ``_resolve_identity``.
-        - ``src.core.config_loader.get_tenant_by_id`` serves ``TenantFactory.make_tenant``
-          with this env's overrides, so ``TenantContext.load`` builds the same tenant the
+        - ``src.core.config_loader.get_tenant_context`` serves ``TenantFactory.make_tenant``
+          with this env's overrides, so ``TenantContext.load`` returns the same tenant the
           env used to hand over pre-built. Read by the resolver.
         - ``src.core.resolved_identity._load_account`` answers an active schema Account
           named by the request's reference (``tests.helpers.capture_wrapper_req.stub_account_for``),
@@ -1047,7 +1098,7 @@ class BaseTestEnv:
         from tests.factories import TenantFactory
         from tests.helpers.capture_wrapper_req import stub_account_for
 
-        def _tenant_by_id(tenant_id: str) -> dict[str, Any]:
+        def _tenant_context(tenant_id: str) -> Any:
             return TenantFactory.make_tenant(tenant_id=tenant_id, **self._tenant_overrides)
 
         def _principal_from_token(token: str, tenant_id: str) -> Any:
@@ -1063,7 +1114,7 @@ class BaseTestEnv:
         for name, target, substitute in (
             ("tenant_id_for", "src.core.config_loader.tenant_id_for", lambda **_kw: None),
             ("get_principal_from_token", "src.core.auth_utils.get_principal_from_token", _principal_from_token),
-            ("get_tenant_by_id", "src.core.config_loader.get_tenant_by_id", _tenant_by_id),
+            ("get_tenant_context", "src.core.config_loader.get_tenant_context", _tenant_context),
             ("_load_account", "src.core.resolved_identity._load_account", stub_account_for),
         ):
             patcher = patch(target, side_effect=substitute)
@@ -1361,14 +1412,93 @@ class BaseTestEnv:
             self.__dict__["_signing"] = build_signing_capability(self)
         return self.__dict__["_signing"]
 
+    def name_tenant_by_header(self) -> None:
+        """Address this env's tenant by ``x-adcp-tenant`` on a ``Host`` that names no tenant.
+
+        Every other wire request names the tenant by its ``Host`` (``wire_request``). This
+        one dials the transport's default origin (``testserver`` in process, the stack's
+        own address over e2e) and carries the tenant id in the header, so the request
+        differs from the ``Host``-routed one by how it names its seller and nothing else.
+        """
+        self._names_tenant_by_header = True
+
+    def onboard_signing_keyid(self) -> None:
+        """Onboard this env's signing key for its own principal (the keyid -> agent mapping)."""
+        from tests.harness.signing_capability import onboard_signing_keyid
+
+        onboard_signing_keyid(self)
+
+    def onboard_buyer_agent_key_for_another_counterparty(self, tenant: Any) -> None:
+        """Onboard this env's signing key for a different principal of *tenant*."""
+        from tests.harness.signing_capability import onboard_buyer_agent_key_for_another_counterparty
+
+        onboard_buyer_agent_key_for_another_counterparty(self, tenant)
+
+    def attach_agent_url(self, agent_url: str | None) -> str:
+        """Record *agent_url* (``None``: no agent URL) on this env's principal; return its token."""
+        from tests.harness.signing_capability import attach_agent_url
+
+        return attach_agent_url(self, agent_url)
+
+    def declare_signed_requests_grading(self, *, replay_cap: int | None = None) -> None:
+        """Make this env's principal the signed-requests test counterparty accepting this env's keys."""
+        from tests.harness.signing_capability import declare_signed_requests_grading
+
+        declare_signed_requests_grading(self, replay_cap=replay_cap)
+
+    def declare_another_signed_requests_test_counterparty(self, *, replay_cap: int) -> None:
+        """Make a different principal of this env's tenant the test counterparty, with its own key."""
+        from tests.harness.signing_capability import declare_another_signed_requests_test_counterparty
+
+        declare_another_signed_requests_test_counterparty(self, replay_cap=replay_cap)
+
+    def repoint_signing_agent_url(self, agent_url: str) -> Any:
+        """Move this buyer's PUBLISHED ``agent_url`` to *agent_url*, keeping its key.
+
+        One variable away from :meth:`enable_request_signing`: the same counterparty,
+        the same keypair, the same signature — and a trust root the seller cannot walk
+        to. The capability is minted first if it has not been, so a scenario can say
+        "this buyer signs" and "its agent_url is unwalkable" as two Givens in either
+        order.
+
+        NO TRANSPORT BRANCH, and that is the point. The write goes through
+        :func:`~tests.harness.signing_capability.attach_agent_url`, whose session is
+        bound to the LIVE SERVER's database in e2e mode and to this process's in
+        every other, so all four transports read the re-pointed row by the one
+        mechanism production reads it by: ``token -> Principal.agent_url``. There is
+        no in-process shortcut here to diverge from the e2e leg.
+
+        The two process-global caches for *agent_url* are cleared, so the walk
+        actually RUNS rather than being answered from a neighbour scenario's verdict:
+        ``AGENT_RESOLUTION_CACHE`` would serve a resolution for 3600 s, and
+        ``_RESOLUTION_FAILURES`` would serve a previous failure's code for the refetch
+        cooldown. Both are keyed by ``agent_url``, so clearing this one key leaves
+        every other counterparty in the process untouched. Without this the scenario's
+        outcome would depend on execution order, which under xdist and
+        ``pytest-randomly`` is not an order anyone chose.
+        """
+        from src.core.signing import verifier
+        from src.core.signing.agent_cache import AGENT_RESOLUTION_CACHE
+        from tests.harness.signing_capability import attach_agent_url
+
+        capability = self.enable_request_signing()
+        attach_agent_url(self, agent_url)
+        AGENT_RESOLUTION_CACHE.pop(agent_url, None)
+        verifier._RESOLUTION_FAILURES.pop(agent_url, None)
+        return capability
+
     def declare_request_signing(
         self,
         *,
         required_for: Sequence[str] = (),
         bucket: str | None = None,
         operations: Sequence[str] = (),
+        covers_content_digest: str | None = None,
     ) -> None:
         """Store this seller's REAL ``request_signing`` declaration on its tenant.
+
+        *covers_content_digest* adds that field to the stored declaration verbatim, for a
+        scenario about a posture stored under an earlier pin.
 
         The Given side of every enforcement scenario: production then does the rest
         for real — ``CapabilityDeclarations.from_tenant`` parses and relation-checks
@@ -1469,6 +1599,8 @@ class BaseTestEnv:
             declaration = bucketed_declaration("required", *required_for)
         else:
             declaration = {"supported": True, "required_for": []}
+        if covers_content_digest is not None:
+            declaration = {**declaration, "covers_content_digest": covers_content_digest}
         session = self._session
         assert session is not None, "declare_request_signing() must be called inside the env's `with` block"
         ensure_declarable_identity_host(self)
@@ -1485,6 +1617,31 @@ class BaseTestEnv:
         # previous leg recorded is already in the baseline, and only what THIS seller
         # refuses lands after it.
         self.__dict__[_SIGNATURE_FAILURE_WINDOW] = self._signature_failure_counts()
+
+    def run_stored_digest_posture_upgrade(self) -> None:
+        """Run the real revision's rewrite against this seller's database.
+
+        Through the env's OWN session, bound to the live server's database on e2e, for the
+        same reason as :meth:`declare_request_signing`. The schema under the harness comes
+        from ``create_all``, so no upgrade has run; this applies the one data step a scenario
+        about a stored legacy posture needs.
+        """
+        import importlib.util
+        from pathlib import Path
+
+        session = self._session
+        assert session is not None, "run_stored_digest_posture_upgrade() must be called inside the env's `with` block"
+        path = (
+            Path(__file__).resolve().parents[2]
+            / "alembic/versions/e3a1c7d95b20_stored_digest_postures_become_required.py"
+        )
+        spec = importlib.util.spec_from_file_location("e3a1c7d95b20", path)
+        assert spec is not None and spec.loader is not None
+        revision = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(revision)
+        revision.rewrite_stored_digest_postures(session.connection())
+        session.commit()
+        session.expire_all()
 
     def _realize_e2e_signature_verifications(self) -> int:
         """The same claim and the SAME EVENT, read across a process boundary.
@@ -1537,9 +1694,10 @@ class BaseTestEnv:
         it selects are this env's own. That is the same property the e2e branch has
         always relied on.
         """
-        from tests.helpers.signing import VERIFIED_METRIC, samples_with
+        from tests.helpers.metrics import counter_total
+        from tests.helpers.signing import VERIFIED_METRIC
 
-        return int(sum(samples_with(VERIFIED_METRIC, keyid=self.signing.key_id).values()))
+        return int(counter_total(VERIFIED_METRIC, keyid=self.signing.key_id))
 
     def _realize_e2e_signature_failure_counts(self) -> dict[str, float]:
         """The same claim and the SAME EVENT, read across a process boundary.
@@ -1574,7 +1732,8 @@ class BaseTestEnv:
         (``src/core/metrics.py:325``): a failure is recorded before any key is resolved,
         so the code is the only label that says WHICH rule refused.
         """
-        from tests.helpers.signing import FAILED_METRIC, counter_samples
+        from tests.helpers.metrics import counter_samples
+        from tests.helpers.signing import FAILED_METRIC
 
         return _by_signature_code(counter_samples(FAILED_METRIC))
 
@@ -1762,7 +1921,7 @@ class BaseTestEnv:
         #
         # Through ``revive`` when the parser is a response model, because a SERVED document
         # carries the context the boundary stamped and the constructor refuses that field --
-        # ``AdcpResponse`` makes ``_boundary._served`` the only thing that can put one on a
+        # ``SalesAgentAdcpResponse`` makes ``_boundary._served`` the only thing that can put one on a
         # response, so ``parser(**wire)`` raised a ValidationError in the TEST process and the
         # scenario reported "no response arrived" for a request the seller answered fine.
         # ``revive`` is the reader-side door: it takes the field off the document, validates
@@ -2501,15 +2660,15 @@ class BaseTestEnv:
            wire carries and is refused as ``request_signature_digest_mismatch`` —
            a fixture bug wearing a verifier bug's clothes, the trap
            ``tests/helpers/signing.py`` warns about in its own docstring.
-        2. **Once the env CAN sign, EVERY request carries the credential and the
-           tenant hint, signed or not.** Otherwise ``signed=False`` is not a
-           control: with no ``x-adcp-tenant`` the middleware never resolves the
-           tenant whose posture was declared, falls to the ``none`` bucket and
-           answers 200 — which reads as "unsigned was accepted" when in truth the
-           verifier was never engaged. Measured on the first spike run, where it
-           produced exactly that false green.
+        2. **Once the env CAN sign, EVERY request carries the credential and names
+           the env's tenant by its ``Host``, signed or not.** A signed request names
+           its tenant by the ``Host`` alone (``resolved_identity._detect_tenant``:
+           the signature covers ``@authority``, and ``x-adcp-tenant`` is unsigned
+           routing metadata, security.mdx L1172-1174), so the request dials the
+           tenant's own host and signs for it. The unsigned control does the same,
+           or ``signed=False`` would differ from ``True`` by more than the signature.
         3. **One identity, on the spec-canonical header** (owner decision D3/D4), and
-           ONE tenant hint — the env's own, set here so no leg can send a different one.
+           ONE tenant — the env's own, set here so no leg can name a different one.
            ``signed_headers``/``request_headers`` put the capability's token in
            ``Authorization: Bearer`` and set no ``x-adcp-auth``: the alias appears
            nowhere in the pinned 3.1 schemas, and the pinned SDK calls Bearer "the
@@ -2526,15 +2685,16 @@ class BaseTestEnv:
         signature was computed over is byte-identical to the one sent — rule 1
         applied to headers instead of to the body.
 
-        *origin* is the scheme+authority the signature's ``@target-uri`` covers,
-        and defaults to the in-process ASGI client's ``http://testserver`` — right
-        for the three in-process legs and wrong for the one that leaves the
-        process. The capture's ``_target_uri`` (``src/core/signing/capture.py``) rebuilds
-        the authority from the ``Host`` header the proxy forwards VERBATIM, so an e2e
-        caller must pass the real origin INCLUDING THE PORT or the signature
-        covers a different target-uri than the verifier reconstructs and is
-        refused as ``request_signature_invalid`` — a fixture bug wearing a
-        verifier bug's clothes.
+        *origin* is the origin the leg dials, and defaults to the in-process ASGI
+        client's ``http://testserver`` — right for the three in-process legs and
+        wrong for the one that leaves the process. Its host is replaced by the
+        tenant's (rule 2); its scheme and port are kept, because the capture's
+        ``_target_uri`` (``src/core/signing/capture.py``) rebuilds the authority from
+        the ``Host`` header the proxy forwards VERBATIM, so an e2e caller must pass
+        the real origin INCLUDING THE PORT or the signature covers a different
+        target-uri than the verifier reconstructs and is refused as
+        ``request_signature_invalid`` — a fixture bug wearing a verifier bug's
+        clothes.
 
         *credentialed* exists for exactly one case, and it is a case rule 2 does
         not cover: grading the REFUSAL. security.mdx :1269 says an unsigned
@@ -2548,8 +2708,8 @@ class BaseTestEnv:
 
         *signed* is a REALIZATION, not a flag
         (:data:`tests.helpers.signing.SIGNATURE_REALIZATIONS`). This is the one place
-        any leg signs, so it is the one place the four realizations are spelled out,
-        and every leg gets all four for free:
+        any leg signs, so it is the one place the seven realizations are spelled out,
+        and every leg gets all seven for free:
 
         * ``False`` — no signature headers at all;
         * ``True`` — a real signature over exactly the bytes returned;
@@ -2561,9 +2721,16 @@ class BaseTestEnv:
           ORIGINAL bytes returned. Well-formed headers, real crypto, and a
           ``content-digest`` that covers a body the wire does not carry: a CHECKLIST
           failure rather than a header rejection, which is the distinction the narrowed
-          ``none`` bucket turns on.
+          ``none`` bucket turns on;
+        * ``"unknown_key"`` — a real signature over exactly the bytes returned, under a
+          ``keyid`` the trust root does not publish;
+        * ``"wrong_key"`` — a signature over exactly the bytes returned, under the published
+          ``keyid``, by a private key other than the published one;
+        * ``"extra_label"`` — the ``True`` signature with
+          :func:`~tests.helpers.signing.prepend_unverified_label` applied: a second,
+          unverified label ahead of ``sig1`` naming a key nobody onboarded.
 
-        Rule 2 above holds for all four: the credential and the tenant hint are carried
+        Rule 2 above holds for all of them: the credential and the tenant hint are carried
         whether or not a signature is, so a realization is the ONLY variable.
         Everything else about the request is byte-identical to the ``True`` control.
 
@@ -2572,12 +2739,15 @@ class BaseTestEnv:
         import json as _json
 
         from tests.helpers.signing import (
+            ASGI_CLIENT_ORIGIN,
             MALFORMED_SIGNATURE_HEADERS,
-            WIRE_ORIGIN,
+            keypair_for,
+            prepend_unverified_label,
             realization,
             request_headers,
             signed_headers,
             tampered_signing_body,
+            tenant_origin,
         )
 
         # Re-checked here rather than trusted from ``call_via``: this seam is also
@@ -2590,30 +2760,36 @@ class BaseTestEnv:
         # empty JSON document: it must sign — and send — zero bytes, or the
         # content-digest covers a ``{}`` the wire does not carry.
         raw = b"" if body is None else _json.dumps(body).encode()
-        # The tenant hint names THIS env's tenant on every leg. ``request_headers``
-        # otherwise injects the module-level ``sig_tenant``, which is a lie for any
-        # env whose tenant comes from its own Givens — and a lie inside the signed
-        # byte range, one ladder reordering away from collapsing the posture bucket
-        # to ``none`` and answering an unverified pass-through with a 200. Stated
-        # once here rather than per-leg, so no leg can forget it (``RestE2EDispatcher``
-        # used to carry its own copy).
-        merged = {"Content-Type": "application/json", "x-adcp-tenant": self._tenant_id, **(extra or {})}
+        # WHERE the request goes names THIS env's tenant, on every leg: the tenant's own
+        # host on the dialed origin's scheme and port, sent as the ``Host`` and signed as
+        # ``@authority``. Stated once here rather than per-leg, so no leg can name a
+        # different tenant (``RestE2EDispatcher`` used to carry its own copy).
+        # ``name_tenant_by_header`` keeps the dialed origin and names the tenant by
+        # ``x-adcp-tenant`` instead.
+        address: dict[str, Any] = {"origin": origin or ASGI_CLIENT_ORIGIN}
+        if self._names_tenant_by_header:
+            address["tenant_header"] = self._tenant_id
+        else:
+            host = self._tenant_virtual_host()
+            assert host is not None, f"tenant {self._tenant_id!r} has no row to read its virtual_host from"
+            address["origin"] = tenant_origin(address["origin"], host)
+        merged = {"Content-Type": "application/json", **(extra or {})}
         if signed is False:
-            return raw, request_headers(token, merged)
+            return raw, request_headers(token, merged, **address)
         if signed == "malformed":
             # No real signature is computed at all: the shape under test is headers
             # that cannot be PARSED, and a parseable one beside them would be graded
             # instead. Merged onto the same base every other realization carries, so
             # the malformed request differs from the True control by the signature
             # headers alone.
-            return raw, {**request_headers(token, merged), **MALFORMED_SIGNATURE_HEADERS}
+            return raw, {**request_headers(token, merged, **address), **MALFORMED_SIGNATURE_HEADERS}
         # ``"tampered"`` signs over a MUTATED COPY and sends the caller's own bytes;
         # ``True`` signs over exactly what it sends. One call, because everything else
         # about the two — key, kid, origin, method, header set — must be identical or
         # the mismatch would not be attributable to the body.
         signed_over = tampered_signing_body(raw) if signed == "tampered" else raw
-        return raw, signed_headers(
-            capability.private_key,
+        headers = signed_headers(
+            keypair_for(f"{capability.key_id}-other")[0] if signed == "wrong_key" else capability.private_key,
             token,
             # ``@method`` is inside the signature base, so a signature made as
             # POST and sent as GET is refused as request_signature_invalid.
@@ -2621,9 +2797,12 @@ class BaseTestEnv:
             path=path,
             body=signed_over,
             extra=merged,
-            key_id=capability.key_id,
-            origin=origin or WIRE_ORIGIN,
+            key_id=f"{capability.key_id}-unpublished" if signed == "unknown_key" else capability.key_id,
+            **address,
         )
+        # ``"extra_label"`` is the ``True`` signature plus one unverified label ahead of it,
+        # so the two differ by that label alone.
+        return raw, prepend_unverified_label(headers) if signed == "extra_label" else headers
 
     def call_rest(self, **kwargs: Any) -> Any:
         """Call the REST endpoint and parse the response.
@@ -2679,7 +2858,7 @@ class BaseTestEnv:
         NotImplementedError, and nine envs answered it with one line of their own --
         ``SomeResponse(**data)`` -- which is the substituted-variable duplication the DRY
         rule forbids, and which every one of them got WRONG in the same way: a served
-        document carries the ``context`` the boundary stamped, ``AdcpResponse`` refuses
+        document carries the ``context`` the boundary stamped, ``SalesAgentAdcpResponse`` refuses
         that field on construction so the boundary is the only thing that can put one
         there, and so every REST dispatch of a context-carrying request raised in the TEST
         process. The scenario then reported "no response arrived" for a request the seller
@@ -2691,7 +2870,7 @@ class BaseTestEnv:
         ``RESPONSE_MODEL`` and overrides this; the refusal below is what it used to be.
 
         ``revive`` only when the model HAS one. Some envs name the LIBRARY response type
-        rather than a local subclass of ``AdcpResponse`` — ``CapabilitiesEnv`` does — and a
+        rather than a local subclass of ``SalesAgentAdcpResponse`` — ``CapabilitiesEnv`` does — and a
         library model carries no context refusal to work around, so plain construction is
         correct for it. Refusing instead cost 97 UC-010 failures in one run: measured as
         NEW between two remote runs, every one of them this frame raising
@@ -2739,7 +2918,8 @@ class BaseTestEnv:
         tenant: str | None = None,
         host_resolves_nothing: bool = False,
     ) -> Any:
-        """GET the agent card at *path*, naming the seller by *host* or by *tenant*.
+        """GET the agent card, or another root document such as adagents.json, at *path*,
+        naming the seller by *host* or by *tenant*.
 
         The card is not a registry tool, so it is not reachable through ``call_via``: it is a
         root endpoint that answers before any AdCP exchange and carries no envelope. A
@@ -2753,13 +2933,71 @@ class BaseTestEnv:
         Returns the ``requests``/``httpx`` style response, so a step can read
         ``status_code``, ``json()`` and ``text`` the same way on either side.
         """
-        headers = credential_headers(host=host, tenant=tenant, host_resolves_nothing=host_resolves_nothing)
+        return self.get_root(
+            path, headers=credential_headers(host=host, tenant=tenant, host_resolves_nothing=host_resolves_nothing)
+        )
+
+    def get_root(
+        self, path: str, *, headers: dict[str, str] | None = None, params: dict[str, str] | None = None
+    ) -> Any:
+        """GET a root endpoint: the in-process ASGI app, or real HTTP against the live stack."""
         if self.is_e2e:
             import httpx
 
-            assert self.e2e_config is not None, "fetch_agent_card()'s e2e branch needs env.e2e_config"
-            return httpx.get(f"{self.e2e_config.base_url}{path}", headers=headers, timeout=30)
-        return self.get_rest_client().get(path, headers=headers)
+            assert self.e2e_config is not None, "get_root()'s e2e branch needs env.e2e_config"
+            return httpx.get(f"{self.e2e_config.base_url}{path}", headers=headers, params=params, timeout=30)
+        return self.get_rest_client().get(path, headers=headers, params=params)
+
+    def post_mcp_initialize(self, path: str) -> Any:
+        """POST an MCP ``initialize`` to *path*, following no redirect, and return the response.
+
+        In-process through the real app WITH ITS LIFESPAN, which installs the admin catch-all
+        mount and starts the MCP session manager, so what answers is what a deployment serves.
+        On e2e, a real POST against the live stack.
+        """
+        body = _mcp_jsonrpc_request(
+            1,
+            "initialize",
+            {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "harness", "version": "0"}},
+        )
+        headers = {"accept": "application/json, text/event-stream"}
+        if self.is_e2e:
+            import httpx
+
+            assert self.e2e_config is not None, "post_mcp_initialize()'s e2e branch needs env.e2e_config"
+            return httpx.post(f"{self.e2e_config.base_url}{path}", json=body, headers=headers, timeout=30)
+
+        from starlette.testclient import TestClient
+
+        from src.app import app
+        from tests.helpers.app_state import preserved_global_app_state
+
+        with preserved_global_app_state(), TestClient(app, follow_redirects=False) as client:
+            return client.post(path, json=body, headers=headers)
+
+    def list_mcp_tools(self) -> dict[str, Any]:
+        """Each MCP tool as a client's ``tools/list`` answers it (an ``mcp.types.Tool``), by name.
+
+        Like the card, ``tools/list`` is not a registry tool and so not reachable through
+        ``call_via``. It runs over FastMCP's in-memory client against the server the MCP
+        transport dispatches to, middleware chain included, so the answer is the MCP wire's,
+        not a read of the registry. The listing needs no credential. In-process only: e2e
+        serves no MCP transport to grade.
+        """
+        assert not self.is_e2e, "list_mcp_tools() reads the in-process MCP server; e2e dispatches no MCP"
+        import asyncio
+
+        from fastmcp import Client
+
+        from src.core.main import mcp
+
+        self._commit_factory_data()
+
+        async def _list() -> dict[str, Any]:
+            async with Client(mcp) as client:
+                return {tool.name: tool for tool in await client.list_tools()}
+
+        return asyncio.run(_list())
 
     def _commit_factory_data(self) -> None:
         """Flush pending session state before calling production code.
@@ -2870,7 +3108,25 @@ class BaseTestEnv:
                 )
 
         try:
-            # 0. Subclass setup that must precede the database and the mocks.
+            # 0. Compose the app before anything here patches the settings. ``src.app`` is
+            #    the composition root and calls ``load_settings()`` when it is imported,
+            #    which REPLACES the process's settings object; a patch an env made on the
+            #    old object (``set_egress_hatches``, ``FastOutboundBackoffMixin``, a
+            #    replaced ``_settings``) was silently discarded when the first REST
+            #    dispatch in the process imported it. A server process composes before it
+            #    serves, so this is the order production runs in. Not on e2e: the server
+            #    there is another process, and this one composes nothing it reaches.
+            if not self.is_e2e:
+                import src.app  # noqa: F401
+
+                # 0. The live public creative agent is unreachable from any in-process env,
+                #    and an attempt to reach it fails the env on exit. Not on e2e: the dial
+                #    happens in the server, which reaches the stack's own creative agent.
+                from tests.helpers.peer_creative_agent import refuse_the_public_creative_agent
+
+                refuse_the_public_creative_agent(self._guard)
+
+            # 0a. Subclass setup that must precede the database and the mocks.
             self._enter_pre()
 
             # 1. Database setup (integration mode only). INSIDE the try: the
@@ -2965,6 +3221,7 @@ class BaseTestEnv:
         before ``_configure_mocks`` runs — ``CircuitBreakerEnv._configure_mocks``
         programs ``self.origin``.
         """
+        self._server_files = None
 
     def _enter_post(self) -> None:
         """Setup that needs the entered base and the configured mocks.
@@ -3156,14 +3413,46 @@ class IntegrationEnv(BaseTestEnv):
     #: opt-out is scoped to exactly the scenario that calls it.
     REST_RAISE_SERVER_EXCEPTIONS: bool = True
 
+    def ensure_tenant(self, tenant_id: str | None = None, **tenant_kwargs: Any) -> Any:
+        """Get-or-create a tenant row alone (this env's, unless *tenant_id* names another),
+        with *tenant_kwargs* applied either way.
+
+        The tenant half of :meth:`setup_default_data`, for a setup that configures the
+        SELLER and must not seed a principal: the factory derives a principal's token from
+        its ``principal_id`` alone and ``principals.token_hash`` is globally unique, so a
+        principal seeded as a side effect collides with one a test creates itself.
+        Forwarded to ``TenantFactory`` on the create path; APPLIED to the existing row on
+        the get path, where the e2e ``__enter__`` auto-seed created it with model defaults.
+        """
+        from sqlalchemy import select
+
+        from src.core.database.models import Tenant
+        from tests.factories import TenantFactory
+
+        tenant_id = self._tenant_id if tenant_id is None else tenant_id
+        tenant = self._session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
+        if tenant is None:
+            return TenantFactory(tenant_id=tenant_id, **tenant_kwargs)
+        if tenant_kwargs:
+            for column, value in tenant_kwargs.items():
+                setattr(tenant, column, value)
+            self._commit_factory_data()
+        return tenant
+
     def setup_default_data(self, **tenant_kwargs: Any) -> tuple[Any, Any]:
-        """Get-or-create default tenant + principal via factories.
+        """Get-or-create this env's own tenant + principal: :meth:`setup_party` with the env's ids."""
+        return self.setup_party(self._tenant_id, self._principal_id, **tenant_kwargs)
+
+    def setup_party(self, tenant_id: str, principal_id: str, **tenant_kwargs: Any) -> tuple[Any, Any]:
+        """Get-or-create a tenant + principal via factories, shaped the way production shapes them.
+
+        A scenario with several tenants calls this once per tenant rather than
+        building rows itself, so every tenant carries the rows production guarantees.
 
         Must be called inside the ``with env:`` block (factories are bound
         to the session during ``__enter__``).
 
-        Returns (tenant, principal) ORM instances. Uses self._tenant_id
-        and self._principal_id from constructor. Idempotent: reuses existing
+        Returns (tenant, principal) ORM instances. Idempotent: reuses existing
         rows rather than re-creating, so it is safe to call after the e2e
         ``__enter__`` auto-seed (``_seed_identity``) already created them.
 
@@ -3176,22 +3465,35 @@ class IntegrationEnv(BaseTestEnv):
         """
         from sqlalchemy import select
 
-        from src.core.database.models import Principal, Tenant
-        from tests.factories import PrincipalFactory, TenantFactory
+        from src.core.database.models import AdapterConfig as DBAdapterConfig
+        from src.core.database.models import Principal
+        from tests.factories import AdapterConfigFactory, PrincipalFactory
 
-        tenant = self._session.scalars(select(Tenant).filter_by(tenant_id=self._tenant_id)).first()
-        if tenant is None:
-            tenant = TenantFactory(tenant_id=self._tenant_id, **tenant_kwargs)
-        elif tenant_kwargs:
-            for column, value in tenant_kwargs.items():
-                setattr(tenant, column, value)
-            self._commit_factory_data()
+        tenant = self.ensure_tenant(tenant_id, **tenant_kwargs)
 
         principal = self._session.scalars(
-            select(Principal).filter_by(tenant_id=self._tenant_id, principal_id=self._principal_id)
+            select(Principal).filter_by(tenant_id=tenant_id, principal_id=principal_id)
         ).first()
         if principal is None:
-            principal = PrincipalFactory(tenant=tenant, principal_id=self._principal_id)
+            principal = PrincipalFactory(tenant=tenant, principal_id=principal_id)
+
+        # AN ``adapter_config`` ROW, because EVERY production tenant has one and a fixture
+        # without one is state production cannot be in. Every creation path writes it --
+        # ``admin/blueprints/public.py`` (signup), the tenant management API,
+        # ``scripts/setup/setup_tenant.py`` and ``scripts/setup/init_database.py`` -- and the
+        # only ``delete(AdapterConfig)`` drops the tenant in the same transaction.
+        #
+        # ITS ABSENCE WAS A TRANSPORT DIVERGENCE. ``helpers/adapter_helpers.get_adapter``
+        # reads the row, and with none it took a different branch for a SANDBOX account than
+        # for any other, so two uc002 account-reference rows failed on e2e_rest only while
+        # passing on the three in-process transports -- which patch the adapter and so could
+        # not see it (salesagent-6d07f, salesagent-8mynh). The posture column is left at its
+        # own server default (``false``); this seeds the ROW's existence, which is the fact
+        # production guarantees, and states no policy a scenario did not ask for.
+        adapter_config = self._session.scalars(select(DBAdapterConfig).filter_by(tenant_id=tenant_id)).first()
+        if adapter_config is None:
+            AdapterConfigFactory(tenant=tenant, adapter_type="mock")
+            self._commit_factory_data()
 
         # NO account is seeded here, deliberately. Seeding one for every tenant made
         # UC-011's account-LISTING scenarios wrong -- "0 accounts visible" saw one -- which
@@ -3239,9 +3541,6 @@ class IntegrationEnv(BaseTestEnv):
 
         account = self._session.scalars(select(Account).filter_by(tenant_id=self._tenant_id)).first()
         if account is None:
-            # tenant_id, never tenant= -- Account.tenant is a real relationship, so handing
-            # it a SubFactory's throwaway Tenant makes SQLAlchemy re-sync tenant_id FROM
-            # that object at flush and silently relocate the row (see AccountFactory.Meta).
             # A DETERMINISTIC id, not the factory Sequence: tests name this account by
             # literal (``{"account_id": "acct_test"}``) in ~120 request constructions, and a
             # sequence id would parse in all of them and resolve in none.
@@ -3281,9 +3580,9 @@ class IntegrationEnv(BaseTestEnv):
         The account_id form is the one a seeded row can satisfy exactly, so steps get
         that rather than reconstructing a brand/operator pair the DB may not agree with.
         """
-        from adcp.types import AccountReference
+        from adcp.types import AccountReferenceById
 
-        return AccountReference(root={"account_id": self.setup_default_account().account_id})
+        return AccountReferenceById(account_id=self.setup_default_account().account_id)
 
     # Seeding a NAMED account reference lives here rather than on one env: any env whose
     # tool carries an ``account`` needs it, and update_media_buy needed it the moment the
@@ -3317,7 +3616,7 @@ class IntegrationEnv(BaseTestEnv):
         """Write a tenant-level config field for both caller paths.
 
         Updates the in-memory tenant overrides (the ``identity`` a ``call_impl`` hands
-        over, and the unit-mode ``get_tenant_by_id`` substitute) AND the DB Tenant row
+        over, and the unit-mode ``get_tenant_context`` substitute) AND the DB Tenant row
         when the column exists (the wire legs' resolver reads the DB via config_loader).
         """
         self._tenant_overrides[field] = value

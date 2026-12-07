@@ -49,6 +49,7 @@ The [Quickstart guide](quickstart.md) gets the agent running locally in 5 minute
 - **[Architecture](development/architecture.md)** — system design
 - **[Request lifecycle](development/request-lifecycle.md)** — how a request reaches business logic
 - **[Building a tool](development/building-tools.md)** — add or change an AdCP tool
+- **[Admin UI route reference](development/admin-ui-routes.md)** — every route with its access check, generated from the code
 - **[Engineering standards](development/engineering-standards.md)** — the standards every change is held to
 - **[Troubleshooting](development/troubleshooting.md)** — common issues
 
@@ -131,9 +132,13 @@ docs/
 
 ## Key components
 
-- **MCP server** (port `8080`) — FastMCP-based tools for AI agents
-- **Admin UI** (port `8001`) — OAuth secured web interface
-- **A2A server** (port `8091`) — agent-to-agent communication
+One application process serves the MCP server, the A2A server, and the Admin UI. In the
+Docker setup, nginx publishes all three on port `8000` and forwards each request to that
+process.
+
+- **MCP server** (`/mcp/`) — FastMCP-based tools for AI agents
+- **Admin UI** (`/admin`) — OAuth secured web interface
+- **A2A server** (`/a2a`) — agent-to-agent communication
 - **Database** — PostgreSQL
 
 ## External links

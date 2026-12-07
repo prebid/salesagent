@@ -12,12 +12,13 @@ why that package is retired rather than merged.
 Where each piece lives:
 
 :mod:`.vocabulary`      every name an operation label can carry, derived from TOOLS
-:mod:`.canonical`       the URL-canonicalization seam over ``src.vendor.adcp_canonical``;
+:mod:`.canonical`       the URL-canonicalization seam over ``adcp.signing.canonical``;
                         comparer side and producer side, and both target-uri codes
 :mod:`.posture`         a tenant's ``request_signing`` block (declared, inbound) and its
                         ``webhook_signing`` block (derived, outbound)
 :mod:`.capture`         the HTTP message an inbound signature covers
 :mod:`.verifier`        THE inbound verifier, called by ``_resolve_identity``
+:mod:`.grading`         the signed_requests test counterparty's record (the test kit's relaxations)
 :mod:`.replay_store`    the Postgres-backed nonce store the SDK checklist calls
 :mod:`.revocation`      checklist step 9, the counterparty's revocation list
 :mod:`.webhook_credentials`  the escalation read off the VALIDATED request

@@ -30,15 +30,6 @@ def create_tenant(args):
     admin_email = args.admin_email
     authorized_emails = [admin_email] if admin_email else []
 
-    # Policy settings
-    policy_settings = {
-        "enabled": True,
-        "require_manual_review": False,
-        "prohibited_advertisers": [],
-        "prohibited_categories": [],
-        "prohibited_tactics": [],
-    }
-
     with get_db_session() as session:
         # Check if tenant exists (use SQLAlchemy 2.0 syntax)
         from sqlalchemy import select
@@ -63,7 +54,6 @@ def create_tenant(args):
             enable_axe_signals=True,
             auto_approve_format_ids=auto_approve_format_ids,
             human_review_required=human_review_required,
-            policy_settings=policy_settings,
             authorized_domains=json.dumps(authorized_domains) if authorized_domains else None,
             authorized_emails=json.dumps(authorized_emails) if authorized_emails else None,
             is_active=True,
@@ -180,8 +170,8 @@ AUTHENTICATION TOKENS
 Principal Token (for MCP/A2A API):
    {principal_token}
 
-Copy and use with:
-   uvx adcp http://localhost:8080/mcp/ --auth {principal_token} list_tools
+It is shown only now. Use it in the script from docs/quickstart.md step 7, with
+   Host: {args.virtual_host}
 {gam_note}
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -189,7 +179,7 @@ Copy and use with:
 Access Control:
 {access_info}
 
-Admin UI: http://localhost:8001
+Admin UI: http://localhost:8000/tenant/{tenant_id}
    {f"Login as {admin_email} to manage this publisher" if admin_email else "Login with your Google account to manage this publisher"}
 
 Next Steps:

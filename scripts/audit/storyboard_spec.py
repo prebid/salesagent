@@ -34,7 +34,7 @@ import re
 import sys
 import textwrap
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -261,7 +261,7 @@ def storyboards(dist: Path) -> Iterator[Storyboard]:
     ``storyboards_missing_tools``.
     """
     for yaml_file in sorted(dist.rglob("*.yaml")):
-        rel = str(yaml_file.relative_to(dist))
+        rel = yaml_file.relative_to(dist).as_posix()
         if rel.startswith(_SKIP_PREFIXES):
             continue
         stem = storyboard_key(rel)
@@ -400,7 +400,7 @@ def requiring_indexes(dist: Path) -> dict[str, list[str]]:
     """
     required_by: dict[str, list[str]] = {}
     for index in sorted(dist.rglob("index.yaml")):
-        rel_index = str(index.relative_to(dist))
+        rel_index = index.relative_to(dist).as_posix()
         if rel_index.startswith("domains/"):
             continue
         block = _REQUIRES_SCENARIOS_RE.search(index.read_text(encoding="utf-8"))
@@ -890,7 +890,7 @@ def parse_ledger_lines(path: Path, *, grammar: Callable[[str], Any]) -> list[Any
     ledger.
     """
     parsed: list[Any] = []
-    for lineno, raw in enumerate(path.read_text().splitlines(), start=1):
+    for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         stripped = raw.strip()
         if not stripped or stripped.startswith("#"):
             continue
@@ -909,7 +909,7 @@ def parse_ledger_lines(path: Path, *, grammar: Callable[[str], Any]) -> list[Any
 
 _TAGLINE_RE = re.compile(r"^\s*@[\w.\-]+(?:\s+@[\w.\-]+)*\s*$")
 _SCENARIO_RE = re.compile(r"^\s*Scenario(?: Outline)?:\s*(?P<title>.+?)\s*$")
-_IDENT_TAG_RE = re.compile(r"@(T-[A-Za-z0-9_\-]+)")
+_IDENT_TAG_RE = re.compile(r"@?(T-[A-Za-z0-9_\-]+)")
 _SOURCE_LINE_RE = re.compile(r"^\s*#?\s*@source[ \t]+(?P<rest>.+)$", re.M)
 _KV_TOKEN_RE = re.compile(r"^(\w+)=(\S+)$")
 _CITED_PATH_PREFIX_RE = re.compile(r"^(?:dist/compliance/[^/]+/|static/compliance/source/)")
@@ -936,6 +936,15 @@ class TaggedScenario:
     self_declared_names: set[str] = field(default_factory=set)
 
 
+def identity_tag(tags: Iterable[str]) -> str | None:
+    """The scenario's ``T-*`` identity tag among ``tags``, written with or without ``@``; None if none.
+
+    The one rule for it: the feature reader here, the liveness plugin's record key and the
+    coverage scoreboard's manifest join all read the identity through this.
+    """
+    return next((m.group(1) for t in tags if (m := _IDENT_TAG_RE.fullmatch(t))), None)
+
+
 def tagged_scenarios(features_dir: Path, tag: str = TAG) -> list[TaggedScenario]:
     """Every scenario tagged ``tag``, with its title and trailing comment block.
 
@@ -953,11 +962,16 @@ def tagged_scenarios(features_dir: Path, tag: str = TAG) -> list[TaggedScenario]
                 continue
             tags = line.split()
             title, title_line = "", idx + 1
-            for probe in range(idx + 1, min(idx + 4, len(lines))):
+            # Comment lines may sit between the tags and the Scenario line (several
+            # generated features explain a scenario there), so skip them; any other
+            # line ends the search.
+            for probe in range(idx + 1, len(lines)):
+                if (stripped := lines[probe].strip()).startswith("#") or not stripped:
+                    continue
                 if match := _SCENARIO_RE.match(lines[probe]):
                     title, title_line = match.group("title"), probe + 1
-                    break
-            ident = next((m.group(1) for t in tags if (m := _IDENT_TAG_RE.match(t))), "(unnamed)")
+                break
+            ident = identity_tag(tags) or "(unnamed)"
             block_lines: list[str] = []
             for probe in range(idx, min(idx + 80, len(lines))):
                 if probe > idx and _TAGLINE_RE.match(lines[probe]):

@@ -17,7 +17,9 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from src.core.database.models import CreativeAgent, SignalsAgent
+from src.core.database.models import CreativeAgent, SignalsAgent, Tenant
+from src.core.database.repositories.base import Repository
+from src.core.operator_errors import SignalsAgentNotFound
 
 
 class CreativeAgentRepository:
@@ -51,14 +53,26 @@ class CreativeAgentRepository:
             ).all()
         )
 
+    def federates_default_agent(self) -> bool:
+        """Whether this tenant lists the AdCP standard creative agent beside its own agents.
 
-class SignalsAgentRepository:
+        ``one()``: the tenant exists by construction -- the resolver loaded it before
+        any tool asked for its agents.
+        """
+        return self._session.scalars(
+            select(Tenant.use_default_creative_agent).where(Tenant.tenant_id == self._tenant_id)
+        ).one()
+
+
+class SignalsAgentRepository(Repository):
     """Tenant-scoped access for ``signals_agents``.
 
     Args:
         session: SQLAlchemy session (caller manages lifecycle).
         tenant_id: Tenant scope for all queries.
     """
+
+    NOT_FOUND = SignalsAgentNotFound
 
     def __init__(self, session: Session, tenant_id: str) -> None:
         self._session = session
@@ -67,6 +81,10 @@ class SignalsAgentRepository:
     @property
     def tenant_id(self) -> str:
         return self._tenant_id
+
+    def get(self, agent_id: int) -> SignalsAgent | None:
+        """The signals agent with row id *agent_id* in this tenant, or ``None``."""
+        return self._session.scalars(select(SignalsAgent).filter_by(id=agent_id, tenant_id=self._tenant_id)).first()
 
     def get_enabled(self) -> list[SignalsAgent]:
         """This tenant's enabled signals agents, by name.

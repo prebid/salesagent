@@ -492,7 +492,7 @@ def _run_storyboard_runner(protocol: str) -> dict[str, Any]:
             f"storyboard runner ({protocol}) did not produce a summary (exit={result.returncode}): "
             f"stdout={result.stdout[-2000:]!r} stderr={result.stderr[-2000:]!r}"
         )
-    return json.loads(summary_path.read_text())
+    return json.loads(summary_path.read_text(encoding="utf-8"))
 
 
 def _graded_total(summary: dict[str, Any]) -> int:
@@ -635,9 +635,9 @@ def _publish_runner_record(protocol: str, result: subprocess.CompletedProcess[st
     """
     out = _REPO_ROOT / "test-results"
     out.mkdir(parents=True, exist_ok=True)
-    (out / f"storyboard_run_{protocol}.json").write_text(result.stdout)
+    (out / f"storyboard_run_{protocol}.json").write_text(result.stdout, encoding="utf-8")
     if result.stderr:
-        (out / f"storyboard_run_{protocol}.stderr.log").write_text(result.stderr)
+        (out / f"storyboard_run_{protocol}.stderr.log").write_text(result.stderr, encoding="utf-8")
 
 
 def _publish_summary(protocol: str, summary: dict[str, Any]) -> None:
@@ -652,7 +652,7 @@ def _publish_summary(protocol: str, summary: dict[str, Any]) -> None:
     """
     dest = _REPO_ROOT / "test-results" / f"storyboard_summary_{protocol}.json"
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(json.dumps(summary, indent=2, sort_keys=True))
+    dest.write_text(json.dumps(summary, indent=2, sort_keys=True), encoding="utf-8")
 
 
 def _scoreboard(protocol: str, summary: dict[str, Any]) -> str:
@@ -691,7 +691,7 @@ def _drain_grading_replay_rows() -> None:
 
     THE TWO PROTOCOL RUNS SHARE ONE DEPLOYMENT AND ONE REPLAY STORE, and vector
     ``020-rate-abuse`` deliberately drives ``test-ed25519-2026`` to its per-keyid cap. The
-    ``replay_ttl_overrides`` clamp drains those rows between VECTORS, which is what it was
+    test counterparty's ``replay_ttl_seconds`` clamp drains those rows between VECTORS, which is what it was
     sized for; it does not drain them between PROTOCOL RUNS, because the second run starts
     seconds after the first ends rather than a TTL later.
 
@@ -707,12 +707,12 @@ def _drain_grading_replay_rows() -> None:
     """
     from sqlalchemy import delete
 
-    from scripts.setup.storyboard_signing import counterparty_registry
+    from scripts.setup.storyboard_signing import counterparty_kids
     from src.core.database.database_session import get_db_session
     from src.core.database.models import ReplayNonce
 
     with get_db_session() as session:
-        session.execute(delete(ReplayNonce).where(ReplayNonce.keyid.in_(sorted(counterparty_registry()))))
+        session.execute(delete(ReplayNonce).where(ReplayNonce.keyid.in_(counterparty_kids())))
         session.commit()
 
 

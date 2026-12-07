@@ -80,29 +80,49 @@ COUNTERPARTY_AGENT_URL = "https://buyer.example.com/a2a"
 #: The ``keyid`` the counterparty signs under.
 COUNTERPARTY_KID = "buyer-request-signing-1"
 
-#: The counterparty as a REGISTERED entry of
-#: :attr:`~src.core.config.SigningSettings.counterparty_registry` carries it (#1291 B4).
-#: Deliberately different from :data:`COUNTERPARTY_AGENT_URL` and its origin: the two
-#: resolution paths must be distinguishable at the assertion, so a test can say WHICH
-#: one supplied the key rather than only that some key was found.
-REGISTRY_AGENT_URL = "https://test-kit.example.com/a2a"
-
-#: An ``agent_url`` whose brand.json walk FAILS, deterministically and with no network.
+#: An ``agent_url`` whose capabilities hop CANNOT BE REACHED, deterministically.
 #:
 #: The SDK resolves and validates the host SYNCHRONOUSLY before any socket is opened
 #: (``adcp/signing/ip_pinned_transport.py`` ``resolve_and_validate_host`` via
-#: ``build_async_ip_pinned_transport``), so a loopback authority is refused as a
-#: reserved range and ``async_resolve_agent`` raises ``AgentResolverError
-#: ("capabilities_unreachable")`` in microseconds. That is a REAL failure of the real
-#: walk — not a patched resolver — which is what a test grading "the walk failed" needs
-#: if it is not to be a mock asserting on itself. A public-looking hostname would
-#: instead put a DNS lookup in the test's critical path.
-UNRESOLVABLE_AGENT_URL = "http://127.0.0.1:1/a2a"
-
-#: The origin the in-process ASGI client dials. ``httpx``'s ASGI transport defaults to
-#: ``http://testserver``, and the signature covers ``@target-uri``, so a request signed
-#: against any other origin fails on its merits before the behavior under test is reached.
-WIRE_ORIGIN = "http://testserver"
+#: ``build_async_ip_pinned_transport``), so ``resolve_agent`` raises
+#: ``AgentResolverError("capabilities_unreachable")`` off a DNS miss, in single-digit
+#: milliseconds. ``.invalid`` is RFC 2606 2 reserved and guaranteed never to resolve,
+#: so the miss costs one NXDOMAIN and cannot become a real destination. That is a REAL
+#: failure of the real walk -- not a patched resolver -- which is what a test grading
+#: "the walk failed" needs if it is not to be a mock asserting on itself.
+#:
+#: UNREACHABLE, NOT REFUSED, and the distinction is the whole choice of value. A DNS
+#: failure is the capabilities hop's own transient row -- "Capabilities fetch failed
+#: (DNS, TCP, TLS, timeout, non-2xx)" in the 3.2.1 discovery-chain table (:1376) -- so the
+#: walk carries no ``signature_code`` and the wire code is
+#: ``request_signature_capabilities_unreachable``, which is what this constant is named
+#: for. The two banned-destination URLs that preceded it both answer
+#: ``request_signature_jwks_untrusted`` instead, for two different reasons, and neither
+#: grades an unreachable counterparty:
+#:
+#: * ``http://127.0.0.1:1/a2a`` -- step 1 of the pinned chain is HTTPS-only
+#:   (``security.mdx`` :1358), and 9.x enforces that at canonicalization BEFORE the
+#:   reserved-range check, so the URL short-circuits to ``invalid_agent_url`` and the hop
+#:   is never attempted. Measured: 6.6.0 answered ``capabilities_unreachable`` here, which
+#:   is why this value read correctly for as long as it did.
+#: * ``https://127.0.0.1:1/a2a`` -- reaches the reserved-range check and is refused by it,
+#:   which is a TERMINAL trust-boundary rejection: the resolver attaches
+#:   ``signature_code=request_signature_jwks_untrusted`` (the pinned enum scopes that code
+#:   to a "resolved network destination" failing SSRF and trust-boundary validation). It
+#:   answers ``capabilities_unreachable`` only on a verifier that drops ``signature_code``
+#:   -- so a test pinned to this value grades that bug, not the walk.
+#:
+#: Measured against adcp 9.0.0b1+prs1435.1415 -- ``code`` / ``signature_code`` / what the
+#: current map returns:
+#:
+#:   https://unreachable.invalid/a2a  capabilities_unreachable  None            -> capabilities_unreachable
+#:   https://127.0.0.1:1/a2a          capabilities_unreachable  jwks_untrusted  -> capabilities_unreachable
+#:   https://10.0.0.1/a2a             capabilities_unreachable  jwks_untrusted  -> capabilities_unreachable
+#:   http://127.0.0.1:1/a2a           invalid_agent_url         None            -> jwks_untrusted
+#:
+#: Only the first row carries no ``signature_code``, so only the first is stable under
+#: both the current map and a map that reads ``signature_code``.
+UNRESOLVABLE_AGENT_URL = "https://unreachable.invalid/a2a"
 
 
 def wire_origin(url: str) -> str:
@@ -122,6 +142,21 @@ def wire_origin(url: str) -> str:
     return f"{parsed.scheme}://{parsed.netloc.decode()}"
 
 
+def tenant_origin(origin: str, virtual_host: str) -> str:
+    """*origin* with its host replaced by the tenant's, keeping the scheme and the port.
+
+    A signed request names its tenant by the ``Host`` alone, so it dials the tenant's own
+    host. The scheme and port stay the dialed origin's because they say how the deployment
+    is reached (the e2e front's port, say), not which seller it is; the tenant lookup
+    matches the host name with the port aside (``tenant_lookup._same_host``).
+    """
+    import httpx
+
+    dialed = httpx.URL(origin)
+    host = httpx.URL(f"//{virtual_host}").host
+    return wire_origin(str(dialed.copy_with(host=host)))
+
+
 #: The seller tenant and the buyer's principal within it. Shared so the three
 #: in-process suites address the same rows. An env that SIGNS no longer takes its
 #: identity from here — it signs as its OWN tenant/principal
@@ -138,9 +173,21 @@ SIGNING_PRINCIPAL_ID = "sig_principal"
 #: deliberately derives ``http`` for localhost and single-label hosts, so on the default
 #: integration host every declaration :func:`declared_posture` writes would be REFUSED —
 #: and the suites would grade the refusal path while reading like they graded the
-#: declared one. Requests still reach this tenant by the ``x-adcp-tenant`` header
-#: (:func:`request_headers`), so the host is identity, not routing.
+#: declared one. It is also how a request reaches this tenant: :func:`request_headers`
+#: sends it as the ``Host``, because a signed request names its tenant by the ``Host``
+#: alone (``resolved_identity._detect_tenant``).
 SIGNING_AGENT_HOST = "seller-signing.example.com"
+
+#: The origin the in-process suites sign for and dial: :data:`SIGNING_AGENT_HOST` over the
+#: ASGI client's plain http. The signature covers ``@target-uri`` and ``@authority``, and
+#: the capture rebuilds both from the ``Host`` the request carries, so the ``Host`` sent
+#: is this origin's authority (:func:`request_headers`) rather than the client's default
+#: ``testserver``, which names no tenant.
+WIRE_ORIGIN = f"http://{SIGNING_AGENT_HOST}"
+
+#: The origin the in-process ASGI client dials when a request sets no ``Host`` of its own.
+#: ``httpx``'s ASGI transport defaults to it, and no tenant is served at it.
+ASGI_CLIENT_ORIGIN = "http://testserver"
 
 #: The ``get_adcp_capabilities`` AdCP surface. Auth-optional, so any 401 seen on it came
 #: from the verifier and not from the route's own auth dependency — which is why the
@@ -252,28 +299,106 @@ TEST_KEK_VARIABLE = "SALESAGENT_TEST_SIGNING_KEK"
 TEST_KEK_PASSPHRASE = b"correct-horse-battery-staple"
 
 
+#: The setting that NAMES the environment variable holding the deployment KEK. Pinned as a
+#: literal because it is ``SigningSettings.key_passphrase_env``'s env name and so is not
+#: compose's or ``.env.template``'s to rename: the variable it POINTS AT is read out of those
+#: files instead, so a deliberate consistent rename stays green while a broken pointer
+#: goes red.
+KEK_POINTER_SETTING = "ADCP_SIGNING_KEY_PASSPHRASE_ENV"
+
+
+def drop_cached_settings(monkeypatch: Any) -> None:
+    """Make the next ``get_settings()`` rebuild from the environment.
+
+    ``Settings`` is composed once and cached in ``src.core.config._settings``, so a test
+    that changes ``ADCP_SIGNING_*`` after the first read sees nothing until the cached
+    object is dropped. The ONE spelling of that reset.
+
+    ``raising`` is left at its default: this attribute is named as a STRING, so a
+    rename in ``src.core.config`` is invisible to every checker, and a tolerant
+    setattr here would leave the cache undropped and the caller silently doing
+    nothing. That is exactly how the pre-merge spelling (``_config``) survived the
+    rename to ``_settings``.
+    """
+    monkeypatch.setattr("src.core.config._settings", None)
+
+
+def install_kek(monkeypatch: Any, pointer: str, value: str) -> None:
+    """Make this process hold *value* as the deployment KEK, read from variable *pointer*.
+
+    The ONE spelling of the three changes that takes: the pointer setting, the variable
+    it names, and the cached settings. ``key_passphrase`` is resolved from the
+    environment on every use (``SigningSettings.secret_from_env``, deliberately
+    uncached), but the ``Settings`` object carrying ``key_passphrase_env`` is a process
+    global, so it is dropped (:func:`drop_cached_settings`) and the next
+    ``get_settings()`` rebuilds off the environment set here. :func:`remove_kek` is the
+    inverse.
+
+    Every change goes through *monkeypatch*, so its owner decides when they are
+    undone: a test's own fixture at test teardown, or a harness env's registry.
+    """
+    monkeypatch.setenv(KEK_POINTER_SETTING, pointer)
+    monkeypatch.setenv(pointer, value)
+    drop_cached_settings(monkeypatch)
+
+
+def remove_kek(monkeypatch: Any, pointer: str) -> None:
+    """Make this process hold NO deployment KEK: the inverse of :func:`install_kek`.
+
+    Deletes the pointer setting and the variable *pointer* it would name, each with
+    ``raising=False`` so it does not matter which of them was set, and drops the cached
+    settings the same way :func:`install_kek` does, so ``key_passphrase`` resolves to
+    ``None`` on the next read.
+    """
+    monkeypatch.delenv(KEK_POINTER_SETTING, raising=False)
+    monkeypatch.delenv(pointer, raising=False)
+    drop_cached_settings(monkeypatch)
+
+
 @contextmanager
 def deployment_kek(monkeypatch: Any, name: str = TEST_KEK_VARIABLE) -> Iterator[None]:
     """Configure the one deployment-wide KEK for the duration of a test.
 
     Minting REFUSES without it — there is no plaintext fallback — so every
-    suite that provisions a key through production needs this. ``key_passphrase``
-    is resolved from the environment on every use
-    (``SigningSettings.secret_from_env``, deliberately uncached), but the
-    ``Settings`` object carrying ``key_passphrase_env`` is a process global, so the
-    cached settings are dropped too and the next ``get_settings()`` rebuilds off the
-    environment set above.
-
-    ``raising`` is left at its default: this attribute is named as a STRING, so a
-    rename in ``src.core.config`` is invisible to every checker, and a tolerant
-    setattr here would leave the cache undropped and this helper silently doing
-    nothing. That is exactly how the pre-merge spelling (``_config``) survived the
-    rename to ``_settings``.
+    suite that provisions a key through production needs this. The changes are
+    :func:`install_kek`'s, undone by the test's *monkeypatch* at teardown.
     """
-    monkeypatch.setenv("ADCP_SIGNING_KEY_PASSPHRASE_ENV", name)
-    monkeypatch.setenv(name, TEST_KEK_PASSPHRASE.decode())
-    monkeypatch.setattr("src.core.config._settings", None)
+    install_kek(monkeypatch, name, TEST_KEK_PASSPHRASE.decode())
     yield
+
+
+#: docker-compose.e2e.yml's app service, whose environment names the ONE KEK the live
+#: server container holds.
+_STACK_SERVICE = "adcp-server"
+
+
+def hold_stack_kek(guard: Any) -> bytes:
+    """Make this process hold the KEK docker-compose.e2e.yml gives the live server; return it.
+
+    In-process transports resolve a key in THIS process, the e2e ones in the live server
+    container, which only ever holds compose's value. With both holding the same KEK, a
+    key encrypted under it opens on every transport, and one encrypted under anything
+    else opens on none. The value is read out of compose rather than written here, so the
+    two cannot drift (salesagent-dn4i).
+
+    The changes are :func:`install_kek`'s, made through a ``MonkeyPatch`` of this env's
+    own whose undo is registered with *guard* (``BaseTestEnv._guard``) before anything
+    is changed, so they are undone on both release paths.
+    """
+    from pathlib import Path
+
+    import pytest
+    import yaml
+
+    compose_path = Path(__file__).resolve().parents[2] / "docker-compose.e2e.yml"
+    service_env = yaml.safe_load(compose_path.read_text(encoding="utf-8"))["services"][_STACK_SERVICE]["environment"]
+    kek_pointer = service_env[KEK_POINTER_SETTING]
+    kek_value = str(service_env[kek_pointer])
+
+    monkeypatch = pytest.MonkeyPatch()
+    guard("patch:signing_kek", monkeypatch.undo)
+    install_kek(monkeypatch, kek_pointer, kek_value)
+    return kek_value.encode()
 
 
 @contextmanager
@@ -335,7 +460,7 @@ def inbound_verifier_disabled(monkeypatch: Any) -> Iterator[None]:
     must sign instead.
     """
     monkeypatch.setenv("ADCP_SIGNING_VERIFIER_ENABLED", "false")
-    monkeypatch.setattr("src.core.config._settings", None)
+    drop_cached_settings(monkeypatch)
     with verifier_disabled():
         yield
 
@@ -657,7 +782,7 @@ async def walk_discovery_to_jwks(client: Any, identity: dict[str, Any]) -> tuple
 
 
 def json_seeded_client_factory(body: dict[str, Any]):
-    """An ``httpx.AsyncClient`` factory that answers EVERY request with *body*.
+    """An ``httpx.AsyncClient`` factory that serves *body* for EVERY request.
 
     The SDK resolvers take a ``_client_factory``/``factory`` seam and use the
     result as an async context manager, so a ``MockTransport`` client is a drop-in
@@ -668,11 +793,36 @@ def json_seeded_client_factory(body: dict[str, Any]):
 
     One implementation for both the integration and e2e sides: these were
     byte-identical closures in two files (salesagent-og9k.10).
+
+    A POST is answered over MCP rather than with the bare document. The two
+    resolvers this seeds read their hop differently: ``BrandJsonAuthorizationResolver``
+    fetches brand.json with a ``GET``, while ``async_resolve_agent``'s hop 1 opens
+    an MCP ``ClientSession`` and calls ``get_adcp_capabilities`` (AdCP 3.1.1
+    ``L1/security.mdx``:1142 — the declared transport, never a raw ``GET``). Handing
+    the capabilities document straight back to the JSON-RPC parser fails it with
+    ``Failed to parse JSON response`` and the walk reports
+    ``capabilities_unreachable`` — a transport verdict for a seed that arrived
+    intact. ``mcp_capabilities_post`` answers the handshake and wraps *body* as the
+    tool result; the GET branch is unchanged, so the brand.json seam is untouched.
     """
     import httpx
 
+    # Backwards from the usual direction, deliberately: the other caller of this
+    # framing is the ``counterparty-origin`` compose service, which runs on a bare
+    # python image and CANNOT import ``tests.helpers``. So the shared code lives on
+    # the stdlib-only side of that wall and this side reaches across.
+    from tests.e2e._stdlib_json_http import mcp_capabilities_post
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, json=body)
+        status, payload = mcp_capabilities_post(request.content, {"get_adcp_capabilities": body})
+        if payload is None:
+            return httpx.Response(status)
+        return httpx.Response(status, json=payload)
+
     def factory(_url: str) -> httpx.AsyncClient:
-        return httpx.AsyncClient(transport=httpx.MockTransport(lambda _request: httpx.Response(200, json=body)))
+        return httpx.AsyncClient(transport=httpx.MockTransport(respond))
 
     return factory
 
@@ -739,10 +889,10 @@ def counterparty_key(
     run the REAL verifier against real keys without a live counterparty — nothing
     about the outcome is faked.
 
-    Built via ``build_registry_resolution`` (#1291 B4) — the SAME production
-    constructor the configured counterparty registry uses — rather than a
-    second inline ``AgentResolution(...)`` here, so this fixture and the
-    registry fallback can never drift into two different resolution shapes.
+    Built via ``build_pinned_resolution`` — the SAME production constructor a
+    test counterparty's accepted JWKS uses — rather than a second inline
+    ``AgentResolution(...)`` here, so this fixture and the pinned path can never
+    drift into two different resolution shapes.
 
     A resolution seeded here lands in the SAME ``AGENT_RESOLUTION_CACHE`` a real
     brand.json walk populates, so ``_resolution_for`` tags it ``source="walk"``
@@ -757,27 +907,11 @@ def counterparty_key(
     resolution refuses to do — a helper that pokes a cache nothing reads makes every
     caller LOOK like it configured Tier 3 while configuring nothing.
     """
-    from src.core.signing.verifier import AGENT_RESOLUTION_CACHE, build_registry_resolution
+    from src.core.signing.verifier import AGENT_RESOLUTION_CACHE, build_pinned_resolution
 
-    resolution = build_registry_resolution({"agent_url": agent_url, "jwks": jwks})
+    resolution = build_pinned_resolution(agent_url, jwks)
     with seeded_cache_entry(AGENT_RESOLUTION_CACHE, agent_url, resolution):
         yield
-
-
-def registry_entry(
-    jwks: dict[str, Any],
-    *,
-    agent_url: str = REGISTRY_AGENT_URL,
-) -> dict[str, Any]:
-    """One entry of the configured counterparty registry (#1291 B4).
-
-    The same two values :func:`counterparty_key` seeds into the cache, because the
-    registry's whole job is to produce the SAME ``AgentResolution`` shape from config
-    instead of from the brand.json walk. Keeping one vocabulary for both is what lets
-    a test swap the resolution SOURCE while changing nothing else — and what makes it
-    visible if the two shapes ever drift apart.
-    """
-    return {"agent_url": agent_url, "jwks": jwks}
 
 
 @contextmanager
@@ -834,7 +968,7 @@ VERIFIER_RESULT = "__verifier_result__"
 #: (``adcp/signing/verifier.py`` :197/:203/:213/:390 at step 1, :245/:251/:407/:414 at
 #: step 2, :230 at 5, :317 at 6, :325 at 8), and the whole malformed-signature rule
 #: turns on step 1 versus the rest. A test that reads only
-#: ``samples_with(FAILED_METRIC, code=...)`` therefore cannot tell the step-1 pre-check
+#: ``tests.helpers.metrics.samples_with(FAILED_METRIC, code=...)`` therefore cannot tell the step-1 pre-check
 #: family from a step-2 checklist failure on a well-formed header, and a row claiming
 #: to grade one of them would silently be graded by the other.
 VERIFIER_ERROR = "__verifier_error__"
@@ -964,8 +1098,8 @@ _SCRAPED_UNESCAPES = (("\\\\", "\\"), ('\\"', '"'), ("\\n", "\n"))
 def scraped_counter_samples(text: str, sample_name: str, **labels: str) -> dict[tuple[tuple[str, str], ...], float]:
     """Samples named *sample_name* in SCRAPED Prometheus text, filtered to a label superset.
 
-    The cross-container analogue of :func:`samples_with`, and deliberately NOT folded
-    into it. :func:`counter_samples` collects ``prometheus_client.REGISTRY`` inside THIS
+    The cross-container analogue of :func:`tests.helpers.metrics.samples_with`, and deliberately NOT folded
+    into it. :func:`tests.helpers.metrics.counter_samples` collects ``prometheus_client.REGISTRY`` inside THIS
     process; this parses the ``text/plain`` exposition a test scraped over TLS from
     another container's ``GET /metrics``. Same vocabulary, genuinely different operation
     — the CLAUDE.md DRY carve-out — and an e2e module cannot reach the in-process
@@ -976,7 +1110,7 @@ def scraped_counter_samples(text: str, sample_name: str, **labels: str) -> dict[
     ``# HELP``/``# TYPE`` lines reports a delta of zero, which looks exactly like "the
     mechanism did not run" — the failure this whole grading exists to tell apart.
 
-    Returns the same shape as :func:`counter_samples` (label tuple -> value) so a caller
+    Returns the same shape as :func:`tests.helpers.metrics.counter_samples` (label tuple -> value) so a caller
     can sum, compare or diff two scrape windows without learning a second vocabulary.
     """
     wanted = labels.items()
@@ -1092,52 +1226,6 @@ def _unescape_label_value(value: str) -> str:
     for escaped, literal in _SCRAPED_UNESCAPES:
         value = value.replace(escaped, literal)
     return value
-
-
-def counter_samples(sample_name: str) -> dict[tuple[tuple[str, str], ...], float]:
-    """All Prometheus samples named *sample_name*, keyed by their label set."""
-    from prometheus_client import REGISTRY
-
-    out: dict[tuple[tuple[str, str], ...], float] = {}
-    for family in REGISTRY.collect():
-        for sample in family.samples:
-            if sample.name == sample_name:
-                out[tuple(sorted(sample.labels.items()))] = sample.value
-    return out
-
-
-@contextmanager
-def assert_counter_delta(metric: str, expected: int, *, why: str = "") -> Iterator[None]:
-    """Assert *metric* moved by exactly *expected* across the block.
-
-    The before/after counter-delta idiom was open-coded at six sites across three
-    signing test modules, each re-deriving the same two reads and the same
-    message (salesagent-z6nr.40's DRY finding). One helper so a seventh cannot
-    drift: the reads are always the same distance apart, and the failure message
-    always names the metric and both values.
-
-    ``expected=0`` is a first-class case, not a degenerate one — "production did
-    NOT count this" is exactly as much of an observable as "it counted once", and
-    is what distinguishes a mechanism that declined to engage from one that never
-    ran.
-    """
-    before = counter_total(metric)
-    yield
-    after = counter_total(metric)
-    detail = f" {why}" if why else ""
-    assert after == before + expected, (
-        f"{metric} must move by {expected} across this block; it went {before} -> {after}.{detail}"
-    )
-
-
-def counter_total(sample_name: str) -> float:
-    return sum(counter_samples(sample_name).values())
-
-
-def samples_with(sample_name: str, **labels: str) -> dict[tuple[tuple[str, str], ...], float]:
-    """Samples of *sample_name* whose labels are a superset of *labels*."""
-    wanted = labels.items()
-    return {key: value for key, value in counter_samples(sample_name).items() if wanted <= dict(key).items()}
 
 
 # ---------------------------------------------------------------------------
@@ -1273,10 +1361,61 @@ MALFORMED_SIGNATURE_HEADERS = {
 #:
 #: Collapsing the two would make the (code, step) predicate lane .1 turns on
 #: unrepresentable from a scenario.
-SIGNATURE_REALIZATIONS: tuple[Any, ...] = (False, True, "malformed", "tampered")
+#:
+#: * ``"unknown_key"`` — a real signature over the exact bytes sent, under a ``keyid`` the
+#:   counterparty's trust root does not publish, so the verifier answers
+#:   ``request_signature_key_unknown`` at its key lookup;
+#: * ``"wrong_key"`` — a signature over the exact bytes sent, under the published ``keyid``, by a
+#:   private key other than the published one: ``request_signature_invalid``.
+#:
+#: ``"extra_label"`` is a CORRECT signature with one more label in front of it: the
+#: ``True`` realization, then :func:`prepend_unverified_label`. security.mdx L1209 makes
+#: the verifier process exactly one label and ignore the rest, so the extra label must
+#: change nothing — including which counterparty the keyid selects.
+SIGNATURE_REALIZATIONS: tuple[Any, ...] = (
+    False,
+    True,
+    "malformed",
+    "tampered",
+    "unknown_key",
+    "wrong_key",
+    "extra_label",
+)
 
 #: The type every seam that carries a realization is annotated with.
-SignatureRealization = bool | Literal["malformed", "tampered"]
+SignatureRealization = bool | Literal["malformed", "tampered", "unknown_key", "wrong_key", "extra_label"]
+
+#: The keyid of the label :func:`prepend_unverified_label` adds. No Given onboards it and
+#: no JWKS publishes it, so a verifier that took the counterparty from this label would
+#: resolve no key.
+UNONBOARDED_KID = "unonboarded-request-signing-key"
+
+
+def prepend_unverified_label(headers: dict[str, str]) -> dict[str, str]:
+    """*headers* with a second label, ``sig2``, ahead of ``sig1`` in both signature headers.
+
+    Shaped after ``positive/004-multiple-signature-labels``: its own ``created``,
+    ``expires``, nonce, ``alg`` and ``tag``, and a well-formed ``sf-binary`` signature that
+    verifies nothing. Its keyid is :data:`UNONBOARDED_KID`. It goes FIRST, so a verifier
+    reading the first label in header order reads this one; the label the checklist
+    verifies is still ``sig1``, unchanged.
+    """
+    from uuid import uuid4
+
+    from adcp.signing import DEFAULT_TAG
+
+    signature_input = next(name for name in headers if name.lower() == "signature-input")
+    signature = next(name for name in headers if name.lower() == "signature")
+    created = int(time.time())
+    label = (
+        f'sig2=("@method" "@target-uri");created={created};expires={created + 300};'
+        f'nonce="{uuid4().hex}";keyid="{UNONBOARDED_KID}";alg="ed25519";tag="{DEFAULT_TAG}"'
+    )
+    return {
+        **headers,
+        signature_input: f"{label}, {headers[signature_input]}",
+        signature: f"sig2=:{'A' * 88}:, {headers[signature]}",
+    }
 
 
 def realization(signed: Any) -> SignatureRealization:
@@ -1295,13 +1434,20 @@ def realization(signed: Any) -> SignatureRealization:
     ``True``/``False`` but are not realizations, and a caller that produced an int
     where a realization belongs has a bug worth surfacing.
     """
-    if signed is True or signed is False or signed in ("malformed", "tampered"):
+    if (
+        signed is True
+        or signed is False
+        or signed in ("malformed", "tampered", "unknown_key", "wrong_key", "extra_label")
+    ):
         return signed
     raise ValueError(
         f"signed={signed!r} is not a signature realization. Pass one of "
         f"{SIGNATURE_REALIZATIONS!r}: False (no signature headers), True (a real signature over "
         "the exact bytes sent), 'malformed' (unparseable headers — a step-1 pre-check failure), "
-        "or 'tampered' (a real signature over a different body — a checklist digest mismatch). "
+        "'tampered' (a real signature over a different body — a checklist digest mismatch), "
+        "'unknown_key' (a real signature under a keyid nobody publishes), "
+        "'wrong_key' (a signature its published key does not verify), "
+        "or 'extra_label' (a real signature with an unverified label ahead of it). "
         "Refusing rather than falling through to a correct signature, which would make a "
         "scenario grading a refusal pass on an acceptance."
     )
@@ -1345,12 +1491,57 @@ def tampered_signing_body(raw: bytes) -> bytes:
     return raw + b" "
 
 
-def request_headers(token: str | None, extra: dict[str, str] | None = None) -> dict[str, str]:
-    """Wire headers: tenant hint + optional bearer + whatever the test adds."""
-    headers = credential_headers(token=token, tenant=SIGNING_TENANT_ID)
+def request_headers(
+    token: str | None,
+    extra: dict[str, str] | None = None,
+    *,
+    origin: str = WIRE_ORIGIN,
+    tenant_header: str | None = None,
+) -> dict[str, str]:
+    """Wire headers: the ``Host`` of *origin* + optional bearer + whatever the test adds.
+
+    The ``Host`` is *origin*'s authority because that is what names the tenant: a signed
+    request is routed by its ``Host`` alone, and an unsigned one sent beside it must differ
+    from it by the signature and nothing else. *tenant_header* adds ``x-adcp-tenant`` beside
+    that ``Host``, for the one case that grades the header: a signed request whose ``Host``
+    names no tenant and whose header does.
+    """
+    import httpx
+
+    headers = credential_headers(
+        token=token,
+        host=httpx.URL(origin).netloc.decode(),
+        tenant=tenant_header,
+        host_resolves_nothing=tenant_header is not None,
+    )
     if extra:
         headers.update(extra)
     return headers
+
+
+def buyer_signing_profile_version() -> str:
+    """The signing profile version every test-side signer sends.
+
+    DERIVED from the pin, never declared — the same rule production follows in
+    ``src.core.signing.algorithms.request_signing_profile``, which is where the seller's
+    own two halves read it (the signer held this expression inline until
+    ``salesagent-8qela.1`` moved it, because the verifier was not reading it at all).
+    Deliberately a SECOND function and not a call into that one: this is the BUYER's
+    choice of profile, and a test-side signer has to be able to sign under a profile the
+    seller does not speak. adcp 9 made ``signing_profile_version`` a
+    required keyword of ``sign_request``, and the SDK helper's own docstring says a
+    caller "must derive this from trusted endpoint configuration, never an unbound
+    request-body field". ``get_adcp_spec_version()`` is the installed wheel reporting
+    the version it implements, so it moves on its own at the next pin bump; a literal
+    here would quietly sign under a stale profile instead.
+
+    One function rather than the expression at each call site: the buyer signer in
+    this module and the replay-store integration test both need it, and a second
+    copy is a second thing to forget at the next bump.
+    """
+    from adcp.signing import signing_profile_for_adcp_version
+
+    return signing_profile_for_adcp_version(get_adcp_spec_version())
 
 
 def sign_wire_request(
@@ -1374,6 +1565,7 @@ def sign_wire_request(
         key_id=key_id,
         alg="ed25519",
         cover_content_digest=True,
+        signing_profile_version=buyer_signing_profile_version(),
     )
     return signed.as_dict()
 
@@ -1388,10 +1580,11 @@ def signed_headers(
     extra: dict[str, str] | None = None,
     key_id: str = COUNTERPARTY_KID,
     origin: str = WIRE_ORIGIN,
+    tenant_header: str | None = None,
 ) -> dict[str, str]:
     """The full header set for one signed request to *path* at *origin*.
 
-    Merges the wire headers a signed request carries anyway (tenant hint, bearer,
+    Merges the wire headers a signed request carries anyway (the ``Host``, bearer,
     whatever the case needs) with the signature over exactly those headers and *body*
     — the ordering the signature depends on, since the base covers ``content-digest``
     and the headers the signer chose to sign. Every signing suite built this merge by
@@ -1413,8 +1606,12 @@ def signed_headers(
     Widened here rather than by inlining :func:`sign_wire_request` at the e2e call site
     for the reason this function's own docstring gives: a second copy of the merge that
     signs a slightly different URL looks like a verifier bug.
+
+    The ``Host`` sent is *origin*'s authority (:func:`request_headers`), so the request
+    names the tenant served at *origin* and the ``@authority`` the capture reads is the one
+    signed. *tenant_header* is :func:`request_headers`'.
     """
-    base = request_headers(token, extra)
+    base = request_headers(token, extra, origin=origin, tenant_header=tenant_header)
     return {
         **base,
         **sign_wire_request(
@@ -1532,7 +1729,7 @@ def verify_as_conformant_receiver(signed: CapturedWebhook, jwks: dict[str, Any])
     holds no production import.
     """
     from adcp.signing.constants import ADCP_USE_REQUEST, ADCP_USE_WEBHOOK
-    from adcp.signing.errors import REQUEST_SIGNATURE_KEY_PURPOSE_INVALID, SignatureVerificationError
+    from adcp.signing.errors import SignatureVerificationError
     from adcp.signing.jwks import StaticJwksResolver
     from adcp.signing.verifier import VerifierCapability, VerifyOptions, verify_request_signature
     from adcp.signing.webhook_signer import WEBHOOK_TAG as _TAG
@@ -1541,12 +1738,27 @@ def verify_as_conformant_receiver(signed: CapturedWebhook, jwks: dict[str, Any])
     headers = dict(signed.headers)
     _precheck_webhook_has_required_components(headers)
 
-    # FIXME(#1291): the retry below exists only because adcp-client-python's webhook
-    # verifier pins expected_adcp_use to the deprecated "webhook-signing" value and
-    # gives no way to widen it (WebhookVerifyOptions has no expected_adcp_use field).
-    # Delete this retry and call verify_webhook_signature directly once
-    # https://github.com/adcontextprotocol/adcp-client-python/issues/1018 lands.
-    def _attempt(expected_adcp_use: str) -> Any:
+    # The accept-SET, stated once, in one attempt. This was a two-attempt retry --
+    # ``request-signing`` first, then ``webhook-signing`` on an ``adcp_use`` refusal --
+    # because adcp-client-python#1018 pinned the webhook verifier's expected purpose to
+    # the deprecated value alone and ``VerifyOptions`` exposed no way to widen it. #1018
+    # landed (CLOSED 2026-08-16) and ``VerifyOptions`` now carries
+    # ``accepted_adcp_uses``, so the spec's set is expressible directly: step 8 (:1478)
+    # and the taxonomy row (:1560) both make the accept-set exactly
+    # ``{request-signing, webhook-signing}``, which is now what we hand the verifier
+    # instead of simulating it by trying one value and then the other.
+    #
+    # STILL the request verifier, NOT ``verify_webhook_signature``, and that is a
+    # deliberate hold rather than leftover scaffolding. That route forces
+    # ``signing_profile_version="3.1"`` ("the rc.4 webhook-v1 corpus retains legacy
+    # Base64URL signatures"), while this seller derives its signing profile from the pin
+    # (``request_signer`` -> ``signing_profile_for_adcp_version``), which is 3.2 at the
+    # current pin. Whether those two can meet is unsettled -- forcing 3.1 here broke
+    # ``test_emitted_challenge_verifies_against_the_published_jwks`` in a module run and
+    # not in isolation, so the result is order-dependent and the question is open, not
+    # answered. Switching routes on an unproven profile change would trade a verified
+    # call for an unverified one.
+    try:
         return verify_request_signature(
             method="POST",
             url=signed.url,
@@ -1564,19 +1776,14 @@ def verify_as_conformant_receiver(signed: CapturedWebhook, jwks: dict[str, Any])
                 # test's, not production's.
                 jwks_resolver=StaticJwksResolver(jwks),
                 expected_tag=_TAG,
-                expected_adcp_use=expected_adcp_use,
+                accepted_adcp_uses=frozenset({ADCP_USE_REQUEST, ADCP_USE_WEBHOOK}),
             ),
         )
-
-    try:
-        return _attempt(ADCP_USE_REQUEST)
     except SignatureVerificationError as exc:
-        if exc.code != REQUEST_SIGNATURE_KEY_PURPOSE_INVALID or "adcp_use" not in str(exc):
-            raise _retag_to_webhook(exc) from exc
-        try:
-            return _attempt(ADCP_USE_WEBHOOK)
-        except SignatureVerificationError as retried:
-            raise _retag_to_webhook(retried) from retried
+        # The webhook taxonomy, not the request one. Calling the request verifier means
+        # refusals arrive as ``request_signature_*``; a conformant webhook receiver
+        # reports ``webhook_signature_*``, which is what the callers grade.
+        raise _retag_to_webhook(exc) from exc
 
 
 def just_after_provisioning() -> datetime:

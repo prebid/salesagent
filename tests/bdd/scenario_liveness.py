@@ -65,6 +65,20 @@ from pytest_bdd.exceptions import StepDefinitionNotFoundError
 from pytest_bdd.scenario import get_step_function
 
 from scripts.audit import storyboard_spec
+from scripts.ci import shard_split
+from tests._collection_manifest import (
+    IncompleteLivenessRun,
+    merge_record,
+    merged_records,
+    producer_scope,
+    read_artifacts,
+    relative_target,
+    required_dir,
+    scope_fingerprint,
+    write_artifact,
+)
+from tests.harness.transport import BDD_IN_PROCESS_TRANSPORTS
+from tests.helpers.bdd_transport import transport_of
 from tests.helpers.ledger import load_ledger_nodeids
 from tests.helpers.marker_names import derive_marker_names
 
@@ -96,7 +110,7 @@ class Observation:
 
     transport: str
     nodeid: str
-    outcome: str  # "passed" | "failed" | "xfailed"
+    outcome: str  # "passed" | "failed" | "xfailed" | "skipped"
     reason: str | None
     reason_category: str  # "live" | "no_steps_bound" | "harness_not_wired" | "ledgered"
     #: MEASURED: at least one step body of this (scenario, transport) run began
@@ -106,6 +120,11 @@ class Observation:
     #: False, whatever its reason string says. This is the structural fact
     #: ``harness_wired`` is derived from; the reason string is metadata.
     steps_executed: bool = False
+    #: For an ``xfailed`` outcome: whether an XPASS would fail the run. True only
+    #: when an ``xfail`` marker with ``strict`` (or the ``xfail_strict`` ini default)
+    #: produced it; an imperative ``pytest.xfail()`` or a conftest auto-xfail cannot
+    #: XPASS, so it records False. None for every other outcome.
+    strict: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -115,6 +134,7 @@ class Observation:
             "reason": self.reason,
             "reason_category": self.reason_category,
             "steps_executed": self.steps_executed,
+            "strict": self.strict,
         }
 
 
@@ -214,6 +234,10 @@ _WORKEROUTPUT_KEY = "bdd_scenario_liveness"
 #: worker's shard plus the controller's own (empty under xdist) records.
 _SHARDS: dict[str, dict[str, Any]] = {}
 
+#: Every xdist worker the controller saw shut down, and the subset that shipped
+#: its records. A worker in the first set and not the second lost its scenarios.
+_WORKERS_SEEN: set[str] = set()
+_WORKERS_REPORTED: set[str] = set()
 #: Node ids whose run got at least one step body executed. Written by
 #: ``pytest_bdd_before_step_call``; read once when the observation is built.
 #: A set of ids rather than a counter: the question is whether ANY step ran.
@@ -221,11 +245,8 @@ _STEPS_RAN: set[str] = set()
 
 
 def _scenario_identifier(scenario: Scenario, feature: Feature) -> str | None:
-    """The scenario's ``T-*`` identity tag, matching ``storyboard_spec``'s ``_IDENT_TAG_RE``."""
-    for tag in scenario.tags | feature.tags:
-        if tag.startswith("T-"):
-            return tag
-    return None
+    """The scenario's ``T-*`` identity tag, by ``storyboard_spec.identity_tag``."""
+    return storyboard_spec.identity_tag(sorted(scenario.tags | feature.tags))
 
 
 def _classify_reason(reason: str | None) -> str:
@@ -267,12 +288,20 @@ def _classify_exception(excinfo: Any) -> str | None:
 
 
 def _transport_name(item: pytest.Item) -> str:
-    """Best-effort transport label from the parametrized nodeid, e.g. ``mcp``."""
-    nodeid = item.nodeid
-    if "[" not in nodeid:
-        return "default"
-    param = nodeid.rsplit("[", 1)[-1].rstrip("]")
-    return param.split("-", 1)[0] if param else "default"
+    """The transport label for *item*, e.g. ``mcp``, or ``default`` when it has none.
+
+    DELEGATES rather than derives. This used to split the nodeid on its LAST bracket,
+    which made any parametrize value containing ``[`` -- an IPv6 URL, a JSON payload, an
+    array -- the transport: ``[rest-https://[fc00::1]/hook]`` recorded
+    ``fc00::1]/hook``. 433 of 6095 observations in one full run, 94 distinct phantom
+    values, and it failed quietly with a plausible string (salesagent-8qela.159).
+    The anchored derivation already existed in ``tests/bdd/conftest.py``; this file could
+    not reach it, because importing that conftest pulls 2098 modules at plugin-load time,
+    so it grew a copy and the copy drifted. The derivation now lives in
+    ``tests/helpers/bdd_transport.py``, which imports stdlib only and which both sides
+    share -- so there is nowhere for a third copy to be needed.
+    """
+    return transport_of(item.nodeid) or "default"
 
 
 def pytest_bdd_before_scenario(request: FixtureRequest, feature: Feature, scenario: Scenario) -> None:
@@ -372,7 +401,13 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo) -> Any:
     # direction that inflates measured coverage.
     typed = _classify_exception(call.excinfo)
     category = typed if typed is not None else _classify_reason(reason)
-    outcome_name = "passed" if report.passed else ("xfailed" if reason is not None else "failed")
+    # A call-phase ``pytest.skip()`` is a skip, not a failure (it used to record "failed").
+    if report.passed:
+        outcome_name = "passed"
+    elif reason is not None:
+        outcome_name = "xfailed"
+    else:
+        outcome_name = "skipped" if report.skipped else "failed"
     record.record_observation(
         Observation(
             transport=_transport_name(item),
@@ -381,8 +416,17 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo) -> Any:
             reason=reason,
             reason_category=category,
             steps_executed=item.nodeid in _STEPS_RAN,
+            strict=_xfail_strict(item) if outcome_name == "xfailed" else None,
         )
     )
+
+
+def _xfail_strict(item: pytest.Item) -> bool:
+    """Whether *item*'s xfail marker is strict; False when no marker produced the xfail."""
+    marker = item.get_closest_marker("xfail")
+    if marker is None:
+        return False
+    return bool(marker.kwargs.get("strict", item.config.getini("xfail_strict")))
 
 
 def artifact_path() -> Path:
@@ -399,52 +443,12 @@ def _is_xdist_worker(config: pytest.Config) -> bool:
     return hasattr(config, "workeroutput")
 
 
-def _merge_record(into: dict[str, Any], other: dict[str, Any]) -> dict[str, Any]:
-    """Merge one scenario's shard into another. The rule is stated, not implied.
-
-    ``record_observation``'s precedence is NOT associative across shards, so each
-    field's combine is named explicitly:
-
-    * ``observations``  — concatenated; every transport a shard saw is real.
-    * ``steps_bound``   — AND. One shard finding an unbound step is decisive.
-    * ``unbound_steps`` — union, order-stable.
-    * ``ledgered``      — OR. Ledgered anywhere is ledgered.
-    * ``harness_wired`` — tri-state with False DOMINANT: an observed
-      not-wired beats a live/ledgered observation elsewhere, and ``None``
-      (unknown) survives only if no shard ever resolved it.
-    * ``tags`` / ``marker_names`` — union; they are properties of the scenario,
-      identical on every shard that saw it.
-
-    Shards cross the process boundary as DICTS (decision 4): execnet ships basic
-    types only, so dataclasses cannot travel and must not be reconstructed here.
-    """
-    merged = dict(into)
-    merged["observations"] = list(into.get("observations", [])) + list(other.get("observations", []))
-    merged["steps_bound"] = bool(into.get("steps_bound", True)) and bool(other.get("steps_bound", True))
-    seen_steps = list(into.get("unbound_steps", []))
-    for step in other.get("unbound_steps", []):
-        if step not in seen_steps:
-            seen_steps.append(step)
-    merged["unbound_steps"] = seen_steps
-    merged["ledgered"] = bool(into.get("ledgered", False)) or bool(other.get("ledgered", False))
-    wired_values = [into.get("harness_wired"), other.get("harness_wired")]
-    if False in wired_values:
-        merged["harness_wired"] = False
-    elif True in wired_values:
-        merged["harness_wired"] = True
-    else:
-        merged["harness_wired"] = None
-    for key in ("tags", "marker_names"):
-        merged[key] = sorted(set(into.get(key, [])) | set(other.get(key, [])))
-    return merged
-
-
 def _merge_shard(shard: list[dict[str, Any]]) -> None:
     """Fold one worker's records into the controller's ``_SHARDS``."""
     for record in shard:
         scenario_id = record["scenario_id"]
         existing = _SHARDS.get(scenario_id)
-        _SHARDS[scenario_id] = record if existing is None else _merge_record(existing, record)
+        _SHARDS[scenario_id] = record if existing is None else merge_record(existing, record)
 
 
 def pytest_testnodedown(node: Any, error: Any) -> None:
@@ -453,10 +457,65 @@ def pytest_testnodedown(node: Any, error: Any) -> None:
     xdist calls this for every node BEFORE the controller's ``runtestloop``
     returns — i.e. before the controller's own ``pytest_sessionfinish`` — so the
     merged artifact below is complete. This is the pattern pytest-cov uses.
+
+    A worker that ships nothing is RECORDED, not skipped. This hook used to read
+    ``if workeroutput and key in workeroutput`` and do nothing otherwise, so a
+    worker that died took its scenarios with it and the controller published a
+    file that looked whole. Nothing downstream could tell: the run scope is
+    written from the controller's own session, so it describes the full target
+    list either way.
+
+    Losing records is therefore not detected here — it is made unrepresentable.
+    The file names every worker that failed to report, and ``load_run`` refuses
+    a file that names any.
     """
+    worker_id = getattr(getattr(node, "gateway", None), "id", None) or repr(node)
+    _WORKERS_SEEN.add(worker_id)
+
     workeroutput = getattr(node, "workeroutput", None)
     if workeroutput and _WORKEROUTPUT_KEY in workeroutput:
         _merge_shard(workeroutput[_WORKEROUTPUT_KEY])
+        _WORKERS_REPORTED.add(worker_id)
+
+
+#: The transport names an observation records for the in-process transports.
+_IN_PROCESS_NAMES = frozenset(t.value for t in BDD_IN_PROCESS_TRANSPORTS)
+
+#: Where the per-session files live. Named by the runner so the directory is
+#: PER RUN, exactly as `PYTEST_COLLECTION_MANIFEST` is: `artifact_path()` points
+#: at a stable top-level file, so deriving the directory from it alone leaves
+#: yesterday's sessions sitting beside today's, where they satisfy the coverage
+#: check and get merged into the measurement. One resolver, used by the writer
+#: and by every reader, so the two cannot disagree about which run is being read. Unset
+#: means no per-session copy: no reader can use one, since `sessions_dir` refuses to guess.
+SESSIONS_ENV_VAR = "BDD_LIVENESS_SESSIONS"
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def sessions_dir() -> Path:
+    """Where a READER finds this run's sessions. Refuses to guess.
+
+    A reader that falls back silently grades whatever previous runs left there, which is
+    how this went unnoticed once already: `BDD_LIVENESS_SESSIONS` was absent from
+    docker-compose's curated env block, the resolver fell back, and run innet_020926_1010
+    read a shared directory while appearing to honour a per-run one.
+
+    Mirrors `tests/_collection_manifest.manifest_dir()`, which refuses the same
+    way for the same reason.
+    """
+    return required_dir(
+        SESSIONS_ENV_VAR,
+        IncompleteLivenessRun,
+        "there is no way to tell THIS run's liveness sessions from any other run's. "
+        "run_all_tests.sh exports it per run; "
+        "docker-compose.e2e.yml forwards it into the test container.",
+    )
+
+
+def _session_filename(scope: dict[str, Any]) -> str:
+    """A name no two concurrent sessions can share, derived from the scope."""
+    return f"{scope_fingerprint(scope['target'], scope['selection'], scope['markers'])}.json"
 
 
 def _run_scope(session: pytest.Session) -> dict[str, Any]:
@@ -475,14 +534,36 @@ def _run_scope(session: pytest.Session) -> dict[str, Any]:
     true for zero and false for partial. This block makes it true for both:
     ``load_artifact`` refuses an artifact whose own scope says it is not a
     measurement of the suite.
+
+    ``selection`` and ``markers`` record a ``-k``/``-m`` narrowing. A run narrowed BY
+    PATH sets neither: ``pytest tests/bdd/test_uc010_discover_seller_capabilities.py``
+    and a CI shard handed its file list both leave the two expressions empty.
+    ``target`` records that form -- the invocation paths, repo-relative, as
+    ``tests._collection_manifest.relative_target`` derives them -- and
+    ``scripts.ci.shard_split.targets_cover_suite`` judges it against the BDD modules
+    on disk, so no reader holds a ``"tests/bdd"`` literal or a module list that can
+    drift from the tree.
     """
     config = session.config
     return {
+        # The producer, so ``merged_records`` can tell the in-network session from a
+        # stray ``-k`` rerun (``tests._collection_manifest.in_network_session``).
+        **producer_scope(),
         "collected": session.testscollected,
+        # The PATHS this session was invoked with. `selection`/`markers` below
+        # cover a -k/-m narrowing; a SHARD narrows by neither -- it is handed a
+        # file list. Without this a shard's artifact is indistinguishable from a
+        # whole-suite one, which is exactly how the published file came to
+        # describe 9 of 21 modules while claiming to measure the suite.
+        "target": relative_target(config),
         "selection": getattr(config.option, "keyword", "") or "",
         "markers": getattr(config.option, "markexpr", "") or "",
         "deselected": len(getattr(session, "deselected", ()) or ()),
         "workers": len(getattr(config, "workerinput", {})) or _worker_count(config),
+        # Which workers shut down without shipping records. Empty on a healthy
+        # run and on a serial one. A reader refuses a file where this is not
+        # empty, so a lost shard cannot be read as a complete measurement.
+        "workers_missing": sorted(_WORKERS_SEEN - _WORKERS_REPORTED),
         "exitstatus": int(session.exitstatus or 0),
         "testsfailed": int(session.testsfailed or 0),
     }
@@ -519,9 +600,8 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
     # empty file — so the next artifact regeneration silently reports liveness
     # as 0 for every check.
     #
-    # This is not hypothetical. tests/unit/test_architecture_env_route_agreement.py
-    # shells out to `pytest tests/bdd --collect-only` to derive its marker sets,
-    # which means `make quality` destroyed the liveness artifact on every run and
+    # This is not hypothetical. A guard that shelled out to `pytest tests/bdd
+    # --collect-only` to derive its marker sets meant `make quality` destroyed the liveness artifact on every run and
     # the published "graded by a LIVE scenario" figure could not be reproduced by
     # anyone who had run the unit suite since their last BDD run.
     if getattr(config.option, "collectonly", False):
@@ -530,7 +610,68 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
     # Controller (or a serial run): merge this process's own records over any
     # shards received, then write once.
     _merge_shard([_RECORDS[k].to_dict() for k in sorted(_RECORDS)])
-    path = artifact_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
     artifact = {"run": _run_scope(session), "scenarios": [_SHARDS[k] for k in sorted(_SHARDS)]}
-    path.write_text(json.dumps(artifact, indent=2, sort_keys=False) + "\n", encoding="utf-8")
+    body = json.dumps(artifact, indent=2, sort_keys=False) + "\n"
+
+    # A session handed a file list (a shard, or `pytest tests/bdd/test_x.py`) measured part
+    # of the suite, so it stays off the shared path the unit env and the audit scripts read
+    # by name: `load_artifact` refuses that scope, and one narrow run would red the next
+    # gate. Every session writes the per-session copy, which is what `load_run` folds.
+    if shard_split.targets_cover_suite("bdd", artifact["run"]["target"], repo_root=_REPO_ROOT):
+        write_artifact(artifact_path(), body)
+    sessions = os.environ.get(SESSIONS_ENV_VAR)
+    if sessions:
+        write_artifact(Path(sessions) / _session_filename(artifact["run"]), body)
+
+
+def _project_in_process(record: dict[str, Any]) -> dict[str, Any] | None:
+    """One scenario, as the in-process transports alone measured it.
+
+    The record-level fields are DERIVED from observations, so filtering the
+    observations without re-deriving them leaves a record whose summary
+    describes a population its own observation list no longer contains. That is
+    not hypothetical: `ledgered` is set from an e2e_rest nodeid, so the three
+    uc005 scenarios ledgered only on e2e_rest carry `ledgered=True` while every
+    in-process run of them passes.
+
+    Re-derivation replays through `ScenarioLiveness.record_observation`, the
+    single owner of that rule, rather than restating it here.
+    `steps_bound`/`unbound_steps` are carried through instead: they come from
+    `record_unbound`, never from an observation, and an unbound step is unbound
+    on every transport. None when no in-process transport measured the scenario.
+    """
+    replay = ScenarioLiveness(scenario_id=record["scenario_id"], feature=record.get("feature", ""))
+    kept = [o for o in record["observations"] if o.get("transport") in _IN_PROCESS_NAMES]
+    if not kept:
+        return None
+    for obs in kept:
+        replay.record_observation(
+            Observation(
+                nodeid=obs["nodeid"],
+                transport=obs["transport"],
+                outcome=obs["outcome"],
+                reason=obs.get("reason", ""),
+                reason_category=obs["reason_category"],
+                steps_executed=obs.get("steps_executed", False),
+            )
+        )
+    projected = dict(record)
+    projected["observations"] = kept
+    projected["ledgered"] = replay.ledgered
+    projected["harness_wired"] = replay.harness_wired
+    return projected
+
+
+def load_run(directory: str | Path) -> dict[str, Any]:
+    """Every scenario the real run measured, merged across sessions.
+
+    Which sessions are admitted, the refusal of a partial set, and the fold are
+    ``tests._collection_manifest.merged_records`` -- the one owner, shared with the
+    coverage scoreboard. This projects each merged scenario onto the in-process
+    transports: the in-network observations it admits from the filtered ``bdd_e2e``
+    session are dropped here, and the record-level fields re-derived without them. A
+    scenario only that session measured is dropped.
+    """
+    merged = merged_records(read_artifacts(directory), directory, repo_root=_REPO_ROOT)
+    projected = {k: _project_in_process(v) for k, v in merged.items()}
+    return {"scenarios": {k: v for k, v in projected.items() if v is not None}}

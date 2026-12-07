@@ -51,8 +51,6 @@ the cause if either host were ever inlined back into a call site.
 
 from __future__ import annotations
 
-import gzip
-import io
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -67,12 +65,13 @@ from src.core.security.outbound_http import OutboundError
 from tests.factories import TenantFactory, UserFactory
 from tests.harness._base import IntegrationEnv
 from tests.helpers.egress_backoff import fast_backoff
+from tests.helpers.gam_client import gam_report_csv_dump, serve_gam_report, stub_gam_client
 from tests.helpers.local_http_origin import LocalOrigin, OriginResponse
 
 # Reused rather than restated: which escape hatches a case opens is one decision
 # with one home, and the backoff knob that keeps a retry case fast is the seam
 # suite's own helper.
-from tests.integration.gam_oauth_helpers import callback, log_in, start_flow
+from tests.integration.gam_oauth_helpers import callback, log_in, point_google_token_url_at, start_flow
 from tests.integration.property_list_helpers import allow_local_origin
 
 pytestmark = [pytest.mark.integration]
@@ -231,7 +230,9 @@ def _mock_ad_server(origin: LocalOrigin):
             }
         },
     )
-    return MockAdServer(config={}, principal=principal, tenant_id="test_tenant")
+    return MockAdServer(
+        config={}, principal=principal, tenant_id="test_tenant", order_name_template=None, tenant_ai_config=None
+    )
 
 
 def _broadstreet(origin: LocalOrigin):
@@ -255,27 +256,11 @@ _GOOGLE_AUTH_CODE = "4/single-use-authorization-code"
 _GOOGLE_CALLBACK_URI = "https://sales-agent.example/admin/auth/gam/callback"
 
 
-def _point_google_token_url_at(origin: LocalOrigin, monkeypatch) -> None:
-    """Re-point the Google token endpoint at *origin*.
-
-    Monkeypatching the module constant IS the injection point: the service
-    holds Google's endpoint as a typed ``VendorConstant`` (salesagent-tbrk.6),
-    so a test can stand a local origin in for Google without production
-    growing a knob to be configured wrong in a deployment. It is also why the
-    exchange had to leave the Flask view — a literal inside ``gam_callback``
-    had no seam at all.
-    """
-    from src.core.security.egress.destination import VendorConstant
-    from src.services import google_oauth_client
-
-    monkeypatch.setattr(google_oauth_client, "GOOGLE_TOKEN_URL", VendorConstant(url=f"{origin.base_url}/token"))
-
-
 def _exchange_at(origin: LocalOrigin, monkeypatch):
     """Run the real token exchange against *origin* with the constants above."""
     from src.services.google_oauth_client import exchange_authorization_code
 
-    _point_google_token_url_at(origin, monkeypatch)
+    point_google_token_url_at(origin, monkeypatch)
     return exchange_authorization_code(
         _GOOGLE_AUTH_CODE,
         client_id=_GOOGLE_CLIENT_ID,
@@ -453,7 +438,7 @@ def test_mock_ad_server_webhook_does_not_retry_a_failing_origin(local_origin_tls
 def test_gam_report_download_does_not_retry_a_failing_origin(local_origin_tls, monkeypatch):
     """A failed GAM report download costs one hit.
 
-    The GAM SOAP client is a plain fake, not a transport mock: it stands in for
+    The GAM SOAP client is the shared GAM SOAP stand-in, not a transport mock: it stands in for
     the external ad server that hands back a download URL, which is the only
     way this call site can be reached at all. The HTTP that follows is real.
 
@@ -587,8 +572,9 @@ def test_google_token_exchange_does_not_retry_a_retryable_failure(local_origin_t
     assert local_origin_tls.hits == 1
 
 
+@pytest.mark.parametrize("script_root", ["", "/admin"])
 def test_gam_callback_flashes_googles_rejection_on_a_400(
-    local_origin_tls, monkeypatch, admin_client, gam_oauth_configured, bound_factory_session
+    local_origin_tls, monkeypatch, admin_client, gam_oauth_configured, bound_factory_session, script_root
 ):
     """``GET /auth/gam/callback`` turns Google's 400 into the operator's message.
 
@@ -612,15 +598,17 @@ def test_gam_callback_flashes_googles_rejection_on_a_400(
     """
     allow_local_origin(monkeypatch)
     fast_backoff(monkeypatch)
-    _point_google_token_url_at(local_origin_tls, monkeypatch)
+    point_google_token_url_at(local_origin_tls, monkeypatch)
     local_origin_tls.respond_with(400, body=b'{"error": "invalid_grant"}')
     tenant = TenantFactory(tenant_id="gam_oauth_tenant")
-    log_in(admin_client, UserFactory(tenant=tenant))
+    log_in(admin_client, UserFactory(tenant=tenant, role="admin"))
 
-    response = callback(admin_client, start_flow(admin_client, tenant.tenant_id))
+    response = callback(
+        admin_client, start_flow(admin_client, tenant.tenant_id, script_root=script_root), script_root=script_root
+    )
 
     assert response.status_code == 302
-    assert urlsplit(response.headers["Location"]).path == "/tenant/gam_oauth_tenant/settings"
+    assert urlsplit(response.headers["Location"]).path == f"{script_root}/tenant/gam_oauth_tenant/settings"
     with admin_client.session_transaction() as session:
         assert session["_flashes"] == [
             (
@@ -848,10 +836,8 @@ def test_gam_report_download_parses_the_gzipped_csv(local_origin_tls, monkeypatc
     allow_local_origin(monkeypatch)
     monkeypatch.setattr(grs.ReportingConfig, "ALLOWED_DOMAINS", ["127.0.0.1"])
 
-    buffer = io.BytesIO()
-    with gzip.GzipFile(fileobj=buffer, mode="wb") as gz:
-        gz.write(b"Dimension.DATE,Column.AD_SERVER_IMPRESSIONS\n2026-07-29,100\n")
-    local_origin_tls.respond_with(200, body=buffer.getvalue(), content_type="application/octet-stream")
+    body = gam_report_csv_dump([{"Dimension.DATE": "2026-07-29", "Column.AD_SERVER_IMPRESSIONS": 100}])
+    local_origin_tls.respond_with(200, body=body, content_type="application/octet-stream")
 
     service = _gam_reporting_service(local_origin_tls)
     rows = service._run_report({"reportQuery": {}})
@@ -1161,30 +1147,6 @@ def test_an_unauthenticated_xandr_adapter_holds_no_vendor_client(local_origin_tl
 # ---------------------------------------------------------------------------
 
 
-class _FakeReportService:
-    """The four ``ReportService`` methods ``_run_report`` calls, and nothing else."""
-
-    def __init__(self, download_url: str) -> None:
-        self._download_url = download_url
-
-    def runReportJob(self, report_job):  # noqa: N802 - GAM SOAP name
-        return {"id": "report_job_1"}
-
-    def getReportJobStatus(self, report_job_id):  # noqa: N802 - GAM SOAP name
-        return "COMPLETED"
-
-    def getReportDownloadURL(self, report_job_id, export_format):  # noqa: N802 - GAM SOAP name
-        return self._download_url
-
-
-class _FakeGAMClient:
-    def __init__(self, download_url: str) -> None:
-        self._report_service = _FakeReportService(download_url)
-
-    def GetService(self, name):  # noqa: N802 - GAM SDK name
-        return self._report_service
-
-
 def _gam_reporting_service(origin: LocalOrigin):
     """A reporting service whose report downloads land on *origin*.
 
@@ -1193,7 +1155,6 @@ def _gam_reporting_service(origin: LocalOrigin):
     """
     from src.adapters.gam_reporting_service import GAMReportingService
 
-    return GAMReportingService(
-        _FakeGAMClient(f"{origin.base_url}/report.csv.gz"),
-        network_timezone="America/New_York",
-    )
+    client = stub_gam_client()
+    serve_gam_report(client, download_url=f"{origin.base_url}/report.csv.gz")
+    return GAMReportingService(client, network_timezone="America/New_York")

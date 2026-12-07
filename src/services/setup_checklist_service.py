@@ -7,23 +7,32 @@ to help new users understand what they need to do before taking their first orde
 import logging
 import time
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NoReturn
 
 from sqlalchemy import func, select
 
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import (
-    AuthorizedProperty,
     CurrencyLimit,
     GAMInventory,
     Product,
-    PublisherPartner,
     Tenant,
-    TenantAuthConfig,
+)
+from src.core.database.repositories.principal_lookup import count_principals_by_tenant
+from src.core.database.repositories.publisher import (
+    NO_PUBLISHERS,
+    AuthorizedCounts,
+    PublisherRepository,
+    count_authorized_by_tenant,
 )
 from src.core.database.repositories.signing_key import SigningKeyRepository
+from src.core.database.repositories.tenant_counts import count_by_tenant
+from src.core.database.repositories.tenant_lookup import TenantLookupRepository
+from src.core.schemas.advertising_policy import AdvertisingPolicy
 from src.core.signing.posture import KeyBacking, signing_key_backed
+from src.services.ai.config import SellerAIConfig, TenantAIConfig
+from src.services.ai.factory import seller_ai_enabled, tenant_ai_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +95,72 @@ def _custom_domain_task(tenant_id: str, virtual_host: str) -> "SetupTask":
         is_complete=is_custom,
         action_url=f"/tenant/{tenant_id}/settings#account",
         details=(f"Using {virtual_host}" if is_custom else f"Using this deployment's own host ({virtual_host})"),
+    )
+
+
+def _ai_features_task(tenant_id: str, tenant: Tenant) -> "SetupTask":
+    """The optional "AI Features" task: done when the seller's own AI configuration can run.
+
+    ``tenant_ai_enabled`` resolves through ``TenantAIConfig.from_tenant`` (``ai_config``
+    first, the legacy ``gemini_api_key`` column second), the same answer the AI steps act
+    on. Reading the legacy column alone kept this task incomplete for every seller who
+    configured AI under Integrations -> AI Services, which writes ``ai_config`` (#2224).
+
+    No platform fallback: the task asks the seller to configure their own key, and the
+    advertising policy check runs only on it. A keyless row (what the AI Services form
+    stores when the key field is left blank) does not count.
+
+    One function, because the live path and the dashboard's pre-fetched path both build this
+    task and a second copy is how they would come to disagree.
+    """
+    ai_configured = tenant_ai_enabled(tenant, platform_fallback=False)
+    return SetupTask(
+        key="ai_provider_key",
+        name="AI Features",
+        description="Enable AI-assisted product recommendations and creative policy checks",
+        is_complete=ai_configured,
+        action_url=f"/tenant/{tenant_id}/settings#integrations",
+        details=(
+            "AI features enabled" if ai_configured else "Optional: Configure an AI provider API key for AI features"
+        ),
+    )
+
+
+#: The critical task a tenant completes by saving an advertising policy; ``get_products``
+#: refuses with exactly this key until it does (:func:`require_advertising_policy`).
+ADVERTISING_POLICY_TASK = "advertising_policy"
+
+
+def _advertising_policy_task(
+    tenant_id: str, policy: AdvertisingPolicy | None, seller_ai: SellerAIConfig
+) -> "SetupTask":
+    """The critical "Advertising Policy" task: done when the saved policy can be enforced.
+
+    Incomplete while the tenant has saved no policy (``None``), and while the saved policy
+    turns checks on but the seller has no AI configuration of its own that can run them:
+    a check that cannot run is a policy the seller believes is enforced and is not. "Can
+    run" is the ``ai_provider_key`` task's answer (``seller_ai_enabled`` without the
+    platform fallback), the same seller-only rule the check itself runs on. Owner
+    decision, #2694 and #2698.
+
+    Takes the policy and the resolved AI configuration rather than a row, because the
+    dashboard holds the ORM row and ``get_products`` holds a ``TenantContext``: one
+    function, so the two cannot come to disagree.
+    """
+    if policy is None:
+        is_complete, details = False, "No advertising policy saved"
+    elif policy.enabled and not seller_ai_enabled(seller_ai, platform_fallback=False):
+        is_complete, details = False, "Policy checks are on, but no AI provider of your own is configured to run them"
+    else:
+        is_complete = True
+        details = "Briefs are checked against your policy" if policy.enabled else "Briefs are accepted without checks"
+    return SetupTask(
+        key=ADVERTISING_POLICY_TASK,
+        name="Advertising Policy",
+        description="Save an advertising policy: buyers get no products until you do",
+        is_complete=is_complete,
+        action_url=f"/tenant/{tenant_id}/policy",
+        details=details,
     )
 
 
@@ -171,77 +246,20 @@ class SetupChecklistService:
         now_utc = datetime.now(UTC)
 
         with get_db_session() as session:
-            # Bulk fetch all uncached tenants
-            stmt = select(Tenant).where(Tenant.tenant_id.in_(uncached_ids))
-            tenants = {t.tenant_id: t for t in session.scalars(stmt).all()}
+            tenants = TenantLookupRepository(session).find_by_ids(uncached_ids)
 
-            # Bulk count queries for all metrics (only for uncached tenants)
-            # Currency limits per tenant
-            currency_stmt = (
-                select(CurrencyLimit.tenant_id, func.count())
-                .where(CurrencyLimit.tenant_id.in_(uncached_ids))
-                .group_by(CurrencyLimit.tenant_id)
+            # One grouped count per metric, for the uncached tenants only
+            currency_counts = count_by_tenant(session, CurrencyLimit.tenant_id, uncached_ids)
+            budget_limit_counts = count_by_tenant(
+                session,
+                CurrencyLimit.tenant_id,
+                uncached_ids,
+                CurrencyLimit.max_daily_package_spend.isnot(None),
             )
-            currency_counts: dict[str, int] = {  # noqa: C416
-                tid: count for tid, count in session.execute(currency_stmt).all()
-            }
-
-            # Currency limits with budget controls per tenant
-            budget_stmt = (
-                select(CurrencyLimit.tenant_id, func.count())
-                .where(CurrencyLimit.tenant_id.in_(uncached_ids))
-                .where(CurrencyLimit.max_daily_package_spend.isnot(None))
-                .group_by(CurrencyLimit.tenant_id)
-            )
-            budget_limit_counts: dict[str, int] = {  # noqa: C416
-                tid: count for tid, count in session.execute(budget_stmt).all()
-            }
-
-            # Authorized properties per tenant
-            property_stmt = (
-                select(AuthorizedProperty.tenant_id, func.count())
-                .where(AuthorizedProperty.tenant_id.in_(uncached_ids))
-                .group_by(AuthorizedProperty.tenant_id)
-            )
-            property_counts: dict[str, int] = {  # noqa: C416
-                tid: count for tid, count in session.execute(property_stmt).all()
-            }
-
-            # GAM inventory per tenant
-            gam_stmt = (
-                select(GAMInventory.tenant_id, func.count())
-                .where(GAMInventory.tenant_id.in_(uncached_ids))
-                .group_by(GAMInventory.tenant_id)
-            )
-            gam_inventory_counts: dict[str, int] = {  # noqa: C416
-                tid: count for tid, count in session.execute(gam_stmt).all()
-            }
-
-            # Products per tenant
-            product_stmt = (
-                select(Product.tenant_id, func.count())
-                .where(Product.tenant_id.in_(uncached_ids))
-                .group_by(Product.tenant_id)
-            )
-            product_counts: dict[str, int] = {  # noqa: C416
-                tid: count for tid, count in session.execute(product_stmt).all()
-            }
-
-            # Principals per tenant
-            from src.core.database.repositories.principal_lookup import count_principals_by_tenant
-
-            principal_counts: dict[str, int] = count_principals_by_tenant(session, uncached_ids)
-
-            # Verified publisher partners per tenant
-            verified_publisher_stmt = (
-                select(PublisherPartner.tenant_id, func.count())
-                .where(PublisherPartner.tenant_id.in_(uncached_ids))
-                .where(PublisherPartner.is_verified == True)  # noqa: E712
-                .group_by(PublisherPartner.tenant_id)
-            )
-            verified_publisher_counts: dict[str, int] = {  # noqa: C416
-                tid: count for tid, count in session.execute(verified_publisher_stmt).all()
-            }
+            authorized_counts = count_authorized_by_tenant(session, uncached_ids, datetime.now(UTC))
+            gam_inventory_counts = count_by_tenant(session, GAMInventory.tenant_id, uncached_ids)
+            product_counts = count_by_tenant(session, Product.tenant_id, uncached_ids)
+            principal_counts = count_principals_by_tenant(session, uncached_ids)
 
             # Build status for each uncached tenant using pre-fetched data
             for tenant_id in uncached_ids:
@@ -255,8 +273,7 @@ class SetupChecklistService:
                     tenant=tenant,
                     currency_count=currency_counts.get(tenant_id, 0),
                     budget_limit_count=budget_limit_counts.get(tenant_id, 0),
-                    property_count=property_counts.get(tenant_id, 0),
-                    verified_publisher_count=verified_publisher_counts.get(tenant_id, 0),
+                    authorized=authorized_counts.get(tenant_id, NO_PUBLISHERS),
                     gam_inventory_count=gam_inventory_counts.get(tenant_id, 0),
                     product_count=product_counts.get(tenant_id, 0),
                     principal_count=principal_counts.get(tenant_id, 0),
@@ -327,8 +344,7 @@ class SetupChecklistService:
         tenant: Tenant,
         currency_count: int,
         budget_limit_count: int,
-        property_count: int,
-        verified_publisher_count: int,
+        authorized: AuthorizedCounts,
         gam_inventory_count: int,
         product_count: int,
         principal_count: int,
@@ -340,8 +356,7 @@ class SetupChecklistService:
             tenant: Tenant object
             currency_count: Number of currency limits
             budget_limit_count: Number of currency limits with budget controls
-            property_count: Number of authorized properties
-            verified_publisher_count: Number of verified publisher partners
+            authorized: What the tenant's publishers' stored files authorize now
             gam_inventory_count: Number of GAM inventory items
             product_count: Number of products
             principal_count: Number of principals
@@ -355,8 +370,7 @@ class SetupChecklistService:
         critical_tasks = self._build_critical_tasks(
             tenant,
             currency_count,
-            property_count,
-            verified_publisher_count,
+            authorized,
             gam_inventory_count,
             product_count,
             principal_count,
@@ -432,8 +446,7 @@ class SetupChecklistService:
         # 2. SSO Configuration - Critical for single-tenant deployments, optional for multi-tenant
         # In multi-tenant mode, the platform manages authentication centrally
         if not _is_multi_tenant_mode():
-            auth_config_stmt = select(TenantAuthConfig).filter_by(tenant_id=self.tenant_id)
-            auth_config = session.scalars(auth_config_stmt).first()
+            auth_config = tenant.auth_config
             sso_enabled = bool(auth_config and auth_config.oidc_enabled)
             setup_mode_disabled = bool(not tenant.auth_setup_mode) if hasattr(tenant, "auth_setup_mode") else False
 
@@ -472,37 +485,10 @@ class SetupChecklistService:
                 )
             )
 
-        # 4. Authorized Properties
-        # Single source of truth: AuthorizedProperty table
-        # (Populated automatically when syncing verified PublisherPartners)
-        stmt = (
-            select(func.count()).select_from(AuthorizedProperty).where(AuthorizedProperty.tenant_id == self.tenant_id)
-        )
-        property_count = session.scalar(stmt) or 0
-
-        # Also check verified publisher count for better messaging
-        stmt_publishers = (
-            select(func.count())
-            .select_from(PublisherPartner)
-            .where(PublisherPartner.tenant_id == self.tenant_id, PublisherPartner.is_verified == True)  # noqa: E712
-        )
-        verified_publisher_count = session.scalar(stmt_publishers) or 0
-
-        is_complete = property_count > 0
-        details = (
-            f"{property_count} properties from {verified_publisher_count} verified publishers"
-            if property_count > 0
-            else "Add publishers and sync to discover properties"
-        )
-
+        # 4. Authorized Properties: what the publishers' stored adagents.json files authorize now
         tasks.append(
-            SetupTask(
-                key="authorized_properties",
-                name="Authorized Properties",
-                description="Configure properties with adagents.json for verification",
-                is_complete=is_complete,
-                action_url=f"/tenant/{self.tenant_id}/inventory#publishers-pane",
-                details=details,
+            self._authorized_properties_task(
+                PublisherRepository(session, self.tenant_id).count_authorized(datetime.now(UTC))
             )
         )
 
@@ -584,6 +570,11 @@ class SetupChecklistService:
                     f"{principal_count} advertisers configured" if principal_count > 0 else "No advertisers configured"
                 ),
             )
+        )
+
+        # 7. Advertising Policy
+        tasks.append(
+            _advertising_policy_task(self.tenant_id, tenant.advertising_policy, TenantAIConfig.from_tenant(tenant))
         )
 
         return tasks
@@ -727,8 +718,7 @@ class SetupChecklistService:
         # SSO Configuration - Optional in multi-tenant mode (platform manages auth centrally)
         # In single-tenant mode, SSO is critical and shown there instead
         if _is_multi_tenant_mode():
-            auth_config_stmt = select(TenantAuthConfig).filter_by(tenant_id=self.tenant_id)
-            auth_config = session.scalars(auth_config_stmt).first()
+            auth_config = tenant.auth_config
             sso_enabled = bool(auth_config and auth_config.oidc_enabled)
             setup_mode_disabled = bool(not tenant.auth_setup_mode) if hasattr(tenant, "auth_setup_mode") else False
 
@@ -762,20 +752,8 @@ class SetupChecklistService:
             )
         )
 
-        # 2. Gemini AI Features (Optional - Tenant-Specific)
-        gemini_configured = bool(tenant.gemini_api_key)
-        tasks.append(
-            SetupTask(
-                key="gemini_api_key",
-                name="Gemini AI Features",
-                description="Enable AI-assisted product recommendations and creative policy checks",
-                is_complete=gemini_configured,
-                action_url=f"/tenant/{self.tenant_id}/settings#integrations",
-                details=(
-                    "AI features enabled" if gemini_configured else "Optional: Configure Gemini API key for AI features"
-                ),
-            )
-        )
+        # 2. AI Features (Optional - Tenant-Specific)
+        tasks.append(_ai_features_task(self.tenant_id, tenant))
 
         # 3. Message Signing Key
         tasks.append(
@@ -803,12 +781,37 @@ class SetupChecklistService:
 
         return tasks
 
+    def _authorized_properties_task(self, authorized: AuthorizedCounts) -> SetupTask:
+        """The authorized-properties task from what the publishers' stored files authorize now.
+
+        A publisher whose stored file is past the 24-hour freshness window authorizes nothing
+        until a fetch succeeds (managed-networks.mdx :623-626); the task says so, so an
+        operator whose seeded or fetched publishers went stale learns why they stopped
+        authorizing.
+        """
+        if authorized.properties > 0:
+            details = f"{authorized.properties} properties from {authorized.publishers} authorizing publishers"
+        else:
+            details = "Add publishers and refresh them to read their properties"
+        if authorized.stale:
+            details += (
+                f". {authorized.stale} publisher(s) stopped authorizing this agent: their stored adagents.json "
+                "is older than 24 hours. Sync publishers to fetch them again"
+            )
+        return SetupTask(
+            key="authorized_properties",
+            name="Authorized Properties",
+            description="Add publishers whose adagents.json authorizes this sales agent",
+            is_complete=authorized.properties > 0,
+            action_url=f"/tenant/{self.tenant_id}/inventory#publishers-pane",
+            details=details,
+        )
+
     def _build_critical_tasks(
         self,
         tenant: Tenant,
         currency_count: int,
-        property_count: int,
-        verified_publisher_count: int,
+        authorized: AuthorizedCounts,
         gam_inventory_count: int,
         product_count: int,
         principal_count: int,
@@ -883,27 +886,9 @@ class SetupChecklistService:
                 )
             )
 
-        # 4. Authorized Properties
-        # Single source of truth: AuthorizedProperty table
-        # (Populated automatically when syncing verified PublisherPartners)
-        # Note: property_count and verified_publisher_count are passed as parameters (pre-fetched)
-        properties_is_complete = property_count > 0
-        properties_details = (
-            f"{property_count} properties from {verified_publisher_count} verified publishers"
-            if property_count > 0
-            else "Add publishers and sync to discover properties"
-        )
-
-        tasks.append(
-            SetupTask(
-                key="authorized_properties",
-                name="Authorized Properties",
-                description="Configure properties with adagents.json for verification",
-                is_complete=properties_is_complete,
-                action_url=f"/tenant/{self.tenant_id}/inventory#publishers-pane",
-                details=properties_details,
-            )
-        )
+        # 4. Authorized Properties: what the publishers' stored adagents.json files authorize now
+        # (pre-fetched).
+        tasks.append(self._authorized_properties_task(authorized))
 
         # 4. Inventory Synced - Only show after ad server is configured
         if ad_server_fully_configured:
@@ -971,6 +956,11 @@ class SetupChecklistService:
                     f"{principal_count} advertisers configured" if principal_count > 0 else "No advertisers configured"
                 ),
             )
+        )
+
+        # 7. Advertising Policy
+        tasks.append(
+            _advertising_policy_task(self.tenant_id, tenant.advertising_policy, TenantAIConfig.from_tenant(tenant))
         )
 
         return tasks
@@ -1136,20 +1126,8 @@ class SetupChecklistService:
             )
         )
 
-        # 2. Gemini AI Features
-        gemini_configured = bool(tenant.gemini_api_key)
-        tasks.append(
-            SetupTask(
-                key="gemini_api_key",
-                name="Gemini AI Features",
-                description="Enable AI-assisted product recommendations and creative policy checks",
-                is_complete=gemini_configured,
-                action_url=f"/tenant/{self.tenant_id}/settings#integrations",
-                details=(
-                    "AI features enabled" if gemini_configured else "Optional: Configure Gemini API key for AI features"
-                ),
-            )
-        )
+        # 2. AI Features (Optional - Tenant-Specific)
+        tasks.append(_ai_features_task(self.tenant_id, tenant))
 
         # 3. Message Signing Key
         tasks.append(self._signing_key_task(key_backing))
@@ -1185,11 +1163,20 @@ class SetupChecklistService:
         telling an operator that is "configured" is the dishonest half of the
         distinction the two selectors exist to keep apart.
 
+        An active key that cannot sign gets the advice for its cause (#2288), from
+        :attr:`~src.core.signing.posture.ActiveKeyFault.advice`, the text the
+        signing-keys page shows too. A KEK fault must not be told "provision a
+        replacement": that publishes a second JWK and strands the one counterparties
+        already trust. That advice is only for a published key outside its active
+        window.
+
         One builder for both enumeration paths (per-tenant and bulk) so the two
         cannot disagree about the task's key, name or done-ness.
         """
         if key_backing.signs:
             details = "Signing key provisioned and published"
+        elif key_backing.active_key_fault is not None:
+            details = f"Active key {key_backing.active_kid} cannot sign. {key_backing.active_key_fault.advice}"
         elif key_backing.publishes:
             details = "Published key is revoked or not yet active — provision a replacement"
         else:
@@ -1264,21 +1251,76 @@ def get_incomplete_critical_tasks(tenant_id: str) -> list[dict[str, Any]]:
     return [task for task in status["critical"] if not task["is_complete"]]
 
 
-def validate_setup_complete(tenant_id: str) -> None:
+#: The critical tasks that are preconditions for serving REAL inventory, and so do not
+#: gate a SANDBOX request.
+#:
+#: ``ad_server_connected`` is whether the tenant's live ad server is configured, and
+#: ``inventory_synced`` is whether inventory has been pulled from it -- measured, the
+#: latter is incomplete only for a GAM tenant with zero ``GAMInventory`` rows; kevel,
+#: triton and every other adapter report it complete unconditionally. Neither is a fact
+#: about the buyer's request, and neither is reachable by one: AdCP 3.2.3
+#: ``docs/media-buy/advanced-topics/sandbox.mdx`` says a sandbox request "MUST NOT make
+#: real ad platform API calls (no real orders, line items, etc.)" and "MUST return
+#: realistic response shapes with simulated data", so a readiness check about the real
+#: platform's inventory cannot be a precondition for a request that will never touch it.
+#:
+#: EVERY OTHER CRITICAL TASK STILL GATES, and that is the same page's limit on this:
+#: "MUST validate inputs the same way as production (reject invalid budgets, bad dates,
+#: etc.)" and "Apply normal input validation (sandbox does not bypass validation)". So
+#: ``currency_limits`` (budget validation), ``products_created``, ``principals_created``,
+#: ``authorized_properties`` and ``sso_configuration`` are untouched -- a sandbox buyer
+#: cannot buy a product that does not exist or in a currency the seller does not price.
+#:
+#: Keyed on ``key`` rather than ``name`` for the reason the raise site below already
+#: records: ``inventory_synced`` has three display names for the one key.
+_REAL_PLATFORM_TASKS: frozenset[str] = frozenset({"ad_server_connected", "inventory_synced"})
+
+
+def validate_setup_complete(tenant_id: str, *, sandbox: bool = False) -> None:
     """Validate that tenant has completed all critical setup tasks.
 
     Args:
         tenant_id: Tenant ID to validate
+        sandbox: whether the request references a SANDBOX account. When it does, the
+            tenant's real-ad-server readiness does not gate it (see
+            :data:`_REAL_PLATFORM_TASKS`); every input-validation task still does.
+            Defaults to False, so a production request is graded exactly as before.
 
     Raises:
         AdCPConfigurationError: If critical setup tasks are incomplete
     """
     incomplete = get_incomplete_critical_tasks(tenant_id)
+    if sandbox:
+        incomplete = [task for task in incomplete if task["key"] not in _REAL_PLATFORM_TASKS]
     if incomplete:
         # ``key``, not ``name``: ``name`` is admin-UI display text -- two of the critical tasks
         # carry a "⚠️" prefix, and ``inventory_synced`` has three names for the one key.
-        #
-        # No ``setup_checklist_url``. It was an f-string built here, which is recovery guidance
-        # authored at the raise site, and CODE_TABLE's suggestion already owns that; it also
-        # pointed at a seller admin path the buyer cannot open.
-        raise AdCPConfigurationError(details=ConfigurationDetails(missing_tasks=[t["key"] for t in incomplete]))
+        _refuse_incomplete([t["key"] for t in incomplete])
+
+
+def require_advertising_policy(tenant_id: str, policy: AdvertisingPolicy | None, seller_ai: SellerAIConfig) -> None:
+    """Refuse a request while the tenant's ``advertising_policy`` task is incomplete.
+
+    ``get_products`` gates on this one task, in every buying mode: a seller that has not
+    saved a policy, or saved one it cannot enforce, serves no products. The other critical
+    tasks gate ``create_media_buy`` through :func:`validate_setup_complete` and not
+    discovery, so this does not read them (and costs no query: the request already holds
+    the policy and the resolved AI configuration).
+
+    AdCP 3.2.7 ``enums/error-code.json`` line 137: ``CONFIGURATION_ERROR`` is "The seller's
+    deployment is misconfigured in a way that prevents handling the request -- the buyer
+    cannot fix it, retrying will not help, and reporting to the seller's operator is the
+    only remediation."
+    """
+    if not _advertising_policy_task(tenant_id, policy, seller_ai).is_complete:
+        _refuse_incomplete([ADVERTISING_POLICY_TASK])
+
+
+def _refuse_incomplete(missing_tasks: list[str]) -> NoReturn:
+    """The refusal for incomplete critical setup tasks, named by ``key``.
+
+    No ``setup_checklist_url``. It was an f-string built at the raise site, which is recovery
+    guidance authored there, and CODE_TABLE's suggestion already owns that; it also pointed
+    at a seller admin path the buyer cannot open.
+    """
+    raise AdCPConfigurationError(details=ConfigurationDetails(missing_tasks=missing_tasks))

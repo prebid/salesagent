@@ -1,5 +1,6 @@
 {
-  "src": 25,
-  "tests": 42,
-  "scripts": 0
+  "src": 17,
+  "tests": 34,
+  "scripts": 0,
+  ".claude/scripts": 0
 }

@@ -1,51 +1,32 @@
 """Provision the storyboard agent to satisfy the signed-requests test-kit contract.
 
 The contract is ``dist/compliance/{version}/test-kits/signed-requests-runner.yaml``. It
-names five agent-side preconditions, and this module is the ONE owner of all five — the
-three that are deployment settings (read by the server process from its environment) and
-the two that are tenant state (written to the database).
-
-Both halves are here rather than beside their consumers because they are one fact seen
-twice: the counterparty this agent trusts. Split across a compose file and a seed script,
-the ``agent_url`` in the registry and the ``agent_url`` on the principal drift, and the
-symptom is a 401 on every positive vector with nothing naming the cause —
-``_signature_credential`` looks the signer up by exactly that string
-(``src/core/resolved_identity.py``) and an anonymous caller on ``create_media_buy`` is
-``AUTH_MISSING``, which the challenge responder lifts to the same 401 a signature refusal
-produces.
+names five agent-side preconditions, and this module is the ONE owner of all five. Four are
+tenant state, written to the database by :func:`seed`; one is a deployment setting, read by
+the server process from its environment (:func:`signing_env`).
 
 What the contract requires, and where each lands
 ------------------------------------------------
 1. ``request_signing.required_for`` covering the graded operations -> the tenant's
    ``capability_declarations`` (:func:`declarations`).
 2. A counterparty JWKS holding ``test-ed25519-2026`` and ``test-es256-2026`` with
-   ``adcp_use: "request-signing"``, trusted as a registered test counterparty ->
-   ``ADCP_SIGNING_COUNTERPARTY_REGISTRY`` (:func:`counterparty_registry`), plus the
-   principal that JWKS resolves to (:func:`seed`).
+   ``adcp_use: "request-signing"``, trusted as a registered test counterparty -> the
+   counterparty principal at :data:`COUNTERPARTY_AGENT_URL`, its ``signed_requests_grading``
+   record (its ``jwks``), and every kit keyid onboarded at that principal.
 3. ``test-revoked-2026`` pre-revoked before the negative phase ->
-   ``ADCP_SIGNING_REVOKED_KEYIDS``.
-4. A replay TTL of at least ``min_replay_ttl_seconds`` -> ``ADCP_SIGNING_REPLAY_TTL_OVERRIDES``.
-5. The per-keyid replay cache at its configured cap for vector 020 ->
-   ``ADCP_SIGNING_PER_KEYID_CAP_OVERRIDES``.
+   ``ADCP_SIGNING_REVOKED_KEYIDS``, the one process setting grading needs. It can only add
+   refusals, so it stays deployment configuration and applies to every tenant.
+4. A replay TTL of at least ``min_replay_ttl_seconds`` -> the record's ``replay_ttl_seconds``.
+5. The per-keyid replay cache at its configured cap for vector 020 -> the record's
+   ``replay_cap``.
 
-Why the registry and not the brand.json walk
---------------------------------------------
-``_resolution_for`` consults ``counterparty_registry`` only when there is no
-``agent_url`` to walk from, and ``agent_url`` comes from the principal the BEARER
-resolved. The conformance runner sends no bearer on a vector probe — the signature is the
-credential — so the walk has no input and the registry is the only path. That is the case
-the registry was built for; its docstring says so.
-
-Why this deployment must not signal production
------------------------------------------------
-``SigningSettings`` refuses a non-empty ``counterparty_registry`` (and both override maps)
-under any production signal, and it is right to: the private keys of the conformance
-corpus are PUBLISHED in ``keys.json``, so trusting those keyids in production would let
-anyone at all sign as a registered counterparty. The storyboard agent is a grading
-deployment that wants production's forward-compatible REQUEST BOUNDARY and nothing else
-about production, so it declares that one axis explicitly
-(``ADCP_PYDANTIC_EXTRA_MODE``) instead of claiming to be production. See the service
-definition in ``docker-compose.e2e.yml``.
+Why a grading record and not the brand.json walk
+------------------------------------------------
+The conformance runner sends no bearer on a vector probe — the signature is the credential
+— so the verifier finds the counterparty by the request's keyid in this tenant's onboarding
+records. The runner publishes its keys at no origin, so the walk from the counterparty's
+``agent_url`` has nothing to fetch; the counterparty's record holds the accepted JWKS
+instead (``src/core/signing/grading.py``).
 """
 
 from __future__ import annotations
@@ -64,7 +45,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-from scripts.setup.seed_storyboard_tenant import STORYBOARD_TOKEN  # noqa: E402
+from scripts.setup.seed_storyboard_tenant import STORYBOARD_TOKEN, kit_runner_is_passthrough_only  # noqa: E402
 from scripts.setup.seed_storyboard_tenant import (  # noqa: E402
     STORYBOARD_VIRTUAL_HOST as _SEEDED_STORYBOARD_VIRTUAL_HOST,
 )
@@ -86,10 +67,10 @@ STORYBOARD_VIRTUAL_HOST = _SEEDED_STORYBOARD_VIRTUAL_HOST
 
 #: The conformance runner AS A COUNTERPARTY: the ``agent_url`` its keys resolve at.
 #:
-#: A name, not a destination. Nothing dials it — a registry entry short-circuits the
-#: three-hop walk and carries its JWKS inline (``build_registry_resolution``) — but it is
-#: what ``get_principal_by_agent_url`` looks the established signer up by, and the origin
-#: the key location is derived from.
+#: A name, not a destination. Nothing dials it — the counterparty's accepted JWKS stands
+#: in for the three-hop walk (``build_pinned_resolution``) — but it is the ``agents[]``
+#: coordinate the kit's keyids are onboarded at, and the origin the key location is derived
+#: from.
 #:
 #: Under ``.test``, which RFC 6761 §6.2 reserves precisely so it can never resolve.
 COUNTERPARTY_AGENT_URL = "https://runner.adcp-conformance.test/a2a"
@@ -114,27 +95,26 @@ COUNTERPARTY_PRINCIPAL_TOKEN = "storyboard-conformance-runner-token-not-presente
 #: promise to buyers that nothing here checks.
 REQUIRED_FOR = ("create_media_buy",)
 
-#: ``covers_content_digest``. The corpus asks for all three values and an agent has ONE:
-#: ``negative/007`` needs ``required`` (a signature omitting content-digest must be
-#: refused), ``negative/018`` needs ``forbidden`` (one covering it must be refused), and
-#: every other vector is written against ``either``.
+#: ``covers_content_digest``. NOT a choice at the 3.2 pin, and not this script's to make:
+#: the response schema requires ``required`` with a ``const`` wherever
+#: ``request_signing.supported`` is true and the document speaks 3.2 or later, so
+#: ``RequestSigningPosture`` derives it and ``CapabilityDeclarations`` refuses the other two.
+#: Declared here anyway, literally, because this is the storyboard's own capability document
+#: and the corpus reads the value off it — ``profile-3.2/negative/007`` carries
+#: ``verifier_capability.covers_content_digest: "required"`` and expects
+#: ``request_signature_components_incomplete``.
 #:
-#: ``either`` is the value that grades the most and mis-grades nothing, and the arithmetic
-#: was re-measured against the runner's own gate (``request-signing/grader.mjs``
-#: ``contentDigestDeclarationMismatch`` + ``contentDigestStructuralMismatch`` at
-#: @adcp/sdk 14.0.0-rc.42) rather than inferred from what each vector declares:
-#:
-#: * under ``either`` the runner skips 007 and 018 (their expected codes are the two
-#:   content-digest POLICY refusals) and grades 010, 023 and ``positive/002``;
-#: * ``required`` would NOT add 007 back — the structural rule skips a vector whose
-#:   Signature-Input omits content-digest, which is 007's whole shape — while removing
-#:   ELEVEN of the twelve positives, every one that signs without a digest;
-#: * ``forbidden`` would drop ``positive/002``, which covers one.
-#:
-#: So ``either`` is not a compromise between the vectors; it is the only value under which
-#: the happy path is graded at all. A property of the corpus, not a gap in this agent —
-#: reported with the fixture PR.
-COVERS_CONTENT_DIGEST = "either"
+#: What this costs TODAY, stated because it is a real loss and not a rounding error: the
+#: root corpus signs 36 of its 40 vectors WITHOUT content-digest, so a ``required`` verifier
+#: cannot grade them — the runner's structural gate skips them (it does not fail them).
+#: ``profile-3.2/`` exists to restore exactly that coverage and all 11 of its positives
+#: cover content-digest, but ``compliance/universal/signed-requests.yaml`` says of itself:
+#: "This storyboard's current black-box runner contract is 3.1-compatible. It does not claim
+#: 3.2 certification ... while runner-side profile selection is added." So until the runner
+#: selects the 3.2 profile, the signed-requests card grades fewer vectors than it did under
+#: the 3.1.1 pin. The measurement that argued for ``either`` is kept in
+#: ``docs/design/request-signing-subset.md`` §3 with what the 3.2 pin does to its premise.
+COVERS_CONTENT_DIGEST = "required"
 
 #: Test-kit ``stateful_vector_contract.revocation.pre_revoked_keyid``.
 REVOKED_KEYID = "test-revoked-2026"
@@ -142,7 +122,7 @@ REVOKED_KEYID = "test-revoked-2026"
 #: Test-kit ``stateful_vector_contract.rate_abuse.grading_target_per_keyid_cap_requests``.
 #: The runner sends this many requests and expects the NEXT one refused. It is a GRADING
 #: target and explicitly not a production recommendation — ``SigningSettings`` refuses it
-#: as a global cap and accepts it only for a named counterparty, which is what this is.
+#: as a global cap; the test counterparty's record applies it to that counterparty only.
 GRADING_PER_KEYID_CAP = 100
 
 #: The replay-row lifetime for the runner's keyids, in seconds.
@@ -162,13 +142,28 @@ GRADING_PER_KEYID_CAP = 100
 #: ``src/core/signing/replay_store.py`` carries the same derivation from the store's side.
 GRADING_REPLAY_TTL_SECONDS = 70
 
+
 #: Where the runner's keypairs are published. The VENDORED snapshot, not the downloaded
 #: bundle: this module is read by ``scripts/test-stack.sh`` at compose time, before
 #: anything has materialized a bundle, and the vendored tree is committed and sha256-pinned
 #: by ``MANIFEST.json`` — so it is both always present and not a second copy of the keys.
-_KEYS_JSON = (
-    _PROJECT_ROOT / "tests" / "fixtures" / "adcp_conformance_vectors" / "3.1.1" / "request-signing" / "keys.json"
-)
+#:
+#: The version segment is never spelled here, and it is not read from the SDK either: this
+#: module runs under a bare ``python3`` on the in-network job, which has no ``adcp`` installed.
+#: The vendored vector tree holds exactly ONE version directory, and
+#: ``tests/unit/test_adcp_conformance_vectors_pin.py`` keeps that directory equal to the SDK's
+#: pin, so the one directory present IS the pin. More or fewer than one is refused rather than
+#: guessed: a stale second tree is how the 3.2.1 re-vendor once left this path pointing at the
+#: wrong version.
+def _vendored_vectors_dir() -> Path:
+    root = _PROJECT_ROOT / "tests" / "fixtures" / "adcp_conformance_vectors"
+    versions = sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith(("_", ".")))
+    if len(versions) != 1:
+        raise RuntimeError(f"expected exactly one vendored conformance-vector version under {root}, found {versions}")
+    return versions[0]
+
+
+_KEYS_JSON = _vendored_vectors_dir() / "request-signing" / "keys.json"
 
 #: Members of a published JWK that are not part of the public key.
 _PRIVATE_MEMBERS = ("_private_d_for_test_only", "$comment")
@@ -192,7 +187,7 @@ def counterparty_jwks() -> dict[str, Any]:
     private key installed in a verifier's TRUST STORE is the wrong shape regardless of who
     else can read it.
     """
-    published = json.loads(_KEYS_JSON.read_text())
+    published = json.loads(_KEYS_JSON.read_text(encoding="utf-8"))
     return {
         "keys": [
             {name: value for name, value in key.items() if name not in _PRIVATE_MEMBERS}
@@ -202,39 +197,23 @@ def counterparty_jwks() -> dict[str, Any]:
     }
 
 
-def counterparty_registry() -> dict[str, dict[str, Any]]:
-    """``ADCP_SIGNING_COUNTERPARTY_REGISTRY`` — every runner keyid, one counterparty.
+def counterparty_kids(jwks: dict[str, Any] | None = None) -> list[str]:
+    """The kit's keyids: the ``kid`` of every key in *jwks* (default :func:`counterparty_jwks`).
 
-    Keyed per keyid because that is the only handle a bearer-less request offers, and the
-    setting refuses anything that looks like a pattern. All four entries name the SAME
-    counterparty and carry the same JWKS: they are one agent with four published keys, and
-    the SDK selects within the JWKS by ``kid``.
+    :func:`seed` passes the JWKS it writes into the counterparty's record, so the record and
+    the onboarded keyids come from one value; the storyboard replay drain takes the default.
     """
-    jwks = counterparty_jwks()
-    entry = {"agent_url": COUNTERPARTY_AGENT_URL, "jwks": jwks}
-    return {key["kid"]: dict(entry) for key in jwks["keys"]}
+    return [key["kid"] for key in (jwks if jwks is not None else counterparty_jwks())["keys"]]
 
 
 def signing_env() -> dict[str, str]:
     """The storyboard agent's signing environment, as ``NAME -> value``.
 
     Read by ``scripts/test-stack.sh``, which exports these before ``docker compose up`` so
-    the service definition can interpolate them. Generated rather than written into the
-    compose file because three of the four values are DERIVED — from ``keys.json`` and from
-    the test-kit's own numbers — and a literal copy in YAML is a silent 401 the day the
-    corpus is re-vendored.
+    the service definition can interpolate them. The one setting is the pre-revoked keyid
+    (vector 017); every other precondition is tenant state written by :func:`seed`.
     """
-    registry = counterparty_registry()
-    compact: dict[str, Any] = {"separators": (",", ":")}
-    return {
-        "ADCP_SIGNING_COUNTERPARTY_REGISTRY": json.dumps(registry, **compact),
-        "ADCP_SIGNING_REVOKED_KEYIDS": REVOKED_KEYID,
-        # Every registered keyid, not just the two the runner signs positives with: the cap
-        # and the TTL bound how long ANY of them keeps replay rows, and a keyid left on the
-        # production floor would hold rows for ~360s and trip step 9a for a later vector.
-        "ADCP_SIGNING_PER_KEYID_CAP_OVERRIDES": json.dumps(dict.fromkeys(registry, GRADING_PER_KEYID_CAP), **compact),
-        "ADCP_SIGNING_REPLAY_TTL_OVERRIDES": json.dumps(dict.fromkeys(registry, GRADING_REPLAY_TTL_SECONDS), **compact),
-    }
+    return {"ADCP_SIGNING_REVOKED_KEYIDS": REVOKED_KEYID}
 
 
 def declarations(brand_json_url: str) -> dict[str, Any]:
@@ -310,13 +289,26 @@ def seed() -> None:
     answered (``request_signature_required`` rather than ``AUTH_MISSING``), and
     ``virtual_host`` changes the origin this tenant publishes its trust root at. Neither
     should reach a suite that did not ask for it.
+
+    REFUSES under ``RuntimeSettings.is_production``, before it opens a session. What it
+    writes is the test kit's trust material: the kit's keyids onboarded for a principal, and
+    a grading record whose accepted JWKS holds the kit's PUBLIC keys, so anyone holding the
+    kit's published private keys could sign as that principal. That is the conformance
+    contract on a grading target and a key-trust bypass on a deployment.
     """
+    from scripts.setup.production_guard import refuse_on_production
+
+    refuse_on_production(
+        "seed the signed-requests test kit", "it would make a principal trust the kit's published keys"
+    )
+
     from sqlalchemy import select
 
     from src.core.agent_identity import brand_json_url
     from src.core.database.database_session import get_db_session
     from src.core.database.models import Tenant
     from src.core.database.repositories.principal import PrincipalRepository
+    from src.core.signing.grading import SignedRequestsGrading
 
     with get_db_session() as session:
         # Found BY HOST. ``seed_storyboard_tenant`` gives this tenant a fresh uuid4
@@ -334,19 +326,33 @@ def seed() -> None:
         print(f"Storyboard tenant {tenant.tenant_id} answers to {STORYBOARD_VIRTUAL_HOST}")
         print(f"   posture: required_for={list(REQUIRED_FOR)} covers_content_digest={COVERS_CONTENT_DIGEST}")
 
+        # The runner's commercial state, recorded on BOTH principals it can resolve as --
+        # the same reason both get the account grants below: which one carries a request
+        # depends on whether it was signed, and the billing-gate kit describes the caller.
+        passthrough_only = kit_runner_is_passthrough_only()
         principals = PrincipalRepository(session, tenant.tenant_id)
         counterparty = principals.find_by_agent_url(COUNTERPARTY_AGENT_URL)
         if counterparty is None:
-            principals.create_with_token(
+            counterparty = principals.create_with_token(
                 COUNTERPARTY_PRINCIPAL_TOKEN,
                 principal_id=COUNTERPARTY_PRINCIPAL_ID,
                 name="Storyboard conformance runner",
                 platform_mappings={"mock": {"advertiser_id": "storyboard-conformance-runner"}},
                 agent_url=COUNTERPARTY_AGENT_URL,
+                billing_passthrough_only=passthrough_only,
             )
+            session.flush()
             print(f"   counterparty principal created at {COUNTERPARTY_AGENT_URL}")
         else:
+            counterparty.billing_passthrough_only = passthrough_only
             print(f"   counterparty principal already at {COUNTERPARTY_AGENT_URL}")
+        jwks = counterparty_jwks()
+        counterparty.signed_requests_grading = SignedRequestsGrading(
+            jwks=jwks, replay_cap=GRADING_PER_KEYID_CAP, replay_ttl_seconds=GRADING_REPLAY_TTL_SECONDS
+        )
+        kids = counterparty_kids(jwks)
+        principals.onboard_signing_keyids(counterparty.principal_id, kids)
+        print(f"   grading record written; keyids onboarded at the counterparty: {kids}")
 
         _seed_webhook_storyboard_account(session, tenant.tenant_id)
         session.commit()
@@ -458,21 +464,26 @@ def _seed_vector_product(session: Session, tenant_id: str) -> None:
     """
     from sqlalchemy import select
 
+    from scripts.setup.seed_products import canonical_declaration, whole_publisher_selections
     from src.core.database.models import PricingOption, Product
-    from tests.factories.product import DEFAULT_PRICING_OPTION_ID, ProductFactory
+    from tests.factories.product import DEFAULT_PRICING_OPTION_ID
     from tests.factories.request import PackageRequestFactory
 
     product_id = PackageRequestFactory.product_id
-    # `format_ids` is object-shaped ({agent_url, id}) and a DB trigger enforces it. Read
-    # the factory's own default rather than restating an id: #1418 already moved this one
-    # once, from "display_300x250" to the catalog's "display_300x250_image".
-    format_ids = ProductFactory.format_ids.function()
+    # Authored canonically, as every seeder authors a product (core/product.json: "New
+    # products MUST author canonical format_options[] ... Do not author a new product from
+    # format_ids alone"). The declaration asserts the named format the signed vectors were
+    # written against, so a legacy buyer is still served that `format_ids` entry, derived
+    # from the declaration's `v1_format_ref`.
+    format_options = [canonical_declaration("image", "display_300x250_image", width=300, height=250)]
     existing = session.scalars(select(Product).filter_by(tenant_id=tenant_id, product_id=product_id)).first()
     if existing is not None:
         # Re-apply the capabilities rather than returning: a row left by an earlier
         # revision of this function would otherwise keep that revision's capabilities
         # forever, and the run would grade a product nobody in this tree described.
         existing.property_targeting_allowed = True
+        existing.format_options = format_options
+        existing.format_ids = None
         session.flush()
         print(f"   vector product refreshed: {product_id}")
         return
@@ -482,10 +493,10 @@ def _seed_vector_product(session: Session, tenant_id: str) -> None:
             product_id=product_id,
             name="Storyboard signed-vector product",
             description="Named by the corrected request-signing create_media_buy bodies.",
-            format_ids=format_ids,
+            format_options=format_options,
             targeting_template={},
             delivery_type="non_guaranteed",
-            property_tags=["all_inventory"],
+            publisher_selections=whole_publisher_selections(session, tenant_id),
             # `media_buy_seller/inventory_list_targeting` buys this product with a
             # property_list overlay, and a product that forbids it is refused before the
             # storyboard's own subject is reached. Nothing about this product is a
@@ -607,6 +618,9 @@ def main() -> None:
         for name, value in signing_env().items():
             print(f"{name}={value}")
         return
+    from src.core.config import load_settings
+
+    load_settings()
     seed()
 
 

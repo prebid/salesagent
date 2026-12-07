@@ -7,6 +7,7 @@ from adcp import get_adcp_spec_version
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from src.core.agent_identity import AGENT_CARD_PATH, AGENT_ENDPOINT_PATHS
+from src.core.http_utils import safe_url
 from src.core.tenant_context import TenantContext
 from src.core.version import get_version
 
@@ -15,12 +16,15 @@ def _get_jinja_env() -> Environment:
     """Get configured Jinja2 environment for landing page templates."""
     template_dir = os.path.join(os.path.dirname(__file__), "templates")
 
-    return Environment(
+    env = Environment(
         loader=FileSystemLoader(template_dir),
         autoescape=select_autoescape(["html", "xml"]),
         trim_blocks=True,
         lstrip_blocks=True,
     )
+    # The admin UI's filter too: these pages are served on the same origin.
+    env.filters["safe_url"] = safe_url
+    return env
 
 
 def _tenant_base_url(tenant_row: dict) -> str:
@@ -188,10 +192,11 @@ def generate_tenant_landing_page(tenant_row: dict) -> str:
     # Every endpoint, and the admin, on the one origin. A tenant is served at the host it
     # declares whether the deployment carries one tenant or many, so there is no second
     # origin for a deployment mode to choose between (#1845).
-    # The paths come from AGENT_ENDPOINT_PATHS, which is what src/app.py mounts and what the
-    # agent card publishes. A machine client reads the card, so a path spelled here is copy
-    # for a human -- and a human copying "/mcp" where FastMCP mounts "/mcp/", or the bare
-    # origin where A2A answers at "/a2a", gets sent somewhere that is not the endpoint.
+    # The paths come from AGENT_ENDPOINT_PATHS, the one table the agent card and brand.json
+    # also publish from, so the copy a human reads here and the identity a machine matches on
+    # cannot be spelled differently. A machine client reads the card, so a path spelled here
+    # is copy for a human -- and a human copying the bare origin, where both endpoints answer
+    # under a path, gets sent somewhere that is not the endpoint.
     mcp_url = f"{base_url}{AGENT_ENDPOINT_PATHS['mcp']}"
     a2a_url = f"{base_url}{AGENT_ENDPOINT_PATHS['a2a']}"
     agent_card_url = f"{base_url}{AGENT_CARD_PATH}"

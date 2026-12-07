@@ -31,18 +31,20 @@ from __future__ import annotations
 
 import os
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, TypedDict
+from typing import Literal
+from urllib.parse import urlsplit
 
 from adcp.signing.agent_resolver import BrandAgentType
-from pydantic import Field, ValidationInfo, field_validator, model_validator
+from pydantic import Field, SecretStr, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _ENV = SettingsConfigDict(env_prefix="", case_sensitive=False, extra="ignore", env_ignore_empty=True)
 
 
-def _csv(value: str | None) -> list[str]:
+def split_csv(value: str | None) -> list[str]:
+    """The non-empty, stripped items of a comma-separated *value*."""
     return [item.strip() for item in (value or "").split(",") if item.strip()]
 
 
@@ -63,6 +65,9 @@ class RuntimeSettings(BaseSettings):
     sales_agent_domain: str | None = None
     admin_domain: str | None = None
     super_admin_domain: str | None = None
+    # Mounts GET /tls/ask, the on-demand TLS gate a proxy such as Caddy asks before issuing a
+    # certificate. Off by default: it tells any caller whether a host is served here.
+    tls_ask_enabled: bool = False
     support_email: str = "support@example.com"
     adcp_agent_url: str | None = None
     adcp_multi_tenant: bool = False
@@ -79,16 +84,6 @@ class RuntimeSettings(BaseSettings):
             "leave it at. It exists because 'serve a newer buyer forward-compatibly' and 'this "
             "is a production deployment' are two facts that were spelled with one variable, and "
             "a grading deployment needs the first without claiming the second"
-        ),
-    )
-    publisher_auto_verify: bool | None = Field(
-        default=None,
-        description=(
-            "Whether a publisher partner is verified without reading its adagents.json, "
-            "stated explicitly. Unset (the normal case) it is DERIVED from is_production: a "
-            "local server is in nobody's file, so anywhere but production skips the check. "
-            "It exists so a non-production deployment can run the check without claiming "
-            "production"
         ),
     )
 
@@ -108,7 +103,7 @@ class RuntimeSettings(BaseSettings):
 
     @property
     def allowed_origin_list(self) -> list[str]:
-        return _csv(self.allowed_origins)
+        return split_csv(self.allowed_origins)
 
     @property
     def admin_domain_or_derived(self) -> str | None:
@@ -153,18 +148,6 @@ class RuntimeSettings(BaseSettings):
         favour of whichever was checked last.
         """
         return self.adcp_pydantic_extra_mode or ("ignore" if self.is_production else "forbid")
-
-    @property
-    def publisher_auto_verify_allowed(self) -> bool:
-        """A publisher partner is verified without an adagents.json check: a local server
-        is in nobody's file. Anywhere that is not production.
-
-        ``PUBLISHER_AUTO_VERIFY`` states it outright and wins, so a test deployment can
-        grade the check without claiming production.
-        """
-        if self.publisher_auto_verify is not None:
-            return self.publisher_auto_verify
-        return not self.is_production
 
 
 class TestingSettings(BaseSettings):
@@ -268,6 +251,20 @@ class AuthSettings(BaseSettings):
     google_application_credentials: str | None = None
     google_application_credentials_json: str | None = None
 
+    @field_validator("super_admin_domains", "tenant_management_domains")
+    @classmethod
+    def _domain_lists_hold_domain_names(cls, v: str | None, info: ValidationInfo) -> str | None:
+        """Start-up fails naming the variable: these lists become tenants' authorized domains."""
+        # Imported here: http_utils reaches src.core.operator_errors, which imports this module.
+        from src.core.http_utils import authorized_domain
+
+        if any(authorized_domain(domain) is None for domain in split_csv(v)):
+            raise ValueError(
+                f"{(info.field_name or '').upper()} holds a value that is not a domain name; "
+                "enter internationalized names in their xn-- form"
+            )
+        return v
+
     @field_validator("gam_oauth_client_id")
     @classmethod
     def _gam_client_id_shape(cls, v: str) -> str:
@@ -284,11 +281,11 @@ class AuthSettings(BaseSettings):
 
     @property
     def super_admin_email_list(self) -> list[str]:
-        return [e.lower() for e in _csv(self.super_admin_emails)]
+        return [e.lower() for e in split_csv(self.super_admin_emails)]
 
     @property
     def super_admin_domain_list(self) -> list[str]:
-        return [d.lower() for d in _csv(self.super_admin_domains)]
+        return [d.lower() for d in split_csv(self.super_admin_domains)]
 
     @property
     def gam_oauth_configured(self) -> bool:
@@ -304,23 +301,50 @@ class AuthSettings(BaseSettings):
         return self.tenant_management_domains or self.super_admin_domains
 
 
+# The model that pairs with the Google provider, and so the deployment's default model.
+# Named once because a provider and a model must travel together: a model name is only
+# meaningful to the vendor it belongs to, so a Google client handed a "claude-*" name
+# 404s on every call. src/services/ai/config.py pairs it with the Google provider.
+DEFAULT_GOOGLE_MODEL = "gemini-2.0-flash"
+
+
 class IntegrationSettings(BaseSettings):
     """Other services this seller talks to."""
 
     model_config = _ENV
 
+    #: The MCP endpoint the seller dials for its operator creative agent, and nothing else.
+    #: It is never compared to a format reference: that is ``creative_agent_origin``.
     creative_agent_url: str | None = None
+    #: The operator creative agent's IDENTITY: an origin (``scheme://host[:port]``), the
+    #: thing a format reference's ``agent_url`` is recognized by. ``None`` means the public
+    #: reference agent, ``https://creative.adcontextprotocol.org``.
+    creative_agent_origin: str | None = None
     approximated_api_key: str | None = None
     approximated_backend_url: str = "adcp-sales-agent.fly.dev"
     approximated_proxy_ip: str = "37.16.24.200"
     pydantic_ai_provider: str = "gemini"
-    pydantic_ai_model: str = "gemini-2.0-flash"
+    pydantic_ai_model: str = DEFAULT_GOOGLE_MODEL
     logfire_token: str | None = None
     gemini_api_key: str | None = None
     openai_api_key: str | None = None
     anthropic_api_key: str | None = None
     groq_api_key: str | None = None
     aws_access_key_id: str | None = None
+
+    @field_validator("creative_agent_origin")
+    @classmethod
+    def _creative_agent_origin_is_an_origin(cls, v: str | None) -> str | None:
+        """Refuse anything but ``scheme://host[:port]``: a path, query or fragment is not identity."""
+        if v is None:
+            return v
+        parts = urlsplit(v)
+        if not parts.scheme or not parts.hostname or parts.path or parts.query or parts.fragment or "@" in parts.netloc:
+            raise ValueError(
+                f"CREATIVE_AGENT_ORIGIN must be an origin, scheme://host[:port] with no path, query, "
+                f"fragment or userinfo; got {v!r}. The endpoint the seller dials is CREATIVE_AGENT_URL."
+            )
+        return v
 
     def provider_api_key(self, provider: str) -> str | None:
         """The API key for an AI *provider* name as ``services.ai`` spells it."""
@@ -353,48 +377,9 @@ class LimitSettings(BaseSettings):
     adcp_webhook_breaker_timeout_seconds: int = Field(default=60, gt=0)
 
 
-# Characters that make an override key a PATTERN rather than one counterparty's keyid.
-_KEYID_PATTERN_CHARS = "*?%[]"
-
-#: AdCP 3.1.1 ``security.mdx`` §per-keyid cap, and the signed-requests test kit's
+#: ``security.mdx`` §per-keyid cap, and the signed-requests test kit's
 #: ``production_min_per_keyid_cap_requests``.
 _PRODUCTION_MIN_PER_KEYID_CAP = 1_000_000
-
-
-class CounterpartyRegistryEntry(TypedDict):
-    """One configured counterparty's key material, as the request path consumes it.
-
-    The two keys are exactly what
-    :func:`src.core.signing.verifier.build_registry_resolution` reads. Declaring them here
-    makes the settings boundary refuse a malformed entry, so the request path cannot meet
-    one: a missing key raises ``missing`` and a misspelled one raises both ``missing`` for
-    the key it failed to spell and ``extra_forbidden`` naming the misspelling.
-
-    There is no ``jwks_uri`` and no ``key_origin``. Both are DERIVED from ``agent_url``,
-    because this seller reads keys from ``<agent origin>/.well-known/jwks.json`` and nowhere
-    else -- a declared location could only either repeat the derivation or name somewhere
-    the brand.json walk would refuse (docs/design/request-signing-subset.md).
-    """
-
-    agent_url: str
-    jwks: dict[str, Any]
-
-
-def _validate_explicit_keyid(key: str, field_name: str) -> None:
-    """Refuse an empty or pattern-shaped key on a per-keyid config map.
-
-    Shared by every per-keyid map on :class:`SigningSettings` (override maps AND the
-    counterparty registry) so "explicit keyids only" is one rule, not one reimplementation
-    per field — a pattern key on ANY of them would lower a protection globally, which is
-    refused everywhere identically.
-    """
-    if not key.strip():
-        raise ValueError(f"{field_name}: a key must be an explicit keyid, not empty")
-    if any(char in key for char in _KEYID_PATTERN_CHARS):
-        raise ValueError(
-            f"{field_name}: key {key!r} looks like a pattern. Keys name explicit keyids only — "
-            "a pattern would lower the protection globally, which is refused."
-        )
 
 
 def _cache_max_age_seconds() -> int:
@@ -420,9 +405,11 @@ class SigningSettings(BaseSettings):
 
     Everything about signing that is a property of the DEPLOYMENT rather than of a tenant.
     Both directions land here because both are deployment facts: the inbound knobs are
-    transport limits, a kill switch, and two conformance-grading relaxations that a
-    production signal forbids outright; the outbound knobs say where this process is willing
-    to READ its own private key material from.
+    transport limits, a kill switch, the replay store's floor and the revocation posture;
+    the outbound knobs say where this process is willing to READ its own private key
+    material from. The signed-requests test kit's relaxations are on the test
+    counterparty's onboarding record (``principals.signed_requests_grading``), never
+    deployment settings.
 
     POSTURE is per-tenant in both directions and never here — inbound in the tenant's
     declaration (:class:`src.core.signing.posture.RequestSigningPosture`), outbound in
@@ -436,9 +423,8 @@ class SigningSettings(BaseSettings):
 
     # ``env_ignore_empty`` matches ``_ENV``, which every other settings class here uses. It is
     # not cosmetic: compose interpolates an unset variable to the EMPTY STRING, and an empty
-    # string handed to a dict-typed field is a JSON parse error at construction — so a
-    # deployment that does not set the conformance relaxations would fail to boot because of
-    # the one that does.
+    # string handed to a typed field is a parse error at construction — so a deployment that
+    # leaves a variable unset would fail to boot because compose spelled it as "".
     model_config = SettingsConfigDict(
         env_prefix="ADCP_SIGNING_", case_sensitive=False, extra="ignore", env_ignore_empty=True
     )
@@ -489,8 +475,6 @@ class SigningSettings(BaseSettings):
 
     # -- replay store ------------------------------------------------------
     per_keyid_cap: int = Field(default=_PRODUCTION_MIN_PER_KEYID_CAP)
-    per_keyid_cap_overrides: dict[str, int] = Field(default_factory=dict)
-    replay_ttl_overrides: dict[str, float] = Field(default_factory=dict)
     replay_claim_ttl_seconds: float = Field(default=60.0, gt=0)
 
     # -- revocation, checklist step 9 --------------------------------------
@@ -536,17 +520,6 @@ class SigningSettings(BaseSettings):
             "(CachingRevocationChecker) clamps its effective polling at MAX_POLLING_INTERVAL_SECONDS "
             "(900s, adcp.signing.revocation_fetcher) regardless of what we declare above that — a "
             "value in (900, 1800] is spec-legal to PUBLISH and shrinks only OUR OWN polling"
-        ),
-    )
-
-    # -- conformance-grading key trust ------------------------------------
-    counterparty_registry: dict[str, CounterpartyRegistryEntry] = Field(
-        default_factory=dict,
-        description=(
-            "Per-keyid registered counterparty entries, consulted as a FALLBACK when a signed "
-            "request resolves no principal to walk from (the signed_requests_runner sends no "
-            "bearer at all). NEVER consulted when a principal-derived walk exists but FAILS. "
-            "Refused entirely under a production signal"
         ),
     )
 
@@ -650,84 +623,16 @@ class SigningSettings(BaseSettings):
         """Refuse a GLOBAL cap below the spec floor.
 
         The test kit's ``grading_target_per_keyid_cap_requests: 100`` is permitted for the
-        test-kit COUNTERPARTY only, which is what ``per_keyid_cap_overrides`` is for.
+        test-kit COUNTERPARTY only, which is what that principal's
+        ``signed_requests_grading`` record is for.
         """
         if v < _PRODUCTION_MIN_PER_KEYID_CAP:
             raise ValueError(
                 f"ADCP_SIGNING_PER_KEYID_CAP={v} is below the spec floor of "
-                f"{_PRODUCTION_MIN_PER_KEYID_CAP} live entries per keyid. Lower the cap for a "
-                "single test counterparty with ADCP_SIGNING_PER_KEYID_CAP_OVERRIDES, never globally."
+                f"{_PRODUCTION_MIN_PER_KEYID_CAP} live entries per keyid. Lower the cap for the "
+                "test counterparty on its principal's signed_requests_grading record, never globally."
             )
         return v
-
-    @field_validator("per_keyid_cap_overrides", "replay_ttl_overrides")
-    @classmethod
-    def validate_overrides_name_explicit_keyids(cls, v: dict[str, float], info: ValidationInfo) -> dict[str, float]:
-        """Both override maps name explicit keyids — never a pattern.
-
-        Each map lowers a spec-mandated protection (the cap, and the replay row's lifetime)
-        for one counterparty. A wildcard or prefix key would re-introduce a global lowering
-        by the back door, for a value nobody reads as global.
-        """
-        for key, value in v.items():
-            _validate_explicit_keyid(key, info.field_name or "")
-            if value <= 0:
-                raise ValueError(f"{info.field_name}: override for keyid {key!r} must be positive, got {value}")
-        return v
-
-    @field_validator("counterparty_registry")
-    @classmethod
-    def validate_counterparty_registry_keys(
-        cls, v: dict[str, CounterpartyRegistryEntry], info: ValidationInfo
-    ) -> dict[str, CounterpartyRegistryEntry]:
-        """Registry entries are keyed by explicit keyid too — same rule as the override maps.
-
-        Only the KEY shape is checked: :class:`CounterpartyRegistryEntry` is the annotation,
-        so pydantic refuses a malformed VALUE while building the field, before this runs.
-        """
-        for key in v:
-            _validate_explicit_keyid(key, info.field_name or "")
-        return v
-
-    @model_validator(mode="after")
-    def validate_test_kit_relaxations_forbidden_in_production(self) -> SigningSettings:
-        """Refuse any non-empty conformance relaxation under a production signal.
-
-        A ``@model_validator`` fires on EVERY construction, so every process that can reach
-        :func:`get_settings` is covered — unlike :func:`validate_configuration`, which the
-        ASGI lifespan never calls, so a deployment pointing uvicorn at ``src.app:app``
-        directly would boot the registry with that guard never executing.
-
-        The signal is the UNION of every production marker an entrypoint in this codebase
-        checks, not a reuse of :func:`is_production`: the blast radius a relaxation opens —
-        a keyid alone becoming sufficient to be trusted as a counterparty — warrants the
-        most paranoid reading.
-        """
-        signal = next(
-            (name for name in ("ENVIRONMENT", "PRODUCTION", "FLY_APP_NAME") if _production_signal(name)),
-            None,
-        )
-        if signal is None:
-            return self
-        for field_name in ("counterparty_registry", "per_keyid_cap_overrides", "replay_ttl_overrides"):
-            if getattr(self, field_name):
-                raise ValueError(
-                    f"{field_name} is a conformance-grading relaxation and must not be set "
-                    f"when {signal} signals a production deployment"
-                )
-        return self
-
-
-def _production_signal(name: str) -> bool:
-    """Whether env var *name* is set to something that marks a production deployment.
-
-    ``ENVIRONMENT`` counts only for the literal ``production``; the other two count for any
-    non-empty value, matching ``scripts/run_server.py``'s looser reading of ``FLY_APP_NAME``.
-    """
-    value = os.getenv(name, "").strip()
-    if name == "ENVIRONMENT":
-        return value.lower() == "production"
-    return bool(value)
 
 
 class ToolingSettings(BaseSettings):
@@ -741,6 +646,78 @@ class ToolingSettings(BaseSettings):
     bdd_liveness_artifact: Path | None = None
     storyboard_ledger_path: Path | None = None
     allow_live_creative_agent: bool = False
+
+    # The Google Ad Manager network the repo's GAM tests run against, and the service account
+    # they call it as. Each contributor configures their own network; nothing compares these
+    # values with anything, and none has a default. ``gam_suite_network`` hands them over, or
+    # fails naming every one that is unset. The server never reads them: it builds its
+    # adapter from the tenant's ``adapter_config`` row, which the tests write from these.
+    gam_service_account_json: SecretStr | None = None
+    gam_service_account_key_file: Path | None = None
+    gam_suite_network_code: str | None = None
+    gam_suite_advertiser_id: str | None = None
+    #: Comma-joined, as ``revoked_keyids`` is: pydantic-settings reads a ``list`` as JSON.
+    gam_suite_ad_unit_ids: str | None = None
+    #: Run the suites without the GAM configuration preflight; the run records the skip.
+    gam_suite_preflight_skip: bool = False
+
+    def gam_suite_network(self) -> GamSuiteNetwork | None:
+        """The GAM network the suite books against: all of its settings, none of them, or a refusal.
+
+        All or nothing, decided here and nowhere else. No GAM setting at all is ``None``: this
+        environment configures no GAM network. Some of them is :class:`GamSuiteNetworkUnconfigured`
+        naming every one that is unset. All of them is the network. The credential is
+        ``GAM_SERVICE_ACCOUNT_JSON``, else the file ``GAM_SERVICE_ACCOUNT_KEY_FILE`` names, read
+        here rather than at import. Nothing compares the values with anything.
+        """
+        ad_unit_ids = tuple(split_csv(self.gam_suite_ad_unit_ids))
+        settings = (
+            (
+                "GAM_SERVICE_ACCOUNT_JSON (or GAM_SERVICE_ACCOUNT_KEY_FILE)",
+                self.gam_service_account_json or self.gam_service_account_key_file,
+            ),
+            ("GAM_SUITE_NETWORK_CODE", self.gam_suite_network_code),
+            ("GAM_SUITE_ADVERTISER_ID", self.gam_suite_advertiser_id),
+            ("GAM_SUITE_AD_UNIT_IDS", ad_unit_ids),
+        )
+        if not any(value for _, value in settings):
+            return None
+        missing = [name for name, value in settings if not value]
+        key_file = self.gam_service_account_key_file
+        if self.gam_service_account_json is None and key_file is not None and not key_file.is_file():
+            missing.append(f"GAM_SERVICE_ACCOUNT_KEY_FILE (names {key_file}, which is not a file)")
+        if missing:
+            raise GamSuiteNetworkUnconfigured(missing)
+        assert self.gam_suite_network_code and self.gam_suite_advertiser_id  # narrowed by `missing`
+        credential = (
+            self.gam_service_account_json.get_secret_value()
+            if self.gam_service_account_json is not None
+            else Path(str(key_file)).read_text(encoding="utf-8")
+        )
+        return GamSuiteNetwork(
+            service_account_json=credential,
+            network_code=self.gam_suite_network_code,
+            advertiser_id=self.gam_suite_advertiser_id,
+            ad_unit_ids=ad_unit_ids,
+        )
+
+
+class GamSuiteNetworkUnconfigured(RuntimeError):
+    """A reader needs the GAM network the suite books against and a setting naming it is unset; ``missing`` names each one."""
+
+    def __init__(self, missing: list[str]) -> None:
+        self.missing = tuple(missing)
+        super().__init__("the GAM network the suite books against is not configured; unset: " + ", ".join(self.missing))
+
+
+@dataclass(frozen=True)
+class GamSuiteNetwork:
+    """The GAM network, advertiser and ad units the GAM tests use, and the key they call it with."""
+
+    service_account_json: str = field(repr=False)
+    network_code: str
+    advertiser_id: str
+    ad_unit_ids: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -813,10 +790,6 @@ class Settings:
         return self.testing.adcp_testing and not self.database.database_url
 
     # --- production-derived selections ------------------------------------------------
-
-    @property
-    def publisher_auto_verify_allowed(self) -> bool:
-        return self.runtime.publisher_auto_verify_allowed
 
     @property
     def structured_logging(self) -> bool:

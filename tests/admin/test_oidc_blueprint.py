@@ -20,6 +20,7 @@ import pytest
 from sqlalchemy import select
 
 from src.admin.app import create_app
+from src.admin.utils.url_policy import EgressUrlRefused
 from src.core.database.models import TenantAuthConfig
 from src.services.auth_config_service import get_tenant_redirect_uri
 from tests.factories import TenantAuthConfigFactory, TenantFactory
@@ -85,7 +86,7 @@ class TestGetConfig:
         tenant = TenantFactory()
         # No auth session populated.
         response = client.get(f"/auth/oidc/tenant/{tenant.tenant_id}/config")
-        # api_mode=True route returns 401 when unauthenticated.
+        # A caller that does not ask for a page gets a 401, not the login redirect.
         assert response.status_code == 401
 
 
@@ -150,7 +151,8 @@ class TestSaveConfig:
             },
         )
         assert response.status_code == 400
-        assert response.get_json()["error"] == "OIDC discovery URL is not allowed by outbound egress policy."
+        body = response.get_json()
+        assert (body["error"], body["details"]) == (EgressUrlRefused.MESSAGE, ["OIDC discovery URL"])
 
         factory_session.expire_all()
         cfg = factory_session.scalars(select(TenantAuthConfig).filter_by(tenant_id=tenant.tenant_id)).first()
@@ -176,7 +178,8 @@ class TestSaveConfig:
             },
         )
         assert response.status_code == 400
-        assert response.get_json()["error"] == "OIDC logout URL is not allowed by outbound egress policy."
+        body = response.get_json()
+        assert (body["error"], body["details"]) == (EgressUrlRefused.MESSAGE, ["OIDC logout URL"])
 
         factory_session.expire_all()
         cfg = factory_session.scalars(select(TenantAuthConfig).filter_by(tenant_id=tenant.tenant_id)).first()

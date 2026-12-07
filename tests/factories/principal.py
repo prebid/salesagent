@@ -8,12 +8,12 @@ import factory
 from factory import LazyAttribute, Sequence, SubFactory
 
 from src.core.credentials import hash_token, token_prefix
-from src.core.database.models import Principal
+from src.core.database.models import Principal, PrincipalSigningKeyid
 from src.core.resolved_identity import AccountIdentity, PublicIdentity, ResolvedIdentity
 from src.core.schemas import Principal as SchemaPrincipal
 from src.core.schemas.account import Account
 from src.core.tenant_context import TenantContext
-from tests.factories.core import TenantFactory
+from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory
 
 _UNSET = object()
 
@@ -29,14 +29,13 @@ def plaintext_token_for(principal_id: str) -> str:
     return f"tok_test_{principal_id}"
 
 
-class PrincipalFactory(factory.alchemy.SQLAlchemyModelFactory):
+class PrincipalFactory(ParentRowsFactory):
     class Meta:
         model = Principal
         sqlalchemy_session = None
         sqlalchemy_session_persistence = "commit"
 
-    tenant = SubFactory(TenantFactory)
-    tenant_id = LazyAttribute(lambda o: o.tenant.tenant_id)
+    tenant = ParentRow(("tenant_id",), TenantFactory)
     principal_id = Sequence(lambda n: f"principal_{n:04d}")
     name = LazyAttribute(lambda o: f"Test Advertiser {o.principal_id}")
     # The row stores only the hash. The plaintext a test PRESENTS is derived from the
@@ -45,6 +44,9 @@ class PrincipalFactory(factory.alchemy.SQLAlchemyModelFactory):
     token_hash = LazyAttribute(lambda o: hash_token(plaintext_token_for(o.principal_id)))
     token_prefix = LazyAttribute(lambda o: token_prefix(plaintext_token_for(o.principal_id)))
     platform_mappings = factory.LazyFunction(lambda: {"mock": {"advertiser_id": "test_adv"}})
+    # The column default, stated: a BUILT row (unit mode) is never flushed, so the
+    # server default never fills it and ``SchemaPrincipal.from_row`` would read None.
+    billing_passthrough_only = False
 
     @staticmethod
     def _tenant_for(tenant: object, tenant_id: str, tenant_overrides: dict[str, object]) -> object:
@@ -167,3 +169,21 @@ class PrincipalFactory(factory.alchemy.SQLAlchemyModelFactory):
             principal=cls._principal_for(principal_id) if principal_id else None,
             tenant=cls._tenant_for(tenant, tenant_id, tenant_overrides),  # type: ignore[arg-type]
         )
+
+
+class PrincipalSigningKeyidFactory(factory.alchemy.SQLAlchemyModelFactory):
+    """One request-signing keyid onboarded for *principal*.
+
+    ``tenant_id`` and ``principal_id`` are read off the principal, the row's foreign key.
+    """
+
+    class Meta:
+        model = PrincipalSigningKeyid
+        sqlalchemy_session = None
+        sqlalchemy_session_persistence = "commit"
+        exclude = ("principal",)
+
+    principal = SubFactory(PrincipalFactory, agent_url=Sequence(lambda n: f"https://agent-{n:04d}.example.com/a2a"))
+    tenant_id = LazyAttribute(lambda o: o.principal.tenant_id)
+    principal_id = LazyAttribute(lambda o: o.principal.principal_id)
+    keyid = Sequence(lambda n: f"keyid-{n:04d}")

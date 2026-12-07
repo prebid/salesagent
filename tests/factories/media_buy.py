@@ -20,7 +20,7 @@ from src.core.database.models import MediaBuy, MediaPackage, PricingOption, is_m
 from src.core.helpers.pricing_helpers import pricing_info_for
 from src.core.schemas import GetMediaBuysMediaBuy
 from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID, seed_default_account
-from tests.factories.core import TenantFactory
+from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory
 from tests.factories.principal import PrincipalFactory
 from tests.factories.product import DEFAULT_PRICING_OPTION_ID, PricingOptionFactory
 from tests.factories.request import PackageRequestFactory
@@ -38,8 +38,7 @@ def request_package(index: int = 0, **overrides: Any) -> dict[str, Any]:
     Built by ``PackageRequestFactory``, which binds ``PackageRequest`` — so the fields a
     fixture package carries are the ones the accepted model declares, not a list someone
     typed. ``pricing_option_id`` is there because the model REQUIRES it, and it is what
-    ``get_media_buy_delivery`` resolves the ``pricing_model``/``rate``/``currency`` from
-    that ``get-media-buy-delivery-response.json`` requires on every ``by_package`` entry.
+    ``package_config_for`` resolves the package's stored ``pricing_info`` from.
 
     Two fields are set on the payload rather than taken from the model, each deliberately:
 
@@ -48,7 +47,7 @@ def request_package(index: int = 0, **overrides: Any) -> dict[str, Any]:
       so format validation resolves the product instead of silently skipping.
     - ``package_id`` — NOT a ``PackageRequest`` field, because the buyer does not send one.
       The seller mints it and ``MediaBuyRepository.create_from_request`` injects it into
-      the persisted request from ``package_id_map``; injecting it here is the same move,
+      the persisted request from its ``packages``; injecting it here is the same move,
       and it is what lets a ``MediaPackage`` row and its request entry share one identity
       instead of minting two that join to nothing.
     """
@@ -83,47 +82,7 @@ def pricing_option_for(pricing_option_id: str) -> PricingOption | None:
     return option if option.pricing_option_id == pricing_option_id else None
 
 
-def pricing_options_for(pricing_option_ids: Iterable[str]) -> dict[str, PricingOption]:
-    """The lookup result ``_get_pricing_options`` returns for *pricing_option_ids*.
-
-    For tests that mock that function: the mock answers about the ids production actually
-    asked for, so a fixture package and its pricing option cannot drift apart.
-    """
-    resolved = ((option_id, pricing_option_for(option_id)) for option_id in pricing_option_ids)
-    return {option_id: option for option_id, option in resolved if option is not None}
-
-
-def pricing_options_named(
-    pricing_model: str = "cpm",
-    rate: str | Decimal = "5.00",
-    currency: str = "USD",
-    is_fixed: bool = True,
-) -> dict[str, PricingOption]:
-    """``_get_pricing_options``'s result for ONE option with a caller-chosen *rate*.
-
-    The sibling of :func:`pricing_options_for`, for the tests that grade what a delivery
-    report says the rate WAS. ``rate`` is the one term the synthetic id does not encode —
-    the grammar is ``{model}_{currency}_{fixed|auction}`` — so it cannot be recovered by
-    inverting an id, and a test asserting a cpc buy billed 0.50 has to state it.
-
-    The KEY is READ OFF THE ROW, not computed here. ``pricing_option_id`` is a stored
-    column now, and the row the factory builds already carries the id
-    ``PricingOption.default_option_id`` assigned it — so this asks the row what it is
-    named instead of spelling the grammar a second time. That is the whole difference
-    from the helper this replaces, which took an arbitrary id (``"po_cpc"``) and
-    fabricated an option for it, so a package could name an id no reader resolves and
-    the fixture would still answer.
-    """
-    option = PricingOptionFactory.build(
-        pricing_model=pricing_model,
-        rate=Decimal(str(rate)),
-        currency=currency,
-        is_fixed=is_fixed,
-    )
-    return {option.pricing_option_id: option}
-
-
-def package_config_for(package: dict[str, Any]) -> dict[str, Any]:
+def package_config_for(package: dict[str, Any], *, option: PricingOption | None = None) -> dict[str, Any]:
     """The ``MediaPackage.package_config`` a persisted request *package* carries.
 
     ``pricing_info`` is built by ``pricing_info_for`` — the SAME projection
@@ -132,12 +91,18 @@ def package_config_for(package: dict[str, Any]) -> dict[str, Any]:
     package because it is what that package bid, and the GAM order manager reads a
     package's rate from it (``src/adapters/utils/pricing.py``).
 
-    ``get_media_buy_delivery`` resolves the pricing its response REQUIRES from this first,
-    falling back to the ``PricingOption`` the package names. A row with neither makes the
-    delivery report unbuildable, which is what ``_package_pricing`` refuses to paper over.
+    The terms are *option*'s when the caller states the option the package was bought on
+    (a rate other than the fixture default); otherwise the option the package's
+    ``pricing_option_id`` selects (``pricing_option_for``).
+
+    ``get_media_buy_delivery`` prices each ``by_package`` entry from this ``pricing_info``
+    alone (the response REQUIRES ``pricing_model``/``rate``/``currency``). A row without it
+    makes the delivery report unbuildable, which is what ``_package_pricing`` refuses to
+    paper over.
     """
     option_id = package.get("pricing_option_id")
-    option = pricing_option_for(option_id) if option_id else None
+    if option is None and option_id:
+        option = pricing_option_for(option_id)
     if option is None:
         # A package with no ``pricing_option_id``, or one naming an id outside the
         # synthetic grammar, names no option any reader can resolve — so the row this
@@ -150,6 +115,76 @@ def package_config_for(package: dict[str, Any]) -> dict[str, Any]:
             "build packages through PackageRequestFactory / request_package()"
         )
     return {**package, "pricing_info": pricing_info_for(option, bid_price=package.get("bid_price"))}
+
+
+def persisted_request_packages(packages: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The request *packages* a buy stores as ``MediaPackage`` rows: those naming a ``package_id``.
+
+    That id is what the repository injects when it persists them; a package that carries
+    none describes a package that was never persisted, and inventing a row for it would
+    invent an identity too.
+    """
+    return [pkg for pkg in packages if pkg.get("package_id")]
+
+
+def package_rows_for(media_buy_id: str, packages: Iterable[dict[str, Any]]) -> list[MediaPackage]:
+    """The unpersisted ``MediaPackage`` rows a buy's request *packages* are stored as.
+
+    The rows ``MediaBuyFactory`` persists for the same packages, built by the same
+    ``MediaPackageFactory`` and left unpersisted. For unit tests whose mocked repository
+    hands the delivery service a buy's rows.
+    """
+    return [
+        MediaPackageFactory.build(media_buy_id=media_buy_id, package_id=pkg["package_id"], source_package=pkg)
+        for pkg in persisted_request_packages(packages)
+    ]
+
+
+def _with_booked_contract(session: Any, row: dict[str, Any]) -> dict[str, Any]:
+    """The row's ``package_config`` as create writes it: with its product's contract when it selected nothing.
+
+    Create records the product's contract on a package with no ``formats_to_provide``
+    (``format_resolver.booked_format_contract`` reads it back), through the same
+    ``booked_contract_record``, so a seeded package is one production can write. A package
+    whose product is not stored yet has no contract to record, as the gate has none to read.
+    The record is :func:`booked_on`'s.
+    """
+    from src.core.database.models import Product
+    from src.core.format_resolver import BOOKED_FORMAT_CONTRACT
+
+    config = dict(row["package_config"] or {})
+    product_id = config.get("product_id")
+    if not product_id or config.get("formats_to_provide") or config.get(BOOKED_FORMAT_CONTRACT) is not None:
+        return config
+    media_buy = row.get("media_buy") or session.get(MediaBuy, row["media_buy_id"])
+    product = session.get(Product, (media_buy.tenant_id, product_id)) if media_buy else None
+    return config if product is None else booked_on(config, product)
+
+
+def booked_on(package_config: dict[str, Any], product: Any) -> dict[str, Any]:
+    """*package_config* booked on *product* as it is now: the product's contract recorded, as create records it.
+
+    For a fixture whose product is given its formats after the package row exists: the
+    product the scenario states is the one the package was booked on.
+    """
+    from src.core.format_resolver import BOOKED_FORMAT_CONTRACT, booked_contract_record
+
+    return {**package_config, BOOKED_FORMAT_CONTRACT: booked_contract_record(product.format_contract)}
+
+
+def bare_package_row(media_buy_id: str, package_id: str) -> MediaPackage:
+    """The unpersisted row of a package that carries only its id, for a buy built outside ``MediaBuyFactory``.
+
+    For the fixtures that build a buy row by hand and name a package its request carries
+    with no pricing option, which ``package_rows_for`` refuses. Appended to the buy's
+    ``packages``, it is persisted with the buy, so an assignment can name it.
+    """
+    return MediaPackageFactory.build(
+        media_buy_id=media_buy_id,
+        package_id=package_id,
+        source_package={"package_id": package_id},
+        package_config={"package_id": package_id},
+    )
 
 
 class MediaBuyFactory(factory.alchemy.SQLAlchemyModelFactory):
@@ -292,24 +327,20 @@ class MediaBuyFactory(factory.alchemy.SQLAlchemyModelFactory):
         """Materialize the ``MediaPackage`` row each persisted request package names.
 
         A buy production created always has them: ``create_media_buy`` writes one row per
-        package and injects that row's ``package_id`` back into ``raw_request``. A factory
-        buy without them is a shape production cannot produce, and ``get_media_buy_delivery``
-        cannot state the pricing its response REQUIRES for a package with no row and no
-        ``PricingOption`` — the same reason ``account_id`` above seeds a real Account row.
+        package and injects that row's ``package_id`` back into ``raw_request``. The rows
+        are the buy's packages: ``get_media_buy_delivery`` reports one entry per row, priced
+        from the row's ``pricing_info``. A factory buy without them is a shape production
+        cannot produce — the same reason ``account_id`` above seeds a real Account row.
 
-        Only packages that NAME a ``package_id`` get a row, because that id is what the
-        repository injects when it persists them; a caller who supplies a ``raw_request``
-        whose packages carry none is describing a buy whose packages were never persisted,
-        and inventing rows for it would invent identities too.
+        Only packages that NAME a ``package_id`` get a row (``persisted_request_packages``).
 
         Named ``persisted_packages`` rather than ``packages`` so the model's own
         relationship stays reachable as a constructor kwarg.
         """
         if not create or MediaBuyFactory._meta.sqlalchemy_session is None:
             return
-        for package in (obj.raw_request or {}).get("packages", []):
-            if package.get("package_id"):
-                MediaPackageFactory(media_buy=obj, package_id=package["package_id"])
+        for package in persisted_request_packages((obj.raw_request or {}).get("packages", [])):
+            MediaPackageFactory(media_buy=obj, package_id=package["package_id"])
 
 
 def _ensure_default_account(tenant_id: str) -> str:
@@ -330,19 +361,29 @@ def _request_packages(media_buy) -> list[dict[str, Any]]:
     return (getattr(media_buy, "raw_request", None) or {}).get("packages") or []
 
 
-def _source_package(o) -> dict[str, Any]:
-    """The ``raw_request`` package this row is the persisted form of.
+def _first_package_id(media_buy) -> str:
+    """The package a row of *media_buy* stores when the caller names none: its first persisted one."""
+    return next((pkg["package_id"] for pkg in persisted_request_packages(_request_packages(media_buy))), "pkg_001")
+
+
+def _request_package(media_buy, package_id: str) -> dict[str, Any]:
+    """The ``raw_request`` package of *media_buy* that the row for *package_id* is the persisted form of.
 
     A ``MediaPackage`` row does not mint its own identity or terms: production writes the
     row and the ``raw_request`` entry from the same request package, and every reader —
     the delivery report above all — joins them by ``package_id``.
     """
-    packages = _request_packages(o.media_buy)
-    named = [pkg for pkg in packages if pkg.get("package_id") == o.package_id]
+    packages = _request_packages(media_buy)
+    named = [pkg for pkg in packages if pkg.get("package_id") == package_id]
     return named[0] if named else (packages[0] if packages else {})
 
 
-class MediaPackageFactory(factory.alchemy.SQLAlchemyModelFactory):
+def _first_request_package(media_buy) -> dict[str, Any]:
+    """The ``raw_request`` package a row of *media_buy* stores when the caller names none."""
+    return _request_package(media_buy, _first_package_id(media_buy))
+
+
+class MediaPackageFactory(ParentRowsFactory):
     class Meta:
         model = MediaPackage
         sqlalchemy_session = None
@@ -356,6 +397,8 @@ class MediaPackageFactory(factory.alchemy.SQLAlchemyModelFactory):
     @classmethod
     def _create(cls, model_class, *args, **kwargs):
         session = cls._meta.sqlalchemy_session
+        if session is not None and "package_config" in kwargs:
+            kwargs["package_config"] = _with_booked_contract(session, kwargs)
         existing = session.get(model_class, (kwargs["media_buy_id"], kwargs["package_id"])) if session else None
         if existing is None:
             return super()._create(model_class, *args, **kwargs)
@@ -364,23 +407,32 @@ class MediaPackageFactory(factory.alchemy.SQLAlchemyModelFactory):
         session.commit()
         return existing
 
-    media_buy = SubFactory(MediaBuyFactory)
-    media_buy_id = LazyAttribute(lambda o: o.media_buy.media_buy_id)
-    package_id = LazyAttribute(
-        lambda o: next(
-            (pkg["package_id"] for pkg in _request_packages(o.media_buy) if pkg.get("package_id")), "pkg_001"
-        )
+    class Params:
+        #: The request package this row is the stored form of. Read off the buy's
+        #: ``raw_request`` by default; ``package_rows_for`` passes it for a row built
+        #: without a buy row.
+        source_package = LazyAttribute(lambda o: _request_package(o.media_buy, o.package_id))
+        #: The pricing option the package was bought on, when its terms are not the ones
+        #: its ``pricing_option_id`` selects by default (``package_config_for``).
+        pricing_option = None
+
+    media_buy = ParentRow(
+        ("media_buy_id",),
+        MediaBuyFactory,
+        derived={"package_id": _first_package_id, "source_package": _first_request_package},
     )
-    budget = LazyAttribute(lambda o: Decimal(str(_source_package(o).get("budget", "5000.00"))))
+    package_id = LazyAttribute(lambda o: _first_package_id(o.media_buy))
+    budget = LazyAttribute(lambda o: Decimal(str(o.source_package.get("budget", "5000.00"))))
     pacing = "even"
     package_config = LazyAttribute(
         lambda o: package_config_for(
             {
-                **_source_package(o),
+                **o.source_package,
                 "package_id": o.package_id,
-                "product_id": _source_package(o).get("product_id", FIXTURE_PRODUCT_ID),
+                "product_id": o.source_package.get("product_id", FIXTURE_PRODUCT_ID),
                 "budget": float(o.budget),
-            }
+            },
+            option=o.pricing_option,
         )
     )
 
@@ -434,34 +486,3 @@ def package_pricing_fields(
         "rate": rate if rate is not None else float(option.rate),
         "currency": currency if currency is not None else option.currency,
     }
-
-
-def seed_delivery_pricing(
-    tenant: Any,
-    product_id: str = FIXTURE_PRODUCT_ID,
-    pricing_model: str = "cpm",
-    rate: str | Decimal = "5.00",
-    currency: str = "USD",
-) -> str:
-    """PERSIST the Product + PricingOption rows a delivery-reporting buy needs; return the id.
-
-    The integration ``DeliveryPollEnv`` runs the REAL ``_get_pricing_options``, which reads
-    the tenant's ``pricing_options`` rows and reconstructs each synthetic id, so a package
-    naming an id no row produces resolves to nothing. The returned id is produced by
-    the row's own ``pricing_option_id`` column, read back rather than recomputed.
-
-    Pass ``tenant`` (the object, not the id: ``ProductFactory`` derives ``tenant_id`` from
-    its ``tenant`` SubFactory, so an id kwarg alone leaves the row on a freshly-minted
-    tenant).
-    """
-    from tests.factories.product import ProductFactory
-
-    product = ProductFactory(tenant=tenant, product_id=product_id)
-    option = PricingOptionFactory(
-        product=product,
-        pricing_model=pricing_model,
-        rate=Decimal(str(rate)),
-        currency=currency,
-        is_fixed=True,
-    )
-    return option.pricing_option_id
