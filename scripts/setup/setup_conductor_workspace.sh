@@ -247,7 +247,6 @@ echo ""
 echo "✓ Environment variables from .env are now active in this shell"
 echo ""
 echo "You can now run commands directly:"
-echo "  a2a send http://localhost:8091 'Hello'"
 echo "  pytest"
 echo "  pre-commit run --all-files"
 if [ -d "ui_tests" ]; then
