@@ -143,18 +143,17 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
         # SyncFailed, which the admin error handler answers with the text the job stores.
         if sync_type == "full":
             # Pass custom targeting limit to prevent timeouts
-            result = adapter.sync_full(db_session, force=force, custom_targeting_limit=custom_targeting_limit)
+            result = adapter.sync_full(force=force, custom_targeting_limit=custom_targeting_limit)
         elif sync_type == "selective":
             # Selective sync - only sync specified inventory types
             result = adapter.sync_selective(
-                db_session,
                 sync_types=sync_types,
                 custom_targeting_limit=custom_targeting_limit,
                 audience_segment_limit=audience_segment_limit,
             )
         else:
             # "inventory", and "targeting", which maps to an inventory sync for now
-            result = adapter.sync_inventory(db_session, force=force, custom_targeting_limit=custom_targeting_limit)
+            result = adapter.sync_inventory(force=force, custom_targeting_limit=custom_targeting_limit)
 
         return jsonify(result), 200
 

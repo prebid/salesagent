@@ -162,7 +162,9 @@ other:
    proposes one.
 3. **Products**: **Settings > Products > Create Product**, selecting the publisher's
    properties. `get_products` returns an empty list until the tenant has at least one
-   product. See the [products guide](user-guide/products.md).
+   product. A tenant with no saved advertising policy serves no products, so save a policy
+   first; one that accepts briefs without checking them is enough for a local stack. See the
+   [products guide](user-guide/products.md).
 4. **An advertiser and its token**: **Settings > Advertisers > Add Advertiser**. Copy the
    API token when it is shown; see [API Token](user-guide/advertisers.md#api-token).
 

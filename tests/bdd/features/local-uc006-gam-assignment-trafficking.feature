@@ -473,3 +473,19 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
     Then creative "cr-banner" is assigned to package "pkg-banner-b"
     And Google Ad Manager created one image creative for advertiser "3000001" showing "https://example.com/banner.png"
     And Google Ad Manager associated that creative with line items "5000001, 5000002"
+
+
+  # Association-only reuse consumes no bundle bytes. Expiring a buyer's original URL
+  # cannot prevent placing the unchanged creative GAM already holds on another line item.
+  @T-UC-006-local-gam-html5-reused-expired-bundle
+  Scenario: An unchanged HTML5 creative is associated with another package after its bundle URL expires
+    Given the buyer holds a buy booked in Google Ad Manager as order "6000021" whose package "pkg-html5-a" is line item "5000021" accepting 300x250 and package "pkg-html5-b" is line item "5000022" accepting 300x250, on a product selling '{"format_options": [{"format_kind": "html5", "format_option_id": "html5_300x250", "params": {"width": 300, "height": 250}}]}'
+    And the buyer's creative "cr-reused-bundle", approved, an html5 creative bundled by the buyer's bundle host, with backup image "https://cdn.example.com/backup.png", is assigned to package "pkg-html5-a" of the live media buy
+    When the Buyer Agent references library creative "cr-reused-bundle", without resending it, assigned to package "pkg-html5-a"
+    Then creative "cr-reused-bundle" is assigned to package "pkg-html5-a"
+    And Google Ad Manager created one HTML5 creative for advertiser "3000001" whose html5 asset is the buyer's zip bundle, in a file with a zip extension, and which names no image URL
+    When the buyer's bundle host stops serving its bundle
+    And the Buyer Agent references library creative "cr-reused-bundle", without resending it, assigned to package "pkg-html5-b"
+    Then creative "cr-reused-bundle" is assigned to package "pkg-html5-b"
+    And Google Ad Manager created one HTML5 creative for advertiser "3000001" whose html5 asset is the buyer's zip bundle, in a file with a zip extension, and which names no image URL
+    And Google Ad Manager associated that creative with line items "5000021, 5000022"

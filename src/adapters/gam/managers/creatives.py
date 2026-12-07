@@ -13,7 +13,7 @@ from typing import Any
 from src.core.errors.details import ErrorProblem
 from src.core.exceptions import AdCPSalesAgentError, problems_refusal
 from src.core.schemas import AssetStatus
-from src.core.traffic_carrier import AdapterCreativeAsset, PackageAssignmentDict
+from src.core.traffic_carrier import AdapterCreativeAsset, PackageAssignmentDict, creative_requires_upload
 
 from ..creative_plan import (
     GamCreativePlan,
@@ -162,7 +162,9 @@ class GAMCreativesManager:
                 plans = self._plans_by_line_item(asset, creative_placeholders)
                 plan = next(iter(plans.values()))
                 gam_creative_id = asset.get("platform_creative_id")
-                if not gam_creative_id or asset.get("platform_creative_outdated"):
+                if creative_requires_upload(
+                    asset.get("platform_creative_id"), bool(asset.get("platform_creative_outdated"))
+                ):
                     creative = self._planned_creative(asset, plan)
                     if gam_creative_id:
                         creative_service.updateCreatives([{**creative, "id": int(gam_creative_id)}])
@@ -180,6 +182,7 @@ class GAMCreativesManager:
                         gam_creative_id = created_creatives[0]["id"]
                         logger.info(f"✓ Created GAM Creative ID: {gam_creative_id}")
 
+                assert gam_creative_id is not None, "an uploaded or reused creative has a GAM id"
                 # Associate creative with line items (includes placement targeting if configured)
                 self._associate_creative_with_line_items(
                     gam_creative_id,
@@ -247,7 +250,12 @@ class GAMCreativesManager:
         """
         plans = {
             line_item_id: plan_or_refuse(
-                assignment["creative"], creative_placeholders.get(line_item_id, []), assignment["package_id"]
+                assignment["creative"],
+                creative_placeholders.get(line_item_id, []),
+                assignment["package_id"],
+                upload_content=creative_requires_upload(
+                    asset.get("platform_creative_id"), bool(asset.get("platform_creative_outdated"))
+                ),
             )
             for line_item_id, assignment in _assigned_line_items(asset["package_assignments"])
         }
