@@ -234,8 +234,8 @@ this configuration.
 
 ### 1. Create a tenant that uses the mock adapter
 
-The `default` tenant of the local stack already uses the mock adapter. For
-another one, use `scripts/setup/setup_tenant.py` as in
+The demo tenant of the local stack (`docker compose --profile demo up`) already uses the mock
+adapter. For another one, use `scripts/setup/setup_tenant.py` as in
 [Creating a tenant from the command line](../../quickstart.md#creating-a-tenant-from-the-command-line);
 the mock adapter is its default.
 
