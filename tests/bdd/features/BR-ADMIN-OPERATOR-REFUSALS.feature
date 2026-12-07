@@ -401,6 +401,29 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     And the JSON details are the logged failure "GAM current user lookup failed" with a reference
     And the answer does not carry GAM's fault text
 
+  # A mistyped or revoked refresh token: Google refuses the token exchange (RefreshError).
+  # That is the operator's to fix, so both routes that exchange a token answer with a
+  # refusal. The stand-ins, and the e2e gap, are the ones the scenario above describes.
+  @T-ADMIN-REFUSAL-059 @json @gam-oauth @gam
+  Scenario: Detecting a GAM network with a refresh token Google rejects is refused
+    Given another tenant of this seller
+    And the deployment has a GAM OAuth client
+    And Google rejects the refresh token
+    When the settings page detects that tenant's GAM network with the refresh token "bdd-revoked-refresh-token"
+    Then the page returns status 400
+    And the JSON response has "success" as false
+    And the JSON error is the "InvalidGAMRefreshToken" refusal
+
+  @T-ADMIN-REFUSAL-060 @json @connection-test @gam-oauth @gam
+  Scenario: A GAM connection test with a refresh token Google rejects is refused
+    Given another tenant of this seller
+    And the deployment has a GAM OAuth client
+    And Google rejects the refresh token
+    When the settings page tests that tenant's GAM connection with the refresh token "bdd-revoked-refresh-token"
+    Then the page returns status 400
+    And the JSON response has "success" as false
+    And the JSON error is the "InvalidGAMRefreshToken" refusal
+
   # Neither test deployment sets APPROXIMATED_API_KEY.
   @T-ADMIN-REFUSAL-028 @json @approximated
   Scenario: A DNS widget token on a deployment with no Approximated key is refused
