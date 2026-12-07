@@ -467,8 +467,11 @@ class ProductEnv(PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin,
         `@accepts_spec_request_fields` carries it to the tool, which honors or
         refuses each field. The harness's only job is to put the buyer's bytes on
         the wire unaltered.
+
+        The dispatched kwargs are the wire document on every transport: an absent key is
+        unset, ``None`` is JSON ``null``, as the a2a and mcp legs send it.
         """
-        return {k: v for k, v in kwargs.items() if v is not None}
+        return dict(kwargs)
 
     # parse_rest_response: the base's, which revives RESPONSE_MODEL. The one-line override
     # here read GetProductsResponse(**data), which the served document's boundary-stamped

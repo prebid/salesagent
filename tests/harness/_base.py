@@ -23,9 +23,12 @@ Multi-transport support (subclasses may also override):
 from __future__ import annotations
 
 import os
+import shutil
+import socket
 import uuid
 from collections.abc import Callable, Sequence
 from contextlib import suppress
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self, cast, get_type_hints
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -36,6 +39,10 @@ from tests.harness._realize import e2e_unsupported, realize_e2e
 #: production's SSRF gate. The e2e answer is a capture-origin key — see
 #: :meth:`BaseTestEnv.webhook_destination`.
 IN_PROCESS_WEBHOOK_URL = "https://buyer.example.com/webhook"
+
+#: Shared per-worker files served by publisher-origin (repository bind-mounted in the stack).
+#: run_all_tests.sh creates and empties this directory.
+PUBLISHER_FILES_DIR = Path(__file__).resolve().parents[2] / ".test-publishers"
 
 # The MCP transport boots the real FastMCP app lifespan, which starts the
 # background schedulers. Those run a batch immediately on the *real* wall clock
@@ -832,6 +839,7 @@ class BaseTestEnv:
         self._tenant_overrides = tenant_overrides
         self.mock: dict[str, MagicMock] = {}
         self._enter_cleanups: list[tuple[str, Callable[[], None]]] = []
+        self._server_files: Path | None = None
         self._session: Session | None = None
         # Unit mode has no Principal row to read a token from, so the env holds the
         # principal the factory BUILT for it, keyed by the (principal, tenant) pair so a
@@ -985,6 +993,22 @@ class BaseTestEnv:
         seller can actually reach on every transport.
         """
         return publisher
+
+    def _registered_server_files(self) -> Path:
+        """This worker's directory at ``publisher-origin``: the address of the server it drives.
+
+        Resolved from the server's own container name (``E2EConfig.server_host``), never
+        written or computed. Creating it is the registration ``publisher-origin`` checks: a
+        request from an address no runner registered is refused, naming the address.
+        """
+        if self._server_files is None:
+            server_host = self.e2e_config.server_host if self.e2e_config is not None else None
+            assert server_host, "the e2e stack names no server container (E2E_SERVER_HOST), so no file can be served"
+            files = PUBLISHER_FILES_DIR / socket.gethostbyname(server_host)
+            files.mkdir(parents=True, exist_ok=True)
+            self._guard(f"publisher_origin:{files.name}", lambda: shutil.rmtree(files, ignore_errors=True))
+            self._server_files = files
+        return self._server_files
 
     def _tenant_virtual_host(self) -> str | None:
         """The host this env's tenant answers on, READ off the row.
@@ -3197,6 +3221,7 @@ class BaseTestEnv:
         before ``_configure_mocks`` runs — ``CircuitBreakerEnv._configure_mocks``
         programs ``self.origin``.
         """
+        self._server_files = None
 
     def _enter_post(self) -> None:
         """Setup that needs the entered base and the configured mocks.
