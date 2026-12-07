@@ -79,8 +79,20 @@ def test_a_resume_that_changes_nothing_fails_while_the_line_item_is_still_paused
         _line_item_status_is(line_item_service, paused_status)
         assert orders_manager.resume_line_item("123456") is False
 
-    _line_item_status_is(line_item_service, "READY")
-    assert orders_manager.resume_line_item("123456") is True
+    for running_status in ("READY", "DELIVERING", "DELIVERY_EXTENDED"):
+        _line_item_status_is(line_item_service, running_status)
+        assert orders_manager.resume_line_item("123456") is True
+
+
+@pytest.mark.parametrize("status", ["INACTIVE", "DRAFT", "PENDING_APPROVAL", "COMPLETED", "ARCHIVED"])
+def test_a_resume_that_changes_nothing_fails_on_a_line_item_that_does_not_run(
+    orders_manager, line_item_service, status
+) -> None:
+    """Not paused is not the same as running: none of these statuses serves."""
+    line_item_service.performLineItemAction.return_value = {"numChanges": 0}
+    _line_item_status_is(line_item_service, status)
+
+    assert orders_manager.resume_line_item("123456") is False
 
 
 def test_a_gam_error_is_a_failed_pause(orders_manager, line_item_service) -> None:

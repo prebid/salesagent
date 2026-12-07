@@ -38,6 +38,11 @@ logger = logging.getLogger(__name__)
 # reserved inventory GAM has released.
 _PAUSED_STATUSES = frozenset({"PAUSED", "PAUSED_INVENTORY_RELEASED"})
 
+# The GAM line item statuses of a line item that serves or will serve when its flight starts.
+# A line item that is not paused is not always one of these: INACTIVE, DRAFT,
+# PENDING_APPROVAL, COMPLETED and ARCHIVED are not paused and do not serve.
+_RUNNING_STATUSES = frozenset({"READY", "DELIVERING", "DELIVERY_EXTENDED"})
+
 # Line item type constants for GAM automation
 GUARANTEED_LINE_ITEM_TYPES = {"STANDARD", "SPONSORSHIP"}
 NON_GUARANTEED_LINE_ITEM_TYPES = {"NETWORK", "BULK", "PRICE_PRIORITY", "HOUSE"}
@@ -1218,10 +1223,10 @@ class GAMOrdersManager:
         """Resume a line item in GAM with the ``ResumeLineItems`` action.
 
         Returns:
-            True if the line item is no longer paused afterwards, False otherwise
+            True if the line item runs afterwards (``_RUNNING_STATUSES``), False otherwise
         """
         return self._perform_line_item_action(
-            line_item_id, "ResumeLineItems", applied_when=lambda status: status not in _PAUSED_STATUSES
+            line_item_id, "ResumeLineItems", applied_when=lambda status: status in _RUNNING_STATUSES
         )
 
     def _perform_line_item_action(self, line_item_id: str, action: str, *, applied_when: Callable[[str], bool]) -> bool:
