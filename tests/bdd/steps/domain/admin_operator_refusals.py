@@ -399,6 +399,23 @@ def given_gam_oauth_client(ctx: dict) -> None:
     _env(ctx).serve_gam_oauth_client()
 
 
+@given("Google Ad Manager lists one network for the refresh token, which has no network code yet")
+def given_gam_lists_network_without_code(ctx: dict) -> None:
+    from tests.helpers.gam_client import SoapObject
+
+    network = SoapObject(id=4242, displayName="Network being set up", networkCode="")
+    _env(ctx).serve_gam_network(all_networks=(network,))
+
+
+@then(parsers.parse('the JSON warning is "{prefix}" then the "{code}" error\'s message'))
+def then_json_warning_names_error(ctx: dict, prefix: str, code: str) -> None:
+    from src.core.errors.codes import CODE_TABLE
+
+    warning = _require_admin_page(ctx).get_json().get("warning")
+    expected = f"{prefix} {CODE_TABLE[code].message}"
+    assert warning == expected, f"Expected the warning {expected!r}, got {warning!r}"
+
+
 @given("Google rejects the refresh token")
 def given_google_rejects_refresh_token(ctx: dict) -> None:
     _env(ctx).reject_gam_refresh_tokens()
