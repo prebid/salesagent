@@ -1,18 +1,16 @@
 """BDD binding for the generated UC-001 discovery feature, one scenario at a time.
 
-The feature carries 121 scenarios and most have no step definitions yet, so this module
-binds by NAME the ones that run, rather than collecting the whole file with
-``scenarios()``: a collected scenario with a missing step reads as dormant coverage. Bind
-the next scenario here when its steps exist.
+This module binds scenarios individually. A scenario present only in the feature is not
+collected; coverage requires both a binding and verified execution of its steps.
 
-The bound scenarios are BR-RULE-002 (advertising-policy check, including the policy the admin
-Policy page saves) and BR-RULE-005 (AI ranking), both on the seller's own AI configuration, the
-no-saved-policy refusal, and the channels filter partitions.
-Steps: ``tests/bdd/steps/domain/uc001_discovery.py``. Spec grounding: neither rule is in
-AdCP 3.1.1, so no storyboard grades them; ``POLICY_VIOLATION`` is in the pinned 3.1
-error-code enum. ``filters.channels`` is ``core/product-filters.json#/properties/channels``
-at the pinned 3.2.7, graded upstream by the ``media_buy_seller/product_filter_behavior``
-storyboard.
+The bindings cover BR-RULE-001 brand access policies, anonymous discovery, BR-RULE-002
+advertising-policy checks (including admin Policy page saves), BR-RULE-005 AI ranking on
+the seller's own configuration, the no-saved-policy refusal and channels filter partitions.
+Steps: ``tests/bdd/steps/domain/uc001_discovery.py``. At the pinned AdCP 3.2.7, brand
+access policy, advertising-policy checks and ranking are implementation-only and ungraded
+by upstream storyboards. Anonymous discovery is specified by get_products.mdx's
+"Authentication Behavior" section; ``filters.channels`` is graded by the upstream
+``media_buy_seller/product_filter_behavior`` storyboard.
 """
 
 from __future__ import annotations
@@ -20,6 +18,41 @@ from __future__ import annotations
 from pytest_bdd import scenario
 
 FEATURE = "features/BR-UC-001-discover-available-inventory.feature"
+
+
+@scenario(FEATURE, "brand_manifest_policy partition validation - <partition>")
+def test_brand_policy_partitions() -> None:
+    """The public, credential and brand policies are graded through every transport."""
+
+
+@scenario(FEATURE, "BR-RULE-001 INV-1 holds - require_auth policy with authenticated caller")
+def test_brand_policy_require_auth_authenticated() -> None:
+    """A valid credential satisfies the seller's require_auth policy."""
+
+
+@scenario(FEATURE, "BR-RULE-001 INV-1 violated - require_auth policy with unauthenticated caller")
+def test_brand_policy_require_auth_anonymous_refused() -> None:
+    """A missing credential is refused by the real authentication boundary."""
+
+
+@scenario(FEATURE, "BR-RULE-001 INV-2 holds - require_brand policy with brand provided")
+def test_brand_policy_require_brand_with_brand() -> None:
+    """A supplied brand satisfies the seller's require_brand policy."""
+
+
+@scenario(FEATURE, "BR-RULE-001 INV-2 violated - require_brand policy without brand")
+def test_brand_policy_require_brand_without_brand_refused() -> None:
+    """A request omitting brand is refused by the seller's access policy."""
+
+
+@scenario(FEATURE, "BR-RULE-001 INV-3 holds - public policy allows any caller")
+def test_brand_policy_public_anonymous() -> None:
+    """Public discovery accepts a request presenting no credential."""
+
+
+@scenario(FEATURE, "Anonymous discovery - pricing suppressed")
+def test_anonymous_discovery_pricing_suppressed() -> None:
+    """An anonymous caller sees public products without pricing or restricted products."""
 
 
 @scenario(FEATURE, "BR-RULE-002 INV-1 violated - policy enabled and brief BLOCKED")
@@ -150,11 +183,6 @@ def test_untyped_fault_leaks_nothing() -> None:
 # /properties/buying_mode at the pinned 3.2.7; no storyboard grades the enum.
 
 
-@scenario(FEATURE, "buying_mode outside the pinned enum is refused")
-def test_buying_mode_outside_enum_refused() -> None:
-    """A mode the pinned enum does not list is refused with INVALID_REQUEST naming buying_mode."""
-
-
 @scenario(FEATURE, "Extension *d - buying mode constraint violation - <violation>")
 def test_buying_mode_companion_violations() -> None:
     """Each broken companion rule is refused with INVALID_REQUEST naming the companion."""
@@ -173,6 +201,16 @@ def test_missing_mode_companion_and_dependency() -> None:
 @scenario(FEATURE, "A missing refine and a forbidden brief are reported together")
 def test_missing_refine_and_forbidden_brief() -> None:
     """The wire issues include refine mode's missing companion and its forbidden brief."""
+
+
+@scenario(FEATURE, "buying_mode partition validation - <partition>")
+def test_buying_mode_partitions() -> None:
+    """brief and wholesale are served, refine is refused as unsupported, and the rest by schema."""
+
+
+@scenario(FEATURE, "buying_mode boundary validation - <boundary_point>")
+def test_buying_mode_boundaries() -> None:
+    """The enum, companion and minItems boundaries of buying_mode."""
 
 
 @scenario(FEATURE, "BR-RULE-079 INV-6 holds - pre-v3 client without buying_mode defaults to brief")

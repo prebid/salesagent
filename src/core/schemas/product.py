@@ -148,18 +148,6 @@ class Product(LibraryProduct):
     )
 
     @model_validator(mode="after")
-    def validate_pricing_fields(self) -> "Product":
-        """Validate pricing_options per AdCP spec.
-
-        Per AdCP PR #88: All products must use pricing_options in the database.
-        However, pricing_options may be empty in API responses for anonymous/unauthenticated
-        users to hide pricing information.
-        """
-        # pricing_options defaults to empty list if not provided
-        # This allows filtering pricing info for anonymous users
-        return self
-
-    @model_validator(mode="after")
     def validate_publisher_properties(self) -> "Product":
         """Validate publisher_properties per AdCP spec.
 
@@ -181,8 +169,7 @@ class Product(LibraryProduct):
     # No wire shaping of its own. implementation_config is Field(exclude=True) at its
     # declaration; expires_at is a PINNED field (core/product.json) and stays on the wire
     # -- a strip of it here used to hide a spec field. Nulls are omitted by exclude_none at
-    # every typed level; pricing_options=[] (the anonymous-user shape) is an empty array,
-    # kept as the spec requires.
+    # every typed level. Anonymous discovery retains nonempty options without price values.
 
 
 class ProductFilters(LibraryFilters):
