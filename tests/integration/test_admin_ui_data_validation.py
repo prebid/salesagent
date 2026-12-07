@@ -9,6 +9,7 @@ Data tests: "Does it show the right data?" (content validation)
 
 import pytest
 
+from tests.factories.account import seed_default_account_for
 from tests.factories.principal import plaintext_token_for
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -448,10 +449,13 @@ class TestDashboardDataValidation:
                 platform_mappings={"mock": {"id": "test"}},
             )
             db_session.add(principal)
+            db_session.flush()
+            account_id = seed_default_account_for(db_session, tenant_id, "test_principal_dashboard")
 
             # Create 5 media buys
             for i in range(5):
                 media_buy = MediaBuy(
+                    account_id=account_id,
                     tenant_id=tenant_id,
                     media_buy_id=f"test_mb_dashboard_{i}",
                     principal_id=principal.principal_id,
@@ -507,9 +511,12 @@ class TestMediaBuysDataValidation:
                 platform_mappings={"mock": {"id": "test"}},
             )
             db_session.add(principal)
+            db_session.flush()
+            account_id = seed_default_account_for(db_session, tenant_id, "test_principal_mb")
 
             # Create media buy with complex raw_request (packages, creatives)
             media_buy = MediaBuy(
+                account_id=account_id,
                 tenant_id=tenant_id,
                 media_buy_id="test_mb_duplicate_check",
                 principal_id="test_principal_mb",
@@ -565,11 +572,14 @@ class TestMediaBuysDataValidation:
                 platform_mappings={"mock": {"id": "test"}},
             )
             db_session.add(principal)
+            db_session.flush()
+            account_id = seed_default_account_for(db_session, tenant_id, "test_principal_status")
 
             # Create media buys with different statuses
             statuses = ["draft", "live", "paused", "completed", "cancelled"]
             for status in statuses:
                 media_buy = MediaBuy(
+                    account_id=account_id,
                     tenant_id=tenant_id,
                     media_buy_id=f"test_mb_{status}",
                     principal_id="test_principal_status",
