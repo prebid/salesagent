@@ -735,16 +735,8 @@ class TestFormatValidationAdapter:
     """
 
     @pytest.mark.parametrize("transport", ALL_TRANSPORTS, ids=lambda t: t.value)
-    def test_adapter_format_skips_registry(self, integration_db, transport):
-        """A format the ADAPTER serves is resolved in process and never dialled.
-
-        The reference is one ``BroadstreetAdapter.creative_formats`` answers, and the
-        tenant's ``AdapterConfig`` says Broadstreet, so ``adapter_served_creative_formats``
-        puts it in the catalogue ``sync_creatives`` resolves against. It used to name
-        ``billboard`` at ``broadstreet://default`` -- neither a Broadstreet template id nor
-        this tenant's pseudo-URL -- so the only thing it could grade was the skipped dial,
-        and the creative itself was unresolvable (salesagent-zthsk).
-        """
+    def test_excluded_adapter_refuses_before_registry_fetch(self, integration_db, transport):
+        """An excluded ad server is a terminal configuration refusal on every wire."""
         with CreativeSyncEnv() as env:
             tenant, _principal = env.setup_default_data()
             set_adapter_type(env, tenant.tenant_id, "broadstreet")
@@ -764,23 +756,8 @@ class TestFormatValidationAdapter:
                 ],
             )
 
-            assert result.is_success
-            assert_envelope(result, transport)
-            assert len(result.payload.creatives) == 1
-            assert result.payload.creatives[0].action == "created"
-
-            # _validation.py skips the fetch entirely for a non-HTTP agent_url, so the
-            # real registry's own counter must still read zero.
-            #
-            # This reads `format_fetches` rather than a mock's await_count: the counter is
-            # production's own method with a count around it (salesagent-6xtxb removed the
-            # stand-in registry, 53ab31b94 added the counters). The sibling defect -- the
-            # agent-backed branch DIALLING a pseudo-URL -- is salesagent-zufx8 and is graded
-            # by tests/integration/test_media_buy_adapter_format_dial_guard.py, not here.
-            assert env.format_fetches == 0, (
-                f"an adapter-provided format must not be looked up with the creative "
-                f"agent, but get_format ran {env.format_fetches} time(s)"
-            )
+            result.assert_wire_error("CONFIGURATION_ERROR", recovery="terminal")
+            assert env.format_fetches == 0
 
 
 @pytest.mark.requires_db

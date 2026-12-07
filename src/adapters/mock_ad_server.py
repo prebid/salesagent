@@ -2,12 +2,12 @@ import logging
 import random
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Self
 
 logger = logging.getLogger(__name__)
 
 # the pinned SDK: BrandManifest removed from CreateMediaBuyRequest; now uses BrandReference (brand field)
-from pydantic import Field
+from pydantic import AliasChoices, AliasPath, Field, JsonValue
 
 from src.adapters.base import (
     AdapterCapabilities,
@@ -21,6 +21,7 @@ from src.adapters.base import (
 )
 from src.adapters.constants import REQUIRED_UPDATE_ACTIONS
 from src.adapters.utils.pricing import resolve_package_rate
+from src.core.adapter_types import ConnectionConfig
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import (
     CapabilityRefusalDetails,
@@ -39,6 +40,7 @@ from src.core.exceptions import (
     AdCPValidationError,
 )
 from src.core.helpers.brand_key import brand_key_parts
+from src.core.resolved_identity import ResolvedIdentity
 from src.core.schemas import (
     AdapterGetMediaBuyDeliveryResponse,
     AffectedPackage,
@@ -103,13 +105,18 @@ def simulate_breakdowns(impressions: float, spend: float) -> tuple[list[dict], l
 
 
 class MockConnectionConfig(BaseConnectionConfig):
-    """Connection config for Mock adapter.
+    """Declared simulation inputs; approval policy belongs to core."""
 
-    Adds nothing to the base: ``manual_approval_required`` is the whole of the mock
-    adapter's connection configuration. It once carried ``dry_run``, which the
-    adapter stopped reading when the testing-hook channel went away (a1b79d22d);
-    the field and the adapter-config column behind it are gone.
-    """
+    test_behavior: dict[str, JsonValue] = Field(
+        default_factory=dict,
+        description="Explicit operation simulation behavior",
+        validation_alias=AliasChoices("test_behavior", AliasPath("config_document", "test_behavior")),
+    )
+    delivery_simulation: dict[str, JsonValue] = Field(
+        default_factory=dict,
+        description="Delivery simulation parameters",
+        validation_alias=AliasChoices("delivery_simulation", AliasPath("config_document", "delivery_simulation")),
+    )
 
 
 class MockProductConfig(BaseProductConfig):
@@ -128,6 +135,7 @@ class MockAdServer(AdServerAdapter):
     It conforms to the AdServerAdapter interface.
     """
 
+    key = "mock"
     adapter_name = "mock"
 
     # Mock adapter supports all common channels for testing
@@ -183,6 +191,17 @@ class MockAdServer(AdServerAdapter):
 
         # Initialize HITL configuration from principal's platform_mappings
         self._initialize_hitl_config()
+
+    @classmethod
+    def from_connection_config(cls, config: ConnectionConfig, *, identity: ResolvedIdentity) -> Self:
+        cls._check_connection_config(config)
+        return cls(
+            config,
+            identity.principal,
+            tenant_id=identity.tenant_id,
+            order_name_template=identity.tenant.order_name_template,
+            tenant_ai_config=identity.tenant.ai_config,
+        )
 
     @staticmethod
     def get_supported_pricing_models() -> set[str]:

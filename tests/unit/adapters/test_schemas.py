@@ -23,7 +23,7 @@ class TestBaseSchemas:
     def test_base_connection_config_defaults(self):
         """BaseConnectionConfig should have sensible defaults."""
         config = BaseConnectionConfig()
-        assert config.manual_approval_required is False
+        assert "manual_approval_required" not in type(config).model_fields
 
     def test_base_connection_config_forbids_extra_fields(self):
         """BaseConnectionConfig should reject unknown fields."""
@@ -42,12 +42,15 @@ class TestMockSchemas:
     def test_mock_connection_config_defaults(self):
         """MockConnectionConfig should have expected defaults."""
         config = MockConnectionConfig()
-        assert config.manual_approval_required is False
+        assert config.test_behavior == {}
+        assert config.delivery_simulation == {}
 
     def test_mock_connection_config_custom_values(self):
         """MockConnectionConfig should accept custom values."""
-        config = MockConnectionConfig(manual_approval_required=True)
-        assert config.manual_approval_required is True
+        config = MockConnectionConfig(test_behavior={"create_media_buy": "pending_approval"})
+        assert config.test_behavior == {"create_media_buy": "pending_approval"}
+        with pytest.raises(ValidationError):
+            MockConnectionConfig(manual_approval_required=True)
 
     def test_mock_product_config_defaults(self):
         """MockProductConfig should have simulation defaults."""
@@ -163,7 +166,8 @@ class TestSchemaJsonSerialization:
         schema = MockConnectionConfig.model_json_schema()
         assert schema["type"] == "object"
         assert "properties" in schema
-        assert "manual_approval_required" in schema["properties"]
+        assert "test_behavior" in schema["properties"]
+        assert "manual_approval_required" not in schema["properties"]
 
     def test_mock_product_config_json_schema(self):
         """MockProductConfig should generate valid JSON schema."""
@@ -179,6 +183,6 @@ class TestSchemaJsonSerialization:
     def test_schema_descriptions_present(self):
         """Schema fields should have descriptions."""
         schema = MockConnectionConfig.model_json_schema()
-        approval_schema = schema["properties"]["manual_approval_required"]
+        approval_schema = schema["properties"]["test_behavior"]
         assert "description" in approval_schema
         assert len(approval_schema["description"]) > 0

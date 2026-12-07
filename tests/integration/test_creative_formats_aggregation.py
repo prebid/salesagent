@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import pytest
 
-from src.core.schemas import Format, FormatId, ListCreativeFormatsResponse
-from tests.factories import TenantFactory
+from src.adapters.broadstreet import BroadstreetAdapter
+from src.core.schemas import Format, FormatId
+from tests.factories import AdapterConfigFactory, TenantFactory
 from tests.harness import CreativeFormatsEnv
 from tests.harness.transport import Transport
 
@@ -165,79 +166,20 @@ class TestMultiAgentAggregation:
 
 
 class TestAdapterFormatsMerged:
-    """UC-005-MAIN-MCP-03: adapter-specific formats merged alongside agent formats.
+    """The agent catalogue cannot hide an excluded ad-server registration."""
 
-    Covers: UC-005-MAIN-MCP-03
-
-    When the tenant has an adapter (Broadstreet) that provides templates and its
-    product declares them, those are merged into the aggregated format list
-    alongside creative agent formats. The list projects the products, so the
-    templates are declared on the product here (the undeclared case is graded in
-    ``test_creative_formats_validation_a.py``).
-    """
-
-    def test_broadstreet_formats_merged_with_agent_formats(self, integration_db):
-        """UC-005-MAIN-MCP-03: Broadstreet adapter formats merged alongside agent formats."""
-        from src.adapters.broadstreet.config_schema import BROADSTREET_TEMPLATES
-        from src.core.database.database_session import get_db_session
-        from src.core.database.models import AdapterConfig
-
-        agent_format = _make_format(
-            DEFAULT_AGENT_URL,
-            "display_300x250",
-            "Standard Display",
-        )
-
+    def test_excluded_broadstreet_refuses_with_agent_formats(self, integration_db):
+        agent_format = _make_format(DEFAULT_AGENT_URL, "display_300x250", "Standard Display")
+        catalogue = BroadstreetAdapter.creative_formats("test_tenant")
         with CreativeFormatsEnv() as env:
-            TenantFactory(tenant_id="test_tenant")
-
-            # Create Broadstreet adapter config in DB
-            with get_db_session() as session:
-                config = AdapterConfig(
-                    tenant_id="test_tenant",
-                    adapter_type="broadstreet",
-                )
-                session.add(config)
-                session.commit()
-
+            AdapterConfigFactory(tenant=TenantFactory(tenant_id="test_tenant"), adapter_type="broadstreet")
             env.set_registry_formats([agent_format])
-            env.declare_formats([agent_format.format_id, *env.adapter_served_format_ids()])
-            response = env.call_a2a()
+            env.declare_formats([agent_format.format_id, *(fmt.format_id for fmt in catalogue)])
+            result = env.call_via(Transport.MCP)
+            result.assert_wire_error("CONFIGURATION_ERROR", recovery="terminal")
 
-        assert isinstance(response, ListCreativeFormatsResponse)
-
-        # Agent format present
-        format_ids = {f.format_id.id for f in response.formats}
-        assert "display_300x250" in format_ids
-
-        # Broadstreet formats present
-        broadstreet_formats = [f for f in response.formats if "broadstreet" in str(f.format_id.agent_url)]
-        assert len(broadstreet_formats) == len(BROADSTREET_TEMPLATES)
-
-        # Total = agent formats + adapter formats
-        assert len(response.formats) == 1 + len(BROADSTREET_TEMPLATES)
-
-    def test_broadstreet_formats_are_non_standard(self, integration_db):
-        """UC-005-MAIN-MCP-03: Broadstreet adapter formats marked as non-standard."""
-        from src.core.database.database_session import get_db_session
-        from src.core.database.models import AdapterConfig
-
-        with CreativeFormatsEnv() as env:
-            TenantFactory(tenant_id="test_tenant")
-
-            with get_db_session() as session:
-                config = AdapterConfig(
-                    tenant_id="test_tenant",
-                    adapter_type="broadstreet",
-                )
-                session.add(config)
-                session.commit()
-
-            env.set_registry_formats([])
-            env.declare_formats(env.adapter_served_format_ids())
-            response = env.call_impl()
-
-        broadstreet_formats = [f for f in response.formats if "broadstreet" in str(f.format_id.agent_url)]
-        assert len(broadstreet_formats) > 0
-        for fmt in broadstreet_formats:
+    def test_broadstreet_catalogue_utility_formats_are_non_standard(self):
+        catalogue = BroadstreetAdapter.creative_formats("test_tenant")
+        assert len(catalogue) > 0
+        for fmt in catalogue:
             assert fmt.is_standard is False

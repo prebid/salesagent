@@ -2,9 +2,10 @@ import logging
 import uuid
 from collections.abc import Mapping, Sequence
 from datetime import datetime
+from functools import cached_property
 from typing import Any
 
-from pydantic import JsonValue
+from pydantic import AliasChoices, AliasPath, ConfigDict, Field, JsonValue
 
 from src.adapters.base import (
     AdapterCreateRequest,
@@ -14,9 +15,11 @@ from src.adapters.base import (
     CreativeEngineAdapter,
     StoredPackage,
 )
+from src.adapters.connection_config import ConnectionReadiness
 from src.adapters.constants import require_supported_update_action
 from src.adapters.utils.pricing import resolve_package_rate
 from src.adapters.vendor_http import VendorHttpClient, require_vendor
+from src.core.adapter_types import ConnectionConfig
 from src.core.errors.details import CapabilityRefusalDetails, EntityRefDetails
 from src.core.exceptions import (
     AdCPCapabilityNotSupportedError,
@@ -28,11 +31,41 @@ from src.core.traffic_carrier import CreativesByPackage
 from src.core.utils.frequency_cap import suppress_cooldown_minutes
 
 
+class KevelConnectionConfig(ConnectionConfig):
+    model_config = ConfigDict(validate_by_name=True)
+
+    network_id: int | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "network_id", AliasPath("legacy_values", "kevel_network_id"), AliasPath("config_document", "network_id")
+        ),
+    )
+    api_key: str | None = Field(
+        default=None,
+        repr=False,
+        validation_alias=AliasChoices(
+            "api_key", AliasPath("legacy_values", "kevel_api_key"), AliasPath("config_document", "api_key")
+        ),
+    )
+    userdb_enabled: bool = Field(
+        default=False, validation_alias=AliasChoices("userdb_enabled", AliasPath("config_document", "userdb_enabled"))
+    )
+    frequency_capping_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "frequency_capping_enabled", AliasPath("config_document", "frequency_capping_enabled")
+        ),
+    )
+
+
 class Kevel(AdServerAdapter):
     """
     Adapter for interacting with the Kevel Management API.
     """
 
+    key = "kevel"
+    aliases = ()
+    connection_config_class = KevelConnectionConfig
     adapter_name = "kevel"
 
     # Kevel specializes in social and retail_media
@@ -41,7 +74,7 @@ class Kevel(AdServerAdapter):
 
     def __init__(
         self,
-        config: dict[str, Any],
+        config: Mapping[str, Any] | ConnectionConfig,
         principal: Principal,
         creative_engine: CreativeEngineAdapter | None = None,
         tenant_id: str | None = None,
@@ -49,7 +82,9 @@ class Kevel(AdServerAdapter):
         super().__init__(config, principal, creative_engine, tenant_id)
 
         # Get Kevel-specific principal ID
-        self.advertiser_id = self._require_config(self.principal.get_adapter_id("kevel"), field="advertiser_id")
+        self.advertiser_id = self.principal.get_adapter_id("kevel")
+        if self.connection_config is None:
+            self.advertiser_id = self._require_config(self.advertiser_id, field="advertiser_id")
 
         # Get Kevel configuration
         self.network_id = self.config.get("network_id")
@@ -60,11 +95,24 @@ class Kevel(AdServerAdapter):
         self.userdb_enabled = self.config.get("userdb_enabled", False)
         self.frequency_capping_enabled = self.config.get("frequency_capping_enabled", False)
 
-        self.network_id = self._require_config(self.network_id, field="network_id")
-        self.api_key = self._require_config(self.api_key, field="api_key")
-        self._vendor: VendorHttpClient | None = VendorHttpClient(
-            base_url=self.base_url,
-            headers={"X-Adzerk-ApiKey": self.api_key, "Content-Type": "application/json"},
+        # Legacy callers retain eager validation; typed construction is pure.
+        if self.connection_config is None:
+            _ = self._vendor
+
+    @classmethod
+    def connection_readiness(cls, config: ConnectionConfig) -> ConnectionReadiness:
+        cls._check_connection_config(config)
+        return ConnectionReadiness(
+            missing_fields=tuple(name for name in ("network_id", "api_key") if not getattr(config, name))
+        )
+
+    @cached_property
+    def _vendor(self) -> VendorHttpClient:
+        self._require_config(self.advertiser_id, field="advertiser_id")
+        self._require_config(self.network_id, field="network_id")
+        api_key = self._require_config(self.api_key, field="api_key")
+        return VendorHttpClient(
+            base_url=self.base_url, headers={"X-Adzerk-ApiKey": api_key, "Content-Type": "application/json"}
         )
 
     # Supported device types (Kevel doesn't support CTV)

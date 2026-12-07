@@ -8,6 +8,7 @@ and geo mapping operations for Google Ad Manager campaigns.
 import csv
 import json
 import logging
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -137,7 +138,9 @@ class GAMTargetingManager:
         self,
         tenant_id: str,
         gam_client: Any | None = None,
-        targeting_config: dict[str, Any] | None = None,
+        targeting_config: Mapping[str, Any] | None = None,
+        *,
+        client_factory: Callable[[], Any] | None = None,
     ):
         """Initialize targeting manager.
 
@@ -149,7 +152,8 @@ class GAMTargetingManager:
                 axe_exclude_key, axe_macro_key, custom_targeting_keys.
         """
         self.tenant_id = tenant_id
-        self.gam_client = gam_client
+        self._gam_client = gam_client
+        self._client_factory = client_factory
         # Load and check the geo data now, so a broken data file refuses the adapter at
         # construction rather than at the first geo overlay.
         self.geo_country_map, self.geo_region_map, self.geo_metro_map = _load_gam_geo_locations()
@@ -157,7 +161,7 @@ class GAMTargetingManager:
         self.axe_exclude_key: str | None = None
         self.axe_macro_key: str | None = None
         self.custom_targeting_key_ids: dict[str, str] = {}  # Maps key names → GAM key IDs
-        if targeting_config:
+        if targeting_config is not None:
             # Use pre-loaded config (eliminates adapter→DB circular dependency)
             self.axe_include_key = targeting_config.get("axe_include_key")
             self.axe_exclude_key = targeting_config.get("axe_exclude_key")
@@ -174,6 +178,16 @@ class GAMTargetingManager:
             # Fallback: load from DB (backward compat for callers that don't pass config)
             self._load_axe_keys()
             self._load_custom_targeting_key_ids()
+
+    @property
+    def gam_client(self):
+        if self._gam_client is None and self._client_factory is not None:
+            self._gam_client = self._client_factory()
+        return self._gam_client
+
+    @gam_client.setter
+    def gam_client(self, value):
+        self._gam_client = value
 
     def _load_axe_keys(self):
         """Load tenant-specific AXE configuration from database.

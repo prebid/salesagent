@@ -1,9 +1,10 @@
 import logging
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
+from functools import cached_property
 from typing import Any
 
-from pydantic import JsonValue
+from pydantic import AliasChoices, AliasPath, ConfigDict, Field, JsonValue
 
 from src.adapters.base import (
     AdapterCreateRequest,
@@ -13,9 +14,11 @@ from src.adapters.base import (
     CreativeEngineAdapter,
     StoredPackage,
 )
+from src.adapters.connection_config import ConnectionReadiness
 from src.adapters.constants import require_supported_update_action
 from src.adapters.utils.pricing import resolve_package_rate
 from src.adapters.vendor_http import VendorHttpClient, require_vendor
+from src.core.adapter_types import ConnectionConfig
 from src.core.errors.details import CapabilityRefusalDetails, EntityRefDetails
 from src.core.exceptions import (
     AdCPAdapterError,
@@ -27,11 +30,28 @@ from src.core.security.outbound_http import OperatorEndpoint, OutboundError, sen
 from src.core.traffic_carrier import CreativesByPackage
 
 
+class TritonConnectionConfig(ConnectionConfig):
+    model_config = ConfigDict(validate_by_name=True)
+
+    base_url: str = Field(
+        default="https://tap-api.tritondigital.com/v1",
+        validation_alias=AliasChoices("base_url", AliasPath("config_document", "base_url")),
+    )
+    auth_token: str | None = Field(
+        default=None,
+        repr=False,
+        validation_alias=AliasChoices("auth_token", AliasPath("config_document", "auth_token")),
+    )
+
+
 class TritonDigital(AdServerAdapter):
     """
     Adapter for interacting with the Triton Digital TAP API.
     """
 
+    key = "triton"
+    aliases = ("triton_digital",)
+    connection_config_class = TritonConnectionConfig
     adapter_name = "triton"
 
     # Triton Digital specializes in streaming_audio and podcast advertising
@@ -40,7 +60,7 @@ class TritonDigital(AdServerAdapter):
 
     def __init__(
         self,
-        config: dict[str, Any],
+        config: Mapping[str, Any] | ConnectionConfig,
         principal: Principal,
         creative_engine: CreativeEngineAdapter | None = None,
         tenant_id: str | None = None,
@@ -48,16 +68,35 @@ class TritonDigital(AdServerAdapter):
         super().__init__(config, principal, creative_engine, tenant_id)
 
         # Get Triton-specific principal ID
-        self.advertiser_id = self._require_config(self.principal.get_adapter_id("triton"), field="advertiser_id")
+        self.advertiser_id = self.principal.get_adapter_id("triton")
+        if self.connection_config is None:
+            self.advertiser_id = self._require_config(self.advertiser_id, field="advertiser_id")
 
         # Get Triton configuration
         self.base_url = self.config.get("base_url", "https://tap-api.tritondigital.com/v1")
         self.auth_token = self.config.get("auth_token")
 
-        self.auth_token = self._require_config(self.auth_token, field="auth_token")
-        self._vendor: VendorHttpClient | None = VendorHttpClient(
+        # Legacy callers retain eager validation; typed construction is pure.
+        if self.connection_config is None:
+            _ = self._vendor
+
+    @classmethod
+    def connection_readiness(cls, config: ConnectionConfig) -> ConnectionReadiness:
+        cls._check_connection_config(config)
+        # The persisted Triton connector is not executable until #2539.
+        return ConnectionReadiness(missing_fields=("live_connector",))
+
+    @cached_property
+    def _vendor(self) -> VendorHttpClient:
+        if self.connection_config is not None:
+            from src.core.exceptions import AdCPConfigurationError
+
+            raise AdCPConfigurationError(field="live_connector")
+        self._require_config(self.advertiser_id, field="advertiser_id")
+        auth_token = self._require_config(self.auth_token, field="auth_token")
+        return VendorHttpClient(
             base_url=self.base_url,
-            headers={"Authorization": f"Bearer {self.auth_token}", "Content-Type": "application/json"},
+            headers={"Authorization": f"Bearer {auth_token}", "Content-Type": "application/json"},
         )
 
     # Only audio device types supported

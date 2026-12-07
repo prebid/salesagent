@@ -1,6 +1,7 @@
 # from .xandr import XandrAdapter  # Temporarily disabled - needs schema updates
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import cast
+from types import MappingProxyType
 
 from src.core.exceptions import AdCPConfigurationError
 
@@ -9,26 +10,19 @@ from .base import AdServerAdapter as AdServerAdapter
 from .base import BaseConnectionConfig as BaseConnectionConfig
 from .base import BaseProductConfig as BaseProductConfig
 from .base import TargetingCapabilities as TargetingCapabilities
-from .broadstreet import BroadstreetAdapter
-from .creative_engine import CreativeEngineAdapter
 from .google_ad_manager import GoogleAdManager as GAMAdapter
 from .kevel import Kevel as KevelAdapter
 from .mock_ad_server import MockAdServer as MockAdapter
 from .triton_digital import TritonDigital as TritonAdapter
 
-# Map of adapter type strings to adapter classes
-ADAPTER_REGISTRY = {
-    "gam": GAMAdapter,
-    "google_ad_manager": GAMAdapter,
-    "broadstreet": BroadstreetAdapter,
-    "kevel": KevelAdapter,
-    "mock": MockAdapter,
-    "triton": TritonAdapter,
-    "triton_digital": TritonAdapter,
-    "creative_engine": CreativeEngineAdapter,
-    # 'xandr': XandrAdapter,
-    # 'microsoft_monetize': XandrAdapter
-}
+# The classes own canonical keys and aliases; all lookup paths share this view.
+ADAPTER_REGISTRY: Mapping[str, type[AdServerAdapter]] = MappingProxyType(
+    {
+        key: adapter
+        for adapter in (GAMAdapter, MockAdapter, KevelAdapter, TritonAdapter)
+        for key in (adapter.key, *adapter.aliases)
+    }
+)
 
 
 @dataclass
@@ -74,7 +68,7 @@ def get_adapter_class(adapter_type: str) -> type[AdServerAdapter]:
     adapter_class = ADAPTER_REGISTRY.get(adapter_type.lower())
     if not adapter_class:
         raise AdCPConfigurationError()
-    return cast("type[AdServerAdapter]", adapter_class)
+    return adapter_class
 
 
 def get_adapter_default_channels(adapter_type: str | None) -> list[str]:

@@ -6,7 +6,7 @@ Provides centralized access to GAM API services with health checking.
 """
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any, Protocol
 
@@ -125,7 +125,7 @@ def current_network_time_zone(client: ad_manager.AdManagerClient) -> str:
 class GAMClientManager:
     """Manages GAM API client and service access."""
 
-    def __init__(self, config: dict[str, Any], network_code: str):
+    def __init__(self, config: Mapping[str, Any], network_code: str):
         """Initialize client manager.
 
         Args:
@@ -231,9 +231,8 @@ class GAMClientManager:
             GAMHealthChecker instance
         """
         if self._health_checker is None:
-            # Merge network_code into config for health checker's own client init
-            health_config = {**self.config, "network_code": self.network_code}
-            self._health_checker = GAMHealthChecker(health_config)
+            # Retain the validated document; network_code is a separate constructor input.
+            self._health_checker = GAMHealthChecker(self.config, network_code=self.network_code)
         return self._health_checker
 
     def check_health(

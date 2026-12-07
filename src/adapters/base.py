@@ -5,7 +5,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, Self, TypeVar
 
 if TYPE_CHECKING:
     from src.core.schemas import Snapshot, Targeting
@@ -21,11 +21,14 @@ from adcp.types.legacy import LegacyPackage as ResponsePackage
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from rich.console import Console
 
+from src.adapters.connection_config import ConnectionConfigView, ConnectionReadiness
+from src.core.adapter_types import ConnectionConfig, ProductConfig
 from src.core.audit_logger import get_audit_logger
 from src.core.enum_helpers import enum_value
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import ErrorProblem
 from src.core.exceptions import AdCPConfigurationError
+from src.core.resolved_identity import ResolvedIdentity
 from src.core.schemas import (
     AdapterGetMediaBuyDeliveryResponse,
     AffectedPackage,
@@ -171,21 +174,8 @@ class AdapterCapabilities:
     uploads_html5_bundles: bool = False
 
 
-class BaseConnectionConfig(BaseModel):
-    """Base schema for adapter connection configuration."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    manual_approval_required: bool = Field(
-        default=False,
-        description="Require human approval for operations like create_media_buy",
-    )
-
-
-class BaseProductConfig(BaseModel):
-    """Base schema for product-level adapter configuration."""
-
-    model_config = ConfigDict(extra="forbid")
+BaseConnectionConfig = ConnectionConfig
+BaseProductConfig = ProductConfig
 
 
 class AdapterCreateRequest(BaseModel):
@@ -332,6 +322,24 @@ class CreativeEngineAdapter(ABC):
 class AdServerAdapter(ABC):
     """Abstract base class for ad server adapters."""
 
+    key: ClassVar[str] = ""
+    aliases: ClassVar[tuple[str, ...]] = ()
+
+    @classmethod
+    def from_connection_config(cls, config: ConnectionConfig, *, identity: ResolvedIdentity) -> Self:
+        cls._check_connection_config(config)
+        return cls(config, identity.principal, tenant_id=identity.tenant_id)
+
+    @classmethod
+    def _check_connection_config(cls, config: ConnectionConfig) -> None:
+        if cls.connection_config_class is None or not isinstance(config, cls.connection_config_class):
+            raise AdCPConfigurationError()
+
+    @classmethod
+    def connection_readiness(cls, config: ConnectionConfig) -> ConnectionReadiness:
+        cls._check_connection_config(config)
+        return ConnectionReadiness()
+
     # Default advertising channels supported by this adapter
     # Subclasses should override with their supported channels
     default_channels: list[str] = []
@@ -352,14 +360,17 @@ class AdServerAdapter(ABC):
 
     def __init__(
         self,
-        config: dict[str, Any],
+        config: Mapping[str, Any] | ConnectionConfig,
         principal: Principal,
         creative_engine: CreativeEngineAdapter | None = None,
         tenant_id: str | None = None,
     ):
         if not tenant_id:
             raise AdCPConfigurationError()
-        self.config = config
+        self.connection_config = config if isinstance(config, ConnectionConfig) else None
+        self.config: Mapping[str, Any] = (
+            ConnectionConfigView(config) if isinstance(config, ConnectionConfig) else config
+        )
         self.principal = principal
         self.principal_id = principal.principal_id  # For backward compatibility
         self.creative_engine = creative_engine
@@ -377,9 +388,11 @@ class AdServerAdapter(ABC):
         self.audit_logger = get_audit_logger(adapter_name, tenant_id)
 
         # Manual approval mode - requires human approval for all operations
-        self.manual_approval_required = config.get("manual_approval_required", False)
+        self.manual_approval_required = self.config.get("manual_approval_required", False)
         self.manual_approval_operations = set(
-            config.get("manual_approval_operations", ["create_media_buy", "update_media_buy", "add_creative_assets"])
+            self.config.get(
+                "manual_approval_operations", ["create_media_buy", "update_media_buy", "add_creative_assets"]
+            )
         )
 
     def _require_config(self, value: _ConfigT | None, *, field: str) -> _ConfigT:

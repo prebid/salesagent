@@ -6,11 +6,14 @@ for Google Ad Manager API access.
 """
 
 import logging
+from collections.abc import Mapping
 from typing import Any
 
 import google.oauth2.service_account
 from googleads import oauth2
 
+from src.adapters.connection_config import ConnectionConfigView
+from src.adapters.gam.connection_config import GAMConnectionConfig
 from src.core.exceptions import AdCPConfigurationError, AdCPSalesAgentError
 
 logger = logging.getLogger(__name__)
@@ -19,7 +22,7 @@ logger = logging.getLogger(__name__)
 class GAMAuthManager:
     """Manages authentication credentials for Google Ad Manager API."""
 
-    def __init__(self, config: dict[str, Any]):
+    def __init__(self, config: Mapping[str, Any]):
         """Initialize authentication manager with configuration.
 
         Args:
@@ -32,6 +35,13 @@ class GAMAuthManager:
         self.refresh_token = config.get("refresh_token")
         self.service_account_json = config.get("service_account_json")
         self.key_file = config.get("service_account_key_file")
+
+        if isinstance(config, ConnectionConfigView) and isinstance(config.value, GAMConnectionConfig):
+            field, credential = config.value.execution_credential()
+            if field == "refresh_token":
+                self.refresh_token = credential
+            else:
+                self.service_account_json = credential
 
         # Validate that we have at least one authentication method
         if not self.refresh_token and not self.service_account_json and not self.key_file:
