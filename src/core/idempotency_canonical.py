@@ -46,6 +46,7 @@ __all__ = [
     "_EXCLUDED_FIELDS",
     "canonical_payload_hash",
     "canonical_request_hash",
+    "canonical_plan_hash",
     "selected_output_digest",
     "strip_excluded_fields",
 ]
@@ -86,6 +87,16 @@ def canonical_request_hash(request: SupportsModelDump) -> str:
     call ``.model_dump()`` directly (the no-model-dump-in-impl architecture guard).
     """
     return canonical_payload_hash(request.model_dump(mode="json"))
+
+
+def canonical_plan_hash(plan: SupportsModelDump) -> str:
+    """Hash current executable plan content without request-field exclusions.
+
+    The plan namespace keeps the SDK's top-level/request-path exclusions away
+    from adapter payload fields. Runtime subclass fields participate too, so a
+    registered connection/product document cannot disappear behind its base type.
+    """
+    return canonical_payload_hash({"plan": plan.model_dump(mode="json", serialize_as_any=True)})
 
 
 #: The top-level members a seller-bound manifest projection drops before it is digested --
