@@ -159,3 +159,51 @@ def test_member_cannot_save_another_tenant(admin_env):
     )
     assert response.status_code == 403
     assert saved(env, tenant) == BEFORE
+
+
+@pytest.mark.requires_db
+@pytest.mark.parametrize("script_root", ["", "/admin"])
+def test_error_page_links_home_under_the_admin_mount(admin_env, script_root):
+    """A refusal with no same-site page to go back to renders error.html, whose home link keeps the admin's mount."""
+    _, client, _ = admin_env
+    response = client.post(
+        "/create_tenant",
+        data={
+            "name": "Refused Host Seller",
+            "subdomain": "refused_host_seller",
+            "virtual_host": "https://refused-host.example/agent",
+        },
+        headers=BROWSER_PAGE_HEADERS,
+        base_url="https://localhost",
+        environ_overrides={"SCRIPT_NAME": script_root},
+    )
+
+    assert response.status_code == 400
+    assert f'<a href="{script_root}/" class="btn btn-primary">' in response.get_data(as_text=True)
+
+
+@pytest.mark.requires_db
+@pytest.mark.parametrize("script_root", ["", "/admin"])
+def test_gam_callback_error_page_links_back_to_tenant_settings(
+    admin_env, local_origin_tls, gam_oauth_configured, monkeypatch, script_root
+):
+    """A GAM callback that fails unexpectedly arrives from Google, so its error page links to the tenant's settings."""
+    from tests.factories import UserFactory
+
+    _, client, tenant = admin_env
+    tenant_id = tenant.tenant_id
+    user = UserFactory(tenant=tenant, role="admin")
+    with client.session_transaction() as session:
+        session.clear()
+    log_in(client, user)
+    allow_local_origin(monkeypatch)
+    point_google_token_url_at(local_origin_tls, monkeypatch)
+    # Google answers the exchange with a body that is not JSON, which nothing in the route expects.
+    local_origin_tls.respond_with(200, body=b"<html>not a token response</html>")
+
+    response = callback(client, start_flow(client, tenant_id, script_root=script_root), script_root=script_root)
+
+    assert response.status_code == 500
+    assert f'<a href="{script_root}/tenant/{tenant_id}/settings" class="btn btn-primary">' in response.get_data(
+        as_text=True
+    )

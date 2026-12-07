@@ -25,6 +25,7 @@ from src.admin.blueprints.core import get_tenant_from_hostname
 from src.admin.gam_utils import GAMOAuthNotConfigured
 from src.admin.utils import is_super_admin, require_tenant_access
 from src.admin.utils.helpers import clear_session_identity, local_path
+from src.admin.utils.operator_errors import set_error_page_back_url
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Tenant, UserRole
@@ -458,6 +459,7 @@ def _back_to_login(message: str, tenant_context: str | None) -> Response:
 @auth_bp.route("/auth/google/callback")
 def google_callback():
     """Handle Google OAuth callback - simplified version."""
+    set_error_page_back_url(url_for("auth.login"))
     # Argument names only: the values include the authorization code and state.
     logger.debug("google_callback hit, args=%s", sorted(request.args))
 
@@ -804,6 +806,7 @@ def gam_callback():
         logger.warning("GAM OAuth callback rejected: state does not match a flow started in this session")
         flash("Invalid OAuth state - no tenant context", "error")
         return redirect(url_for("auth.login"))
+    set_error_page_back_url(url_for("tenants.tenant_settings", tenant_id=tenant_id))
 
     # Get GAM OAuth configuration
     gam_auth = get_settings().auth
