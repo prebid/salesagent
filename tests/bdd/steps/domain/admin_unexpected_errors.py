@@ -265,6 +265,25 @@ def then_feed_shows_failed_action(ctx: dict) -> None:
     )
 
 
+@when(parsers.parse('the settings page detects this tenant\'s GAM network with the refresh token "{token}"'))
+def when_detect_own_gam_network(ctx: dict, token: str) -> None:
+    env = _env(ctx)
+    ctx["admin_page"] = env.detect_gam_network(env.tenant_id, token)
+
+
+@then(parsers.parse('the activity feed shows the "{action}" action as failed with the "{refusal}" refusal\'s message'))
+def then_feed_shows_refusal_message(ctx: dict, action: str, refusal: str) -> None:
+    from tests.helpers.operator_refusals import operator_refusal_classes
+
+    activities = _require_admin_page(ctx).get_json()["activities"]
+    failed = [a for a in activities if a["operation"].endswith(action) and not a["success"]]
+    message = operator_refusal_classes()[refusal].MESSAGE
+    assert len(failed) == 1, f"Expected one failed {action} activity, got {failed!r}"
+    assert failed[0]["full_details"].get("error_details") == message, (
+        f"Expected the audit row to record {message!r}, got {failed[0]['full_details']!r}"
+    )
+
+
 @then("the activity feed does not carry the database fault's text")
 def then_feed_does_not_carry_fault(ctx: dict) -> None:
     feed = json.dumps(_require_admin_page(ctx).get_json())
