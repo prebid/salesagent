@@ -487,9 +487,14 @@ class GoogleAdManager(AdServerAdapter):
                 product = db_session.scalars(stmt).first()
                 if product:
                     logger.info(f"Found product: {product.product_id} (name={product.name})")
-                    # Start with product's implementation_config
-                    impl_config = product.implementation_config.copy() if product.implementation_config else {}
-                    logger.info(f"Product implementation_config: {impl_config}")
+                    # Start with the product's effective config: its own implementation_config
+                    # with its inventory profile's inventory overlaid when one is set. Reading the
+                    # raw column dropped the profile's inventory.
+                    impl_config = dict(product.effective_implementation_config)
+                    logger.info(
+                        f"Effective implementation_config (inventory_profile_id={product.inventory_profile_id}): "
+                        f"{impl_config}"
+                    )
 
                     # Load inventory mappings from ProductInventoryMapping table
                     inventory_stmt = select(ProductInventoryMapping).filter_by(
