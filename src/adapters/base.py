@@ -32,6 +32,7 @@ from src.core.adapter_types import (
     CreativePlan,
     CreativeTrafficFailure,
     CreativeTrafficSuccess,
+    NoProductConfig,
     PackageChange,
     Pause,
     Placement,
@@ -75,6 +76,7 @@ from src.core.traffic_carrier import (
     CreativeToTraffic,
     Html5BundleRepresentation,
     MediaRepresentation,
+    TrafficSize,
 )
 from src.core.validation_helpers import package_field_path
 
@@ -365,6 +367,10 @@ class AdServerAdapter[ProductConfigT: ProductConfig](ABC):
     @abstractmethod
     def plan(self, buy: BuyToPlace[ProductConfigT]) -> Plan | PlanRefusal: ...
 
+    def planned_line_item_creative_sizes(self, plan: Plan) -> tuple[tuple[str, tuple[TrafficSize, ...]], ...] | None:
+        """Return planned line sizes when known; None leaves them unknown."""
+        return None
+
     @abstractmethod
     def execute(self, plan: Plan) -> Placement: ...
 
@@ -431,6 +437,7 @@ class AdServerAdapter[ProductConfigT: ProductConfig](ABC):
 
     # Product config schema - override in subclasses (optional)
     product_config_class: type[BaseProductConfig] | None = None
+    runtime_product_config_class: ClassVar[type[ProductConfig]] = ProductConfig
 
     def __init__(
         self,
@@ -1009,6 +1016,8 @@ class LegacyAdServerAdapter[P: ProductConfig](AdServerAdapter[P]):
     inputs until A/C remove that reader. This bridge adds no database access or
     client construction. Core retains its old callers until their own cutover.
     """
+
+    runtime_product_config_class: ClassVar[type[ProductConfig]] = NoProductConfig
 
     # One handler declaration drives support and execution; native adapters replace it.
     update_handlers: ClassVar[Mapping[str, str]] = {
