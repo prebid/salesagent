@@ -144,13 +144,21 @@ def _book_on_the_configured_network(
 
     Named under the scenario's ids, and archived with the scenario's orders.
     """
+    from src.adapters.gam.managers.orders import video_line_item_settings
+
     if principal is not None:
         raise E2EUnsupportedSetup(
             "the configured network names one advertiser (GAM_SUITE_ADVERTISER_ID), so another buyer's "
             "GAM advertiser has no order on it"
         )
+    config = product.implementation_config or {}
     network_order_id, booked = self._configured_network().book(
-        order_id=order_id, line_items=[(line_item_id, size) for _, line_item_id, size in line_items]
+        order_id=order_id,
+        line_items=[(line_item_id, size) for _, line_item_id, size in line_items],
+        product_settings=video_line_item_settings(
+            environment_type=config.get("environment_type", "BROWSER"),
+            video_max_duration=config.get("video_max_duration"),
+        ),
     )
     return self.book_at_ad_server(
         line_items={package_id: booked[line_item_id] for package_id, line_item_id, _ in line_items},

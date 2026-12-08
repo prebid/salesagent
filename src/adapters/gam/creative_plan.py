@@ -75,6 +75,12 @@ class GamRefusalReason(StrEnum):
     NOT_TRAFFICKED = "not_trafficked"
     """Its kind or representation is one this seller does not traffic through GAM."""
 
+    MISSING_VIDEO_METADATA = "missing_video_metadata"
+    """The selected hosted file does not establish a required video fact."""
+
+    UNSUPPORTED_VIDEO_METADATA = "unsupported_video_metadata"
+    """A selected hosted-file property has no supported GAM translation."""
+
     NO_PLACEHOLDER = "no_placeholder"
     """Its line items state no creative size at all."""
 
@@ -104,8 +110,12 @@ class GamRefusalReason(StrEnum):
           does not provide one ... Recovery: correctable (add the required destination URL and
           resubmit the creative)" -- an image, whose GAM creative needs a click-through.
         """
-        if self is GamRefusalReason.NOT_TRAFFICKED:
+        if self in (GamRefusalReason.NOT_TRAFFICKED, GamRefusalReason.UNSUPPORTED_VIDEO_METADATA):
             return ErrorCode.UNSUPPORTED_FEATURE
+        if self is GamRefusalReason.MISSING_VIDEO_METADATA:
+            # Pinned enums/error-code.json: buyer-correctable creative validation
+            # without a more specific standard creative code.
+            return ErrorCode.CREATIVE_VALIDATION_FAILED_GENERIC
         if self is GamRefusalReason.NO_CLICKTHROUGH:
             return ErrorCode.CREATIVE_MISSING_CLICK_URL
         if self is GamRefusalReason.NO_MATCHING_SIZE:
@@ -123,6 +133,7 @@ class GamCreativeRefusal:
     rejected_value: str | list[str] | None = None
     #: The sizes the option accepts that the line items take, for a size refusal.
     accepted_values: tuple[str, ...] = ()
+    field: str | None = None
 
     def problem(self, package_id: str | None = None) -> ErrorProblem:
         """The refusal as the problem it is: its creative, the package it is refused on, and its code.
@@ -136,6 +147,7 @@ class GamCreativeRefusal:
             subject_type="creative",
             subject_id=self.creative_id,
             package_id=package_id,
+            field=self.field,
             rejected_value=None if configuration else self.rejected_value,
             accepted_values=list(self.accepted_values) or None,
         )
@@ -173,13 +185,18 @@ def plan_gam_creative(
     refusal: there is no default size.
     """
     representation = ctt.representation
-    if gam_format_family(ctt.format_kind) != "display" or (
-        isinstance(representation, MediaRepresentation) and representation.asset_type != "image"
+    hosted_video = (
+        gam_format_family(ctt.format_kind) == "video"
+        and isinstance(representation, MediaRepresentation)
+        and representation.asset_type == "video"
+    )
+    if not hosted_video and (
+        gam_format_family(ctt.format_kind) != "display"
+        or (isinstance(representation, MediaRepresentation) and representation.asset_type != "image")
     ):
-        # Only the display family is planned. A native kind is a GAM native style over a
-        # creative template (PR #2445); audio has no GAM creative; video needs a duration
-        # (VideoRedirectCreative), which the carrier does not hold; a kind GAM has no family for
-        # names no GAM creative type.
+        # A native kind is a GAM native style over a creative template (PR #2445);
+        # audio and tag-delivered video have no
+        # supported rendering here. Hosted video carries its file metadata.
         return GamCreativeRefusal(ctt.creative_id, GamRefusalReason.NOT_TRAFFICKED, ctt.format_kind)
 
     sizes = _candidate_sizes(ctt, placeholder_sizes)
@@ -210,18 +227,80 @@ def plan_gam_creative(
                 ctt.creative_id, representation, ctt.requires_upload if upload_content is None else upload_content
             )
         )
-    elif not ctt.clickthrough_url:
-        return GamCreativeRefusal(ctt.creative_id, GamRefusalReason.NO_CLICKTHROUGH)
     else:
-        creative.update(
-            xsi_type="ImageRedirectCreative",
-            imageUrl=representation.url,
-            destinationUrl=substitute_macros(ctt.clickthrough_url),
-        )
+        media = _media_creative(ctt, representation)
+        if isinstance(media, GamCreativeRefusal):
+            return media
+        creative.update(media)
 
     if ctt.impression_tracker_urls:
         creative["thirdPartyImpressionTrackingUrls"] = substitute_tracking_urls(list(ctt.impression_tracker_urls))
     return GamCreativePlan(creative=creative, lica_sizes=lica_sizes)
+
+
+def _media_creative(ctt: CreativeToTraffic, representation: MediaRepresentation) -> dict[str, Any] | GamCreativeRefusal:
+    creative = (
+        _video_creative(ctt, representation)
+        if representation.asset_type == "video"
+        else {"xsi_type": "ImageRedirectCreative", "imageUrl": representation.url}
+    )
+    if isinstance(creative, GamCreativeRefusal):
+        return creative
+    if ctt.clickthrough_url:
+        creative["destinationUrl"] = substitute_macros(ctt.clickthrough_url)
+    elif representation.asset_type == "video":
+        creative["destinationUrlType"] = "NONE"
+    else:
+        return GamCreativeRefusal(ctt.creative_id, GamRefusalReason.NO_CLICKTHROUGH)
+    return creative
+
+
+def _video_creative(ctt: CreativeToTraffic, representation: MediaRepresentation) -> dict[str, Any] | GamCreativeRefusal:
+    """The selected file's metadata, without size, MIME, duration or bitrate guesses.
+
+    v202602 VideoMetadata: NOT_SCALABLE means the creative should not be scaled;
+    PROGRESSIVE means progressive download. Only the declared concrete containers
+    below are supported. Both GAM duration fields take milliseconds (#2579).
+    The selected video's bitrate is already in kbps.
+    """
+    duration, bitrate = representation.duration_ms, representation.video_bitrate_kbps
+    for field, value in (("duration_ms", duration), ("video_bitrate_kbps", bitrate)):
+        if value is None or value > 2**31 - 1:  # GAM metadata fields are xsd:int.
+            return GamCreativeRefusal(ctt.creative_id, GamRefusalReason.MISSING_VIDEO_METADATA, field=field)
+    container = representation.container_format
+    if not container:
+        return GamCreativeRefusal(ctt.creative_id, GamRefusalReason.MISSING_VIDEO_METADATA, field="container_format")
+    mime = {"mp4": "VIDEO_MP4", "webm": "VIDEO_WEBM", "mov": "VIDEO_QUICKTIME"}.get(container.casefold())
+    if mime is None:
+        return GamCreativeRefusal(
+            ctt.creative_id, GamRefusalReason.UNSUPPORTED_VIDEO_METADATA, container, field="container_format"
+        )
+    if len(ctt.sizes) != 1 or ctt.size_ranges:
+        return GamCreativeRefusal(ctt.creative_id, GamRefusalReason.MISSING_VIDEO_METADATA, field="width")
+    if ctt.impression_tracker_urls:
+        # BaseVideoCreative uses event-keyed trackingUrls, not the display field
+        # emitted below. No unsupported display tracking is sent to the SDK.
+        return GamCreativeRefusal(
+            ctt.creative_id, GamRefusalReason.UNSUPPORTED_VIDEO_METADATA, field="impression_tracker_urls"
+        )
+    size = ctt.sizes[0]
+    return {
+        "xsi_type": "VideoRedirectCreative",
+        "duration": duration,
+        "videoAssets": [
+            {
+                "redirectUrl": representation.url,
+                "metadata": {
+                    "duration": duration,
+                    "bitRate": bitrate,
+                    "size": {"width": size.width, "height": size.height},
+                    "scalableType": "NOT_SCALABLE",
+                    "mimeType": mime,
+                    "deliveryType": "PROGRESSIVE",
+                },
+            }
+        ],
+    }
 
 
 def _html5_creative(

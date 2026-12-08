@@ -48,7 +48,9 @@ from src.adapters.gam.managers import (
 from src.adapters.gam.managers.orders import (
     GUARANTEED_LINE_ITEM_TYPES,
     NON_GUARANTEED_LINE_ITEM_TYPES,
+    video_line_item_settings,
 )
+from src.adapters.gam.managers.targeting import media_type_environment
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
 from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_exception
 from src.adapters.gam_data_freshness import GAMDataFreshnessValidator
@@ -91,6 +93,12 @@ from src.services.ai.config import SellerAIConfig
 
 # Set up logger
 logger = logging.getLogger(__name__)
+
+
+def _validate_video_settings(package: MediaPackage, config: dict[str, Any]) -> None:
+    overlay = package.targeting_overlay
+    environment = (media_type_environment(overlay) if overlay else None) or config.get("environment_type", "BROWSER")
+    video_line_item_settings(environment, config.get("video_max_duration"))
 
 
 class GoogleAdManager(AdServerAdapter):
@@ -378,23 +386,25 @@ class GoogleAdManager(AdServerAdapter):
             package_pricing_info,
             creatives_by_package=creatives_by_package,
         )
-        planned = [package for package in packages if creatives_by_package.get(package.package_id)]
-        if not planned:
-            return problems
         from src.core.database.repositories.uow import ProductUoW
 
-        # Read and closed before the placeholders are computed: the computation opens a
-        # session of its own, which would close one still open here.
-        with ProductUoW(self.tenant_id) as uow:
-            assert uow.products is not None
-            impl_configs = {}
-            for package in planned:
-                product = uow.products.get_by_id(package.product_id) if package.product_id else None
-                impl_configs[package.package_id] = dict((product.implementation_config if product else None) or {})
-        for package in planned:
+        # Close the product read before resolving placeholders, which opens its own session.
+        impl_configs = {}
+        product_ids = {package.package_id: package.product_id for package in packages if package.product_id}
+        if product_ids:
+            with ProductUoW(self.tenant_id) as uow:
+                assert uow.products is not None
+                for package_id, product_id in product_ids.items():
+                    product = uow.products.get_by_id(product_id)
+                    impl_configs[package_id] = dict((product.implementation_config if product else None) or {})
+        for package in packages:
+            config = impl_configs.get(package.package_id, {})
+            _validate_video_settings(package, config)
+            if not creatives_by_package.get(package.package_id):
+                continue
             creatives = creatives_by_package[package.package_id]
             placeholders = self.orders_manager.line_item_placeholders(
-                package, impl_configs[package.package_id], creatives, tenant_id=self.tenant_id, log=self.log
+                package, config, creatives, tenant_id=self.tenant_id, log=self.log
             )
             plans = [plan_or_refuse(creative, placeholders, package.package_id) for creative in creatives]
             problems.extend(plan for plan in plans if isinstance(plan, ErrorProblem))
@@ -571,6 +581,7 @@ class GoogleAdManager(AdServerAdapter):
 
             # Cast to dict to satisfy mypy (products_map values are dict[str, Any])
             product_impl_config = cast(dict[str, Any], product_config.get("implementation_config", {}))
+            _validate_video_settings(package, product_impl_config)
             has_ad_units = product_impl_config.get("targeted_ad_unit_ids")
             has_placements = product_impl_config.get("targeted_placement_ids")
 

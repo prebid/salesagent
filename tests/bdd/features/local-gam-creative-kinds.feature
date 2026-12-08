@@ -532,3 +532,106 @@ Feature: A Google Ad Manager seller creates each creative as the GAM creative it
     When the seller approves the media buy
     Then Google Ad Manager created one HTML5 creative for advertiser "3000001" whose html5 asset is the buyer's zip bundle, in a file with a zip extension, and which names no image URL
     And Google Ad Manager associated that creative with both line items it created
+
+  # Public fixture: IAB VAST_Samples / VAST 4.0 Samples / Inline_Simple.xml, MediaFile 5246.
+  # The publisher declares 640x360 progressive MP4, 16000 ms, 600 kbps; line maximum stays 60000 ms.
+  # AdCP pinned video-asset.duration_ms and GAM BaseVideoCreative/VideoMetadata.duration
+  # are milliseconds. Vendor-specific mapping is upstream-ungraded (#2579).
+  @T-UC-002-local-gam-hosted-video-duration @extension
+  Scenario Outline: A hosted video's actual milliseconds survive the shared upload on <approval>
+    Given the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product formats '{"format_options": [{"format_kind": "video_hosted", "format_option_id": "hosted_640x360", "params": {"width": 640, "height": 360}}]}', with product settings '{"environment_type": "VIDEO_PLAYER", "video_max_duration": 60000, "supported_format_types": ["video"]}'
+    And the tenant approval mode is <approval>
+    And the package references the buyer's approved 640x360 hosted video "cr-video" showing "https://iab-publicfiles.s3.amazonaws.com/vast/VAST-4.0-Short-Intro-low-resolution.mp4" lasting 16000 milliseconds, in container "mp4", at 600 kbps, with a 300x250 companion before the video and root preview "https://agent.example.com/preview.html" lasting 5000 milliseconds
+    When the Buyer Agent sends the create_media_buy request, which the seller books <booked>
+    Then the response status should be "<status>"
+    And Google Ad Manager created one video redirect creative for advertiser "3000001" showing "https://iab-publicfiles.s3.amazonaws.com/vast/VAST-4.0-Short-Intro-low-resolution.mp4" at 640x360, with both durations 16000 milliseconds and bitrate 600 kbps
+    And Google Ad Manager associated that creative with the line item it created, at its own size
+
+    Examples:
+      | approval      | booked          | status    |
+      | auto-approval | at once         | completed |
+      | manual        | on approving it | submitted |
+
+  @T-UC-002-local-gam-hosted-video-retroactive-duration @extension
+  Scenario: A hosted video's milliseconds survive retroactive creative approval
+    Given the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product formats '{"format_options": [{"format_kind": "video_hosted", "format_option_id": "hosted_640x360", "params": {"width": 640, "height": 360}}]}', with product settings '{"environment_type": "VIDEO_PLAYER", "video_max_duration": 60000, "supported_format_types": ["video"]}'
+    And the buyer holds a buy booked in Google Ad Manager as order "8000001" in status "active" whose package "pkg-live" is line item "9000001" accepting 640x360
+    And the buyer's creative "cr-video-late", under review, a 640x360 hosted video showing "https://iab-publicfiles.s3.amazonaws.com/vast/VAST-4.0-Short-Intro-low-resolution.mp4" lasting 16000 milliseconds, in container "mp4", at 600 kbps, is assigned to package "pkg-live" of the live media buy
+    When the seller approves creative "cr-video-late"
+    Then Google Ad Manager created one video redirect creative for advertiser "3000001" showing "https://iab-publicfiles.s3.amazonaws.com/vast/VAST-4.0-Short-Intro-low-resolution.mp4" at 640x360, with both durations 16000 milliseconds and bitrate 600 kbps
+    And Google Ad Manager associated that creative with line items "9000001"
+
+  @T-UC-002-local-gam-hosted-video-metadata-refusal @extension
+  Scenario Outline: Hosted video with <metadata> is refused before booking
+    Given the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product formats '{"format_options": [{"format_kind": "video_hosted", "format_option_id": "hosted_640x360", "params": {"width": 640, "height": 360}}]}', with product settings '{"environment_type": "VIDEO_PLAYER", "video_max_duration": 60000, "supported_format_types": ["video"]}'
+    And the package references the buyer's approved 640x360 hosted video "cr-video" showing "https://iab-publicfiles.s3.amazonaws.com/vast/VAST-4.0-Short-Intro-low-resolution.mp4" <duration>, <container>, <bitrate>
+    When the Buyer Agent sends the create_media_buy request
+    Then the request is refused on the wire with code "<code>" recovery "correctable" naming field "packages[0].creative_ids[0]"
+    And the <code> refusal's problems are exactly, one per creative:
+      | subject_id | field   | code   |
+      | cr-video   | <field> | <code> |
+    And Google Ad Manager received no order and no line item
+    And Google Ad Manager created no creative
+
+    Examples:
+      | metadata              | duration                   | container              | bitrate         | code                               | field              |
+      | no duration           | with no duration           | in container "mp4"     | at 600 kbps     | CREATIVE_VALIDATION_FAILED_GENERIC | duration_ms        |
+      | unsupported container | lasting 16000 milliseconds | in container "unknown" | at 600 kbps     | UNSUPPORTED_FEATURE                | container_format   |
+      | no container          | lasting 16000 milliseconds | with no container      | at 600 kbps     | CREATIVE_VALIDATION_FAILED_GENERIC | container_format   |
+      | no bitrate            | lasting 16000 milliseconds | in container "mp4"     | with no bitrate | CREATIVE_VALIDATION_FAILED_GENERIC | video_bitrate_kbps |
+
+  # GAM videoMaxDuration is a separately configured line maximum in milliseconds.
+  # Missing/nonpositive maxima are seller configuration errors, before booking.
+  @T-UC-002-local-gam-video-max-configuration-refusal @extension
+  Scenario Outline: A video line item with <case> configured maximum is refused before GAM booking
+    Given the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product formats '{"format_options": [{"format_kind": "video_hosted", "format_option_id": "hosted_640x360", "params": {"width": 640, "height": 360}}]}', with product settings '{"environment_type": "<environment>", "video_max_duration": <maximum>, "supported_format_types": ["video"]}'
+    And the tenant approval mode is auto-approval
+    And the package references the buyer's approved 640x360 hosted video "cr-video-max" showing "https://iab-publicfiles.s3.amazonaws.com/vast/VAST-4.0-Short-Intro-low-resolution.mp4" lasting 16000 milliseconds, in container "mp4", at 600 kbps
+    And the package targeting_overlay is <overlay>
+    When the Buyer Agent sends the create_media_buy request
+    Then the request is refused on the wire with code "CONFIGURATION_ERROR" recovery "terminal" naming field "video_max_duration"
+    And Google Ad Manager received no order and no line item
+    And Google Ad Manager created no creative
+
+    Examples:
+      | case          | environment  | maximum | overlay                          |
+      | missing       | VIDEO_PLAYER | null    | {}                               |
+      | zero          | VIDEO_PLAYER | 0       | {}                               |
+      | negative      | VIDEO_PLAYER | -1      | {}                               |
+      | overlay-video | BROWSER      | null    | {"media_type_any_of": ["video"]} |
+
+
+  @T-UC-002-local-gam-video-max-later-package-refusal @extension
+  Scenario: An invalid video maximum on the later package leaves no GAM booking behind
+    Given the seller's guaranteed products have pricing options:
+      | product_id | pricing_option_id | pricing_model | fixed_price | floor_price |
+      | prod_ok    | cpm_ok           | cpm           | 12.00       |             |
+      | prod_bad   | cpm_bad          | cpm           | 12.00       |             |
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product formats '{"format_options": [{"format_kind": "video_hosted", "format_option_id": "hosted_640x360", "params": {"width": 640, "height": 360}}]}', with product settings '{"environment_type": "VIDEO_PLAYER", "video_max_duration": 60000, "supported_format_types": ["video"]}'
+    And Google Ad Manager sells product "prod_bad" with product formats '{"format_options": [{"format_kind": "video_hosted", "format_option_id": "hosted_640x360", "params": {"width": 640, "height": 360}}]}', with product settings '{"environment_type": "VIDEO_PLAYER", "video_max_duration": null, "supported_format_types": ["video"]}'
+    And the tenant approval mode is auto-approval
+    And the buyer's packages, over a 14-day flight, are:
+      | product_id | pricing_option_id | budget | bid_price |
+      | prod_ok    | cpm_ok           | 600    |           |
+      | prod_bad   | cpm_bad          | 600    |           |
+    And the package references the buyer's approved 640x360 hosted video "cr-video-two" showing "https://iab-publicfiles.s3.amazonaws.com/vast/VAST-4.0-Short-Intro-low-resolution.mp4" lasting 16000 milliseconds, in container "mp4", at 600 kbps
+    And creative "cr-video-two" is named on every package of the request
+    When the Buyer Agent sends the create_media_buy request
+    Then the request is refused on the wire with code "CONFIGURATION_ERROR" recovery "terminal" naming field "video_max_duration"
+    And Google Ad Manager received no order and no line item
+    And Google Ad Manager created no creative
+
+  @T-UC-002-local-gam-generated-video-duration @extension @real-format-resolution
+  Scenario Outline: A generated video's serving facts survive <outer> outer dimensions
+    Given the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product formats '{"format_options": [{"format_kind": "video_hosted", "format_option_id": "hosted_640x360", "params": {"width": 640, "height": 360}}]}', with product settings '{"environment_type": "VIDEO_PLAYER", "video_max_duration": 60000, "supported_format_types": ["video"]}'
+    And the tenant approval mode is auto-approval
+    And the package references the buyer's approved generated hosted video "cr-generated-video" built to "https://iab-publicfiles.s3.amazonaws.com/vast/VAST-4.0-Short-Intro-low-resolution.mp4" at 640x360 lasting 16000 milliseconds in mp4 at 600 kbps, with a preview URL and <outer> outer dimensions
+    When the Buyer Agent sends the create_media_buy request
+    Then the response status should be "completed"
+    And Google Ad Manager created one video redirect creative for advertiser "3000001" showing "https://iab-publicfiles.s3.amazonaws.com/vast/VAST-4.0-Short-Intro-low-resolution.mp4" at 640x360, with both durations 16000 milliseconds and bitrate 600 kbps
+    And Google Ad Manager associated that creative with the line item it created, at its own size
+
+    Examples:
+      | outer        |
+      | no           |
+      | stale 300x250 |

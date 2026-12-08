@@ -59,6 +59,9 @@ class MediaRepresentation(BaseModel):
     type: Literal["media"] = "media"
     asset_type: MediaType
     url: str
+    duration_ms: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
+    container_format: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    video_bitrate_kbps: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
 
 
 class HtmlRepresentation(BaseModel):

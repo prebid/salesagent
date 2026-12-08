@@ -852,6 +852,38 @@ def _creatives_created(ctx: dict) -> list[Any]:
     return ctx["env"].gam_objects_created("CreativeService", "createCreatives")
 
 
+@then(
+    parsers.parse(
+        'Google Ad Manager created one video redirect creative for advertiser "{advertiser_id}" '
+        'showing "{url}" at {width:d}x{height:d}, with both durations {duration:d} milliseconds '
+        "and bitrate {bitrate:d} kbps"
+    )
+)
+def then_gam_hosted_video(
+    ctx: dict, advertiser_id: str, url: str, width: int, height: int, duration: int, bitrate: int
+) -> None:
+    """Read both millisecond fields and required metadata off the object GAM holds (#2579)."""
+    (creative,) = _creatives_created(ctx)
+    assert (creative["xsi_type"], str(creative["advertiserId"]), creative["size"], creative["duration"]) == (
+        "VideoRedirectCreative",
+        advertiser_id,
+        {"width": width, "height": height},
+        duration,
+    )
+    (asset,) = creative["videoAssets"]
+    assert asset["redirectUrl"] == url
+    expected_metadata = {
+        "duration": duration,
+        "bitRate": bitrate,
+        "size": {"width": width, "height": height},
+        "scalableType": "NOT_SCALABLE",
+        "mimeType": "VIDEO_MP4",
+        "deliveryType": "PROGRESSIVE",
+    }
+    # GAM also returns optional range-bitrate defaults for a progressive asset.
+    assert {field: asset["metadata"][field] for field in expected_metadata} == expected_metadata
+
+
 def _line_item_created(ctx: dict) -> Any:
     """The one line item the stand-in GAM network created, carrying the id it assigned."""
     line_items = _line_items_created(ctx)

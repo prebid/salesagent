@@ -216,13 +216,21 @@ class ConfiguredGamNetwork:
         (item,) = self._select("LineItemService", "getLineItemsByStatement", f"id = {int(network_id)}")
         return self._scenario_named([item])[0]
 
-    def book(self, *, order_id: str, line_items: Sequence[tuple[str, tuple[int, int]]]) -> tuple[str, dict[str, str]]:
+    def book(
+        self,
+        *,
+        order_id: str,
+        line_items: Sequence[tuple[str, tuple[int, int]]],
+        product_settings: dict[str, Any] | None = None,
+    ) -> tuple[str, dict[str, str]]:
         """An order of the configured advertiser, with one line item per (scenario id, size), on the network.
 
         The network's ids, named under the scenario's: the order's, and each line item's by
         its scenario id. A line item accepts creatives of its size, on the configured ad unit,
         over a flight that starts now and ends in 30 days.
         """
+        from src.adapters.gam.managers.orders import request_platform_targeting
+
         (order,) = self._service("OrderService").createOrders(
             [
                 {
@@ -241,7 +249,8 @@ class ConfiguredGamNetwork:
                     "targeting": {
                         "inventoryTargeting": {
                             "targetedAdUnits": [{"adUnitId": self.network.ad_unit_ids[0], "includeDescendants": True}]
-                        }
+                        },
+                        **request_platform_targeting((product_settings or {}).get("environmentType", "BROWSER")),
                     },
                     "creativePlaceholders": [{"size": {"width": width, "height": height, "isAspectRatio": False}}],
                     "lineItemType": "PRICE_PRIORITY",
@@ -250,6 +259,7 @@ class ConfiguredGamNetwork:
                     "costPerUnit": {"currencyCode": self._currency, "microAmount": 1_000_000},
                     "primaryGoal": {"goalType": "NONE"},
                     "creativeRotationType": "EVEN",
+                    **(product_settings or {}),
                     "startDateTimeType": "IMMEDIATELY",
                     "endDateTime": {
                         "date": {"year": end.year, "month": end.month, "day": end.day},
