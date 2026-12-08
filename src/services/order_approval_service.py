@@ -122,9 +122,11 @@ def start_order_approval_background(
         from src.core.database.repositories.sync_job import SyncJobRepository
 
         approval_id = f"approval_{order_id}_{int(datetime.now(UTC).timestamp())}"
-        SyncJobRepository(db, tenant_id).start(
+        SyncJobRepository(db, tenant_id).create(
             approval_id,
-            sync_type="order_approval",
+            "order_approval",
+            adapter_type="google_ad_manager",
+            status="running",
             triggered_by="order_creation",
             triggered_by_id=media_buy_id,
             progress={
@@ -331,7 +333,7 @@ def _mark_approval_complete(
 
     try:
         with get_db_session() as db:
-            SyncJobRepository(db, tenant_id).complete(approval_id, summary)
+            SyncJobRepository(db, tenant_id).mark_completed(approval_id, summary or None)
             db.commit()
 
         # Send webhook notification

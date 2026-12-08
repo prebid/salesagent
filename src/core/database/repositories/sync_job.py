@@ -58,32 +58,6 @@ class SyncJobRepository(Repository):
         """The job *sync_id* of this tenant, or ``None``."""
         return self._session.scalars(select(SyncJob).filter_by(tenant_id=self._tenant_id, sync_id=sync_id)).first()
 
-    def start(
-        self,
-        sync_id: str,
-        *,
-        sync_type: str,
-        triggered_by: str,
-        triggered_by_id: str,
-        adapter_type: str = "google_ad_manager",
-        status: str = "running",
-        progress: dict[str, Any] | None = None,
-    ) -> SyncJob:
-        """Add the job *sync_id* of this tenant, started now with *status*. The caller commits."""
-        return self.create(
-            sync_id,
-            sync_type,
-            adapter_type=adapter_type,
-            status=status,
-            triggered_by=triggered_by,
-            triggered_by_id=triggered_by_id,
-            progress=progress,
-        )
-
-    def complete(self, sync_id: str, summary: dict[str, Any] | None) -> SyncJob | None:
-        """Complete the job, storing an empty or absent *summary* as NULL. The caller commits."""
-        return self.mark_completed(sync_id, summary or None)
-
     def find_running(self, sync_type: str) -> SyncJob | None:
         """This tenant's running job of *sync_type*, or ``None``."""
         return self._session.scalars(

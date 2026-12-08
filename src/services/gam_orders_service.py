@@ -75,9 +75,11 @@ class GAMOrdersService:
 
         tenant_id = adapter_config.tenant_id
         sync_jobs = SyncJobRepository(self.db, tenant_id)
-        sync_job = sync_jobs.start(
+        sync_job = sync_jobs.create(
             f"orders_sync_{tenant_id}_{int(datetime.now(UTC).timestamp())}",
-            sync_type="orders",
+            "orders",
+            adapter_type="google_ad_manager",
+            status="running",
             triggered_by=triggered_by,
             triggered_by_id=triggered_by_id,
         )
@@ -86,7 +88,7 @@ class GAMOrdersService:
         with recording_failure(self.db, sync_job, f"Orders sync failed for tenant {tenant_id}"):
             client = GAMClientManager.for_adapter_config(adapter_config).get_client()
             summary = self.sync_tenant_orders(tenant_id, client)
-            sync_jobs.complete(sync_job.sync_id, summary)
+            sync_jobs.mark_completed(sync_job.sync_id, summary)
             self.db.commit()
 
         return {"sync_id": sync_job.sync_id, "status": "completed", "summary": summary}

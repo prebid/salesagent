@@ -110,10 +110,11 @@ def start_inventory_sync_background(
         # Create new sync job
         sync_id = f"sync_{tenant_id}_{int(datetime.now(UTC).timestamp())}"
 
-        uow.sync_jobs.start(
+        uow.sync_jobs.create(
             sync_id,
-            sync_type="inventory",
+            "inventory",
             adapter_type=adapter_type,
+            status="running",
             triggered_by="admin_ui",
             triggered_by_id="system",
             progress={
@@ -459,7 +460,7 @@ def _mark_sync_complete(tenant_id: str, sync_id: str, summary: dict[str, Any]):
     try:
         with SyncJobUoW(tenant_id) as uow:
             assert uow.sync_jobs is not None
-            uow.sync_jobs.complete(sync_id, summary)
+            uow.sync_jobs.mark_completed(sync_id, summary)
     except Exception as e:
         logger.error(f"Failed to mark sync complete: {e}")
 
