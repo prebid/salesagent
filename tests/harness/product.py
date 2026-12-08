@@ -61,6 +61,15 @@ if TYPE_CHECKING:
     from tests.e2e._scripted_llm import ScriptedFailure
 
 
+def scripted_ranking_reason(product_id: str) -> str:
+    """The reason the scripted ranking model gives for *product_id*, distinct per product.
+
+    get_products serves it as the product's ``brief_relevance``, so a Then can grade that each
+    product carries its own ranker's explanation rather than one shared string.
+    """
+    return f"scripted reason for {product_id}"
+
+
 class ProductEnv(PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin, ProductMixin, IntegrationEnv):
     """Integration test environment for _get_products_impl.
 
@@ -154,6 +163,21 @@ class ProductEnv(PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin,
         assert response.status_code == 302, (
             f"the Policy page's save answered {response.status_code}: {response.data[:300]!r}"
         )
+
+    def set_product_columns(self, product_id: str, **columns: Any) -> None:
+        """Rewrite columns of a product an earlier Given created, in the database every transport reads.
+
+        For a scenario that narrows a product the Background already seeded. Over e2e the
+        env's session is the live server's database, as for ``configure_tenant_field``.
+        """
+        from src.core.database.models import Product
+
+        assert self._session is not None, "set_product_columns() needs the env's database session"
+        product = self._session.get(Product, (self.tenant_id, product_id))
+        assert product is not None, f"no product {product_id!r} on tenant {self.tenant_id!r}"
+        for column, value in columns.items():
+            setattr(product, column, value)
+        self._session.commit()
 
     def _write_ranking_prompt(self, ranking_prompt: str) -> None:
         """Write ``tenant.product_ranking_prompt``, tagged with this env's nonce, and remember it.
@@ -275,7 +299,7 @@ class ProductEnv(PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin,
 
         prefix = self._scripted_prompt_prefix()
         rankings = [
-            {"product_id": product_id, "relevance_score": score, "reason": "scripted by set_ranking_scores"}
+            {"product_id": product_id, "relevance_score": score, "reason": scripted_ranking_reason(product_id)}
             for product_id, score in self._scripted_scores.items()
         ]
         scores = {"output": {"rankings": rankings}, "require_text": prefix}
@@ -416,7 +440,7 @@ class ProductEnv(PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin,
                 )
             return ProductRankingResult(
                 rankings=[
-                    ProductRanking(product_id=pid, relevance_score=score, reason="scripted by set_ranking_scores")
+                    ProductRanking(product_id=pid, relevance_score=score, reason=scripted_ranking_reason(pid))
                     for pid, score in self._scripted_scores.items()
                 ]
             )

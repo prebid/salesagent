@@ -41,6 +41,7 @@ from tests.bdd.steps.generic._table import rows as table_rows
 from tests.factories import AdvertisingPolicyFactory, PrincipalFactory
 from tests.factories.product import priced_product
 from tests.factories.request import OMIT, REFINE_ENTRY, GetProductsRequestFactory
+from tests.harness.product import scripted_ranking_reason
 from tests.helpers.pinned_schema import recovery_by_code
 from tests.helpers.settings_injection import KEYLESS_AI_CONFIG
 
@@ -73,6 +74,8 @@ def _add_catalog_product(
     )
     priced_product(ctx["tenant"], product_id=product_id, name=name, pricing_options=pricing_options, **columns)
     catalog.append(product_id)
+    # The columns a Then's EXPECTED value is computed from; the actual value is always the wire.
+    ctx.setdefault("catalog_columns", {})[product_id] = columns
 
 
 # ── The seller's own AI configuration ───────────────────────────────
@@ -322,6 +325,114 @@ def given_product_declaring_a_channel(ctx: dict, product_id: str, channel: str) 
     _add_catalog_product(ctx, product_id, f"{channel} inventory", channels=[channel])
 
 
+# ── Core discovery and filters (#2822 PR 1) ─────────────────────────
+
+
+@given("the tenant has an advertising_policy configured")
+def given_advertising_policy_configured(ctx: dict) -> None:
+    """A saved policy with checks on, run on the seller's own AI, whose model allows the brief.
+
+    The policy prohibits an advertiser named for this scenario, so the policy prompt carries
+    the env's nonce whatever brief the request sends; over e2e the scripted verdict answers
+    only a prompt that carries it.
+    """
+    env = ctx["env"]
+    _SELLER_AI["in ai_config"](env)
+    env.configure_tenant_field(
+        "advertising_policy",
+        AdvertisingPolicyFactory(enabled=True, prohibited_advertisers=[_prohibited_advertiser(env)]),
+    )
+    env.set_policy_approved()
+
+
+#: A reporting_capabilities document stored on the row, so the product does not take the
+#: default the conversion supplies for a NULL column.
+_STORED_REPORTING_CAPABILITIES = {
+    "available_reporting_frequencies": ["hourly", "daily"],
+    "expected_delay_minutes": 60,
+    "timezone": "UTC",
+    "supports_webhooks": False,
+    "available_metrics": ["impressions", "clicks"],
+    "date_range_support": "date_range",
+}
+
+
+@given(
+    "the product catalog contains products with valid schema "
+    "(format_ids, publisher_properties, pricing_options, reporting_capabilities)"
+)
+def given_catalog_with_valid_products(ctx: dict) -> None:
+    """A second complete product after the Background's, its reporting_capabilities stored."""
+    product_id, name = _CATALOG[1]
+    _add_catalog_product(ctx, product_id, name, reporting_capabilities=_STORED_REPORTING_CAPABILITIES)
+
+
+@given("the seller's AI ranks the catalog in reverse catalog order")
+def given_ranking_reverses_the_catalog(ctx: dict) -> None:
+    """Ranking on the seller's own AI, scoring each later product above the one before it.
+
+    Every score clears the 0.1 threshold, so a ranked response is the reversed catalog and an
+    unranked one is the catalog, and the two differ only if the catalog holds two products.
+    """
+    catalog = ctx["catalog"]
+    assert len(catalog) >= 2, f"reverse order is catalog order for a catalog of {catalog}"
+    _ranking_on("in ai_config")(ctx["env"])
+    for position, product_id in enumerate(catalog):
+        _score(ctx, product_id, round(0.2 + 0.1 * position, 2))
+
+
+@given("no products match the specified filters and brief")
+def given_no_product_matches_the_brief(ctx: dict) -> None:
+    """The seller's AI scores every catalog product below the 0.1 relevance threshold."""
+    _ranking_on("in ai_config")(ctx["env"])
+    for product_id in ctx["catalog"]:
+        _score(ctx, product_id, 0.05)
+
+
+#: Products after the Background's, by delivery type and the countries they are sold in.
+_DELIVERY_AND_COUNTRY_PRODUCTS: tuple[tuple[str, str, str, list[str]], ...] = (
+    ("prod_d_us_guaranteed", "US Guaranteed Display", "guaranteed", ["US"]),
+    ("prod_e_gb_guaranteed", "GB Guaranteed Display", "guaranteed", ["GB"]),
+    ("prod_f_us_auction", "US Auction Display", "non_guaranteed", ["US"]),
+)
+
+
+def _add_delivery_and_country_product(ctx: dict, product_id: str) -> None:
+    (row,) = [row for row in _DELIVERY_AND_COUNTRY_PRODUCTS if row[0] == product_id]
+    _, name, delivery_type, countries = row
+    _add_catalog_product(ctx, product_id, name, delivery_type=delivery_type, countries=countries)
+
+
+@given("the catalog also holds a guaranteed US product, a guaranteed GB product and a non-guaranteed US product")
+def given_products_by_delivery_type_and_country(ctx: dict) -> None:
+    """One product each filter keeps, and one each of delivery_type and countries excludes."""
+    for product_id, *_ in _DELIVERY_AND_COUNTRY_PRODUCTS:
+        _add_delivery_and_country_product(ctx, product_id)
+
+
+@given("inventory exists but every candidate is excluded by a filter")
+def given_every_candidate_filtered_out(ctx: dict) -> None:
+    """The Background's guaranteed product is sold only in GB, and the only US product is non-guaranteed.
+
+    A request filtering on guaranteed US inventory then loses each candidate to one filter.
+    """
+    (background,) = ctx["catalog"]
+    ctx["env"].set_product_columns(background, countries=["GB"])
+    ctx["catalog_columns"][background] = {"countries": ["GB"]}
+    _add_delivery_and_country_product(ctx, "prod_f_us_auction")
+
+
+@given(
+    parsers.parse(
+        'the catalog also holds a product enforcing "{first}" and "{second}" and a product enforcing only "{only}"'
+    )
+)
+def given_products_enforcing_policies(ctx: dict, first: str, second: str, only: str) -> None:
+    """Two products declaring enforced registry policies, after the Background's, which declares none."""
+    _add_catalog_product(ctx, "prod_g_both_policies", "Fully Compliant Display", enforced_policies=[first, second])
+    _add_catalog_product(ctx, "prod_h_one_policy", "Partly Compliant Display", enforced_policies=[only])
+
+
 # ── When steps ──────────────────────────────────────────────────────
 
 
@@ -384,7 +495,10 @@ def when_get_products_with_table(ctx: dict, datatable: list) -> None:
     """
     table = table_rows(datatable)
     assert table and set(table[0]) == {"field", "value"}, f"expected a field/value table, got {datatable[0]}"
-    dispatch_request(ctx, **{row["field"].strip(): parse_brand_gherkin_param(row["value"].strip()) for row in table})
+    request = {row["field"].strip(): parse_brand_gherkin_param(row["value"].strip()) for row in table}
+    # What the buyer asked for, which a Then compares the wire against (required_policies).
+    ctx["get_products_request"] = request
+    dispatch_request(ctx, **request)
 
 
 @when(parsers.parse("the Buyer Agent sends a get_products request with channels filter {partition}"))
@@ -439,6 +553,7 @@ def then_product_excluded(ctx: dict) -> None:
 
 
 @then("the product should be included in results sorted by score descending")
+@then("the products should be ordered by relevance_score descending")
 def then_products_sorted_by_score(ctx: dict) -> None:
     """products[] is every scored product, highest score first.
 
@@ -468,6 +583,7 @@ def then_anonymous_products_unrestricted(ctx: dict) -> None:
 
 
 @then("the request should proceed to product discovery")
+@then("the products should NOT be ranked by relevance (catalog order)")
 @then("products should be returned unranked with no threshold applied")
 @then("the request should proceed to product discovery without policy check")
 @then("the request should proceed with full product catalog")
@@ -477,6 +593,105 @@ def then_full_catalog_in_catalog_order(ctx: dict) -> None:
     expected = ctx["catalog"]
     actual = wire_product_ids(ctx)
     assert actual == expected, f"Expected the catalog {expected} in catalog order, got {actual}"
+
+
+def _wire_products(ctx: dict) -> list[dict]:
+    """products[] off the wire, refusing an empty list: an "every product" Then over none grades nothing."""
+    products = wire_field(ctx, "products")
+    assert products, "products[] is empty, so a Then about every product would pass vacuously"
+    return products
+
+
+@then(
+    "each product should have product_id, name, format_ids, publisher_properties, pricing_options, "
+    "and reporting_capabilities"
+)
+def then_products_carry_core_fields(ctx: dict) -> None:
+    """Each named member is on every product the buyer received, with a value."""
+    fields = ("product_id", "name", "format_ids", "publisher_properties", "pricing_options", "reporting_capabilities")
+    for product in _wire_products(ctx):
+        missing = [field for field in fields if not product.get(field)]
+        assert not missing, f"product {product.get('product_id')!r} lacks {missing} on the wire"
+
+
+@then("each product should include brief_relevance explanation")
+def then_products_explain_relevance(ctx: dict) -> None:
+    """Each product carries the reason the seller's ranker gave for it (core/product.json brief_relevance)."""
+    actual = {product["product_id"]: product.get("brief_relevance") for product in _wire_products(ctx)}
+    expected = {product_id: scripted_ranking_reason(product_id) for product_id in actual}
+    assert actual == expected, f"Expected brief_relevance {expected}, got {actual}"
+
+
+@then("the products should NOT include brief_relevance field")
+def then_products_without_relevance(ctx: dict) -> None:
+    """No product the buyer received carries brief_relevance."""
+    carrying = [product["product_id"] for product in _wire_products(ctx) if "brief_relevance" in product]
+    assert not carrying, f"products {carrying} carry brief_relevance on the wire"
+
+
+@then(parsers.parse('the response "{field}" array should be empty'))
+def then_wire_array_empty(ctx: dict, field: str) -> None:
+    """The member is on the wire as an empty array: an empty result is a completed success."""
+    assert wire_field(ctx, field) == [], f"Expected {field}[] to be empty, got {wire_field(ctx, field)}"
+
+
+@then(parsers.parse('every product should match the delivery_type "{delivery_type}"'))
+def then_products_match_delivery_type(ctx: dict, delivery_type: str) -> None:
+    """Every product the buyer received has the requested delivery_type, and one of another type existed."""
+    seeded = ctx["catalog_columns"]
+    assert any(columns.get("delivery_type", "guaranteed") != delivery_type for columns in seeded.values()), (
+        f"the catalog holds no product other than {delivery_type!r}, so the filter excludes nothing"
+    )
+    actual = {product["product_id"]: product["delivery_type"] for product in _wire_products(ctx)}
+    assert set(actual.values()) == {delivery_type}, f"Expected only {delivery_type!r} products, got {actual}"
+
+
+@then(parsers.parse("every product should have countries overlapping with {countries}"))
+def then_products_cover_countries(ctx: dict, countries: str) -> None:
+    """Every product returned is sold in a requested country, or declares no countries (sold everywhere).
+
+    core/product.json carries no countries member, so coverage is read off the seeded product
+    each returned product_id names.
+    """
+    requested = set(parse_brand_gherkin_param(countries))
+    seeded = ctx["catalog_columns"]
+    outside = [
+        product_id
+        for product_id in wire_product_ids(ctx)
+        if seeded[product_id].get("countries") and not requested & set(seeded[product_id]["countries"])
+    ]
+    assert _wire_products(ctx) and not outside, f"products {outside} are not sold in {sorted(requested)}"
+
+
+@then("products with other delivery types should not be excluded from the response")
+def then_other_delivery_types_kept(ctx: dict) -> None:
+    """Every catalog product of a delivery type the buyer did not prefer is still in products[]."""
+    preferred = set(ctx["get_products_request"]["preferred_delivery_types"])
+    others = [
+        product_id
+        for product_id, columns in ctx["catalog_columns"].items()
+        if columns.get("delivery_type", "guaranteed") not in preferred
+    ]
+    assert others != [], f"the catalog holds only {sorted(preferred)} products, so nothing could be excluded"
+    actual = wire_product_ids(ctx)
+    assert set(others) <= set(actual), f"products {sorted(set(others) - set(actual))} were excluded: got {actual}"
+
+
+@then("every returned product should comply with each requested registry policy id")
+def then_products_enforce_required_policies(ctx: dict) -> None:
+    """products[] is exactly the catalog products enforcing every requested policy, each saying so on the wire."""
+    required = set(ctx["get_products_request"]["required_policies"])
+    expected = sorted(
+        product_id
+        for product_id, columns in ctx["catalog_columns"].items()
+        if required <= set(columns.get("enforced_policies") or ())
+    )
+    actual = {product["product_id"]: set(product.get("enforced_policies") or ()) for product in _wire_products(ctx)}
+    assert sorted(actual) == expected, f"Expected products {expected}, got {sorted(actual)}"
+    lacking = {
+        product_id: sorted(required - enforced) for product_id, enforced in actual.items() if required - enforced
+    }
+    assert not lacking, f"products enforce too few of {sorted(required)} on the wire: {lacking}"
 
 
 # ── BR-RULE-084: a catalog needs a brand ────────────────────────────
