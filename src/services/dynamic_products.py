@@ -354,6 +354,9 @@ def create_variant_from_template(
         "price_guidance": template.price_guidance,
         "is_custom": False,  # Variants are generated, not custom
         "countries": template.countries,
+        # The policies the template enforces hold for every variant; without them a
+        # get_products required_policies filter drops the variant (core/product.json).
+        "enforced_policies": template.enforced_policies,
         "implementation_config": template.implementation_config,
         "publisher_selections": ProductPublisherSelection.from_selectors(
             template.tenant_id, template.stored_publisher_properties

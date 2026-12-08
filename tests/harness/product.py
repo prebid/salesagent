@@ -164,21 +164,6 @@ class ProductEnv(PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin,
             f"the Policy page's save answered {response.status_code}: {response.data[:300]!r}"
         )
 
-    def set_product_columns(self, product_id: str, **columns: Any) -> None:
-        """Rewrite columns of a product an earlier Given created, in the database every transport reads.
-
-        For a scenario that narrows a product the Background already seeded. Over e2e the
-        env's session is the live server's database, as for ``configure_tenant_field``.
-        """
-        from src.core.database.models import Product
-
-        assert self._session is not None, "set_product_columns() needs the env's database session"
-        product = self._session.get(Product, (self.tenant_id, product_id))
-        assert product is not None, f"no product {product_id!r} on tenant {self.tenant_id!r}"
-        for column, value in columns.items():
-            setattr(product, column, value)
-        self._session.commit()
-
     def _write_ranking_prompt(self, ranking_prompt: str) -> None:
         """Write ``tenant.product_ranking_prompt``, tagged with this env's nonce, and remember it.
 

@@ -1735,6 +1735,7 @@ REJECT - Creative cannot be approved:
                                   placeholder="Leave empty to return all products without ranking..."
                                   style="font-family: monospace; font-size: 0.875rem;">{{ tenant.product_ranking_prompt or '' }}</textarea>
                         <small>When set, AI will use this prompt to rank products based on relevance to the buyer's brief. Leave empty to disable AI ranking and return all products.</small>
+                        <small style="display: block; margin-top: 0.25rem;">The AI writes a short explanation for each ranked product, and that explanation is sent to buyers.</small>
                     </div>
 
                     {% if not ai_enabled %}
