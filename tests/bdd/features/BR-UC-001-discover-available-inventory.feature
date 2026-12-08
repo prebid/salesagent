@@ -333,10 +333,12 @@ Feature: BR-UC-001 Discover Available Inventory
     | field        | value        |
     | buying_mode  | brief        |
     | brief        | Display ads  |
-    Then the operation should fail with error code "AUTH_MISSING"
-    And the error code should be "AUTH_MISSING"
-    And the error should include "suggestion" field
-    And the suggestion should contain "credentials" or "authenticate"
+    Then the discovery result should be error AUTH_MISSING
+    # LOCAL CORRECTION (mirror upstream in adcp-req): the suggestion's text is a function of the
+    # code (CODE_TABLE), so the scenario grades the code, its pinned recovery and that a
+    # suggestion is present, not words inside it.
+    # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/get_products.mdx section="Error Handling"
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json
     # POST-F1: System state is unchanged
     # POST-F2: Buyer knows authentication is required
     # POST-F3: Buyer knows to obtain credentials
@@ -349,10 +351,12 @@ Feature: BR-UC-001 Discover Available Inventory
     | field        | value                               |
     | buying_mode  | brief                               |
     | brief        | Display ads for tech audience        |
-    Then the operation should fail with error code "VALIDATION_ERROR"
-    And the error code should be "VALIDATION_ERROR"
-    And the error should include "suggestion" field
-    And the suggestion should contain "brand" or "domain"
+    Then the discovery result should be error PERMISSION_DENIED
+    # LOCAL CORRECTION (mirror upstream in adcp-req): require_brand is a seller access policy,
+    # refused PERMISSION_DENIED as the bound inv-001-2v and partition-brand-policy rows grade.
+    # VALIDATION_ERROR would tell the buyer the request is malformed, and it is schema-valid.
+    # The suggestion's text is a function of the code (CODE_TABLE), so it is not graded.
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json
     # POST-F1: System state is unchanged
     # POST-F2: Buyer knows brand is required
     # POST-F3: Buyer knows to provide brand reference
@@ -1375,21 +1379,28 @@ Feature: BR-UC-001 Discover Available Inventory
 
   @T-UC-001-boundary-brand-policy @boundary @brand_manifest_policy @analysis-2026-03-09 @schema-v3.1
   Scenario Outline: brand_manifest_policy boundary validation - <boundary_point>
-    Given the tenant brand_manifest_policy is configured
-    When the Buyer Agent sends a get_products request at boundary <boundary_point>
-    Then the result should be <outcome>
+    Given the tenant brand_manifest_policy is "<policy>"
+    And the Buyer <authentication>
+    And the request <brand>
+    When the Buyer Agent sends a valid get_products request
+    Then the discovery result should be <outcome>
+    # LOCAL CORRECTION (mirror upstream in adcp-req): as in the partition outline, each row
+    # declares its policy, credentials and brand, and grades product IDs or the wire refusal
+    # rather than "valid"/"invalid".
+    # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/get_products.mdx section="Authentication Behavior"
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json
     # ----------------------------------------------------------
     # brief_policy boundaries
     # ----------------------------------------------------------
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Boundary values
-      | boundary_point                   | outcome   |
-      | public policy (no restrictions)  | valid     |
-      | require_auth + authenticated     | valid     |
-      | require_auth + anonymous         | invalid   |
-      | require_brand + brand present    | valid     |
-      | require_brand + no brand         | invalid   |
+      | boundary_point                   | policy        | authentication                             | brand                                  | outcome                 |
+      | public policy (no restrictions)  | public        | has no authentication credentials          | does NOT include a brand field         | products prod_a_banner  |
+      | require_auth + authenticated     | require_auth  | is authenticated with a valid principal_id | does NOT include a brand field         | products prod_a_banner  |
+      | require_auth + anonymous         | require_auth  | has no authentication credentials          | does NOT include a brand field         | error AUTH_MISSING      |
+      | require_brand + brand present    | require_brand | is authenticated with a valid principal_id | includes brand {"domain": "acme.com"}   | products prod_a_banner  |
+      | require_brand + no brand         | require_brand | is authenticated with a valid principal_id | does NOT include a brand field         | error PERMISSION_DENIED |
 
   @T-UC-001-boundary-brief-policy @boundary @brief_policy @analysis-2026-05-25 @schema-v3.1
   Scenario Outline: brief_policy boundary validation - <boundary_point>
