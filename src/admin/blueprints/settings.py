@@ -22,7 +22,7 @@ from src.admin.utils import require_auth, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.helpers import caller_reads_json
 from src.admin.utils.secret_fields import KEEP, submitted_secret
-from src.admin.utils.url_policy import redirect_if_url_blocked
+from src.admin.utils.url_policy import require_allowed_url
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -170,7 +170,7 @@ def update_admin_settings():
     # GAM OAuth credentials are now managed via environment variables only
     # This endpoint is kept for future superadmin configuration needs
     flash("GAM OAuth credentials are now configured via environment variables. No settings to update here.", "info")
-    return redirect(url_for("superadmin_settings.superadmin_settings"))
+    return redirect(url_for("tenant_management_settings.tenant_management_settings"))
 
 
 # POST-only routes for updating tenant settings
@@ -500,8 +500,8 @@ def update_slack(tenant_id):
         if change is KEEP:
             continue
         # Stored now and posted to later, so a new URL is graded by ingest-time egress policy.
-        if change is not None and (blocked := redirect_if_url_blocked(change, label, integrations_page)):
-            return blocked
+        if change is not None:
+            require_allowed_url(change, label)
         columns[field] = change
 
     if not columns:
@@ -1061,43 +1061,6 @@ def parse_form_data_to_policy_updates(form_data) -> dict[str, Any]:
 
         if ai_policy:
             updates["ai_policy"] = ai_policy
-
-    # Parse advertising policy
-    advertising_policy_fields = [
-        "policy_check_enabled",
-        "default_prohibited_categories",
-        "default_prohibited_tactics",
-        "prohibited_categories",
-        "prohibited_tactics",
-        "prohibited_advertisers",
-    ]
-    if any(field in form_data for field in advertising_policy_fields):
-        advertising_policy: dict[str, Any] = {}
-
-        if "policy_check_enabled" in form_data:
-            advertising_policy["enabled"] = form_data.get("policy_check_enabled") in [True, "true", "on", 1, "1"]
-        elif "policy_check_enabled" not in form_data:
-            # Checkbox not present means unchecked
-            advertising_policy["enabled"] = False
-
-        # Parse list fields (newline-separated)
-        for field_name in [
-            "default_prohibited_categories",
-            "default_prohibited_tactics",
-            "prohibited_categories",
-            "prohibited_tactics",
-            "prohibited_advertisers",
-        ]:
-            if field_name in form_data:
-                field_str = form_data.get(field_name, "").strip()
-                if field_str:
-                    items = [line.strip() for line in field_str.split("\n") if line.strip()]
-                    advertising_policy[field_name] = items
-                else:
-                    advertising_policy[field_name] = []
-
-        if advertising_policy:
-            updates["advertising_policy"] = advertising_policy
 
     # Parse product ranking prompt
     if "product_ranking_prompt" in form_data:

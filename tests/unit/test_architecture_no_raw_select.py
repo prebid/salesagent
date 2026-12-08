@@ -27,7 +27,6 @@ REPOSITORY_DIR = "src/core/database/repositories"
 
 INFRASTRUCTURE_FILES = {
     "src/core/database/database_session.py",
-    "src/core/database/database.py",
 }
 
 # ── Auto-discover ORM models ───────────────────────────────────────
@@ -59,7 +58,6 @@ ORM_MODEL_NAMES = _discover_orm_model_names()
 ALLOWLIST: set[tuple[str, str]] = {
     # ── Adapters ──
     # create_line_items removed — uses pre-loaded template param
-    ("src/adapters/gam/managers/sync.py", "_get_recent_sync"),
     ("src/adapters/gam/managers/sync.py", "get_sync_history"),
     ("src/adapters/gam/managers/sync.py", "get_sync_stats"),
     ("src/adapters/gam/managers/sync.py", "get_sync_status"),
@@ -76,7 +74,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     # ── Admin blueprints ──
     ("src/admin/blueprints/activity_stream.py", "get_recent_activities"),
     ("src/admin/blueprints/adapters.py", "list_broadstreet_zones"),
-    ("src/admin/blueprints/adapters.py", "mock_config"),
     ("src/admin/blueprints/adapters.py", "save_adapter_config"),
     ("src/admin/blueprints/api.py", "get_tenant_products"),
     ("src/admin/blueprints/auth.py", "gam_authorize"),
@@ -93,7 +90,8 @@ ALLOWLIST: set[tuple[str, str]] = {
     # get_tenant_from_hostname fixed — the admin plane's one host -> tenant lookup now goes
     # through TenantLookupRepository.find_active_by_virtual_host, and public.landing and
     # auth.login call it instead of each hand-rolling the same select (#2263)
-    ("src/admin/blueprints/core.py", "index"),
+    # index fixed — single-tenant mode resolves its tenant through single_tenant_admin_tenant
+    # (TenantLookupRepository), not a select of a "default" tenant (#2260)
     ("src/admin/blueprints/core.py", "reactivate_tenant"),
     ("src/admin/blueprints/core.py", "render_super_admin_index"),
     ("src/admin/blueprints/creative_agents.py", "add_creative_agent"),
@@ -105,8 +103,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/admin/blueprints/gam.py", "get_gam_custom_targeting_keys"),
     ("src/admin/blueprints/gam.py", "get_gam_line_item_api"),
     ("src/admin/blueprints/gam.py", "get_latest_sync_status"),
-    ("src/admin/blueprints/gam.py", "get_sync_status"),
-    ("src/admin/blueprints/gam.py", "reset_stuck_sync"),
     ("src/admin/blueprints/gam.py", "test_gam_connection"),
     ("src/admin/blueprints/gam.py", "view_gam_line_item"),
     ("src/admin/blueprints/inventory.py", "analyze_ad_server_inventory"),
@@ -115,7 +111,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/admin/blueprints/inventory.py", "get_inventory_sizes"),
     ("src/admin/blueprints/inventory.py", "_batch_fetch_ancestors"),  # FIXME(#1119): extract to repository
     ("src/admin/blueprints/inventory.py", "get_inventory_tree"),
-    ("src/admin/blueprints/inventory.py", "get_order_details"),
     ("src/admin/blueprints/inventory.py", "get_orders"),
     ("src/admin/blueprints/inventory.py", "get_sync_status"),
     ("src/admin/blueprints/inventory.py", "get_targeting_data"),
@@ -136,8 +131,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/admin/blueprints/operations.py", "approve_media_buy"),
     ("src/admin/blueprints/operations.py", "media_buy_detail"),
     ("src/admin/blueprints/operations.py", "reporting"),
-    ("src/admin/blueprints/policy.py", "index"),
-    ("src/admin/blueprints/policy.py", "update"),
     ("src/admin/blueprints/principals.py", "create_principal"),
     # delete_principal removed — the lookup goes through PrincipalRepository.get()
     # delete_webhook / register_webhook / toggle_webhook removed — rewired onto
@@ -165,7 +158,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/admin/blueprints/settings.py", "update_business_rules"),
     ("src/admin/blueprints/settings.py", "update_general"),
     ("src/admin/blueprints/signals_agents.py", "add_signals_agent"),
-    ("src/admin/blueprints/signals_agents.py", "delete_signals_agent"),
     ("src/admin/blueprints/signals_agents.py", "edit_signals_agent"),
     ("src/admin/blueprints/signals_agents.py", "list_signals_agents"),
     ("src/admin/blueprints/signals_agents.py", "test_signals_agent"),
@@ -174,7 +166,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/admin/blueprints/tenants.py", "remove_favicon"),
     ("src/admin/blueprints/tenants.py", "setup_checklist"),
     ("src/admin/blueprints/tenants.py", "tenant_settings"),
-    ("src/admin/blueprints/tenants.py", "test_slack"),
     ("src/admin/blueprints/tenants.py", "update"),
     ("src/admin/blueprints/tenants.py", "update_favicon_url"),
     ("src/admin/blueprints/tenants.py", "upload_favicon"),
@@ -188,12 +179,10 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/admin/blueprints/workflows.py", "list_workflows"),  # select(Tenant) — no tenant repo yet
     ("src/admin/blueprints/workflows.py", "review_workflow_step"),  # select(Context) — context lookup
     # ── Alias-hidden, now visible (#2128) ──
-    # Both wrote `from ...models import X as ModelX` and then `select(ModelX)`, which the
-    # finder judged by the local name and so never counted. One of these had its row
-    # removed as fixed while all four of its raw selects remained. The finder resolves
-    # aliases now, so they are debt that shows rather than debt that hides.
+    # It wrote `from ...models import X as ModelX` and then `select(ModelX)`, which the
+    # finder judged by the local name and so never counted. The finder resolves aliases
+    # now, so it is debt that shows rather than debt that hides.
     ("src/routes/health.py", "debug_db_state"),
-    ("src/core/tools/media_buy_update.py", "_update_media_buy_impl"),
     # ── Admin services / utils ──
     ("src/admin/domain_access.py", "ensure_user_in_tenant"),
     ("src/admin/domain_access.py", "find_tenant_by_authorized_domain"),
@@ -218,11 +207,10 @@ ALLOWLIST: set[tuple[str, str]] = {
     # TenantManagementConfigRepository, the caller's User row through TenantConfigRepository
     ("src/admin/utils/helpers.py", "get_tenant_config_from_db"),
     # ── Core ──
-    ("src/core/audit_logger.py", "log_operation"),
-    ("src/core/audit_logger.py", "log_security_violation"),
+    # audit_logger fixed — every read and write it makes goes through AuditUoW.
     # config_loader's tenant lookups fixed — every lookup it still has delegates to
     # TenantLookupRepository, which owns every cross-tenant query on ``tenants`` (#2263).
-    # ensure_default_tenant_exists still CREATES the row; only its lookup moved.
+    # ensure_default_tenant_exists is deleted: nothing in the serving app creates a tenant (#2260).
     # add_message removed — now sa_update + jsonb_list_append, zero selects.
     # _send_push_notifications removed — its config lookup routes through
     # PushNotificationConfigRepository.
@@ -260,10 +248,8 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/services/auth_config_service.py", "mark_oidc_verified"),
     ("src/services/auth_config_service.py", "save_oidc_config"),
     # _run_approval_polling_thread removed — uses AdapterConfigRepository
-    ("src/services/background_sync_service.py", "_mark_sync_complete"),
     ("src/services/background_sync_service.py", "_run_sync_thread"),
     ("src/services/background_sync_service.py", "_update_sync_progress"),
-    ("src/services/background_sync_service.py", "start_inventory_sync_background"),
     ("src/services/delivery_simulator.py", "restart_active_simulations"),
     ("src/services/delivery_webhook_scheduler.py", "_send_report_for_media_buy"),
     ("src/services/dynamic_pricing_service.py", "_calculate_product_pricing"),

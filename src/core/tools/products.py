@@ -10,7 +10,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from adcp.types import PropertyListReference
+from adcp.types import BuyingMode, PropertyListReference
 from adcp.types.legacy import LegacyProduct as LibraryProduct
 
 # The FIXME(#1388) import of FormatReferenceStructuredObject that stood here is gone with
@@ -20,12 +20,14 @@ from adcp.types.legacy import LegacyProduct as LibraryProduct
 from src.adapters import get_adapter_default_channels
 from src.core.audit_logger import get_audit_logger
 from src.core.errors.codes import ErrorCode
-from src.core.errors.details import ErrorDetails, PolicyViolationDetails
+from src.core.errors.details import CapabilityRefusalDetails, ErrorDetails, PolicyViolationDetails
 from src.core.exceptions import (
     AdCPAuthorizationError,
+    AdCPCapabilityNotSupportedError,
     AdCPInternalError,
     AdCPPolicyViolationError,
     AdCPSalesAgentError,
+    AdCPServiceUnavailableError,
     AdCPValidationError,
 )
 from src.core.format_resolver import (
@@ -50,12 +52,16 @@ from src.core.schemas import (
     LibraryErrorSource,
     Product,  # Extends library Product
 )
-from src.core.validation_helpers import safe_parse_json_field
+from src.core.schemas.pricing import without_prices
 from src.services.ai import AIServiceFactory
 from src.services.ai.factory import AIProviderError
 from src.services.policy_check_service import PolicyCheckService, PolicyStatus
+from src.services.setup_checklist_service import require_advertising_policy
 
 logger = logging.getLogger(__name__)
+
+#: The buying modes this seller serves; ``refine`` is not one of them (#2710 D2).
+_SERVED_BUYING_MODES: frozenset[BuyingMode] = frozenset({BuyingMode.brief, BuyingMode.wholesale})
 
 
 def get_recommended_cpm(product: Product) -> float | None:
@@ -227,15 +233,30 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
     """
     start_time = time.time()
 
+    # A seller must have an enforceable policy in every mode (#2698), including a mode
+    # it does not serve. The boundary has already resolved the tenant.
+    tenant = identity.tenant
+    require_advertising_policy(tenant.tenant_id, tenant.advertising_policy, tenant.ai_config)
+
+    # refine is a buying mode this seller does not serve (#2710 D2): it declares no
+    # media_buy.buying_modes, so it does not offer refine (refine_products.yaml requires it
+    # there), and get_products is deprecated in 3.2 for refine_proposals. Refused rather than
+    # answered as a brief, which would drop the refine array and its refinement_applied.
+    if req.buying_mode is not None and req.buying_mode not in _SERVED_BUYING_MODES:
+        raise AdCPCapabilityNotSupportedError(
+            field="buying_mode",
+            details=CapabilityRefusalDetails(
+                capability="buying_mode",
+                rejected_value=req.buying_mode.value,
+                accepted_values=sorted(mode.value for mode in _SERVED_BUYING_MODES),
+            ),
+        )
+
     # Require at least one search criterion (brief, brand, or filters)
     if not req.brief and not req.brand and not req.filters:
         raise AdCPValidationError()
 
     principal_id: str | None = identity.principal_id
-    # Always a tenant: a request naming no seller is refused CONFIGURATION_ERROR by the
-    # resolver, so there is no empty-catalog answer for one.
-    tenant = identity.tenant
-
     # Extract offering text from brand (the pinned SDK: brand replaces brand_manifest).
     # req.brand is BrandReference | None (Pydantic model with .domain attribute).
     offering = None
@@ -265,18 +286,16 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
 
     # Note: brand_manifest validation is handled by Pydantic schema, no need for runtime validation here
 
-    # Check policy compliance first (if enabled)
-    advertising_policy = safe_parse_json_field(tenant.advertising_policy, field_name="advertising_policy", default={})
-
-    # Only run policy checks if enabled in tenant settings
-    policy_check_enabled = advertising_policy.get("enabled", False)  # Default to False for new tenants
+    # Check policy compliance first (if enabled). No saved policy runs no check.
+    advertising_policy = tenant.advertising_policy
+    policy_check_enabled = advertising_policy is not None and advertising_policy.enabled
 
     # Extract brief text early - needed for policy checks, dynamic variants, and AI ranking
     brief_text = req.brief if req.brief else ""
     # What AI the seller configured, resolved once when the tenant was loaded.
     seller_ai = tenant.ai_config
 
-    if not policy_check_enabled:
+    if advertising_policy is None or not policy_check_enabled:
         # Skip policy checks if disabled
         policy_result = None
         logger.info(f"Policy checks disabled for tenant {tenant.tenant_id}")
@@ -284,27 +303,22 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
         # Only the seller's OWN configuration runs the check (platform_fallback=False). The
         # platform key from the environment would switch policy checks on for every tenant
         # of any deployment that sets one, and a blocking verdict is a buyer-visible
-        # rejection the seller did not configure. The factory builds the model or answers
-        # None, so a configuration it cannot build (a blank model for a foreign provider)
-        # skips the check here rather than raising CONFIGURATION_ERROR into this
-        # auth-optional discovery call.
+        # rejection the seller did not configure. A seller with no usable configuration of
+        # its own was refused CONFIGURATION_ERROR by require_advertising_policy above, so
+        # None here is a resolved model pydantic-ai could not construct: the model is
+        # unavailable, and a check that cannot run never passes a brief unchecked (#2698).
         policy_model = AIServiceFactory().build(seller_ai, platform_fallback=False)
         if policy_model is None:
-            # No usable AI configuration of the seller's own - cannot run policy checks
-            policy_result = None
-            logger.warning(f"Policy checks enabled but no usable AI configuration for tenant {tenant.tenant_id}")
+            raise AdCPServiceUnavailableError()
         else:
             policy_service = PolicyCheckService(model=policy_model)
-
-            # Use advertising_policy settings for tenant-specific rules
-            tenant_policies = advertising_policy if advertising_policy else {}
 
             try:
                 policy_result = await policy_service.check_brief_compliance(
                     brief=brief_text,
                     promoted_offering=offering,  # Use extracted offering from brand
                     brand_manifest=None,  # the pinned SDK: brand_manifest replaced by brand; policy service still accepts None
-                    tenant_policies=tenant_policies if tenant_policies else None,
+                    tenant_policy=advertising_policy,
                 )
 
                 # Log successful policy check
@@ -326,18 +340,12 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
 
             except AIProviderError as e:
                 # The provider failed the check (run_agent classifies it); any other
-                # exception is a defect and propagates instead of passing an unscreened brief.
-                # structural-guard: fail-open is conformant at AdCP.
-                # `errors` is required on get-products-response.json only in its
-                # `if status == "failed"` branch; this path completes and returns
-                # products, so no emission condition applies. There is also no
-                # `incomplete[]` scope for policy screening — the product set is not
-                # partial, it is unscreened — and the event IS durably recorded by the
-                # policy_check_failure audit entry written just below.
-                # No reason for the screening gap reaches the buyer. The states that
-                # produce one are seller-side CONFIGURATION (policy disabled by tenant, no
-                # Gemini key), and disclosing them would leak the seller's operational
-                # posture to the buyer for no spec reason.
+                # exception is a defect and propagates. Either way no brief passes
+                # unscreened: with checks on, a failed check is SERVICE_UNAVAILABLE (AdCP
+                # 3.2.7 enums/error-code.json line 136, "Seller service is temporarily
+                # unavailable. Retry with exponential backoff."), not an unchecked catalog
+                # (#2698). The reason stays in the audit log and the server log; the wire
+                # carries the code alone, so the seller's provider posture is not disclosed.
                 logger.error(f"Policy check failed for tenant {tenant.tenant_id}: {e}")
                 audit_logger = get_audit_logger("AdCP", tenant.tenant_id)
                 audit_logger.log_operation(
@@ -352,12 +360,7 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
                         "brief": brief_text[:100] + "..." if len(brief_text) > 100 else brief_text,
                     },
                 )
-
-                # Fail open by default: allow the campaign, record the reason in the
-                # audit log above. Nothing is added to the response — see the
-                # structural-guard note on this handler for why that is conformant.
-                policy_result = None
-                logger.warning(f"Policy check failed, allowing campaign by default: {e}")
+                raise AdCPServiceUnavailableError(internal_detail=e) from e
 
     # Handle policy result based on settings
     if policy_result and policy_result.status == PolicyStatus.BLOCKED:
@@ -370,7 +373,8 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
     if (
         policy_result
         and policy_result.status == PolicyStatus.RESTRICTED
-        and advertising_policy.get("require_manual_review", False)
+        and advertising_policy is not None
+        and advertising_policy.require_manual_review
     ):
         # Log policy violation for audit trail and compliance
         audit_logger = get_audit_logger("AdCP", tenant.tenant_id)
@@ -846,13 +850,15 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
             # log_safe: a provider exception carries the remote response body verbatim.
             logger.warning(f"Failed to apply AI product ranking: {log_safe(e)}. Returning unranked products.")
 
-    # Filter pricing data for anonymous users
-    # Do this BEFORE serialization to avoid reconstruction issues
-    if principal_id is None:  # Anonymous user
-        # Remove pricing data from products for anonymous users
-        # Set to empty list to hide pricing (will be excluded during serialization)
+    # Anonymous discovery exposes no price values (get_products.mdx, Authentication
+    # Behavior), while core/product.json still requires at least one pricing option.
+    if principal_id is None:
         for product in eligible_products:
-            product.pricing_options = []
+            product.pricing_options = [
+                public for option in product.pricing_options if (public := without_prices(option)) is not None
+            ]
+        # CPA requires a fixed_price: a CPA-only product has no price-free representation.
+        eligible_products = [product for product in eligible_products if product.pricing_options]
 
     # FORMAT_DECLARATION_DIVERGENT, on a POPULATED SUCCESS. The pinned enum calls the code a
     # "Non-fatal advisory", says "Hard-failing the entire get_products response is

@@ -203,8 +203,9 @@ from src.core.exceptions import (
     AdCPSalesAgentError,
     _details_to_wire,
 )
-from src.core.schemas._dependencies import SchemaDependencies, as_local, narrowed_from
+from src.core.schemas._dependencies import Refusal, SchemaDependencies, as_local, narrowed_from, schema_refusal
 from src.core.schemas.notification import PushNotificationConfig
+from src.core.signing.grading import SignedRequestsGrading
 
 # For backward compatibility, alias AdCPPackage as LibraryPackage
 LibraryPackage: TypeAlias = AdCPPackage  # noqa: UP040 — runtime re-export used as base class
@@ -250,8 +251,7 @@ from pydantic import (
 )
 from pydantic.dataclasses import dataclass as pydantic_dataclass
 from pydantic.json_schema import SkipJsonSchema
-from pydantic_core import InitErrorDetails, PydanticCustomError
-from pydantic_core import ValidationError as PydanticCoreValidationError
+from pydantic_core import PydanticCustomError
 
 # The pricing option types (nine local member subclasses and the AdCPPricingOption
 # union over them) live in src.core.schemas.pricing; the package __init__
@@ -2806,6 +2806,9 @@ class Principal(SalesAgentBaseModel):
     #: choose which key set it is checked against. None means no key can be resolved for
     #: this counterparty, not that it is trusted.
     agent_url: str | None = None
+    #: The signed-requests test kit's relaxations when this is the kit's test counterparty
+    #: (``principals.signed_requests_grading``); None for every other counterparty.
+    signed_requests_grading: SignedRequestsGrading | None = Field(default=None, exclude=True)
     #: Onboarded as passthrough-only: no payments relationship, so only the operator can be
     #: invoiced. The per-buyer-agent billing gate reads it (BILLING_NOT_PERMITTED_FOR_AGENT).
     billing_passthrough_only: bool = False
@@ -2818,6 +2821,7 @@ class Principal(SalesAgentBaseModel):
             name=row.name,
             platform_mappings=row.platform_mappings,
             agent_url=row.agent_url,
+            signed_requests_grading=row.signed_requests_grading,
             billing_passthrough_only=row.billing_passthrough_only,
         )
 
@@ -3601,15 +3605,9 @@ class AdCPPackageUpdate(LibraryPackageUpdate):
             # field without saying which package it belonged to, which for a multi-package
             # update is not actionable.
             if not data.get("package_id"):
-                raise PydanticCoreValidationError.from_exception_data(
+                raise schema_refusal(
                     "UpdateMediaBuyPackage",
-                    [
-                        InitErrorDetails(
-                            type=PydanticCustomError("missing", "package_id is required on a package update"),
-                            loc=("package_id",),
-                            input=data,
-                        )
-                    ],
+                    [Refusal(("package_id",), data, "package_id is required on a package update", "missing")],
                 )
         return data
 
@@ -3775,13 +3773,12 @@ class UpdateMediaBuyRequest(BuyerRequest, LibraryUpdateMediaBuyRequest):
         packages = data.get("packages") if isinstance(data, dict) else None
         if not isinstance(packages, list):
             return data
-        errors = [
-            InitErrorDetails(
-                type=PydanticCustomError(
-                    "not", "{name} is forbidden on a package update", {"name": " with ".join(required)}
-                ),
-                loc=("packages", index, required[0]) if len(required) == 1 else ("packages", index),
-                input=package,
+        refusals = [
+            Refusal(
+                ("packages", index, required[0]) if len(required) == 1 else ("packages", index),
+                package,
+                f"{' with '.join(required)} is forbidden on a package update",
+                "not",
             )
             for index, package in enumerate(packages)
             if isinstance(package, dict)
@@ -3790,8 +3787,8 @@ class UpdateMediaBuyRequest(BuyerRequest, LibraryUpdateMediaBuyRequest):
             and all(name in package for name in required)
             and all(isinstance(package[name], dict) for name in objects if name in package)
         ]
-        if errors:
-            raise PydanticCoreValidationError.from_exception_data("UpdateMediaBuyRequest", errors)
+        if refusals:
+            raise schema_refusal("UpdateMediaBuyRequest", refusals)
         return data
 
     @model_validator(mode="after")

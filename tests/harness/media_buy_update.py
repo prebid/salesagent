@@ -1,8 +1,8 @@
 """MediaBuyUpdateEnv — unit test environment for _update_media_buy_impl.
 
 Patches: MediaBuyUoW, _verify_principal,
-         get_context_manager, get_adapter, get_audit_logger,
-         ensure_tenant_context, get_db_session.
+         get_context_manager, build_adapter, get_audit_logger,
+         seller_format_catalogue, ensure_tenant_context, get_db_session.
 
 Usage::
 
@@ -19,8 +19,9 @@ Available mocks via env.mock:
     "uow"       -- MediaBuyUoW class mock (env.mock["uow"].return_value is the UoW instance)
     "verify"    -- _verify_principal mock
     "ctx_mgr"   -- get_context_manager mock
-    "adapter"   -- get_adapter mock
+    "adapter"   -- build_adapter mock
     "audit"     -- get_audit_logger mock
+    "catalogue" -- seller_format_catalogue mock (fetched before the unit for inline creatives)
     "db"        -- get_db_session mock
 
 Fluent API:
@@ -88,7 +89,7 @@ class MediaBuyUpdateEnv(BaseTestEnv):
 
     Inspect interactions via:
         env.mock["uow"].return_value  -- the mock UoW instance (media_buys, currency_limits repos)
-        env.mock["adapter"]           -- get_adapter mock
+        env.mock["adapter"]           -- build_adapter mock
         env.mock["ctx_mgr"]           -- get_context_manager mock
     """
 
@@ -97,8 +98,9 @@ class MediaBuyUpdateEnv(BaseTestEnv):
         "uow": f"{_MODULE}.MediaBuyUoW",
         "verify": f"{_MODULE}._verify_principal",
         "ctx_mgr": f"{_MODULE}.get_context_manager",
-        "adapter": f"{_MODULE}.get_adapter",
+        "adapter": f"{_MODULE}.build_adapter",
         "audit": f"{_MODULE}.get_audit_logger",
+        "catalogue": f"{_MODULE}.seller_format_catalogue",
         "db": f"{_DB_MODULE}.get_db_session",
     }
 
@@ -130,7 +132,8 @@ class MediaBuyUpdateEnv(BaseTestEnv):
         _mb_repo = self._uow_instance.media_buys
 
         # Both stubs mirror the real helpers EXACTLY (src/core/database/repositories/
-        # media_buy.py:77, :199): positional ids only, and the typed details model. They
+        # media_buy.py:77, :199): positional ids, the package helper's ``field`` keyword,
+        # and the typed details model. They
         # used to take a ``context=`` keyword and forward it to the exception; a context is
         # written by the boundary alone now, the constructor takes no such argument, and a
         # stub that accepts one can only produce a call production would refuse.
@@ -142,13 +145,14 @@ class MediaBuyUpdateEnv(BaseTestEnv):
                 raise AdCPMediaBuyNotFoundError(details=EntityRefDetails(media_buy_id=media_buy_id))
             return media_buy
 
-        def _get_package_or_raise(media_buy_id: str, package_id: str) -> Any:
+        def _get_package_or_raise(media_buy_id: str, package_id: str, *, field: str | None = None) -> Any:
             package = _mb_repo.get_package(media_buy_id, package_id)
             if package is None:
                 from src.core.exceptions import AdCPPackageNotFoundError
 
                 raise AdCPPackageNotFoundError(
                     details=EntityRefDetails(package_id=package_id, media_buy_id=media_buy_id),
+                    field=field,
                 )
             return package
 

@@ -270,10 +270,8 @@ def edit_principal(tenant_id, principal_id):
 def get_principal(tenant_id, principal_id):
     """Get principal details including platform mappings (API endpoint)."""
     with get_db_session() as db_session:
-        principal = PrincipalRepository(db_session, tenant_id).get(principal_id)
-
-        if not principal:
-            return jsonify({"error": "Principal not found"}), 404
+        principals = PrincipalRepository(db_session, tenant_id)
+        principal = principals.require(principals.get, principal_id)
 
         # Parse platform mappings (handle both string and dict formats)
         if principal.platform_mappings:
@@ -573,7 +571,7 @@ def register_webhook(tenant_id, principal_id):
     try:
         auth_type = request.form.get("auth_type", "none")
 
-        # ONE gate, not two. This route used to run redirect_if_url_blocked here
+        # ONE gate, not two. This route used to run the url_policy ingest check here
         # AND accept_push_notification_primitives below, so a webhook URL was
         # judged twice by two different verdicts -- and the two did not agree:
         # the first resolves DNS (via resolve_for_dial), the second does not.

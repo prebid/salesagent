@@ -19,6 +19,7 @@ from tests.factories.account import (
 )
 from tests.factories.core import (
     AdapterConfigFactory,
+    AdvertisingPolicyFactory,
     CreativeAgentFactory,
     CurrencyLimitFactory,
     GAMInventoryFactory,
@@ -39,7 +40,7 @@ from tests.factories.format import FormatFactory, FormatIdFactory
 from tests.factories.inventory_profile import InventoryProfileFactory
 from tests.factories.media_buy import GetMediaBuysMediaBuyFactory, MediaBuyFactory, MediaPackageFactory
 from tests.factories.metrics import FormatPerformanceMetricsFactory
-from tests.factories.principal import PrincipalFactory
+from tests.factories.principal import PrincipalFactory, PrincipalSigningKeyidFactory
 from tests.factories.product import (
     PricingOptionFactory,
     PricingOptionRequestFactory,
@@ -87,6 +88,7 @@ ALL_FACTORIES = [
     SignalsAgentFactory,
     SyncJobFactory,
     PrincipalFactory,
+    PrincipalSigningKeyidFactory,
     InventoryProfileFactory,
     ProductFactory,
     PricingOptionFactory,
@@ -111,6 +113,7 @@ __all__ = [
     "OMIT",
     "AccountFactory",
     "AdapterConfigFactory",
+    "AdvertisingPolicyFactory",
     "AgentAccountAccessFactory",
     "BusinessEntityFactory",
     "CollectionListReferenceFactory",
@@ -139,6 +142,7 @@ __all__ = [
     "PricingOptionFactory",
     "PricingOptionRequestFactory",
     "PrincipalFactory",
+    "PrincipalSigningKeyidFactory",
     "ProductFactory",
     "StoredPlacementFactory",
     "PropertyListReferenceFactory",

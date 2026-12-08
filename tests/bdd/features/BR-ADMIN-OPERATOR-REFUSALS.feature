@@ -276,7 +276,9 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
   @T-ADMIN-REFUSAL-015 @browser @referrer
   Scenario Outline: A refusal from a page the browser reads as another site's is shown on the error page
     # Only a same-site path is gone back to. A browser reads //host and /\host as another
-    # site, so a Referer whose path starts with either names no page here.
+    # site, so a Referer whose path starts with either names no page here, nor one whose
+    # path does once URL-decoded. Nor does a Referer that is not this site's origin followed
+    # by a path, such as one a URL parser would refuse.
     When the operator submits the create tenant form from the page "<page>" with:
       | field        | value                               |
       | name         | Refused Host Seller                 |
@@ -291,6 +293,10 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | https://elsewhere.example/create_tenant    |
       | //elsewhere.example/create_tenant          |
       | /\\elsewhere.example/create_tenant         |
+      | /%2F%2Felsewhere.example/create_tenant     |
+      | //[elsewhere.example/create_tenant         |
+      | /%2F[elsewhere.example/create_tenant       |
+      | http://[elsewhere.example/create_tenant    |
 
   # A form the seller cannot save is refused with InvalidFormInput: its MESSAGE says the
   # form was refused, and each issue names a refused field in text the validator wrote,
@@ -359,6 +365,79 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     And the JSON response has "success" as false
     And the JSON error is the "SlackWebhookNotConfigured" refusal
 
+  # A GAM call that fails is GAMCallFailed (src/adapters/gam/client.py): its detail is the
+  # sentence the fault was logged under, never GAM's own text. The refusal is the one Google
+  # gives a service-account key for a network it cannot reach. In-process, GAM is the stand-in
+  # network (tests/helpers/gam_client.py), which refuses getCurrentNetwork with that ApiError
+  # reason. On e2e the tenant carries the configured network's key
+  # (ToolingSettings.gam_suite_network) and keeps its own network code, so Google itself
+  # refuses (AdminAccountEnv.serve_gam_network); with no GAM network configured, as on CI
+  # (#2583), the Given declares itself unsupported.
+  @T-ADMIN-REFUSAL-041 @json @connection-test @gam
+  Scenario: A GAM connection test whose network lookup GAM refuses is answered as a failed GAM call
+    Given another tenant of this seller, onboarded to Google Ad Manager with a service account key
+    And Google Ad Manager refuses the current network lookup with "AuthenticationError.NETWORK_NOT_FOUND"
+    When the settings page tests that tenant's GAM connection with its service account
+    Then the page returns status 502
+    And the JSON response has "success" as false
+    And the JSON error is the "GAMCallFailed" refusal
+    And the JSON details are the logged failure "GAM current network lookup failed" with a reference
+    And the answer does not carry GAM's fault text
+
+  # The operator picked a network from several, so detection asks GAM who the refresh token's
+  # user is on it. In-process, the deployment's GAM OAuth client and Google's token exchange
+  # are stand-ins (AdminAccountEnv.serve_gam_oauth_client). On e2e the Given declares itself
+  # unsupported, even with a GAM network configured: no setting carries an OAuth client or a
+  # refresh token, and googleads sends the refresh to Google's own token endpoint.
+  @T-ADMIN-REFUSAL-044 @json @gam-oauth @gam
+  Scenario: A GAM network detection whose user lookup GAM refuses is answered as a failed GAM call
+    Given another tenant of this seller
+    And the deployment has a GAM OAuth client
+    And Google Ad Manager refuses the current user lookup with "QuotaError.EXCEEDED_QUOTA"
+    When the settings page detects that tenant's GAM network "12345678" with the refresh token "bdd-refresh-token"
+    Then the page returns status 502
+    And the JSON response has "success" as false
+    And the JSON error is the "GAMCallFailed" refusal
+    And the JSON details are the logged failure "GAM current user lookup failed" with a reference
+    And the answer does not carry GAM's fault text
+
+  # A mistyped or revoked refresh token: Google refuses the token exchange (RefreshError).
+  # That is the operator's to fix, so both routes that exchange a token answer with a
+  # refusal. The stand-ins, and the e2e gap, are the ones the scenario above describes.
+  @T-ADMIN-REFUSAL-059 @json @gam-oauth @gam
+  Scenario: Detecting a GAM network with a refresh token Google rejects is refused
+    Given another tenant of this seller
+    And the deployment has a GAM OAuth client
+    And Google rejects the refresh token
+    When the settings page detects that tenant's GAM network with the refresh token "bdd-revoked-refresh-token"
+    Then the page returns status 400
+    And the JSON response has "success" as false
+    And the JSON error is the "InvalidGAMRefreshToken" refusal
+
+  @T-ADMIN-REFUSAL-060 @json @connection-test @gam-oauth @gam
+  Scenario: A GAM connection test with a refresh token Google rejects is refused
+    Given another tenant of this seller
+    And the deployment has a GAM OAuth client
+    And Google rejects the refresh token
+    When the settings page tests that tenant's GAM connection with the refresh token "bdd-revoked-refresh-token"
+    Then the page returns status 400
+    And the JSON response has "success" as false
+    And the JSON error is the "InvalidGAMRefreshToken" refusal
+
+  # Once the connection works, the test builds the GAM adapter to fetch companies and the
+  # current user, which is optional. A network GAM lists with no network code yet makes the
+  # adapter refuse its configuration (AdCPConfigurationError): the test still succeeds, with
+  # a warning that carries the error's code-table message.
+  @T-ADMIN-REFUSAL-064 @json @connection-test @gam-oauth @gam
+  Scenario: A GAM connection test whose optional resource fetch is refused still succeeds, with a warning
+    Given another tenant of this seller
+    And the deployment has a GAM OAuth client
+    And Google Ad Manager lists one network for the refresh token, which has no network code yet
+    When the settings page tests that tenant's GAM connection with the refresh token "bdd-refresh-token"
+    Then the page returns status 200
+    And the JSON response has "success" as true
+    And the JSON warning is "Connected but couldn't fetch all resources." then the "CONFIGURATION_ERROR" error's message
+
   # Neither test deployment sets APPROXIMATED_API_KEY.
   @T-ADMIN-REFUSAL-028 @json @approximated
   Scenario: A DNS widget token on a deployment with no Approximated key is refused
@@ -399,6 +478,24 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | text              |
       | AI not configured |
 
+  # core/product.json format_options: a product that spans several publishers and omits
+  # placements[] "MUST therefore be the common intersection accepted across every selected
+  # publisher/property scope". The repository and the product and profile forms refuse a
+  # product outside it with one class, whose details name the product and each option scoped
+  # to one publisher.
+  @T-ADMIN-REFUSAL-042 @json @product-form @format-options
+  Scenario: A product edit that scopes a format option to one of the product's two publishers is refused
+    Given another tenant of this seller
+    And that tenant has a product "two_publishers" sold across two publishers
+    When a script saves that product's edit form adding the first publisher's leaderboard option
+    Then the page returns status 400
+    And the JSON response has "success" as false
+    And the JSON error is the "FormatOptionsOutsideCommonIntersection" refusal
+    And the JSON details are:
+      | text                                                               |
+      | Product: two_publishers                                            |
+      | Scoped to one publisher: leaderboard (first-publisher-psatest.com) |
+
   @T-ADMIN-REFUSAL-032 @json @inventory-sync
   Scenario: Resetting a stuck sync when no sync is running is refused
     Given another tenant of this seller
@@ -420,6 +517,26 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     Then the page returns status 404
     And the JSON response has "success" as false
     And the JSON error is the "TenantNotFound" refusal
+
+  # Each kind of record has one RecordNotFound subclass, named by the repository for that kind
+  # and raised by its require() when the lookup finds no row. Its MESSAGE is the answer.
+  @T-ADMIN-REFUSAL-040 @json @record-not-found
+  Scenario Outline: A request for a <record> that does not exist is refused as not found
+    When a page's script asks for a <record> that does not exist
+    Then the page returns status 404
+    And the JSON response has "success" as false
+    And the JSON error is the "<refusal>" refusal
+
+    Examples:
+      | record               | refusal                     |
+      | principal            | PrincipalNotFound           |
+      | product              | ProductNotFound             |
+      | creative             | CreativeNotFound            |
+      | signals agent        | SignalsAgentNotFound        |
+      | workflow step        | WorkflowStepNotFound        |
+      | GAM order            | OrderNotFound               |
+      | sync job             | SyncJobNotFound             |
+      | inventory assignment | InventoryAssignmentNotFound |
 
   @T-ADMIN-REFUSAL-037 @json @authorized-domains
   Scenario: An authorized domain the tenant already authorizes is refused as a conflict
@@ -490,3 +607,87 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     And the JSON issues are:
       | field        | text                         |
       | network_code | Network code must be numeric |
+
+  # A URL the operator enters is stored now and fetched later, so outbound egress policy
+  # refuses it at ingest with EgressUrlRefused (src/admin/utils/url_policy.py). Its details
+  # name the field; nothing says why the address was refused, because that reason maps the
+  # seller's network for whoever supplied the URL (AdCP L1 security.mdx, webhook URL
+  # validation, point 6). 169.254.169.254 is a cloud metadata address: the policy refuses it
+  # whatever the deployment's egress settings.
+
+  @T-ADMIN-REFUSAL-056 @browser
+  Scenario: An agent URL the egress policy refuses is shown on the add form with its field
+    When the operator submits the add creative agent form from its page with:
+      | field     | value                         |
+      | name      | Refused Egress Agent          |
+      | agent_url | https://169.254.169.254/agent |
+    Then the page returns status 200
+    And the page is the add creative agent form
+    And the page shows the "EgressUrlRefused" refusal
+    And the page flashes the error "Agent URL"
+    And the answer does not echo the submitted "agent_url"
+
+  @T-ADMIN-REFUSAL-057 @json
+  Scenario: A fetch() caller is told which URL the egress policy refused
+    When the operator saves an OIDC configuration with:
+      | field         | value                                                    |
+      | provider      | custom                                                   |
+      | client_id     | client-1                                                 |
+      | client_secret | secret-1                                                 |
+      | discovery_url | https://169.254.169.254/.well-known/openid-configuration |
+    Then the page returns status 400
+    And the JSON response has "success" as false
+    And the JSON error is the "EgressUrlRefused" refusal
+    And the JSON details are:
+      | text               |
+      | OIDC discovery URL |
+    And the answer does not echo the submitted "discovery_url"
+
+  @T-ADMIN-REFUSAL-058 @json
+  Scenario: An API caller is told which webhook URL the egress policy refused
+    When the tenant management API is asked to create a tenant with:
+      | field             | value                               |
+      | name              | Refused Egress Seller               |
+      | subdomain         | refused_egress_seller               |
+      | ad_server         | mock                                |
+      | virtual_host      | refused-egress.example.com          |
+      | creator_email     | operator@refused-egress.example.com |
+      | slack_webhook_url | https://169.254.169.254/hook        |
+    Then the page returns status 400
+    And the JSON response has "success" as false
+    And the JSON error is the "EgressUrlRefused" refusal
+    And the JSON details are:
+      | text              |
+      | Slack webhook URL |
+    And the answer does not echo the submitted "slack_webhook_url"
+
+  # Approving a media buy books it at the ad server. When the approval stops on a typed error,
+  # the operator gets a refusal whose details are that error's lines: its code and message,
+  # the request field it names, and one line per problem. The class is decided by the error.
+  # A refusal before booking leaves the buy awaiting approval, and the buy's own state is what
+  # conflicts with booking it (409). An ad server that fails the booking is another system
+  # that failed (502).
+
+  @T-ADMIN-REFUSAL-045 @json @media-buy-approval
+  Scenario: A media buy whose creative its product refuses is refused at approval with the creative's error lines
+    Given another tenant of this seller, holding a media buy awaiting approval whose product accepts images of 728x90
+    And that media buy's package is assigned the approved 300x250 image creative "cr_approval_misfit"
+    When the workflow page approves that media buy's approval step
+    Then the page returns status 409
+    And the JSON response has "success" as false
+    And the JSON error is the "MediaBuyApprovalRefused" refusal
+    And the JSON details are the "CREATIVE_SIZE_MISMATCH" error's line, then:
+      | text                                               |
+      | field packages[0].creative_ids[0]                  |
+      | creative cr_approval_misfit CREATIVE_SIZE_MISMATCH |
+    And that media buy still awaits approval
+
+  @T-ADMIN-REFUSAL-043 @json @media-buy-approval
+  Scenario: A media buy the ad server fails to book is refused at approval as the ad server's failure
+    Given another tenant of this seller, holding a media buy awaiting approval
+    And that tenant's ad server fails every media buy it is asked to create
+    When the workflow page approves that media buy's approval step
+    Then the page returns status 502
+    And the JSON response has "success" as false
+    And the JSON error is the "MediaBuyBookingFailed" refusal
+    And the JSON details are only the "SERVICE_UNAVAILABLE" error's line

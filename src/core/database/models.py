@@ -1,5 +1,6 @@
 """SQLAlchemy models for database schema."""
 
+import json
 import logging
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
@@ -46,6 +47,7 @@ from src.core.exceptions import AdCPConfigurationError, AdCPPersistedStateError
 from src.core.http_utils import canonical_publisher_domain, is_publisher_domain
 from src.core.json_validators import PLACEMENTS_ARE_EXPLICIT_CHECK, PLACEMENTS_ARE_EXPLICIT_SQL, JSONValidatorMixin
 from src.core.operator_errors import InvalidDomainNameError
+from src.core.schemas.advertising_policy import AdvertisingPolicy
 
 # The ONE NotificationConfig, whose authentication block is the one Authentication class
 # (src/core/schemas/notification.py): a stored row reads back as the same type the request
@@ -56,6 +58,7 @@ from src.core.signing.algorithms import (
     signing_alg_check_clause,
     signing_purpose_check_clause,
 )
+from src.core.signing.grading import SignedRequestsGrading
 
 if TYPE_CHECKING:
     from src.core.format_resolver import FormatContract
@@ -123,7 +126,6 @@ class Tenant(Base, JSONValidatorMixin):
     # salesagent-b8gf9).
     auto_approve_format_ids: Mapped[list[str] | None] = mapped_column(JSONType, nullable=True)
     human_review_required: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    policy_settings: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
     supported_billing: Mapped[list[str] | None] = mapped_column(JSONType, nullable=True)  # BR-RULE-059
     # Default FALSE: a seller advertises sandbox support by configuring it, never
     # by the absence of configuration. A true-by-default column made every
@@ -151,8 +153,9 @@ class Tenant(Base, JSONValidatorMixin):
     ai_policy: Mapped[dict | None] = mapped_column(
         JSONType, nullable=True, comment="AI review policy configuration with confidence thresholds"
     )
-    advertising_policy: Mapped[dict | None] = mapped_column(
-        JSONType,
+    # The complete policy the operator saved; NULL means the tenant saved none.
+    advertising_policy: Mapped[AdvertisingPolicy | None] = mapped_column(
+        JSONType(model=AdvertisingPolicy),
         nullable=True,
         comment="Advertising policy configuration with prohibited categories, tactics, and advertisers",
     )
@@ -800,12 +803,17 @@ class Principal(Base, JSONValidatorMixin):
     # therefore which key set) it is verified against. NULL means we cannot resolve a key
     # for this counterparty, not that it is trusted.
     #
-    # Indexed and unique PER TENANT because the resolver reads it in BOTH directions: from
-    # a bearer-resolved principal to its keys, and — when a signature verified with no
-    # bearer at all — from the verified signer's agent_url back to the principal it
-    # establishes (``_resolve_identity`` step 6). A second principal claiming one agent_url
-    # would make that second lookup ambiguous, which is a silent authentication defect.
+    # Unique PER TENANT because ``(tenant_id, agent_url)`` is the counterparty's brand.json
+    # ``agents[]`` coordinate: one entry is one principal.
     agent_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # The signed-requests test kit's relaxations (accepted JWKS, replay cap, replay TTL) when
+    # this principal is the kit's test counterparty (src/core/signing/grading.py). NULL for
+    # every other counterparty: its keys come from the walk and its replay cap is the floor.
+    signed_requests_grading: Mapped[SignedRequestsGrading | None] = mapped_column(
+        JSONType(model=SignedRequestsGrading),
+        nullable=True,
+        comment="signed_requests test counterparty: the kit's JWKS, replay cap and TTL; NULL = an ordinary counterparty",
+    )
     # The agent's commercial relationship, from onboarding: TRUE when it is onboarded as
     # passthrough-only (no payments relationship, so only the operator can be invoiced).
     # sync_accounts answers BILLING_NOT_PERMITTED_FOR_AGENT from it (enums/error-code.json).
@@ -871,6 +879,39 @@ class Principal(Base, JSONValidatorMixin):
         from src.core.platform_mappings import resolve_adapter_id
 
         return resolve_adapter_id(self.platform_mappings, adapter_name)
+
+
+class PrincipalSigningKeyid(Base):
+    """One request-signing keyid a tenant onboarded for one counterparty.
+
+    security.mdx L1323-1329, checklist step 1: given a keyid, the verifier resolves
+    the signing agent to its brand.json ``agents[]`` entry, and "Discovery MAY come from prior
+    onboarding". This row is that onboarding: the keyid maps to the counterparty principal
+    whose ``agent_url`` is the entry, and the keys still come from the agent's own origin. A
+    principal with no ``agent_url`` has no entry, so its keyids resolve no key.
+
+    The primary key ``(tenant_id, keyid)`` makes the entry specific (L1329: a verifier MUST
+    NOT accept a keyid it cannot resolve to a specific ``agents[]`` entry).
+
+    ``keyid`` compares byte for byte (``collation="C"``), as ``adcp_replay.keyid`` does.
+    Repository-private like ``Principal``: ``PrincipalRepository`` reads and writes it.
+    """
+
+    __tablename__ = "principal_signing_keyids"
+
+    tenant_id: Mapped[str] = mapped_column(String(50), primary_key=True)
+    keyid: Mapped[str] = mapped_column(Text(collation="C"), primary_key=True)
+    principal_id: Mapped[str] = mapped_column(String(50), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "principal_id"],
+            ["principals.tenant_id", "principals.principal_id"],
+            ondelete="CASCADE",
+            name="fk_principal_signing_keyids_principal",
+        ),
+    )
 
 
 class UserRole(StrEnum):
@@ -1138,6 +1179,12 @@ class CreativeAssignment(Base):
             ["creatives.creative_id", "creatives.tenant_id", "creatives.principal_id"],
         ),
         ForeignKeyConstraint(["media_buy_id"], ["media_buys.media_buy_id"]),
+        # The package is one its buy holds (media_packages' primary key).
+        ForeignKeyConstraint(
+            ["media_buy_id", "package_id"],
+            ["media_packages.media_buy_id", "media_packages.package_id"],
+            name="fk_creative_assignments_package_composite",
+        ),
         Index("idx_creative_assignments_tenant", "tenant_id"),
         Index("idx_creative_assignments_creative", "creative_id"),
         Index("idx_creative_assignments_media_buy", "media_buy_id"),
@@ -1833,6 +1880,22 @@ class TenantManagementConfig(Base):
 SuperadminConfig = TenantManagementConfig
 
 
+def usable_client_email(key_data: object) -> str | None:
+    """The key document's ``client_email`` if it is a usable address, stripped; else ``None``.
+
+    The single rule both the ``AdapterConfig.gam_service_account_json`` setter and the admin-UI
+    validator (``_service_account_key_issue``) apply, so the email the setter stores and the one
+    the validator accepts cannot disagree: a non-blank string, stripped. Anything else -- absent,
+    blank, null, non-string, or a document that is not a JSON object -- is ``None``.
+    """
+    if not isinstance(key_data, dict):
+        return None
+    client_email = key_data.get("client_email")
+    if isinstance(client_email, str) and client_email.strip():
+        return client_email.strip()
+    return None
+
+
 class AdapterConfig(Base):
     __tablename__ = "adapter_config"
 
@@ -1857,6 +1920,8 @@ class AdapterConfig(Base):
         nullable=True,
         comment="Encrypted service account key. Required to authenticate AS the service account when calling GAM API. Partner must also add the email to their GAM for access.",
     )
+    # The stored key's client_email, set by the gam_service_account_json setter (pasted or
+    # auto-provisioned key alike); the column comment below predates pasted keys.
     gam_service_account_email: Mapped[str | None] = mapped_column(
         String(255),
         nullable=True,
@@ -1953,14 +2018,25 @@ class AdapterConfig(Base):
 
     @gam_service_account_json.setter
     def gam_service_account_json(self, value: str | None) -> None:
-        """Set encrypted GAM service account JSON."""
+        """Set encrypted GAM service account JSON, and ``gam_service_account_email`` with it.
+
+        The email is the key's ``client_email``: every writer of the key (pasted in the
+        admin UI or auto-provisioned) keeps the pair in step, and clearing the key clears
+        the email, so it never names a credential that is no longer stored.
+        """
         if not value:
             self._gam_service_account_json = None
+            self.gam_service_account_email = None
             return
 
         from src.core.utils.encryption import encrypt_api_key
 
         self._gam_service_account_json = encrypt_api_key(value)
+        try:
+            key_data = json.loads(value)
+        except json.JSONDecodeError:
+            key_data = None
+        self.gam_service_account_email = usable_client_email(key_data)
 
     @property
     def gam_refresh_token(self) -> str | None:

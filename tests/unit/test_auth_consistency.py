@@ -10,11 +10,9 @@ note below the imports says why and where it is graded instead.
 
 from unittest.mock import MagicMock, patch
 
-import pytest
 from fastmcp.exceptions import ToolError
 
 from src.core.exceptions import AdCPSalesAgentError
-from src.services.policy_check_service import PolicyStatus
 from tests.factories.principal import PrincipalFactory
 
 # --- Test Classes ---
@@ -59,45 +57,6 @@ from tests.factories.principal import PrincipalFactory
 
 class TestDiscoveryEndpointsAnonymousAccess:
     """Test that discovery endpoints work WITHOUT auth (anonymous access)."""
-
-    @pytest.mark.asyncio
-    async def test_get_products_works_without_auth(self):
-        """get_products should succeed without authentication when tenant allows public access."""
-        from src.core.tools.products import _get_products_impl
-
-        # brand_manifest_policy="public" allows anonymous access without auth requirement
-        mock_tenant = {"tenant_id": "test-tenant", "name": "Test", "brand_manifest_policy": "public"}
-        identity = PrincipalFactory.make_public_identity(tenant=mock_tenant)
-
-        with (
-            patch("src.core.database.repositories.uow.get_db_session") as mock_db,
-            patch("src.core.tools.products.PolicyCheckService") as mock_policy,
-        ):
-            # Mock database to return empty products
-            mock_session = MagicMock()
-            mock_session.__enter__ = MagicMock(return_value=mock_session)
-            mock_session.__exit__ = MagicMock(return_value=False)
-            mock_session.scalars.return_value.all.return_value = []
-            mock_session.execute.return_value.unique.return_value.scalars.return_value.all.return_value = []
-            mock_db.return_value = mock_session
-
-            # Mock policy check service
-            mock_policy_instance = MagicMock()
-            mock_policy_instance.check_product_eligibility.return_value = (PolicyStatus.ALLOWED, "OK")
-            mock_policy.return_value = mock_policy_instance
-
-            # Should not raise auth error
-            req = MagicMock()
-            req.brief = "test"
-            req.brand = None
-            req.filters = None
-            req.context = None
-            try:
-                result = await _get_products_impl(req, identity)
-                # If it gets past auth, it succeeded (may fail later on business logic)
-            except (ToolError, AdCPSalesAgentError) as e:
-                pass  # the operation must raise; its message is not asserted
-                # Auth errors are failures; business logic errors are OK
 
     def test_list_creative_formats_works_without_auth(self):
         """list_creative_formats should succeed without authentication."""
@@ -153,38 +112,6 @@ class TestDiscoveryEndpointsInvalidAuth:
     public tool receives when NOTHING was presented, principal None, and they verify each
     discovery implementation takes it.
     """
-
-    @pytest.mark.asyncio
-    async def test_get_products_with_no_token_is_served_anonymously(self):
-        """get_products with no credential presented receives the anonymous identity."""
-        from src.core.tools.products import _get_products_impl
-
-        # Nothing presented on a public row: the resolver builds an identity with
-        # principal None, and the tool runs with it.
-        mock_tenant = {"tenant_id": "test-tenant"}
-        identity = PrincipalFactory.make_public_identity(tenant=mock_tenant)
-
-        with patch("src.core.database.repositories.uow.get_db_session") as mock_db:
-            mock_session = MagicMock()
-            mock_session.__enter__ = MagicMock(return_value=mock_session)
-            mock_session.__exit__ = MagicMock(return_value=False)
-            mock_session.scalars.return_value.all.return_value = []
-            mock_session.execute.return_value.unique.return_value.scalars.return_value.all.return_value = []
-            mock_db.return_value = mock_session
-
-            req = MagicMock()
-            req.brief = "test"
-            req.brand = None
-            req.filters = None
-            req.context = None
-
-            try:
-                await _get_products_impl(req, identity)
-            except (ToolError, AdCPSalesAgentError):
-                pass  # Business logic errors OK
-
-            # Verify the identity was anonymous (principal_id=None)
-            assert identity.principal_id is None
 
     def test_list_creative_formats_with_no_token_gets_anonymous_identity(self):
         """list_creative_formats with no credential presented receives the anonymous identity."""

@@ -105,7 +105,7 @@ pin and for the bump procedure. The CI guard at
 **Any change to AdCP/protocol BEHAVIOR** — a tool's request/response contract, error emission, idempotency, governance, or capabilities — **must cite, before you write the code, the authoritative spec section + version that mandates it, plus the conformance storyboard step that grades it** (or note "ungraded"). Record the citation in the PR description and/or the planning note.
 
 - **Which version is authoritative:** the version the repo PINS — *unless* there is active work to comply with a different target version (a bump/migration in flight), in which case that TARGET version is the pin. Confirm which applies first.
-- **Where the spec lives** (`github.com/adcontextprotocol/adcp`): the written spec at `docs/building/by-layer/L<0-4>/*.mdx`, read at the pinned tag (idempotency, auth and error taxonomy are all in `L1/security.mdx`) — there is NO `dist/docs/<version>/` for the pinned version, `dist/docs/` stops at `3.1.0`; the graded, executable contract does keep a version-numbered root, at `dist/compliance/<version>/<area>/*.yaml` (`domains/`, `protocols/`, `universal/`, `test-kits/` — there are no yaml files directly under `<version>/`). That writing is NOT vendored — the venv carries only `_schemas/` — so read it at the tag the INSTALLED SDK reports, derived in the same command rather than typed:
+- **Where the spec lives** (`github.com/adcontextprotocol/adcp`): the written spec at `docs/building/by-layer/L<0-4>/*.mdx`, read at the pinned tag (idempotency, auth and error taxonomy are all in `L1/security.mdx`). A task's own error codes are in its task reference, `docs/<domain>/task-reference/<task>.mdx`, under "Error Handling", and each code's recovery is in `docs/snippets/compliance-error-codes.mdx` — there is NO `dist/docs/<version>/` for the pinned version, `dist/docs/` stops at `3.1.0`; the graded, executable contract does keep a version-numbered root, at `dist/compliance/<version>/<area>/*.yaml` (`domains/`, `protocols/`, `universal/`, `test-kits/` — there are no yaml files directly under `<version>/`). That writing is NOT vendored — the venv carries only `_schemas/` — so read it at the tag the INSTALLED SDK reports, derived in the same command rather than typed:
 
     SPEC=$(uv run python -c 'import adcp; print(adcp.get_adcp_spec_version())')
     gh api "repos/adcontextprotocol/adcp/contents/docs/building/by-layer/L1/security.mdx?ref=v$SPEC" --jq '.content' | base64 -d
@@ -340,8 +340,9 @@ The Prebid Sales Agent is a Python application with the following components:
 - **Admin UI**: Google OAuth secured interface (via nginx at `/admin/` or `/tenant/<name>`)
 - **A2A Server**: python-a2a agent-to-agent communication (via nginx at `/a2a`)
 - **Multi-Tenant**: Database-backed isolation. A request names its tenant in one of two ways, and a
-  request that names neither is refused with `CONFIGURATION_ERROR`: the `Host`, matched against the
+  request that names neither is refused with `TENANT_UNDEFINED` (HTTP 421): the `Host`, matched against the
   `virtual_host` the tenant declares, or an explicit `x-adcp-tenant` header carrying the tenant id.
+  A signed request (RFC 9421 `Signature`/`Signature-Input`) names it by the `Host` alone.
   Every tenant declares a `virtual_host`; the column refuses `NULL`, and no code derives a host from
   a subdomain.
 - **PostgreSQL**: Production-ready with Docker deployment
@@ -353,8 +354,8 @@ The Prebid Sales Agent is a Python application with the following components:
 
 ### Run locally
 Migrations run automatically on container startup. The local-run walkthrough, access points, and
-test login are in [docs/quickstart.md](docs/quickstart.md); MCP client usage and the
-`uvx adcp ... list_tools` smoke test are in `.claude/rules/patterns/mcp-patterns.md`.
+OAuth sign-in setup (there is no password login) are in [docs/quickstart.md](docs/quickstart.md). The MCP smoke
+test is quickstart step 7.
 
 ### Testing
 Test orchestration uses **tox** (with tox-uv): `uv tool install tox --with tox-uv`.
@@ -445,10 +446,10 @@ Follow these rules:
 
 ## Configuration
 
-Local secrets live in `.env` (required for a working stack: Gemini, Google OAuth,
-GAM OAuth, super-admin emails, Approximated);
-[Secrets configuration](docs/security.md#secrets-configuration) says which file each Docker
-Compose file reads.
+Local settings and secrets live in `.env` (copied from `.env.template`). A working stack needs
+the Google OAuth client, `SUPER_ADMIN_EMAILS` and `ENCRYPTION_KEY` there; see
+[docs/quickstart.md](docs/quickstart.md). Other compose files and production:
+[docs/security.md § Which file holds secrets](docs/security.md#which-file-holds-secrets).
 [docs/deployment/environment-variables.md](docs/deployment/environment-variables.md) documents
 every variable — read it before touching credentials or auth configuration.
 

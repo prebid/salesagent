@@ -4,12 +4,13 @@ import logging
 import uuid
 from datetime import UTC, datetime
 
-from flask import Blueprint, Response, jsonify, request
+from flask import Blueprint, jsonify, request
+from pydantic import ValidationError
 from sqlalchemy import delete, func, select
 
 from src.admin.auth_helpers import require_api_key_auth
 from src.admin.form_validation import json_object_body
-from src.admin.utils.url_policy import json_error_if_url_blocked
+from src.admin.utils.url_policy import require_allowed_url
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -23,7 +24,11 @@ from src.core.database.models import (
 )
 from src.core.database.repositories import TenantLookupRepository
 from src.core.database.repositories.principal import PrincipalRepository
+from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.http_utils import validate_virtual_host
+from src.core.operator_errors import FormIssue, InvalidFormInput
+from src.core.schemas.advertising_policy import AdvertisingPolicy
+from src.services.tenant_provisioning import TenantSetup, build_adapter_config, build_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -48,18 +53,44 @@ _WEBHOOK_URL_FIELDS = {
 }
 
 
-def _webhook_url_refusal(data: dict) -> tuple[Response, int] | None:
-    """A 400 for the first webhook URL in *data* that fails egress policy, else ``None``.
+def _require_allowed_webhook_urls(data: dict) -> None:
+    """Refuse the first webhook URL in *data* that fails egress policy.
 
     Absent and empty fields are skipped: on create they are simply not being
     set, and on update an empty value clears the webhook rather than pointing
     it somewhere.
     """
     for field_name, field_label in _WEBHOOK_URL_FIELDS.items():
-        url = data.get(field_name)
-        if url and (blocked := json_error_if_url_blocked(url, field_label)):
-            return blocked
-    return None
+        if url := data.get(field_name):
+            require_allowed_url(url, field_label)
+
+
+#: The key this API took the policy under before ``advertising_policy`` (GH #2697). Nothing
+#: enforced what it stored, so a caller still sending it is refused, not silently ignored.
+_RETIRED_POLICY_KEY = "policy_settings"
+
+
+def _requested_advertising_policy(data: dict) -> AdvertisingPolicy | None:
+    """The complete policy *data* sends as ``advertising_policy``, or ``None`` when it sends none.
+
+    Validated here, at the edge, so nothing past it handles the policy as a dict. A policy
+    that is not a complete ``AdvertisingPolicy`` and a request that still sends the retired
+    key are both refused with ``InvalidFormInput`` (400), naming the field.
+    """
+    if _RETIRED_POLICY_KEY in data:
+        raise InvalidFormInput(
+            FormIssue(
+                _RETIRED_POLICY_KEY,
+                f"{_RETIRED_POLICY_KEY} is not accepted: send the complete policy as advertising_policy",
+            )
+        )
+    if "advertising_policy" not in data:
+        return None
+    document = data["advertising_policy"]
+    try:
+        return AdvertisingPolicy.model_validate(document)
+    except ValidationError as e:
+        raise InvalidFormInput(*FormIssue.from_validation_error("advertising_policy", e, document)) from e
 
 
 @tenant_management_api.route("/health", methods=["GET"])
@@ -117,8 +148,6 @@ def list_tenants():
 def create_tenant():
     """Create a new tenant."""
 
-    from src.core.database.models import AdapterConfig
-
     with get_db_session() as db_session:
         data = request.get_json()
 
@@ -135,8 +164,8 @@ def create_tenant():
         # returns is the one the lookups below compare.
         data["virtual_host"] = validate_virtual_host(data["virtual_host"])
 
-        if blocked := _webhook_url_refusal(data):
-            return blocked
+        _require_allowed_webhook_urls(data)
+        advertising_policy = _requested_advertising_policy(data)
 
         # Generate tenant ID
         tenant_id = f"tenant_{uuid.uuid4().hex[:8]}"
@@ -169,21 +198,15 @@ def create_tenant():
                 )
 
         # Create tenant
-        new_tenant = Tenant(
+        tenant_setup = TenantSetup(
             tenant_id=tenant_id,
             name=data["name"],
             subdomain=data["subdomain"],
             virtual_host=data["virtual_host"],
-            ad_server=data["ad_server"],
             is_active=data.get("is_active", True),
             billing_plan=data.get("billing_plan", "standard"),
             billing_contact=data.get("billing_contact"),
-            # Note: max_daily_budget moved to currency_limits table (per models.py line 55)
             enable_axe_signals=data.get("enable_axe_signals", True),
-            # JSONType/JSONB columns take lists/dicts directly. json.dumps
-            # here hands the type a STRING, which its bind coerces to {} —
-            # an object the tenants array CHECK constraints reject, so on a
-            # migrated schema these writes failed outright.
             authorized_emails=email_list,
             authorized_domains=domain_list,
             slack_webhook_url=data.get("slack_webhook_url"),
@@ -191,12 +214,20 @@ def create_tenant():
             hitl_webhook_url=data.get("hitl_webhook_url"),
             auto_approve_format_ids=data.get("auto_approve_format_ids", ["display_300x250_image"]),
             human_review_required=data.get("human_review_required", True),
-            policy_settings=data.get("policy_settings", {}),
-            created_at=datetime.now(UTC),
-            updated_at=datetime.now(UTC),
-            # Set default measurement provider (Publisher Ad Server)
             measurement_providers={"providers": ["Publisher Ad Server"], "default": "Publisher Ad Server"},
+            adapter=data["ad_server"],
+            advertising_policy=advertising_policy,
+            gam_network_code=data.get("gam_network_code"),
+            gam_refresh_token=data.get("gam_refresh_token"),
+            gam_trafficker_id=data.get("gam_trafficker_id"),
+            gam_manual_approval_required=data.get("gam_manual_approval_required", False),
+            kevel_network_id=data.get("kevel_network_id"),
+            kevel_api_key=data.get("kevel_api_key"),
+            kevel_manual_approval_required=data.get("kevel_manual_approval_required", False),
+            triton_station_id=data.get("triton_station_id"),
+            triton_api_key=data.get("triton_api_key"),
         )
+        new_tenant = build_tenant(tenant_setup, now=datetime.now(UTC))
 
         # This route had no duplicate-subdomain pre-check at all, so every
         # collision — race or not — fell through to the 500 below. The
@@ -230,45 +261,7 @@ def create_tenant():
         # Create adapter config
         adapter_type = data["ad_server"]
 
-        # Insert adapter config with appropriate fields based on type
-        if adapter_type == "google_ad_manager":
-            new_adapter = AdapterConfig(
-                tenant_id=tenant_id,
-                adapter_type=adapter_type,
-                gam_network_code=data.get("gam_network_code"),
-                gam_refresh_token=data.get("gam_refresh_token"),
-                gam_trafficker_id=data.get("gam_trafficker_id"),
-                gam_manual_approval_required=data.get("gam_manual_approval_required", False),
-                created_at=datetime.now(UTC),
-                updated_at=datetime.now(UTC),
-            )
-            # NOTE: gam_company_id removed - advertiser_id is per-principal in platform_mappings
-        elif adapter_type == "kevel":
-            new_adapter = AdapterConfig(
-                tenant_id=tenant_id,
-                adapter_type=adapter_type,
-                kevel_network_id=data.get("kevel_network_id"),
-                kevel_api_key=data.get("kevel_api_key"),
-                kevel_manual_approval_required=data.get("kevel_manual_approval_required", False),
-                created_at=datetime.now(UTC),
-                updated_at=datetime.now(UTC),
-            )
-        elif adapter_type == "triton":
-            new_adapter = AdapterConfig(
-                tenant_id=tenant_id,
-                adapter_type=adapter_type,
-                triton_station_id=data.get("triton_station_id"),
-                triton_api_key=data.get("triton_api_key"),
-                created_at=datetime.now(UTC),
-                updated_at=datetime.now(UTC),
-            )
-        else:  # mock or other
-            new_adapter = AdapterConfig(
-                tenant_id=tenant_id,
-                adapter_type=adapter_type,
-                created_at=datetime.now(UTC),
-                updated_at=datetime.now(UTC),
-            )
+        new_adapter = build_adapter_config(tenant_setup)
 
         db_session.add(new_adapter)
 
@@ -350,7 +343,10 @@ def get_tenant(tenant_id):
                 "hitl_webhook_url": tenant.hitl_webhook_url,
                 "auto_approve_formats": (tenant.auto_approve_format_ids if tenant.auto_approve_format_ids else []),
                 "human_review_required": bool(tenant.human_review_required),
-                "policy_settings": tenant.policy_settings if tenant.policy_settings else {},
+                # The policy the operator saved on the Policy page, or None for none saved.
+                "advertising_policy": (
+                    tenant.advertising_policy.model_dump(mode="json") if tenant.advertising_policy else None
+                ),
             },
         }
 
@@ -406,8 +402,8 @@ def update_tenant(tenant_id):
 
         data = request.get_json()
 
-        if blocked := _webhook_url_refusal(data):
-            return blocked
+        _require_allowed_webhook_urls(data)
+        advertising_policy = _requested_advertising_policy(data)
 
         # Update fields based on provided data
         if "name" in data:
@@ -438,8 +434,9 @@ def update_tenant(tenant_id):
             tenant.auto_approve_format_ids = data["auto_approve_format_ids"]
         if "human_review_required" in data:
             tenant.human_review_required = data["human_review_required"]
-        if "policy_settings" in data:
-            tenant.policy_settings = data["policy_settings"]
+
+        if advertising_policy is not None:
+            TenantConfigRepository(db_session, tenant_id).save_advertising_policy(advertising_policy)
 
         # Always update the updated_at timestamp
         tenant.updated_at = datetime.now(UTC)

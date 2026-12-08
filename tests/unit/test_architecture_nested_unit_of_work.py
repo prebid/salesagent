@@ -198,6 +198,64 @@ def _guards_on_absent_handle(test: ast.expr, handles: tuple[str, ...]) -> bool:
 Violation = tuple[str, str, str]
 
 
+def _terminal_rollback_path(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    node: ast.ExceptHandler,
+    handles: tuple[str, ...],
+    imports: dict[str, tuple[str, str]],
+) -> bool:
+    """Prove the narrow failure path ended every borrowed Session transaction.
+
+    Only direct rollbacks, an opener with inert captured arguments, and bare
+    reraises are accepted. No other reference may alias or reopen the handles.
+    The final raise also makes the path terminal if the context suppresses one.
+    This does not change lexical-unit depth or the call graph's opener edges.
+    """
+    if not handles or len(node.body) != len(handles) + 2:
+        return False
+    args = {arg.arg: arg for arg in [*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs]}
+    for handle in handles:
+        annotation = args.get(handle).annotation if handle in args else None
+        if not isinstance(annotation, ast.Name) or imports.get(annotation.id) != ("sqlalchemy.orm", "Session"):
+            return False
+
+    rolled_back: set[str] = set()
+    allowed_receivers: set[int] = set()
+    for stmt in node.body[:-2]:
+        call = stmt.value if isinstance(stmt, ast.Expr) else None
+        if not isinstance(call, ast.Call) or call.args or call.keywords or not isinstance(call.func, ast.Attribute):
+            return False
+        receiver = call.func.value
+        if call.func.attr != "rollback" or not isinstance(receiver, ast.Name) or receiver.id not in handles:
+            return False
+        rolled_back.add(receiver.id)
+        allowed_receivers.add(id(receiver))
+    if rolled_back != set(handles):
+        return False
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Name) and n.id in handles and id(n) not in allowed_receivers:
+            return False
+        # Except bindings, import aliases, def/class names and match captures
+        # bind strings rather than ast.Name(Store); they must not replace a handle.
+        if n is not fn and any(getattr(n, key, None) in handles for key in ("name", "asname", "rest")):
+            return False
+        if isinstance(n, ast.alias) and (n.asname or n.name.split(".")[0]) in handles:
+            return False
+
+    block, terminal = node.body[-2:]
+    if not isinstance(block, ast.With) or len(block.items) != 1 or len(block.body) != 1:
+        return False
+    if any(not isinstance(n, ast.Raise) or n.exc is not None or n.cause is not None for n in [block.body[0], terminal]):
+        return False
+    item = block.items[0]
+    call = item.context_expr
+    if item.optional_vars is not None or not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
+        return False
+    return all(
+        isinstance(arg, ast.Name | ast.Constant) for arg in [*call.args, *(kw.value for kw in call.keywords)]
+    ) and all(kw.arg is not None for kw in call.keywords)
+
+
 @dataclass(frozen=True)
 class _Index:
     trees: dict[str, ast.Module]
@@ -207,6 +265,7 @@ class _Index:
     imports: dict[str, dict[str, tuple[str, str]]]
     modules: dict[str, str]
     edges: dict[str, frozenset[str]]
+    terminal_rollback: frozenset[str]
 
 
 def build_index(sources: dict[str, str]) -> _Index:
@@ -217,6 +276,7 @@ def build_index(sources: dict[str, str]) -> _Index:
     handles: dict[str, tuple[str, ...]] = {}
     imports: dict[str, dict[str, tuple[str, str]]] = {}
     modules = {module_name_for(relpath): relpath for relpath in trees}
+    functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
     for relpath, tree in trees.items():
         imports[relpath] = import_map(relpath, tree)
         for node in ast.walk(tree):
@@ -224,17 +284,36 @@ def build_index(sources: dict[str, str]) -> _Index:
                 qualname = f"{relpath}::{node.name}"
                 opens_own[qualname] = _function_opens_unit(node)
                 handles[qualname] = _transaction_handle_params(node)
+                functions[qualname] = node
 
-    index = _Index(trees, lines, opens_own, handles, imports, modules, {})
+    terminal_rollback = frozenset(
+        name
+        for name, fn in functions.items()
+        if any(
+            _terminal_rollback_path(fn, node, handles[name], imports[name.split("::")[0]])
+            for node in ast.walk(fn)
+            if isinstance(node, ast.ExceptHandler)
+        )
+    )
+    index = _Index(trees, lines, opens_own, handles, imports, modules, {}, terminal_rollback)
     edges: dict[str, set[str]] = {}
     for relpath, tree in trees.items():
         for caller, call in _iter_calls_with_enclosing_qualname(relpath, tree):
-            if _hands_over_transaction(call) or not isinstance(call.func, ast.Name):
+            if not isinstance(call.func, ast.Name):
                 continue
             callee = resolve(index, relpath, call.func.id)
-            if callee:
+            if callee and (not _hands_over_transaction(call) or callee in terminal_rollback):
                 edges.setdefault(caller, set()).add(callee)
-    return _Index(trees, lines, opens_own, handles, imports, modules, {k: frozenset(v) for k, v in edges.items()})
+    return _Index(
+        trees,
+        lines,
+        opens_own,
+        handles,
+        imports,
+        modules,
+        {k: frozenset(v) for k, v in edges.items()},
+        terminal_rollback,
+    )
 
 
 def _iter_calls_with_enclosing_qualname(relpath: str, tree: ast.Module):
@@ -281,17 +360,33 @@ def resolve(index: _Index, relpath: str, name: str) -> str | None:
     return qualname if qualname in index.opens_own else None
 
 
-def opening_chain(index: _Index, qualname: str, budget: int, seen: frozenset[str] = frozenset()) -> list[str] | None:
-    """The shortest call chain from *qualname* to a function that opens a unit."""
-    if qualname in seen:
+def opening_chain(
+    index: _Index,
+    qualname: str,
+    budget: int,
+    seen: frozenset[tuple[str, bool]] = frozenset(),
+    *,
+    through: frozenset[str] | None = None,
+) -> list[str] | None:
+    """Find an opener chain, optionally required to pass a node in *through*.
+
+    Search every branch within the same depth budget: the first ordinary opener
+    must not hide another branch that terminates the caller's transaction.
+    """
+    if through is not None and qualname in through:
+        through = None
+    # Revisiting a node after satisfying the requirement is a different state:
+    # an optional opener can delegate to a terminal guard, then open its unit.
+    state = (qualname, through is None)
+    if state in seen:
         return None
-    seen = seen | {qualname}
-    if index.opens_own.get(qualname):
+    seen = seen | {state}
+    if index.opens_own.get(qualname) and through is None:
         return [qualname]
     if budget <= 0:
         return None
     for callee in sorted(index.edges.get(qualname, ())):
-        rest = opening_chain(index, callee, budget - 1, seen)
+        rest = opening_chain(index, callee, budget - 1, seen, through=through)
         if rest:
             return [qualname] + rest
     return None
@@ -314,12 +409,20 @@ class _NestedUnitTracker(ast.NodeVisitor):
         self._handles: tuple[str, ...] = ()
         self._whole_body_is_transactional = False
         self._enclosing_def = "<module>"
+        self._function: ast.FunctionDef | ast.AsyncFunctionDef | None = None
 
     # -- clause B + clause C are decided on entering a function ------------
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:  # noqa: N802
-        previous = (self._enclosing_def, self._whole_body_is_transactional, self._handles, self._uow_depth)
+        previous = (
+            self._enclosing_def,
+            self._whole_body_is_transactional,
+            self._handles,
+            self._uow_depth,
+            self._function,
+        )
         self._enclosing_def = node.name
+        self._function = node
         handles = self._index.handles.get(f"{self._relpath}::{node.name}", ())
         if handles:
             # Clause B: it was handed someone else's transaction, so its whole
@@ -337,7 +440,9 @@ class _NestedUnitTracker(ast.NodeVisitor):
         self._uow_depth = 0
         self._check_inline_open(node, handles)
         self.generic_visit(node)
-        self._enclosing_def, self._whole_body_is_transactional, self._handles, self._uow_depth = previous
+        self._enclosing_def, self._whole_body_is_transactional, self._handles, self._uow_depth, self._function = (
+            previous
+        )
 
     visit_AsyncFunctionDef = visit_FunctionDef  # noqa: N815
 
@@ -378,15 +483,31 @@ class _NestedUnitTracker(ast.NodeVisitor):
         for stmt in _own_body(fn):
             scan(stmt, False)
 
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:  # noqa: N802
+        previous = self._whole_body_is_transactional
+        if self._function is not None and _terminal_rollback_path(
+            self._function, node, self._handles, self._index.imports.get(self._relpath, {})
+        ):
+            self._whole_body_is_transactional = False
+        self.generic_visit(node)
+        self._whole_body_is_transactional = previous
+
     # -- clause A ---------------------------------------------------------
 
     def visit_With(self, node: ast.With) -> None:  # noqa: N802
         # Either the with-item opens a unit (`with CreativeUoW(...)`), or the
         # block's BODY enters one on a stack (`uow = stack.enter_context(...)`)
         # — the latter is a plain statement, not a with-item, so checking only
-        # context_expr misses sync_creatives, the module under change.
+        # context_expr misses sync_creatives, the module under change. Only an
+        # ``enter_context`` call counts from the body: a unit opened there by its own
+        # ``with`` is open only inside that inner block, which this visitor reaches as a
+        # With of its own. Counting it here made the OUTER block's every call "inside a
+        # unit", including the outer with-item itself, which runs before any unit opens.
         opens = any(_opens_unit_of_work(item.context_expr) for item in node.items) or any(
-            _opens_unit_of_work(sub) for stmt in node.body for sub in ast.walk(stmt) if isinstance(sub, ast.Call)
+            ast.unparse(sub.func).endswith("enter_context") and _opens_unit_of_work(sub)
+            for stmt in node.body
+            for sub in ast.walk(stmt)
+            if isinstance(sub, ast.Call)
         )
         self._uow_depth += 1 if opens else 0
         self.generic_visit(node)
@@ -396,14 +517,13 @@ class _NestedUnitTracker(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:  # noqa: N802
         in_context = self._uow_depth > 0 or self._whole_body_is_transactional
-        if (
-            in_context
-            and isinstance(node.func, ast.Name)
-            and not _hands_over_transaction(node)
-            and not self._is_marked(node.lineno)
-        ):
+        if in_context and isinstance(node.func, ast.Name) and not self._is_marked(node.lineno):
             callee = resolve(self._index, self._relpath, node.func.id)
-            if callee and opening_chain(self._index, callee, MAX_CALL_DEPTH - 1):
+            # A terminating guard is not a join, including through relays within
+            # the existing MAX_CALL_DEPTH ceiling; this is not arbitrary-depth proof.
+            required = self._index.terminal_rollback if _hands_over_transaction(node) else None
+            chain = opening_chain(self._index, callee, MAX_CALL_DEPTH - 1, through=required) if callee else None
+            if chain:
                 self.violations.append((self._relpath, self._enclosing_def, node.func.id))
         self.generic_visit(node)
 
@@ -746,4 +866,210 @@ class TestGuardIsNotVacuous:
             "The detector found ZERO sites in src/. Either every nested unit of work has been "
             "fixed — in which case empty the ALLOWLIST and delete this test's premise — or "
             "resolution broke and the guard is now vacuous."
+        )
+
+
+class TestTerminalRolledBackSessionPath:
+    """An ended caller transaction is distinct from a still-open lexical unit."""
+
+    SOURCE = (
+        "from sqlalchemy.orm import Session\n"
+        "from src.pkg.callee import helper\n"
+        "def guard(tenant, db_session: Session):\n"
+        "    try:\n"
+        "        yield\n"
+        "    except Exception:\n"
+        "        db_session.rollback()\n"
+        "        with helper(tenant):\n"
+        "            raise\n"
+        "        raise\n"
+    )
+
+    def _violations(self, source: str) -> list[Violation]:
+        return find_violations({"src/pkg/caller.py": source, "src/pkg/callee.py": TestDetectorMetaTests.CALLEE_OPENS})
+
+    def test_terminal_failure_opens_its_unit_after_releasing_the_only_session(self):
+        assert self._violations(self.SOURCE) == []
+
+    def test_every_received_session_must_be_released(self):
+        source = self.SOURCE.replace("db_session: Session", "db_session: Session, other_session: Session").replace(
+            "        db_session.rollback()\n", "        db_session.rollback()\n        other_session.rollback()\n"
+        )
+        assert self._violations(source) == []
+
+    @pytest.mark.parametrize(
+        ("old", "new"),
+        [
+            ("        db_session.rollback()\n", ""),
+            ("db_session.rollback()", "other.rollback()"),
+            ("        db_session.rollback()", "        if ready:\n            db_session.rollback()"),
+            ("db_session: Session", "db_session: Session, other_session: Session"),
+            ("    try:\n", "    alias = db_session\n    try:\n"),
+            ("        with helper", "        consume(db_session)\n        with helper"),
+            ("        with helper", "        db_session.begin()\n        with helper"),
+            ("        with helper", "        db_session.scalar(stmt)\n        with helper"),
+            ("        raise\n", "        return\n"),
+            ("db_session: Session", "db_session"),
+            ("        with helper(tenant)", "        with helper(load_tenant())"),
+            ("        with helper(tenant)", "        with helper(job.tenant_id)"),
+            ("    except Exception:", "    except Exception as db_session:"),
+            ("    try:\n", "    import other as db_session\n    try:\n"),
+        ],
+        ids=[
+            "missing-rollback",
+            "wrong-session",
+            "conditional-rollback",
+            "partial-rollback",
+            "aliased-session",
+            "passed-session",
+            "reopened-session",
+            "reused-session",
+            "nonterminal-handler",
+            "untyped-handle",
+            "work-before-opener",
+            "lazy-orm-read-before-opener",
+            "shadowed-except-handle",
+            "rebound-import-handle",
+        ],
+    )
+    def test_a_transaction_is_not_proven_ended(self, old, new):
+        assert ("src/pkg/caller.py", "guard", "helper") in self._violations(self.SOURCE.replace(old, new))
+
+    def test_rollback_does_not_close_an_enclosing_lexical_unit(self):
+        lines = self.SOURCE.splitlines(keepends=True)
+        source = "".join(lines[:3]) + "    with MediaBuyUoW(tenant):\n" + "".join("    " + s for s in lines[3:])
+        assert ("src/pkg/caller.py", "guard", "helper") in self._violations(source)
+
+    @pytest.mark.parametrize(
+        "arguments", ["tenant, db_session", "tenant, session", "tenant, uow.session", "tenant, db_session=uow.session"]
+    )
+    def test_terminating_a_borrowed_transaction_is_not_joining_a_real_unit(self, arguments):
+        callee = TestDetectorMetaTests.CALLEE_OPENS + self.SOURCE.replace("from src.pkg.callee import helper\n", "")
+        caller = (
+            "from src.pkg.callee import guard\n"
+            "def outer(tenant, db_session, session):\n"
+            "    with MediaBuyUoW(tenant) as uow:\n"
+            f"        with guard({arguments}):\n"
+            "            yield\n"
+        )
+        assert ("src/pkg/caller.py", "outer", "guard") in find_violations(
+            {"src/pkg/caller.py": caller, "src/pkg/callee.py": callee}
+        )
+
+    def test_handing_a_session_through_a_relay_cannot_join_a_terminating_guard(self):
+        callee = (
+            TestDetectorMetaTests.CALLEE_OPENS
+            + self.SOURCE.replace("from src.pkg.callee import helper\n", "")
+            + "def relay(tenant, connection):\n"
+            "    with guard(tenant, connection):\n"
+            "        yield\n"
+        )
+        caller = (
+            "from src.pkg.callee import relay\n"
+            "def outer(tenant):\n"
+            "    with MediaBuyUoW(tenant) as uow:\n"
+            "        with relay(tenant, uow.session):\n"
+            "            yield\n"
+        )
+        assert ("src/pkg/caller.py", "outer", "relay") in find_violations(
+            {"src/pkg/caller.py": caller, "src/pkg/callee.py": callee}
+        )
+
+    def test_an_ordinary_opener_branch_cannot_hide_a_terminating_branch(self):
+        callee = (
+            TestDetectorMetaTests.CALLEE_OPENS.replace("helper", "a_plain")
+            + self.SOURCE.replace("from src.pkg.callee import helper\n", "")
+            .replace("def guard(", "def z_guard(")
+            .replace("with helper(", "with a_plain(")
+            + "def relay(tenant, connection, choose=False):\n"
+            "    if choose:\n"
+            "        with a_plain(tenant):\n"
+            "            yield\n"
+            "    else:\n"
+            "        with z_guard(tenant, connection):\n"
+            "            yield\n"
+        )
+        caller = (
+            "from src.pkg.callee import relay\n"
+            "def outer(tenant):\n"
+            "    with MediaBuyUoW(tenant) as uow:\n"
+            "        with relay(tenant, uow.session):\n"
+            "            yield\n"
+        )
+        assert ("src/pkg/caller.py", "outer", "relay") in find_violations(
+            {"src/pkg/caller.py": caller, "src/pkg/callee.py": callee}
+        )
+
+    def test_a_revisited_optional_opener_after_terminal_rollback_is_a_new_search_phase(self):
+        callee = (
+            "from src.core.database.repositories.uow import CreativeUoW\n"
+            "def a_optional(tenant, connection=None):\n"
+            "    if connection is None:\n"
+            "        with CreativeUoW(tenant):\n"
+            "            yield\n"
+            "    else:\n"
+            "        with z_guard(tenant, connection):\n"
+            "            yield\n"
+            + self.SOURCE.replace("from src.pkg.callee import helper\n", "")
+            .replace("def guard(", "def z_guard(")
+            .replace("with helper(", "with a_optional(")
+        )
+        caller = (
+            "from src.pkg.callee import a_optional\n"
+            "def outer(tenant):\n"
+            "    with MediaBuyUoW(tenant) as uow:\n"
+            "        with a_optional(tenant, uow.session):\n"
+            "            yield\n"
+        )
+        sources = {"src/pkg/caller.py": caller, "src/pkg/callee.py": callee}
+        assert ("src/pkg/caller.py", "outer", "a_optional") in find_violations(sources)
+        index = build_index(sources)
+        assert opening_chain(index, "src/pkg/callee.py::a_optional", 2, through=index.terminal_rollback) == [
+            "src/pkg/callee.py::a_optional",
+            "src/pkg/callee.py::z_guard",
+            "src/pkg/callee.py::a_optional",
+        ]
+        assert opening_chain(index, "src/pkg/callee.py::a_optional", 2) == ["src/pkg/callee.py::a_optional"]
+        assert opening_chain(index, "src/pkg/callee.py::a_optional", 2, through=None) == [
+            "src/pkg/callee.py::a_optional"
+        ]
+
+    @pytest.mark.parametrize("through", [None, frozenset(), frozenset({"missing"})])
+    def test_recursion_without_an_opener_terminates_in_either_phase(self, through):
+        index = build_index({"src/pkg/cycle.py": "def a():\n    b()\ndef b():\n    a()\n"})
+        assert opening_chain(index, "src/pkg/cycle.py::a", MAX_CALL_DEPTH, through=through) is None
+        assert opening_chain(index, "src/pkg/cycle.py::missing", MAX_CALL_DEPTH, through=through) is None
+
+    def test_an_ordinary_optional_join_stays_valid_directly_and_through_a_relay(self):
+        callee = (
+            "def helper(tenant, uow=None):\n"
+            "    with ExitStack() as stack:\n"
+            "        if uow is None:\n"
+            "            uow = stack.enter_context(CreativeUoW(tenant))\n"
+            "        yield uow\n"
+            "def relay(tenant, uow=None):\n"
+            "    with helper(tenant, uow=uow):\n"
+            "        yield\n"
+        )
+        for target in ("helper", "relay"):
+            caller = (
+                f"from src.pkg.callee import {target}\n"
+                "def outer(tenant):\n"
+                "    with MediaBuyUoW(tenant) as uow:\n"
+                f"        with {target}(tenant, uow=uow):\n"
+                "            yield\n"
+            )
+            assert find_violations({"src/pkg/caller.py": caller, "src/pkg/callee.py": callee}) == []
+
+    def test_the_wrapper_remains_a_transitive_opener_for_its_callers(self):
+        callee = TestDetectorMetaTests.CALLEE_OPENS + self.SOURCE.replace("from src.pkg.callee import helper\n", "")
+        caller = (
+            "from src.pkg.callee import guard\n"
+            "def outer(tenant, borrowed):\n"
+            "    with MediaBuyUoW(tenant):\n"
+            "        with guard(tenant, borrowed):\n"
+            "            yield\n"
+        )
+        assert ("src/pkg/caller.py", "outer", "guard") in find_violations(
+            {"src/pkg/caller.py": caller, "src/pkg/callee.py": callee}
         )

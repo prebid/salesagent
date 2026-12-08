@@ -5,9 +5,12 @@ This module provides Pydantic models and SQLAlchemy validators
 to ensure JSON fields contain valid, properly structured data.
 """
 
+from __future__ import annotations
+
 import json
+from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy.orm import validates
@@ -15,6 +18,19 @@ from sqlalchemy.orm import validates
 from src.core.http_utils import authorized_domain
 from src.core.media_channels import parse_media_channels
 from src.core.operator_errors import InvalidDomainNameError
+
+if TYPE_CHECKING:
+    from adcp.types.domains.core.product_format_declaration import ProductFormatDeclaration as LibraryFormatDeclaration
+
+
+def format_options_document(options: Sequence[LibraryFormatDeclaration]) -> list[dict[str, Any]]:
+    """Canonical SDK declarations as the product column's JSON document.
+
+    Pending products are inspected before a flush, so their document must already
+    have its stored shape when the repository validates publisher coverage.
+    """
+    return [option.model_dump(mode="json", by_alias=True, exclude_none=True) for option in options]
+
 
 # Pydantic models for JSON field validation
 
@@ -56,41 +72,6 @@ class TargetingTemplateModel(BaseModel):
     audience_segments: list[str] | None = None
     content_categories: list[str] | None = None
     custom_parameters: dict[str, Any] | None = None
-
-
-class PolicySettingsModel(BaseModel):
-    """Model for tenant.policy_settings: the advertising policy the Policy page saves.
-
-    The one owner of the column's shape. The fields are the ones ``policy.update`` writes
-    and the Policy page and policy agent read; the defaults are the baseline a tenant has
-    for a key it never saved. A stored row holds only what was written, and the Policy page
-    reads it back through this model. Undeclared keys are dropped.
-    """
-
-    enabled: bool = True
-    require_manual_review: bool = False
-    prohibited_advertisers: list[str] = Field(default_factory=list)
-    prohibited_categories: list[str] = Field(default_factory=list)
-    prohibited_tactics: list[str] = Field(default_factory=list)
-    default_prohibited_categories: list[str] = Field(
-        default_factory=lambda: [
-            "illegal_content",
-            "hate_speech",
-            "violence",
-            "adult_content",
-            "misleading_health_claims",
-            "financial_scams",
-        ]
-    )
-    default_prohibited_tactics: list[str] = Field(
-        default_factory=lambda: [
-            "targeting_children_under_13",
-            "discriminatory_targeting",
-            "deceptive_claims",
-            "impersonation",
-            "privacy_violations",
-        ]
-    )
 
 
 class DeliveryDataModel(BaseModel):
@@ -212,25 +193,6 @@ class JSONValidatorMixin:
         # Validate using Pydantic
         validated = TargetingTemplateModel(**value)
         return validated.model_dump(mode="json", exclude_none=True)
-
-    @validates("policy_settings")
-    def validate_policy_settings(self, key, value):
-        """Validate policy_settings field structure."""
-        if value is None:
-            return {}
-
-        if isinstance(value, str):
-            try:
-                value = json.loads(value)
-            except json.JSONDecodeError:
-                raise ValueError(f"{key} must be valid JSON")
-
-        if not isinstance(value, dict):
-            raise ValueError(f"{key} must be a dictionary")
-
-        # Validate using Pydantic
-        validated = PolicySettingsModel(**value)
-        return validated.model_dump(mode="json", exclude_unset=True)
 
     @validates("delivery_data")
     def validate_delivery_data(self, key, value):
