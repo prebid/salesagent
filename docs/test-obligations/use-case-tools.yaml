@@ -22,7 +22,7 @@ use_cases:
   BR-UC-008: [get_signals, activate_signal]
   BR-UC-010: [get_adcp_capabilities]
   BR-UC-011: [sync_accounts, list_accounts]
-  BR-UC-012: [create_content_standards, get_content_standards, list_content_standards, update_content_standards]
+  BR-UC-012: [create_content_standards, get_content_standards, list_content_standards, update_content_standards, delete_content_standards]
   BR-UC-013: [create_property_list, get_property_list, list_property_lists, update_property_list, delete_property_list]
   BR-UC-014: [si_get_offering, si_initiate_session, si_send_message, si_terminate_session]
   BR-UC-015: [sync_event_sources, log_event]
