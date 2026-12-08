@@ -48,8 +48,21 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
-  build-and-push:
+  # The live GAM regression on the release commit; build-and-push publishes only when it passes.
+  # It runs on the first attempt only: re-running a failed GAM job skips the suite (no GAM
+  # calls) and lets build-and-push proceed, as a maintainer's override.
+  gam-regression:
     needs: release-please
+    if: ${{ needs.release-please.outputs.release_created }}
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/gam-nightly.yml
+    with:
+      release: true
+
+  build-and-push:
+    needs: [release-please, gam-regression]
     if: ${{ needs.release-please.outputs.release_created }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -66,6 +79,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Note a re-run that skipped the GAM regression
+        if: github.run_attempt > 1
+        env:
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: echo "::warning::Attempt ${RUN_ATTEMPT} of the release workflow. The GAM regression runs on attempt 1 only; if it failed there, this release publishes over that failure."
       - name: Require CI green on release commit (D47 gate)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
