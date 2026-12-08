@@ -60,6 +60,10 @@ _NO_GAM_OAUTH_CLIENT_ON_E2E = e2e_unsupported(
     "stand-in can answer that exchange"
 )
 
+_NO_BROADSTREET_STAND_IN_ON_E2E = e2e_unsupported(
+    "the live server calls Broadstreet's fixed API host, and nothing in the deployment points it elsewhere"
+)
+
 #: What Google answers the network lookup of a service-account key for a network that key
 #: cannot reach, as the stand-in network's keywords (``stub_gam_client``).
 _CONFIGURED_GAM_REFUSAL = {"network_fault": "AuthenticationError.NETWORK_NOT_FOUND"}
@@ -1117,6 +1121,27 @@ class AdminAccountEnv:
 
         client = stub_gam_client(**network_answers)
         self._in_process_cleanups.enter_context(patch(GAM_CLIENT_PATCH["gam_client"], return_value=client))
+
+    # FIXME(#2800): realize the Broadstreet failure on e2e through a stand-in Broadstreet origin.
+    @realize_e2e(_NO_BROADSTREET_STAND_IN_ON_E2E)
+    def serve_broadstreet_failure(self, http_status: int | None) -> None:
+        """Every Broadstreet API call fails at the egress seam, until ``__exit__``.
+
+        With *http_status* Broadstreet answered that status; with ``None`` it was never
+        reached. Broadstreet is a third party at a fixed host, so the stand-in is the seam's
+        ``send`` its client calls through (``src/adapters/vendor_http.py``).
+        """
+        from unittest.mock import patch
+
+        from src.core.security.outbound_http import OutboundDeliveryFailed
+
+        failure = OutboundDeliveryFailed(attempts=1, http_status=http_status)
+        self._in_process_cleanups.enter_context(patch("src.adapters.vendor_http.send", side_effect=failure))
+
+    def post_broadstreet_connection_test(self, network_id: str, api_key: str) -> AdminResponse:
+        """POST *network_id* and *api_key* to this tenant's Broadstreet connection test, as the adapter page does."""
+        body = {"network_id": network_id, "api_key": api_key}
+        return self.fetch("post", f"/api/tenant/{self._tenant_id}/adapters/broadstreet/test-connection", body)
 
     # FIXME(#2755): realize the OAuth client on e2e from GAM_SUITE_OAUTH_* settings.
     @realize_e2e(_NO_GAM_OAUTH_CLIENT_ON_E2E)
