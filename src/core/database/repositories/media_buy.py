@@ -20,15 +20,19 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session, joinedload
 
+from src.core.adapter_delivery import CachedLineItemStats, MediaBuyDeliveryInputs
 from src.core.database.models import (
     CreativeAssignment,
+    GAMLineItem,
     MediaBuy,
     MediaPackage,
     PersistedMediaBuyStatus,
 )
+from src.core.database.repositories.delivery_simulation import DeliverySimulationConfigRepository
 from src.core.database.repositories.effects import SessionEffectsMixin
 from src.core.errors.details import EntityRefDetails
 from src.core.idempotency_canonical import canonical_request_hash
+from src.core.schemas import AdapterGetMediaBuyDeliveryResponse
 from src.core.stored_package import StoredPackage
 
 if TYPE_CHECKING:
@@ -69,7 +73,8 @@ class RequestedPackage:
 
 def stored_line_item_id(package: MediaPackage) -> str | None:
     """The ad server line item a package row stores, None for a package not booked as one."""
-    return (package.package_config or {}).get("platform_line_item_id")
+    value = (package.package_config or {}).get("platform_line_item_id")
+    return str(value) if value else None
 
 
 def stored_package_of(package: MediaPackage) -> StoredPackage:
@@ -121,6 +126,55 @@ class MediaBuyRepository(SessionEffectsMixin):
     def __init__(self, session: Session, tenant_id: str) -> None:
         self._session = session
         self._tenant_id = tenant_id
+
+    def delivery_inputs(
+        self,
+        buy: MediaBuy,
+        packages: Sequence[MediaPackage],
+        *,
+        include_simulation: bool,
+    ) -> MediaBuyDeliveryInputs:
+        """The caller's stored delivery values, without opening another session.
+
+        The legacy package document stores one platform line-item ID per package.
+        """
+        simulated = None
+        if include_simulation:
+            row = DeliverySimulationConfigRepository(self._session, self._tenant_id).get(buy.media_buy_id)
+            if row is not None:
+                simulated = AdapterGetMediaBuyDeliveryResponse.model_validate(row.response_payload)
+        return MediaBuyDeliveryInputs(
+            currency=str(buy.currency or "USD"),
+            package_line_item_ids=tuple(
+                (package.package_id, line_item_id)
+                for package in packages
+                if (line_item_id := stored_line_item_id(package))
+            ),
+            simulated_response=simulated,
+        )
+
+    def snapshot_stats(self, line_item_ids: Sequence[str]) -> tuple[CachedLineItemStats, ...]:
+        """Detach this tenant's cached vendor stats while the caller owns the read unit."""
+        if not line_item_ids:
+            return ()
+        rows = self._session.scalars(
+            select(GAMLineItem).where(
+                GAMLineItem.tenant_id == self._tenant_id,
+                GAMLineItem.line_item_id.in_(line_item_ids),
+            )
+        ).all()
+        return tuple(
+            CachedLineItemStats(
+                line_item_id=row.line_item_id,
+                stats_impressions=row.stats_impressions,
+                stats_clicks=row.stats_clicks,
+                cost_per_unit=row.cost_per_unit,
+                cost_type=row.cost_type,
+                last_synced=row.last_synced,
+                status=row.status,
+            )
+            for row in rows
+        )
 
     @property
     def tenant_id(self) -> str:

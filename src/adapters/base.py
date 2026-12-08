@@ -9,6 +9,7 @@ from hashlib import sha256
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Never, Self, TypeVar
 
 if TYPE_CHECKING:
+    from src.core.adapter_delivery import CachedLineItemStats, MediaBuyDeliveryInputs
     from src.core.schemas import AnyTargeting, Snapshot, Targeting
 
 from adcp.types import BrandReference
@@ -760,13 +761,21 @@ class AdServerAdapter[ProductConfigT: ProductConfig](ABC):
         self._unsupported_legacy()
 
     def get_media_buy_delivery(
-        self, media_buy_id: str, date_range: ReportingPeriod, today: datetime
+        self,
+        media_buy_id: str,
+        date_range: ReportingPeriod,
+        today: datetime,
+        *,
+        delivery_inputs: MediaBuyDeliveryInputs | None,
     ) -> AdapterGetMediaBuyDeliveryResponse:
         """Gets delivery data for a media buy."""
         self._unsupported_legacy()
 
     def get_packages_snapshot(
-        self, package_refs: list[tuple[str, str, str | None]]
+        self,
+        package_refs: list[tuple[str, str, str | None]],
+        *,
+        cached_stats: tuple[CachedLineItemStats, ...],
     ) -> dict[str, dict[str, Snapshot | None]]:
         """Get near-real-time delivery snapshots for packages.
 
@@ -1342,11 +1351,26 @@ class LegacyAdServerAdapter[P: ProductConfig](AdServerAdapter[P]):
             )
         return results
 
-    def report(self, placed: Placement, period: ReportingPeriod) -> AdapterGetMediaBuyDeliveryResponse:
+    def report(
+        self,
+        placed: Placement,
+        period: ReportingPeriod,
+        *,
+        delivery_inputs: MediaBuyDeliveryInputs | None = None,
+    ) -> AdapterGetMediaBuyDeliveryResponse:
+        if delivery_inputs is None:
+            raise AdCPConfigurationError(field="delivery_inputs")
         self._legacy_require_identity(placed.advertiser_id)
-        return self.get_media_buy_delivery(placed.order_id, period, datetime.now(UTC))
+        return self.get_media_buy_delivery(placed.order_id, period, datetime.now(UTC), delivery_inputs=delivery_inputs)
 
-    def snapshot(self, placed: Sequence[Placement]) -> dict[str, dict[str, Snapshot | None]]:
+    def snapshot(
+        self,
+        placed: Sequence[Placement],
+        *,
+        cached_stats: tuple[CachedLineItemStats, ...] | None = None,
+    ) -> dict[str, dict[str, Snapshot | None]]:
+        if cached_stats is None:
+            raise AdCPConfigurationError(field="cached_stats")
         for placement in placed:
             self._legacy_require_identity(placement.advertiser_id)
         if any(len(ids) > 1 for placement in placed for ids in placement.line_items.values()):
@@ -1358,7 +1382,8 @@ class LegacyAdServerAdapter[P: ProductConfig](AdServerAdapter[P]):
                     for placement in placed
                     for package_id, line_ids in placement.line_items.items()
                     for line_id in line_ids or (None,)
-                ]
+                ],
+                cached_stats=cached_stats,
             )
         except NotImplementedError:
             self._unsupported_legacy()

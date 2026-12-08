@@ -21,6 +21,7 @@ from src.adapters.connection_config import ConnectionReadiness
 from src.adapters.constants import require_supported_update_action
 from src.adapters.utils.pricing import resolve_package_rate
 from src.adapters.vendor_http import VendorHttpClient, require_vendor
+from src.core.adapter_delivery import MediaBuyDeliveryInputs
 from src.core.adapter_types import ConnectionConfig, NoProductConfig
 from src.core.adapter_types import Placement as AdapterPlacement
 from src.core.errors.details import EntityRefDetails
@@ -369,7 +370,12 @@ class TritonDigital(LegacyAdServerAdapter[NoProductConfig]):
             return CheckMediaBuyStatusResponse(media_buy_id=media_buy_id, status="unknown")
 
     def get_media_buy_delivery(
-        self, media_buy_id: str, date_range: ReportingPeriod, today: datetime
+        self,
+        media_buy_id: str,
+        date_range: ReportingPeriod,
+        today: datetime,
+        *,
+        delivery_inputs: MediaBuyDeliveryInputs | None,
     ) -> AdapterGetMediaBuyDeliveryResponse:
         """Runs and parses a delivery report from the Triton TAP API."""
         self.log(

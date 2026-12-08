@@ -21,6 +21,7 @@ from src.adapters.base import (
 )
 from src.adapters.utils.pricing import resolve_package_rate
 from src.adapters.vendor_http import VendorHttpClient, require_vendor
+from src.core.adapter_delivery import MediaBuyDeliveryInputs
 from src.core.adapter_types import NoProductConfig
 from src.core.exceptions import AdCPAdapterError, AdCPConfigurationError, AdCPInternalError
 from src.core.helpers.brand_key import brand_key_parts
@@ -708,7 +709,12 @@ class XandrAdapter(LegacyAdServerAdapter[NoProductConfig]):
             raise
 
     def get_media_buy_delivery(
-        self, media_buy_id: str, date_range: ReportingPeriod, today: datetime
+        self,
+        media_buy_id: str,
+        date_range: ReportingPeriod,
+        today: datetime,
+        *,
+        delivery_inputs: MediaBuyDeliveryInputs | None,
     ) -> AdapterGetMediaBuyDeliveryResponse:
         """Get delivery data from Xandr reporting."""
         # NOTE: This is a stub implementation - needs full refactor to match current API

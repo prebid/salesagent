@@ -161,6 +161,9 @@ def gam_oauth_configured(admin_client, monkeypatch, request):
     lists are emptied here, so a pass proves membership. The values are set on the
     live settings object the views read (the environment is loaded once).
     """
+    # Compose before patching settings: a later first import replaces the cached
+    # object and would discard the credentials and membership-only posture below.
+    import src.app  # noqa: F401
     from src.core.config import get_settings
     from tests.helpers.admin_session import no_configured_super_admins
 

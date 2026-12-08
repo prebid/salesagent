@@ -61,6 +61,7 @@ from src.adapters.gam.pricing_compatibility import PricingCompatibility
 from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_exception
 from src.adapters.gam_data_freshness import GAMDataFreshnessValidator
 from src.adapters.gam_implementation_config_schema import CustomTargeting, GAMProductConfig
+from src.core.adapter_delivery import CachedLineItemStats, MediaBuyDeliveryInputs
 from src.core.adapter_types import Activate, BuyToPlace, Placement, Plan, PlanRefusal
 from src.core.audit_logger import AuditLogger
 from src.core.errors.codes import AppErrorCode
@@ -1096,7 +1097,12 @@ class GoogleAdManager(LegacyAdServerAdapter[GAMProductConfig]):
         )
 
     def get_media_buy_delivery(
-        self, media_buy_id: str, date_range: ReportingPeriod, today: datetime
+        self,
+        media_buy_id: str,
+        date_range: ReportingPeriod,
+        today: datetime,
+        *,
+        delivery_inputs: MediaBuyDeliveryInputs | None,
     ) -> AdapterGetMediaBuyDeliveryResponse:
         """Get delivery metrics for a media buy from GAM using ReportService.
 
@@ -1109,8 +1115,6 @@ class GoogleAdManager(LegacyAdServerAdapter[GAMProductConfig]):
             AdapterGetMediaBuyDeliveryResponse with real metrics from GAM
         """
         from src.adapters.gam_reporting_service import GAMReportingService
-        from src.core.database.database_session import get_db_session
-        from src.core.database.repositories.media_buy import MediaBuyRepository
         from src.core.schemas import AdapterPackageDelivery, DeliveryTotals
 
         # Input validation
@@ -1139,36 +1143,18 @@ class GoogleAdManager(LegacyAdServerAdapter[GAMProductConfig]):
                 currency="USD",
             )
 
-        # The buy's packages are its persisted rows, each carrying the line item create
-        # booked for it. Read through the repository, as update_media_buy does; nothing
-        # here reads a row after the session closes.
-        with get_db_session() as session:
-            repo = MediaBuyRepository(session, self.tenant_id)
-            media_buy = repo.get_by_id(media_buy_id)
-
-            if not media_buy:
-                logger.error(f"Media buy {media_buy_id} not found in database")
-                return AdapterGetMediaBuyDeliveryResponse(
-                    media_buy_id=media_buy_id,
-                    reporting_period=date_range,
-                    by_package=[],
-                    totals=DeliveryTotals(
-                        impressions=0,
-                        spend=0,
-                        clicks=0,
-                        ctr=0.0,
-                        completed_views=None,
-                        completion_rate=None,
-                    ),
-                    currency="USD",
-                )
-
-            currency = str(media_buy.currency or "USD")
-            package_by_line_item = {
-                str(package.package_config["platform_line_item_id"]): package.package_id
-                for package in repo.get_packages(media_buy_id)
-                if package.package_config.get("platform_line_item_id")
-            }
+        if delivery_inputs is None:
+            logger.error(f"Media buy {media_buy_id} not found in caller's delivery inputs")
+            return AdapterGetMediaBuyDeliveryResponse(
+                media_buy_id=media_buy_id,
+                reporting_period=date_range,
+                by_package=[],
+                totals=DeliveryTotals(
+                    impressions=0, spend=0, clicks=0, ctr=0.0, completed_views=None, completion_rate=None
+                ),
+                currency="USD",
+            )
+        currency = delivery_inputs.currency
 
         # Initialize GAM reporting service
         reporting_service = GAMReportingService(self.client)
@@ -1250,14 +1236,19 @@ class GoogleAdManager(LegacyAdServerAdapter[GAMProductConfig]):
                 metrics = line_item_metrics.setdefault(line_item_id, {"impressions": 0, "spend": 0.0})
                 metrics["impressions"] += row.get("impressions", 0)
                 metrics["spend"] += row.get("spend", 0.0)
-        zero = {"impressions": 0, "spend": 0.0}
+        # A package can own several vendor line items. Keep every mapping and
+        # aggregate their reported figures into the one package result.
+        package_metrics: dict[str, dict[str, float]] = {}
+        for package_id, line_item_id in delivery_inputs.package_line_item_ids:
+            metrics = package_metrics.setdefault(package_id, {"impressions": 0, "spend": 0.0})
+            reported = line_item_metrics.get(line_item_id, {})
+            metrics["impressions"] += reported.get("impressions", 0)
+            metrics["spend"] += reported.get("spend", 0.0)
         by_package = [
             AdapterPackageDelivery(
-                package_id=package_id,
-                impressions=int(line_item_metrics.get(line_item_id, zero)["impressions"]),
-                spend=line_item_metrics.get(line_item_id, zero)["spend"],
+                package_id=package_id, impressions=int(metrics["impressions"]), spend=metrics["spend"]
             )
-            for line_item_id, package_id in package_by_line_item.items()
+            for package_id, metrics in package_metrics.items()
         ]
 
         return AdapterGetMediaBuyDeliveryResponse(
@@ -1278,7 +1269,10 @@ class GoogleAdManager(LegacyAdServerAdapter[GAMProductConfig]):
         )
 
     def get_packages_snapshot(
-        self, package_refs: list[tuple[str, str, str | None]]
+        self,
+        package_refs: list[tuple[str, str, str | None]],
+        *,
+        cached_stats: tuple[CachedLineItemStats, ...],
     ) -> dict[str, dict[str, "Snapshot | None"]]:
         """Return near-real-time delivery snapshots using cached GAM line item stats.
 
@@ -1287,75 +1281,58 @@ class GoogleAdManager(LegacyAdServerAdapter[GAMProductConfig]):
         """
         from datetime import UTC
 
-        from sqlalchemy import select
-
-        from src.core.database.database_session import get_db_session
-        from src.core.database.models import GAMLineItem
         from src.core.schemas import DeliveryStatus, Snapshot
 
         result: dict[str, dict[str, Snapshot | None]] = {}
         now = datetime.now(UTC)
 
-        # Collect all line item IDs we need to look up
-        line_item_ids = [ref[2] for ref in package_refs if ref[2] is not None]
+        line_items = {row.line_item_id: row for row in cached_stats}
 
-        if not line_item_ids:
-            for media_buy_id, package_id, _ in package_refs:
+        for media_buy_id, package_id, line_item_id in package_refs:
+            if line_item_id is None or line_item_id not in line_items:
                 result.setdefault(media_buy_id, {})[package_id] = None
-            return result
+                continue
 
-        with get_db_session() as session:
-            stmt = select(GAMLineItem).where(
-                GAMLineItem.tenant_id == self.tenant_id,
-                GAMLineItem.line_item_id.in_(line_item_ids),
+            li = line_items[line_item_id]
+            impressions = float(li.stats_impressions or 0)
+            clicks = float(li.stats_clicks or 0) if li.stats_clicks else None
+
+            # Compute spend from impressions and cost_per_unit.
+            # TODO: add CPC (clicks * cost_per_unit) and flat-rate spend calculation.
+            if li.cost_per_unit and li.cost_type in ("CPM", "VCPM"):
+                spend = impressions / 1000.0 * float(li.cost_per_unit)
+            else:
+                spend = 0.0
+
+            # Staleness from last_synced timestamp
+            last_synced = li.last_synced
+            if last_synced.tzinfo is None:
+                last_synced = last_synced.replace(tzinfo=UTC)
+            staleness_seconds = max(0, int((now - last_synced).total_seconds()))
+
+            # Delivery status from GAM line item status
+            gam_status = (li.status or "").upper()
+            if gam_status in ("DELIVERING", "READY"):
+                if impressions == 0 and staleness_seconds > 900:
+                    delivery_status = DeliveryStatus.not_delivering
+                else:
+                    delivery_status = DeliveryStatus.delivering
+            elif gam_status in ("COMPLETED",):
+                delivery_status = DeliveryStatus.completed
+            elif gam_status in ("EXHAUSTED",):
+                delivery_status = DeliveryStatus.budget_exhausted
+            else:
+                delivery_status = None
+
+            snapshot = Snapshot(
+                as_of=last_synced,
+                impressions=impressions,
+                spend=spend,
+                clicks=clicks,
+                delivery_status=delivery_status,
+                staleness_seconds=staleness_seconds,
             )
-            line_items = {li.line_item_id: li for li in session.scalars(stmt).all()}
-
-            for media_buy_id, package_id, line_item_id in package_refs:
-                if line_item_id is None or line_item_id not in line_items:
-                    result.setdefault(media_buy_id, {})[package_id] = None
-                    continue
-
-                li = line_items[line_item_id]
-                impressions = float(li.stats_impressions or 0)
-                clicks = float(li.stats_clicks or 0) if li.stats_clicks else None
-
-                # Compute spend from impressions and cost_per_unit.
-                # TODO: add CPC (clicks * cost_per_unit) and flat-rate spend calculation.
-                if li.cost_per_unit and li.cost_type in ("CPM", "VCPM"):
-                    spend = impressions / 1000.0 * float(li.cost_per_unit)
-                else:
-                    spend = 0.0
-
-                # Staleness from last_synced timestamp
-                last_synced = li.last_synced
-                if last_synced.tzinfo is None:
-                    last_synced = last_synced.replace(tzinfo=UTC)
-                staleness_seconds = max(0, int((now - last_synced).total_seconds()))
-
-                # Delivery status from GAM line item status
-                gam_status = (li.status or "").upper()
-                if gam_status in ("DELIVERING", "READY"):
-                    if impressions == 0 and staleness_seconds > 900:
-                        delivery_status = DeliveryStatus.not_delivering
-                    else:
-                        delivery_status = DeliveryStatus.delivering
-                elif gam_status in ("COMPLETED",):
-                    delivery_status = DeliveryStatus.completed
-                elif gam_status in ("EXHAUSTED",):
-                    delivery_status = DeliveryStatus.budget_exhausted
-                else:
-                    delivery_status = None
-
-                snapshot = Snapshot(
-                    as_of=last_synced,
-                    impressions=impressions,
-                    spend=spend,
-                    clicks=clicks,
-                    delivery_status=delivery_status,
-                    staleness_seconds=staleness_seconds,
-                )
-                result.setdefault(media_buy_id, {})[package_id] = snapshot
+            result.setdefault(media_buy_id, {})[package_id] = snapshot
 
         return result
 

@@ -22,6 +22,7 @@ from src.adapters.base import (
 )
 from src.adapters.constants import REQUIRED_UPDATE_ACTIONS
 from src.adapters.utils.pricing import resolve_package_rate
+from src.core.adapter_delivery import CachedLineItemStats, MediaBuyDeliveryInputs
 from src.core.adapter_types import ConnectionConfig, NoProductConfig
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import (
@@ -1229,37 +1230,13 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
 
         return CheckMediaBuyStatusResponse(media_buy_id=media_buy_id, status=status)
 
-    def _load_delivery_simulation(self, media_buy_id: str) -> AdapterGetMediaBuyDeliveryResponse | None:
-        """Return a server-seeded delivery response for this media buy, or None (#1418).
-
-        The e2e harness writes the exact wire payload
-        (``AdapterGetMediaBuyDeliveryResponse.model_dump(mode="json")``) into a
-        ``delivery_simulation_configs`` row keyed by (tenant_id, media_buy_id).
-        The live server's Mock adapter reads it here so in-process and e2e
-        return byte-identical payloads. No row -> None -> legacy behavior.
-
-        Read only where the deployment allows it: the table has no production writer, so
-        the per-poll DB read is pure test plumbing — a production deployment must not
-        query it at all (#1430: simulation-read gating).
-        """
-        from src.core.config import get_settings
-
-        if not get_settings().mock_delivery_seed_enabled:
-            return None
-        if not self.tenant_id:
-            return None
-
-        from src.core.database.database_session import get_db_session
-        from src.core.database.repositories.delivery_simulation import DeliverySimulationConfigRepository
-
-        with get_db_session() as session:
-            row = DeliverySimulationConfigRepository(session, self.tenant_id).get(media_buy_id)
-            if row is None:
-                return None
-            return AdapterGetMediaBuyDeliveryResponse.model_validate(row.response_payload)
-
     def get_media_buy_delivery(
-        self, media_buy_id: str, date_range: ReportingPeriod, today: datetime
+        self,
+        media_buy_id: str,
+        date_range: ReportingPeriod,
+        today: datetime,
+        *,
+        delivery_inputs: MediaBuyDeliveryInputs | None,
     ) -> AdapterGetMediaBuyDeliveryResponse:
         """Simulates getting delivery data for a media buy with testing hooks support."""
         self.log(
@@ -1271,7 +1248,7 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
         # row for this (tenant, media_buy), return it verbatim. This lets the
         # e2e harness set exact delivery numbers by writing a DB row instead of
         # patching an in-process MagicMock. Absent a row, behavior is unchanged.
-        seeded = self._load_delivery_simulation(media_buy_id)
+        seeded = delivery_inputs.simulated_response if delivery_inputs is not None else None
         if seeded is not None:
             return seeded
 
@@ -1409,7 +1386,10 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
         )
 
     def get_packages_snapshot(
-        self, package_refs: list[tuple[str, str, str | None]]
+        self,
+        package_refs: list[tuple[str, str, str | None]],
+        *,
+        cached_stats: tuple[CachedLineItemStats, ...],
     ) -> dict[str, dict[str, "Snapshot | None"]]:
         """Return simulated near-real-time delivery snapshots for packages."""
         from datetime import UTC, datetime

@@ -12,7 +12,9 @@ import pytest
 
 from src.adapters.base import LegacyCreativePlan, LegacyPlan, LegacyUpdatePlan
 from src.adapters.mock_ad_server import MockAdServer, MockConnectionConfig
+from src.core.adapter_delivery import MediaBuyDeliveryInputs
 from src.core.adapter_types import AssignmentToTraffic, Budget
+from src.core.database.repositories.uow import MediaBuyUoW
 from src.core.exceptions import AdCPConfigurationError
 from src.core.schemas import ReportingPeriod
 from tests.factories import PrincipalFactory, TenantFactory
@@ -74,11 +76,29 @@ def _operate(adapter, operation, buy, placed):
         )
         assert isinstance(plan, LegacyCreativePlan)
         return adapter.execute_creatives(plan)
+    package_line_item_ids = tuple(
+        (package_id, line_item_id)
+        for package_id, line_item_ids in placed.line_items.items()
+        for line_item_id in line_item_ids
+    )
     if operation == "report":
         end = datetime.now(UTC)
-        return adapter.report(placed, ReportingPeriod(start=end - timedelta(days=1), end=end))
+        return adapter.report(
+            placed,
+            ReportingPeriod(start=end - timedelta(days=1), end=end),
+            delivery_inputs=MediaBuyDeliveryInputs(
+                currency=buy.currency,
+                package_line_item_ids=package_line_item_ids,
+                # This fixture's default Mock config disables delivery simulation.
+                simulated_response=None,
+            ),
+        )
     assert operation == "snapshot"
-    return adapter.snapshot([placed])
+    with MediaBuyUoW(adapter.tenant_id) as uow:
+        assert uow.media_buys is not None
+        # Query only the placement's actual IDs; Mock may book no vendor line IDs.
+        cached_stats = uow.media_buys.snapshot_stats([line_item_id for _, line_item_id in package_line_item_ids])
+    return adapter.snapshot([placed], cached_stats=cached_stats)
 
 
 @pytest.mark.parametrize("operation", ("create", "update", "creatives", "report", "snapshot"))
@@ -124,6 +144,21 @@ def test_typed_mock_accepts_matching_selected_account(mock_scope, operation):
     else:
         assert placed.order_id in result
         assert buy.packages[0].package_id in result[placed.order_id]
+
+
+def test_typed_mock_requires_caller_facts_for_reporting(mock_scope):
+    identity, buy, placed, _, _ = mock_scope
+    adapter = MockAdServer.from_connection_config(
+        MockConnectionConfig(), identity=identity, advertiser_id=buy.advertiser_id
+    )
+    end = datetime.now(UTC)
+    with pytest.raises(AdCPConfigurationError) as report_error:
+        adapter.report(placed, ReportingPeriod(start=end - timedelta(days=1), end=end))
+    assert report_error.value.field == "delivery_inputs"
+
+    with pytest.raises(AdCPConfigurationError) as snapshot_error:
+        adapter.snapshot([placed])
+    assert snapshot_error.value.field == "cached_stats"
 
 
 def test_mapping_mock_keeps_its_existing_unbound_execution_compatibility(mock_scope):

@@ -50,6 +50,7 @@ from src.adapters.broadstreet.managers import (
 from src.adapters.broadstreet.schemas import BroadstreetConnectionConfig, BroadstreetProductConfig
 from src.adapters.connection_config import ConnectionReadiness
 from src.adapters.constants import require_supported_update_action
+from src.core.adapter_delivery import MediaBuyDeliveryInputs
 from src.core.adapter_types import ConnectionConfig, NoProductConfig
 from src.core.errors.codes import AppErrorCode
 from src.core.errors.details import (
@@ -607,7 +608,12 @@ class BroadstreetAdapter(LegacyAdServerAdapter[NoProductConfig]):
         return CheckMediaBuyStatusResponse(media_buy_id=media_buy_id, status="active")
 
     def get_media_buy_delivery(
-        self, media_buy_id: str, date_range: ReportingPeriod, today: datetime
+        self,
+        media_buy_id: str,
+        date_range: ReportingPeriod,
+        today: datetime,
+        *,
+        delivery_inputs: MediaBuyDeliveryInputs | None,
     ) -> AdapterGetMediaBuyDeliveryResponse:
         """Get delivery data for a media buy.
 
