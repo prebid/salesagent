@@ -312,12 +312,12 @@ def test_a_refused_url_log_omits_the_url(authenticated_admin_client, seeded_tena
     set_flags(monkeypatch)
     caplog.set_level(logging.WARNING)
 
-    url = "https://user:s3cret@169.254.169.254/services/T000/B000/s3cret?token=s3cret"
+    url = "https://user:s3cret@169.254.169.254/services/T000/B000/s3cret?token=s3cret#frag"
     post_signals_agent(authenticated_admin_client, url)
 
     admin_records = [r.getMessage() for r in caplog.records if r.name == "src.admin.utils.url_policy"]
     assert admin_records == ["[SECURITY] Rejected Agent URL at ingest: refused by outbound egress policy"]
-    for secret in ("user", "s3cret", "169.254.169.254", "services", "T000", "B000", "token"):
+    for secret in ("user", "s3cret", "169.254.169.254", "services", "T000", "B000", "token", "frag"):
         assert secret not in admin_records[0]
 
 
