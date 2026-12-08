@@ -2379,7 +2379,7 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
         # (agent_url, id) pair identity of core/format-id.json @ 3.2.7; it passed on a2a, mcp
         # and rest and XPASSED on e2e_rest in innet_291026_2041, the route's exit condition.
 
-        # FIXME(#1291, #1712): E2E_REST — these Thens observe env.mock['post'],
+        # FIXME(#1712): E2E_REST — these Thens observe env.mock['post'],
         # the in-process local origin, or CircuitBreaker state, none of which is
         # visible through the Docker HTTP path (the local origin listens on the
         # RUNNER's loopback, not the container's, so a container-side delivery
