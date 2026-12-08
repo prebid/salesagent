@@ -7,7 +7,7 @@ the adapter sends GAM. (The refusal of one GAM cannot take does reach the buyer,
 stood in, and read ``customTargeting`` off the line item handed to ``createLineItems``.
 
 GAM allows a custom targeting tree three levels deep, with an OR at the top: an OR set of
-AND sets of ``CustomCriteria`` (API v202602, ``LineItemService.Targeting.customTargeting``).
+AND sets of ``CustomCriteria`` (API v202608, ``LineItemService.Targeting.customTargeting``).
 Buyer and product targeting are read into one model of that shape (``CustomTargeting``),
 ANDed there, and rendered once.
 """

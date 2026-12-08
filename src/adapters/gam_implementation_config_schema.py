@@ -80,7 +80,7 @@ class CustomTargeting(BaseModel):
     """GAM custom targeting: an OR of branches, each an AND of criteria.
 
     This is the one shape GAM takes. ``LineItemService.Targeting.customTargeting`` (GAM API
-    v202602, the version the pinned googleads 49.0.0 calls) is at most three levels deep: an
+    v202608, the version the pinned googleads 51.0.0 calls) is at most three levels deep: an
     OR set of AND sets of ``CustomCriteria``. No branches means no custom targeting.
 
     A product's ``custom_targeting_keys`` is stored in one of three formats, all read by
