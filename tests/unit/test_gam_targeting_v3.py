@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from src.adapters.gam.managers.targeting import GAMTargetingManager
+from src.core.errors.details import CapabilityRefusalDetails
 from src.core.exceptions import AdCPCapabilityNotSupportedError
 from src.core.schemas import Targeting
 
@@ -210,8 +211,11 @@ class TestValidateTargetingV3:
             geo_countries=["US"],
             geo_postal_areas=[{"system": "us_zip", "values": ["10001"]}],
         )
-        unsupported = gam_manager.validate_targeting(targeting)
-        assert any("postal" in u.lower() for u in unsupported)
+        with pytest.raises(AdCPCapabilityNotSupportedError) as caught:
+            gam_manager.validate_targeting(targeting)
+        assert caught.value.error_code == "UNSUPPORTED_FEATURE"
+        assert caught.value.recovery == "correctable"
+        assert caught.value.details == CapabilityRefusalDetails(capability="geo_postal_areas")
 
 
 class TestFrequencyCapIntCast:

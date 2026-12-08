@@ -92,7 +92,7 @@ def test_axe_segments_combine_with_other_custom_targeting():
 
     assert sent["customTargeting"] == gam_criteria_set(
         "OR",
-        [gam_criteria_set("AND", [gam_criterion(22222, [FOOTBALL]), gam_criterion(12345, [INCLUDE_SEGMENT])])],
+        [gam_criteria_set("AND", [gam_criterion(12345, [INCLUDE_SEGMENT]), gam_criterion(22222, [FOOTBALL])])],
     )
 
 

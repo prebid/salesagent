@@ -125,17 +125,17 @@ def gam_tag_asset(
     )
 
 
-def _custom_targeting_values(values: dict[tuple[int, str], int]) -> Callable[[dict[str, str]], SoapObject]:
+def _custom_targeting_values(values: dict[tuple[int, str], int]) -> Callable[[Mapping[str, Any]], SoapObject]:
     """``getCustomTargetingValuesByStatement`` answering the key id and name it is filtered on.
 
-    Production looks a value up by ``customTargetingKeyId = <id> AND name = '<name>'`` and
-    reads ``results[0].id``. An unknown pair answers no results.
+    Production binds ``keyId`` and ``name`` through the SDK and reads ``results[0].id``.
+    This handler models that two-parameter lookup; an unknown pair answers no results.
     """
 
-    def lookup(statement: dict[str, str]) -> SoapObject:
-        query = statement["query"]
-        key_id = int(query.split("customTargetingKeyId = ", 1)[1].split(" ", 1)[0])
-        name = query.split("name = '", 1)[1].rstrip("'")
+    def lookup(statement: Mapping[str, Any]) -> SoapObject:
+        bound = _bound(statement)
+        key_id = int(bound["keyId"])
+        name = bound["name"]
         found = [SoapObject(id=values[(key_id, name)])] if (key_id, name) in values else []
         return SoapObject(results=found)
 

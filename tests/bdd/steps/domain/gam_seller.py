@@ -31,8 +31,10 @@ from collections import Counter
 from collections.abc import Mapping
 from datetime import datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
+import pytest
 from pytest_bdd import given, parsers, then, when
 
 from tests.bdd.steps._outcome_helpers import (
@@ -124,6 +126,19 @@ def given_seller_sells_through_gam(
         implementation_config=json.loads(product_settings) if product_settings is not None else None,
         product_formats=json.loads(product_formats) if product_formats is not None else None,
     )
+
+
+@given("the seller's GAM product uses an owned competitive-exclusion label")
+def given_gam_product_uses_owned_label(ctx: dict, request: pytest.FixtureRequest) -> None:
+    """The env supplies its backend's owned label and retains the actual lifecycle receipt."""
+    receipt = Path(request.config.option.json_report_file).parent / "gam-labels" / f"{request.node.name}.json"
+    ctx["env"].use_owned_gam_label(ctx["default_product"], receipt)
+
+
+@then("Google Ad Manager holds the line item with the seller's competitive-exclusion label")
+def then_gam_line_item_has_owned_label(ctx: dict) -> None:
+    """Exactly one booked line item carries the exact label the fixture owns."""
+    assert ctx["env"].gam_applied_label_ids() == [[ctx["env"].gam_label_id]]
 
 
 @given(parsers.re(r"the seller's (?P<delivery>guaranteed|non-guaranteed) products? (?:has|have) pricing options:"))

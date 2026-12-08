@@ -121,3 +121,54 @@ Feature: A Google Ad Manager seller books the buyer's flight in the network's ti
       | fault                                           | code                |
       | AuthenticationError.NETWORK_API_ACCESS_DISABLED | CONFIGURATION_ERROR |
       | QuotaError.EXCEEDED_QUOTA                       | RATE_LIMITED        |
+
+  # Product-setting projection is upstream-ungraded; the error classification is pinned.
+  # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json pointer=/enumDescriptions/CONFIGURATION_ERROR
+  # The seller authored an offset for which GAM's LineItem WSDL has no field.
+  # AdCP's SDK-derived pinned error-code.json classifies seller configuration
+  # failures as CONFIGURATION_ERROR / terminal. Zero is still an authored value.
+  @T-UC-002-local-gam-product-offset-refused @extension
+  Scenario Outline: An unsupported seller video offset is refused before GAM booking - <offset>
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product settings '{"skip_offset": <offset>}'
+    When the Buyer Agent sends the create_media_buy request
+    Then the request is refused on the wire with code "CONFIGURATION_ERROR" recovery "terminal" naming field "skip_offset"
+    And Google Ad Manager received no order and no line item
+
+    Examples:
+      | offset |
+      | 0      |
+      | 5000   |
+
+  # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json pointer=/enumDescriptions/VALIDATION_ERROR
+  # The buyer's seller-specific custom object remains an admitted JSON object,
+  # but its GAM branch must have the declared key-values shape. Invalid buyer
+  # values are VALIDATION_ERROR / correctable, not an unclassified server fault.
+  @T-UC-002-local-gam-product-custom-shape-refused @extension
+  Scenario Outline: Malformed buyer GAM custom targeting is refused before GAM booking - <case>
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    And the package targeting_overlay is <overlay>
+    When the Buyer Agent sends the create_media_buy request
+    Then the request is refused on the wire with code "VALIDATION_ERROR" recovery "correctable" naming field "custom"
+    And Google Ad Manager received no order and no line item
+
+    Examples:
+      | case                  | overlay                              |
+      | non-object GAM branch | {"custom": {"gam": 1}}               |
+      | non-object key-values | {"custom": {"gam": {"key_values": 1}}} |
+
+  # GAM LineItem.appliedLabels is writable; effectiveAppliedLabels is read-only.
+  # The fixture owns a real competitive-exclusion label on the configured network,
+  # and independently deactivates it after the line-item readback.
+  @T-UC-002-local-gam-product-label-applied @extension
+  Scenario: The seller's competitive-exclusion label is applied to the booked line item
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    And the seller's GAM product uses an owned competitive-exclusion label
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    And Google Ad Manager holds the line item with the seller's competitive-exclusion label

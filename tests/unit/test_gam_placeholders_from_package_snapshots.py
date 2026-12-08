@@ -33,37 +33,15 @@ import adcp
 import pytest
 from adcp.types.domains.core.package_format_snapshot import PackageFormatSnapshot
 
-from src.adapters.gam.managers.orders import GAMOrdersManager
 from src.core.exceptions import AdCPCapabilityNotSupportedError
 from src.core.format_resolver import package_format_snapshot
 from src.core.schemas import MediaPackage
 from src.services.gam_product_config_service import _GAM_FAMILY_BY_KIND
+from tests.unit._gam_buy_helpers import _canonical_only_package, _placed_line_item
 
 #: The slot the GAM config seeder defaults to, and therefore the value this file must never
 #: expect from a declaration: it is what a dead snapshot read answers.
 SEEDED_FALLBACK = {"width": 300, "height": 250, "expected_creative_count": 1, "is_native": False}
-
-
-class _RecordingLineItemService:
-    """The GAM ``LineItemService``, recording what it was asked to create."""
-
-    def __init__(self) -> None:
-        self.created: list[dict[str, Any]] = []
-
-    def createLineItems(self, line_items: list[dict[str, Any]]) -> list[dict[str, Any]]:  # noqa: N802
-        self.created.extend(line_items)
-        return [{"id": 11111111 + index} for index, _ in enumerate(line_items)]
-
-
-class _StubClientManager:
-    """A GAM client that serves only the one service this path calls."""
-
-    def __init__(self, line_item_service: _RecordingLineItemService) -> None:
-        self._line_item_service = line_item_service
-
-    def get_service(self, name: str):
-        assert name == "LineItemService", f"unexpected GAM service requested: {name}"
-        return self._line_item_service
 
 
 def _snapshot(**document: Any) -> PackageFormatSnapshot:
@@ -81,63 +59,6 @@ def _snapshot(**document: Any) -> PackageFormatSnapshot:
     validates through a ``TypeAdapter`` for the same reason.
     """
     return package_format_snapshot(document, product_id="prod_1")
-
-
-def _placed_line_item(package: MediaPackage, impl_config: dict[str, Any] | None = None) -> dict[str, Any]:
-    """The single line item GAM was asked to create for *package*.
-
-    ``targeted_ad_unit_ids`` and ``package_pricing_info`` are present because
-    ``create_line_items`` refuses a product with no inventory targeting and a package with no
-    pricing before it reaches any format work. Both are fixture plumbing and nothing here
-    asserts on either.
-    """
-    from datetime import UTC, datetime
-
-    service = _RecordingLineItemService()
-    manager = GAMOrdersManager(_StubClientManager(service), advertiser_id="adv_1", trafficker_id="traf_1")
-
-    config: dict[str, Any] = {"targeted_ad_unit_ids": ["23312403859"]}
-    config.update(impl_config or {})
-
-    manager.create_line_items(
-        order_id="99887766",
-        packages=[package],
-        start_time=datetime(2026, 1, 1, tzinfo=UTC),
-        end_time=datetime(2026, 1, 31, tzinfo=UTC),
-        network_time_zone="America/New_York",
-        products_map={package.package_id: {"implementation_config": config}},
-        package_pricing_info={
-            package.package_id: {
-                "pricing_model": "cpm",
-                "rate": 5.0,
-                "currency": "USD",
-                "is_fixed": True,
-            }
-        },
-    )
-
-    assert len(service.created) == 1, f"expected one line item, got {len(service.created)}"
-    return service.created[0]
-
-
-def _canonical_only_package(*snapshots: PackageFormatSnapshot) -> MediaPackage:
-    """A package whose contract is canonical ONLY -- no deprecated references at all.
-
-    ``format_ids=[]`` is the shape that made this change necessary rather than tidy: a
-    declaration asserting no ``v1_format_ref`` has no legal name in that array
-    (``registries/v1-canonical-mapping.json`` forbids synthesizing one), so this is what
-    reached the adapter and fell through to the product's seeded config.
-    """
-    return MediaPackage(
-        package_id="pkg_1",
-        name="Canonical package",
-        delivery_type="non_guaranteed",
-        cpm=5.0,
-        impressions=1000,
-        format_ids=[],
-        formats_to_provide=list(snapshots),
-        product_id="prod_1",
-    )
 
 
 def test_a_canonical_only_package_is_placed_at_the_size_its_snapshot_declares():

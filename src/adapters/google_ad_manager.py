@@ -54,12 +54,14 @@ from src.adapters.gam.managers import (
 from src.adapters.gam.managers.orders import (
     GUARANTEED_LINE_ITEM_TYPES,
     NON_GUARANTEED_LINE_ITEM_TYPES,
+    refuse_skip_offset,
 )
+from src.adapters.gam.managers.targeting import refuse_unsupported_targeting
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
 from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_exception
 from src.adapters.gam_data_freshness import GAMDataFreshnessValidator
-from src.adapters.gam_implementation_config_schema import CustomTargeting
-from src.core.adapter_types import Activate, NoProductConfig, Placement
+from src.adapters.gam_implementation_config_schema import CustomTargeting, GAMProductConfig
+from src.core.adapter_types import Activate, BuyToPlace, Placement, Plan, PlanRefusal
 from src.core.audit_logger import AuditLogger
 from src.core.errors.codes import AppErrorCode
 from src.core.errors.details import (
@@ -102,7 +104,7 @@ from src.services.ai.config import SellerAIConfig
 logger = logging.getLogger(__name__)
 
 
-class GoogleAdManager(LegacyAdServerAdapter[NoProductConfig]):
+class GoogleAdManager(LegacyAdServerAdapter[GAMProductConfig]):
     """Google Ad Manager adapter using modular architecture."""
 
     key = "google_ad_manager"
@@ -110,6 +112,7 @@ class GoogleAdManager(LegacyAdServerAdapter[NoProductConfig]):
     legacy_review_required_field: ClassVar[str | None] = "gam_manual_approval_required"
     connection_config_class = GAMConnectionConfig
     adapter_name = "google_ad_manager"
+    product_config_class = GAMProductConfig
     legacy_serving_holds = True
     legacy_creative_trackers = True
     legacy_creative_weights = True
@@ -236,7 +239,7 @@ class GoogleAdManager(LegacyAdServerAdapter[NoProductConfig]):
     ) -> Self:
         cls._check_connection_config(config)
         assert isinstance(config, GAMConnectionConfig)
-        return cls(
+        adapter = cls(
             config,
             identity.principal,
             tenant_id=identity.tenant_id,
@@ -247,6 +250,10 @@ class GoogleAdManager(LegacyAdServerAdapter[NoProductConfig]):
             naming_templates=(config.order_name_template, config.line_item_name_template),
             tenant_ai_config=identity.tenant.ai_config,
         )
+
+        # Packaged geo data belongs to normal construction, never the pure plan.
+        _ = adapter.targeting_manager
+        return adapter
 
     @classmethod
     def connection_readiness(cls, config: ConnectionConfig) -> ConnectionReadiness:
@@ -313,6 +320,14 @@ class GoogleAdManager(LegacyAdServerAdapter[NoProductConfig]):
         # A zeep User reads by item; it has no ``.get``.
         self.trafficker_id = self.orders_manager.trafficker_id = str(current_user["id"])
         logger.info(f"Auto-detected trafficker_id: {self.trafficker_id} ({current_user['name']})")
+
+    def plan(self, buy: BuyToPlace[GAMProductConfig]) -> Plan | PlanRefusal:
+        from src.adapters.gam.buy_plan import plan_gam_buy
+        from src.core.errors.codes import ErrorCode
+
+        if not isinstance(self.connection_config, GAMConnectionConfig):
+            return PlanRefusal(problems=(ErrorProblem(code=ErrorCode.CONFIGURATION_ERROR, field="connection_config"),))
+        return plan_gam_buy(buy, self.connection_config, self.targeting_manager)
 
     # Legacy methods for backward compatibility - delegated to managers
     def _init_client(self):
@@ -388,7 +403,11 @@ class GoogleAdManager(LegacyAdServerAdapter[NoProductConfig]):
         Returns:
             Set of pricing model strings supported by this adapter
         """
-        return {"cpm", "vcpm", "cpc", "flat_rate"}
+        return {
+            model
+            for model in PricingCompatibility.ADCP_TO_GAM_COST_TYPE
+            if PricingCompatibility.get_compatible_line_item_types(model)
+        }
 
     @staticmethod
     def get_targeting_capabilities() -> TargetingCapabilities:
@@ -401,10 +420,12 @@ class GoogleAdManager(LegacyAdServerAdapter[NoProductConfig]):
         Returns:
             TargetingCapabilities describing GAM's targeting support
         """
+        from src.adapters.gam.buy_plan import TARGETING_HANDLERS
+
         return TargetingCapabilities(
-            geo_countries=True,
-            geo_regions=True,
-            nielsen_dma=True,
+            geo_countries={"geo_countries", "geo_countries_exclude"} <= TARGETING_HANDLERS.keys(),
+            geo_regions={"geo_regions", "geo_regions_exclude"} <= TARGETING_HANDLERS.keys(),
+            nielsen_dma={"geo_metros", "geo_metros_exclude"} <= TARGETING_HANDLERS.keys(),
         )
 
     # Legacy properties for backward compatibility
@@ -451,6 +472,9 @@ class GoogleAdManager(LegacyAdServerAdapter[NoProductConfig]):
         computation itself refuses (a format family the product excludes, audio, a format
         lookup that fails) it raises, and core treats that raise as a refusal before booking.
         """
+        for package in packages:
+            if package.targeting_overlay:
+                refuse_unsupported_targeting(package.targeting_overlay)
         problems = super().validate_media_buy_request(
             request,
             packages,
@@ -647,6 +671,7 @@ class GoogleAdManager(LegacyAdServerAdapter[NoProductConfig]):
 
             # Cast to dict to satisfy mypy (products_map values are dict[str, Any])
             product_impl_config = cast(dict[str, Any], product_config.get("implementation_config", {}))
+            refuse_skip_offset(product_impl_config.get("skip_offset"))
             has_ad_units = product_impl_config.get("targeted_ad_unit_ids")
             has_placements = product_impl_config.get("targeted_placement_ids")
 
