@@ -175,6 +175,15 @@ Feature: BR-ADMIN-UNEXPECTED-ERRORS Unexpected failures in the admin app
     And the activity feed does not carry the database fault's text
     And the database refused the write once
 
+  # A refusal is logged at info with no reference, so its audit row records the refusal's
+  # MESSAGE rather than the fixed text, which points to a server log record that does not
+  # exist. Neither test deployment sets GAM_OAUTH_CLIENT_ID, so detection is refused.
+  @T-ADMIN-FAULT-016 @json @audit @gam-oauth
+  Scenario: A refused action is shown in the activity feed with the refusal's message
+    When the settings page detects this tenant's GAM network with the refresh token "bdd-refresh-token"
+    And the operator reads the tenant's recent activity
+    Then the activity feed shows the "detect_gam_network" action as failed with the "GAMOAuthNotConfigured" refusal's message
+
   # An operator resets a sync that hangs: the running job is recorded as failed with the
   # reset's fixed text (src/admin/blueprints/gam.py reset_stuck_sync), so a new sync can start.
   @T-ADMIN-FAULT-012 @json @inventory-sync
