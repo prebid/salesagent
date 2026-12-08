@@ -532,8 +532,9 @@ def check_database_health(force: bool = False) -> tuple[bool, str]:
         return True, "healthy"
 
     except Exception as e:
-        _is_healthy = False
-        _last_health_check = time.time()
+        # No state write here: get_db_session has already marked a connect the server never
+        # answered. Anything else (a pool-checkout or statement timeout) is not an outage and
+        # must not make every session in the process refuse.
         error_msg = f"Database unhealthy: {type(e).__name__}: {str(e)[:100]}"
         logger.error(error_msg)
         return False, error_msg

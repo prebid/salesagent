@@ -346,34 +346,10 @@ def health():
 @core_bp.route("/health/config")
 def health_config():
     """Configuration health check endpoint."""
-    from src.core.startup import validate_startup_requirements
+    from src.core.startup import configuration_health
 
-    try:
-        validate_startup_requirements()
-    except ValueError:
-        # Settings that do not validate (pydantic's ValidationError); already logged, without a traceback.
-        return (
-            jsonify(
-                {
-                    "status": "unhealthy",
-                    "service": "admin-ui",
-                    "component": "configuration",
-                    "error": "Configuration validation failed; the server log has the details",
-                }
-            ),
-            500,
-        )
-    return (
-        jsonify(
-            {
-                "status": "healthy",
-                "service": "admin-ui",
-                "component": "configuration",
-                "message": "All configuration validation passed",
-            }
-        ),
-        200,
-    )
+    body, status = configuration_health("admin-ui")
+    return jsonify(body), status
 
 
 @core_bp.route("/metrics")

@@ -15,24 +15,26 @@ import logging
 import pytest
 
 from src.admin.app import create_app
-from src.core.database.database_session import reset_engine, reset_health_state
+from src.core.database.database_session import get_engine, reset_engine
+from tests.helpers.scheduler_isolation import assert_propagated_session_error
 from tests.helpers.settings_injection import inject_database
 
 pytestmark = [pytest.mark.integration]
 
 
-@pytest.fixture
-def client_with_database_down(monkeypatch):
-    # create_app() loads the settings afresh, so the outage is injected after it.
+def _admin_app():
     app = create_app()
     app.config["TESTING"] = True
-    inject_database(monkeypatch, database_url="postgresql://probe:probe@127.0.0.1:1/probe", database_connect_timeout=1)
-    reset_engine()
+    return app
+
+
+@pytest.fixture
+def client_with_database_down(request):
+    # create_app() loads the settings afresh, so the outage is staged after it.
+    app = _admin_app()
+    request.getfixturevalue("database_down")
     with app.test_client() as client:
         yield client
-    # The probe marked the database unhealthy, and the engine points at the refused port.
-    reset_engine()
-    reset_health_state()
 
 
 def _tracebacks(caplog) -> list[str]:
@@ -68,10 +70,30 @@ def test_a_probe_inside_the_fail_fast_window_does_not_extend_it(client_with_data
     assert database_session._last_health_check == failed_at
 
 
+@pytest.mark.requires_db
+def test_a_probe_that_fails_short_of_an_outage_leaves_the_next_session_open(integration_db, monkeypatch):
+    """A pool-checkout timeout is the database answering slowly, not an outage.
+
+    The probe answers unhealthy, and the fail-fast stays unarmed: the next session opens.
+    The pool is one connection, held for the length of the probe, so the probe's checkout
+    really times out.
+    """
+    app = _admin_app()
+    inject_database(monkeypatch, db_pool_size=1, db_max_overflow=0, database_pool_timeout=1)
+    reset_engine()
+    try:
+        with assert_propagated_session_error(trips_fail_fast=False):
+            with get_engine().connect():
+                response = app.test_client().get("/health")
+    finally:
+        reset_engine()
+
+    assert (response.status_code, response.get_data(as_text=True)) == (500, "Database connection failed")
+
+
 def test_config_health_answers_settings_that_do_not_validate_with_its_unhealthy_body(monkeypatch, caplog):
     """``/health/config`` re-reads the environment; a value that does not validate is its own fixed answer."""
-    app = create_app()
-    app.config["TESTING"] = True
+    app = _admin_app()
     monkeypatch.setenv("DB_POOL_SIZE", "not-a-number")
 
     with caplog.at_level(logging.INFO), app.test_client() as client:
