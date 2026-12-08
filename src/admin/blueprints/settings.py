@@ -17,7 +17,7 @@ from babel import numbers as babel_numbers
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
 from sqlalchemy import select
 
-from src.admin.form_validation import form_number, json_object_body, required_values
+from src.admin.form_validation import form_number, json_object_body, required_values, validated_form_document
 from src.admin.utils import require_auth, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.helpers import caller_reads_json
@@ -582,15 +582,10 @@ def update_ai(tenant_id):
 
 def _model_to_test(test_config: dict[str, Any], provider: object) -> Any:
     """The model the AI connection test runs; a configuration that cannot build one is the form's to fix."""
-    from pydantic import ValidationError
-
     from src.services.ai import AIServiceFactory
 
-    try:
-        ai_config = TenantAIConfig.model_validate(test_config)
-    except ValidationError as e:
-        # A provider or model that is not a string. The issues name the field, never the value.
-        raise InvalidFormInput(*FormIssue.from_validation_error("body", e, test_config)) from e
+    # A provider or model that is not a string is refused for its field, never naming the value.
+    ai_config = validated_form_document(TenantAIConfig, "body", test_config)
     model_string = AIServiceFactory().build(ai_config)
     if model_string is None:
         raise InvalidFormInput(FormIssue("provider", f"Cannot build a model for provider {provider!r}"))
@@ -705,9 +700,11 @@ class AIProviderRateLimited(UpstreamFailure):
 
 
 class AIProviderTimedOut(UpstreamFailure):
-    """The AI provider did not answer the connection test within its 30-second limit."""
+    """The AI provider did not answer the connection test within AI_CONNECTION_TEST_TIMEOUT_SECONDS."""
 
-    MESSAGE = "The AI provider did not answer within 30 seconds. Please try again later."
+    MESSAGE = (
+        f"The AI provider did not answer within {AI_CONNECTION_TEST_TIMEOUT_SECONDS} seconds. Please try again later."
+    )
 
 
 class AIProviderRefusedRequest(OperatorRefusal):
