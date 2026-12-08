@@ -21,6 +21,10 @@ The Then compares the delivery report with the ids create_media_buy returned.
 local-gam-line-item-goal.feature: the Givens build the seller's products and the buyer's
 packages, or a buy that awaits the seller's approval. The Thens read the line items the seller
 sent the stand-in network, and the approval's result.
+
+local-gam-inventory-profile.feature: the Givens give the product an inventory profile
+(``GamSellerMixin.sell_inventory_from_profile``) or ProductInventoryMapping rows
+(``map_product_to_gam_ad_unit``); the Then reads the ad unit the line item targets.
 """
 
 from __future__ import annotations
@@ -124,6 +128,18 @@ def given_seller_sells_through_gam(
         implementation_config=json.loads(product_settings) if product_settings is not None else None,
         product_formats=json.loads(product_formats) if product_formats is not None else None,
     )
+
+
+@given(parsers.parse('the product\'s inventory comes from an inventory profile of ad unit "{ad_unit_id}"'))
+def given_product_inventory_from_profile(ctx: dict, ad_unit_id: str) -> None:
+    """The scenario's product takes its inventory from an inventory profile of that one GAM ad unit."""
+    ctx["env"].sell_inventory_from_profile(ctx["default_product"], ad_unit_id)
+
+
+@given(parsers.parse('the product is mapped to synced Google Ad Manager ad unit "{ad_unit_id}"'))
+def given_product_mapped_to_gam_ad_unit(ctx: dict, ad_unit_id: str) -> None:
+    """The scenario's product has a ProductInventoryMapping row for that GAM ad unit, which the seller has synced."""
+    ctx["env"].map_product_to_gam_ad_unit(ctx["default_product"], ad_unit_id)
 
 
 @given(parsers.re(r"the seller's (?P<delivery>guaranteed|non-guaranteed) products? (?:has|have) pricing options:"))

@@ -371,3 +371,46 @@ class TestGAMProductUnavailableRaiseSites:
             )
 
         assert exc_info.value.error_code == "PRODUCT_UNAVAILABLE", condition
+
+
+class TestGAMProductsMap:
+    """The line-item build is handed, per package, its product, the config core resolved, and its delivery type.
+
+    Regression for #1056: without ``delivery_type`` in ``products_map``, ``orders.py`` read
+    every product as non-guaranteed and booked a guaranteed CPM line item as STANDARD.
+    """
+
+    def test_products_map_carries_each_packages_product_config_and_delivery_type(
+        self, adapter, sample_request, sample_packages
+    ):
+        packages = [
+            sample_packages[0].model_copy(update={"product_id": "prod_123"}),
+            sample_packages[1].model_copy(
+                update={
+                    "product_id": "prod_456",
+                    "delivery_type": "non_guaranteed",
+                    "implementation_config": {"targeted_placement_ids": ["777"]},
+                }
+            ),
+        ]
+        with (
+            patch.object(adapter.orders_manager, "create_order", return_value="order_789"),
+            patch.object(adapter.orders_manager, "create_line_items", return_value=["555", "666"]) as line_items,
+            patch.object(adapter, "_check_order_has_guaranteed_items", return_value=(False, ["PRICE_PRIORITY"])),
+        ):
+            start_time = datetime.now()
+            adapter.create_media_buy(
+                request=sample_request,
+                packages=packages,
+                start_time=start_time,
+                end_time=start_time + timedelta(days=30),
+            )
+
+        assert line_items.call_args.kwargs["products_map"] == {
+            "pkg_001": {"product_id": "prod_123", "implementation_config": _CONFIGURED, "delivery_type": "guaranteed"},
+            "pkg_002": {
+                "product_id": "prod_456",
+                "implementation_config": {"targeted_placement_ids": ["777"]},
+                "delivery_type": "non_guaranteed",
+            },
+        }

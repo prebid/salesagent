@@ -246,6 +246,11 @@ def _a_network_asset_is_held(self: Any, asset: Mapping[str, Any], bundle: bytes)
     return asset.get("assetId") is not None
 
 
+def _a_configured_ad_unit(self: Any, ad_unit_id: str) -> str:
+    """``gam_ad_unit`` on e2e: one of the configured network's ad units, reported under the scenario's *ad_unit_id*."""
+    return self._configured_network().ad_unit(ad_unit_id)
+
+
 def _read_a_line_item_on_the_configured_network(self: Any, line_item_id: str) -> Mapping[str, Any]:
     """``gam_line_item`` on e2e: the line item the configured network holds under the scenario's *line_item_id*."""
     return self._configured_network().line_item(line_item_id)
@@ -467,6 +472,43 @@ class GamSellerMixin:
         """
         assert self._gam_ad_unit_id is not None, "sell_through_gam() must make the tenant a GAM seller first"
         self._sell_product_through_gam(product, self._gam_ad_unit_id, implementation_config, product_formats)
+        self._commit_factory_data()
+
+    @realize_e2e(_a_configured_ad_unit)
+    def gam_ad_unit(self, ad_unit_id: str) -> str:
+        """The id of the GAM ad unit the scenario names *ad_unit_id*: in process, that id; any id is an ad unit there."""
+        return ad_unit_id
+
+    def sell_inventory_from_profile(self, product: Any, ad_unit_id: str) -> None:
+        """*product* takes its inventory from a new inventory profile of one GAM ad unit, with its descendants.
+
+        The profile sells what the product sells (its formats, the default publisher), so only
+        where its line items run changes. Call after :meth:`sell_through_gam`, which writes the
+        product's own GAM configuration.
+        """
+        from tests.factories import InventoryProfileFactory
+        from tests.factories.product import default_publisher_properties
+
+        profile = InventoryProfileFactory(
+            tenant=product.tenant,
+            inventory_config={
+                "ad_units": [self.gam_ad_unit(ad_unit_id)],
+                "placements": [],
+                "include_descendants": True,
+            },
+            format_ids=product.format_ids,
+            publisher_properties=default_publisher_properties(),
+        )
+        product.inventory_profile_id = profile.id
+        self._commit_factory_data()
+
+    def map_product_to_gam_ad_unit(self, product: Any, ad_unit_id: str) -> None:
+        """*product* has a ``ProductInventoryMapping`` row for GAM ad unit *ad_unit_id*, which the seller has synced."""
+        from tests.factories import GAMInventoryFactory, ProductInventoryMappingFactory
+
+        network_id = self.gam_ad_unit(ad_unit_id)
+        GAMInventoryFactory(tenant_id=product.tenant_id, inventory_type="ad_unit", inventory_id=network_id)
+        ProductInventoryMappingFactory(product=product, inventory_type="ad_unit", inventory_id=network_id)
         self._commit_factory_data()
 
     @realize_e2e(_book_on_the_configured_network)
