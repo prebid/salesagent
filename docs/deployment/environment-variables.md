@@ -108,8 +108,6 @@ A super admin reaches every tenant in the Admin UI. The following variables name
 
 The Admin UI checks these variables before the `super_admin_emails` and `super_admin_domains` rows of the `TenantManagementConfig` table.
 
-`scripts/setup/init_database.py` copies these variables into those two rows when you run it. The script prefers `TENANT_MANAGEMENT_EMAILS` over `SUPER_ADMIN_EMAILS`, and `TENANT_MANAGEMENT_DOMAINS` over `SUPER_ADMIN_DOMAINS`, when they are set.
-
 > **Note**: Per-tenant SSO and the **Users & Access** page control who reaches one tenant. Neither grants super admin access.
 
 > Super admin is granted only to a session from the deployment's own sign-in (Google or the `OAUTH_*` provider above). A session from a tenant's own SSO is limited to that tenant and is never a super admin, even for an address listed here.
@@ -148,7 +146,7 @@ Or use individual variables:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `SKIP_MIGRATIONS` | `false` | Skip automatic migrations on startup |
+| `SKIP_MIGRATIONS` | `false` | Skip automatic migrations on startup; run `python scripts/ops/migrate.py` as its own step before starting the new version |
 
 ---
 
@@ -220,10 +218,10 @@ in every deployment: properties come only from it.
 
 ### Demo data
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `CREATE_DEMO_TENANT` | `false` | Has no effect with `docker-compose.yml` or in single-tenant mode, where the migration step creates the `default` tenant first. The [quickstart](../quickstart.md#about-create_demo_tenant) explains when it applies. Do not use in production. |
-| `CREATE_SAMPLE_DATA` | `false` | Create sample products for the `default` tenant, with the publisher that authorizes them. Read only where the image's `init_db()` startup runs — not by `docker-compose.yml` — and independently of `CREATE_DEMO_TENANT`. Do not use in production. |
+No variable creates a tenant: the server provisions nothing when it starts. For a local demo,
+`docker compose --profile demo up` runs `scripts/setup/demo_tenant.py`, which creates a demo
+tenant on an empty database. See [quickstart step 6](../quickstart.md#6-create-a-tenant) and
+[Single-tenant deployment](single-tenant.md#first-time-setup).
 
 ### Security
 
@@ -293,7 +291,6 @@ These can live in `fly.toml`, `docker-compose.yml`, or similar config files:
 - `ENVIRONMENT`, `PRODUCTION`
 - `ADCP_MULTI_TENANT`, `SALES_AGENT_DOMAIN`, `ADMIN_DOMAIN`
 - `ADMIN_UI_URL`
-- `CREATE_DEMO_TENANT`
 - `SKIP_NGINX`, `SKIP_CRON`
 
 ### Variables with sensible defaults

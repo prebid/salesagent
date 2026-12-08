@@ -2,12 +2,23 @@
 
 import os
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 # Add the project root directory to Python path to ensure imports work
 project_root = Path(__file__).parent.parent.parent
 sys.path.insert(0, str(project_root))
 
+from adcp.types import DeliveryType as LibraryDeliveryType
+from adcp.types import PricingModel as LibraryPricingModel
+
+from src.services.tenant_provisioning import (
+    CurrencyLimitSetup,
+    ProductSpec,
+    TenantSetup,
+    build_currency_limits,
+    build_tenant,
+)
 
 #: Referenced by tests/e2e/adcp_request_builder.py's CI_TEST_ACCOUNT. Both must agree;
 #: the E2E builders send this id and this script is what makes it resolvable.
@@ -47,6 +58,9 @@ ISO_TEST_VIRTUAL_HOST = "iso-test.adcp.test"
 #: STORYBOARD_TOKEN and is what tox.ini's STORYBOARD_AUTH_TOKEN default copies.
 CI_TEST_TOKEN = "ci-test-token"
 
+CI_CURRENCY_LIMITS = (CurrencyLimitSetup("USD", Decimal("1000"), Decimal("10000")),)
+ISO_CURRENCY_LIMITS = (CurrencyLimitSetup("USD", Decimal("500"), Decimal("5000")),)
+
 
 #: The CI seed's one publisher.
 CI_PUBLISHER = "psatest.com"
@@ -67,7 +81,7 @@ def _ensure_seed_publisher(session, tenant_id: str) -> None:
     print(f"  ✓ Held publisher: {CI_PUBLISHER}")
 
 
-def seed_catalog(session, tenant_id: str, products: list[dict]) -> None:
+def seed_catalog(session, tenant_id: str, products: list[ProductSpec]) -> None:
     """Hold the CI publisher for *tenant_id*, then seed *products*, each selling it whole.
 
     The publisher first: a seeded product sells every publisher the tenant holds
@@ -85,7 +99,7 @@ def seed_catalog(session, tenant_id: str, products: list[dict]) -> None:
     session.commit()
 
 
-def ci_products() -> list[dict]:
+def ci_products() -> list[ProductSpec]:
     """The ci-test tenant's catalogue: what the e2e and storyboard stacks sell."""
     from scripts.setup.seed_products import canonical_declaration
 
@@ -100,8 +114,8 @@ def ci_products() -> list[dict]:
                 canonical_declaration("image", "display_160x600_image", width=160, height=600),
             ],
             "targeting_template": {"geo": ["US"], "device_type": "any"},
-            "delivery_type": "guaranteed",
-            "pricing": {"model": "cpm", "rate": 15.0, "is_fixed": True},
+            "delivery_type": LibraryDeliveryType.guaranteed,
+            "pricing": {"model": LibraryPricingModel.cpm, "rate": 15.0, "is_fixed": True},
         },
         {
             "product_id": "prod_video_premium",
@@ -112,8 +126,8 @@ def ci_products() -> list[dict]:
                 canonical_declaration("video_hosted", "video_standard_30s", duration_ms_exact=30000),
             ],
             "targeting_template": {"geo": ["US"], "device_type": "any"},
-            "delivery_type": "guaranteed",
-            "pricing": {"model": "cpm", "rate": 25.0, "is_fixed": True},
+            "delivery_type": LibraryDeliveryType.guaranteed,
+            "pricing": {"model": LibraryPricingModel.cpm, "rate": 25.0, "is_fixed": True},
         },
     ]
 
@@ -216,12 +230,7 @@ def init_db_ci():
                 existing_currency = session.scalars(stmt_currency).first()
                 if not existing_currency:
                     # Create currency limit if it doesn't exist
-                    currency_limit = CurrencyLimit(
-                        tenant_id=tenant_id,
-                        currency_code="USD",
-                        min_package_budget=1000.0,
-                        max_daily_package_spend=10000.0,
-                    )
+                    currency_limit = build_currency_limits(tenant_id, CI_CURRENCY_LIMITS)[0]
                     session.add(currency_limit)
                     print("Created currency limit for existing tenant")
 
@@ -252,25 +261,26 @@ def init_db_ci():
                 # CRITICAL: Create tenant FIRST in separate transaction to avoid rollback cascade
                 # If we create tenant + principal together, UniqueViolation on principal rolls back BOTH
                 now = datetime.now(UTC)
-                tenant = Tenant(
-                    tenant_id=tenant_id,
-                    name="CI Test Tenant",
-                    subdomain=CI_TEST_TENANT_ID,
-                    virtual_host=CI_TEST_VIRTUAL_HOST,
-                    billing_plan="test",
-                    ad_server="mock",
-                    enable_axe_signals=True,
-                    is_active=True,  # Explicitly set for auth lookup
-                    authorized_emails=["ci-test@example.com"],  # Required by setup checklist
-                    authorized_domains=None,  # Optional when emails are set
-                    advertising_policy=unchecked_advertising_policy(),  # serves no products without one (#2698)
-                    signals_agent_config=None,  # SQL NULL
-                    ai_policy=None,  # SQL NULL
-                    auto_approve_format_ids=["display_300x250_image", "display_728x90_image"],
-                    human_review_required=False,
-                    auth_setup_mode=False,  # Disable setup mode for CI (simulates SSO configured)
-                    created_at=now,
-                    updated_at=now,
+                tenant = build_tenant(
+                    TenantSetup(
+                        tenant_id=tenant_id,
+                        name="CI Test Tenant",
+                        subdomain=CI_TEST_TENANT_ID,
+                        virtual_host=CI_TEST_VIRTUAL_HOST,
+                        billing_plan="test",
+                        enable_axe_signals=True,
+                        is_active=True,
+                        authorized_emails=["ci-test@example.com"],
+                        authorized_domains=None,
+                        advertising_policy=unchecked_advertising_policy(),
+                        auto_approve_format_ids=["display_300x250_image", "display_728x90_image"],
+                        human_review_required=False,
+                        auth_setup_mode=False,
+                        adapter="mock",
+                        principal_token=CI_TEST_TOKEN,
+                        currency_limits=CI_CURRENCY_LIMITS,
+                    ),
+                    now=now,
                 )
                 session.add(tenant)
 
@@ -363,12 +373,7 @@ def init_db_ci():
                 stmt_currency = select(CurrencyLimit).filter_by(tenant_id=tenant_id, currency_code="USD")
                 existing_currency = session.scalars(stmt_currency).first()
                 if not existing_currency:
-                    currency_limit = CurrencyLimit(
-                        tenant_id=tenant_id,
-                        currency_code="USD",
-                        min_package_budget=1000.0,
-                        max_daily_package_spend=10000.0,
-                    )
+                    currency_limit = build_currency_limits(tenant_id, CI_CURRENCY_LIMITS)[0]
                     session.add(currency_limit)
 
                 stmt_tag = select(PropertyTag).filter_by(tenant_id=tenant_id, tag_id="all_inventory")
@@ -579,25 +584,26 @@ def init_db_ci():
             else:
                 iso_tenant_id = str(uuid.uuid4())
                 now_iso = datetime.now(UTC)
-                iso_tenant = Tenant(
-                    tenant_id=iso_tenant_id,
-                    name="Isolation Test Tenant",
-                    subdomain="iso-test",
-                    virtual_host=ISO_TEST_VIRTUAL_HOST,
-                    billing_plan="test",
-                    ad_server="mock",
-                    enable_axe_signals=False,
-                    is_active=True,
-                    authorized_emails=["iso-test@example.com"],
-                    authorized_domains=None,
-                    advertising_policy=unchecked_advertising_policy(),
-                    signals_agent_config=None,
-                    ai_policy=None,
-                    auto_approve_format_ids=["display_300x250_image"],
-                    human_review_required=False,
-                    auth_setup_mode=False,
-                    created_at=now_iso,
-                    updated_at=now_iso,
+                iso_tenant = build_tenant(
+                    TenantSetup(
+                        tenant_id=iso_tenant_id,
+                        name="Isolation Test Tenant",
+                        subdomain="iso-test",
+                        virtual_host=ISO_TEST_VIRTUAL_HOST,
+                        billing_plan="test",
+                        enable_axe_signals=False,
+                        is_active=True,
+                        authorized_emails=["iso-test@example.com"],
+                        authorized_domains=None,
+                        advertising_policy=unchecked_advertising_policy(),
+                        auto_approve_format_ids=["display_300x250_image"],
+                        human_review_required=False,
+                        auth_setup_mode=False,
+                        adapter="mock",
+                        principal_token="iso-test-token",
+                        currency_limits=ISO_CURRENCY_LIMITS,
+                    ),
+                    now=now_iso,
                 )
                 iso_session.add(iso_tenant)
                 try:
@@ -636,14 +642,7 @@ def init_db_ci():
             # Create currency limit for isolation tenant
             stmt_iso_currency = select(CurrencyLimit).filter_by(tenant_id=iso_tenant_id, currency_code="USD")
             if not iso_session.scalars(stmt_iso_currency).first():
-                iso_session.add(
-                    CurrencyLimit(
-                        tenant_id=iso_tenant_id,
-                        currency_code="USD",
-                        min_package_budget=500.0,
-                        max_daily_package_spend=5000.0,
-                    )
-                )
+                iso_session.add(build_currency_limits(iso_tenant_id, ISO_CURRENCY_LIMITS)[0])
 
             # Create property tag for isolation tenant
             now_iso = datetime.now(UTC)
@@ -671,7 +670,7 @@ def init_db_ci():
             # KEEP IN SYNC: tests/e2e/test_tenant_isolation.py ISO_TEST_PRODUCT_IDS
             # asserts the iso-test tenant sees EXACTLY this product-id set. If you
             # add/remove/rename an iso-test product here, update that set too.
-            iso_products_data = [
+            iso_products_data: list[ProductSpec] = [
                 {
                     "product_id": "iso_display_standard",
                     "name": "ISO Standard Display",
@@ -680,8 +679,8 @@ def init_db_ci():
                         canonical_declaration("image", "display_300x250_image", width=300, height=250),
                     ],
                     "targeting_template": {"geo": ["UK"], "device_type": "any"},
-                    "delivery_type": "guaranteed",
-                    "pricing": {"model": "cpm", "rate": 10.0, "is_fixed": True},
+                    "delivery_type": LibraryDeliveryType.guaranteed,
+                    "pricing": {"model": LibraryPricingModel.cpm, "rate": 10.0, "is_fixed": True},
                 },
             ]
 
