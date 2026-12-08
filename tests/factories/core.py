@@ -256,7 +256,7 @@ class TenantFactory(factory.alchemy.SQLAlchemyModelFactory):
     # (in-process transports mock the adapter, so the gate never fires there),
     # and with True every e2e_rest create takes the manual-approval path and
     # returns CreateMediaBuySubmitted with no media_buy_id. Mirrors the seeded
-    # dev tenant (src/core/database/database.py human_review_required=False).
+    # demo tenant (scripts/setup/demo_tenant.py, human_review_required=False).
     # Manual-approval scenarios opt IN explicitly via Given steps
     # (tests/bdd/steps/generic/given_media_buy.py) or per-test overrides.
     human_review_required = False
@@ -266,6 +266,10 @@ class TenantFactory(factory.alchemy.SQLAlchemyModelFactory):
     # reproduces the pre-declaration capabilities wire. Scenarios opt in through
     # CapabilitiesEnv.declare_capabilities(), never by overriding this directly.
     capability_declarations = None
+    # A saved policy that checks no brief, so the tenant serves products (#2698). Checks on
+    # also need an AI configuration of the seller's own, so scenarios that grade the check
+    # opt in; pass ``advertising_policy=None`` for a tenant that has saved none.
+    advertising_policy = SubFactory("tests.factories.core.AdvertisingPolicyFactory", enabled=False)
 
     @classmethod
     def make_tenant(cls, tenant_id: str = "test_tenant", **overrides: Any) -> TenantContext:
@@ -288,6 +292,7 @@ class TenantFactory(factory.alchemy.SQLAlchemyModelFactory):
                 # the ORM factory's Sequence does.
                 "virtual_host": tenant_virtual_host(tenant_id),
                 "ad_server": "mock",
+                "advertising_policy": AdvertisingPolicyFactory(enabled=False),
                 **overrides,
             }
         )
@@ -497,10 +502,10 @@ def set_adapter_test_behavior(env: Any, tenant_id: str, **behavior: Any) -> Adap
     """Upsert the mock-adapter ``test_behavior`` for a tenant (BDD/E2E support).
 
     The Docker-hosted mock adapter reads injected behavior — ``manual_approval_required``,
-    ``fail_on_create``, ``fail_on_update``, ``error_message``, ``error_details``,
+    ``fail_on_create``, ``fail_on_update``, ``fail_on_update_action``, ``error_message``, ``error_details``,
     ``recovery``, ``reject_on_create``/``rejection_reason`` — from
     ``AdapterConfig.config_json["test_behavior"]`` (see
-    ``mock_ad_server._read_test_behavior``). In-process transports use the env's
+    ``adapter_helpers._simulating_adapter_config``). In-process transports use the env's
     MagicMock adapter directly and ignore this row; it exists so the same BDD Given
     steps also drive the real adapter over E2E.
 

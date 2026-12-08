@@ -29,11 +29,14 @@ import ast
 import factory
 
 from tests.unit._architecture_helpers import (
+    called_function_names,
     imported_object,
     iter_constructions,
     iter_imported_calls,
     mapped,
+    nodes_inside,
     orm_classes,
+    parse_module,
     repo_root,
     scan_rows,
 )
@@ -46,9 +49,13 @@ _FACTORIES_PACKAGE = "tests.factories"
 _TENANT_CREATION_PATHS = (
     "src/admin/blueprints/public.py",
     "src/admin/tenant_management_api.py",
-    "scripts/setup/setup_tenant.py",
-    "scripts/setup/init_database.py",
+    "src/services/tenant_provisioning.py",
 )
+
+#: The service the creation routes delegate row building to. A call into it is followed to
+#: the rows the called builder constructs, so a route counts only the rows it asks for.
+_PROVISIONING_PATH = "src/services/tenant_provisioning.py"
+_PROVISIONING_MODULE = _PROVISIONING_PATH.removesuffix(".py").replace("/", ".")
 
 #: Where the harness builds the tenant every in-process scenario runs against.
 _FIXTURE_PATH = "tests/harness/_base.py"
@@ -79,6 +86,30 @@ def _factory_model(target: str) -> str | None:
     return model.__name__ if orm_classes().get(model.__name__) is model else None
 
 
+def _models_built_by_provisioning(names: set[str]) -> set[str]:
+    """Every ORM MODEL the provisioning functions *names* construct, following the module-level
+    functions of that service they call in turn.
+
+    Only the builders a route actually calls count: importing the service does not make a
+    route create every optional catalogue row it can build.
+    """
+    tree = parse_module(repo_root() / _PROVISIONING_PATH)
+    builders = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+    constructions = list(iter_constructions(tree, _PROVISIONING_PATH))
+    built: set[str] = set()
+    visited: set[str] = set()
+    pending = set(names)
+    while pending:
+        name = pending.pop()
+        if name in visited or name not in builders:
+            continue
+        visited.add(name)
+        inside = nodes_inside(builders[name])
+        built |= {construction.model for construction in constructions if id(construction.call) in inside}
+        pending |= called_function_names(builders[name]) - visited
+    return built
+
+
 def _models_constructed_in_tree(tree: ast.Module, relative_path: str) -> set[str]:
     """Every ORM MODEL *tree* constructs: by calling it, or a factory that declares it.
 
@@ -99,6 +130,13 @@ def _models_constructed_in_tree(tree: ast.Module, relative_path: str) -> set[str
         for imported in iter_imported_calls(tree, relative_path)
         if (model := _factory_model(imported.target)) is not None
     }
+    built |= _models_built_by_provisioning(
+        {
+            imported.target.removeprefix(f"{_PROVISIONING_MODULE}.")
+            for imported in iter_imported_calls(tree, relative_path)
+            if imported.target.startswith(f"{_PROVISIONING_MODULE}.")
+        }
+    )
     return built
 
 

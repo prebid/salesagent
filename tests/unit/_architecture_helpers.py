@@ -1576,7 +1576,7 @@ def raw_select_rows(tree: ast.Module, relpath: str, models: frozenset[str]) -> I
 REPOSITORIES_DIR = "src/core/database/repositories/"
 
 #: The session and bootstrap modules, which query below the repositories.
-INFRASTRUCTURE_FILES = frozenset({"src/core/database/database_session.py", "src/core/database/database.py"})
+INFRASTRUCTURE_FILES = frozenset({"src/core/database/database_session.py"})
 
 
 def in_data_access_layer(relpath: str) -> bool:

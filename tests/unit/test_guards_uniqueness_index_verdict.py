@@ -52,6 +52,7 @@ from tests.unit._architecture_helpers import (
     handles_integrity_error,
     iter_call_expressions,
     iter_constructions,
+    iter_imported_calls,
     iter_queries,
     nodes_inside,
     parse_module,
@@ -131,10 +132,39 @@ def _prechecked_keys(func: ast.AST, queries: list[Query]) -> dict[str, list[froz
 # ── Writes ──────────────────────────────────────────────────────────
 
 
+def _row_builder_calls(tree: ast.Module, path: str) -> dict[int, str]:
+    """Calls to an imported ``src`` function that declares and constructs an ORM row, by call.
+
+    A builder is a module-level function whose return annotation names a mapped class it
+    constructs itself (:func:`iter_constructions`), so ``session.add(build_user(setup))`` writes
+    a ``User`` row however the builder was imported or aliased.
+    """
+    calls: dict[int, str] = {}
+    for imported in iter_imported_calls(tree, path):
+        module, _, name = imported.target.rpartition(".")
+        if not module.startswith("src."):
+            continue
+        source = REPO_ROOT.joinpath(*module.split(".")).with_suffix(".py")
+        if not source.is_file():
+            continue
+        module_tree = parse_module(source)
+        for function in module_tree.body:
+            if not isinstance(function, ast.FunctionDef) or function.name != name:
+                continue
+            model = function.returns.id if isinstance(function.returns, ast.Name) else None
+            inside = nodes_inside(function)
+            if any(
+                built.model == model and id(built.call) in inside
+                for built in iter_constructions(module_tree, rel(source))
+            ):
+                calls[id(imported.call)] = model
+    return calls
+
+
 def _constructed_models(func: ast.AST, constructions: dict[int, str]) -> dict[str, str]:
     """Local name → ORM model class it was constructed from.
 
-    *constructions* is the module's ``iter_constructions``, by call: the class each constructing
+    *constructions* is the module's ``iter_constructions`` and row-builder calls, by call: the class each
     call builds, resolved by import.
     """
     built: dict[str, str] = {}
@@ -200,6 +230,7 @@ def find_unhandled_index_verdicts(
     marked_lines = _marked_line_numbers(source, structural_guard_marker_re(GUARD_NAME))
     unique_keys = usable_unique_keys_by_model()
     constructions = {id(built.call): built.model for built in iter_constructions(tree, path)}
+    constructions |= _row_builder_calls(tree, path)
     queries = list(iter_queries(tree, path))
     violations: dict[tuple[str, str, str], IndexVerdictViolation] = {}
 
@@ -366,6 +397,17 @@ def _find(source: str) -> list[IndexVerdictViolation]:
 
 class TestGuardMetaCases:
     """Inline known-good/known-bad snippets, using real models and real indexes."""
+
+    def test_flags_an_aliased_row_builder_write(self):
+        source = (
+            "from src.services.tenant_provisioning import build_admin_user as build_user\n"
+            "def signup(session, setup, tenant_id, email):\n"
+            "    existing = session.scalars(select(User).filter_by(tenant_id=tenant_id, email=email)).first()\n"
+            "    if existing:\n"
+            "        return existing\n"
+            "    session.add(build_user(setup))\n"
+        )
+        assert [v.model for v in _find(source)] == ["User"]
 
     def test_flags_filter_by_precheck_then_write(self):
         source = (

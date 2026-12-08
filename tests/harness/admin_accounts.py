@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
+from decimal import Decimal
 from enum import StrEnum
 from typing import Any, NamedTuple
 from urllib.parse import urlencode
@@ -24,6 +25,7 @@ from sqlalchemy.orm import Session
 
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Account, MediaBuy, Product, Tenant
+from tests.harness._realize import e2e_unsupported, realize_e2e
 from tests.harness.admin_client import AdminClient, AdminResponse
 from tests.helpers.admin_session import admin_session_payload
 from tests.utils.database_helpers import bind_factories_to_session, create_tenant_with_timestamps
@@ -49,6 +51,19 @@ class AdminTransport(StrEnum):
 
     INTEGRATION = "admin_integration"  # Flask test_client, in-process
     E2E = "e2e_admin"  # requests.Session against the live stack
+
+
+#: Why the deployment's GAM OAuth client has no live-server realization. A configured GAM
+#: network does not supply one: its settings carry a service-account key.
+_NO_GAM_OAUTH_CLIENT_ON_E2E = e2e_unsupported(
+    "the live server has no GAM OAuth client and no refresh token for it: no setting carries "
+    "either, and googleads exchanges a refresh token at Google's fixed token endpoint, so no "
+    "stand-in can answer that exchange"
+)
+
+#: What Google answers the network lookup of a service-account key for a network that key
+#: cannot reach, as the stand-in network's keywords (``stub_gam_client``).
+_CONFIGURED_GAM_REFUSAL = {"network_fault": "AuthenticationError.NETWORK_NOT_FOUND"}
 
 
 class PendingApproval(NamedTuple):
@@ -115,13 +130,19 @@ class AdminAccountEnv:
         #: The in-process scripted model origin (:meth:`script_ai_connection_test`), once started.
         self._llm_origin: str | None = None
         #: What ``__exit__`` closes besides the client: the in-process origin and its variable,
-        #: and every deployment setting a Given patched onto this process's settings.
+        #: every deployment setting a Given patched onto this process's settings, and the
+        #: stand-in GAM network.
         self._in_process_cleanups = ExitStack()
 
     @property
     def mode(self) -> str:
         """Current transport mode: 'integration' or 'e2e'."""
         return self._mode
+
+    @property
+    def is_e2e(self) -> bool:
+        """Whether the routes run on the live server, which :func:`realize_e2e` setup branches on."""
+        return self._mode == "e2e"
 
     def __enter__(self) -> AdminAccountEnv:
         # Not a BaseTestEnv, so it keeps its own __enter__ — but it owes the same
@@ -369,11 +390,13 @@ class AdminAccountEnv:
             headers={"Content-Type": "application/json"},
         )
 
-    def detect_gam_network(self, tenant_id: str, refresh_token: str) -> AdminResponse:
-        """POST *refresh_token* to *tenant_id*'s GAM network detection, as the settings page does with fetch()."""
-        return self.client.request(
-            "post", f"/tenant/{tenant_id}/gam/detect-network", json={"refresh_token": refresh_token}
-        )
+    def detect_gam_network(self, tenant_id: str, refresh_token: str, network_code: str | None = None) -> AdminResponse:
+        """POST *refresh_token* to *tenant_id*'s GAM network detection, as the settings page does with fetch().
+
+        Given *network_code*, the request names the network the operator picked from several.
+        """
+        body = {"refresh_token": refresh_token} | ({"network_code": network_code} if network_code else {})
+        return self.client.request("post", f"/tenant/{tenant_id}/gam/detect-network", json=body)
 
     def post_adapter_update(self, tenant_id: str, body: dict[str, Any]) -> AdminResponse:
         """POST *body* to *tenant_id*'s adapter choice, as the settings page does with fetch()."""
@@ -607,6 +630,32 @@ class AdminAccountEnv:
             product = ProductFactory(tenant=tenant, product_id=product_id, **columns)
             PricingOptionFactory(product=product, pricing_model="cpm", currency="USD", is_fixed=True)
 
+    def seed_media_buy_package(
+        self, media_buy_id: str, package_id: str, *, budget: Decimal, created_budget: float
+    ) -> None:
+        """Store a draft buy *media_buy_id* of this tenant holding *package_id*, its budget updated since creation.
+
+        The package's ``budget`` column holds *budget*, the value ``update_media_buy`` writes, and its
+        ``package_config`` keeps *created_budget*, the budget the package was created with.
+        Draft, so the page asks no ad server for delivery.
+        """
+        from tests.factories import MediaBuyFactory, MediaPackageFactory, PrincipalFactory
+
+        with self._seeding() as (_, tenant):
+            buy = MediaBuyFactory(
+                tenant=tenant, principal=PrincipalFactory(tenant=tenant), media_buy_id=media_buy_id, status="draft"
+            )
+            MediaPackageFactory(
+                media_buy=buy,
+                package_id=package_id,
+                budget=budget,
+                package_config={"package_id": package_id, "budget": created_budget},
+            )
+
+    def get_media_buy_page(self, media_buy_id: str) -> AdminResponse:
+        """GET the operator's page for the buy *media_buy_id*."""
+        return self.client.request("get", f"/tenant/{self._tenant_id}/media-buy/{media_buy_id}")
+
     def catalog_first_publisher_leaderboard(self, tenant_id: str) -> None:
         """Both publishers of ``TWO_PUBLISHER_PROPERTIES`` authorize *tenant_id*, and the first catalogs a leaderboard."""
         from tests.factories.product import catalog_first_publisher_leaderboard
@@ -619,6 +668,7 @@ class AdminAccountEnv:
         *,
         tenant_id: str | None = None,
         service_account_email: str | None = None,
+        service_account_json: str | None = None,
         gam_auth_method: str = "oauth",
     ) -> None:
         """Leave *tenant_id* (this env's tenant by default) with the rows GAM onboarding writes.
@@ -626,6 +676,7 @@ class AdminAccountEnv:
         The service account email is stored if given; GAM onboarding stores none.
         *gam_auth_method* is how the tenant authenticates to GAM; ``"service_account"`` with
         no email names a service account whose key was never stored.
+        Given a service account key, the tenant authenticates to GAM with it instead.
         """
         from tests.utils.tenant_setup import onboard_gam
 
@@ -633,6 +684,28 @@ class AdminAccountEnv:
             config = onboard_gam(tenant, trafficker_id="bdd_trafficker")
             config.gam_service_account_email = service_account_email
             config.gam_auth_method = gam_auth_method
+            if service_account_json is not None:
+                config.gam_auth_method = "service_account"
+                config.gam_service_account_json = service_account_json
+
+    def _onboard_gam_with_configured_key(self, *, tenant_id: str) -> None:
+        """The configured network's key, on a tenant that keeps the network code GAM onboarding writes."""
+        from tests.harness.gam_network import configured_network
+
+        self.onboard_gam(tenant_id=tenant_id, service_account_json=configured_network().service_account_json)
+
+    @realize_e2e(_onboard_gam_with_configured_key)
+    def onboard_gam_with_service_account_key(self, *, tenant_id: str) -> None:
+        """:meth:`onboard_gam` for *tenant_id*, authenticating to GAM with a service account key.
+
+        In-process the key is a throwaway one: the stand-in network (:meth:`serve_gam_network`)
+        reads no key. On e2e it is the configured network's key
+        (``ToolingSettings.gam_suite_network``), so the live server calls Google with a key
+        Google accepts, for the tenant's network code, which that key cannot reach.
+        """
+        from tests.helpers.gam_credentials import service_account_json
+
+        self.onboard_gam(tenant_id=tenant_id, service_account_json=service_account_json())
 
     def seed_running_inventory_sync(self, sync_id: str, *, tenant_id: str | None = None, **columns: Any) -> None:
         """Store an inventory sync *sync_id* of *tenant_id* (this env's by default), still running.
@@ -1028,3 +1101,69 @@ class AdminAccountEnv:
                 patch.dict(os.environ, {"GOOGLE_GEMINI_BASE_URL": self._llm_origin})
             )
         return self._llm_origin
+
+    def _gam_refusal_of_configured_network(self, **network_answers: Any) -> None:
+        """Google itself gives the one refusal a tenant onboarded with the configured key gets.
+
+        The tenant's network code (``onboard_gam``'s) is no network the configured key can
+        reach, so Google refuses the network lookup with :data:`_CONFIGURED_GAM_REFUSAL`.
+        Any other answer has no realization here.
+        """
+        from tests.harness._realize import E2EUnsupportedSetup
+        from tests.harness.gam_network import configured_network
+
+        configured_network()
+        if network_answers != _CONFIGURED_GAM_REFUSAL:
+            raise E2EUnsupportedSetup(
+                f"the configured GAM network answers only {_CONFIGURED_GAM_REFUSAL!r} for the tenant's "
+                f"network code, not {network_answers!r}"
+            )
+
+    @realize_e2e(_gam_refusal_of_configured_network)
+    def serve_gam_network(self, **network_answers: Any) -> None:
+        """Every GAM client the admin app builds is one stand-in network, until ``__exit__``.
+
+        The stand-in is ``stub_gam_client``, patched where ``GamSellerMixin`` patches it;
+        *network_answers* are its keywords.
+        """
+        from unittest.mock import patch
+
+        from tests.harness.gam import GAM_CLIENT_PATCH
+        from tests.helpers.gam_client import stub_gam_client
+
+        client = stub_gam_client(**network_answers)
+        self._in_process_cleanups.enter_context(patch(GAM_CLIENT_PATCH["gam_client"], return_value=client))
+
+    # FIXME(#2755): realize the OAuth client on e2e from GAM_SUITE_OAUTH_* settings.
+    @realize_e2e(_NO_GAM_OAUTH_CLIENT_ON_E2E)
+    def serve_gam_oauth_client(self) -> None:
+        """The deployment has a GAM OAuth client, and Google accepts every refresh token for it, until ``__exit__``.
+
+        Patches the client id and secret onto this process's settings and stands in for
+        googleads' ``GoogleRefreshTokenClient``, so ``Refresh()`` calls nobody.
+        """
+        from unittest.mock import patch
+
+        from src.core.config import get_settings
+
+        gam_auth = get_settings().auth
+        for field, value in (
+            ("gam_oauth_client_id", "bdd-gam-oauth-client.apps.googleusercontent.com"),
+            ("gam_oauth_client_secret", "GOCSPX-bdd-gam-oauth-client-secret"),
+        ):
+            self._in_process_cleanups.enter_context(patch.object(gam_auth, field, value))
+        self._gam_refresh_token_client = self._in_process_cleanups.enter_context(
+            patch("googleads.oauth2.GoogleRefreshTokenClient")
+        )
+
+    @realize_e2e(_NO_GAM_OAUTH_CLIENT_ON_E2E)
+    def reject_gam_refresh_tokens(self) -> None:
+        """Google rejects every refresh token the stand-in OAuth client exchanges, as it does a mistyped or revoked one.
+
+        Follows :meth:`serve_gam_oauth_client`. ``Refresh()`` raises what google-auth raises
+        for that answer: ``RefreshError`` with Google's ``invalid_grant``.
+        """
+        from google.auth.exceptions import RefreshError
+
+        refresh = self._gam_refresh_token_client.return_value.Refresh
+        refresh.side_effect = RefreshError("invalid_grant: Token has been expired or revoked.")
