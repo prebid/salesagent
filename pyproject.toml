@@ -106,12 +106,14 @@ dev = [
     "ast-grep-cli==0.51.3",
     "factory-boy>=3.3.0",
     "mypy>=1.18.2",
-    "pytest>=9.0.3",  # GHSA-6w46-j5rx-g56g
+    # pytest-bdd 8.1.0 uses pytest fixture metadata removed in 9.2.
+    "pytest>=9.0.3,<9.2",  # GHSA-6w46-j5rx-g56g
     "pytest-asyncio>=1.1.0",
     "pytest-cov>=6.2.1",
     "pytest-mock>=3.14.1",
     "pytest-timeout>=2.3.1",
-    "ruff>=0.8.0",
+    # Keep the known-green 0.15.x formatter until its formatting changes are migrated.
+    "ruff>=0.8.0,<0.16",
     "jsonref>=1.1.0",
     "types-psycopg2>=2.9.21.20251012",
     "types-requests>=2.32.4.20250913",
