@@ -81,7 +81,7 @@ def create_account(tenant_id):
 
     if not name:
         flash("Account name is required.", "error")
-        return redirect(request.url)
+        return redirect(url_for("accounts.create_account", tenant_id=tenant_id))
 
     # Identity and row assembly BOTH belong to the repository: this form used to
     # mint its own account_id and hand-build the Account, so the admin surface
@@ -116,7 +116,7 @@ def create_account(tenant_id):
         # CODE_TABLE's buyer-facing CONFLICT sentence. Any other failure of the create is
         # the admin error handler's.
         flash(exc.operator_message, "error")
-        return redirect(request.url)
+        return redirect(url_for("accounts.create_account", tenant_id=tenant_id))
 
     flash(f"Account '{name}' created successfully.", "success")
     return redirect(url_for("accounts.list_accounts", tenant_id=tenant_id))
