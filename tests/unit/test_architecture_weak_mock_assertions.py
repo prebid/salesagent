@@ -178,7 +178,6 @@ class TestNoWeakMockAssertions:
 # assert_called_once_with() or explicitly kept if only call count matters.
 # FIXME(#1370): each entry below should be reviewed and upgraded
 BARE_ASSERTION_ALLOWLIST: set[tuple[str, str]] = {
-    ("tests/unit/test_auth_setup_mode.py", "test_disable_setup_mode_succeeds_when_sso_enabled"),
     ("tests/unit/test_creative_repository.py", "test_flushes_session"),
     ("tests/unit/test_creative_repository.py", "test_returns_list"),
     ("tests/unit/test_creative_repository.py", "test_returns_matching_assignments"),
