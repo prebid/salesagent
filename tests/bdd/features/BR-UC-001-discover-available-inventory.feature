@@ -650,29 +650,36 @@ Feature: BR-UC-001 Discover Available Inventory
 
   @T-UC-001-inv-003-2v @invariant @BR-RULE-003 @analysis-2026-03-09 @schema-v3.1 @implementation-only
   Scenario: BR-RULE-003 INV-2 violated - principal NOT in allowed list
-    Given a product has allowed_principal_ids ["buyer-456"]
-    And the Buyer is authenticated as principal "buyer-123"
-    When the Buyer Agent sends a get_products request
-    Then the product should NOT be visible in results (silently filtered)
+    Given the Buyer is authenticated with a valid principal_id
+    And the catalog also contains a product restricted to an authenticated buyer
+    When the Buyer Agent sends a valid get_products request
+    Then the discovery result should be products prod_a_banner
     # INV-2 violated: principal is NOT in allow-list (no error, product just hidden)
+    # LOCAL CORRECTION (mirror upstream in adcp-req): the restricted product names another
+    # principal of the tenant, and the result is graded as the products[] the buyer receives
+    # (the restricted one absent, no error). The literal principal ids had no seeded principal.
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-003-3 @invariant @BR-RULE-003 @analysis-2026-03-09 @schema-v3.1 @implementation-only
   Scenario: BR-RULE-003 INV-3 holds - no allowed_principal_ids restriction
-    Given a product has allowed_principal_ids as null
-    When the Buyer Agent sends a get_products request
-    Then the product should be visible to all principals
+    Given the Buyer is authenticated with a valid principal_id
+    And the catalog also contains a product with allowed_principal_ids null
+    When the Buyer Agent sends a valid get_products request
+    Then the discovery result should be products prod_a_banner, prod_b_video
+    # LOCAL CORRECTION (mirror upstream in adcp-req): graded as the products[] a buyer receives.
     # INV-3 holds: no restriction, visible to all
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-003-4v @invariant @BR-RULE-003 @analysis-2026-03-09 @schema-v3.1 @implementation-only
   Scenario: BR-RULE-003 INV-4 violated - anonymous request with restricted product
-    Given a product has allowed_principal_ids ["buyer-123"]
-    And the Buyer has no authentication credentials
+    Given the Buyer has no authentication credentials
     And the tenant brand_manifest_policy is "public"
-    When the Buyer Agent sends a get_products request
-    Then the product should NOT be visible in results (silently filtered)
+    And the catalog also contains a product restricted to an authenticated buyer
+    When the Buyer Agent sends a valid get_products request
+    Then the discovery result should be products prod_a_banner
     # INV-4 violated: anonymous request and product has allowed_principal_ids (no error, product just hidden)
+    # LOCAL CORRECTION (mirror upstream in adcp-req): graded as the products[] a buyer receives.
+    # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/get_products.mdx section="Authentication Behavior"
 
   @T-UC-001-inv-004 @invariant @BR-RULE-004 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-004 INV-1 holds - anonymous request, pricing suppressed
@@ -1057,24 +1064,30 @@ Feature: BR-UC-001 Discover Available Inventory
 
   @T-UC-001-partition-principal @partition @allowed_principal_ids @analysis-2026-03-09 @schema-v3.1 @implementation-only
   Scenario Outline: allowed_principal_ids partition validation - <partition>
-    Given a product with allowed_principal_ids configuration
-    When the Buyer Agent sends a get_products request under <partition> conditions
-    Then the product visibility should be <outcome>
+    Given the Buyer <authentication>
+    And the tenant brand_manifest_policy is "public"
+    And the catalog also contains a product <restriction>
+    When the Buyer Agent sends a valid get_products request
+    Then the discovery result should be <outcome>
+    # LOCAL CORRECTION (mirror upstream in adcp-req): each row declares the caller and the
+    # second product's restriction, and grades the products[] the buyer receives. The
+    # Background's product carries no restriction, so it is in every row.
+    # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/get_products.mdx section="Authentication Behavior"
     # ----------------------------------------------------------
     # anonymous_pricing partitions
     # ----------------------------------------------------------
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Valid partitions
-      | partition             | outcome              |
-      | unrestricted_null     | visible to all       |
-      | unrestricted_empty    | visible to all       |
-      | principal_in_list     | visible to caller    |
+      | partition             | authentication                             | restriction                              | outcome                              |
+      | unrestricted_null     | has no authentication credentials          | with allowed_principal_ids null          | products prod_a_banner, prod_b_video |
+      | unrestricted_empty    | has no authentication credentials          | with an empty allowed_principal_ids list | products prod_a_banner, prod_b_video |
+      | principal_in_list     | is authenticated with a valid principal_id | restricted to the Buyer                  | products prod_a_banner, prod_b_video |
 
     Examples: Invalid partitions
-      | partition               | outcome                |
-      | principal_not_in_list   | product suppressed     |
-      | anonymous_restricted    | product suppressed     |
+      | partition               | authentication                             | restriction                          | outcome                |
+      | principal_not_in_list   | is authenticated with a valid principal_id | restricted to an authenticated buyer | products prod_a_banner |
+      | anonymous_restricted    | has no authentication credentials          | restricted to an authenticated buyer | products prod_a_banner |
 
   @T-UC-001-partition-anon-pricing @partition @anonymous_pricing @analysis-2026-03-09 @schema-v3.1
   Scenario Outline: anonymous_pricing partition validation - <partition>
@@ -1411,21 +1424,26 @@ Feature: BR-UC-001 Discover Available Inventory
 
   @T-UC-001-boundary-principal @boundary @allowed_principal_ids @analysis-2026-03-09 @schema-v3.1 @implementation-only
   Scenario Outline: allowed_principal_ids boundary validation - <boundary_point>
-    Given a product with specific allowed_principal_ids configuration
-    When the Buyer Agent sends a get_products request at boundary <boundary_point>
-    Then the visibility result should be <outcome>
+    Given the Buyer <authentication>
+    And the tenant brand_manifest_policy is "public"
+    And the catalog also contains a product <restriction>
+    When the Buyer Agent sends a valid get_products request
+    Then the discovery result should be <outcome>
+    # LOCAL CORRECTION (mirror upstream in adcp-req): as in the partition outline, "valid" and
+    # "invalid" become the products[] the buyer receives.
+    # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/get_products.mdx section="Authentication Behavior"
     # ----------------------------------------------------------
     # anonymous_pricing boundaries
     # ----------------------------------------------------------
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Boundary values
-      | boundary_point                     | outcome   |
-      | allowed_principal_ids null         | valid     |
-      | allowed_principal_ids empty array  | valid     |
-      | principal in allow-list            | valid     |
-      | principal not in allow-list        | invalid   |
-      | anonymous + restricted product     | invalid   |
+      | boundary_point                     | authentication                             | restriction                              | outcome                              |
+      | allowed_principal_ids null         | is authenticated with a valid principal_id | with allowed_principal_ids null          | products prod_a_banner, prod_b_video |
+      | allowed_principal_ids empty array  | is authenticated with a valid principal_id | with an empty allowed_principal_ids list | products prod_a_banner, prod_b_video |
+      | principal in allow-list            | is authenticated with a valid principal_id | restricted to the Buyer                  | products prod_a_banner, prod_b_video |
+      | principal not in allow-list        | is authenticated with a valid principal_id | restricted to an authenticated buyer     | products prod_a_banner                |
+      | anonymous + restricted product     | has no authentication credentials          | restricted to an authenticated buyer     | products prod_a_banner                |
 
   @T-UC-001-boundary-anon-pricing @boundary @anonymous_pricing @analysis-2026-03-09 @schema-v3.1
   Scenario Outline: anonymous_pricing boundary validation - <boundary_point>
