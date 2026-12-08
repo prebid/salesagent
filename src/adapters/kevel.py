@@ -525,6 +525,7 @@ class Kevel(LegacyAdServerAdapter[NoProductConfig]):
         *,
         packages: Sequence[StoredPackage],
         already_approved: bool = False,
+        expected_goal_units: int | None = None,
     ) -> AdapterUpdateResult:
         """Updates a media buy in Kevel using standardized actions."""
 

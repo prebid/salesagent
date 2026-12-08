@@ -471,6 +471,7 @@ class TritonDigital(LegacyAdServerAdapter[NoProductConfig]):
         *,
         packages: Sequence[StoredPackage],
         already_approved: bool = False,
+        expected_goal_units: int | None = None,
     ) -> AdapterUpdateResult:
         """Updates a media buy in Triton Digital using standardized actions."""
         self.log(f"TritonDigital.update_media_buy for {media_buy_id} with action {action}")

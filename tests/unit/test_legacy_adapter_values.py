@@ -4,10 +4,19 @@ from decimal import Decimal
 
 import pytest
 
-from src.adapters.base import LegacyCreativePlan, LegacyPlan, _legacy_packages, _legacy_pricing_info
-from src.core.adapter_types import AssignmentToTraffic, Placement, Plan
+from src.adapters.base import (
+    AdapterCreateResult,
+    LegacyAdServerAdapter,
+    LegacyCreativePlan,
+    LegacyPlan,
+    _legacy_packages,
+    _legacy_pricing_info,
+)
+from src.core.adapter_types import AssignmentToTraffic, NoProductConfig, Placement, Plan
+from src.core.exceptions import AdCPAdapterError
 from src.core.format_resolver import package_format_snapshot
 from src.core.traffic_carrier import CreativeToTraffic, Html5BundleRepresentation
+from tests.factories import PrincipalFactory
 from tests.factories.adapter import BuyToPlaceFactory, PackageToPlaceFactory
 from tests.factories.format import FormatIdFactory
 
@@ -78,3 +87,31 @@ def test_legacy_plan_approval_binds_bundle_bytes_and_upload_intent(for_creatives
     original = plan(b"original")
     assert original.content_hash != plan(b"revised").content_hash
     assert original.content_hash != plan(b"original", requires_upload=False).content_hash
+
+
+class _ResultAdapter(LegacyAdServerAdapter[NoProductConfig]):
+    """An old adapter extension returning its validated result through the real bridge."""
+
+    adapter_name = "mock"
+    result: AdapterCreateResult
+
+    def create_media_buy(self, *args, **kwargs) -> AdapterCreateResult:
+        return self.result
+
+
+@pytest.mark.parametrize("line_id", ["0", None, ""], ids=["zero-string", "order-only", "empty-string-refused"])
+def test_legacy_result_preserves_present_ids_and_refuses_present_empty_id(line_id) -> None:
+    buy = BuyToPlaceFactory.build()
+    identity = PrincipalFactory.make_identity()
+    adapter = _ResultAdapter(config={}, principal=identity.principal, tenant_id=identity.tenant_id)
+    mapping = {buy.packages[0].package_id: line_id} if line_id is not None else {}
+    adapter.result = adapter._build_create_success("order-a", _legacy_packages(buy), platform_line_item_ids=mapping)
+    assert adapter.result.platform_line_item_ids == mapping
+    plan = LegacyPlan(buy=buy)
+    if line_id == "":
+        with pytest.raises(AdCPAdapterError):
+            adapter.execute(plan)
+    else:
+        assert adapter.execute(plan).line_items == {
+            buy.packages[0].package_id: (line_id,) if line_id is not None else (),
+        }

@@ -57,17 +57,27 @@ def _bound(statement: Mapping[str, Any]) -> dict[str, str]:
     return {v["key"]: str(v["value"]["value"]) for v in statement.get("values") or []}
 
 
-def _update_held(held: list[SoapObject], objects: list[Any], *, readonly: tuple[str, ...] = ()) -> list[SoapObject]:
-    """GAM's ``update*``: each sent object replaces the one *held* under its ``id``, except its *readonly* fields.
+def _update_held(
+    held: list[SoapObject],
+    objects: list[Any],
+    *,
+    readonly: tuple[str, ...] = (),
+    key_fields: tuple[str, ...] = ("id",),
+) -> list[SoapObject]:
+    """GAM's ``update*`` replaces the held identity (``id`` by default), keeping readonly fields.
 
     A *readonly* field keeps the value the network holds, or stays absent, whatever was sent.
 
-    An id the network does not hold raises ``gam_fault``. Each answer is a copy.
+    An identity the network does not hold raises ``gam_fault``. Each answer is a copy.
     """
-    by_id = {str(item["id"]): item for item in held}
+
+    def identity(item: Mapping[str, Any]) -> tuple[str, ...]:
+        return tuple(str(item[field]) for field in key_fields)
+
+    by_id = {identity(item): item for item in held}
     answered = []
     for obj in objects:
-        item = by_id.get(str(obj["id"]))
+        item = by_id.get(identity(obj))
         if item is None:
             raise gam_fault("CommonError.NOT_FOUND")
         kept = {key: item[key] for key in readonly if key in item}
@@ -232,7 +242,10 @@ def stub_gam_client(
       ``creativeId``; an association it has not acted on carries no status, which GAM reads as
       ACTIVE at creation. Ceiling: it reads the one bind variable and no other PQL.
     * ``LineItemCreativeAssociationService.getLineItemCreativeAssociationsByStatement``
-      answers the associations the network created, read at call time.
+      answers copies of the associations the network created, read at call time.
+    * ``LineItemCreativeAssociationService.updateLineItemCreativeAssociations`` replaces
+      the association keyed by ``(creativeId, lineItemId)`` while retaining readonly
+      ``status`` and ``stats``. Serving changes still require the action above.
 
     Ceilings:
 
@@ -362,10 +375,18 @@ def stub_gam_client(
             association["status"] = _serving[action["xsi_type"]]
         return SoapObject(numChanges=len(held))
 
+    services[lica].updateLineItemCreativeAssociations = MagicMock(
+        side_effect=lambda objects, *_a, **_k: _update_held(
+            created.setdefault((lica, "createLineItemCreativeAssociations"), []),
+            objects,
+            readonly=("status", "stats"),
+            key_fields=("creativeId", "lineItemId"),
+        )
+    )
     services[lica].performLineItemCreativeAssociationAction = MagicMock(side_effect=_association_action)
     services[lica].getLineItemCreativeAssociationsByStatement = MagicMock(
         side_effect=lambda *_args: SoapObject(
-            results=list(created.get((lica, "createLineItemCreativeAssociations"), []))
+            results=[SoapObject(item) for item in created.get((lica, "createLineItemCreativeAssociations"), [])]
         )
     )
 

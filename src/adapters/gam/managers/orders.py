@@ -1099,21 +1099,36 @@ class GAMOrdersManager:
         return current if current is not None else default
 
     def update_line_item_budget(
-        self, line_item_id: str, new_budget: float, pricing_model: str, currency: str = "USD", max_retries: int = 5
+        self,
+        line_item_id: str,
+        new_budget: float,
+        pricing_model: str,
+        currency: str = "USD",
+        max_retries: int = 5,
+        *,
+        expected_goal_units: int | None = None,
     ) -> bool:
-        """Update line item budget in GAM by modifying costPerUnit and primaryGoal.
+        """Update a quantity-priced line item's goal from its budget.
 
         Args:
             line_item_id: GAM line item ID
             new_budget: New budget amount
-            pricing_model: Pricing model (cpm, cpc, vcpm, flat_rate)
+            pricing_model: Pricing model; flat-rate budget changes are unsupported.
             currency: Currency code (default: USD)
             max_retries: Maximum number of retries for NO_FORECAST_YET errors (default: 5)
+            expected_goal_units: Core's declared quantity, when supplied by the final bridge.
 
         Returns:
             True if update successful, False otherwise
         """
         import time
+
+        # This old carrier has no period/price terms for repricing a flat fee.
+        # Keeping the existing goal and rate would not apply the requested budget.
+        if pricing_model == "flat_rate":
+            raise AdCPCapabilityNotSupportedError(
+                field="budget", details=CapabilityRefusalDetails(capability="flat_rate_budget_update")
+            )
 
         for attempt in range(max_retries):
             try:
@@ -1152,12 +1167,14 @@ class GAMOrdersManager:
                 elif pricing_model == "cpc":
                     # CPC: budget = rate * clicks → clicks = budget / rate
                     new_goal_units = int(new_budget / current_cost_per_unit)
-                elif pricing_model == "flat_rate":
-                    # FLAT_RATE: Keep existing goal units (100% for sponsorship)
-                    new_goal_units = self._safe_get_nested(line_item, "primaryGoal", "units", default=100)
                 else:
                     logger.error(f"Unsupported pricing model for budget update: {pricing_model}")
                     return False
+
+                # A changed backend price cannot silently alter an approved goal.
+                # Preserve the old budget-only path when no quantity was supplied.
+                if expected_goal_units is not None and new_goal_units != expected_goal_units:
+                    raise AdCPConfigurationError(field="budget")
 
                 # Update line item (works for both dict and object)
                 if isinstance(line_item, dict):
@@ -1178,6 +1195,8 @@ class GAMOrdersManager:
                     logger.error(f"Failed to update line item {line_item_id} - GAM API returned no results")
                     return False
 
+            except AdCPSalesAgentError:
+                raise
             except Exception as e:
                 error_str = str(e)
                 # Check if this is a NO_FORECAST_YET error

@@ -760,6 +760,7 @@ class AdServerAdapter[ProductConfigT: ProductConfig](ABC):
         *,
         packages: Sequence[StoredPackage],
         already_approved: bool = False,
+        expected_goal_units: int | None = None,
     ) -> AdapterUpdateResult:
         """Updates a media buy with a specific action.
 
@@ -769,6 +770,8 @@ class AdServerAdapter[ProductConfigT: ProductConfig](ABC):
         ``budget`` and ``paused``) once the ad server accepts; an adapter changes only the
         ad server.
 
+        ``expected_goal_units`` carries core's declared quantity; the legacy GAM
+        budget writer checks its same-read calculation before mutating the goal.
         Failures are raised as AdCPSalesAgentError subclasses, never returned.
         """
         self._unsupported_legacy()
@@ -1077,8 +1080,8 @@ class LegacyAdServerAdapter[P: ProductConfig](AdServerAdapter[P]):
             advertiser_id=buy.advertiser_id,
             order_id=result.media_buy_id,
             line_items={
-                package.package_id: (str(line_id),)
-                if (line_id := result.platform_line_item_ids.get(package.package_id))
+                package.package_id: (str(_legacy_created_id(result.platform_line_item_ids, package.package_id)),)
+                if package.package_id in result.platform_line_item_ids
                 else ()
                 for package in buy.packages
             },
@@ -1170,6 +1173,7 @@ class LegacyAdServerAdapter[P: ProductConfig](AdServerAdapter[P]):
             datetime.now(UTC),
             packages=_legacy_stored_packages(placed),
             already_approved=True,
+            expected_goal_units=change.volume,
         )
 
     def _legacy_change_goal(self, placed: LegacyPlacement, change: Budget) -> None:

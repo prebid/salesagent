@@ -16,7 +16,7 @@ import logging
 import uuid
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from functools import cached_property
+from functools import cached_property, partial
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, cast
 
 from src.adapters.connection_config import ConnectionConfigView, ConnectionReadiness
@@ -1339,6 +1339,7 @@ class GoogleAdManager(LegacyAdServerAdapter[NoProductConfig]):
         *,
         packages: Sequence[StoredPackage],
         already_approved: bool = False,
+        expected_goal_units: int | None = None,
     ) -> AdapterUpdateResult:
         """Update a media buy in GAM.
 
@@ -1413,7 +1414,10 @@ class GoogleAdManager(LegacyAdServerAdapter[NoProductConfig]):
 
             # Sync budget change to GAM line item
             self.log(f"[GAM] Syncing budget change to GAM line item {platform_line_item_id}")
-            success = self.orders_manager.update_line_item_budget(
+            update_budget = self.orders_manager.update_line_item_budget
+            if expected_goal_units is not None:
+                update_budget = partial(update_budget, expected_goal_units=expected_goal_units)
+            success = update_budget(
                 line_item_id=platform_line_item_id,
                 new_budget=float(budget),
                 pricing_model=stored.pricing_model,

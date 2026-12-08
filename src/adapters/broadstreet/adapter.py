@@ -613,6 +613,7 @@ class BroadstreetAdapter(LegacyAdServerAdapter[NoProductConfig]):
         *,
         packages: Sequence[StoredPackage],
         already_approved: bool = False,
+        expected_goal_units: int | None = None,
     ) -> AdapterUpdateResult:
         """Update a media buy with a specific action.
 

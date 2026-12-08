@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Any
 
 from src.core.errors.details import ErrorProblem
-from src.core.exceptions import AdCPSalesAgentError, problems_refusal
+from src.core.exceptions import AdCPAdapterError, AdCPSalesAgentError, problems_refusal
 from src.core.schemas import AssetStatus
 from src.core.traffic_carrier import AdapterCreativeAsset, PackageAssignmentDict, creative_requires_upload
 
@@ -141,15 +141,15 @@ class GAMCreativesManager:
                 concept_source="gam_order",
             )
 
-        # Creative placeholders of the order's line items, keyed by line item id
+        # Read each line item's placeholders and rotation once from the same order.
         try:
-            creative_placeholders = self._get_line_item_placeholders(media_buy_id, line_item_service)
+            creative_placeholders, manual_line_items = self._get_line_item_inputs(media_buy_id, line_item_service)
         except Exception as fault:
             raise map_gam_exception(fault) from fault
 
         # Check if any creatives have non-default weights
         # If so, update affected line items to use MANUAL rotation
-        self._update_line_items_for_weighted_creatives(assets, line_item_service)
+        manual_line_items.update(self._update_line_items_for_weighted_creatives(assets, line_item_service))
 
         for asset in assets:
             try:
@@ -191,13 +191,14 @@ class GAMCreativesManager:
                     placement_targeting_map,
                     # A creative GAM held before this push may have been created at another
                     # package's size, so every association states its own.
+                    manual_line_items=manual_line_items,
                     lica_sizes=self._lica_sizes_by_line_item(
                         plans, None if asset.get("platform_creative_id") else plan.creative["size"]
                     ),
                 )
-                # Content that changed was held from serving while it was under review
-                # (``set_creative_serving``); its approval is what this push carries.
-                if asset.get("platform_creative_outdated"):
+                # Every approved reused creative must serve, even when its content
+                # is unchanged and its existing associations were held previously.
+                if asset.get("platform_creative_id"):
                     self.set_creative_serving(str(gam_creative_id), serving=True)
 
                 created_asset_statuses.append(_approved(asset["creative_id"], str(gam_creative_id)))
@@ -315,15 +316,15 @@ class GAMCreativesManager:
         lica_service.performLineItemCreativeAssociationAction({"xsi_type": action}, statement.ToStatement())
         logger.info(f"{action} for GAM creative {gam_creative_id}")
 
-    def _get_line_item_placeholders(self, media_buy_id: str, line_item_service) -> dict[str, list]:
-        """The creative placeholders of each line item in an order, keyed by line item id.
+    def _get_line_item_inputs(self, media_buy_id: str, line_item_service) -> tuple[dict[str, list], set[str]]:
+        """The order's creative placeholders and MANUAL line-item IDs from one read.
 
         Args:
             media_buy_id: GAM order ID
             line_item_service: GAM LineItemService
 
         Returns:
-            ``{line_item_id: creativePlaceholders}``
+            ``({line_item_id: creativePlaceholders}, manual_line_item_ids)``
         """
         statement = (
             self.client_manager.get_statement_builder()
@@ -333,11 +334,14 @@ class GAMCreativesManager:
         response = line_item_service.getLineItemsByStatement(statement.ToStatement())
         # GAM API returns a LineItemPage object (Zeep SOAP), not a dict
         line_items = getattr(response, "results", [])
-        return {str(item["id"]): getattr(item, "creativePlaceholders", []) for item in line_items}
+        return (
+            {str(item["id"]): getattr(item, "creativePlaceholders", []) for item in line_items},
+            {str(item["id"]) for item in line_items if getattr(item, "creativeRotationType", None) == "MANUAL"},
+        )
 
     def _update_line_items_for_weighted_creatives(
         self, assets: Sequence[AdapterCreativeAsset], line_item_service
-    ) -> None:
+    ) -> set[str]:
         """Update line items to use MANUAL rotation if creatives have non-default weights.
 
         The spec supports creative rotation weights. When weights differ from the default (100),
@@ -364,12 +368,11 @@ class GAMCreativesManager:
                 logger.info(f"Line item {line_item_id} has non-default weights {weights} - will use MANUAL rotation")
 
         if not line_items_needing_manual:
-            logger.info("All creatives have default weights - keeping EVEN rotation")
-            return
+            logger.info("All creatives have default weights - keeping existing rotation")
+            return set()
 
         if not line_item_service:
-            logger.warning("No line item service available - cannot update rotation type")
-            return
+            raise AdCPAdapterError()
 
         # Fetch and update line items
         for line_item_id in line_items_needing_manual:
@@ -384,8 +387,7 @@ class GAMCreativesManager:
                 line_items = getattr(response, "results", [])
 
                 if not line_items:
-                    logger.warning(f"Line item {line_item_id} not found for rotation update")
-                    continue
+                    raise AdCPAdapterError()
 
                 line_item = line_items[0]
                 # GAM Zeep objects support dict-style access for both read and write
@@ -399,10 +401,11 @@ class GAMCreativesManager:
                 else:
                     logger.info(f"Line item {line_item_id} already uses MANUAL rotation")
 
-            except Exception as e:
-                # Log full traceback for debugging, but don't fail the whole operation
-                # Weights will still be set on LICAs even if rotation type update fails
-                logger.error(f"Failed to update rotation type for line item {line_item_id}: {e}", exc_info=True)
+            except AdCPSalesAgentError:
+                raise
+            except Exception as fault:
+                raise map_gam_exception(fault) from fault
+        return set(line_items_needing_manual)
 
     def _associate_creative_with_line_items(
         self,
@@ -411,8 +414,9 @@ class GAMCreativesManager:
         lica_service,
         placement_targeting_map: dict[str, str] | None = None,
         lica_sizes: dict[str, list[dict[str, int]]] | None = None,
+        manual_line_items: set[str] | None = None,
     ) -> None:
-        """Associate creative with those of its assigned line items it is not on yet.
+        """Create missing associations and apply declared weights to existing ones.
 
         Supports creative rotation weights. When weights differ from the default (100),
         the weight is passed to GAM's manualCreativeRotationWeight field for MANUAL rotation.
@@ -427,6 +431,7 @@ class GAMCreativesManager:
             lica_service: GAM LICA service
             placement_targeting_map: Optional map of placement_id → targeting_name for
                 creative-level targeting. Built from product impl_config.placement_targeting.
+            manual_line_items: IDs whose actual rotation is MANUAL, including successful switches.
             lica_sizes: Optional line item id → the association's ``sizes``, which
                 "Overrides the value set for Creative.size" (Ad Manager API v202602). A line
                 item with none states none.
@@ -438,7 +443,7 @@ class GAMCreativesManager:
         # (500). An association past it is not seen, its create is sent again, and the asset
         # comes back failed; a creative on more line items than that needs paging. An
         # inactive association counts as held.
-        held: set[tuple[str, str]] = set()
+        held: dict[tuple[str, str], Any] = {}
         if asset.get("platform_creative_id"):
             statement = (
                 self.client_manager.get_statement_builder()
@@ -446,11 +451,15 @@ class GAMCreativesManager:
                 .WithBindVariable("creativeId", int(gam_creative_id))
             )
             page = lica_service.getLineItemCreativeAssociationsByStatement(statement.ToStatement())
-            held = {(str(a["creativeId"]), str(a["lineItemId"])) for a in getattr(page, "results", None) or []}
+            held = {(str(a["creativeId"]), str(a["lineItemId"])): a for a in getattr(page, "results", None) or []}
 
         for line_item_id, weight in _line_item_weights(asset.get("package_assignments", [])):
+            manual_weight = weight != 100 or line_item_id in (manual_line_items or ())
             if (str(gam_creative_id), line_item_id) in held:
-                logger.info(f"Creative {gam_creative_id} is already on line item {line_item_id}")
+                if manual_weight:
+                    existing_association = held[(str(gam_creative_id), line_item_id)]
+                    existing_association["manualCreativeRotationWeight"] = weight
+                    lica_service.updateLineItemCreativeAssociations([existing_association])
                 continue
 
             targeting_name, first_placement_id = _placement_targeting_name(asset, placement_targeting_map)
@@ -463,9 +472,9 @@ class GAMCreativesManager:
             if sizes := (lica_sizes or {}).get(line_item_id):
                 association["sizes"] = sizes
 
-            # Add weight for manual rotation if not default
-            # GAM uses manualCreativeRotationWeight for MANUAL rotation type
-            if weight != 100:
+            # A MANUAL line needs even the carrier's default100 stated explicitly:
+            # the SOAP field's omitted default is10 (Ad Manager API v202602).
+            if manual_weight:
                 association["manualCreativeRotationWeight"] = weight
                 logger.info(f"Setting creative weight to {weight} for LICA")
 

@@ -152,6 +152,11 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
         "cancel": "_legacy_core_change",
     }
 
+    def _legacy_require_identity(self, advertiser_id: str) -> None:
+        # Simulation trusts the caller's scoped account reference; no vendor
+        # advertiser is targeted. The principal mapping is only an audit label.
+        return None
+
     def _legacy_set_serving(self, platform_creative_id: str, *, serving: bool) -> None:
         # The mock has no separate association state: core's hold/clear state is authoritative.
         return None
@@ -1132,7 +1137,7 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
     @staticmethod
     def _approved_creative_status(asset: AdapterCreativeAsset) -> AssetStatus:
         # This uploader owns the simulated vendor object and its ID, including reuse.
-        identifier = asset["platform_creative_id"] or f"mock_creative_{uuid4().hex}"
+        identifier = asset.get("platform_creative_id") or f"mock_creative_{uuid4().hex}"
         asset["platform_creative_id"] = identifier
         return AssetStatus(creative_id=asset["creative_id"], platform_creative_id=identifier, status="approved")
 
@@ -1488,6 +1493,7 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
         *,
         packages: Sequence[StoredPackage],
         already_approved: bool = False,
+        expected_goal_units: int | None = None,
     ) -> AdapterUpdateResult:
         """Apply the update in the simulated ad server and report the package it changed.
 
