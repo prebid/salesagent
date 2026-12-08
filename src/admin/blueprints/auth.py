@@ -440,23 +440,27 @@ def tenant_google_auth(tenant_id):
     return response
 
 
-def _back_to_login(message: str, tenant_context: str | None) -> Response:
-    """Flash *message* and return to the login page the Google flow started from.
+def _login_url(tenant_context: str | None) -> str:
+    """The login page the Google flow started from.
 
     A flow started from a tenant's login goes back to that tenant's login, so the operator
     does not bounce through the global one; ``logged_out=1`` stops the page from sending
     them straight back to the provider.
     """
-    flash(message, "error")
     if tenant_context:
-        return redirect(url_for("auth.tenant_login", tenant_id=tenant_context, logged_out=1))
-    return redirect(url_for("auth.login", logged_out=1))
+        return url_for("auth.tenant_login", tenant_id=tenant_context, logged_out=1)
+    return url_for("auth.login", logged_out=1)
+
+
+def _back_to_login(message: str, tenant_context: str | None) -> Response:
+    """Flash *message* and return to :func:`_login_url`."""
+    flash(message, "error")
+    return redirect(_login_url(tenant_context))
 
 
 @auth_bp.route("/auth/google/callback")
 def google_callback():
     """Handle Google OAuth callback - simplified version."""
-    set_error_page_back_url(url_for("auth.login"))
     # Argument names only: the values include the authorization code and state.
     logger.debug("google_callback hit, args=%s", sorted(request.args))
 
@@ -468,6 +472,7 @@ def google_callback():
 
     # Get tenant context from session (stored during OAuth initiation)
     tenant_context = session.get("oauth_tenant_context")
+    set_error_page_back_url(_login_url(tenant_context))
 
     logger.info("Attempting OAuth token exchange...")
     try:

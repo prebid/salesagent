@@ -205,3 +205,132 @@ def test_gam_callback_error_page_links_back_to_tenant_settings(
     assert f'<a href="{script_root}/tenant/{tenant_id}/settings" class="btn btn-primary">' in response.get_data(
         as_text=True
     )
+
+
+#: What the local stand-in for a token endpoint answers: a page, not the JSON object
+#: Authlib parses, so the exchange fails in a way no callback expects.
+NOT_A_TOKEN_RESPONSE = b"<html>not a token response</html>"
+
+
+def error_page_back_link(response, script_root: str, path: str) -> bool:
+    return f'<a href="{script_root}{path}" class="btn btn-primary">' in response.get_data(as_text=True)
+
+
+def trust_local_origin_from_authlib(monkeypatch) -> None:
+    """Let Authlib's ``requests`` session verify the local TLS origin; it reads its own CA variable."""
+    from tests.helpers.tls_material import load_gen_test_tls
+
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(load_gen_test_tls().COMBINED_CERT))
+
+
+@pytest.mark.requires_db
+@pytest.mark.parametrize("script_root", ["", "/admin"])
+def test_google_callback_error_page_links_back_to_the_tenant_login(
+    admin_env, local_origin_tls, monkeypatch, script_root
+):
+    """A sign-in started from a tenant's login keeps that tenant, and does not send the operator back to Google."""
+    from urllib.parse import parse_qs, urlsplit
+
+    from authlib.integrations.flask_client import OAuth
+
+    _, client, tenant = admin_env
+    tenant_id = tenant.tenant_id
+    # The deployment's own sign-in client, as init_oauth registers it, with Google's token
+    # endpoint at the local origin. Registering writes app.extensions: give it a copy.
+    monkeypatch.setattr(client.application, "extensions", dict(client.application.extensions))
+    oauth = OAuth(client.application)
+    oauth.register(
+        name="google",
+        overwrite=True,
+        client_id="deployment-client.apps.googleusercontent.com",
+        client_secret="deployment-client-secret",
+        authorize_url="https://accounts.google.com/o/oauth2/v2/auth",
+        access_token_url=f"{local_origin_tls.base_url}/token",
+        client_kwargs={"scope": "openid email profile"},
+    )
+    monkeypatch.setattr(client.application, "oauth", oauth, raising=False)
+    trust_local_origin_from_authlib(monkeypatch)
+    local_origin_tls.respond_with(200, body=NOT_A_TOKEN_RESPONSE, content_type="text/html")
+    with client.session_transaction() as session:
+        session.clear()
+
+    started = client.get(f"/tenant/{tenant_id}/auth/google", environ_overrides={"SCRIPT_NAME": script_root})
+    assert started.status_code == 302
+    location = urlsplit(started.headers["Location"])
+    assert location.netloc == "accounts.google.com", location.geturl()
+    response = client.get(
+        "/auth/google/callback",
+        query_string={"code": "4/authorization-code", "state": parse_qs(location.query)["state"][0]},
+        headers=BROWSER_PAGE_HEADERS,
+        environ_overrides={"SCRIPT_NAME": script_root},
+    )
+
+    assert local_origin_tls.hits == 1
+    assert response.status_code == 500
+    assert error_page_back_link(response, script_root, f"/tenant/{tenant_id}/login?logged_out=1")
+
+
+def start_tenant_sso(client, tenant, local_origin_tls, script_root: str, *, is_test: bool) -> str:
+    """Start the tenant's SSO test (as its admin) or sign-in; return the ``state`` sent to the provider.
+
+    The provider is the local origin: its discovery document names it as the token
+    endpoint, and the token exchange gets a page back.
+    """
+    import json
+    from urllib.parse import parse_qs, urlsplit
+
+    from tests.factories import TenantAuthConfigFactory, UserFactory
+    from tests.helpers.local_http_origin import responds
+
+    TenantAuthConfigFactory(
+        tenant=tenant,
+        oidc_enabled=True,
+        oidc_discovery_url=f"{local_origin_tls.base_url}/.well-known/openid-configuration",
+    )
+    discovery = json.dumps(
+        {
+            "issuer": local_origin_tls.base_url,
+            "authorization_endpoint": "https://idp.example/authorize",
+            "token_endpoint": f"{local_origin_tls.base_url}/token",
+        }
+    ).encode()
+    # The start and the callback each build a client that reads discovery once; then the exchange.
+    local_origin_tls.respond_in_sequence(
+        [responds(200, body=discovery), responds(200, body=discovery), responds(200, body=NOT_A_TOKEN_RESPONSE)]
+    )
+    with client.session_transaction() as session:
+        session.clear()
+    if is_test:
+        log_in(client, UserFactory(tenant=tenant, role="admin"))
+        started = client.post(f"/auth/oidc/test/{tenant.tenant_id}", environ_overrides={"SCRIPT_NAME": script_root})
+    else:
+        started = client.get(f"/auth/oidc/login/{tenant.tenant_id}", environ_overrides={"SCRIPT_NAME": script_root})
+    assert started.status_code == 302
+    location = urlsplit(started.headers["Location"])
+    assert location.netloc == "idp.example", location.geturl()
+    return parse_qs(location.query)["state"][0]
+
+
+@pytest.mark.requires_db
+@pytest.mark.parametrize("script_root", ["", "/admin"])
+@pytest.mark.parametrize("is_test", [True, False], ids=["sso-test", "sso-sign-in"])
+def test_oidc_callback_error_page_links_back_to_where_the_flow_started(
+    admin_env, local_origin_tls, monkeypatch, script_root, is_test
+):
+    """An SSO test goes back to the tenant's settings; a sign-in to the login page, without restarting SSO."""
+    _, client, tenant = admin_env
+    tenant_id = tenant.tenant_id
+    trust_local_origin_from_authlib(monkeypatch)
+    state = start_tenant_sso(client, tenant, local_origin_tls, script_root, is_test=is_test)
+
+    response = client.get(
+        "/auth/oidc/callback",
+        query_string={"code": "idp-authorization-code", "state": state},
+        headers=BROWSER_PAGE_HEADERS,
+        environ_overrides={"SCRIPT_NAME": script_root},
+    )
+
+    assert local_origin_tls.paths[-1] == "/token"
+    assert response.status_code == 500
+    back = f"/tenant/{tenant_id}/settings" if is_test else "/login?logged_out=1"
+    assert error_page_back_link(response, script_root, back)
