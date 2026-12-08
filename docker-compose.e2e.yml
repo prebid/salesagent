@@ -173,6 +173,10 @@ services:
       # network resolves to a bridge address, so ALLOW_PRIVATE has to stay open
       # regardless, and opening it relaxes exactly those flags.
       ADCP_OUTBOUND_ALLOW_PRIVATE: "true"
+      # A GAM call refused for quota is retried after 1 s, then 2, 4 and 8, rather than
+      # production's 5 s start: the scenario's HTTP client gives a request 30 s, and the
+      # suite's parallel workers share one network's requests-per-second quota.
+      GAM_QUOTA_BACKOFF_BASE_SECONDS: "1"
       # (SSL_CERT_FILE for this service is set ONCE, below, next to the signing
       # KEK — see that block. Both branches added the key here independently and
       # a second copy would be a duplicate mapping key.)
