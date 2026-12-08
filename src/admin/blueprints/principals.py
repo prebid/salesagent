@@ -122,7 +122,7 @@ def list_principals(tenant_id):
 )
 def create_principal(tenant_id):
     """Create a new principal (advertiser) for a tenant."""
-    if request.method == "GET":
+    if request.method != "POST":
         # Get tenant info for GAM configuration
         with get_db_session() as db_session:
             tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
@@ -201,7 +201,7 @@ def create_principal(tenant_id):
 )
 def edit_principal(tenant_id, principal_id):
     """Edit an existing principal - reuses create_principal.html template."""
-    if request.method == "GET":
+    if request.method != "POST":
         with get_db_session() as db_session:
             tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
             if not tenant:

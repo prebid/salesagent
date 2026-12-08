@@ -406,7 +406,7 @@ def _missing_required_tenant_field(tenant_name: str, virtual_host: str) -> str |
 @log_admin_action("create_tenant")
 def create_tenant():
     """Create a new tenant."""
-    if request.method == "GET":
+    if request.method != "POST":
         return render_template("create_tenant.html")
 
     # Handle POST request

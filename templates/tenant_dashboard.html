@@ -690,6 +690,8 @@
                     </div>
                 </a>
 
+                {# GAM reporting answers only for a tenant on Google Ad Manager (operations.reporting). #}
+                {% if tenant.ad_server == 'google_ad_manager' %}
                 <a href="{{ script_name }}/tenant/{{ tenant.tenant_id }}/reporting" class="action-button">
                     <div class="action-icon reports">📈</div>
                     <div>
@@ -697,6 +699,7 @@
                         <div style="font-size: 0.75rem; color: #6b7280;">Performance & delivery data</div>
                     </div>
                 </a>
+                {% endif %}
 
                 <a href="{{ script_name }}/tenant/{{ tenant.tenant_id }}/workflows" class="action-button">
                     <div class="action-icon workflows">📋</div>

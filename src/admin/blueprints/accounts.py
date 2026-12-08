@@ -62,7 +62,7 @@ def list_accounts(tenant_id):
 @log_admin_action("create_account")
 def create_account(tenant_id):
     """Create a new account."""
-    if request.method == "GET":
+    if request.method != "POST":
         return render_template(
             "create_account.html",
             tenant_id=tenant_id,
@@ -155,7 +155,7 @@ def edit_account(tenant_id, account_id):
             flash("Account not found.", "error")
             return redirect(url_for("accounts.list_accounts", tenant_id=tenant_id))
 
-        if request.method == "GET":
+        if request.method != "POST":
             return render_template(
                 "create_account.html",
                 tenant_id=tenant_id,

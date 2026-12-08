@@ -66,7 +66,7 @@ def list_signals_agents(tenant_id):
 @require_tenant_access()
 def add_signals_agent(tenant_id):
     """Add a new signals agent."""
-    if request.method == "GET":
+    if request.method != "POST":
         with get_db_session() as session:
             tenant = session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
             if not tenant:
@@ -134,7 +134,7 @@ def add_signals_agent(tenant_id):
 @require_tenant_access()
 def edit_signals_agent(tenant_id, agent_id):
     """Edit an existing signals agent."""
-    if request.method == "GET":
+    if request.method != "POST":
         with get_db_session() as session:
             tenant = session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
             if not tenant:
