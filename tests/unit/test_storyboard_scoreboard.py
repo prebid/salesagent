@@ -69,7 +69,12 @@ def _record() -> dict[str, Any]:
                     {
                         "scenario": "media_buy_seller/create",
                         "steps": [step("create", True), step("seed", True, "missing_test_controller")],
-                    }
+                    },
+                    # A namespaced declared id: its own row, not merged into media_buy_seller.
+                    {
+                        "scenario": "media_buy_seller/invalid_transitions/cancel_twice",
+                        "steps": [step("cancel", False)],
+                    },
                 ],
             },
         ]
@@ -166,9 +171,9 @@ def test_areas_group_step_dispositions_by_track_and_storyboard(repo: Path) -> No
         "skipped_by_reason": {"requirement_unmet": 1},
     }
     assert [s["storyboard_id"] for s in core["storyboards"]] == ["capability_discovery", "webhook_emission"]
-    media = areas["media_buy"]["storyboards"][0]
-    assert media["storyboard_id"] == "media_buy_seller"
-    assert media["protocols"]["mcp"]["skipped_by_reason"] == {"missing_test_controller": 1}
+    media = {s["storyboard_id"]: s["protocols"]["mcp"] for s in areas["media_buy"]["storyboards"]}
+    assert media["media_buy_seller"]["skipped_by_reason"] == {"missing_test_controller": 1}
+    assert (media["media_buy_seller"]["failed"], media["media_buy_seller/invalid_transitions"]["failed"]) == (0, 1)
 
 
 def test_build_next_orders_failures_then_tracked_then_untracked_and_drops_ungradable(repo: Path) -> None:
@@ -179,7 +184,7 @@ def test_build_next_orders_failures_then_tracked_then_untracked_and_drops_ungrad
         ("universal/untracked.yaml", storyboard_roadmap.GAP_UNTRACKED),
     ]
     items = {i["storyboard"]: i for i in board["roadmap"]["items"]}
-    assert items["universal/controller.yaml"]["status"] == board_mod.STATUS_UNGRADABLE
+    assert items["universal/controller.yaml"]["status"] == storyboard_roadmap.STATUS_UNGRADABLE
     assert items["universal/tracked.yaml"]["note"] == "covers part of it"
     assert items["universal/tracked.yaml"]["checks"] == 3
 

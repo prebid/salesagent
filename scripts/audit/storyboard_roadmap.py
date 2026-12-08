@@ -135,6 +135,25 @@ def build_row_status_fields(stem: str, text: str) -> dict[str, Any]:
     }
 
 
+STATUS_FAILING = "failing"
+STATUS_UNGRADABLE = "ungradable"
+STATUS_NO_FAILURES = "no_failures"
+
+
+def status(row: dict[str, Any]) -> str:
+    """One storyboard's measured state: failing, ungradable, or no failures.
+
+    The rule behind the Status column (see ``_status_cell``), shared with the published
+    storyboard scoreboard so the two cannot classify a storyboard differently. Ledgered
+    failures outrank ungradability.
+    """
+    if row["ledgered_failures"]:
+        return STATUS_FAILING
+    if row["requires_controller"]:
+        return STATUS_UNGRADABLE
+    return STATUS_NO_FAILURES
+
+
 def _status_cell(row: dict[str, Any]) -> str:
     """Objective measured state for one storyboard, from the in-network CI ledger.
 
@@ -148,9 +167,10 @@ def _status_cell(row: dict[str, Any]) -> str:
     proof the job DID reach the assertions, so reporting "ungradable" there
     would throw away a real measurement.
     """
-    if failures := row["ledgered_failures"]:
-        return f"**FAILING** — {len(failures)} ledgered"
-    if row["requires_controller"]:
+    kind = status(row)
+    if kind == STATUS_FAILING:
+        return f"**FAILING** — {len(row['ledgered_failures'])} ledgered"
+    if kind == STATUS_UNGRADABLE:
         return "ungradable (comply_test_controller)"
     return "no ledger entries"
 

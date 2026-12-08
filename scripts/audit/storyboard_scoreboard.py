@@ -95,9 +95,6 @@ SKIP_REASONS: dict[str, str] = {
 #: ``storyboard_run_diff.dispositions`` value for a whole storyboard the runner declined.
 _SKIP_MARKER_REASON = "requirement_unmet"
 
-STATUS_FAILING = "failing"
-STATUS_UNGRADABLE = "ungradable"
-STATUS_NO_FAILURES = "no_failures"
 
 #: build_next order: the gap kinds after measured failures.
 _GAP_ORDER = (storyboard_roadmap.GAP_TRACKED, storyboard_roadmap.GAP_UNTRACKED)
@@ -149,11 +146,15 @@ def build_areas(run: Path | None, protocols: list[str]) -> list[dict[str, Any]]:
             area["protocols"].setdefault(protocol, {"status": meta["status"], **_empty_counts()})
         for step, disposition in storyboard_run_diff.dispositions(record).items():
             track, _, rest = step.partition("::")
+            # A runner scenario is ``<declared storyboard id>/<phase>``, and a declared id
+            # can itself be namespaced (``media_buy_seller/invalid_transitions``), so the
+            # storyboard is everything before the LAST slash.
             scenario = rest.split("::", 1)[0]
+            storyboard_id = scenario.rsplit("/", 1)[0]
             area = areas.setdefault(track, {"track": track, "label": track, "protocols": {}, "storyboards": {}})
             _count(area["protocols"].setdefault(protocol, {"status": None, **_empty_counts()}), disposition)
             storyboard = area["storyboards"].setdefault(
-                scenario.split("/", 1)[0], {"storyboard_id": scenario.split("/", 1)[0], "protocols": {}}
+                storyboard_id, {"storyboard_id": storyboard_id, "protocols": {}}
             )
             _count(storyboard["protocols"].setdefault(protocol, _empty_counts()), disposition)
     return [
@@ -181,17 +182,11 @@ def build_skip_reasons(scores: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _item(row: dict[str, Any]) -> dict[str, Any]:
-    if row["ledgered_failures"]:
-        status = STATUS_FAILING
-    elif row["requires_controller"]:
-        status = STATUS_UNGRADABLE
-    else:
-        status = STATUS_NO_FAILURES
     return {
         "storyboard": row["storyboard"],
         "storyboard_id": row["storyboard_id"],
         "checks": sum(row["checks"].values()),
-        "status": status,
+        "status": storyboard_roadmap.status(row),
         "ledgered_failures": len(row["ledgered_failures"]),
         "gap": storyboard_roadmap.gap(row),
         "divergence": row["divergence"],
@@ -205,10 +200,10 @@ def _item(row: dict[str, Any]) -> dict[str, Any]:
 
 def build_next(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Measured failures first, then tracked gaps, then untracked ones; ungradable never."""
-    gradable = [i for i in items if i["status"] != STATUS_UNGRADABLE]
-    failing = [i for i in gradable if i["status"] == STATUS_FAILING]
+    gradable = [i for i in items if i["status"] != storyboard_roadmap.STATUS_UNGRADABLE]
+    failing = [i for i in gradable if i["status"] == storyboard_roadmap.STATUS_FAILING]
     gaps = [i for kind in _GAP_ORDER for i in gradable if i["gap"] == kind and i not in failing]
-    return [{**i, "reason": STATUS_FAILING if i in failing else i["gap"]} for i in [*failing, *gaps]]
+    return [{**i, "reason": storyboard_roadmap.STATUS_FAILING if i in failing else i["gap"]} for i in [*failing, *gaps]]
 
 
 def build(
