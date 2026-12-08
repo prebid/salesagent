@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -689,6 +690,13 @@ class AdServerAdapter(ABC):
             Adapters that do not support snapshots should not override this method.
         """
         raise NotImplementedError("Snapshots not supported by this adapter")
+
+    def compensate_updates(self) -> AbstractContextManager[None]:
+        """Scope any adapter undo journal across one update request.
+
+        Legacy adapters without compensation retain their existing behavior.
+        """
+        return nullcontext()
 
     @abstractmethod
     def update_media_buy(

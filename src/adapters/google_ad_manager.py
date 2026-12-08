@@ -15,6 +15,7 @@ __all__ = [
 import logging
 import uuid
 from collections.abc import Mapping, Sequence
+from contextlib import AbstractContextManager
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -1108,6 +1109,9 @@ class GoogleAdManager(AdServerAdapter):
 
         return result
 
+    def compensate_updates(self) -> AbstractContextManager[None]:
+        return self.orders_manager.compensate_updates()
+
     def update_media_buy(
         self,
         media_buy_id: str,
@@ -1191,18 +1195,23 @@ class GoogleAdManager(AdServerAdapter):
 
             # Sync budget change to GAM line item
             self.log(f"[GAM] Syncing budget change to GAM line item {platform_line_item_id}")
-            success = self.orders_manager.update_line_item_budget(
-                line_item_id=platform_line_item_id,
-                new_budget=float(budget),
-                pricing_model=stored.pricing_model,
-                currency=stored.currency,
-            )
+            failure: AdCPGamUpdateError | None = None
+            try:
+                success = self.orders_manager.update_line_item_budget(
+                    line_item_id=platform_line_item_id,
+                    new_budget=float(budget),
+                    pricing_model=stored.pricing_model,
+                    currency=stored.currency,
+                )
+            except AdCPGamUpdateError as error:
+                success, failure = False, error
 
             if not success:
                 self.log(f"[red]Failed to update GAM line item {platform_line_item_id} budget[/red]")
                 raise AdCPGamUpdateError(
                     details=AdapterFailureDetails(package_id=package_id, line_item_id=platform_line_item_id),
-                )
+                    internal_detail=failure,
+                ) from failure
 
             # The seller's record of the budget is the package's budget column, which the
             # update tool writes inside its unit of work once this returns. A second copy in

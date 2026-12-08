@@ -6775,6 +6775,11 @@ _UC006_WIRED_SCENARIOS = frozenset(
 
 ENV_ROUTES: list[EnvRoute] = [
     EnvRoute(
+        tag="T-UC-003-local-gam-budget-compensation",
+        when=lambda m: "T-UC-003-local-gam-budget-compensation" in m,
+        env_builder=_env("tests.harness.gam_update_compensation.GamUpdateCompensationEnv"),
+    ),
+    EnvRoute(
         tag="first-run-setup",
         when=lambda m: "first_run_setup" in m,
         env_builder=_env("tests.harness.first_run.FirstRunEnv"),

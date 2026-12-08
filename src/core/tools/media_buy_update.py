@@ -10,6 +10,7 @@ Handles media buy updates including:
 
 import logging
 import uuid
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -988,7 +989,14 @@ def _update_media_buy_impl(
         )
 
         # Single UoW for entire update operation — one session, one transaction
-        with MediaBuyUoW(tenant.tenant_id) as uow:
+        with (
+            ExitStack() as adapter_updates,
+            MediaBuyUoW(tenant.tenant_id) as uow,
+            ExitStack() as while_locked,
+        ):
+            # Body failures undo vendor changes before rollback releases the
+            # revision lock. The outer stack also covers a failed commit.
+            while_locked.push(adapter_updates)
             assert uow.media_buys is not None
             workflows = uow.join(WorkflowUoW).workflows
             assert workflows is not None
@@ -1056,6 +1064,13 @@ def _update_media_buy_impl(
             # session is the unit's session, that record commits and closes it (#2682).
             assert uow.adapter_configs is not None
             adapter = build_adapter(identity, uow.adapter_configs.find_by_tenant())
+            # update_media_buy.mdx, Compatibility transaction boundary: a refused
+            # request must leave no package mutation. Keep acknowledged vendor
+            # writes undoable across every package call and this unit's commit.
+            adapter_updates.enter_context(adapter.compensate_updates())
+            # A post-commit effect may fail after seller state has committed.
+            # Close normally first, so that failure cannot undo committed writes.
+            uow.media_buys.after_commit(adapter_updates.close, label="accept_adapter_updates")
             today = date.today()
 
             # spec (core/product.json `property_targeting_allowed`): reject property_list targeting
@@ -1890,6 +1905,9 @@ def _update_media_buy_impl(
 
             # The initial result commits or rolls back with every seller-state write.
             workflows.record_result(step.step_id, final_response)
+            # Keep only the outer fallback across commit; its after-commit close
+            # accepts the vendor writes once seller state is durable.
+            while_locked.pop_all()
 
         # No status assignment: UpdateMediaBuySuccess IS the completed branch of
         # update-media-buy-response.json's oneOf, so its ``status`` is the const

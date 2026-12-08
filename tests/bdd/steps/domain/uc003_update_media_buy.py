@@ -3831,6 +3831,20 @@ def assert_update_not_persisted(ctx: dict) -> None:
 # the readback compares against and read each value off the get_media_buys wire.
 
 
+@given("a GAM buy with two package budgets whose second requested budget GAM refuses")
+def given_gam_later_budget_refusal(ctx: dict) -> None:
+    """The real seller and SOAP server hold both original budgets before the request."""
+    ctx["update_kwargs"] = ctx["env"].prepare_later_budget_refusal(archived=True)
+    ctx["account_ref"] = ctx["update_kwargs"]["account"]
+
+
+@then("the refused update leaves both seller and GAM package budgets and revision unchanged")
+def then_gam_budget_refusal_restored(ctx: dict) -> None:
+    """Check the accepted-first/refused-later oracle shared with the Pg regression."""
+    ctx["result"].assert_wire_error("AD_SERVER_UPDATE_FAILED", recovery="transient")
+    ctx["env"].assert_refused_budget_update_restored()
+
+
 @given(parsers.parse('package "{label}" holds a budget of {budget:d} and is not paused'))
 def given_package_budget_not_paused(ctx: dict, label: str, budget: int) -> None:
     """Store *budget* and ``paused: false`` on package *label*, the values a readback compares against.

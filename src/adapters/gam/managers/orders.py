@@ -7,12 +7,16 @@ for Google Ad Manager orders.
 
 import logging
 import math
-from collections.abc import Callable, Sequence
+from builtins import ExceptionGroup
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 from adcp.types.domains.core.format_id import FormatReferenceStructuredObject as LibraryFormatId
 from googleads import ad_manager
+from googleads.common import ZeepServiceProxy
+from zeep.xsd.valueobjects import CompoundValue
 
 from src.adapters.gam.creative_plan import placed_sizes, placeholder_sizes
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
@@ -24,6 +28,8 @@ from src.core.exceptions import (
     AdCPAdapterError,
     AdCPCapabilityNotSupportedError,
     AdCPConfigurationError,
+    AdCPGamUpdateError,
+    AdCPInternalError,
     AdCPNotFoundError,
     AdCPSalesAgentError,
 )
@@ -380,6 +386,35 @@ class GAMOrdersManager:
         self.client_manager = client_manager
         self.advertiser_id = advertiser_id
         self.trafficker_id = trafficker_id
+        self._update_rollback: ExitStack | None = None
+
+    @contextmanager
+    def compensate_updates(self) -> Iterator[None]:
+        """Reconcile changed budget attempts when the owning request fails."""
+        with ExitStack() as rollback:
+            self._update_rollback = rollback
+            original: Exception | None = None
+            try:
+                yield
+            except Exception as error:
+                original = error
+            else:
+                rollback.pop_all()
+            finally:
+                self._update_rollback = None
+            if original is not None:
+                restoration: Exception | None = None
+                try:
+                    rollback.close()
+                except Exception as error:
+                    restoration = error
+                if restoration is not None:
+                    # Only a failed undo changes the original error contract:
+                    # unchanged state can no longer be promised. Retain both
+                    # actual causes internally, never in the wire response.
+                    causes = ExceptionGroup("GAM update compensation failed", [original, restoration])
+                    raise AdCPInternalError(internal_detail=causes) from causes
+                raise original
 
     @timeout(seconds=60)  # 1 minute timeout for order creation
     def create_order(
@@ -1102,6 +1137,80 @@ class GAMOrdersManager:
                 return default
         return current if current is not None else default
 
+    @staticmethod
+    def _line_item_by_id(
+        line_item_service: ZeepServiceProxy, line_item_id: str
+    ) -> dict[str, Any] | CompoundValue | None:
+        statement_builder = ad_manager.StatementBuilder()
+        statement_builder.Where("id = :lineItemId")
+        statement_builder.WithBindVariable("lineItemId", int(line_item_id))
+        result = line_item_service.getLineItemsByStatement(statement_builder.ToStatement())
+        line_items = result["results"] if result and "results" in result else []
+        return cast(dict[str, Any] | CompoundValue, line_items[0]) if line_items else None
+
+    @staticmethod
+    def _set_goal_units(line_item: dict[str, Any] | CompoundValue, units: int | None) -> None:
+        if isinstance(line_item, dict):
+            line_item["primaryGoal"]["units"] = units
+        else:
+            line_item.primaryGoal.units = units
+
+    def _write_restored_goal(
+        self,
+        line_item_service: ZeepServiceProxy,
+        line_item: dict[str, Any] | CompoundValue,
+        line_item_id: str,
+        prior_units: int | None,
+    ) -> None:
+        """A missing mutation reply is not proof that restoration failed."""
+        failure: Exception | None = None
+        try:
+            line_item_service.updateLineItems([line_item])
+        except Exception as error:
+            failure = error
+        verification: Exception | None = None
+        restored = None
+        try:
+            restored = self._line_item_by_id(line_item_service, line_item_id)
+        except Exception as error:
+            verification = error
+        if verification is not None:
+            if failure is not None:
+                causes = ExceptionGroup("GAM restoration result unknown", [failure, verification])
+                raise AdCPGamUpdateError(internal_detail=causes) from causes
+            raise verification
+        if restored is not None and self._safe_get_nested(restored, "primaryGoal", "units") == prior_units:
+            return
+        if failure is not None:
+            raise failure
+        raise AdCPGamUpdateError()
+
+    def _restore_goal_units(
+        self, line_item_service: ZeepServiceProxy, line_item_id: str, prior_units: int | None, written_units: int
+    ) -> None:
+        """Restore only the field this request changed, preserving current other fields."""
+        try:
+            line_item = self._line_item_by_id(line_item_service, line_item_id)
+            if line_item is None:
+                raise AdCPGamUpdateError()
+            current_units = self._safe_get_nested(line_item, "primaryGoal", "units")
+            if current_units == prior_units:
+                return
+            # This guards drift visible now; the SDK write is unconditional.
+            # Guarding a later race needs a vendor compare-and-set contract.
+            if current_units != written_units:
+                intervening = AdCPGamUpdateError()
+                intervening.add_note(f"Intervening primaryGoal.units={current_units!r}; preserving that value")
+                raise intervening
+            self._set_goal_units(line_item, prior_units)
+            self._write_restored_goal(line_item_service, line_item, line_item_id, prior_units)
+        except Exception as error:
+            error.add_note(
+                f"GAM restoration line_item_id={line_item_id}; prior primaryGoal.units={prior_units!r}; "
+                f"expected acknowledged units={written_units!r}"
+            )
+            raise
+
     def update_line_item_budget(
         self, line_item_id: str, new_budget: float, pricing_model: str, currency: str = "USD", max_retries: int = 5
     ) -> bool:
@@ -1123,20 +1232,10 @@ class GAMOrdersManager:
             try:
                 line_item_service = self.client_manager.get_service("LineItemService")
 
-                # Get current line item
-                statement_builder = ad_manager.StatementBuilder()
-                statement_builder.Where("id = :lineItemId")
-                statement_builder.WithBindVariable("lineItemId", int(line_item_id))
-                statement = statement_builder.ToStatement()
-
-                result = line_item_service.getLineItemsByStatement(statement)
-                line_items = result["results"] if result and "results" in result else []
-
-                if not line_items:
+                line_item = self._line_item_by_id(line_item_service, line_item_id)
+                if line_item is None:
                     logger.error(f"Line item {line_item_id} not found in GAM")
                     return False
-
-                line_item = line_items[0]
 
                 # Calculate new goal units based on pricing model
                 # Budget = (costPerUnit / 1000) * goal_units for CPM
@@ -1163,13 +1262,17 @@ class GAMOrdersManager:
                     logger.error(f"Unsupported pricing model for budget update: {pricing_model}")
                     return False
 
-                # Update line item (works for both dict and object)
-                if isinstance(line_item, dict):
-                    line_item["primaryGoal"]["units"] = new_goal_units
-                else:
-                    line_item.primaryGoal.units = new_goal_units
+                prior_units = self._safe_get_nested(line_item, "primaryGoal", "units")
+                self._set_goal_units(line_item, new_goal_units)
 
-                # Update the line item in GAM
+                # ERROR_GENERATING_RESPONSE explicitly means the mutation applied.
+                # Other lost replies can be uncertain too. Register the attempted
+                # changed value before sending, then let guarded readback decide
+                # whether an undo is needed; unchanged/foreign values are not undone.
+                if self._update_rollback is not None and prior_units != new_goal_units:
+                    self._update_rollback.callback(
+                        self._restore_goal_units, line_item_service, line_item_id, prior_units, new_goal_units
+                    )
                 updated_line_items = line_item_service.updateLineItems([line_item])
 
                 if updated_line_items:
@@ -1182,10 +1285,16 @@ class GAMOrdersManager:
                     logger.error(f"Failed to update line item {line_item_id} - GAM API returned no results")
                     return False
 
+            except AdCPSalesAgentError:
+                raise
             except Exception as e:
                 error_str = str(e)
                 # Check if this is a NO_FORECAST_YET error
-                if "NO_FORECAST_YET" in error_str and attempt < max_retries - 1:
+                if (
+                    "NO_FORECAST_YET" in error_str
+                    and "ERROR_GENERATING_RESPONSE" not in error_str
+                    and attempt < max_retries - 1
+                ):
                     # Wait with exponential backoff (capped at 30s)
                     # Sequence: 5s, 10s, 20s, 30s, 30s (total ~95s for 5 retries)
                     wait_time = min(5 * (2**attempt), 30)
@@ -1198,6 +1307,8 @@ class GAMOrdersManager:
                 else:
                     # Non-retryable error or last attempt
                     logger.error(f"Error updating line item {line_item_id} budget: {e}")
+                    if self._update_rollback is not None:
+                        raise AdCPGamUpdateError(internal_detail=e) from e
                     return False
 
         # All retries exhausted

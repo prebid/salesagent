@@ -216,6 +216,16 @@ class ConfiguredGamNetwork:
         (item,) = self._select("LineItemService", "getLineItemsByStatement", f"id = {int(network_id)}")
         return self._scenario_named([item])[0]
 
+    def archive_line_item(self, network_id: str) -> None:
+        """Archive one line item the scenario just created, preserving the rest of its order."""
+        from googleads import ad_manager
+
+        result = self._service("LineItemService").performLineItemAction(
+            {"xsi_type": "ArchiveLineItems"},
+            ad_manager.StatementBuilder().Where("id = :id").WithBindVariable("id", int(network_id)).ToStatement(),
+        )
+        assert result["numChanges"] == 1, "the scenario's line item was not archived"
+
     def book(self, *, order_id: str, line_items: Sequence[tuple[str, tuple[int, int]]]) -> tuple[str, dict[str, str]]:
         """An order of the configured advertiser, with one line item per (scenario id, size), on the network.
 
