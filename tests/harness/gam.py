@@ -309,16 +309,8 @@ class GamSellerMixin:
 
         The adapter's, a health check's, the approval and sync services': one scenario has
         one GAM network. A seller whose scenario states no report reads a finished, empty one.
-        *network_answers* are ``stub_gam_client``'s keywords. A quota refusal the stand-in
-        states is retried as a real one is (``retry_on_quota``), with a near-zero first wait.
+        *network_answers* are ``stub_gam_client``'s keywords.
         """
-        import pytest
-
-        from tests.helpers.settings_injection import inject_limits
-
-        backoff = pytest.MonkeyPatch()
-        inject_limits(backoff, gam_quota_backoff_base_seconds=0.001)
-        self._guard("gam quota backoff", backoff.undo)
         self.mock["gam_client"].return_value = stub_gam_client(**network_answers)
         self.serve_gam_report_rows(())
 

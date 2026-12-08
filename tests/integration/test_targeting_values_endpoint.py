@@ -4,7 +4,7 @@ This test validates that the /api/tenant/{id}/targeting/values/{key_id} endpoint
 correctly queries GAM in real-time to fetch custom targeting values.
 """
 
-from unittest.mock import ANY, call, patch
+from unittest.mock import ANY, patch
 
 import pytest
 
@@ -87,13 +87,7 @@ def test_get_targeting_values_endpoint(authenticated_admin_session, gam_custom_t
     mock_ad_manager_client.assert_called_once_with(
         mock_oauth_client.return_value, "Prebid Sales Agent", network_code="123456"
     )
-    [discovery_call] = gam_discovery.call_args_list
-    assert discovery_call == call(client=ANY, tenant_id=tenant.tenant_id)
-    # Discovery gets that client: a call on one of its services reaches the built client's
-    # service (GAMClientManager.get_client wraps it to retry quota refusals).
-    discovery_call.kwargs["client"].GetService("CustomTargetingService").getCustomTargetingValuesByStatement("query")
-    built_service = mock_ad_manager_client.return_value.GetService.return_value
-    built_service.getCustomTargetingValuesByStatement.assert_called_once_with("query")
+    gam_discovery.assert_called_once_with(client=mock_ad_manager_client.return_value, tenant_id=tenant.tenant_id)
     discover.assert_called_once_with(key.inventory_id, max_values=1000)
 
     # Validate response

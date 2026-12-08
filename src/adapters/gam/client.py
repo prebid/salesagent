@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 from .auth import GAMAuthManager
 from .utils.error_handler import GAM_CALL_ERRORS as _GAM_CALL_ERRORS
-from .utils.error_handler import map_gam_exception, quota_retrying_client
+from .utils.error_handler import map_gam_exception
 from .utils.health_check import GAMHealthChecker, HealthCheckResult, HealthStatus
 
 logger = logging.getLogger(__name__)
@@ -165,7 +165,7 @@ class GAMClientManager:
             Exception: If client initialization fails
         """
         if self._client is None:
-            self._client = quota_retrying_client(self._init_client())
+            self._client = self._init_client()
         return self._client
 
     def _init_client(self) -> ad_manager.AdManagerClient:
@@ -206,9 +206,10 @@ class GAMClientManager:
             service_name: Name of the service (e.g., 'OrderService', 'LineItemService')
 
         Returns:
-            The GAM service, its calls retried while GAM refuses them for quota
+            GAM service instance
         """
-        return self.get_client().GetService(service_name)
+        client = self.get_client()
+        return client.GetService(service_name)
 
     def get_statement_builder(self):
         """Get a StatementBuilder for GAM API queries.
