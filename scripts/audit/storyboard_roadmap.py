@@ -84,6 +84,24 @@ _COMPLY_TEST_CONTROLLER_DIVERGENCE: dict[str, str] = {
 }
 
 
+#: The two gap lists render() publishes: graded storyboards no BDD scenario claims,
+#: split by whether an issue already tracks them.
+GAP_UNTRACKED = "untested_untracked"
+GAP_TRACKED = "untested_tracked"
+
+
+def gap(row: dict[str, Any]) -> str | None:
+    """Which of the two gap lists *row* belongs to, or None when a scenario claims it.
+
+    One owner for the rule, shared by render() and the published storyboard scoreboard
+    (scripts/audit/storyboard_scoreboard.py), so the docs page and this document cannot
+    list different storyboards under the same heading.
+    """
+    if row["scenarios"]:
+        return None
+    return GAP_TRACKED if row["tracking_issues"] else GAP_UNTRACKED
+
+
 def check_issue_map_complete(repo: Path, on_path: list[str]) -> list[str]:
     """Return the on-path storyboards absent from the issue map.
 
@@ -366,7 +384,7 @@ def render(result: dict[str, Any]) -> str:
         "|---|---|---|",
     ]
     for r in result["rows"]:
-        if r["scenarios"] or r["tracking_issues"]:
+        if gap(r) != GAP_UNTRACKED:
             continue
         total = sum(r["checks"].values())
         note = (r["tracking_note"] or "—").replace("\n", " ").strip()
@@ -383,7 +401,7 @@ def render(result: dict[str, Any]) -> str:
         "|---|---|---|---|",
     ]
     for r in result["rows"]:
-        if r["scenarios"] or not r["tracking_issues"]:
+        if gap(r) != GAP_TRACKED:
             continue
         total = sum(r["checks"].values())
         refs = ", ".join(f"#{n}" for n in r["tracking_issues"])

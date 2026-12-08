@@ -144,6 +144,16 @@ def _steps(record: Path) -> dict[str, bool]:
     return _walk(record)[0]
 
 
+def dispositions(record: Path) -> dict[str, str]:
+    """Every step in *record*, keyed ``track::scenario::identity``, mapped to its disposition.
+
+    The disposition half of :func:`_walk`, for readers outside this module (the published
+    storyboard scoreboard groups it by track and storyboard). Same walk, so a step this
+    tool calls skipped is skipped there too.
+    """
+    return _walk(record)[1]
+
+
 def runner_score(record: Path) -> dict[str, Any]:
     """The runner's OWN counts. The authoritative score, never re-derived here.
 
@@ -157,7 +167,7 @@ def runner_score(record: Path) -> dict[str, Any]:
     return {k: summary.get(f"steps_{k}") for k in ("passed", "failed", "skipped", "not_selected")}
 
 
-def _record_for(where: Path, protocol: str) -> Path | None:
+def record_for(where: Path, protocol: str) -> Path | None:
     """The record for *protocol* under *where*, whether it is a run dir or its parent.
 
     Accepts the published location (``test-results/storyboard_run_<p>.json``), a pulled
@@ -219,8 +229,8 @@ def main() -> int:
     report: dict[str, Any] = {}
     missing: list[str] = []
     for protocol in protocols:
-        base_rec = _record_for(args.base, protocol)
-        head_rec = _record_for(args.head, protocol)
+        base_rec = record_for(args.base, protocol)
+        head_rec = record_for(args.head, protocol)
         if base_rec is None or head_rec is None:
             missing.append(f"{protocol} (base={base_rec is not None} head={head_rec is not None})")
             continue

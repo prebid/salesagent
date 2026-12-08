@@ -274,6 +274,30 @@ def sort_transports(names: Iterable[str]) -> list[str]:
     return sorted(names, key=lambda n: (rank.get(n, len(rank)), n))
 
 
+def provenance(
+    *,
+    commit: str | None,
+    run_id: str | None,
+    repository: str | None,
+    server_url: str = "https://github.com",
+    now: datetime.datetime | None = None,
+) -> dict[str, Any]:
+    """The stamp every published board carries: when, from which commit, from which CI run.
+
+    Shared with ``storyboard_scoreboard.py``, whose board is published beside this one from
+    the same run, so a reader can check the two name the same run.
+    """
+    repo_url = f"{server_url}/{repository}" if repository else None
+    return {
+        "generated_at": (now or datetime.datetime.now(datetime.UTC)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "repository": repository,
+        "commit": commit,
+        "commit_url": f"{repo_url}/commit/{commit}" if repo_url and commit else None,
+        "run_id": run_id,
+        "run_url": f"{repo_url}/actions/runs/{run_id}" if repo_url and run_id else None,
+    }
+
+
 def build(
     repo: Path,
     artifacts: Path,
@@ -308,15 +332,9 @@ def build(
     for scenario in scenarios:
         totals[scenario.status] += 1
 
-    repo_url = f"{server_url}/{repository}" if repository else None
     return {
         "schema_version": SCHEMA_VERSION,
-        "generated_at": (now or datetime.datetime.now(datetime.UTC)).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "repository": repository,
-        "commit": commit,
-        "commit_url": f"{repo_url}/commit/{commit}" if repo_url and commit else None,
-        "run_id": run_id,
-        "run_url": f"{repo_url}/actions/runs/{run_id}" if repo_url and run_id else None,
+        **provenance(commit=commit, run_id=run_id, repository=repository, server_url=server_url, now=now),
         "transports": sort_transports({t for s in scenarios for t in s.transports}),
         "statuses": [{"id": i, "label": label, "description": d} for i, label, d in STATUSES],
         "totals": totals,

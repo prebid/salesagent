@@ -4,6 +4,9 @@ name: Coverage Scoreboard
 # newest successful CI run on main, as scoreboard.json + scoreboard.md on the orphan
 # branch `coverage-scoreboard`. The Prebid docs site reads it from
 #   https://raw.githubusercontent.com/prebid/salesagent/coverage-scoreboard/scoreboard.json
+# The same run's storyboard conformance board (scripts/audit/storyboard_scoreboard.py)
+# goes beside it as storyboard.json + storyboard.md when the run uploaded the runner's
+# output. It is best-effort: a run without it still publishes the BDD scoreboard.
 #
 # Polled on a schedule rather than triggered by `workflow_run`: zizmor flags that
 # trigger as dangerous, and the allowlist in .github/zizmor.yml only shrinks. A run
@@ -104,7 +107,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      actions: read  # download the CI run's BDD artifacts
+      actions: read  # download the CI run's BDD and storyboard artifacts
       contents: write  # push the coverage-scoreboard branch, and nothing else
     env:
       RUN_ID: ${{ needs.pick.outputs.id }}
@@ -141,6 +144,38 @@ jobs:
           uv run python scripts/audit/coverage_scoreboard.py --artifacts "$ARTIFACTS" --out "$RUNNER_TEMP/scoreboard" \
             --commit "$SHA" --run-id "$RUN_ID" --repository "$REPO" --markdown | tee -a "$GITHUB_STEP_SUMMARY"
 
+      # The storyboard board. Every step below is continue-on-error, so a run that
+      # uploaded no storyboard-run artifact, or a bundle download that fails, leaves
+      # storyboard.json out of the push and the BDD scoreboard still publishes. The
+      # artifact holds innet_<run>/{meta.json,storyboard/}, and lands under
+      # test-results/, where storyboard_runner_score.py looks for it.
+      - id: storyboard-run
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: storyboard-run
+          path: test-results
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+
+      # The pinned AdCP bundle the roadmap is graded against, fetched and verified the
+      # way ci.yml's storyboard-conformance job does.
+      - id: bundle
+        if: steps.storyboard-run.outcome == 'success'
+        continue-on-error: true
+        uses: ./.github/actions/_adcp-bundle
+
+      - name: Generate the storyboard board
+        if: steps.bundle.outcome == 'success'
+        continue-on-error: true
+        env:
+          ADCP_BUNDLE: ${{ steps.bundle.outputs.bundle-dir }}
+        run: |
+          set -euo pipefail
+          uv run python scripts/audit/storyboard_scoreboard.py --repo . --adcp "$ADCP_BUNDLE" \
+            --out "$RUNNER_TEMP/scoreboard" --commit "$SHA" --run-id "$RUN_ID" --repository "$REPO" \
+            --markdown | tee -a "$GITHUB_STEP_SUMMARY"
+
       # One commit on an orphan branch, force-pushed: the branch holds the current
       # scoreboard only, so its history never grows. No other ref is touched.
       - name: Push to the coverage-scoreboard branch
@@ -151,6 +186,10 @@ jobs:
           cd "$RUNNER_TEMP/scoreboard"
           git init -q -b "$BRANCH"
           git add scoreboard.json scoreboard.md
+          # Written together by the generator, so both or neither.
+          if [ -f storyboard.json ] && [ -f storyboard.md ]; then
+            git add storyboard.json storyboard.md
+          fi
           git -c user.name='github-actions[bot]' \
               -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
               commit -q -m "chore: coverage scoreboard for ${SHA} (CI run ${RUN_ID})"
