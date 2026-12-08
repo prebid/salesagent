@@ -1075,6 +1075,7 @@ def uv_version_pattern_map() -> dict[str, str]:
     return {
         ".uv-version": _UV_VERSION_FILE_RE.pattern,
         "Dockerfile": _DOCKERFILE_UV_VERSION_RE.pattern,
+        "Dockerfile.test": _DOCKERFILE_UV_VERSION_RE.pattern,
     }
 
 

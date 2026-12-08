@@ -93,12 +93,13 @@ def _read(path_suffix: str) -> str:
 
 @pytest.mark.arch_guard
 def test_uv_version_consistent() -> None:
-    """``.uv-version`` is canonical; Dockerfile ARG is the only guarded duplicate."""
+    """``.uv-version`` is canonical; the Dockerfile and Dockerfile.test ARGs are the guarded duplicates."""
     repo = repo_root()
     assert_anchor_consistency(
         [
             (repo / ".uv-version", _read(".uv-version")),
             (repo / "Dockerfile", _read("Dockerfile")),
+            (repo / "Dockerfile.test", _read("Dockerfile.test")),
         ],
         uv_version_pattern_map(),
         label="uv version",
