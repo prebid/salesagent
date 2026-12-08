@@ -52,9 +52,14 @@ class SoapObject(dict):
             raise AttributeError(name) from exc
 
 
-def _bound(statement: Mapping[str, Any]) -> dict[str, str]:
-    """The bind variables of a PQL *statement* GAM was sent, by name, each value as text."""
-    return {v["key"]: str(v["value"]["value"]) for v in statement.get("values") or []}
+def _bound(statement: Mapping[str, Any]) -> dict[str, str | tuple[str, ...]]:
+    """The SDK's scalar and SetValue bind variables, by name, with numeric values as text."""
+    return {
+        entry["key"]: tuple(str(value["value"]) for value in entry["value"]["values"])
+        if entry["value"].get("xsi_type") == "SetValue"
+        else str(entry["value"]["value"])
+        for entry in statement.get("values") or []
+    }
 
 
 def _update_held(
@@ -134,8 +139,11 @@ def _custom_targeting_values(values: dict[tuple[int, str], int]) -> Callable[[Ma
 
     def lookup(statement: Mapping[str, Any]) -> SoapObject:
         bound = _bound(statement)
-        key_id = int(bound["keyId"])
+        key_value = bound["keyId"]
         name = bound["name"]
+        if not isinstance(key_value, str) or not isinstance(name, str):
+            raise ValueError("Custom targeting lookup requires scalar keyId and name")
+        key_id = int(key_value)
         found = [SoapObject(id=values[(key_id, name)])] if (key_id, name) in values else []
         return SoapObject(results=found)
 
@@ -239,18 +247,18 @@ def stub_gam_client(
     * ``LineItemCreativeAssociationService.performLineItemCreativeAssociationAction`` sets
       ``status`` (ACTIVE for ActivateLineItemCreativeAssociations, INACTIVE for
       DeactivateLineItemCreativeAssociations) on the associations it created for the statement's
-      ``creativeId``; an association it has not acted on carries no status, which GAM reads as
-      ACTIVE at creation. Ceiling: it reads the one bind variable and no other PQL.
+      ``creativeId`` and optional ``lineItemId IN (:lineItemIds)``. New associations return
+      their actual network state, ACTIVE, rather than omitting the readonly status.
     * ``LineItemCreativeAssociationService.getLineItemCreativeAssociationsByStatement``
-      answers copies of the associations the network created, read at call time.
+      answers copies of the associations matching those same supported clauses.
     * ``LineItemCreativeAssociationService.updateLineItemCreativeAssociations`` replaces
       the association keyed by ``(creativeId, lineItemId)`` while retaining readonly
       ``status`` and ``stats``. Serving changes still require the action above.
 
     Ceilings:
 
-    * ``getLineItemsByStatement`` and ``getLineItemCreativeAssociationsByStatement`` answer
-      every line item and every association the network holds; they do not evaluate PQL.
+    * ``getLineItemsByStatement`` answers every line item the network holds. The LICA
+      matcher evaluates only the two stated clauses, not arbitrary PQL.
     * A test must not drive the adapter's background approval path
       (``google_ad_manager.py`` starts it when the in-request approval fails): its daemon
       thread polls for minutes and can construct a client after the test has released the
@@ -266,7 +274,8 @@ def stub_gam_client(
 
     def _creates(service: str, method: str) -> Callable[..., list[SoapObject]]:
         def _answer(objects: list[Any], *_args: Any, **_kwargs: Any) -> list[SoapObject]:
-            answered = [SoapObject(obj, id=next(ids)) for obj in objects]
+            readonly = {"status": "ACTIVE"} if service == "LineItemCreativeAssociationService" else {}
+            answered = [SoapObject(obj, id=next(ids), **readonly) for obj in objects]
             created.setdefault((service, method), []).extend(answered)
             return answered
 
@@ -364,13 +373,20 @@ def stub_gam_client(
 
     _serving = {"ActivateLineItemCreativeAssociations": "ACTIVE", "DeactivateLineItemCreativeAssociations": "INACTIVE"}
 
+    def _association_rows(statement: Mapping[str, Any]) -> list[SoapObject]:
+        bound = _bound(statement)
+        query = statement.get("query", "")
+        held = created.get((lica, "createLineItemCreativeAssociations"), [])
+        if "creativeId = :creativeId" in query:
+            held = [a for a in held if str(a["creativeId"]) == bound["creativeId"]]
+        if "lineItemId IN (:lineItemIds)" in query:
+            line_ids = bound["lineItemIds"]
+            assert isinstance(line_ids, tuple), "the real SDK supplies a SetValue for the IN clause"
+            held = [a for a in held if str(a["lineItemId"]) in line_ids]
+        return held
+
     def _association_action(action: Mapping[str, Any], statement: Mapping[str, Any], *_a: Any, **_k: Any) -> SoapObject:
-        creative_id = _bound(statement)["creativeId"]
-        held = [
-            a
-            for a in created.get((lica, "createLineItemCreativeAssociations"), [])
-            if str(a["creativeId"]) == creative_id
-        ]
+        held = _association_rows(statement)
         for association in held:
             association["status"] = _serving[action["xsi_type"]]
         return SoapObject(numChanges=len(held))
@@ -385,9 +401,7 @@ def stub_gam_client(
     )
     services[lica].performLineItemCreativeAssociationAction = MagicMock(side_effect=_association_action)
     services[lica].getLineItemCreativeAssociationsByStatement = MagicMock(
-        side_effect=lambda *_args: SoapObject(
-            results=[SoapObject(item) for item in created.get((lica, "createLineItemCreativeAssociations"), [])]
-        )
+        side_effect=lambda statement: SoapObject(results=[SoapObject(item) for item in _association_rows(statement)])
     )
 
     client.GetService.side_effect = lambda name, *_args, **_kwargs: services.setdefault(name, MagicMock())

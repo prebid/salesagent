@@ -175,7 +175,6 @@ INTEGRATION_SESSION_ADD_ALLOWLIST = {
     ),
     ("tests/integration/test_delivery_webhooks_force.py", "test_trigger_report_fails_gracefully_no_webhook"),
     # tests/integration/test_delivery_webhooks_integration.py
-    ("tests/integration/test_delivery_webhooks_integration.py", "_create_test_tenant_and_principal"),
     ("tests/integration/test_delivery_webhooks_integration.py", "_create_basic_media_buy_with_webhook"),
     # tests/integration/test_format_conversion_approval.py
     ("tests/integration/test_format_conversion_approval.py", "test_tenant"),
@@ -794,7 +793,6 @@ GET_DB_SESSION_IN_TESTS_ALLOWLIST: set[tuple[str, str]] = {
     ("tests/integration/test_delivery_webhooks_force.py", "test_trigger_report_fails_gracefully_no_webhook"),
     ("tests/integration/test_delivery_webhooks_force.py", "test_trigger_report_for_media_buy_public_method"),
     ("tests/integration/test_delivery_webhooks_integration.py", "_create_basic_media_buy_with_webhook"),
-    ("tests/integration/test_delivery_webhooks_integration.py", "_create_test_tenant_and_principal"),
     ("tests/integration/test_dynamic_products.py", "_create_dynamic_template"),
     ("tests/integration/test_dynamic_products.py", "_ensure_tenant"),
     ("tests/integration/test_dynamic_products.py", "_get_variants"),

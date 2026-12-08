@@ -352,7 +352,7 @@ def _simulating_adapter_config(config_row: DBAdapterConfig) -> dict[str, object]
     }
 
 
-def get_adapter(identity: ResolvedIdentity) -> MockAdServerAdapter | GoogleAdManager | Kevel | TritonDigital:
+def get_adapter(identity: ResolvedIdentity) -> AdServerAdapter:
     """The ad-server adapter that acts for *identity*.
 
     The tenant decides which ad server answers and with what configuration; the
@@ -399,9 +399,7 @@ def get_adapter(identity: ResolvedIdentity) -> MockAdServerAdapter | GoogleAdMan
     return build_adapter(identity, read_adapter_config(tenant_id))
 
 
-def build_adapter(
-    identity: ResolvedIdentity, config_row: DBAdapterConfig | None
-) -> MockAdServerAdapter | GoogleAdManager | Kevel | TritonDigital:
+def build_adapter(identity: ResolvedIdentity, config_row: DBAdapterConfig | None) -> AdServerAdapter:
     """The ad-server adapter that acts for *identity*, built from the *config_row* the caller read.
 
     :func:`get_adapter` states the selection rules. This opens no database session:
@@ -413,7 +411,10 @@ def build_adapter(
     tenant = identity.tenant
     ctx = adapter_context_of(tenant, config_row)
     tenant_id = ctx.tenant_id
-    selected_adapter = ctx.adapter_type
+    from src.adapters import _adapter_from_connection_config, get_adapter_class
+    from src.adapters.connection_config import decode_connection_config
+
+    selected_adapter = get_adapter_class(ctx.adapter_type).key
 
     targeting_config: dict[str, object] | None = None
     naming_templates: tuple[str | None, str | None] | None = None
@@ -438,7 +439,7 @@ def build_adapter(
 
     adapter_config: dict[str, object] = {"enabled": True}
     if config_row:
-        adapter_type = config_row.adapter_type
+        adapter_type = selected_adapter
         logger.info(f"[ADAPTER_SELECT] adapter_type from AdapterConfig: {adapter_type}")
         if adapter_type == "mock":
             adapter_config = _simulating_adapter_config(config_row)
@@ -522,8 +523,14 @@ def build_adapter(
     elif selected_adapter in ["triton", "triton_digital"]:
         return TritonDigital(adapter_config, principal, tenant_id=tenant_id)
     else:
-        # Default to mock for unsupported adapters
-        return _mock_adapter(adapter_config, principal, tenant)
+        if config_row is None:
+            raise AdCPConfigurationError()
+        canonical, config = decode_connection_config(selected_adapter, config_row.config_json or {}, {})
+        # Only this old caller reads the legacy binding. B5 replaces its source
+        # with the selected account; typed construction never looks one up.
+        return _adapter_from_connection_config(
+            canonical, config, identity=identity, advertiser_id=principal.get_adapter_id(canonical)
+        )
 
 
 def _mock_adapter(

@@ -200,6 +200,11 @@ if [ "$DELEGATE" = 1 ]; then
     exec "$(dirname "$0")/run_all_tests_host.sh" "$@"
 fi
 
+# The suite selector belongs to this runner; remaining arguments belong to pytest.
+# Preserve each argument, including a quoted -k expression, through tox's separator.
+if [ "$#" -gt 0 ]; then shift; fi
+if [ "$#" -gt 0 ] && [ "$1" != -- ]; then set -- -- "$@"; fi
+
 # Fast bdd path: when per-worker e2e stacks are provisioned (E2E_WORKERS>0), swap
 # the plain serial `bdd` env for the sharded split — bdd-inprocess-s1..sN (the
 # a2a/mcp/rest bulk, parallelized by BDD_XDIST_N) then bdd_e2e (the e2e_rest
@@ -831,7 +836,7 @@ printf '%s\n' "$SUITES" > "$RESULTS_DIR/.suites"
 # is a nuisance for everything that reads this run afterwards.
 mkdir -p "$RESULTS_DIR/$PAYLOAD_SUBDIR"
 
-dc run --rm --use-aliases $E2E_ENV_ARGS tests tox -p -e "$SUITES" || RC=$?
+dc run --rm --use-aliases $E2E_ENV_ARGS tests tox -p -e "$SUITES" "$@" || RC=$?
 
 # Every suite this invocation ran must have left its report in $RESULTS_DIR, where tox
 # wrote it (SUITE_REPORT_DIR above). The directory is fresh, so a report found there is

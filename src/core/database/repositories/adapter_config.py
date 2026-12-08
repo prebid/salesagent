@@ -30,6 +30,13 @@ from src.core.errors.details import ConfigurationDetails
 from src.core.exceptions import AdCPConfigurationError
 
 
+def _canonical_adapter_key(config: AdapterConfig) -> str | None:
+    from src.adapters import ADAPTER_REGISTRY
+
+    adapter_class = ADAPTER_REGISTRY.get(config.adapter_type.lower())
+    return adapter_class.key if adapter_class else None
+
+
 class TenantNotConfiguredError(AdCPConfigurationError):
     """A tenant exists but has no AdapterConfig row.
 
@@ -107,16 +114,16 @@ class AdapterConfigRepository:
 
     @staticmethod
     def has_gam_credentials(config: AdapterConfig) -> bool:
-        """Check if the config has valid GAM credentials (OAuth or service account).
+        """Report stored GAM credential presence without opening the credentials.
 
-        This is the single source of truth for validation gates. Replaces scattered
-        inline checks like ``if not adapter_config.gam_refresh_token``.
+        Presence is not live validity: execution validates the selected stored
+        credential. Invalid ciphertext still exists and must not be decrypted here.
 
         Pure logic — no DB access. Caller must pass a pre-loaded AdapterConfig.
         """
-        if config.adapter_type != "google_ad_manager":
+        if _canonical_adapter_key(config) != "google_ad_manager":
             return False
-        return bool(config._gam_refresh_token or config.gam_service_account_json)
+        return bool(config._gam_refresh_token or config._gam_service_account_json)
 
     @staticmethod
     def get_gam_config(config: AdapterConfig) -> dict[str, Any]:
@@ -130,7 +137,7 @@ class AdapterConfigRepository:
         Raises:
             ValueError: If the config is not a GAM adapter.
         """
-        if config.adapter_type != "google_ad_manager":
+        if _canonical_adapter_key(config) != "google_ad_manager":
             raise ValueError(f"Tenant {config.tenant_id!r} is not a GAM adapter (adapter_type={config.adapter_type!r})")
 
         from src.adapters.gam import build_gam_config_from_adapter

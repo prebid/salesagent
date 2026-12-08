@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
@@ -17,6 +17,7 @@ from .base import AdServerAdapter as AdServerAdapter
 from .base import BaseConnectionConfig as BaseConnectionConfig
 from .base import BaseProductConfig as BaseProductConfig
 from .base import TargetingCapabilities as TargetingCapabilities
+from .broadstreet import BroadstreetAdapter as BroadstreetAdapter
 from .google_ad_manager import GoogleAdManager as GAMAdapter
 from .kevel import Kevel as KevelAdapter
 from .mock_ad_server import MockAdServer as MockAdapter
@@ -26,7 +27,7 @@ from .triton_digital import TritonDigital as TritonAdapter
 ADAPTER_REGISTRY: Mapping[str, type[AdServerAdapter]] = MappingProxyType(
     {
         key: adapter
-        for adapter in (GAMAdapter, MockAdapter, KevelAdapter, TritonAdapter)
+        for adapter in (GAMAdapter, MockAdapter, KevelAdapter, TritonAdapter, BroadstreetAdapter)
         for key in (adapter.key, *adapter.aliases)
     }
 )
@@ -58,7 +59,9 @@ def get_adapter_schemas(adapter_type: str) -> AdapterSchemas | None:
     return AdapterSchemas(
         connection_config=getattr(adapter_class, "connection_config_class", None),
         product_config=getattr(adapter_class, "product_config_class", None),
-        capabilities=getattr(adapter_class, "capabilities", None),
+        capabilities=replace(
+            adapter_class.capabilities, supported_pricing_models=sorted(adapter_class.get_supported_pricing_models())
+        ),
     )
 
 

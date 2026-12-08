@@ -46,7 +46,7 @@ def inventory_page(admin_client):
         ("triton_digital", "google_ad_manager", False),
         (None, "google_ad_manager", False),
         ("unregistered", "google_ad_manager", False),
-        ("broadstreet", "google_ad_manager", False),
+        ("broadstreet", "google_ad_manager", True),
         ("creative_engine", "google_ad_manager", False),
     ),
 )

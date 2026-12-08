@@ -15,53 +15,39 @@ from freezegun import freeze_time
 from scripts.setup.seed_products import whole_publisher_selections
 from src.adapters.gam_reporting_service import ReportingData
 from src.core.database.database_session import get_db_session
-from src.core.database.models import (
-    AdapterConfig,
-    MediaBuy,
-    Principal,
-    Product,
-    Tenant,
-)
+from src.core.database.models import MediaBuy, Product
 from src.services.delivery_webhook_scheduler import DeliveryWebhookScheduler
-from tests.factories import PricingOptionFactory
-from tests.factories.principal import plaintext_token_for
+from tests.factories import AdapterConfigFactory, PricingOptionFactory, PrincipalFactory, TenantFactory
 from tests.factories.webhook import ReportingWebhookRequestFactory
-from tests.utils.database_helpers import vhost_for
+from tests.utils.database_helpers import bound_factory_session, vhost_for
 
 
-def _create_test_tenant_and_principal(ad_server: str | None = None) -> tuple[str, str]:
+def _create_test_tenant_and_principal(ad_server: str = "mock") -> tuple[str, str]:
     tenant_id = "tenant_integration"
     principal_id = "principal_integration"
 
-    with get_db_session() as session:
-        tenant = Tenant(
+    with bound_factory_session():
+        tenant = TenantFactory(
             tenant_id=tenant_id,
             name="Integration Tenant",
             subdomain="gam-pricing-test",
             virtual_host=vhost_for(tenant_id),
-            ad_server="ad_server",
+            ad_server=ad_server,
         )
-        principal = Principal.with_token(
-            plaintext_token_for(principal_id),
-            tenant_id=tenant_id,
+        PrincipalFactory(
+            tenant=tenant,
             principal_id=principal_id,
             name="Integration Principal",
             platform_mappings={"mock": {"advertiser_id": "adv_123"}},
         )
-
+        config = {"adapter_type": ad_server}
         if ad_server == "google_ad_manager":
-            adapter_config = AdapterConfig(
-                tenant_id=tenant_id,
-                adapter_type="google_ad_manager",
+            config.update(
                 gam_network_code="123456",
                 gam_trafficker_id="gam_traffic_456",
                 gam_refresh_token="test_refresh_token",
             )
-            session.add(adapter_config)
-
-        session.add(tenant)
-        session.add(principal)
-        session.commit()
+        AdapterConfigFactory(tenant=tenant, **config)
 
     return tenant_id, principal_id
 

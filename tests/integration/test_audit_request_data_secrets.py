@@ -59,7 +59,7 @@ def test_only_declared_fields_reach_the_row_whatever_the_rest_are_called(tenant_
     env, _ = tenant_env
     body = {
         "adapter_type": "broadstreet",
-        "config": {"network_id": "12345", "api_key": KEY, "manual_approval_required": False},
+        "config": {"network_id": "12345", "api_key": KEY},
         "innocuous_note": "note-" + KEY,  # an undeclared field no name rule would flag
     }
     response = _admin(test_admin_app).post(f"/api/tenant/{TENANT_ID}/adapter-config", json=body)

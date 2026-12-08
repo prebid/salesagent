@@ -735,8 +735,8 @@ class TestFormatValidationAdapter:
     """
 
     @pytest.mark.parametrize("transport", ALL_TRANSPORTS, ids=lambda t: t.value)
-    def test_excluded_adapter_refuses_before_registry_fetch(self, integration_db, transport):
-        """An excluded ad server is a terminal configuration refusal on every wire."""
+    def test_registered_adapter_format_skips_external_validation(self, integration_db, transport):
+        """A real Broadstreet format resolves and persists without an external fetch."""
         with CreativeSyncEnv() as env:
             tenant, _principal = env.setup_default_data()
             set_adapter_type(env, tenant.tenant_id, "broadstreet")
@@ -756,8 +756,14 @@ class TestFormatValidationAdapter:
                 ],
             )
 
-            result.assert_wire_error("CONFIGURATION_ERROR", recovery="terminal")
+            assert result.is_success
+            assert_envelope(result, transport)
+            assert len(result.payload.creatives) == 1
+            creative = result.payload.creatives[0]
+            assert creative.creative_id == "c_adapter_fmt"
+            assert creative.action == "created"
             assert env.format_fetches == 0
+            assert_stored_creative_assets("c_adapter_fmt", image_spec("banner"), tenant_id=tenant.tenant_id)
 
 
 @pytest.mark.requires_db

@@ -76,6 +76,30 @@ def _placement_targeting_name(
     return placement_targeting_map[first_placement_id], first_placement_id
 
 
+def _association_resume_ids(
+    associations: Sequence[Any] | None, creative_id: str, line_item_ids: Sequence[str]
+) -> tuple[str, ...]:
+    """All requested associations must have known returned serving states."""
+    resume_ids = []
+    for line_item_id in line_item_ids:
+        if not associations:
+            raise AdCPAdapterError()
+        try:
+            association = next(
+                row
+                for row in associations
+                if str(row["creativeId"]) == str(creative_id) and str(row["lineItemId"]) == line_item_id
+            )
+            status = association["status"]
+        except (KeyError, StopIteration, TypeError) as error:
+            raise AdCPAdapterError(internal_detail=error) from error
+        if status not in ("ACTIVE", "INACTIVE"):
+            raise AdCPAdapterError()
+        if status == "INACTIVE":
+            resume_ids.append(line_item_id)
+    return tuple(resume_ids)
+
+
 class GAMCreativesManager:
     """Manages creative operations for Google Ad Manager."""
 
@@ -184,7 +208,7 @@ class GAMCreativesManager:
 
                 assert gam_creative_id is not None, "an uploaded or reused creative has a GAM id"
                 # Associate creative with line items (includes placement targeting if configured)
-                self._associate_creative_with_line_items(
+                resume_ids = self._associate_creative_with_line_items(
                     gam_creative_id,
                     asset,
                     lica_service,
@@ -196,10 +220,10 @@ class GAMCreativesManager:
                         plans, None if asset.get("platform_creative_id") else plan.creative["size"]
                     ),
                 )
-                # Every approved reused creative must serve, even when its content
-                # is unchanged and its existing associations were held previously.
-                if asset.get("platform_creative_id"):
-                    self.set_creative_serving(str(gam_creative_id), serving=True)
+                # Already-active associations need no action. Only this push's assigned
+                # associations that GAM reported inactive are resumed.
+                if resume_ids:
+                    self.set_creative_serving(str(gam_creative_id), serving=True, line_item_ids=resume_ids)
 
                 created_asset_statuses.append(_approved(asset["creative_id"], str(gam_creative_id)))
 
@@ -295,23 +319,32 @@ class GAMCreativesManager:
             by_line_item[line_item_id] = [] if sizes == [creative_size] else sizes
         return by_line_item
 
-    def set_creative_serving(self, gam_creative_id: str, *, serving: bool) -> None:
-        """Activate or deactivate every line item creative association of a GAM creative.
+    def set_creative_serving(
+        self, gam_creative_id: str, *, serving: bool, line_item_ids: Sequence[str] | None = None
+    ) -> None:
+        """Activate or deactivate a creative's associations, optionally scoped to explicit line IDs.
 
         GAM API LineItemCreativeAssociation.Status: ACTIVE "the associated Creative can be
         served"; INACTIVE "the associated Creative is ineligible for being served".
         LineItemCreativeAssociationService.performLineItemCreativeAssociationAction applies
         ActivateLineItemCreativeAssociations or DeactivateLineItemCreativeAssociations to the
-        associations its statement matches, here every one naming the creative. Nobody has
+        associations its statement matches. None retains the whole-creative hold scope;
+        explicit IDs constrain it, and an empty scope does nothing. Nobody has
         tried this against real GAM. Ceiling: one page of the statement builder's default
         limit (500) associations.
         """
+        if line_item_ids is not None and not line_item_ids:
+            return
         lica_service = self.client_manager.get_service("LineItemCreativeAssociationService")
         statement = (
             self.client_manager.get_statement_builder()
             .Where("creativeId = :creativeId")
             .WithBindVariable("creativeId", int(gam_creative_id))
         )
+        if line_item_ids is not None:
+            statement.Where("creativeId = :creativeId AND lineItemId IN (:lineItemIds)").WithBindVariable(
+                "lineItemIds", [int(line_item_id) for line_item_id in line_item_ids]
+            )
         action = "ActivateLineItemCreativeAssociations" if serving else "DeactivateLineItemCreativeAssociations"
         lica_service.performLineItemCreativeAssociationAction({"xsi_type": action}, statement.ToStatement())
         logger.info(f"{action} for GAM creative {gam_creative_id}")
@@ -415,8 +448,8 @@ class GAMCreativesManager:
         placement_targeting_map: dict[str, str] | None = None,
         lica_sizes: dict[str, list[dict[str, int]]] | None = None,
         manual_line_items: set[str] | None = None,
-    ) -> None:
-        """Create missing associations and apply declared weights to existing ones.
+    ) -> tuple[str, ...]:
+        """Create missing associations, apply weights, and return assigned INACTIVE line IDs.
 
         Supports creative rotation weights. When weights differ from the default (100),
         the weight is passed to GAM's manualCreativeRotationWeight field for MANUAL rotation.
@@ -444,6 +477,7 @@ class GAMCreativesManager:
         # comes back failed; a creative on more line items than that needs paging. An
         # inactive association counts as held.
         held: dict[tuple[str, str], Any] = {}
+        resume_ids: list[str] = []
         if asset.get("platform_creative_id"):
             statement = (
                 self.client_manager.get_statement_builder()
@@ -453,11 +487,24 @@ class GAMCreativesManager:
             page = lica_service.getLineItemCreativeAssociationsByStatement(statement.ToStatement())
             held = {(str(a["creativeId"]), str(a["lineItemId"])): a for a in getattr(page, "results", None) or []}
 
-        for line_item_id, weight in _line_item_weights(asset.get("package_assignments", [])):
+        line_item_weights = _line_item_weights(asset.get("package_assignments", []))
+        # Validate all already-read assigned states before the first LICA mutation.
+        resume_ids.extend(
+            _association_resume_ids(
+                list(held.values()),
+                gam_creative_id,
+                [
+                    line_item_id
+                    for line_item_id, _weight in line_item_weights
+                    if (str(gam_creative_id), line_item_id) in held
+                ],
+            )
+        )
+        for line_item_id, weight in line_item_weights:
             manual_weight = weight != 100 or line_item_id in (manual_line_items or ())
             if (str(gam_creative_id), line_item_id) in held:
+                existing_association = held[(str(gam_creative_id), line_item_id)]
                 if manual_weight:
-                    existing_association = held[(str(gam_creative_id), line_item_id)]
                     existing_association["manualCreativeRotationWeight"] = weight
                     lica_service.updateLineItemCreativeAssociations([existing_association])
                 continue
@@ -485,7 +532,8 @@ class GAMCreativesManager:
                 logger.info(f"Setting targetingName '{targeting_name}' for LICA (placement: {first_placement_id})")
 
             try:
-                lica_service.createLineItemCreativeAssociations([association])
+                created = lica_service.createLineItemCreativeAssociations([association])
+                resume_ids.extend(_association_resume_ids(created, gam_creative_id, (line_item_id,)))
                 weight_info = f" (weight: {weight})" if weight != 100 else ""
                 targeting_info = f" (targetingName: {targeting_name})" if targeting_name else ""
                 logger.info(
@@ -494,3 +542,4 @@ class GAMCreativesManager:
             except Exception as e:
                 logger.error(f"Failed to associate creative {gam_creative_id} with line item {line_item_id}: {e}")
                 raise
+        return tuple(dict.fromkeys(resume_ids))

@@ -166,9 +166,9 @@ class TestMultiAgentAggregation:
 
 
 class TestAdapterFormatsMerged:
-    """The agent catalogue cannot hide an excluded ad-server registration."""
+    """The real registered adapter and external agent catalogues merge."""
 
-    def test_excluded_broadstreet_refuses_with_agent_formats(self, integration_db):
+    def test_registered_broadstreet_merges_with_agent_formats(self, integration_db):
         agent_format = _make_format(DEFAULT_AGENT_URL, "display_300x250", "Standard Display")
         catalogue = BroadstreetAdapter.creative_formats("test_tenant")
         with CreativeFormatsEnv() as env:
@@ -176,7 +176,16 @@ class TestAdapterFormatsMerged:
             env.set_registry_formats([agent_format])
             env.declare_formats([agent_format.format_id, *(fmt.format_id for fmt in catalogue)])
             result = env.call_via(Transport.MCP)
-            result.assert_wire_error("CONFIGURATION_ERROR", recovery="terminal")
+        assert result.is_success
+        assert {fmt.format_id.id for fmt in result.payload.formats} == {
+            agent_format.format_id.id,
+            *(fmt.format_id.id for fmt in catalogue),
+        }
+        assert all(
+            not fmt.is_standard
+            for fmt in result.payload.formats
+            if fmt.format_id.id in {entry.format_id.id for entry in catalogue}
+        )
 
     def test_broadstreet_catalogue_utility_formats_are_non_standard(self):
         catalogue = BroadstreetAdapter.creative_formats("test_tenant")

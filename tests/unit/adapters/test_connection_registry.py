@@ -28,6 +28,12 @@ _CONFIGS = (
     ("mock", "src.adapters.mock_ad_server", "MockConnectionConfig", {}),
     ("kevel", "src.adapters.kevel", "KevelConnectionConfig", {"network_id": 123, "userdb_enabled": True}),
     ("triton", "src.adapters.triton_digital", "TritonConnectionConfig", {}),
+    (
+        "broadstreet",
+        "src.adapters.broadstreet",
+        "BroadstreetConnectionConfig",
+        {"network_id": "network-123", "api_key": "stored-broadstreet-token"},
+    ),
 )
 
 
@@ -36,7 +42,15 @@ def _config(module, name, values):
 
 
 def test_registry_has_only_ad_server_registrations_and_declared_aliases():
-    assert set(ADAPTER_REGISTRY) == {"gam", "google_ad_manager", "mock", "kevel", "triton", "triton_digital"}
+    assert set(ADAPTER_REGISTRY) == {
+        "gam",
+        "google_ad_manager",
+        "mock",
+        "kevel",
+        "triton",
+        "triton_digital",
+        "broadstreet",
+    }
     assert get_adapter_class("GaM") is get_adapter_class("google_ad_manager")
     assert get_adapter_class("TRITON_DIGITAL") is get_adapter_class("triton")
 
@@ -122,7 +136,7 @@ def test_sandbox_factory_returns_the_mock_legacy_review_source(key, no_connectio
     assert getattr(row, adapter.legacy_review_required_field) is True
 
 
-@pytest.mark.parametrize("key", ("unregistered", "broadstreet", "creative_engine"))
+@pytest.mark.parametrize("key", ("unregistered", "creative_engine"))
 def test_unknown_or_excluded_registration_refuses_before_credential_work(key):
     decode = import_module("src.adapters.connection_config").decode_connection_config
     with patch("src.core.utils.encryption.decrypt_api_key", side_effect=AssertionError("credential decryption")):

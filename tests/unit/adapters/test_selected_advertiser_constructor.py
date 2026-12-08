@@ -46,9 +46,7 @@ def base_binding_observations(monkeypatch):
 
 
 _CONSTRUCTIONS = [(*case, False) for case in _ADAPTERS] + [
-    (key, adapter_class, schema, values, fields, True)
-    for key, adapter_class, schema, values, fields in _ADAPTERS
-    if key in ADAPTER_REGISTRY
+    (key, adapter_class, schema, values, fields, True) for key, adapter_class, schema, values, fields in _ADAPTERS
 ]
 
 
@@ -96,7 +94,7 @@ def test_typed_construction_binds_only_the_selected_advertiser_from_base_initial
     assert identity.principal.get_adapter_id(key) == legacy_advertiser
 
 
-@pytest.mark.parametrize("key", ("unregistered", "creative_engine", "broadstreet"))
+@pytest.mark.parametrize("key", ("unregistered", "creative_engine"))
 def test_private_constructor_refuses_currently_unregistered_keys(key, no_connection_io):
     from src.adapters import _adapter_from_connection_config
 

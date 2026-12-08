@@ -1,5 +1,8 @@
 """Tests for adapter schema infrastructure."""
 
+from copy import deepcopy
+from dataclasses import fields
+
 import pytest
 from pydantic import ValidationError
 
@@ -10,11 +13,43 @@ from src.adapters import (
     BaseConnectionConfig,
     BaseProductConfig,
     TargetingCapabilities,
+    get_adapter_class,
     get_adapter_schemas,
 )
 from src.adapters.mock_ad_server import MockConnectionConfig, MockProductConfig
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.mark.parametrize(
+    "key", ("google_ad_manager", "gam", "mock", "kevel", "triton", "triton_digital", "broadstreet")
+)
+def test_published_pricing_uses_the_actual_adapter_getter_without_mutating_capabilities(
+    key, no_connection_io, monkeypatch
+):
+    adapter_class = get_adapter_class(key)
+    before = deepcopy(adapter_class.capabilities)
+
+    schemas = get_adapter_schemas(key)
+
+    assert schemas is not None
+    assert schemas.capabilities is not None
+    assert schemas.capabilities.supported_pricing_models is not None
+    assert schemas.capabilities.supported_pricing_models == sorted(adapter_class.get_supported_pricing_models())
+    for field in fields(before):
+        if field.name != "supported_pricing_models":
+            assert getattr(schemas.capabilities, field.name) == getattr(before, field.name)
+    assert adapter_class.capabilities == before
+
+    schemas.capabilities.supported_pricing_models.clear()
+    assert adapter_class.capabilities == before
+    assert get_adapter_schemas(key).capabilities.supported_pricing_models == sorted(
+        adapter_class.get_supported_pricing_models()
+    )
+
+    monkeypatch.setattr(adapter_class, "get_supported_pricing_models", staticmethod(lambda: {"flat_rate"}))
+    assert get_adapter_schemas(key).capabilities.supported_pricing_models == ["flat_rate"]
+    assert adapter_class.capabilities == before
 
 
 class TestBaseSchemas:

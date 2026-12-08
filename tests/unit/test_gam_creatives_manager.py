@@ -5,6 +5,7 @@ Unit tests for GAMCreativesManager class: how creative associations resolve thei
 from unittest.mock import MagicMock, call, patch
 
 from src.adapters.gam.managers.creatives import GAMCreativesManager
+from tests.helpers.gam_client import SoapObject
 
 # =============================================================================
 # Tests for line item resolution in _associate_creative_with_line_items
@@ -19,6 +20,9 @@ def _associate(*, asset, placement_targeting_map=None):
     WHICH line item the creative was associated with.
     """
     lica_service = MagicMock()
+    lica_service.createLineItemCreativeAssociations.side_effect = lambda objects: [
+        SoapObject(obj, status="ACTIVE") for obj in objects
+    ]
     manager = GAMCreativesManager(MagicMock(), "advertiser_123")
     manager._associate_creative_with_line_items(
         gam_creative_id="12345",

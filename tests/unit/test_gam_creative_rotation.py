@@ -138,9 +138,11 @@ class TestLICACreationActualPayload:
         return client_manager
 
     @pytest.fixture
-    def mock_lica_service(self, mocker):
-        """Create a mock LICA service."""
-        return mocker.MagicMock()
+    def mock_lica_service(self):
+        """Return the shared SOAP counterparty with real association identity/status."""
+        from tests.helpers.gam_client import stub_gam_client_manager
+
+        return stub_gam_client_manager().get_client().GetService("LineItemCreativeAssociationService")
 
     @pytest.fixture
     def creatives_manager_non_dry_run(self, mock_client_manager):

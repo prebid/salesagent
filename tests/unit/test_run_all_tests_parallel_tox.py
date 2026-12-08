@@ -48,7 +48,7 @@ from tests.helpers.tls_material import load_gen_test_tls, server_ssl_context
 from tests.unit._run_all_tests_helpers import REPO_ROOT, RUNNER
 
 _DOCKER_STUB = """#!/usr/bin/env bash
-# Records every invocation of this fake `docker` (argv, space-joined) to
+# Records every invocation of this fake `docker` (argv, space-joined and JSON) to
 # $DOCKER_STUB_LOG, then reports success unconditionally so run_all_tests.sh's
 # control flow proceeds exactly as it would against a real, healthy stack.
 #
@@ -72,6 +72,7 @@ _DOCKER_STUB = """#!/usr/bin/env bash
 # exports, which the `.:/app` bind mount maps onto this working directory. Writing
 # them anywhere else would grade a runner that looks in the wrong place.
 printf '%s\\n' "$*" >> "$DOCKER_STUB_LOG"
+"$RUNNER_TEST_PYTHON" -c 'import json, sys; open(sys.argv[1], "a").write(json.dumps(sys.argv[2:]) + "\\n")' "$DOCKER_STUB_LOG.argv.jsonl" "$@"
 case "$*" in
   *"port tls-proxy 8443") printf '127.0.0.1:55343\\n' ;;
   *build*) printf 'Building external image\\n' ;;
@@ -420,9 +421,10 @@ def _tox_invocation_tokens(docker_log: Path) -> list[str]:
     tests container, from the recorded `docker compose ... run ... tox ...`
     call (the only stubbed `docker` invocation that names `tox`).
     """
-    tox_lines = [line for line in docker_log.read_text(encoding="utf-8").splitlines() if " tox " in f" {line} "]
-    assert len(tox_lines) == 1, f"expected exactly one docker invocation naming tox, got: {tox_lines!r}"
-    tokens = tox_lines[0].split()
+    calls = [json.loads(line) for line in Path(f"{docker_log}.argv.jsonl").read_text().splitlines()]
+    tox_calls = [tokens for tokens in calls if "tox" in tokens]
+    assert len(tox_calls) == 1, f"expected exactly one docker invocation naming tox, got: {tox_calls!r}"
+    tokens = tox_calls[0]
     tox_index = tokens.index("tox")
     return tokens[tox_index + 1 :]
 
@@ -447,6 +449,16 @@ def test_default_run_invokes_tox_with_parallel_flag(tmp_path):
         "run_all_tests.sh's default tox invocation must include -p (parallel "
         f"multi-suite execution) but did not: tox {' '.join(tox_args)}"
     )
+
+
+@_RUNS_THE_BASH_RUNNER
+@pytest.mark.parametrize("separator", [(), ("--",)])
+def test_selected_run_preserves_pytest_arguments(tmp_path, separator):
+    selection = "e2e_admin and (test_admin_accounts or test_admin_workflow_step_review)"
+    pytest_args = ("-k", selection, "--override-ini", "filterwarnings=error:literal $value [*]")
+    proc, docker_log = _run_with_stubbed_docker(tmp_path, args=("bdd_e2e", *separator, *pytest_args))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert _tox_invocation_tokens(docker_log) == ["-p", "-e", "bdd_e2e", "--", *pytest_args]
 
 
 def _published_run(tmp_path: Path) -> Path:
