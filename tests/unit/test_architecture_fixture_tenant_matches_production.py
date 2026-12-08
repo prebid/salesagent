@@ -34,6 +34,7 @@ from tests.unit._architecture_helpers import (
     iter_constructions,
     iter_imported_calls,
     mapped,
+    module_name_for,
     nodes_inside,
     orm_classes,
     parse_module,
@@ -55,7 +56,7 @@ _TENANT_CREATION_PATHS = (
 #: The service the creation routes delegate row building to. A call into it is followed to
 #: the rows the called builder constructs, so a route counts only the rows it asks for.
 _PROVISIONING_PATH = "src/services/tenant_provisioning.py"
-_PROVISIONING_MODULE = _PROVISIONING_PATH.removesuffix(".py").replace("/", ".")
+_PROVISIONING_MODULE = module_name_for(_PROVISIONING_PATH)
 
 #: Where the harness builds the tenant every in-process scenario runs against.
 _FIXTURE_PATH = "tests/harness/_base.py"

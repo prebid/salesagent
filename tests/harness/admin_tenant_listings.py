@@ -21,7 +21,13 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any, NamedTuple
 
-from tests.factories import AdapterConfigFactory, MediaBuyFactory, PrincipalFactory, TenantFactory
+from tests.factories import (
+    AdapterConfigFactory,
+    AdvertisingPolicyFactory,
+    MediaBuyFactory,
+    PrincipalFactory,
+    TenantFactory,
+)
 from tests.factories.mint import mint_id
 from tests.harness.admin_accounts import AdminAccountEnv, AdminResponse
 from tests.utils.database_helpers import bound_factory_session
@@ -82,6 +88,8 @@ class AdminTenantListingEnv(AdminAccountEnv):
             "human_review_required": True,
         }
         auto_approve_formats = [f"display_{slug}"]
+        # Checks off, so the policy asks for no AI configuration; the advertiser is this tenant's alone.
+        policy = AdvertisingPolicyFactory(enabled=False, prohibited_advertisers=[f"rival-of-{slug}.example"])
         gam: dict[str, Any] = (
             {"gam_network_code": f"net-{slug}", "gam_trafficker_id": f"trafficker-{slug}"}
             if ad_server == "google_ad_manager"
@@ -97,6 +105,7 @@ class AdminTenantListingEnv(AdminAccountEnv):
                 updated_at=updated,
                 billing_contact=f"billing@{slug}.example",
                 auto_approve_format_ids=auto_approve_formats,
+                advertising_policy=policy,
                 **settings,
             )
             if holds_media_buy:
@@ -125,7 +134,11 @@ class AdminTenantListingEnv(AdminAccountEnv):
             **self._summary(listed),
             "billing_contact": f"billing@{slug}.example",
             "updated_at": updated.isoformat(),
-            "settings": {**settings, "auto_approve_formats": auto_approve_formats, "advertising_policy": None},
+            "settings": {
+                **settings,
+                "auto_approve_formats": auto_approve_formats,
+                "advertising_policy": policy.model_dump(mode="json"),
+            },
             # The one principal a tenant holds here is the buyer of its media buy.
             "principals_count": 1 if holds_media_buy else 0,
         }

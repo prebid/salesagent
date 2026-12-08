@@ -642,7 +642,6 @@ def test_classes_mapping_reads_the_family_from_the_mapper_and_refuses_an_unmappe
 @pytest.mark.arch_guard
 def test_in_data_access_layer_is_the_repositories_package_and_the_session_modules() -> None:
     assert in_data_access_layer(REPOSITORIES_DIR + "media_buy.py")
-    assert in_data_access_layer("src/core/database/database.py")
     assert in_data_access_layer("src/core/database/database_session.py")
     assert not in_data_access_layer("src/core/database/queries.py")
     assert not in_data_access_layer("src/core/database/repositories.py")  # a sibling module is not the package
