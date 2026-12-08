@@ -36,32 +36,63 @@ def token_endpoint():
         yield origin
 
 
-@pytest.fixture
-def service_account_tenant(factory_session, token_endpoint):
+def _onboard_service_account_tenant(tenant_id: str, token_endpoint):
     """An active GAM tenant whose only stored credential is a service account naming *token_endpoint*."""
     from tests.factories import TenantFactory
     from tests.utils.tenant_setup import onboard_gam
 
-    tenant = TenantFactory(tenant_id="metrics_sa_tenant", is_active=True)
-    config = onboard_gam(tenant, trafficker_id="metrics_trafficker")
+    config = onboard_gam(TenantFactory(tenant_id=tenant_id, is_active=True), trafficker_id="metrics_trafficker")
     config.gam_refresh_token = None
     config.gam_auth_method = "service_account"
     config.gam_service_account_json = service_account_json(
         project_id=PROJECT_ID, token_uri=f"{token_endpoint.base_url}/token"
     )
+    return config
+
+
+@pytest.fixture
+def service_account_tenant(factory_session, token_endpoint):
+    _onboard_service_account_tenant("metrics_sa_tenant", token_endpoint)
     factory_session.commit()
-    return tenant.tenant_id
+
+
+@pytest.fixture
+def tenant_with_an_unreadable_key(factory_session, token_endpoint):
+    """A service-account tenant whose stored key this deployment cannot decrypt, as after a key rotation."""
+    config = _onboard_service_account_tenant("metrics_unreadable_tenant", token_endpoint)
+    config._gam_service_account_json = "not-a-ciphertext-this-deployment-can-decrypt"
+    factory_session.commit()
+
+
+def _run_the_job(monkeypatch) -> int:
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT)])
+    with pytest.raises(SystemExit) as exited:
+        runpy.run_path(str(SCRIPT), run_name="__main__")
+    return exited.value.code
 
 
 def test_the_job_aggregates_a_tenant_on_a_service_account(service_account_tenant, token_endpoint, monkeypatch, caplog):
-    monkeypatch.setattr(sys, "argv", [str(SCRIPT)])
-
-    with caplog.at_level(logging.INFO), pytest.raises(SystemExit) as exited:
-        runpy.run_path(str(SCRIPT), run_name="__main__")
+    with caplog.at_level(logging.INFO):
+        exit_code = _run_the_job(monkeypatch)
 
     # The tenant is counted, and fails because its token endpoint refuses the account.
-    assert exited.value.code == 1, caplog.text
+    assert exit_code == 1, caplog.text
     assert "0 successful, 1 failed out of 1 tenants" in caplog.text, caplog.text
     # It failed asking for a token AS the service account.
     assert token_endpoint.requests, "No token request reached the service account's token endpoint"
     assert token_request_issuer(token_endpoint.requests[0].body) == service_account_email(PROJECT_ID)
+
+
+def test_a_key_the_job_cannot_decrypt_fails_only_its_own_tenant(
+    service_account_tenant, tenant_with_an_unreadable_key, token_endpoint, monkeypatch, caplog
+):
+    """Listing the tenants reads no key, so an unreadable one is that tenant's failure, not the job's (#2728 review)."""
+    with caplog.at_level(logging.INFO):
+        exit_code = _run_the_job(monkeypatch)
+
+    assert exit_code == 1, caplog.text
+    assert "0 successful, 2 failed out of 2 tenants" in caplog.text, caplog.text
+    # The readable tenant was still processed: the job asked for its token as its account
+    # (the client retries a refused token request, so it may ask more than once).
+    assert token_endpoint.requests, "The readable tenant never reached its token endpoint"
+    assert {token_request_issuer(r.body) for r in token_endpoint.requests} == {service_account_email(PROJECT_ID)}

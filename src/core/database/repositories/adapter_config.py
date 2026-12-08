@@ -132,11 +132,13 @@ class AdapterConfigRepository:
         This is the single source of truth for validation gates. Replaces scattered
         inline checks like ``if not adapter_config.gam_refresh_token``.
 
-        Pure logic — no DB access. Caller must pass a pre-loaded AdapterConfig.
+        Pure logic — no DB access. Caller must pass a pre-loaded AdapterConfig. Reads whether a
+        credential is stored, never decrypts one: a key this deployment cannot decrypt fails
+        where the client is built, for that tenant alone.
         """
         if config.adapter_type != "google_ad_manager":
             return False
-        return bool(config._gam_refresh_token or config.gam_service_account_json)
+        return bool(config._gam_refresh_token or config._gam_service_account_json)
 
     @staticmethod
     def get_gam_config(config: AdapterConfig) -> dict[str, Any]:
