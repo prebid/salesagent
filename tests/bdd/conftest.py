@@ -4299,8 +4299,6 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             # inv-153-3/4/5 moved to _UC019_SNAPSHOT_HARNESS_GAP_TAGS (#1721 M4):
             # they were mislabeled here as production gaps but actually fail on the
             # Given (no adapter mock in this harness), never reaching graded behavior.
-            # Sandbox mode (response echo) — not implemented
-            "T-UC-019-sandbox-happy",
             # Graduated (6szx): T-UC-019-sandbox-validation — BR-RULE-209 INV-7:
             # invalid status_filter on a sandbox account yields a REAL rejection
             # (_resolve_status_filter → AdCPValidationError → VALIDATION_ERROR wire
@@ -4377,31 +4375,6 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
                     strict=False,
                 )
             )
-
-        # --- UC-019: selective boundary xfails for un-implemented sub-features ---
-        # These scenario outlines are mostly graduated; only the rows exercising a
-        # not-yet-implemented sub-feature are xfailed. All are pre-existing gaps
-        # unrelated to this PR's status-taxonomy work.
-        _UC019_BOUNDARY_SELECTIVE: list[tuple[str, set[str], str]] = [
-            # Graduated: T-UC-019-boundary-status-filter rows pending_activation and
-            # expired. The reason demanded a dedicated STATUS_FILTER_INVALID_VALUE code,
-            # which is not among the pin's 92; both rows now assert INVALID_REQUEST,
-            # the code 3.1.1 gives for a schema-constraint violation, and both xpass on
-            # a2a, mcp and rest. Graded by then_error_code_with_suggestion, which asserts
-            # through assert_wire_error with require_suggestion, so the suggestion must
-            # sit in error.json's own position rather than inside details.
-            # Sandbox echo (sandbox=true/false in the response) is not implemented;
-            # only the production-absent row is graded.
-            (
-                "T-UC-019-boundary-sandbox",
-                {"sandbox account", "explicit production"},
-                "sandbox response echo not implemented (BR-RULE-209)",
-            ),
-        ]
-        for tag, substrings, reason in _UC019_BOUNDARY_SELECTIVE:
-            if tag in marker_names and any(s in nodeid for s in substrings):
-                item.add_marker(pytest.mark.xfail(reason=reason, strict=False))
-                break
 
         # --- UC-019: the principal boundary rows this parked are gone ---
         # It matched three example names — "principal_id is null", "principal_id is empty

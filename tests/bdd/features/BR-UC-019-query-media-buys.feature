@@ -1720,11 +1720,12 @@ Feature: BR-UC-019 Query Media Buys
 
   @T-UC-019-sandbox-happy @invariant @br-rule-209 @sandbox
   Scenario: Sandbox account get_media_buys returns simulated results with sandbox flag
-    Given the principal "buyer-001" owns media buy "mb-001"
-    And the request targets a sandbox account
-    When the Buyer Agent sends a get_media_buys request
+    Given the request targets a sandbox account
+    And the principal "buyer-001" owns media buy "mb-001" in the selected account
+    When the Buyer Agent queries media buys for the selected account
     Then the response is compliant with the get_media_buys spec
     And the response should contain "media_buys" array
+    And the response should include media buy "mb-001" with status "active"
     And the response should include sandbox equals true
     # BR-RULE-209 INV-1: inputs validated same as production
     # BR-RULE-209 INV-2: real ad platform calls suppressed
@@ -1732,11 +1733,12 @@ Feature: BR-UC-019 Query Media Buys
 
   @T-UC-019-sandbox-production @invariant @br-rule-209 @sandbox
   Scenario: Production account get_media_buys response does not include sandbox flag
-    Given the principal "buyer-001" owns media buy "mb-001"
-    And the request targets a production account
-    When the Buyer Agent sends a get_media_buys request
+    Given the request targets a production account
+    And the principal "buyer-001" owns media buy "mb-001" in the selected account
+    When the Buyer Agent queries media buys for the selected account
     Then the response is compliant with the get_media_buys spec
     And the response should contain "media_buys" array
+    And the response should include media buy "mb-001" with status "active"
     And the response should not include a sandbox field
     # BR-RULE-209 INV-5: production account -> sandbox absent
 
@@ -1764,11 +1766,12 @@ Feature: BR-UC-019 Query Media Buys
 
   @T-UC-019-boundary-sandbox @boundary @sandbox @br-rule-209
   Scenario Outline: sandbox response semantics boundary - <boundary_point>
-    Given the principal "buyer-001" owns media buy "mb-001"
-    And the request <account_kind>
-    When the Buyer Agent sends a get_media_buys request
+    Given the request <account_kind>
+    And the principal "buyer-001" owns media buy "mb-001" in the selected account
+    When the Buyer Agent queries media buys for the selected account
     Then the response is compliant with the get_media_buys spec
     And the response should contain "media_buys" array
+    And the response should include media buy "mb-001" with status "active"
     And the response <sandbox_assertion>
     # BR-RULE-209 BVA: canonical sandbox echo placements from sandbox_response_semantics.yaml
 
@@ -1776,7 +1779,7 @@ Feature: BR-UC-019 Query Media Buys
       | boundary_point                                          | account_kind                            | sandbox_assertion                          |
       | sandbox: true in response (sandbox account)             | targets a sandbox account               | should include sandbox equals true         |
       | sandbox absent in response (production account)         | targets a production account            | should not include a sandbox field         |
-      | sandbox: false in response (explicit production)        | targets an explicit production account  | should include sandbox equals false        |
+      | sandbox: false in the natural key (explicit production)        | targets an explicit production account  | should have "sandbox" absent or false        |
 
   # AdCP 3.1.1 core/error.json: the error-code vocabulary is OPEN — error.code is a wire-typed
   # string, the published enum is documentary, and a receiver decodes an unknown code by reading

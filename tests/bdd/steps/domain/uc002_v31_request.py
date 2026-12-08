@@ -316,12 +316,16 @@ def given_sandbox_boundary_request(ctx: dict, boundary_point: str) -> None:
     one place the pin lets a request say it (sandbox.mdx: a sandbox boolean on an
     ``account_id`` reference "is invalid").
     """
-    from tests.bdd.steps.generic.given_auth import given_production_account, given_sandbox_account
+    from tests.bdd.steps.generic.given_auth import (
+        given_explicit_production_account,
+        given_production_account,
+        given_sandbox_account,
+    )
     from tests.bdd.steps.generic.given_media_buy import given_request_with_total_budget
 
     setup = _SANDBOX_BOUNDARY_SETUP.get(boundary_point)
     assert setup is not None, f"unmapped sandbox boundary point {boundary_point!r}"
-    kwargs = _create_request(ctx)
+    _create_request(ctx)
     if setup == _SANDBOX_INVALID_BUDGET:
         given_request_with_total_budget(ctx, 0)
     if setup in (_SANDBOX_ACCOUNT, _SANDBOX_INVALID_BUDGET):
@@ -329,13 +333,7 @@ def given_sandbox_boundary_request(ctx: dict, boundary_point: str) -> None:
     elif setup == _PRODUCTION_ACCOUNT:
         given_production_account(ctx)
     else:
-        from tests.factories.account import AccountFactory, AgentAccountAccessFactory
-
-        domain = "explicit-production.example.com"
-        account = AccountFactory(tenant=ctx["tenant"], sandbox=False, brand={"domain": domain}, operator=domain)
-        AgentAccountAccessFactory(tenant=ctx["tenant"], principal=ctx["principal"], account=account)
-        ctx["env"]._commit_factory_data()
-        kwargs["account"] = {"brand": {"domain": domain}, "operator": domain, "sandbox": False}
+        given_explicit_production_account(ctx)
 
 
 _SANDBOX_SUCCESS_TRUE = "success with sandbox echoed true"

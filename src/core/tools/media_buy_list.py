@@ -395,6 +395,7 @@ def _get_media_buys_impl(
 
     return GetMediaBuysResponse(
         media_buys=response_media_buys,
+        sandbox=identity.sandbox_echo,
         errors=row_advisories or None,
         message=f"Found {len(response_media_buys)} media buy{'s' if len(response_media_buys) != 1 else ''}."
         if response_media_buys
