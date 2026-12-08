@@ -13,8 +13,9 @@ from adcp.exceptions import ADCPConnectionError, ADCPError, ADCPTimeoutError
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
 from pydantic import ValidationError
 from sqlalchemy import func, inspect, select
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import Session, joinedload
 
+from src.adapters import get_adapter_class
 from src.adapters.gam_implementation_config_schema import CustomTargeting
 from src.admin.form_validation import (
     FORMAT_OPTIONS,
@@ -38,6 +39,7 @@ from src.core.database.models import (
     Tenant,
 )
 from src.core.database.product_pricing import get_product_pricing_options
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.media_buy import MediaBuyRepository
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.product import offer_refusal
@@ -56,7 +58,7 @@ from src.core.helpers.publisher_property_helpers import (
     publisher_tag_selection,
     selection_digest,
 )
-from src.core.operator_errors import FormIssue, InvalidFormInput, RecordNotFound
+from src.core.operator_errors import FormIssue, InvalidFormInput, NoAdapterConfigured, RecordNotFound
 from src.core.publisher_format_catalog import (
     PublisherCatalog,
     format_declarations_type,
@@ -71,6 +73,14 @@ logger = logging.getLogger(__name__)
 
 # Create Blueprint
 products_bp = Blueprint("products", __name__)
+
+
+def _product_adapter_type(session: Session, tenant_id: str) -> str:
+    """The selected registration, shared by a product form and its save path."""
+    config = AdapterConfigRepository(session, tenant_id).find_by_tenant()
+    if config is None:
+        raise NoAdapterConfigured(f"Product authoring for tenant {tenant_id} has no adapter configuration")
+    return get_adapter_class(config.adapter_type).key
 
 
 def _stored_custom_targeting(custom_targeting_keys: object) -> CustomTargeting | None:
@@ -879,7 +889,7 @@ def add_product(tenant_id):
             flash("Tenant not found", "error")
             return redirect(url_for("products.list_products", tenant_id=tenant_id))
 
-        adapter_type = tenant.ad_server or "mock"
+        adapter_type = _product_adapter_type(db_session, tenant_id)
 
         # Get tenant's supported currencies from currency_limits
         from src.core.database.models import CurrencyLimit
@@ -1325,7 +1335,7 @@ def edit_product(tenant_id, product_id):
             flash("Tenant not found", "error")
             return redirect(url_for("products.list_products", tenant_id=tenant_id))
 
-        adapter_type = tenant.ad_server or "mock"
+        adapter_type = _product_adapter_type(db_session, tenant_id)
 
         # Get tenant's supported currencies from currency_limits
         from src.core.database.models import CurrencyLimit

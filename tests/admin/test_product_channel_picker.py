@@ -24,7 +24,7 @@ import pytest
 from adcp.types._generated import MediaChannel
 
 from src.core.database.repositories.uow import ProductUoW
-from tests.factories import PricingOptionFactory, ProductFactory, TenantFactory
+from tests.factories import AdapterConfigFactory, PricingOptionFactory, ProductFactory, TenantFactory
 from tests.factories.core import seed_property_tag_selection
 from tests.harness.admin_client import AdminClient
 from tests.helpers.admin_product_form import minimal_product_create_form, minimal_product_edit_form
@@ -41,7 +41,9 @@ _IMAGE_DECLARATION = {"format_kind": "image", "params": {"width": 300, "height":
 
 @pytest.fixture
 def tenant(factory_session):
-    return TenantFactory(tenant_id=_TENANT_ID)
+    tenant = TenantFactory(tenant_id=_TENANT_ID)
+    AdapterConfigFactory(tenant=tenant, adapter_type="mock")
+    return tenant
 
 
 @pytest.fixture

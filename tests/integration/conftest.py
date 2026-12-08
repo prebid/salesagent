@@ -27,7 +27,7 @@ from tests.integration.conftest_ci_seed import ci_test_principal  # noqa: F401
 admin_app = create_app()
 from src.core.database.database_session import get_db_session
 from src.core.database.models import MediaBuy, MediaPackage, ProductPublisherSelection, Tenant
-from tests.factories import AdvertisingPolicyFactory
+from tests.factories import AdapterConfigFactory, AdvertisingPolicyFactory
 from tests.fixtures import TenantFactory
 from tests.helpers.local_http_origin import run_local_origin
 from tests.helpers.local_mcp_origin import MCPOrigin, run_mcp_origin
@@ -319,6 +319,11 @@ def test_tenant_with_data(integration_db):
         db_session.add(auth_config)
 
         db_session.commit()
+
+        from tests.utils.database_helpers import bind_factories_to_session
+
+        with bind_factories_to_session(db_session):
+            AdapterConfigFactory(tenant=tenant, adapter_type="mock")
 
     return tenant_data
 

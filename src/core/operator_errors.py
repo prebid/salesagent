@@ -93,6 +93,12 @@ class StateConflict(OperatorRefusal, abstract=True):
     STATUS = 409
 
 
+class NoAdapterConfigured(StateConflict):
+    """The tenant has not chosen an ad server adapter for this operation."""
+
+    MESSAGE = "No adapter configured. Choose an ad server adapter first."
+
+
 class UpstreamFailure(OperatorRefusal, abstract=True):
     """Another system the request reached did not answer as it must: an agent, an ad server, a webhook."""
 

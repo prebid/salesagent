@@ -74,7 +74,7 @@ class TestInventoryPageLoads:
 class TestInventoryPickerTree:
     """Inventory picker modal loads tree via initInventoryTree."""
 
-    def test_add_product_page_loads(self, authenticated_page: Page, base_url):
+    def test_add_product_page_loads(self, authenticated_page: Page, base_url, gam_inventory_tenant):
         """The add product page loads without JS errors.
 
         This page includes the inventory picker component which includes
@@ -82,16 +82,16 @@ class TestInventoryPickerTree:
         """
         page = authenticated_page
 
-        page.goto(f"{base_url}/tenant/default/products/add")
+        page.goto(f"{base_url}/tenant/{gam_inventory_tenant}/products/add")
         page.wait_for_load_state("networkidle")
 
         assert page.js_errors == [], f"JS errors on add product page: {page.js_errors}"
 
-    def test_picker_opens_without_js_errors(self, authenticated_page: Page, base_url):
+    def test_picker_opens_without_js_errors(self, authenticated_page: Page, base_url, gam_inventory_tenant):
         """Open the inventory picker modal and verify no JS errors."""
         page = authenticated_page
 
-        page.goto(f"{base_url}/tenant/default/products/add")
+        page.goto(f"{base_url}/tenant/{gam_inventory_tenant}/products/add")
         page.wait_for_load_state("networkidle")
 
         # Open the ad unit picker

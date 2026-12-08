@@ -32,10 +32,10 @@ from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.operator_errors import (
     FormIssue,
     InvalidFormInput,
+    NoAdapterConfigured,
     OperatorRefusal,
     RecordedFailure,
     ServerNotConfigured,
-    StateConflict,
     TenantNotFound,
     UpstreamFailure,
     safe_error_message,
@@ -314,12 +314,6 @@ def update_general(tenant_id):
         flash("General settings updated successfully", "success")
 
     return redirect(url_for("tenants.tenant_settings", tenant_id=tenant_id, section="general"))
-
-
-class NoAdapterConfigured(StateConflict):
-    """An adapter update that names no adapter, for a tenant that has not chosen one."""
-
-    MESSAGE = "No adapter configured. Choose an ad server adapter first."
 
 
 @settings_bp.route("/adapter", methods=["POST"])
