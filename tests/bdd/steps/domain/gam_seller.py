@@ -1257,6 +1257,19 @@ def _typed(value: Any) -> tuple[type, Any] | None:
     return None if value is None else (type(value), value)
 
 
+#: The placeholder columns the placeholders Then compares: how each is read off the placeholder
+#: the seller sent, and how its cell is read. An empty cell is a placeholder that does not state
+#: the key. ``creativeTemplateId`` is read with its type (``_typed``).
+_PLACEHOLDER_READERS: dict[str, tuple[Callable[[dict[str, Any]], Any], Callable[[str], Any]]] = {
+    "size": (lambda sent: f"{sent['size']['width']}x{sent['size']['height']}", str),
+    "creativeSizeType": (lambda sent: sent.get("creativeSizeType"), lambda cell: cell or None),
+    "creativeTemplateId": (
+        lambda sent: _typed(sent.get("creativeTemplateId")),
+        lambda cell: _typed(int(cell) if cell else None),
+    ),
+}
+
+
 def _expected_line_items(datatable: Any) -> list[dict[str, Any]]:
     """The booking Then's table, one row per line item, an integer column as ``(int, value)`` (``_typed``)."""
     return [
@@ -1290,57 +1303,31 @@ def then_line_items_in_package_order(ctx: dict, datatable: Any) -> None:
     )
 
 
-@then(
-    parsers.parse(
-        'the request is refused on the wire with code "{code}" recovery "{recovery}", '
-        'and its one problem names field "{field}" as "{problem_code}"'
-    )
-)
-def then_refused_with_one_problem(ctx: dict, code: str, recovery: str, field: str, problem_code: str) -> None:
-    """The refusal's code and recovery, and ``details.problems[]`` holding exactly one problem at *field*.
-
-    For a refusal the pre-booking check returns as problems: the envelope names no single
-    field, and each problem names its own (``ErrorProblem.field``) and its code. The whole
-    list is compared, so a second problem, or a different refusal with none, fails it.
-    """
-    result = ctx["result"]
-    result.assert_wire_error(code, recovery=recovery)
-    problems = result.wire_error_details(code).get("problems") or []
-    named = [(problem.get("field"), problem.get("code")) for problem in problems]
-    assert named == [(field, problem_code)], (
-        f"the refusal's problems are {named}, not [{(field, problem_code)}]: {problems}"
-    )
-
-
 @then("Google Ad Manager received one line item, whose creative placeholders are:")
 def then_line_item_placeholders(ctx: dict, datatable: Any) -> None:
     """The one line item the seller sent GAM carries exactly these creative placeholders.
 
     Columns, each optional but ``size``: ``size`` (``<width>x<height>``) | ``creativeSizeType`` |
-    ``creativeTemplateId``. Only the columns the table names are compared, each as the seller
-    sent it: an empty cell is a placeholder that does not state the key, and the step supplies
-    no default for one. Compared as a multiset (``_assert_holds_exactly``), so a missing, extra
-    or repeated placeholder fails it and their order does not. ``creativeTemplateId`` is
-    compared with its type (``_typed``): GAM's is an ``xsd:long``, so a template id sent as
-    text fails it.
+    ``creativeTemplateId`` (``_PLACEHOLDER_READERS``). A column the step has no reader for fails
+    it, so a mistyped header is not read as a column the scenario left out. Only the columns
+    the table names are compared, each as the seller sent it: an empty cell is a placeholder
+    that does not state the key, and the step supplies no default for one. Compared as a
+    multiset (``_assert_holds_exactly``), so a missing, extra or repeated placeholder fails it
+    and their order does not. ``creativeTemplateId`` is compared with its type (``_typed``):
+    GAM's is an ``xsd:long``, so a template id sent as text fails it.
     """
     line_items = ctx["env"].gam_objects_sent("LineItemService", "createLineItems")
     assert len(line_items) == 1, f"expected GAM to receive one line item; it received {len(line_items)}"
     rows = table_rows(datatable)
-    readers: dict[str, tuple[Callable[[dict[str, Any]], Any], Callable[[str], Any]]] = {
-        "size": (lambda sent: f"{sent['size']['width']}x{sent['size']['height']}", str),
-        "creativeSizeType": (lambda sent: sent.get("creativeSizeType"), lambda cell: cell or None),
-        "creativeTemplateId": (
-            lambda sent: _typed(sent.get("creativeTemplateId")),
-            lambda cell: _typed(int(cell) if cell else None),
-        ),
-    }
-    columns = [column for column in readers if column in rows[0]]
+    columns = list(rows[0])
+    unread = [column for column in columns if column not in _PLACEHOLDER_READERS]
+    assert not unread, f"the placeholders table names {unread}, which are none of {list(_PLACEHOLDER_READERS)}"
+    assert "size" in columns, f"the placeholders table names {columns} and no 'size', which every placeholder has"
     sent = [
-        tuple(readers[column][0](placeholder) for column in columns)
+        tuple(_PLACEHOLDER_READERS[column][0](placeholder) for column in columns)
         for placeholder in line_items[0]["creativePlaceholders"]
     ]
-    expected = [tuple(readers[column][1](row[column]) for column in columns) for row in rows]
+    expected = [tuple(_PLACEHOLDER_READERS[column][1](row[column]) for column in columns) for row in rows]
     _assert_holds_exactly(sent, expected, f"the line item's creative placeholders, as {columns}")
 
 

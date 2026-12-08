@@ -23,10 +23,11 @@
 # RATE_LIMITED is "Request rate exceeded ... Recovery: transient". GAM holds no order or line
 # item for the refused buy.
 #
-# It also grades the one refusal here that the seller's own GAM product configuration
-# causes: a native_style_id GAM cannot take refuses the buy with CONFIGURATION_ERROR
-# (compliance-error-codes.mdx) before anything is written to GAM, on a create and on the
-# seller's approval of a held buy.
+# It also grades the refusals the seller's own GAM product configuration causes before
+# anything is written to GAM. A native_style_id or custom_targeting_keys GAM cannot take
+# refuses the buy with CONFIGURATION_ERROR (compliance-error-codes.mdx), on a create and on
+# the seller's approval of a held buy. A format family the product's settings exclude refuses
+# it with UNSUPPORTED_FEATURE (enums/error-code.json), also when the buy names no creative.
 #
 # Transports: a2a, mcp and rest. On e2e the tenant
 # sells on the GAM network the environment configures, and each GAM Then reads it back
@@ -210,7 +211,10 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
       | product_id | pricing_option_id | budget | bid_price |
       | prod_a     | cpcv_usd_fixed    | 600    |           |
     When the Buyer Agent sends the create_media_buy request
-    Then the request is refused on the wire with code "VALIDATION_ERROR" recovery "correctable", and its one problem names field "packages[0].pricing_option_id" as "UNSUPPORTED_FEATURE"
+    Then the operation should fail with error code "VALIDATION_ERROR"
+    And the VALIDATION_ERROR refusal's problems are exactly:
+      | field                         | code                |
+      | packages[0].pricing_option_id | UNSUPPORTED_FEATURE |
     And no media buy is persisted for the tenant
     And Google Ad Manager received no order and no line item
 
@@ -238,4 +242,24 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     When the seller approves the media buy
     Then the seller's approval fails with error code "CONFIGURATION_ERROR" naming field "custom_targeting_keys"
     And the media buy still awaits approval
+    And Google Ad Manager received no order and no line item
+
+  # The pre-booking check computes every package's placeholders, also for a package that names
+  # no creative, so what the placeholder computation refuses is refused before the order is
+  # written. Here the product's GAM settings exclude the display family of the image option
+  # the package selects: UNSUPPORTED_FEATURE, naming the kind and the families the product takes
+  # (the citation of @T-UC-002-local-gam-family-excluded-on-approval applies). A buy that
+  # named no creative used to reach this refusal in create_line_items, after create_order had
+  # written the order.
+  @T-UC-002-local-gam-family-excluded-no-creatives @extension
+  Scenario: A buy with no creatives selecting a format option whose family the product's GAM settings exclude is refused, and nothing is written to GAM
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product formats '{"format_options": [{"format_kind": "image", "format_option_id": "display_300x250", "params": {"width": 300, "height": 250}}]}', with product settings '{"supported_format_types": ["video"]}'
+    And the package selects that format option by its format_option_ref
+    When the Buyer Agent sends the create_media_buy request
+    Then the operation should fail with error code "UNSUPPORTED_FEATURE"
+    And the wire error UNSUPPORTED_FEATURE details rejected_value should be "image"
+    And the wire error UNSUPPORTED_FEATURE details accepted_values should be ["video"]
+    And no media buy is persisted for the tenant
     And Google Ad Manager received no order and no line item

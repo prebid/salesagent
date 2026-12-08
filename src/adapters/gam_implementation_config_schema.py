@@ -264,7 +264,8 @@ class GamBookingSettings(BaseModel):
         description=(
             "Custom targeting every line item must match, ANDed with the buyer's. Stored in the "
             "groups format the targeting widget saves, or the older legacy or include/exclude format. "
-            "An absent key or null is no custom targeting"
+            "An absent key or a falsy value (null, 0, false, an empty string, list or object) is no "
+            "custom targeting"
         ),
     )
 
@@ -281,10 +282,15 @@ class GamBookingSettings(BaseModel):
     @field_validator("custom_targeting_keys", mode="before")
     @classmethod
     def read_stored_custom_targeting(cls, stored: object) -> CustomTargeting:
-        """Stored rows keep their format; all three are read into the model, and null is no custom targeting."""
-        if stored is None:
-            return CustomTargeting()
-        return stored if isinstance(stored, CustomTargeting) else CustomTargeting.from_stored(stored)
+        """Stored rows keep their format; all three are read into the model.
+
+        A falsy stored value (``null``, ``0``, ``false``, an empty string, list or object) is
+        no custom targeting: the booking read the stored value as ``... or {}`` before it
+        read it through this model, and the product edit page still does.
+        """
+        if isinstance(stored, CustomTargeting):
+            return stored
+        return CustomTargeting.from_stored(stored) if stored else CustomTargeting()
 
     @field_serializer("custom_targeting_keys")
     def write_stored_custom_targeting(self, custom_targeting: CustomTargeting) -> dict[str, Any]:
