@@ -53,6 +53,7 @@ def make_pending_media_buy(integration_db):
     from src.core.database.database_session import get_engine
     from tests.factories import (
         ALL_FACTORIES,
+        AdapterConfigFactory,
         MediaBuyFactory,
         MediaPackageFactory,
         PricingOptionFactory,
@@ -68,6 +69,7 @@ def make_pending_media_buy(integration_db):
 
     def _make(request_data_context: dict | None = None):
         tenant = TenantFactory(tenant_id="reject_wh_tenant")
+        AdapterConfigFactory(tenant=tenant)
         PropertyTagFactory(tenant=tenant, tag_id="all_inventory", name="All Inventory")
         principal = PrincipalFactory(
             tenant=tenant,

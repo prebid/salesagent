@@ -20,14 +20,17 @@ Introduced in PR #1163, redesigned in PR #1171.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 
 from src.core.database.models import AdapterConfig
 from src.core.errors.details import ConfigurationDetails
 from src.core.exceptions import AdCPConfigurationError
+
+if TYPE_CHECKING:
+    from src.core.adapter_types import ConnectionConfig
 
 
 def _canonical_adapter_key(config: AdapterConfig) -> str | None:
@@ -111,6 +114,14 @@ class AdapterConfigRepository:
     # ------------------------------------------------------------------
     # Logic methods (pure — accept pre-loaded config, no DB)
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def decode_connection(row: AdapterConfig) -> tuple[str, ConnectionConfig]:
+        """Decode stored columns on the caller's row, including raw credential ciphertext."""
+        from src.adapters.connection_config import decode_connection_config
+
+        columns = {attr.columns[0].name: getattr(row, attr.key) for attr in inspect(AdapterConfig).column_attrs}
+        return decode_connection_config(row.adapter_type, row.config_json, columns)
 
     @staticmethod
     def has_gam_credentials(config: AdapterConfig) -> bool:

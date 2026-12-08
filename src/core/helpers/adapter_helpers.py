@@ -24,10 +24,7 @@ if TYPE_CHECKING:
     TenantLike = DBTenant | IdentityTenant
 
 
-from src.adapters.google_ad_manager import GoogleAdManager
-from src.adapters.kevel import Kevel
 from src.adapters.mock_ad_server import MockAdServer as MockAdServerAdapter
-from src.adapters.triton_digital import TritonDigital
 from src.core.exceptions import AdCPConfigurationError
 
 logger = logging.getLogger(__name__)
@@ -395,8 +392,7 @@ def get_adapter(identity: ResolvedIdentity) -> AdServerAdapter:
     """
     from src.core.database.repositories.adapter_config import read_adapter_config
 
-    tenant_id, _fallback = _resolve_tenant_id_and_fallback_adapter(identity.tenant)
-    return build_adapter(identity, read_adapter_config(tenant_id))
+    return build_adapter(identity, read_adapter_config(identity.tenant_id))
 
 
 def build_adapter(identity: ResolvedIdentity, config_row: DBAdapterConfig | None) -> AdServerAdapter:
@@ -405,132 +401,30 @@ def build_adapter(identity: ResolvedIdentity, config_row: DBAdapterConfig | None
     :func:`get_adapter` states the selection rules. This opens no database session:
     every input is the identity or the row.
     """
-    from src.core.database.repositories.adapter_config import AdapterConfigRepository
+    from src.adapters import get_adapter_class
+    from src.core.database.repositories.adapter_config import AdapterConfigRepository, TenantNotConfiguredError
 
-    principal = identity.principal
-    tenant = identity.tenant
-    ctx = adapter_context_of(tenant, config_row)
-    tenant_id = ctx.tenant_id
-    from src.adapters import _adapter_from_connection_config, get_adapter_class
-    from src.adapters.connection_config import decode_connection_config
+    if config_row is None:
+        raise TenantNotConfiguredError(identity.tenant_id)
+    if config_row.tenant_id != identity.tenant_id:
+        raise AdCPConfigurationError(field="tenant_id")
 
-    selected_adapter = get_adapter_class(ctx.adapter_type).key
-
-    targeting_config: dict[str, object] | None = None
-    naming_templates: tuple[str | None, str | None] | None = None
-
-    # A SANDBOX account never reaches a live ad server. Returned HERE, before the
-    # live config assembly below reads a credential and before any live client is
-    # constructed, so the live branches are unreachable for it rather than guarded.
+    key, config = AdapterConfigRepository.decode_connection(config_row)
     if identity.in_sandbox:
-        logger.info(
-            "[ADAPTER_SELECT] the request names a sandbox account: answering with the "
-            "simulating adapter instead of the tenant's configured %r",
-            selected_adapter,
-        )
-        # LOUDLY, rather than inventing a posture. Every production path that creates a
-        # tenant writes its ``adapter_config`` row, so reaching this with none is a
-        # misconfigured tenant and not a case to accommodate — the ``True`` default that
-        # stood here fabricated an approval posture for impossible state and diverged from
-        # the non-sandbox branch's answer for the same absent row (salesagent-6d07f).
-        if config_row is None:
-            raise AdCPConfigurationError(internal_detail=ValueError(f"tenant {tenant_id} has no adapter_config row"))
-        return _mock_adapter(_simulating_adapter_config(config_row), principal, tenant)
+        return _mock_adapter(_simulating_adapter_config(config_row), identity.principal, identity.tenant)
 
-    adapter_config: dict[str, object] = {"enabled": True}
-    if config_row:
-        adapter_type = selected_adapter
-        logger.info(f"[ADAPTER_SELECT] adapter_type from AdapterConfig: {adapter_type}")
-        if adapter_type == "mock":
-            adapter_config = _simulating_adapter_config(config_row)
-        elif adapter_type == "google_ad_manager":
-            adapter_config = AdapterConfigRepository.get_gam_config(config_row)
-            targeting_config = AdapterConfigRepository.get_gam_targeting_config(config_row)
-            naming_templates = AdapterConfigRepository.get_gam_naming_templates(config_row)
-
-            # Get advertiser_id from principal's platform_mappings (per-principal, not tenant-level)
-            # Support both old format (nested under "google_ad_manager") and new format (root "gam_advertiser_id")
-            advertiser_id: str | None = None
-            if principal.platform_mappings:
-                # Try nested format first
-                gam_mappings = principal.platform_mappings.get("google_ad_manager", {})
-                advertiser_id = gam_mappings.get("advertiser_id")
-                logger.info(
-                    f"[ADAPTER_CONFIG] principal_id={principal.principal_id}, platform_mappings={principal.platform_mappings}, gam_mappings={gam_mappings}, advertiser_id={advertiser_id}"
-                )
-
-                # Fall back to root-level format if nested not found
-                if not advertiser_id:
-                    advertiser_id = principal.platform_mappings.get("gam_advertiser_id")
-                    logger.info(f"[ADAPTER_CONFIG] Fell back to root-level gam_advertiser_id: {advertiser_id}")
-
-                adapter_config["company_id"] = advertiser_id
-                logger.info(f"[ADAPTER_CONFIG] Set adapter_config['company_id']={advertiser_id}")
-            else:
-                adapter_config["company_id"] = None
-                logger.info("[ADAPTER_CONFIG] principal.platform_mappings is None/empty, set company_id=None")
-        elif adapter_type == "kevel":
-            adapter_config["network_id"] = config_row.kevel_network_id or ""
-            adapter_config["api_key"] = config_row.kevel_api_key or ""
-            # Default to True (require approval) for safety
-            adapter_config["manual_approval_required"] = (
-                config_row.kevel_manual_approval_required
-                if config_row.kevel_manual_approval_required is not None
-                else True
-            )
-        elif adapter_type == "triton":
-            adapter_config["station_id"] = config_row.triton_station_id or ""
-            adapter_config["api_key"] = config_row.triton_api_key or ""
-
-    if not selected_adapter:
-        # Default to mock if no adapter specified
-        selected_adapter = "mock"
-        if not adapter_config:
-            adapter_config = {"enabled": True}
-
-    logger.info(f"[ADAPTER_SELECT] FINAL selected_adapter: {selected_adapter}")
-    if selected_adapter == "mock":
-        logger.info("[ADAPTER_SELECT] Instantiating MockAdServerAdapter")
-        return _mock_adapter(adapter_config, principal, tenant)
-    elif selected_adapter == "google_ad_manager":
-        # network_code is required for GoogleAdManager
-        network_code = adapter_config.get("network_code")
-        if not network_code or not isinstance(network_code, str):
-            raise ValueError("network_code is required for GoogleAdManager adapter")
-
-        company_id = adapter_config.get("company_id")
-        advertiser_id = company_id if isinstance(company_id, str) else None
-        trafficker_id_val = adapter_config.get("trafficker_id")
-        trafficker_id = trafficker_id_val if isinstance(trafficker_id_val, str) else None
-
-        logger.info("[ADAPTER_SELECT] Instantiating GoogleAdManager")
-        logger.info(
-            f"[ADAPTER_SELECT] GAM params: network_code={network_code}, advertiser_id={advertiser_id}, trafficker_id={trafficker_id}"
-        )
-        return GoogleAdManager(
-            adapter_config,
-            principal,
-            network_code=network_code,
-            advertiser_id=advertiser_id,
-            trafficker_id=trafficker_id,
-            tenant_id=tenant_id,
-            targeting_config=targeting_config,
-            naming_templates=naming_templates,
-            tenant_ai_config=tenant.ai_config,
-        )
-    elif selected_adapter == "kevel":
-        return Kevel(adapter_config, principal, tenant_id=tenant_id)
-    elif selected_adapter in ["triton", "triton_digital"]:
-        return TritonDigital(adapter_config, principal, tenant_id=tenant_id)
-    else:
-        if config_row is None:
-            raise AdCPConfigurationError()
-        canonical, config = decode_connection_config(selected_adapter, config_row.config_json or {}, {})
-        # Only this old caller reads the legacy binding. B5 replaces its source
-        # with the selected account; typed construction never looks one up.
-        return _adapter_from_connection_config(
-            canonical, config, identity=identity, advertiser_id=principal.get_adapter_id(canonical)
-        )
+    adapter_class = get_adapter_class(key)
+    missing = adapter_class.connection_readiness(config).missing_fields
+    if missing:
+        raise AdCPConfigurationError(field=missing[0])
+    adapter = adapter_class.from_connection_config(
+        config, identity=identity, advertiser_id=identity.principal.get_adapter_id(key)
+    )
+    # The current create/update callers still read the connection's review flag
+    # from the adapter. Keep the registered class's authoritative column.
+    if review_field := adapter_class.legacy_review_required_field:
+        adapter.manual_approval_required = getattr(config_row, review_field)
+    return adapter
 
 
 def _mock_adapter(

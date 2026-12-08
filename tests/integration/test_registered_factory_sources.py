@@ -310,7 +310,7 @@ def test_gam_alias_preserves_authoritative_legacy_columns(env, adapter_key):
     adapter = build_adapter(identity, stored)
     assert type(adapter) is GoogleAdManager
     assert adapter.network_code == "123456"
-    assert adapter.config["refresh_token"] == "legacy-refresh-token"
+    assert adapter.client_manager.auth_manager.refresh_token == "legacy-refresh-token"
 
 
 @pytest.mark.parametrize("adapter_key", ("triton", "triton_digital"))
@@ -321,4 +321,39 @@ def test_triton_alias_keeps_the_declared_connector_refusal(env, adapter_key):
     identity, _ = _stored_identity(tenant, platform_mappings={"triton": {"advertiser_id": "selected-advertiser"}})
     with pytest.raises(AdCPConfigurationError) as fault:
         build_adapter(identity, stored)
-    assert fault.value.field == "auth_token"
+    assert fault.value.field == "live_connector"
+
+
+@pytest.mark.parametrize("sandbox", (False, True))
+@pytest.mark.parametrize("other_tenant", (False, True), ids=("missing", "foreign"))
+def test_factory_requires_a_connection_owned_by_the_resolved_tenant(env, sandbox, other_tenant):
+    from src.core.helpers.adapter_helpers import build_adapter
+
+    tenant = TenantFactory(ad_server="mock")
+    identity, _ = _stored_identity(tenant, sandbox=sandbox)
+    _, foreign = _stored_connection(env, "mock")
+    with pytest.raises(AdCPConfigurationError):
+        build_adapter(identity, foreign if other_tenant else None)
+
+
+@pytest.mark.parametrize("manual_review", (False, True))
+def test_live_factory_builds_typed_kevel_from_row_and_document(env, manual_review):
+    from src.core.helpers.adapter_helpers import build_adapter
+
+    tenant, row = _stored_connection(
+        env,
+        "kevel",
+        {"network_id": 456, "frequency_capping_enabled": True},
+        kevel_network_id="123",
+        kevel_api_key="persisted-key",
+        kevel_manual_approval_required=manual_review,
+    )
+    identity, _ = _stored_identity(tenant)
+    adapter = build_adapter(identity, row)
+    assert isinstance(adapter, Kevel)
+    assert isinstance(adapter.connection_config, KevelConnectionConfig)
+    assert adapter.network_id == 123
+    assert adapter.frequency_capping_enabled
+    assert adapter.api_key == "persisted-key"
+    assert adapter.advertiser_id == identity.principal.get_adapter_id("kevel")
+    assert adapter.manual_approval_required is manual_review

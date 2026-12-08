@@ -216,7 +216,7 @@ class TestGetAdapterGAMAuth:
         adapter = get_adapter(_identity_for(oauth_tenant["tenant_id"], oauth_tenant["principal_id"]))
 
         assert isinstance(adapter, GoogleAdManager)
-        assert adapter.refresh_token == "test_oauth_refresh_token"
+        assert adapter.client_manager.auth_manager.refresh_token == "test_oauth_refresh_token"
 
     def test_sa_tenant_creates_adapter_successfully(self, sa_tenant, _encryption_key):
         """get_adapter() with service account tenant must return a GoogleAdManager.
@@ -234,7 +234,7 @@ class TestGetAdapterGAMAuth:
         adapter = get_adapter(_identity_for(sa_tenant["tenant_id"], sa_tenant["principal_id"]))
 
         assert isinstance(adapter, GoogleAdManager)
-        assert adapter.service_account_json is not None
+        assert json.loads(adapter.client_manager.auth_manager.service_account_json) == json.loads(_TEST_SA_JSON)
 
     def test_sa_tenant_config_dict_has_correct_keys(self, sa_tenant, _encryption_key):
         """The config dict built by build_gam_config_from_adapter must contain service_account_json.

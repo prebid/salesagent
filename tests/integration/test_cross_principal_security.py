@@ -48,6 +48,10 @@ class TestCrossPrincipalSecurity:
                 human_review_required=False,
             )
             session.add(tenant)
+            session.flush()
+            from tests.utils.tenant_setup import seed_legacy_connection
+
+            seed_legacy_connection(session, tenant)
 
             # Create two different principals (advertisers)
             principal_a = Principal.with_token(

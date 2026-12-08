@@ -67,6 +67,10 @@ def test_tenant_setup(integration_db):
             auto_approve_format_ids=[],
         )
         session.add(tenant)
+        session.flush()
+        from tests.utils.tenant_setup import seed_legacy_connection
+
+        seed_legacy_connection(session, tenant)
 
         # Create principal
         principal = ModelPrincipal.with_token(

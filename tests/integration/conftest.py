@@ -373,6 +373,10 @@ def sample_tenant(integration_db):
             updated_at=now,
         )
         session.add(tenant)
+        session.flush()
+        from tests.utils.tenant_setup import seed_legacy_connection
+
+        seed_legacy_connection(session, tenant)
         session.commit()
 
         # Add required CurrencyLimit (required for media buys)
@@ -960,6 +964,10 @@ def add_required_setup_data(session, tenant_id: str):
         if tenant.advertising_policy is None:
             tenant.advertising_policy = AdvertisingPolicyFactory(enabled=False)
         session.flush()
+
+    from tests.utils.tenant_setup import seed_legacy_connection
+
+    seed_legacy_connection(session, tenant)
 
     # TenantAuthConfig
     stmt_auth_config = select(TenantAuthConfig).filter_by(tenant_id=tenant_id)
