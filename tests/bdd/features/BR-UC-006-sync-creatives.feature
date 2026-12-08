@@ -708,15 +708,21 @@ Feature: BR-UC-006 Sync Creative Assets
     # --- BR-RULE-038: Assignment Package Validation ---
 
   @T-UC-006-rule-038-inv1 @invariant @BR-RULE-038
-  Scenario: INV-1 — package lookup is tenant-scoped
+  Scenario Outline: INV-1 — package lookup is scoped to the caller's own media buys — <owner>
     Given the Buyer is authenticated
-    And a package exists in a different tenant
+    And a package exists <owner>
     And assignments referencing that package_id
     And validation_mode is "strict"
     When the Buyer Agent syncs the creative
     Then the response is compliant with the sync_creatives error spec
-    And the assignment should fail with "PACKAGE_NOT_FOUND"
-    And the cross-tenant package should not be accessible
+    And the assignment processing should abort with an error
+    And no assignments should be created
+    And that package's media buy status should remain "draft"
+
+    Examples:
+      | owner                                               |
+      | in a different tenant                               |
+      | on another principal's media buy in the same tenant |
 
   @T-UC-006-rule-038-inv3 @invariant @BR-RULE-038
   Scenario: INV-3 — idempotent assignment upsert
