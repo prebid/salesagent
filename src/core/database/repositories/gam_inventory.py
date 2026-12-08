@@ -6,21 +6,24 @@ through :meth:`GAMInventoryRepository.upsert`. Both build each row with :func:`i
 and write through the same batches, and :meth:`GAMInventoryRepository.mark_stale` holds the
 one stale-marking statement. The background sync's full reset deletes what the tenant holds
 through :meth:`GAMInventoryRepository.delete_all`. The counts and sync times the admin inventory views
-show come from here too, and so do the totals the background sync reports.
+show come from here too, and so do the totals the background sync reports. The rows those
+views list come from here as well: every item of one type (:meth:`GAMInventoryRepository.rows`),
+and the ad unit tree's roots, children, search matches and their ancestors.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, assert_never
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import Select, String, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from src.core.database.models import GAMInventory
+from src.core.database.queries import LimitedResult, execute_limited
 
 if TYPE_CHECKING:
     from src.adapters.gam_inventory_discovery import CustomTargetingKey, CustomTargetingValue, GAMInventoryDiscovery
@@ -29,6 +32,14 @@ logger = logging.getLogger(__name__)
 
 #: Rows written per commit, so a large inventory is held neither in memory nor in one transaction.
 BATCH_SIZE = 500
+
+#: How long before a sync's own time an item must have last synced to be marked stale by it.
+#: The sync stamps every row it writes with that time, so the margin keeps its own rows live.
+STALE_GRACE = timedelta(seconds=1)
+
+#: The GAM id of the ad unit above an ad unit, as its metadata stores it; NULL for a root.
+#: PostgreSQL's ``->>`` answers NULL for a null value and for a missing key alike.
+_PARENT_ID = GAMInventory.inventory_metadata["parent_id"].as_string()
 
 
 #: The kinds of GAM item a sync discovers on their own, as ``gam_inventory.inventory_type`` stores them.
@@ -146,10 +157,24 @@ def _row(
     }
 
 
+def _parent_id(unit: GAMInventory) -> str | None:
+    """The GAM id of the ad unit above *unit*, or ``None`` for a root or a row whose metadata is no document."""
+    metadata = unit.inventory_metadata
+    return metadata.get("parent_id") if isinstance(metadata, dict) else None
+
+
 class GAMInventoryRepository:
     """Tenant-scoped access to synced GAM inventory.
 
     All queries filter by tenant_id automatically, and every write is to that tenant.
+
+    WHAT COMMITS WHEN. The row writes (:meth:`save_discovery`, :meth:`upsert`) commit each
+    batch of :data:`BATCH_SIZE` as they go, on the session they were given, so a large
+    inventory is never one transaction. The single-statement writes (:meth:`mark_stale`,
+    :meth:`delete_all`) commit nothing: the unit of work that called them does. A sync is
+    therefore not atomic. One that fails partway keeps every batch written before the
+    failure, and a full background sync, which deletes first, leaves the tenant holding only
+    the types it wrote before it failed.
 
     Args:
         session: SQLAlchemy session (caller manages lifecycle).
@@ -185,7 +210,7 @@ class GAMInventoryRepository:
             inserted += batch_inserted
             updated += batch_updated
 
-        self.mark_stale(sync_time - timedelta(seconds=1))
+        self.mark_stale(sync_time)
         logger.info(f"Saved inventory to database: {inserted} new, {updated} updated (batched)")
 
     def upsert(self, inventory_type: DiscoveredInventoryType, items: Iterable[Any], sync_time: datetime) -> None:
@@ -199,18 +224,19 @@ class GAMInventoryRepository:
         rows = (inventory_row(self._tenant_id, inventory_type, item, sync_time) for item in items)
         self._write(rows, self._held_row_ids(inventory_type))
 
-    def mark_stale(self, synced_before: datetime) -> None:
-        """Mark every item last synced before *synced_before* as ``STALE``, ad units excepted.
+    def mark_stale(self, sync_time: datetime) -> None:
+        """Mark every item the sync at *sync_time* did not write as ``STALE``, ad units excepted.
 
         A full sync calls it once it has written what GAM returned, so an item GAM no longer
-        returns stops reading as live. An ad unit is never marked: it keeps the status it has.
-        Nothing is committed.
+        returns stops reading as live. An item counts as not written when it last synced more
+        than :data:`STALE_GRACE` before *sync_time*. An ad unit is never marked: it keeps the
+        status it has. Nothing is committed.
         """
         self._session.execute(
             update(GAMInventory)
             .where(
                 GAMInventory.tenant_id == self._tenant_id,
-                GAMInventory.last_synced < synced_before,
+                GAMInventory.last_synced < sync_time - STALE_GRACE,
                 GAMInventory.inventory_type != "ad_unit",
             )
             .values(status="STALE")
@@ -300,6 +326,56 @@ class GAMInventoryRepository:
             GAMInventory.inventory_type == inventory_type,
         )
         return dict(self._session.execute(stmt).tuples().all())
+
+    def _of_type(self, inventory_type: InventoryType, *, status: str | None = None) -> Select[tuple[GAMInventory]]:
+        """This tenant's items of *inventory_type*, unordered; *status* narrows them to the items in that status."""
+        stmt = select(GAMInventory).where(
+            GAMInventory.tenant_id == self._tenant_id, GAMInventory.inventory_type == inventory_type
+        )
+        return stmt if status is None else stmt.where(GAMInventory.status == status)
+
+    def rows(self, inventory_type: InventoryType) -> Sequence[GAMInventory]:
+        """Every synced item of *inventory_type* the tenant holds, whatever its status."""
+        return self._session.scalars(self._of_type(inventory_type)).all()
+
+    def _active_ad_units(self) -> Select[tuple[GAMInventory]]:
+        """The tenant's ``ACTIVE`` ad units by name: what every read of the ad unit tree selects from."""
+        return self._of_type("ad_unit", status="ACTIVE").order_by(GAMInventory.name)
+
+    def root_ad_units(self, limit: int) -> LimitedResult:
+        """The ``ACTIVE`` ad units with no parent, by name: at most *limit*, and whether that cut the list."""
+        return execute_limited(self._session, self._active_ad_units().where(_PARENT_ID.is_(None)), limit)
+
+    def child_ad_units(self, parent_id: str, limit: int) -> LimitedResult:
+        """The ``ACTIVE`` ad units directly under *parent_id*, by name: at most *limit*, and whether that cut the list."""
+        return execute_limited(self._session, self._active_ad_units().where(_PARENT_ID == parent_id), limit)
+
+    def search_ad_units(self, term: str, limit: int) -> LimitedResult:
+        """The ``ACTIVE`` ad units whose name or path contains *term*, whatever its case, by name.
+
+        At most *limit*, and whether that cut the list.
+        """
+        matches = or_(GAMInventory.name.ilike(f"%{term}%"), func.cast(GAMInventory.path, String).ilike(f"%{term}%"))
+        return execute_limited(self._session, self._active_ad_units().where(matches), limit)
+
+    def ancestors_of(self, units: Sequence[GAMInventory]) -> list[GAMInventory]:
+        """Every item above *units* in the ad unit tree that *units* does not already name, whatever its status.
+
+        Walks up one level per query: the parents of *units*, then their parents, until a
+        level names no item not already read.
+        """
+        seen = {unit.inventory_id for unit in units}
+        ancestors: list[GAMInventory] = []
+        level: Sequence[GAMInventory] = units
+        while to_fetch := {parent for unit in level if (parent := _parent_id(unit))} - seen:
+            level = self._session.scalars(
+                select(GAMInventory).where(
+                    GAMInventory.tenant_id == self._tenant_id, GAMInventory.inventory_id.in_(to_fetch)
+                )
+            ).all()
+            ancestors.extend(level)
+            seen |= to_fetch
+        return ancestors
 
     def counts(self) -> InventoryCounts:
         """How many synced items there are of each inventory type, per status."""

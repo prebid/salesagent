@@ -93,6 +93,13 @@ class SyncJobRepository(Repository):
             job.status = "running"
         return job
 
+    def record_progress(self, sync_id: str, progress: dict[str, Any]) -> SyncJob | None:
+        """Store *progress* as where the job *sync_id* has got to; ``None`` if there is none."""
+        job = self.get(sync_id)
+        if job is not None:
+            job.progress = progress
+        return job
+
     def mark_completed(self, sync_id: str, summary: dict[str, Any]) -> SyncJob | None:
         """Mark the job *sync_id* completed now, with *summary*; ``None`` if there is none."""
         job = self.get(sync_id)

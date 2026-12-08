@@ -97,13 +97,11 @@ ALLOWLIST: dict[tuple[str, str], set[str]] = {
     # check_inventory_sync removed — its count and last sync come from GAMInventoryRepository
     ("src/admin/blueprints/inventory.py", "get_inventory_list"): {"GAMInventory"},
     ("src/admin/blueprints/inventory.py", "get_inventory_sizes"): {"GAMInventory", "InventoryProfile"},
-    ("src/admin/blueprints/inventory.py", "_batch_fetch_ancestors"): {
-        "GAMInventory"
-    },  # FIXME(#1119): extract to repository
-    ("src/admin/blueprints/inventory.py", "get_inventory_tree"): {"GAMInventory"},
+    # _batch_fetch_ancestors and get_inventory_tree removed — the tree's roots, children, search
+    # matches and their ancestors come from GAMInventoryRepository
     ("src/admin/blueprints/inventory.py", "get_orders"): {"GAMOrder"},
     # get_sync_status removed — its last inventory job comes from SyncJobRepository.latest
-    ("src/admin/blueprints/inventory.py", "get_targeting_data"): {"GAMInventory"},
+    # get_targeting_data removed — its keys, segments and labels come from GAMInventoryRepository.rows
     ("src/admin/blueprints/inventory.py", "get_targeting_values"): {"GAMInventory", "Tenant"},
     ("src/admin/blueprints/inventory.py", "inventory_browser"): {"Tenant"},
     ("src/admin/blueprints/inventory.py", "orders_browser"): {"GAMOrder", "Tenant"},
@@ -234,10 +232,8 @@ ALLOWLIST: dict[tuple[str, str], set[str]] = {
     ("src/admin/sync_api.py", "list_tenants"): {"AdapterConfig", "SyncJob", "Tenant"},
     ("src/admin/sync_api.py", "sync_tenant_orders"): {"AdapterConfig", "Tenant"},
     ("src/admin/sync_api.py", "trigger_sync"): {"AdapterConfig", "SyncJob", "Tenant"},
-    ("src/admin/tenant_management_api.py", "delete_tenant"): {"Tenant"},
-    # get_tenant removed — the tenant comes through TenantLookupRepository.find_by_id and its
-    # adapter through AdapterConfigRepository.find_by_tenant
-    ("src/admin/tenant_management_api.py", "update_tenant"): {"AdapterConfig", "Tenant"},
+    # get_tenant, update_tenant and delete_tenant removed — the tenant comes through
+    # TenantLookupRepository.find_by_id and its adapter through AdapterConfigRepository.find_by_tenant
     # is_super_admin and require_tenant_access fixed — the super-admin rows go through
     # TenantManagementConfigRepository, the caller's User row through TenantConfigRepository
     ("src/admin/utils/helpers.py", "get_tenant_config_from_db"): {"Tenant"},
@@ -289,9 +285,9 @@ ALLOWLIST: dict[tuple[str, str], set[str]] = {
     ("src/services/auth_config_service.py", "mark_oidc_verified"): {"TenantAuthConfig"},
     ("src/services/auth_config_service.py", "save_oidc_config"): {"TenantAuthConfig"},
     # _run_approval_polling_thread removed — uses AdapterConfigRepository
-    # _run_sync_thread removed — the tenant comes through TenantLookupRepository.find_by_id and
-    # the completed sync an incremental run starts from through SyncJobRepository.latest_completed
-    ("src/services/background_sync_service.py", "_update_sync_progress"): {"SyncJob"},
+    # _run_sync_thread removed — the completed sync an incremental run starts from comes through
+    # SyncJobRepository.latest_completed
+    # _update_sync_progress removed — the job's progress is written by SyncJobRepository.record_progress
     ("src/services/delivery_simulator.py", "restart_active_simulations"): {"MediaBuy", "Product", "Tenant"},
     ("src/services/delivery_webhook_scheduler.py", "_send_report_for_media_buy"): {
         "PushNotificationConfig",

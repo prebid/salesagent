@@ -9,16 +9,11 @@ import logging
 import threading
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack, suppress
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
-
 from src.core.config import get_settings
-from src.core.database.database_session import get_db_session
-from src.core.database.models import SyncJob
 from src.core.database.repositories.gam_inventory import DiscoveredInventoryType
-from src.core.database.repositories.tenant_lookup import TenantLookupRepository
 from src.core.database.repositories.uow import GAMInventoryUoW, SyncJobUoW
 from src.core.operator_errors import StateConflict
 from src.core.thread_registry import ThreadRegistry
@@ -184,15 +179,10 @@ def _run_sync_thread(
 
         from src.adapters.gam_inventory_discovery import GAMInventoryDiscovery
 
-        # Get tenant and adapter config (fresh session per thread)
-        with get_db_session() as db:
-            if TenantLookupRepository(db).find_by_id(tenant_id) is None:
-                raise SyncFailed(sync_id, "Tenant not found")
-
-            from src.core.database.repositories.adapter_config import AdapterConfigRepository
-
-            adapter_repo = AdapterConfigRepository(db, tenant_id)
-            adapter_config = adapter_repo.find_by_tenant()
+        # The GAM client is built from the adapter config inside this unit, so nothing reads the row after it closes.
+        with GAMInventoryUoW(tenant_id) as uow:
+            assert uow.adapter_config is not None
+            adapter_config = uow.adapter_config.find_by_tenant()
 
             if (
                 not adapter_config
@@ -267,6 +257,7 @@ def _run_sync_thread(
         # Helper function to update progress
         def update_progress(phase: str, phase_num: int, count: int = 0):
             _update_sync_progress(
+                tenant_id,
                 sync_id,
                 {
                     "phase": phase,
@@ -292,9 +283,8 @@ def _run_sync_thread(
         ) -> int:
             """Discover one type from GAM, then write it in a unit of work of its own; returns how many items.
 
-            No unit is open while GAM is read or progress is recorded: every unit and every
-            ``get_db_session`` block shares the thread's scoped session, and the one that
-            exits first closes it for the other.
+            No unit is open while GAM is read or progress is recorded: every unit shares the
+            thread's scoped session, and the one that exits first closes it for the other.
             """
             update_progress(f"Discovering {label}", phase_num)
             items = discover()
@@ -355,7 +345,7 @@ def _run_sync_thread(
             update_progress("Marking Stale Inventory", 6 + phase_offset)
             with GAMInventoryUoW(tenant_id) as uow:
                 assert uow.inventory is not None
-                uow.inventory.mark_stale(sync_time - timedelta(seconds=1))
+                uow.inventory.mark_stale(sync_time)
         else:
             logger.info("[%s] Skipping stale marking for incremental sync", sync_id)
 
@@ -401,32 +391,18 @@ def _run_sync_thread(
         }
 
         # Mark complete
+        # The admin inventory tree drops its cached copy on its own: it compares the copy's
+        # time with this job's completion (``_synced_since`` in src/admin/blueprints/inventory.py).
         _mark_sync_complete(tenant_id, sync_id, result)
         logger.info(f"[{sync_id}] Sync completed successfully")
 
-        # Invalidate inventory tree cache after successful sync
-        try:
-            from flask import current_app
 
-            cache = getattr(current_app, "cache", None)
-            if cache:
-                cache_key = f"inventory_tree:v2:{tenant_id}"
-                cache.delete(cache_key)
-                logger.info(f"[{sync_id}] Invalidated inventory tree cache: {cache_key}")
-        except Exception as cache_error:
-            # Don't fail the sync if cache invalidation fails
-            logger.warning(f"[{sync_id}] Failed to invalidate cache: {cache_error}")
-
-
-def _update_sync_progress(sync_id: str, progress_data: dict[str, Any]):
+def _update_sync_progress(tenant_id: str, sync_id: str, progress_data: dict[str, Any]):
     """Update sync job progress in database."""
     try:
-        with get_db_session() as db:
-            stmt = select(SyncJob).where(SyncJob.sync_id == sync_id)
-            sync_job = db.scalars(stmt).first()
-            if sync_job:
-                sync_job.progress = progress_data
-                db.commit()
+        with SyncJobUoW(tenant_id) as uow:
+            assert uow.sync_jobs is not None
+            uow.sync_jobs.record_progress(sync_id, progress_data)
     except Exception as e:
         logger.warning(f"Failed to update sync progress: {e}")
 

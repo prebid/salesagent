@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from src.adapters.gam_inventory_discovery import Label
-from src.core.database.repositories.gam_inventory import GAMInventoryRepository
+from src.core.database.repositories.gam_inventory import STALE_GRACE, GAMInventoryRepository
 from tests.factories import GAMInventoryFactory, TenantFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -144,18 +144,20 @@ class TestUpsert:
 
 
 class TestMarkStale:
-    """``mark_stale`` marks what a full sync did not return: this tenant's, synced before the cutoff, no ad unit."""
+    """``mark_stale`` marks what a sync did not write: this tenant's, last synced before the sync's grace window, no ad unit."""
 
-    def test_marks_this_tenants_items_synced_before_the_cutoff_and_no_ad_unit(self, factory_session):
+    def test_marks_this_tenants_items_synced_before_the_grace_window_and_no_ad_unit(self, factory_session):
         tenant = TenantFactory()
-        cutoff = datetime.now(UTC).replace(microsecond=0)
-        before, at = cutoff - timedelta(seconds=1), cutoff
+        sync_time = datetime.now(UTC).replace(microsecond=0)
+        # The first instant inside the grace window, and the last one before it.
+        within = sync_time - STALE_GRACE
+        before = within - timedelta(milliseconds=1)
         retired = GAMInventoryFactory(tenant=tenant, inventory_type="placement", last_synced=before)
-        synced = GAMInventoryFactory(tenant=tenant, inventory_type="placement", last_synced=at)
+        synced = GAMInventoryFactory(tenant=tenant, inventory_type="placement", last_synced=within)
         unit = GAMInventoryFactory(tenant=tenant, inventory_type="ad_unit", last_synced=before)
         theirs = GAMInventoryFactory(inventory_type="placement", last_synced=before)  # another tenant's
 
-        GAMInventoryRepository(factory_session, tenant.tenant_id).mark_stale(cutoff)
+        GAMInventoryRepository(factory_session, tenant.tenant_id).mark_stale(sync_time)
 
         for row in (retired, synced, unit, theirs):
             factory_session.refresh(row)

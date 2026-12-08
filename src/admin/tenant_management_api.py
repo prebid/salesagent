@@ -7,7 +7,7 @@ from typing import Any, NotRequired, Required, TypedDict
 
 from flask import Blueprint, Response, jsonify, request
 from pydantic import ValidationError
-from sqlalchemy import delete, select
+from sqlalchemy import delete
 
 from src.admin.auth_helpers import require_api_key_auth
 from src.admin.form_validation import json_object_body
@@ -435,9 +435,7 @@ def get_tenant(tenant_id: str) -> Response | tuple[Response, int]:
 def update_tenant(tenant_id):
     """Update a tenant."""
     with get_db_session() as db_session:
-        # Check if tenant exists
-        stmt = select(Tenant).filter_by(tenant_id=tenant_id)
-        tenant = db_session.scalars(stmt).first()
+        tenant = TenantLookupRepository(db_session).find_by_id(tenant_id)
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 
@@ -486,9 +484,7 @@ def update_tenant(tenant_id):
         if "adapter_config" in data:
             adapter_data = data["adapter_config"]
 
-            # Get current adapter
-            stmt = select(AdapterConfig).filter_by(tenant_id=tenant_id)
-            adapter = db_session.scalars(stmt).first()
+            adapter = AdapterConfigRepository(db_session, tenant_id).find_by_tenant()
 
             if adapter:
                 if adapter.adapter_type == "google_ad_manager":
@@ -536,9 +532,7 @@ def update_tenant(tenant_id):
 def delete_tenant(tenant_id):
     """Delete a tenant (soft delete by default)."""
     with get_db_session() as db_session:
-        # Check if tenant exists
-        stmt = select(Tenant).filter_by(tenant_id=tenant_id)
-        tenant = db_session.scalars(stmt).first()
+        tenant = TenantLookupRepository(db_session).find_by_id(tenant_id)
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 

@@ -6,7 +6,9 @@ Both write through ``GAMInventoryRepository``: the background sync one type at a
 (``upsert``), the full sync a whole discovery (``save_discovery``). The background sync in
 ``full`` mode first deletes what the tenant holds; in ``incremental`` mode it marks nothing
 stale, and its summary reports what the tenant holds beside what the run synced. An
-incremental run with no completed sync to start from runs as a full one. The only stand-in
+incremental run with no completed sync to start from runs as a full one. A run records its
+progress on its job as it goes, and one that fails ends its job ``failed`` and keeps what it
+wrote before the failure. The only stand-in
 is Google's SOAP client (``stub_gam_client``), the one patch target ``tests/CLAUDE.md``
 allows here: the discovery, the repository and the database are production's. BDD cannot
 reach this: the background sync runs on a thread the admin route starts and answers with
@@ -21,10 +23,17 @@ import pytest
 
 from src.core.database.models import GAMInventory, SyncJob, Tenant
 from src.core.database.repositories.gam_inventory import GAMInventoryRepository
+from src.core.operator_errors import logged_failure_pattern
 from src.services.background_sync_service import _run_sync_thread
 from tests.factories import AdapterConfigFactory, GAMInventoryFactory, SyncJobFactory, TenantFactory
 from tests.harness.gam import GAM_CLIENT_PATCH
-from tests.helpers.gam_client import SoapObject, build_gam_adapter, stub_gam_client, stub_gam_client_manager
+from tests.helpers.gam_client import (
+    SoapObject,
+    build_gam_adapter,
+    gam_fault,
+    stub_gam_client,
+    stub_gam_client_manager,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -118,18 +127,35 @@ def _completed_a_day_ago(tenant: Tenant) -> SyncJob:
     return SyncJobFactory(tenant=tenant, status="completed", started_at=datetime.now(UTC) - timedelta(days=1))
 
 
-def _run_background_sync(session, tenant: Tenant, mode: str) -> dict:
-    """Run the background sync of ``_GAM`` for *tenant* in *mode*; the summary its completed job records."""
-    job = SyncJobFactory(tenant=tenant)
+def _gam_client() -> MagicMock:
+    """A GAM stand-in that answers every listing with what ``_GAM`` holds of its type."""
     client = stub_gam_client()
     _serve_gam(client)
+    return client
+
+
+def _run_job(session, tenant: Tenant, mode: str, client: MagicMock) -> SyncJob:
+    """Run the background sync for *tenant* in *mode* against *client*; the job, as the run left it."""
+    job = SyncJobFactory(tenant=tenant)
 
     with patch(GAM_CLIENT_PATCH["gam_client"], return_value=client):
         _run_sync_thread(tenant.tenant_id, job.sync_id, mode, None, None, None)
 
     session.refresh(job)
+    return job
+
+
+def _run_background_sync(session, tenant: Tenant, mode: str) -> dict:
+    """Run the background sync of ``_GAM`` for *tenant* in *mode*; the summary its completed job records."""
+    job = _run_job(session, tenant, mode, _gam_client())
     assert (job.status, job.error_message) == ("completed", None)
     return json.loads(job.summary)
+
+
+def _assert_failed(job: SyncJob) -> None:
+    """*job* ended ``failed``, under the fixed text a failed inventory sync records."""
+    assert job.status == "failed"
+    assert logged_failure_pattern(f"Inventory sync {job.sync_id} failed").fullmatch(job.error_message)
 
 
 #: The summary keys that count items, by the inventory type each counts.
@@ -219,15 +245,64 @@ def test_background_full_sync_deletes_what_the_tenant_held_and_no_other_tenants_
     GAMInventoryFactory(tenant=tenant, inventory_type="custom_targeting_value", inventory_id="69")
     theirs = GAMInventoryFactory(inventory_type="placement", inventory_id="39")  # another tenant's
 
-    summary = _run_background_sync(factory_session, tenant, "full")
+    job = _run_job(factory_session, tenant, "full", _gam_client())
 
-    assert summary["mode"] == "full"
+    assert (job.status, job.error_message) == ("completed", None)
+    assert json.loads(job.summary)["mode"] == "full"
+    # The last progress the run recorded: every write the assertions below read was made
+    # beside a progress write, each in a unit of work of its own.
+    assert job.progress == {
+        "phase": "Marking Stale Inventory",
+        "phase_num": 7,
+        "total_phases": 7,
+        "count": 0,
+        "mode": "full",
+    }
     held = GAMInventoryRepository(factory_session, tenant.tenant_id)
     assert _held_ids(factory_session, tenant.tenant_id) == _SYNCED
     assert held.counts().by_type() == dict.fromkeys(_GAM, 2)
     assert GAMInventoryRepository(factory_session, theirs.tenant_id).inventory_ids_by_name("placement") == {
         theirs.name: "39"
     }
+
+
+def test_full_sync_that_fails_on_its_second_type_keeps_the_reset_and_the_first_type_it_wrote(factory_session):
+    tenant = _gam_tenant()
+    _hold_one_of_each(tenant)
+    client = _gam_client()
+    client.GetService("PlacementService").getPlacementsByStatement.side_effect = gam_fault(
+        "PermissionError.PERMISSION_DENIED"
+    )
+
+    job = _run_job(factory_session, tenant, "full", client)
+
+    _assert_failed(job)
+    # A sync is not one transaction: the reset and the ad units were committed before the
+    # failure, and nothing is left of the other types the tenant held.
+    assert _held_ids(factory_session, tenant.tenant_id) == {**dict.fromkeys(_GAM, {}), "ad_unit": _SYNCED["ad_unit"]}
+
+
+def test_sync_whose_targeting_key_map_update_fails_ends_failed_and_writes_no_later_type(factory_session):
+    tenant = _gam_tenant()
+    _completed_a_day_ago(tenant)
+    client = _gam_client()
+    removed_while_gam_is_read = [tenant.adapter_config]
+
+    def list_keys(statement):
+        # An operator removes the tenant's adapter config while the sync reads its targeting
+        # keys from GAM, so the key map the sync writes next has no row to go to.
+        while removed_while_gam_is_read:
+            factory_session.delete(removed_while_gam_is_read.pop())
+            factory_session.commit()
+        return _first_page(_GAM["custom_targeting_key"])(statement)
+
+    client.GetService("CustomTargetingService").getCustomTargetingKeysByStatement.side_effect = list_keys
+
+    job = _run_job(factory_session, tenant, "incremental", client)
+
+    _assert_failed(job)
+    # The types written before the map are held; audience segments come after it and were never written.
+    assert _held_ids(factory_session, tenant.tenant_id) == {**_SYNCED, "audience_segment": {}}
 
 
 def test_full_sync_writes_every_kind_with_its_targeting_values_and_marks_what_gam_no_longer_returns(factory_session):
