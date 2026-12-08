@@ -25,7 +25,7 @@
 #   or field is not supported by this seller".
 # Ungraded by the storyboard runner: what a seller sends its ad server is seller-internal.
 #
-# GAM facts are Ad Manager API v202602 (googleads 49.0.0 calls it by default):
+# GAM facts are Ad Manager API v202608 (googleads 51.0.0 calls it by default):
 # ThirdPartyCreative.snippet; ImageRedirectCreative.imageUrl and destinationUrl; Html5Creative
 # requires html5Asset, whose assetByteArray "must be a zip bundle" and fileName "must have a zip
 # extension"; LineItemCreativeAssociation.sizes "Overrides the value set for Creative.size".

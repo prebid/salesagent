@@ -8,7 +8,7 @@ script tag calling it; a paired redirect, an ImageRedirectCreative; an html5 bun
 Html5Creative. A GAM creative has one size and one type for life ... a size that matches none
 is refused at plan time, with no default."
 
-GAM facts are Ad Manager API v202602 (googleads 49.0.0 defaults to it):
+GAM facts are Ad Manager API v202608 (googleads 51.0.0 defaults to it):
 
 * ``LineItemCreativeAssociation.sizes``: "Overrides the value set for Creative.size, which
   allows the creative to be served to ad units that would otherwise not be compatible for its
@@ -16,9 +16,9 @@ GAM facts are Ad Manager API v202602 (googleads 49.0.0 defaults to it):
 * ``Html5Creative`` requires ``advertiserId``, ``name``, ``size`` and ``html5Asset``; the
   asset's ``assetByteArray`` "must be a zip bundle" and its ``fileName`` "must have a zip
   extension". It is not a ``HasDestinationUrlCreative``, so it has no ``destinationUrl``.
-* An ``ImageRedirectCreative`` needs a ``destinationUrl``. The v202602 reference says
+* An ``ImageRedirectCreative`` needs a ``destinationUrl``. The v202608 reference says
   ``HasDestinationUrlCreative.destinationUrl`` "is required unless the destinationUrlType is set
-  to DestinationUrlType.NONE", but the configured test network, probed on 2026-11-20 with one
+  to DestinationUrlType.NONE", but the v202602 test network, probed on 2026-11-20 with one
   300x250 image and no click-through per call, refused every variant: ``destinationUrlType``
   NONE with ``CreativeError.DESTINATION_URL_TYPE_NOT_SUPPORTED @ [0].destinationUrlType``;
   neither field, CLICK_TO_WEB with no URL, and an empty ``destinationUrl`` each with

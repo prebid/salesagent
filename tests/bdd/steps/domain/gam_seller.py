@@ -998,7 +998,7 @@ def then_gam_created_one_image_redirect(ctx: dict, advertiser_id: str, image_url
 def then_gam_created_one_html5_creative(ctx: dict, advertiser_id: str) -> None:
     """GAM holds exactly one creative from this scenario: an ``Html5Creative`` carrying the bundle's own bytes.
 
-    Ad Manager API v202602 ``Html5Creative.html5Asset``: the ``assetByteArray`` "must be a
+    Ad Manager API v202608 ``Html5Creative.html5Asset``: the ``assetByteArray`` "must be a
     zip bundle" and the ``fileName`` "must have a zip extension". In process the bytes are the
     ones the buyer's bundle host served, so a bundle the seller did not fetch cannot pass; a
     real network does not read the bytes back, and answers the asset GAM holds by its
@@ -1029,7 +1029,7 @@ def then_gam_created_creative_at_size(ctx: dict, width: str, height: str) -> Non
 def then_gam_associated_with_size_override(ctx: dict, sizes: str | None) -> None:
     """One association, of the one creative onto the one line item, carrying exactly these sizes, or none.
 
-    Ad Manager API v202602 ``LineItemCreativeAssociation.sizes``: "Overrides the value set for
+    Ad Manager API v202608 ``LineItemCreativeAssociation.sizes``: "Overrides the value set for
     Creative.size, which allows the creative to be served to ad units that would otherwise
     not be compatible for its actual size." "At its own size" is an association stating none.
     The scenarios say the association "carries" its sizes, which is a set: they are compared
@@ -1062,7 +1062,7 @@ def then_gam_serves_creative_on_package_line_item_at(
 ) -> None:
     """On the line item of *product_id*'s package, or on *line_item*, the one creative GAM created serves at *sizes*.
 
-    Ad Manager API v202602 ``LineItemCreativeAssociation.sizes``: "Overrides the value set for
+    Ad Manager API v202608 ``LineItemCreativeAssociation.sizes``: "Overrides the value set for
     Creative.size". So the sizes a creative serves at on a line item are its association's
     ``sizes``, or the creative's own ``size`` when the association states none. One
     association of the creative on that line item. A buy GAM created names the line item by
@@ -1114,8 +1114,8 @@ def _modification_of(creative: Mapping[str, Any]) -> tuple[str, Any, Any]:
 def then_gam_creative_unmodified(ctx: dict) -> None:
     """The one creative GAM holds was not modified since "holds one creative" last read it: nothing more was sent.
 
-    Ad Manager API v202602 ``Creative.lastModifiedDateTime``: "The date and time this creative
-    was last modified. This attribute is assigned by Google and is readonly." An
+    Ad Manager API v202608 ``Creative.lastModifiedDateTime``: "The date and time this creative
+    was last modified." An
     ``updateCreatives`` re-sending the same content leaves ``imageUrl`` as it was and moves
     this stamp, on the stand-in (which stamps each update) and on a live network alike. The
     stamp read must be there, or the comparison would hold whatever was sent. Ceiling: a live

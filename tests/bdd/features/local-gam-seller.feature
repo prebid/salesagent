@@ -64,7 +64,7 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
 
   # The synchronous success create_media_buy.mdx requires of a non-guaranteed buy is a booked
   # buy: the seller approves the order it created, and GAM holds it APPROVED (Order.status,
-  # Ad Manager API v202602). Migrated from tests/e2e/test_gam_lifecycle.py, which graded the
+  # Ad Manager API v202608). Migrated from tests/e2e/test_gam_lifecycle.py, which graded the
   # adapter alone.
   @T-UC-002-local-gam-order-approved @extension
   Scenario: A non-guaranteed buy's GAM order is approved when the buy is created

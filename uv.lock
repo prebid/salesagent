@@ -184,7 +184,7 @@ requires-dist = [
     { name = "freezegun", specifier = ">=1.5.5" },
     { name = "fsspec", specifier = ">=2026.6.0" },
     { name = "google-cloud-iam", specifier = ">=2.19.1" },
-    { name = "googleads", specifier = "==49.0.0" },
+    { name = "googleads", specifier = "==51.0.0" },
     { name = "httpcore2", specifier = ">=2.10.0" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "httpx2", specifier = ">=2.12.0" },
@@ -1359,7 +1359,7 @@ wheels = [
 
 [[package]]
 name = "googleads"
-version = "49.0.0"
+version = "51.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "google-auth" },
@@ -1370,7 +1370,7 @@ dependencies = [
     { name = "xmltodict" },
     { name = "zeep" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/23/b8/5c168e0bfc2cc56f125d5f34fc9b15e9c29c07ca29565e48e76f71b90451/googleads-49.0.0.tar.gz", hash = "sha256:afaf2fad521f47887f3677ccdd18ce8b7b103c5085da8a8d850cf4b32e05e130", size = 30728, upload-time = "2026-02-24T17:30:45.265Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e8/5c/8b38003090bc3d22412e06618a518a75f5d6d7384d8bbc37b700095a5e94/googleads-51.0.0.tar.gz", hash = "sha256:d9bbae35a5548b5df6fb30d53298ad0b7488eb52dc3939bf21b73bd733213348", size = 31311, upload-time = "2026-08-24T21:53:12.742Z" }
 
 [[package]]
 name = "googleapis-common-protos"
