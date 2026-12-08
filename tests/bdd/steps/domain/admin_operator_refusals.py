@@ -385,10 +385,18 @@ def given_another_tenant_on_gam_with_service_account_key(ctx: dict) -> None:
 
 
 #: The stand-in network's keyword (``stub_gam_client``) that makes GAM refuse each lookup.
-_GAM_LOOKUP_FAULTS: dict[str, str] = {"network": "network_fault", "user": "current_user_fault"}
+_GAM_LOOKUP_FAULTS: dict[str, str] = {
+    "current network": "network_fault",
+    "current user": "current_user_fault",
+    "ad unit": "ad_units_fault",
+}
 
 
-@given(parsers.re(r'Google Ad Manager refuses the current (?P<lookup>network|user) lookup with "(?P<reason>[^"]+)"'))
+@given(
+    parsers.re(
+        r'Google Ad Manager refuses the (?P<lookup>current network|current user|ad unit) lookup with "(?P<reason>[^"]+)"'
+    )
+)
 def given_gam_refuses_current_lookup(ctx: dict, lookup: str, reason: str) -> None:
     ctx["gam_fault_reason"] = reason
     _env(ctx).serve_gam_network(**{_GAM_LOOKUP_FAULTS[lookup]: reason})

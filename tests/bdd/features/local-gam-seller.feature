@@ -23,6 +23,13 @@
 # RATE_LIMITED is "Request rate exceeded ... Recovery: transient". GAM holds no order or line
 # item for the refused buy.
 #
+# A refusal for the network's requests-per-second quota (QuotaError.EXCEEDED_QUOTA) is made
+# again after a wait, as Google advises for that reason: "wait about 5 seconds and then retry
+# the request ... If it fails again, try increasing the wait time" (QuotaError.Reason, Ad
+# Manager API). The waits for one call have a budget; the stand-in's budget leaves room for
+# exactly one retry, so a network that keeps refusing is asked twice. Any other QuotaError
+# reason is not a per-second limit, and the seller answers it without asking again.
+#
 # Transports: a2a, mcp and rest. On e2e the tenant
 # sells on the GAM network the environment configures, and each GAM Then reads it back
 # (tests/harness/gam_network.py); a Given the configured network cannot be made into
@@ -61,6 +68,30 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     When the Buyer Agent sends the create_media_buy request
     Then the response contains error code RATE_LIMITED
     And Google Ad Manager received no order and no line item
+    And Google Ad Manager was asked twice for the user it signs in as
+
+  @T-UC-002-local-gam-trafficker-lookup-quota-retried @extension
+  Scenario: A seller whose network refuses to name its user for quota once asks again, and books the buy
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager with no trafficker set on ad unit "4000001", and the buyer is its advertiser "3000001", on a network that refuses to name the user it signs in as with "QuotaError.EXCEEDED_QUOTA" once
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    And the buyer holds a media buy booked in Google Ad Manager as one order, for advertiser "3000001", trafficked by "2000009"
+    And Google Ad Manager was asked twice for the user it signs in as
+
+  # REPORT_JOB_LIMIT counts a network's running report jobs; a wait of seconds does not clear
+  # it. The stand-in refuses the user lookup with it only to state a QuotaError reason that
+  # is not the per-second limit; nobody has seen GAM refuse getCurrentUser with it.
+  @T-UC-002-local-gam-trafficker-lookup-other-quota @extension
+  Scenario: A seller whose network refuses to name its user with a quota reason other than the per-second limit does not ask again
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager with no trafficker set on ad unit "4000001", and the buyer is its advertiser "3000001", on a network that refuses to name the user it signs in as with "QuotaError.REPORT_JOB_LIMIT"
+    When the Buyer Agent sends the create_media_buy request
+    Then the response contains error code RATE_LIMITED
+    And Google Ad Manager received no order and no line item
+    And Google Ad Manager was asked once for the user it signs in as
 
   # The synchronous success create_media_buy.mdx requires of a non-guaranteed buy is a booked
   # buy: the seller approves the order it created, and GAM holds it APPROVED (Order.status,

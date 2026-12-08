@@ -1116,11 +1116,24 @@ class AdminAccountEnv:
         """
         from unittest.mock import patch
 
-        from tests.harness.gam import GAM_CLIENT_PATCH
+        from tests.harness.gam import GAM_CLIENT_PATCH, stand_in_quota_wait
         from tests.helpers.gam_client import stub_gam_client
 
         client = stub_gam_client(**network_answers)
+        self._gam_stand_in = client
         self._in_process_cleanups.enter_context(patch(GAM_CLIENT_PATCH["gam_client"], return_value=client))
+        self._in_process_cleanups.callback(stand_in_quota_wait().undo)
+
+    @realize_e2e(
+        e2e_unsupported(
+            "a real network keeps no record of the calls it was asked to answer, only of the state they left"
+        )
+    )
+    def gam_actions_performed(self, service: str, method: str) -> list[Any]:
+        """Every call the admin app made to the stand-in GAM network's ``service.method``, in order, as ``call.args``."""
+        from tests.helpers.gam_client import calls_to
+
+        return calls_to(self._gam_stand_in, service, method)
 
     # FIXME(#2800): realize the Broadstreet failure on e2e through a stand-in Broadstreet origin.
     @realize_e2e(_NO_BROADSTREET_STAND_IN_ON_E2E)

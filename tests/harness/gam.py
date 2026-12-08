@@ -25,6 +25,7 @@ from src.core.security.outbound_http import send as _send
 from tests.harness._realize import E2EUnsupportedSetup, e2e_unsupported, realize_e2e
 from tests.helpers.gam_client import (
     GAM_REPORT_DOWNLOAD_TARGET,
+    calls_to,
     serve_gam_report,
     stub_gam_client,
 )
@@ -86,6 +87,7 @@ def _sell_through_the_configured_network(
     network_fault: str | None = None,
     current_user_id: str | None = None,
     current_user_fault: str | None = None,
+    current_user_refusals: int | None = None,
     implementation_config: Mapping[str, Any] | None = None,
     product_formats: Mapping[str, Any] | None = None,
 ) -> None:
@@ -266,6 +268,23 @@ def _read_back_what_the_network_holds(self: Any, service: str, method: str) -> l
     return _read_back_from_the_configured_network(self, service, method)
 
 
+def stand_in_quota_wait() -> Any:
+    """Near-zero waits for a GAM call the stand-in refuses for quota, room for exactly one.
+
+    The first wait is 0.5 to 1.5 ms (1 ms, jittered) and the budget 1.5 ms, so the second
+    wait never fits: a call the stand-in keeps refusing with ``QuotaError.EXCEEDED_QUOTA``
+    is made exactly twice, and a scenario can count it. Returns the ``MonkeyPatch`` whose
+    ``undo`` the caller registers.
+    """
+    import pytest
+
+    from tests.helpers.settings_injection import inject_limits
+
+    wait = pytest.MonkeyPatch()
+    inject_limits(wait, gam_quota_backoff_base_seconds=0.001, gam_quota_retry_budget_seconds=0.0015)
+    return wait
+
+
 class GamSellerMixin:
     """Mixes a Google Ad Manager seller into an env: the setup, and readers of what GAM received.
 
@@ -309,8 +328,10 @@ class GamSellerMixin:
 
         The adapter's, a health check's, the approval and sync services': one scenario has
         one GAM network. A seller whose scenario states no report reads a finished, empty one.
-        *network_answers* are ``stub_gam_client``'s keywords.
+        *network_answers* are ``stub_gam_client``'s keywords. A quota refusal the stand-in
+        states is retried as a real one is (``retry_on_quota``), once (``stand_in_quota_wait``).
         """
+        self._guard("gam quota wait", stand_in_quota_wait().undo)
         self.mock["gam_client"].return_value = stub_gam_client(**network_answers)
         self.serve_gam_report_rows(())
 
@@ -364,6 +385,7 @@ class GamSellerMixin:
         network_fault: str | None = None,
         current_user_id: str | None = None,
         current_user_fault: str | None = None,
+        current_user_refusals: int | None = None,
         implementation_config: Mapping[str, Any] | None = None,
         product_formats: Mapping[str, Any] | None = None,
     ) -> None:
@@ -386,7 +408,8 @@ class GamSellerMixin:
         ``network_time_zone`` is the GAM network's own zone (``Network.timeZone``), and
         ``network_fault`` the ``ApiError`` reason with which the network refuses to name it;
         ``current_user_id`` is the GAM user the seller signs in as, and ``current_user_fault``
-        the reason with which the network refuses to name that user (``stub_gam_client``).
+        the reason with which the network refuses to name that user (``stub_gam_client``):
+        every time, or the first ``current_user_refusals`` times.
         Given any of them, they replace the default stand-in network that
         ``_configure_gam_client`` built, through ``_configure_gam_client``, so the replacement
         also serves the finished, empty report; a report the scenario states comes after this
@@ -410,6 +433,7 @@ class GamSellerMixin:
                 ("network_fault", network_fault),
                 ("current_user_id", current_user_id),
                 ("current_user_fault", current_user_fault),
+                ("current_user_refusals", current_user_refusals),
             )
             if answer is not None
         }
@@ -764,10 +788,7 @@ class GamSellerMixin:
     )
     def gam_actions_performed(self, service: str, method: str) -> list[Any]:
         """Every call the seller made to the stand-in GAM network's ``service.method``, in order, as ``call.args``."""
-        return [
-            call.args
-            for call in getattr(self.mock["gam_client"].return_value.GetService(service), method).call_args_list
-        ]
+        return calls_to(self.mock["gam_client"].return_value, service, method)
 
     @realize_e2e(
         e2e_unsupported(
