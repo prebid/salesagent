@@ -57,7 +57,7 @@ def _registration(registration: str) -> dict[str, Any]:
     }
 
 
-def _stored_documents(document: str, registration: str) -> tuple[dict[str, Any], dict[str, Any] | None]:
+def stored_webhook_documents(document: str, registration: str) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """The step's ``(request_data, response_data)``, with the registration in *document*.
 
     ``request``: the request the tool stored, as ``build_workflow_step`` writes it.
@@ -87,7 +87,7 @@ class AdminWorkflowStepReviewEnv(AdminTenantScopingEnv):
 
     def seed_step_with_webhook_secrets(self, *, tool_name: str, document: str, registration: str) -> str:
         """A step awaiting approval in the target tenant whose *document* stores *registration*."""
-        request_data, response_data = _stored_documents(document, registration)
+        request_data, response_data = stored_webhook_documents(document, registration)
         with bound_factory_session() as session:
             tenant = session.get(Tenant, self.target.tenant_id)
             step = WorkflowStepFactory(

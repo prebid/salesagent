@@ -93,12 +93,14 @@ Google variables you can use any OIDC provider with `OAUTH_DISCOVERY_URL`,
 ## 4. Start the stack
 
 ```bash
-docker compose up -d
+docker compose --profile demo up -d
 ```
 
 The first run builds the image, which takes several minutes. The `db-init` service runs the
-database migrations and then creates the `default` tenant; `adcp-server` starts after it
-finishes. The proxy starts as soon as `adcp-server` has started, not when it is ready, so a
+database migrations; `adcp-server` starts after it finishes. The server itself creates no
+tenant. The `demo` profile adds a one-shot `demo-setup` service that runs after `db-init` and,
+on an empty database, creates the demo tenant described in step 6. Without `--profile demo`
+the stack starts with no tenant, and you create one in step 6. The proxy starts as soon as `adcp-server` has started, not when it is ready, so a
 request sent too early gets `502 Bad Gateway`. Wait until `adcp-server` reports `(healthy)`,
 which takes about a minute after the build:
 
@@ -114,7 +116,8 @@ up the change.
 
 1. Open http://localhost:8000/admin
 2. You are sent to Google. Sign in with an address listed in `SUPER_ADMIN_EMAILS`.
-3. You land on the dashboard of the `default` tenant.
+3. You land on the dashboard of the `demo` tenant. On a stack with no tenant yet, you land
+   on the super-admin page, where you can create the first tenant (step 6).
 
 If the login page says "Authentication not configured" instead of sending you to Google,
 the OAuth variables did not reach the container; see
@@ -127,26 +130,45 @@ is gone: it was composed only when a test-mode flag was set, which made the app 
 different app from the deployed one, and it minted an operator session from a default
 password.
 
-## 6. Use the `default` tenant, or create one
+## 6. Create a tenant
 
-The stack runs in single-tenant mode (`ADCP_MULTI_TENANT` unset), and `db-init` creates one
-tenant on first start:
+The server creates no tenant when it starts. The stack runs in single-tenant mode
+(`ADCP_MULTI_TENANT` unset), and you create its first tenant in one of three ways: the
+`demo` profile from step 4, the Admin UI as a super admin, or `setup_tenant` from the
+command line (below).
+
+### The demo tenant
+
+With `--profile demo`, the `demo-setup` service creates this tenant on an empty database:
 
 | Field | Value |
 |---|---|
-| Tenant id | `default` |
-| Name | Default Publisher |
+| Tenant id | `demo` |
+| Name | Demo Sales Agent |
 | Adapter | Mock (`ad_server=mock`), which simulates an ad server |
-| `virtual_host` | `localhost:8080` (the application's internal port) |
-| Authorized emails | the `SUPER_ADMIN_EMAILS` addresses at the time of creation |
+| `virtual_host` | `localhost:8000` (`localhost:$CONDUCTOR_PORT` when that is set) |
+| Currencies | USD, EUR and GBP |
+| Catalogue | one publisher (`psatest.com`, stored without fetching its `adagents.json`) and two sample products |
+| Advertising policy | Saved with checks and manual review disabled |
+| Advertiser | one, with a token minted when the tenant is created |
 
-It starts with no currencies, products or advertisers. The tenant id is the path segment
-after `/tenant/` in the Admin UI address bar: the dashboard of this tenant is
-http://localhost:8000/tenant/default. The **Setup Checklist** on the dashboard lists what is
-still missing.
+The advertiser token is printed once. Read it with:
 
-From an empty tenant to a first media buy, in the order the parts depend on each
-other:
+```bash
+docker compose logs demo-setup
+```
+
+and store it: `demo-setup` runs on every `docker compose --profile demo up`, but once the
+database holds any tenant it creates nothing and prints no token. The dashboard of this tenant
+is http://localhost:8000/tenant/demo; the tenant id is the path segment after `/tenant/` in the
+Admin UI address bar.
+
+### An empty tenant
+
+A tenant created in the Admin UI starts with no currencies, products or advertisers; one
+created by `setup_tenant` has currencies and an advertiser but no products. The **Setup
+Checklist** on the tenant's dashboard lists what is still missing. From an empty tenant to a
+first media buy, in the order the parts depend on each other:
 
 1. **A currency**: **Settings > Policies & Workflows > Add Currency** (for example USD).
    A media buy is refused with `UNSUPPORTED_FEATURE` for a currency the tenant has no
@@ -154,12 +176,10 @@ other:
 2. **A publisher**: **Settings > Publishers**. A product sells the inventory of a publisher
    that authorizes this agent: the application fetches
    `https://<domain>/.well-known/adagents.json` and accepts the publisher only if that file
-   lists this tenant's agent URL. The agent URL is the tenant's `virtual_host` with a scheme;
-   for `default` on this stack it is `http://localhost:8080`. The product form refuses to
-   save without an authorized publisher, even with the Mock adapter, and nothing on a fresh
-   stack seeds one. So this step needs a domain where you can publish an `adagents.json`.
-   There is no local shortcut yet; [#2624](https://github.com/prebid/salesagent/issues/2624)
-   proposes one.
+   lists this tenant's agent URL. The agent URL is the tenant's `virtual_host` with a scheme.
+   The product form refuses to save without an authorized publisher, even with the Mock
+   adapter, and only the demo tenant comes with one. So this step needs a domain where you can
+   publish an `adagents.json`.
 3. **Products**: **Settings > Products > Create Product**, selecting the publisher's
    properties. `get_products` returns an empty list until the tenant has at least one
    product. A tenant with no saved advertising policy serves no products, so save a policy
@@ -175,36 +195,36 @@ first step, set **Custom Domain** to `localhost:8000`, the host where you open t
 ### Creating a tenant from the command line
 
 `scripts/setup/setup_tenant.py` creates a tenant with the mock adapter, USD/EUR/GBP
-currency limits and one advertiser, and prints that advertiser's token:
+currency limits and one advertiser, and prints that advertiser's token once, with the next
+steps:
 
 ```bash
-docker compose exec adcp-server python -m scripts.setup.setup_tenant "Demo Publisher" \
-  --tenant-id demo --virtual-host demo.localhost:8000
+docker compose exec adcp-server python -m scripts.setup.setup_tenant "Acme Publisher"   --tenant-id acme --virtual-host acme.localhost:8000
 ```
 
-`--virtual-host` is required and must be unique across tenants, port aside. An agent reaches
-this tenant by sending `Host: demo.localhost:8000` (see step 7). The script creates no products; add them in the Admin UI
-as above. A super admin can open the new tenant at http://localhost:8000/tenant/demo.
+`--virtual-host` is required and must be unique across tenants, port aside; so must the
+tenant id and subdomain. An agent reaches this tenant by sending `Host: acme.localhost:8000`
+(see step 7). The script creates no products; add them in the Admin UI as above. A super admin
+can open the new tenant at http://localhost:8000/tenant/acme.
 
 ### About `CREATE_DEMO_TENANT`
 
-`CREATE_DEMO_TENANT=true` has no effect on this stack. It is read only by `init_db()`, which
-the image's own entrypoint (`scripts/deploy/run_all_services.py`) runs and
-`docker-compose.yml` does not, and `init_db()` only builds the demo tenant when no `default`
-tenant exists yet. In single-tenant mode the migration step creates `default` first, so the
-demo tenant, its `ci-test-token` advertiser and the `CREATE_SAMPLE_DATA` products are never
-created.
+`CREATE_DEMO_TENANT` and `CREATE_SAMPLE_DATA` no longer exist, and neither does the
+`init_db()` startup step that read them. No environment variable creates a tenant: the server
+provisions nothing when it starts, and the `demo` profile above replaces both settings. If an
+older `.env` still sets them, they have no effect and can be removed.
 
 ## 7. Connect an AI agent
 
 A request has to say which seller it is for. The server matches the request's `Host` against
-each tenant's `virtual_host`, ignoring the port. The `default` tenant declares
-`localhost:8080`, so a call to `localhost:8000` reaches `default`. To reach another tenant,
-keep connecting to `localhost:8000` and send that tenant's virtual host as the `Host` header:
-`demo.localhost:8000` for the tenant created from the command line in step 6.
+each tenant's `virtual_host`, ignoring the port. The demo tenant declares `localhost:8000`, so
+a call to `localhost:8000` reaches `demo`. To reach another tenant, keep connecting to
+`localhost:8000` and send that tenant's virtual host as the `Host` header:
+`acme.localhost:8000` for the tenant created from the command line in step 6.
 
 The `x-adcp-tenant` header, carrying a tenant id, is read only when no tenant claims the
-`Host`. On this stack `default` claims `localhost`, so the header changes nothing here. A
+`Host`. When the demo tenant exists it claims `localhost`, so the header changes nothing for
+a call to `localhost:8000`; without it, the header selects a tenant by id. A
 request whose `Host` no tenant claims and that sends no `x-adcp-tenant` is refused (see
 [No seller is served at the address this request named](development/troubleshooting.md#no-seller-is-served-at-the-address-this-request-named)).
 
@@ -219,9 +239,10 @@ transport = StreamableHttpTransport(
     url="http://localhost:8000/mcp/",
     headers={
         # The advertiser token from step 6, issued by the tenant you are calling
+        # (for the demo tenant: docker compose logs demo-setup)
         "Authorization": "Bearer <advertiser-token>",
-        # Selects the tenant: its virtual host. localhost reaches `default`;
-        # use "demo.localhost:8000" for the tenant from the command line.
+        # Selects the tenant: its virtual host. localhost reaches `demo`;
+        # use "acme.localhost:8000" for the tenant from the command line.
         "Host": "localhost:8000",
     },
 )
@@ -297,8 +318,9 @@ docker run --rm --entrypoint python ghcr.io/prebid/salesagent:latest \
   -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'
 ```
 
-Register the same two redirect URIs; sign-in, the `default` tenant and the agent call work
-as described above.
+Register the same two redirect URIs; sign-in and the agent call work as described above. The
+`demo` profile is part of `docker-compose.yml`, so create the first tenant in the Admin UI or
+with `setup_tenant` (step 6).
 
 ## Common Commands
 

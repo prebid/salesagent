@@ -514,7 +514,7 @@ docker compose exec postgres psql -U adcp_user adcp -c \
 
 Create products through the Admin UI. A product needs an authorized publisher
 first;
-[quickstart step 6](../quickstart.md#6-use-the-default-tenant-or-create-one)
+[quickstart step 6](../quickstart.md#6-create-a-tenant)
 lists the steps in order.
 
 ### Contract validation errors
