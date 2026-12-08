@@ -12,10 +12,10 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
-from src.core.database.models import InventoryProfile, Product, Publisher, Tenant
+from src.core.database.models import GAMInventory, InventoryProfile, Product, ProductInventoryMapping, Publisher, Tenant
 from src.core.database.repositories.base import Repository
 from src.core.format_satisfaction import FormatOptionsOutsideCommonIntersection, refuse_outside_common_intersection
 from src.core.operator_errors import ProductNotFound
@@ -198,6 +198,30 @@ class ProductRepository(Repository):
             )
         )
         return list(self._session.execute(stmt).unique().scalars().all())
+
+    def inventory_mappings(self, product_id: str) -> list[tuple[ProductInventoryMapping, GAMInventory | None]]:
+        """The product's ProductInventoryMapping rows, each with the synced GAM inventory it names.
+
+        The inventory is ``None`` when no synced ``GAMInventory`` row of the mapping's type and
+        id exists for the tenant. Ordered by mapping id.
+        """
+        stmt = (
+            select(ProductInventoryMapping, GAMInventory)
+            .outerjoin(
+                GAMInventory,
+                and_(
+                    GAMInventory.tenant_id == ProductInventoryMapping.tenant_id,
+                    GAMInventory.inventory_type == ProductInventoryMapping.inventory_type,
+                    GAMInventory.inventory_id == ProductInventoryMapping.inventory_id,
+                ),
+            )
+            .where(
+                ProductInventoryMapping.tenant_id == self._tenant_id,
+                ProductInventoryMapping.product_id == product_id,
+            )
+            .order_by(ProductInventoryMapping.id)
+        )
+        return [(mapping, inventory) for mapping, inventory in self._session.execute(stmt).all()]
 
     # ------------------------------------------------------------------
     # Writes

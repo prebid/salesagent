@@ -259,7 +259,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/services/gam_inventory_service.py", "_upsert_inventory_item"),
     ("src/services/gam_inventory_service.py", "get_ad_unit_tree"),
     ("src/services/gam_inventory_service.py", "get_all_targeting_data"),
-    ("src/services/gam_inventory_service.py", "get_product_inventory"),
     ("src/services/gam_inventory_service.py", "search_inventory"),
     ("src/services/gam_inventory_service.py", "suggest_inventory_for_product"),
     ("src/services/gam_inventory_service.py", "update_product_inventory"),

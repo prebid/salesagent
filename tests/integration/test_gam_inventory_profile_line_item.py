@@ -9,7 +9,7 @@ configured. The real create path runs here: ``_create_media_buy_impl`` and the r
 
 A product can also carry ``ProductInventoryMapping`` rows (#2802). The profile wins over them,
 because the profile's inventory is what the product is sold with; the rows apply only to a
-product with no profile. ``GAMInventoryService.resolve_line_item_config`` states that once.
+product with no profile. ``Product.line_item_config`` states that once.
 """
 
 from datetime import UTC, datetime, timedelta

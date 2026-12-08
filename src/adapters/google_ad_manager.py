@@ -465,7 +465,7 @@ class GoogleAdManager(AdServerAdapter):
             raise AdCPConfigurationError(field=", ".join(missing))
 
         # Each package carries the implementation config core resolved and validated for its
-        # product (GAMInventoryService.resolve_line_item_config states which inventory source
+        # product (Product.line_item_config states which inventory source
         # wins), so the adapter books exactly that value and reads no product rows itself.
         products_map: dict[str, dict[str, Any]] = {}
         for package in packages:

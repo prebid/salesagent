@@ -22,6 +22,7 @@ from src.core.database.database_session import get_engine
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import GAMInventory, Product, ProductInventoryMapping
 from src.core.database.repositories.gam_inventory import inventory_row
+from src.core.database.repositories.product import ProductRepository
 from src.services.gam_product_config_service import product_gam_slots
 
 
@@ -728,33 +729,19 @@ class GAMInventoryService:
         Returns:
             Product inventory configuration or None if product not found
         """
-        # Get product
-        product_stmt = select(Product).where(and_(Product.tenant_id == tenant_id, Product.product_id == product_id))
-        product = self.db.scalars(product_stmt).first()
+        products = ProductRepository(self.db, tenant_id)
+        product = products.get_by_id(product_id)
 
         if not product:
             return None
 
-        # Get mappings
-        mappings_stmt = select(ProductInventoryMapping).where(
-            and_(ProductInventoryMapping.tenant_id == tenant_id, ProductInventoryMapping.product_id == product_id)
-        )
-        mappings = self.db.scalars(mappings_stmt).all()
+        mappings = products.inventory_mappings(product_id)
 
         # Get inventory details
         ad_units = []
         placements = []
 
-        for mapping in mappings:
-            inventory_stmt = select(GAMInventory).where(
-                and_(
-                    GAMInventory.tenant_id == tenant_id,
-                    GAMInventory.inventory_type == mapping.inventory_type,
-                    GAMInventory.inventory_id == mapping.inventory_id,
-                )
-            )
-            inventory = self.db.scalars(inventory_stmt).first()
-
+        for mapping, inventory in mappings:
             if inventory:
                 item = {
                     "id": inventory.inventory_id,
@@ -776,38 +763,6 @@ class GAMInventoryService:
             "placements": placements,
             "total_mappings": len(mappings),
         }
-
-    def resolve_line_item_config(self, product: Product, config: dict[str, Any] | None = None) -> dict[str, Any]:
-        """The implementation config a GAM line item for *product* is booked with.
-
-        *config* is the product's config before mapping rows are applied; it defaults to
-        ``product.effective_implementation_config`` (the product's own config with its
-        inventory profile's inventory overlaid).
-
-        Precedence for the inventory keys (``targeted_ad_unit_ids`` /
-        ``targeted_placement_ids``), stated here and nowhere else:
-
-        1. The product's inventory profile. It is the operator's chosen source, and it is
-           the inventory the product is sold with (``product_conversion`` reads the same
-           ``effective_implementation_config``), so the booking matches what was sold.
-           ProductInventoryMapping rows the admin still keeps for such a product are ignored.
-        2. ProductInventoryMapping rows that resolve to synced GAM inventory, when the
-           product has no profile. Each kind replaces the product's own ids only when at
-           least one row of that kind resolves.
-        3. The product's own ``implementation_config``.
-        """
-        resolved = dict(product.effective_implementation_config if config is None else config)
-        if product.inventory_comes_from_profile:
-            return resolved
-        inventory = self.get_product_inventory(product.tenant_id, product.product_id)
-        if inventory:
-            ad_unit_ids = [str(item["id"]) for item in inventory["ad_units"]]
-            placement_ids = [str(item["id"]) for item in inventory["placements"]]
-            if ad_unit_ids:
-                resolved["targeted_ad_unit_ids"] = ad_unit_ids
-            if placement_ids:
-                resolved["targeted_placement_ids"] = placement_ids
-        return resolved
 
     def update_product_inventory(
         self,

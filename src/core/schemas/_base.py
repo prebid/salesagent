@@ -3475,7 +3475,7 @@ class MediaPackage(SalesAgentBaseModel):
     # ``default: false``, so absent means active and there is no third state.
     paused: bool = False
     # The product's implementation config as core resolved it for this package (for GAM:
-    # ``GAMInventoryService.resolve_line_item_config``), so the adapter books the value
+    # ``Product.line_item_config``), so the adapter books the value
     # core validated instead of reading the product again. Internal: off every wire.
     implementation_config: SkipJsonSchema[dict[str, Any] | None] = Field(default=None, exclude=True)
 
