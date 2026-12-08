@@ -50,24 +50,6 @@ def test_registry_cannot_be_mutated():
             del ADAPTER_REGISTRY["unexpected"]
 
 
-@pytest.fixture
-def no_connection_io(monkeypatch):
-    def refuse(*args, **kwargs):
-        raise AssertionError("connection construction performed live I/O")
-
-    for lookup in (
-        "sqlalchemy.engine.Connection._execute_context",
-        "src.adapters.gam.managers.targeting.GAMTargetingManager._load_axe_keys",
-        "src.adapters.gam.managers.targeting.GAMTargetingManager._load_custom_targeting_key_ids",
-        "src.adapters.google_ad_manager.GAMClientManager",
-        "src.adapters.kevel.VendorHttpClient",
-        "src.adapters.triton_digital.VendorHttpClient",
-        "src.core.utils.encryption.decrypt_api_key",
-        "src.core.security.outbound_http.send",
-    ):
-        monkeypatch.setattr(lookup, refuse)
-
-
 @pytest.mark.parametrize(("key", "module", "name", "values"), _CONFIGS)
 @pytest.mark.parametrize("sandbox", (False, True))
 @pytest.mark.parametrize("vendor_mappings", (False, True))
@@ -189,9 +171,11 @@ def test_typed_gam_targeting_retains_preloaded_planning_values(no_connection_io)
     assert adapter.targeting_manager.custom_targeting_key_ids == {"segment": "123"}
 
 
-def test_typed_gam_constructor_retains_root_only_legacy_advertiser_mapping(no_connection_io):
+def test_typed_gam_constructor_uses_selected_binding_with_root_only_legacy_mapping(no_connection_io):
     identity = PrincipalFactory.make_identity(platform_mappings={"gam_advertiser_id": "123"})
     config = _config("src.adapters.gam.connection_config", "GAMConnectionConfig", {})
-    adapter = get_adapter_class("gam").from_connection_config(config, identity=identity)
-    assert adapter.advertiser_id == "123"
-    assert adapter.adapter_principal_id == "123"
+    adapter = get_adapter_class("gam").from_connection_config(config, identity=identity, advertiser_id="456")
+    assert adapter.advertiser_id == "456"
+    assert adapter.adapter_principal_id == "456"
+    assert adapter.principal is identity.principal
+    assert identity.principal.get_adapter_id("gam") == "123"

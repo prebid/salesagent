@@ -10,6 +10,7 @@ def connection_identity(*, sandbox=False, vendor_mappings=True):
             "google_ad_manager": {"advertiser_id": "123"},
             "mock": {"advertiser_id": "mock-advertiser"},
             "kevel": {"advertiser_id": "kevel-advertiser"},
+            "broadstreet": {"advertiser_id": "broadstreet-advertiser"},
             "triton": {"advertiser_id": "triton-advertiser"},
         }
         if vendor_mappings

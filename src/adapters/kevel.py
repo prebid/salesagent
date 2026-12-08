@@ -91,11 +91,13 @@ class Kevel(LegacyAdServerAdapter[NoProductConfig]):
         principal: Principal,
         creative_engine: CreativeEngineAdapter | None = None,
         tenant_id: str | None = None,
+        *,
+        advertiser_id: str | None = None,
     ):
-        super().__init__(config, principal, creative_engine, tenant_id)
+        super().__init__(config, principal, creative_engine, tenant_id, advertiser_id=advertiser_id)
 
         # Get Kevel-specific principal ID
-        self.advertiser_id = self.principal.get_adapter_id("kevel")
+        self.advertiser_id = self.adapter_principal_id
         if self.connection_config is None:
             self.advertiser_id = self._require_config(self.advertiser_id, field="advertiser_id")
 

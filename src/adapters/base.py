@@ -398,9 +398,11 @@ class AdServerAdapter[ProductConfigT: ProductConfig](ABC):
     legacy_review_required_field: ClassVar[str | None] = None
 
     @classmethod
-    def from_connection_config(cls, config: ConnectionConfig, *, identity: ResolvedIdentity) -> Self:
+    def from_connection_config(
+        cls, config: ConnectionConfig, *, identity: ResolvedIdentity, advertiser_id: str | None = None
+    ) -> Self:
         cls._check_connection_config(config)
-        return cls(config, identity.principal, tenant_id=identity.tenant_id)
+        return cls(config, identity.principal, tenant_id=identity.tenant_id, advertiser_id=advertiser_id)
 
     @classmethod
     def _check_connection_config(cls, config: ConnectionConfig) -> None:
@@ -436,21 +438,26 @@ class AdServerAdapter[ProductConfigT: ProductConfig](ABC):
         principal: Principal,
         creative_engine: CreativeEngineAdapter | None = None,
         tenant_id: str | None = None,
+        *,
+        advertiser_id: str | None = None,
     ):
         if not tenant_id:
             raise AdCPConfigurationError()
-        self.connection_config = config if isinstance(config, ConnectionConfig) else None
         self.config: Mapping[str, Any] = (
             ConnectionConfigView(config) if isinstance(config, ConnectionConfig) else config
         )
+        self.connection_config = self.config.value if isinstance(self.config, ConnectionConfigView) else None
         self.principal = principal
         self.principal_id = principal.principal_id  # For backward compatibility
         self.creative_engine = creative_engine
         self.tenant_id = tenant_id
         self.console = Console()
 
-        # Set adapter_principal_id after initialization when adapter_name is available
-        if hasattr(self.__class__, "adapter_name"):
+        # Typed construction binds only the advertiser core selected. Mapping
+        # callers retain their existing principal source until their cutover.
+        if isinstance(self.config, ConnectionConfigView):
+            self.adapter_principal_id = advertiser_id
+        elif hasattr(self.__class__, "adapter_name"):
             self.adapter_principal_id = principal.get_adapter_id(self.__class__.adapter_name)
         else:
             self.adapter_principal_id = None

@@ -1,7 +1,14 @@
 # from .xandr import XandrAdapter  # Temporarily disabled - needs schema updates
+from __future__ import annotations
+
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from src.core.adapter_types import ConnectionConfig
+    from src.core.resolved_identity import ResolvedIdentity
 
 from src.core.exceptions import AdCPConfigurationError
 
@@ -61,6 +68,17 @@ def get_adapter(adapter_type: str, config: dict, principal):
     if not adapter_class:
         raise AdCPConfigurationError()
     return adapter_class(config, principal)
+
+
+def _adapter_from_connection_config(
+    adapter_key: str,
+    config: ConnectionConfig,
+    *,
+    identity: ResolvedIdentity,
+    advertiser_id: str | None = None,
+) -> AdServerAdapter:
+    """Normally construct the selected class with only core's supplied binding."""
+    return get_adapter_class(adapter_key).from_connection_config(config, identity=identity, advertiser_id=advertiser_id)
 
 
 def get_adapter_class(adapter_type: str) -> type[AdServerAdapter]:

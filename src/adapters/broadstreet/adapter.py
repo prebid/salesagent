@@ -14,9 +14,10 @@ Entity Mapping:
 """
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any
+from functools import cached_property
+from typing import Any, ClassVar
 
 from adcp.types import (
     AudioFormatAsset,
@@ -47,8 +48,9 @@ from src.adapters.broadstreet.managers import (
     BroadstreetWorkflowManager,
 )
 from src.adapters.broadstreet.schemas import BroadstreetConnectionConfig, BroadstreetProductConfig
+from src.adapters.connection_config import ConnectionReadiness
 from src.adapters.constants import require_supported_update_action
-from src.core.adapter_types import NoProductConfig
+from src.core.adapter_types import ConnectionConfig, NoProductConfig
 from src.core.errors.codes import AppErrorCode
 from src.core.errors.details import (
     AdapterFailureDetails,
@@ -134,6 +136,8 @@ class BroadstreetAdapter(LegacyAdServerAdapter[NoProductConfig]):
     It operates synchronously (no webhooks) with zone-based targeting.
     """
 
+    key = "broadstreet"
+    aliases = ()
     adapter_name = "broadstreet"
     # Its current manager consumes only this typed representation (#2416).
     legacy_representation_types = (HtmlRepresentation,)
@@ -143,6 +147,7 @@ class BroadstreetAdapter(LegacyAdServerAdapter[NoProductConfig]):
 
     # Schema and capabilities
     connection_config_class = BroadstreetConnectionConfig
+    _live_connection_fields: ClassVar[tuple[str, ...]] = ("network_id", "api_key")
     product_config_class = BroadstreetProductConfig
     capabilities = AdapterCapabilities(
         supports_inventory_sync=True,
@@ -158,10 +163,12 @@ class BroadstreetAdapter(LegacyAdServerAdapter[NoProductConfig]):
 
     def __init__(
         self,
-        config: dict[str, Any],
+        config: Mapping[str, Any] | ConnectionConfig,
         principal: Principal,
         creative_engine: CreativeEngineAdapter | None = None,
         tenant_id: str | None = None,
+        *,
+        advertiser_id: str | None = None,
     ):
         """Initialize the Broadstreet adapter.
 
@@ -171,40 +178,65 @@ class BroadstreetAdapter(LegacyAdServerAdapter[NoProductConfig]):
             creative_engine: Optional creative processing engine
             tenant_id: Tenant ID for multi-tenant context
         """
-        super().__init__(config, principal, creative_engine, tenant_id)
-
-        # Get Broadstreet-specific principal ID
-        self.advertiser_id = self.principal.get_adapter_id("broadstreet")
-        if not self.advertiser_id:
-            # Fall back to default advertiser from config
-            self.advertiser_id = self.config.get("default_advertiser_id")
-            self.advertiser_id = self._require_config(self.advertiser_id, field="advertiser_id")
-
-        # Get Broadstreet configuration
+        super().__init__(config, principal, creative_engine, tenant_id, advertiser_id=advertiser_id)
+        self.advertiser_id = self.adapter_principal_id
+        if self.connection_config is None and not self.advertiser_id:
+            # This alternate source belongs only to existing Mapping callers.
+            self.advertiser_id = self._require_config(self.config.get("default_advertiser_id"), field="advertiser_id")
         self.network_id = self.config.get("network_id")
         self.api_key = self.config.get("api_key")
 
-        # Initialize client
-        self.network_id = self._require_config(self.network_id, field="network_id")
-        self.api_key = self._require_config(self.api_key, field="api_key")
-        self.client = BroadstreetClient(access_token=self.api_key, network_id=self.network_id)
+        if self.connection_config is None:
+            # Keep the old Mapping constructor's eager validation and manager state.
+            _ = self.client
+            _ = self.campaign_manager
+            _ = self.placement_manager
+            _ = self.advertisement_manager
+            _ = self.workflow_manager
+            _ = self.inventory_manager
 
-        # Initialize managers
-        self.campaign_manager = BroadstreetCampaignManager(
-            client=self.client, advertiser_id=self.advertiser_id or "", log_func=self.log
+    @classmethod
+    def connection_readiness(cls, config: ConnectionConfig) -> ConnectionReadiness:
+        cls._check_connection_config(config)
+        return ConnectionReadiness(
+            missing_fields=tuple(name for name in cls._live_connection_fields if not getattr(config, name))
         )
-        self.placement_manager = BroadstreetPlacementManager(
-            client=self.client, advertiser_id=self.advertiser_id or "", log_func=self.log
+
+    @cached_property
+    def client(self) -> BroadstreetClient:
+        self._require_config(self.advertiser_id, field="advertiser_id")
+        network_id, api_key = (
+            self._require_config(getattr(self, name), field=name) for name in self._live_connection_fields
         )
-        self.advertisement_manager = BroadstreetAdvertisementManager(
-            client=self.client, advertiser_id=self.advertiser_id or "", log_func=self.log
-        )
-        self.workflow_manager = BroadstreetWorkflowManager(
+        return BroadstreetClient(access_token=api_key, network_id=network_id)
+
+    def _vendor_manager[
+        ManagerT: (BroadstreetCampaignManager, BroadstreetPlacementManager, BroadstreetAdvertisementManager)
+    ](self, manager_type: type[ManagerT]) -> ManagerT:
+        advertiser_id = self._require_config(self.advertiser_id, field="advertiser_id")
+        return manager_type(client=self.client, advertiser_id=advertiser_id, log_func=self.log)
+
+    @cached_property
+    def campaign_manager(self) -> BroadstreetCampaignManager:
+        return self._vendor_manager(BroadstreetCampaignManager)
+
+    @cached_property
+    def placement_manager(self) -> BroadstreetPlacementManager:
+        return self._vendor_manager(BroadstreetPlacementManager)
+
+    @cached_property
+    def advertisement_manager(self) -> BroadstreetAdvertisementManager:
+        return self._vendor_manager(BroadstreetAdvertisementManager)
+
+    @cached_property
+    def workflow_manager(self) -> BroadstreetWorkflowManager:
+        return BroadstreetWorkflowManager(
             tenant_id=self.tenant_id, principal=self.principal, audit_logger=self.audit_logger, log_func=self.log
         )
-        self.inventory_manager = BroadstreetInventoryManager(
-            client=self.client, network_id=self.network_id or "", log_func=self.log
-        )
+
+    @cached_property
+    def inventory_manager(self) -> BroadstreetInventoryManager:
+        return BroadstreetInventoryManager(client=self.client, network_id=self.network_id or "", log_func=self.log)
 
     def _extract_campaign_id(self, media_buy_id: str) -> str:
         """Extract Broadstreet campaign ID from media_buy_id.

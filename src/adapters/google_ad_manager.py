@@ -187,11 +187,11 @@ class GoogleAdManager(LegacyAdServerAdapter[NoProductConfig]):
                 for the order name's ``{auto_name}``. Required: ``None`` means the seller
                 configured nothing, so it is stated, never defaulted.
         """
-        super().__init__(config, principal, None, tenant_id)
+        super().__init__(config, principal, None, tenant_id, advertiser_id=advertiser_id)
         assert self.tenant_id is not None  # Guaranteed by base class validation
 
         self._network_code = network_code
-        self.advertiser_id = advertiser_id
+        self.advertiser_id = self.adapter_principal_id if self.connection_config is not None else advertiser_id
         self.trafficker_id = trafficker_id
         self.refresh_token = self.config.get("refresh_token")
         self.key_file = self.config.get("service_account_key_file")
@@ -231,7 +231,9 @@ class GoogleAdManager(LegacyAdServerAdapter[NoProductConfig]):
         self.workflow_manager = GAMWorkflowManager(self.tenant_id, principal, audit_logger, self.log)
 
     @classmethod
-    def from_connection_config(cls, config: ConnectionConfig, *, identity: ResolvedIdentity) -> Self:
+    def from_connection_config(
+        cls, config: ConnectionConfig, *, identity: ResolvedIdentity, advertiser_id: str | None = None
+    ) -> Self:
         cls._check_connection_config(config)
         assert isinstance(config, GAMConnectionConfig)
         return cls(
@@ -240,7 +242,7 @@ class GoogleAdManager(LegacyAdServerAdapter[NoProductConfig]):
             tenant_id=identity.tenant_id,
             network_code=config.network_code,
             trafficker_id=config.trafficker_id,
-            advertiser_id=identity.principal.get_adapter_id(cls.key),
+            advertiser_id=advertiser_id,
             targeting_config=ConnectionConfigView(config),
             naming_templates=(config.order_name_template, config.line_item_name_template),
             tenant_ai_config=identity.tenant.ai_config,

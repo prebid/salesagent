@@ -153,9 +153,10 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
     }
 
     def _legacy_require_identity(self, advertiser_id: str) -> None:
-        # Simulation trusts the caller's scoped account reference; no vendor
-        # advertiser is targeted. The principal mapping is only an audit label.
-        return None
+        # Typed instances honor core's selected binding. Mapping callers retain
+        # the legacy simulator's unbound execution until their cutover.
+        if self.connection_config is not None:
+            super()._legacy_require_identity(advertiser_id)
 
     def _legacy_set_serving(self, platform_creative_id: str, *, serving: bool) -> None:
         # The mock has no separate association state: core's hold/clear state is authoritative.
@@ -200,6 +201,7 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
         *,
         order_name_template: str | None,
         tenant_ai_config: SellerAIConfig,
+        advertiser_id: str | None = None,
     ):
         """Initialize mock adapter with GAM-like objects.
 
@@ -208,7 +210,7 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
         "configured nothing". Both are required, so a construction that leaves them out
         is a type error rather than a seller whose template and AI are silently dropped.
         """
-        super().__init__(config, principal, creative_engine, tenant_id)
+        super().__init__(config, principal, creative_engine, tenant_id, advertiser_id=advertiser_id)
         self._order_name_template = order_name_template
         self._tenant_ai_config = tenant_ai_config
 
@@ -216,7 +218,9 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
         self._initialize_hitl_config()
 
     @classmethod
-    def from_connection_config(cls, config: ConnectionConfig, *, identity: ResolvedIdentity) -> Self:
+    def from_connection_config(
+        cls, config: ConnectionConfig, *, identity: ResolvedIdentity, advertiser_id: str | None = None
+    ) -> Self:
         cls._check_connection_config(config)
         return cls(
             config,
@@ -224,6 +228,7 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
             tenant_id=identity.tenant_id,
             order_name_template=identity.tenant.order_name_template,
             tenant_ai_config=identity.tenant.ai_config,
+            advertiser_id=advertiser_id,
         )
 
     @staticmethod

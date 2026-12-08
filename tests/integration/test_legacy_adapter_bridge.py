@@ -509,8 +509,10 @@ def test_mock_executes_for_opaque_persisted_sandbox_account_without_vendor_mappi
         principal_id=row.principal_id,
         platform_mappings=row.platform_mappings,
     )
-    adapter = MockAdServer.from_connection_config(MockConnectionConfig(), identity=identity)
-    assert adapter.adapter_principal_id is None
+    adapter = MockAdServer.from_connection_config(
+        MockConnectionConfig(), identity=identity, advertiser_id=account.account_id
+    )
+    assert adapter.adapter_principal_id == account.account_id
     buy = BuyToPlaceFactory.build(advertiser_id=account.account_id)
     plan = adapter.plan(buy)
     assert isinstance(plan, LegacyPlan)

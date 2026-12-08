@@ -3,7 +3,10 @@
 Defines connection and product configuration for the admin UI schema system.
 """
 
-from pydantic import Field
+from collections.abc import Mapping
+
+from pydantic import AliasChoices, AliasPath, ConfigDict, Field, model_validator
+from pydantic_core import PydanticCustomError
 
 from src.adapters.base import BaseConnectionConfig, BaseProductConfig
 
@@ -14,21 +17,32 @@ class BroadstreetConnectionConfig(BaseConnectionConfig):
     Stored in AdapterConfig.config_json at the tenant level.
     """
 
-    network_id: str = Field(
-        ...,
+    model_config = ConfigDict(validate_by_name=True)
+
+    network_id: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("network_id", AliasPath("config_document", "network_id")),
         description="Broadstreet network ID",
         json_schema_extra={"ui_order": 1},
     )
-    api_key: str = Field(
-        ...,
+    api_key: str | None = Field(
+        default=None,
+        repr=False,
+        validation_alias=AliasChoices("api_key", AliasPath("config_document", "api_key")),
         description="Broadstreet API access token",
         json_schema_extra={"secret": True, "ui_order": 2},
     )
-    default_advertiser_id: str | None = Field(
-        default=None,
-        description="Default advertiser ID for principals without platform_mappings",
-        json_schema_extra={"ui_order": 3},
-    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_legacy_advertiser_binding(cls, value: object) -> object:
+        if isinstance(value, Mapping):
+            document = value.get("config_document", value)
+            if isinstance(document, Mapping) and document.get("default_advertiser_id") is not None:
+                raise PydanticCustomError(
+                    "legacy_advertiser_binding", "Convert the stored advertiser binding to a selected account"
+                )
+        return value
 
 
 class BroadstreetProductConfig(BaseProductConfig):
