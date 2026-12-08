@@ -50,6 +50,7 @@ from tests.factories.creative_asset import (
     named_format_assets,
     parse_sizes,
     prompt_assets,
+    text_spec,
     url_spec,
     video_spec,
 )
@@ -108,6 +109,104 @@ def _size_range(min_width: str, max_width: str, min_height: str, max_height: str
 
 
 # ── Givens ─────────────────────────────────────────────────────────────
+
+
+def _hosted_video_assets(
+    url: str, width: str, height: str, duration: str | None, container: str | None, bitrate: str | None
+) -> dict[str, Any]:
+    fields: dict[str, Any] = {} if duration is None else {"duration_ms": int(duration)}
+    if container is not None:
+        fields["container_format"] = container
+    if bitrate is not None:
+        fields["video_bitrate_kbps"] = int(bitrate)
+    return build_assets(video_spec("video_main", url=url, width=int(width), height=int(height), **fields))
+
+
+@given(
+    parsers.re(
+        r"the package references the buyer\'s approved (?P<width>\d+)x(?P<height>\d+) hosted video "
+        r'"(?P<creative_id>[^"]+)" showing "(?P<url>[^"]+)" '
+        r"(?:lasting (?P<duration>\d+) milliseconds|with no duration), "
+        r'(?:in container "(?P<container>[^"]+)"|with no container), '
+        r"(?:at (?P<bitrate>\d+) kbps|with no bitrate)"
+        r"(?:, with a (?P<companion>300x250 companion before the video) and root preview "
+        r'"(?P<preview_url>[^"]+)" lasting 5000 milliseconds)?$'
+    )
+)
+def given_hosted_video_creative(
+    ctx: dict,
+    width: str,
+    height: str,
+    creative_id: str,
+    url: str,
+    duration: str | None,
+    container: str | None,
+    bitrate: str | None,
+    companion: str | None,
+    preview_url: str | None,
+) -> None:
+    """The pinned hosted-video asset, including its actual duration rather than a format constraint."""
+    assets = _hosted_video_assets(url, width, height, duration, container, bitrate)
+    if companion:
+        assets = {
+            **build_assets(image_spec("companion", url="https://cdn.example.com/companion.png", width=300, height=250)),
+            **assets,
+        }
+    store_package_creative(
+        ctx,
+        creative_id,
+        assets,
+        kind="video_hosted",
+        **({"url": preview_url, "width": 300, "height": 250, "duration_ms": 5000} if companion else {}),
+    )
+
+
+@given(
+    parsers.re(
+        r'the package references the buyer\'s approved generated hosted video "(?P<creative_id>[^"]+)" '
+        r'built to "(?P<url>[^"]+)" at 640x360 lasting (?P<duration>\d+) milliseconds in mp4 at (?P<bitrate>\d+) kbps, '
+        r"with a preview URL and (?P<outer>no|stale 300x250) outer dimensions$"
+    )
+)
+def given_generated_hosted_video(
+    ctx: dict, creative_id: str, url: str, duration: str, bitrate: str, outer: str
+) -> None:
+    """A real peer publishes the generative input and its hosted-video output format."""
+    from adcp.types import CanonicalProjectionReference
+
+    from tests.factories.format import FormatFactory, FormatIdFactory, make_asset, make_renders
+
+    env = ctx["env"]
+    output = FormatFactory(
+        format_id=FormatIdFactory(id="hosted_video_output"),
+        canonical=CanonicalProjectionReference(kind="video_hosted"),
+        assets=[make_asset("video", "video_main")],
+        renders=[make_renders(width=640, height=360)],
+    )
+    output_agent = env.publish_formats([output], rehome=True)
+    generated = FormatFactory(
+        format_id=FormatIdFactory(id="generated_hosted_video"),
+        canonical=CanonicalProjectionReference(kind="video_hosted", asset_source="agent_synthesized"),
+        assets=[make_asset("text", "generation_prompt")],
+        renders=[make_renders(width=640, height=360)],
+        output_format_ids=[FormatIdFactory(agent_url=output_agent, id=output.format_id.id)],
+    )
+    agent_url = env.seed_own_creative_agent([generated], rehome=True)
+    generated = generated.model_copy(
+        update={"format_id": FormatIdFactory(agent_url=agent_url, id=generated.format_id.id)}
+    )
+    store_package_creative(
+        ctx,
+        creative_id,
+        build_assets(text_spec("generation_prompt", content="A hosted video")),
+        fmt=generated.format_id.id,
+        agent_url=agent_url,
+        format_spec=generated,
+        output_format={"assets": _hosted_video_assets(url, "640", "360", duration, "mp4", bitrate)},
+        url=PREVIEW_URL,
+        **({"width": 300, "height": 250} if outer == "stale 300x250" else {}),
+    )
+
 
 #: An optional clause on a creative Given: the row was synced while sync still copied the
 #: creative agent's preview onto it, so its root ``url`` is the preview page and its root size
@@ -435,6 +534,9 @@ def given_live_booked_buy(
         r'(?:a display_tag carrying the tag URL "(?P<tag_url>[^"]+)"'
         r'|a (?P<width>\d+)x(?P<height>\d+) image showing "(?P<image_url>[^"]+)"'
         r'(?: in the reference format "(?P<unserved_format>[^"]+)", which the creative agent does not serve)?'
+        r'|a (?P<video_width>\d+)x(?P<video_height>\d+) hosted video showing "(?P<video_url>[^"]+)" '
+        r'lasting (?P<video_duration>\d+) milliseconds, in container "(?P<video_container>[^"]+)", '
+        r"at (?P<video_bitrate>\d+) kbps"
         r"|an html5 creative bundled by the buyer's bundle host"
         r'(?P<revised>, which the buyer revises while the seller fetches it)?, with backup image "(?P<backup_url>[^"]+)"), '
         r'is assigned to (?:packages? "(?P<package_ids>[^"]+)" of the live media buy|the media buy awaiting approval)$'
@@ -452,6 +554,12 @@ def given_creative_assigned_to_buy(
     revised: str | None,
     backup_url: str | None,
     package_ids: str | None,
+    video_width: str | None,
+    video_height: str | None,
+    video_url: str | None,
+    video_duration: str | None,
+    video_container: str | None,
+    video_bitrate: str | None,
 ) -> None:
     """A creative already assigned to a stored buy: the live one's named packages, or the held buy's one package.
 
@@ -475,7 +583,14 @@ def given_creative_assigned_to_buy(
     else:
         (media_buy,) = env.media_buys_awaiting_approval()
         packages = [package.package_id for package in media_buy.packages]
-    if tag_url is not None:
+    if video_url is not None:
+        kind, assets = (
+            "video_hosted",
+            _hosted_video_assets(
+                video_url, str(video_width), str(video_height), video_duration, str(video_container), video_bitrate
+            ),
+        )
+    elif tag_url is not None:
         kind, assets = "display_tag", build_assets(display_tag_spec("tag_url", url=tag_url))
     elif backup_url is not None:
         ctx["html5_bundle"] = html5_zip_bundle()

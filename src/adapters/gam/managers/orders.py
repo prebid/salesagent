@@ -39,6 +39,25 @@ GUARANTEED_LINE_ITEM_TYPES = {"STANDARD", "SPONSORSHIP"}
 NON_GUARANTEED_LINE_ITEM_TYPES = {"NETWORK", "BULK", "PRICE_PRIORITY", "HOUSE"}
 
 
+def request_platform_targeting(environment_type: str) -> dict[str, Any]:
+    """Video requires this object; an empty list preserves all request platforms.
+
+    The v202602 RequestPlatformTargeting contract makes it read-only for non-video.
+    """
+    if environment_type == "VIDEO_PLAYER":
+        return {"requestPlatformTargeting": {"targetedRequestPlatforms": []}}
+    return {}
+
+
+def video_line_item_settings(environment_type: str, video_max_duration: int | None) -> dict[str, Any]:
+    """GAM requires a positive maximum in milliseconds for every video line item."""
+    if environment_type == "VIDEO_PLAYER":
+        if video_max_duration is None or video_max_duration <= 0:
+            raise AdCPConfigurationError(field="video_max_duration")
+        return {"environmentType": environment_type, "videoMaxDuration": video_max_duration}
+    return {"environmentType": environment_type}
+
+
 def _gam_placeholder(slot: dict[str, Any]) -> dict[str, Any]:
     """One GAM ``creativePlaceholder`` from a slot in this seller's own vocabulary.
 
@@ -1012,27 +1031,17 @@ class GAMOrdersManager:
                 line_item["discount"] = impl_config["discount_value"]
                 line_item["discountType"] = impl_config["discount_type"]
 
-            # Determine environment type - prefer buyer's media_type, fallback to product config
-            environment_type = line_item_targeting.get("_media_type_environment")  # From targeting overlay
-            if not environment_type:
-                environment_type = impl_config.get("environment_type", "BROWSER")
-
-            # Clean up internal field from targeting
-            if "_media_type_environment" in line_item_targeting:
-                del line_item_targeting["_media_type_environment"]
-
-            # Add video-specific settings
+            environment_type = line_item_targeting.pop("_media_type_environment", None) or impl_config.get(
+                "environment_type", "BROWSER"
+            )
+            line_item_targeting.update(request_platform_targeting(environment_type))
+            line_item.update(video_line_item_settings(environment_type, impl_config.get("video_max_duration")))
             if environment_type == "VIDEO_PLAYER":
-                line_item["environmentType"] = "VIDEO_PLAYER"
                 if impl_config.get("companion_delivery_option"):
                     line_item["companionDeliveryOption"] = impl_config["companion_delivery_option"]
-                if impl_config.get("video_max_duration"):
-                    line_item["videoMaxDuration"] = impl_config["video_max_duration"]
                 if impl_config.get("skip_offset"):
                     line_item["videoSkippableAdType"] = "ENABLED"
                     line_item["videoSkipOffset"] = impl_config["skip_offset"]
-            else:
-                line_item["environmentType"] = environment_type
 
             # Advanced settings
             if impl_config.get("allow_overbook"):

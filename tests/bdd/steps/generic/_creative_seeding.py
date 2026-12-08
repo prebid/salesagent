@@ -24,6 +24,7 @@ def store_creative(
     *,
     kind: str | None = None,
     fmt: str | None = None,
+    agent_url: str | None = None,
     option_ref: Mapping[str, str] | None = None,
     status: str = "approved",
     principal: Any = None,
@@ -54,6 +55,7 @@ def store_creative(
         status=status,
         data={**record, **data},
         **identity,
+        **({} if agent_url is None else {"agent_url": agent_url}),
         **({} if format_spec is None else {"format_spec": format_spec}),
         **({} if creative_id is None else {"creative_id": creative_id}),
     )
@@ -69,6 +71,7 @@ def store_package_creative(
     *,
     kind: str | None = None,
     fmt: str | None = None,
+    agent_url: str | None = None,
     option_ref: Mapping[str, str] | None = None,
     status: str = "approved",
     **data: Any,
@@ -78,7 +81,7 @@ def store_package_creative(
     from tests.bdd.steps.generic.given_media_buy import _add_creative_ids_to_package
 
     creative = store_creative(
-        ctx, creative_id, assets, kind=kind, fmt=fmt, option_ref=option_ref, status=status, **data
+        ctx, creative_id, assets, kind=kind, fmt=fmt, agent_url=agent_url, option_ref=option_ref, status=status, **data
     )
     _add_creative_ids_to_package(ctx, [creative.creative_id])
     return creative

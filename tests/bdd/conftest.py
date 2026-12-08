@@ -7241,6 +7241,12 @@ ENV_ROUTES: list[EnvRoute] = [
     ),
     # ── UC-002 ──────────────────────────────────────────────────────────────
     EnvRoute(
+        tag="uc002-real-format-resolution",
+        when=_uc("UC-002", lambda m: "real-format-resolution" in m),
+        env_builder=_env("tests.harness.media_buy_create.RealFormatResolverMediaBuyCreateEnv"),
+        seed=_seed_media_buy_chain_create_dispatch,
+    ),
+    EnvRoute(
         tag="uc002-account",
         when=_uc("UC-002", lambda m: "account" in m),
         env_builder=_env("tests.harness.media_buy_create.MediaBuyCreateEnv"),

@@ -106,9 +106,16 @@ def read_creative_to_traffic(
             the product must refuse rather than pass nothing.
     """
     data = dict(creative_data)
-    assets = _assets(data)
     option_sizes, option_size_ranges = _declared_sizes(declarations, format_spec)
     sizes, size_ranges = option_sizes, option_size_ranges
+    if format_spec is not None and getattr(format_spec, "output_format_ids", None):
+        output = data.get("output_format")
+        if isinstance(output, Mapping) and (output_assets := _assets(output)):
+            # Every serving fact must come from the same generated document.
+            # The outer URL and dimensions may describe only an old preview.
+            data = {**data, "assets": dict(output_assets), "url": None}
+            format_spec = None
+    assets = _assets(data)
     try:
         representation = _representation(data, assets, kind, format_spec, declarations)
     except ValidationError:
@@ -119,10 +126,12 @@ def read_creative_to_traffic(
         return TrafficRefusal(creative_id, TrafficRefusalReason.NO_SERVING_CONTENT)
 
     if isinstance(representation, MediaRepresentation):
-        _url, width, height, owes_dimensions, _type = _read_media_assets(data, format_spec, kind, declarations)
+        _url, width, height, owes_dimensions, _type, _duration, _container, _bitrate = _read_media_assets(
+            data, format_spec, kind, declarations
+        )
         if width and height:
             sizes, size_ranges = (TrafficSize(width=width, height=height),), ()
-        elif not sizes and owes_dimensions:
+        elif owes_dimensions and (representation.asset_type == "video" or not sizes):
             return TrafficRefusal(creative_id, TrafficRefusalReason.NO_DIMENSIONS)
 
     impression_tracker = extract_impression_tracker_url(data, format_spec)
@@ -152,7 +161,7 @@ def _representation(
 ) -> Representation | None:
     """The representation the buyer sent, most specific first; ``None`` when there is none."""
     if format_spec is not None and getattr(format_spec, "output_format_ids", None):
-        return _generated(data, kind, declarations)
+        return _generated(data, kind)
 
     if isinstance(tag := _parsed_first(assets, "display_tag"), LibraryDisplayTagAsset):
         return _display_tag(tag)
@@ -168,10 +177,25 @@ def _representation(
         # agent's preview page there.
         return None
 
-    url, _width, _height, _owes_dimensions, url_asset_type = _read_media_assets(data, format_spec, kind, declarations)
+    (
+        url,
+        _width,
+        _height,
+        _owes_dimensions,
+        url_asset_type,
+        duration_ms,
+        container_format,
+        video_bitrate_kbps,
+    ) = _read_media_assets(data, format_spec, kind, declarations)
     if not url:
         return None
-    return MediaRepresentation(asset_type=_media_asset_type(url_asset_type, kind, declarations), url=str(url))
+    return MediaRepresentation(
+        asset_type=_media_asset_type(url_asset_type, kind, declarations),
+        url=str(url),
+        duration_ms=duration_ms,
+        container_format=container_format,
+        video_bitrate_kbps=video_bitrate_kbps,
+    )
 
 
 #: Kinds whose serving content is never a plain media file.
@@ -212,23 +236,18 @@ def _ad_request_url(
     return None
 
 
-def _generated(data: dict[str, Any], kind: str, declarations: Sequence[Any]) -> Representation | None:
-    """A generative creative's build output, read as a synced manifest would be.
+def _generated(data: dict[str, Any], kind: str) -> Representation | None:
+    """A generative creative's URL-only build output.
 
-    What ``build_creative`` produced is what is served, never a preview. Build output that
-    carries assets goes through the same ladder as a buyer's manifest. Output that is only a
-    URL (``output_format.url``, as sync stores it) names no asset type, so it is read as a file
+    Asset documents are selected once by ``read_creative_to_traffic`` before any
+    representation or dimensions are read. Output that is only a URL
+    (``output_format.url``, as sync stores it) names no asset type, so it is read as a file
     only for a kind whose serving content IS a file; for any other kind a bare URL says nothing
     about how to serve it. A creative with no build output has nothing to serve yet.
     """
     output = data.get("output_format")
     if not isinstance(output, Mapping):
         return None
-    output_assets = _assets(output)
-    if output_assets:
-        return _representation(
-            {**data, "assets": dict(output_assets), "url": None}, output_assets, kind, None, declarations
-        )
     url = output.get("url")
     media_type = _required_media_type(kind)
     if not url or media_type is None:

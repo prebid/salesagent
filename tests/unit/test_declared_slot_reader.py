@@ -30,9 +30,11 @@ scenarios on every transport.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
+from pydantic_core import to_json
 
 from src.core.creative_to_traffic import TrafficRefusal, read_creative_to_traffic
 from src.core.helpers.creative_helpers import (
@@ -213,3 +215,18 @@ class TestMediaFromTheDeclaration:
             MediaRepresentation(asset_type="image", url=CLICK_URL),
             (TrafficSize(width=300, height=250),),
         )
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [{}, {"duration_ms": 30000, "container_format": "mp4", "video_bitrate_kbps": 1500}],
+)
+def test_optional_media_metadata_survives_each_serialization_path_only_when_present(metadata: dict[str, Any]) -> None:
+    representation = MediaRepresentation(asset_type="video" if metadata else "image", url=VIDEO_URL, **metadata)
+    expected = {"type": "media", "asset_type": representation.asset_type, "url": VIDEO_URL, **metadata}
+
+    assert (
+        representation.model_dump(),
+        json.loads(representation.model_dump_json()),
+        json.loads(to_json(representation)),
+    ) == (expected, expected, expected)

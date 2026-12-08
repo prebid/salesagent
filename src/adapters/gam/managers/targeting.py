@@ -9,7 +9,7 @@ import csv
 import json
 import logging
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from adcp.types.domains.enums.metro_system import MetroAreaSystem
 from pydantic import ValidationError
@@ -31,6 +31,9 @@ from src.services.targeting_capabilities import (
     region_country,
 )
 
+if TYPE_CHECKING:
+    from src.core.schemas import AnyTargeting
+
 logger = logging.getLogger(__name__)
 
 #: GAM numbers its DMA_REGION geo targets 200000 plus the Nielsen DMA code (200501 is
@@ -38,6 +41,27 @@ logger = logging.getLogger(__name__)
 #: any network. Google's published geo target file carries no DMA rows, so the ids are
 #: computed from the accepted Nielsen codes rather than stored.
 GAM_DMA_ID_OFFSET = 200000
+
+_MEDIA_TYPE_ENVIRONMENTS = {"video": "VIDEO_PLAYER", "display": "BROWSER", "native": "BROWSER"}
+
+
+def media_type_environment(targeting_overlay: "AnyTargeting") -> str | None:
+    """Validate the existing media constraint and project its GAM environment."""
+    values = targeting_overlay.media_type_any_of
+    if not values:
+        return None
+    if len(values) > 1:
+        raise AdCPCapabilityNotSupportedError(
+            details=CapabilityRefusalDetails(capability="media_type_any_of", rejected_value=values)
+        )
+    media_type = values[0]
+    if media_type not in _MEDIA_TYPE_ENVIRONMENTS:
+        raise AdCPCapabilityNotSupportedError(
+            details=CapabilityRefusalDetails(
+                capability="media_type", rejected_value=media_type, accepted_values=sorted(_MEDIA_TYPE_ENVIRONMENTS)
+            )
+        )
+    return _MEDIA_TYPE_ENVIRONMENTS[media_type]
 
 
 def _only(matches: list[dict[str, str]], what: str) -> dict[str, str]:
@@ -669,40 +693,9 @@ class GAMTargetingManager:
                 details=CapabilityRefusalDetails(capability="audiences", rejected_value=audience_list)
             )
 
-        # Media type targeting - map to GAM environmentType
-        # This should be set on line items, not in targeting dict
-        # We'll store it for the line item creation logic to use
-        if targeting_overlay.media_type_any_of:
-            # Validate only one media type (GAM line items have single environmentType)
-            if len(targeting_overlay.media_type_any_of) > 1:
-                raise AdCPCapabilityNotSupportedError(
-                    details=CapabilityRefusalDetails(
-                        capability="media_type_any_of", rejected_value=targeting_overlay.media_type_any_of
-                    )
-                )
-
-            media_type = targeting_overlay.media_type_any_of[0]
-            # Map AdCP media types to GAM environmentType
-            media_type_map = {
-                "video": "VIDEO_PLAYER",
-                "display": "BROWSER",
-                "native": "BROWSER",
-                # audio and dooh not directly supported by GAM
-            }
-
-            if media_type in media_type_map:
-                # Store for line item creation - will be picked up by orders manager
-                environment_type = media_type_map[media_type]
-                gam_targeting["_media_type_environment"] = environment_type
-                logger.info(f"Media type '{media_type}' mapped to GAM environmentType: {environment_type}")
-            else:
-                raise AdCPCapabilityNotSupportedError(
-                    details=CapabilityRefusalDetails(
-                        capability="media_type",
-                        rejected_value=media_type,
-                        accepted_values=sorted(media_type_map),
-                    )
-                )
+        environment_type = media_type_environment(targeting_overlay)
+        if environment_type:
+            gam_targeting["_media_type_environment"] = environment_type
 
         logger.info(f"Applying GAM targeting: {list(gam_targeting.keys())}")
         return gam_targeting
