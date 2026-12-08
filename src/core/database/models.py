@@ -615,21 +615,22 @@ class Product(Base, JSONValidatorMixin):
 
     @property
     def effective_implementation_config(self) -> dict:
-        """Get GAM implementation config from inventory profile (if set) or product itself.
+        """The product's GAM implementation config, with its inventory profile's inventory (if set) overlaid.
 
-        Returns implementation_config dict with GAM-specific settings.
-        When inventory_profile_id is set, builds config from profile's inventory (auto-updates).
-        When inventory_profile_id is null, returns product's own config (legacy).
+        When inventory_profile_id is set, the profile supplies the inventory keys and the
+        product's own config supplies everything else (priority, line item type, formats,
+        goals...), so a profile changes where a product's line items run and nothing else.
+        When inventory_profile_id is null, returns product's own config.
 
-        Key fields for GAM adapter:
+        Keys the profile supplies:
         - targeted_ad_unit_ids: List of GAM ad unit IDs
         - targeted_placement_ids: List of GAM placement IDs
         - include_descendants: Whether to include child ad units
         """
         if self.inventory_profile_id and self.inventory_profile:
             profile = self.inventory_profile
-            # Build config from profile's inventory configuration
             return {
+                **(self.implementation_config or {}),
                 "targeted_ad_unit_ids": profile.inventory_config.get("ad_units", []),
                 "targeted_placement_ids": profile.inventory_config.get("placements", []),
                 "include_descendants": profile.inventory_config.get("include_descendants", True),
