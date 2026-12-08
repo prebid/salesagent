@@ -77,6 +77,7 @@ def _create_media_buy(client_manager, custom_targeting_keys: dict, targeting_ove
         format_ids=[],
         product_id=product.product_id,
         targeting_overlay=targeting_overlay,
+        implementation_config=product.effective_implementation_config,
     )
 
     adapter = build_gam_adapter(client_manager, tenant_id=tenant.tenant_id)

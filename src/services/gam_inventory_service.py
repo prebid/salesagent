@@ -777,6 +777,38 @@ class GAMInventoryService:
             "total_mappings": len(mappings),
         }
 
+    def resolve_line_item_config(self, product: Product, config: dict[str, Any] | None = None) -> dict[str, Any]:
+        """The implementation config a GAM line item for *product* is booked with.
+
+        *config* is the product's config before mapping rows are applied; it defaults to
+        ``product.effective_implementation_config`` (the product's own config with its
+        inventory profile's inventory overlaid).
+
+        Precedence for the inventory keys (``targeted_ad_unit_ids`` /
+        ``targeted_placement_ids``), stated here and nowhere else:
+
+        1. The product's inventory profile. It is the operator's chosen source, and it is
+           the inventory the product is sold with (``product_conversion`` reads the same
+           ``effective_implementation_config``), so the booking matches what was sold.
+           ProductInventoryMapping rows the admin still keeps for such a product are ignored.
+        2. ProductInventoryMapping rows that resolve to synced GAM inventory, when the
+           product has no profile. Each kind replaces the product's own ids only when at
+           least one row of that kind resolves.
+        3. The product's own ``implementation_config``.
+        """
+        resolved = dict(product.effective_implementation_config if config is None else config)
+        if product.inventory_comes_from_profile:
+            return resolved
+        inventory = self.get_product_inventory(product.tenant_id, product.product_id)
+        if inventory:
+            ad_unit_ids = [str(item["id"]) for item in inventory["ad_units"]]
+            placement_ids = [str(item["id"]) for item in inventory["placements"]]
+            if ad_unit_ids:
+                resolved["targeted_ad_unit_ids"] = ad_unit_ids
+            if placement_ids:
+                resolved["targeted_placement_ids"] = placement_ids
+        return resolved
+
     def update_product_inventory(
         self,
         tenant_id: str,

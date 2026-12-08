@@ -614,6 +614,11 @@ class Product(Base, JSONValidatorMixin):
         return [row.as_selector() for row in self.publisher_selection_rows]
 
     @property
+    def inventory_comes_from_profile(self) -> bool:
+        """Whether an inventory profile supplies this product's inventory."""
+        return bool(self.inventory_profile_id and self.inventory_profile)
+
+    @property
     def effective_implementation_config(self) -> dict:
         """The product's GAM implementation config, with its inventory profile's inventory (if set) overlaid.
 
@@ -626,8 +631,12 @@ class Product(Base, JSONValidatorMixin):
         - targeted_ad_unit_ids: List of GAM ad unit IDs
         - targeted_placement_ids: List of GAM placement IDs
         - include_descendants: Whether to include child ad units
+
+        A line item booked in GAM can also take its inventory from ProductInventoryMapping
+        rows, which need a session to read. ``GAMInventoryService.resolve_line_item_config``
+        adds them, and is where the precedence between the two sources is stated.
         """
-        if self.inventory_profile_id and self.inventory_profile:
+        if self.inventory_comes_from_profile:
             profile = self.inventory_profile
             return {
                 **(self.implementation_config or {}),

@@ -1049,6 +1049,7 @@ def execute_approved_media_buy(
             # Reconstruct MediaPackage objects (what adapters expect) from database
             # We need to load Products to get name, delivery_type, format_ids, etc.
             from src.core.database.models import Product as ProductModel
+            from src.services.gam_inventory_service import GAMInventoryService
 
             packages: list[MediaPackage] = []
             package_pricing_info: dict[str, dict[str, Any]] = {}
@@ -1256,6 +1257,10 @@ def execute_approved_media_buy(
                         # An approval replay places the buy on the ad server for the
                         # first time, so this is that ask's only chance to be honoured.
                         paused=bool(package_config.get("paused", False)),
+                        # The inventory the line item books, resolved where the create path
+                        # resolves it (profile, else ProductInventoryMapping rows, else the
+                        # product's own ids).
+                        implementation_config=GAMInventoryService(session).resolve_line_item_config(product),
                     )
                     packages.append(media_package)
 
@@ -3350,6 +3355,8 @@ async def _create_media_buy_impl(
 
         # Validate and auto-generate GAM implementation_config for each product if needed
         if adapter.__class__.__name__ == "GoogleAdManager":
+            from src.services.gam_inventory_service import GAMInventoryService
+
             gam_validator = GAMProductConfigService()
             config_errors = []
 
@@ -3386,6 +3393,19 @@ async def _create_media_buy_impl(
                             db_product.implementation_config = schema_product.implementation_config
                             # UoW auto-commits on clean exit
                             logger.info(f"Saved auto-generated GAM config for product {schema_product.product_id}")
+
+                # The inventory the line item books (profile, else ProductInventoryMapping rows,
+                # else the product's own ids), resolved once: the value validated below is the
+                # value each package hands the adapter.
+                with MediaBuyUoW(tenant.tenant_id) as inventory_uow:
+                    # FIXME(#1119): GAMInventoryService takes a session, not a repository
+                    inventory_session = inventory_uow.session
+                    assert inventory_uow.products is not None and inventory_session is not None
+                    db_product = inventory_uow.products.get_by_id(schema_product.product_id)
+                    if db_product is not None:
+                        schema_product.implementation_config = GAMInventoryService(
+                            inventory_session
+                        ).resolve_line_item_config(db_product, schema_product.implementation_config)
 
                 # Validate the config (whether existing or auto-generated)
                 impl_config = schema_product.implementation_config if schema_product.implementation_config else {}
@@ -3681,6 +3701,8 @@ async def _create_media_buy_impl(
                     creative_ids=(
                         _get_creative_ids(matching_package) if matching_package else None
                     ),  # Include creative_ids from uploaded creatives
+                    # What the GAM gate above validated, so the adapter books the same value.
+                    implementation_config=pkg_product.implementation_config,
                 )
             )
 

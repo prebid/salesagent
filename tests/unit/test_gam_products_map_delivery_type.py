@@ -6,42 +6,9 @@ products_map, causing is_guaranteed to always be False downstream.
 """
 
 from datetime import UTC, datetime
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import Mock
 
 from src.adapters.google_ad_manager import GoogleAdManager
-from src.core.database.models import Product
-
-
-def _make_db_session(product_mock):
-    """Create a mock db session that handles all scalars() calls in create_media_buy.
-
-    create_media_buy has two `with get_db_session()` blocks:
-    1. Products/inventory lookup (scalars calls: Product, ProductInventoryMapping)
-    2. AdapterConfig/Tenant lookup (scalars calls: AdapterConfig, Tenant)
-    """
-    call_count = 0
-
-    def scalars_side_effect(stmt):
-        nonlocal call_count
-        call_count += 1
-        result = Mock()
-        if call_count == 1:
-            # Product lookup
-            result.first.return_value = product_mock
-        elif call_count == 2:
-            # ProductInventoryMapping lookup
-            result.all.return_value = []
-        elif call_count == 3:
-            # AdapterConfig lookup
-            result.first.return_value = None
-        else:
-            result.first.return_value = None
-            result.all.return_value = []
-        return result
-
-    mock_session = MagicMock()
-    mock_session.scalars.side_effect = scalars_side_effect
-    return mock_session
 
 
 def test_products_map_includes_delivery_type():
@@ -70,16 +37,12 @@ def test_products_map_includes_delivery_type():
     mock_adapter._tenant_ai_config = None
     mock_adapter.targeting_manager = Mock()
 
-    # A transient Product with delivery_type = "guaranteed": its effective config is computed
-    # by the real model property the adapter reads.
-    mock_product = Product(
-        product_id="prod_abc", delivery_type="guaranteed", implementation_config={"targeted_ad_unit_ids": ["12345"]}
-    )
-
-    # Create a MediaPackage
+    # A guaranteed package carrying the implementation config core resolved for its product
     mock_package = Mock()
     mock_package.package_id = "pkg_prod_abc_001"
     mock_package.product_id = "prod_abc"
+    mock_package.delivery_type = "guaranteed"
+    mock_package.implementation_config = {"targeted_ad_unit_ids": ["12345"]}
     mock_package.targeting_overlay = None
 
     # Create request packages (need real string attributes for Pydantic response construction)
@@ -113,19 +76,14 @@ def test_products_map_includes_delivery_type():
     mock_adapter.orders_manager.create_order = Mock(return_value="order_123")
     mock_adapter.orders_manager.approve_order = Mock(return_value=True)
 
-    mock_session = _make_db_session(mock_product)
-
-    with patch("src.core.database.database_session.get_db_session") as mock_db:
-        mock_db.return_value.__enter__.return_value = mock_session
-
-        GoogleAdManager.create_media_buy(
-            mock_adapter,
-            request=mock_request,
-            packages=[mock_package],
-            start_time=datetime(2024, 1, 1, tzinfo=UTC),
-            end_time=datetime(2024, 12, 31, tzinfo=UTC),
-            package_pricing_info=package_pricing_info,
-        )
+    GoogleAdManager.create_media_buy(
+        mock_adapter,
+        request=mock_request,
+        packages=[mock_package],
+        start_time=datetime(2024, 1, 1, tzinfo=UTC),
+        end_time=datetime(2024, 12, 31, tzinfo=UTC),
+        package_pricing_info=package_pricing_info,
+    )
 
     # Assert: products_map entry has exactly the keys that orders.py consumes.
     # orders.py reads: implementation_config (line 413), product_id (line 738), delivery_type (line 771).

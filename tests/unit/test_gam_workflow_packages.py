@@ -16,7 +16,6 @@ from unittest.mock import MagicMock, Mock, patch
 import pytest
 
 from src.adapters.base import AdapterCreateRequest
-from src.core.database.models import Product
 from src.core.schemas import CreateMediaBuyRequest, FormatId, MediaPackage, PackageRequest
 from tests.helpers.gam_client import build_gam_adapter
 
@@ -74,6 +73,11 @@ def sample_request():
     )
 
 
+# The implementation config core resolves for each package's product: inventory targeting
+# present, so the adapter's pre-order validation passes.
+_CONFIGURED = {"targeted_ad_unit_ids": ["123456"]}
+
+
 @pytest.fixture
 def sample_packages():
     """Sample packages list."""
@@ -85,6 +89,7 @@ def sample_packages():
             impressions=10000,
             cpm=5.0,
             format_ids=[FormatId(agent_url="https://test.com", id="display_300x250")],
+            implementation_config=_CONFIGURED,
         ),
         MediaPackage(
             package_id="pkg_002",
@@ -93,39 +98,9 @@ def sample_packages():
             impressions=20000,
             cpm=7.5,
             format_ids=[FormatId(agent_url="https://test.com", id="display_728x90")],
+            implementation_config=_CONFIGURED,
         ),
     ]
-
-
-_DEFAULT_PRODUCT = object()  # sentinel: build a product configured with inventory targeting
-
-
-def _make_configured_product():
-    """A product whose implementation_config carries inventory targeting (passes validation)."""
-    return Product(product_id="prod_test", implementation_config={"targeted_ad_unit_ids": ["123456"]})
-
-
-def _make_product_without_inventory():
-    """A product that exists but carries no inventory targeting (no ad units, no placements)."""
-    return Product(product_id="prod_test", implementation_config={})
-
-
-def _stub_product_session(mock_db_session, *, product=_DEFAULT_PRODUCT):
-    """Wire the product-config DB lookup the create path performs.
-
-    ``product`` defaults to a fully-configured product (``.first()`` returns it,
-    passing the inventory-targeting validation). Pass ``product=None`` to simulate
-    a lookup miss, or a product without inventory to drive the no-targeting branch.
-    ``.all()`` returns no inventory mappings so the GAMInventory branch is skipped.
-    """
-    if product is _DEFAULT_PRODUCT:
-        product = _make_configured_product()
-    mock_session = MagicMock()
-    mock_db_session.return_value.__enter__.return_value = mock_session
-    mock_result = Mock()
-    mock_result.first.return_value = product
-    mock_result.all.return_value = []
-    mock_session.scalars.return_value = mock_result
 
 
 class TestGAMManualApprovalPath:
@@ -137,9 +112,7 @@ class TestGAMManualApprovalPath:
         with (
             patch.object(adapter, "_requires_manual_approval", return_value=True),
             patch.object(adapter.workflow_manager, "create_manual_order_workflow_step") as mock_workflow,
-            patch("src.core.database.database_session.get_db_session") as mock_db_session,
         ):
-            _stub_product_session(mock_db_session)
             mock_workflow.return_value = "workflow_step_123"
 
             # Act
@@ -181,9 +154,7 @@ class TestGAMManualApprovalPath:
         with (
             patch.object(adapter, "_requires_manual_approval", return_value=True),
             patch.object(adapter.workflow_manager, "create_manual_order_workflow_step") as mock_workflow,
-            patch("src.core.database.database_session.get_db_session") as mock_db_session,
         ):
-            _stub_product_session(mock_db_session)
             mock_workflow.return_value = None  # Simulate failure
 
             # Act / Assert - workflow failure raises the typed AdCPWorkflowError,
@@ -222,26 +193,12 @@ class TestGAMActivationWorkflowPath:
             patch.object(adapter.orders_manager, "create_line_items") as mock_create_line_items,
             patch.object(adapter, "_check_order_has_guaranteed_items") as mock_check_guaranteed,
             patch.object(adapter.workflow_manager, "create_activation_workflow_step") as mock_activation_workflow,
-            patch("src.core.database.database_session.get_db_session") as mock_db_session,
         ):
             # Setup mocks
             mock_create_order.return_value = mock_order_id
             mock_create_line_items.return_value = mock_line_item_ids
             mock_check_guaranteed.return_value = (True, ["STANDARD"])  # Guaranteed line items
             mock_activation_workflow.return_value = "activation_workflow_123"
-
-            # Mock database session - need to return products with inventory config
-            mock_session = MagicMock()
-            mock_db_session.return_value.__enter__.return_value = mock_session
-
-            # Create mock products with inventory targeting (required by validation)
-            mock_product = _make_configured_product()
-
-            # Simpler approach: Always return mock_product for .first(), empty for .all()
-            mock_result = Mock()
-            mock_result.first.return_value = mock_product
-            mock_result.all.return_value = []
-            mock_session.scalars.return_value = mock_result
 
             # Act
             start_time = datetime.now()
@@ -280,25 +237,11 @@ class TestGAMSuccessPath:
             patch.object(adapter.orders_manager, "create_line_items") as mock_create_line_items,
             patch.object(adapter, "_check_order_has_guaranteed_items") as mock_check_guaranteed,
             patch.object(adapter.workflow_manager, "create_activation_workflow_step") as mock_activation_workflow,
-            patch("src.core.database.database_session.get_db_session") as mock_db_session,
         ):
             # Setup mocks
             mock_create_order.return_value = mock_order_id
             mock_create_line_items.return_value = mock_line_item_ids
             mock_check_guaranteed.return_value = (False, ["PRICE_PRIORITY"])  # Non-guaranteed
-
-            # Mock database session - need to return products with inventory config
-            mock_session = MagicMock()
-            mock_db_session.return_value.__enter__.return_value = mock_session
-
-            # Create mock products with inventory targeting (required by validation)
-            mock_product = _make_configured_product()
-
-            # Simpler approach: Always return mock_product for .first(), empty for .all()
-            mock_result = Mock()
-            mock_result.first.return_value = mock_product
-            mock_result.all.return_value = []
-            mock_session.scalars.return_value = mock_result
 
             # Act
             start_time = datetime.now()
@@ -337,10 +280,7 @@ class TestGAMAdapterErrorTaxonomy:
         with (
             patch.object(adapter.orders_manager, "create_order", return_value="order_123"),
             patch.object(adapter.orders_manager, "create_line_items", side_effect=Exception("GAM API error")),
-            patch("src.core.database.database_session.get_db_session") as mock_db_session,
         ):
-            _stub_product_session(mock_db_session)
-
             start_time = datetime.now()
             end_time = start_time + timedelta(days=30)
             with pytest.raises(AdCPLineItemError) as exc_info:
@@ -376,10 +316,7 @@ class TestGAMAdapterSeamPreservesClassification:
                 "create_order",
                 side_effect=AdCPRateLimitError(retry_after=30),
             ),
-            patch("src.core.database.database_session.get_db_session") as mock_db_session,
         ):
-            _stub_product_session(mock_db_session)
-
             start_time = datetime.now()
             end_time = start_time + timedelta(days=30)
             with pytest.raises(AdCPRateLimitError) as exc_info:
@@ -399,10 +336,10 @@ class TestGAMProductUnavailableRaiseSites:
     """Drive both AdCPProductUnavailableError raise sites in GAM create_media_buy.
 
     Two distinct pre-order validation conditions raise the same class:
-      1. Product config missing — the package's product is absent from the DB,
-         so ``products_map`` never gets an entry (google_ad_manager.py:540).
-      2. No inventory targeting — the product exists but its implementation_config
-         carries neither ad units nor placements (google_ad_manager.py:561).
+      1. Product config missing — the package carries no resolved implementation
+         config, so ``products_map`` never gets an entry.
+      2. No inventory targeting — the package's implementation_config carries
+         neither ad units nor placements.
 
     test_typed_error_wire_codes.py pins the class -> wire-code mapping by
     constructing the exception directly; here the production validation loop is
@@ -412,25 +349,25 @@ class TestGAMProductUnavailableRaiseSites:
     """
 
     @pytest.mark.parametrize(
-        ("condition", "make_product"),
+        ("condition", "implementation_config"),
         [
-            ("product_config_missing", lambda: None),
-            ("no_inventory_targeting", _make_product_without_inventory),
+            ("product_config_missing", None),
+            ("no_inventory_targeting", {}),
         ],
     )
-    def test_product_unavailable_raise_sites(self, adapter, sample_request, sample_packages, condition, make_product):
+    def test_product_unavailable_raise_sites(
+        self, adapter, sample_request, sample_packages, condition, implementation_config
+    ):
         """Both pre-order validation conditions raise AdCPProductUnavailableError
         (PRODUCT_UNAVAILABLE) at the actual production site."""
         from src.core.exceptions import AdCPProductUnavailableError
 
-        with patch("src.core.database.database_session.get_db_session") as mock_db_session:
-            _stub_product_session(mock_db_session, product=make_product())
-
-            start_time = datetime.now()
-            end_time = start_time + timedelta(days=30)
-            with pytest.raises(AdCPProductUnavailableError) as exc_info:
-                adapter.create_media_buy(
-                    request=sample_request, packages=sample_packages, start_time=start_time, end_time=end_time
-                )
+        packages = [pkg.model_copy(update={"implementation_config": implementation_config}) for pkg in sample_packages]
+        start_time = datetime.now()
+        end_time = start_time + timedelta(days=30)
+        with pytest.raises(AdCPProductUnavailableError) as exc_info:
+            adapter.create_media_buy(
+                request=sample_request, packages=packages, start_time=start_time, end_time=end_time
+            )
 
         assert exc_info.value.error_code == "PRODUCT_UNAVAILABLE", condition

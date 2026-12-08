@@ -464,97 +464,17 @@ class GoogleAdManager(AdServerAdapter):
             self.log(f"[red]Error: {error_msg}[/red]")
             raise AdCPConfigurationError(field=", ".join(missing))
 
-        # Get products to access implementation_config
-
-        from src.core.database.database_session import get_db_session
-        from src.core.database.models import GAMInventory, Product, ProductInventoryMapping
-
-        products_map = {}
-        with get_db_session() as db_session:
-            for package in packages:
-                from sqlalchemy import select
-
-                # Extract product_id from package (not package_id!)
-                # package.package_id is like "pkg_prod_610fbb8b_08dec6ae_1"
-                # package.product_id is like "prod_610fbb8b"
-                product_id = package.product_id
-                logger.info(f"Looking up product for package {package.package_id}: product_id={product_id}")
-
-                stmt = select(Product).filter_by(
-                    tenant_id=self.tenant_id,
-                    product_id=product_id,
-                )
-                product = db_session.scalars(stmt).first()
-                if product:
-                    logger.info(f"Found product: {product.product_id} (name={product.name})")
-                    # Start with the product's effective config: its own implementation_config
-                    # with its inventory profile's inventory overlaid when one is set. Reading the
-                    # raw column dropped the profile's inventory.
-                    impl_config = dict(product.effective_implementation_config)
-                    logger.info(
-                        f"Effective implementation_config (inventory_profile_id={product.inventory_profile_id}): "
-                        f"{impl_config}"
-                    )
-
-                    # Load inventory mappings from ProductInventoryMapping table
-                    inventory_stmt = select(ProductInventoryMapping).filter_by(
-                        product_id=product.product_id,
-                        tenant_id=self.tenant_id,  # Use product_id string, not integer id
-                    )
-                    inventory_mappings = db_session.scalars(inventory_stmt).all()
-                    logger.info(f"Found {len(inventory_mappings)} inventory mappings for product {product.product_id}")
-
-                    if inventory_mappings:
-                        # Get GAM ad unit IDs from the mappings
-                        ad_unit_ids = []
-                        placement_ids = []
-                        for mapping in inventory_mappings:
-                            logger.info(
-                                f"Processing mapping: type={mapping.inventory_type}, inventory_id={mapping.inventory_id}"
-                            )
-                            if mapping.inventory_type == "ad_unit":
-                                # Load the actual GAM inventory record
-                                gam_inv_stmt = select(GAMInventory).filter_by(
-                                    inventory_id=mapping.inventory_id,  # Match by inventory_id string
-                                    inventory_type="ad_unit",
-                                    tenant_id=self.tenant_id,
-                                )
-                                gam_inv = db_session.scalars(gam_inv_stmt).first()
-                                if gam_inv:
-                                    logger.info(f"Found GAM ad unit: {gam_inv.inventory_id}")
-                                    ad_unit_ids.append(str(gam_inv.inventory_id))
-                                else:
-                                    logger.warning(f"GAM ad unit not found for inventory_id={mapping.inventory_id}")
-                            elif mapping.inventory_type == "placement":
-                                # Load the actual GAM placement record
-                                gam_inv_stmt = select(GAMInventory).filter_by(
-                                    inventory_id=mapping.inventory_id,
-                                    inventory_type="placement",
-                                    tenant_id=self.tenant_id,
-                                )
-                                gam_inv = db_session.scalars(gam_inv_stmt).first()
-                                if gam_inv:
-                                    logger.info(f"Found GAM placement: {gam_inv.inventory_id}")
-                                    placement_ids.append(str(gam_inv.inventory_id))
-                                else:
-                                    logger.warning(f"GAM placement not found for inventory_id={mapping.inventory_id}")
-
-                        # Merge inventory mappings into implementation_config
-                        if ad_unit_ids:
-                            impl_config["targeted_ad_unit_ids"] = ad_unit_ids
-                            logger.info(f"Set targeted_ad_unit_ids: {ad_unit_ids}")
-                        if placement_ids:
-                            impl_config["targeted_placement_ids"] = placement_ids
-                            logger.info(f"Set targeted_placement_ids: {placement_ids}")
-
-                    logger.info(f"Final impl_config for {package.package_id}: {impl_config}")
-                    products_map[package.package_id] = {
-                        "product_id": product.product_id,
-                        "implementation_config": impl_config,
-                        "delivery_type": product.delivery_type,
-                    }
-                else:
-                    logger.error(f"Product NOT FOUND for package_id: {package.package_id}")
+        # Each package carries the implementation config core resolved and validated for its
+        # product (GAMInventoryService.resolve_line_item_config states which inventory source
+        # wins), so the adapter books exactly that value and reads no product rows itself.
+        products_map: dict[str, dict[str, Any]] = {}
+        for package in packages:
+            if package.implementation_config is not None:
+                products_map[package.package_id] = {
+                    "product_id": package.product_id,
+                    "implementation_config": dict(package.implementation_config),
+                    "delivery_type": package.delivery_type,
+                }
 
         # Validate products have required inventory targeting BEFORE creating order
         # This prevents the "hidden failure" where order is created but line items fail
