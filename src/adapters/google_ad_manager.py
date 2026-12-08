@@ -109,6 +109,8 @@ class GoogleAdManager(AdServerAdapter):
     adapter_name = "google_ad_manager"
 
     capabilities = AdapterCapabilities(
+        supports_inventory_sync=True,
+        supports_inventory_profiles=True,
         supports_realtime_reporting=True,  # Snapshots via cached GAM line item stats
         supports_creative_trafficking=True,
         uploads_html5_bundles=True,  # Html5Creative.html5Asset.assetByteArray

@@ -6,13 +6,24 @@ without JS errors. These tests catch function-signature mismatches between
 the tree partial and consumer templates.
 
 Requires: running Docker stack with at least one tenant.
-GAM-specific tests are skipped if the tenant uses a non-GAM adapter.
+The inventory browser case seeds its own selected GAM connection and ad unit.
 """
 
 import pytest
 from playwright.sync_api import Page, expect
 
 pytestmark = pytest.mark.ui
+
+
+@pytest.fixture
+def gam_inventory_tenant(server_seeding, server_tenant):
+    from tests.factories import AdapterConfigFactory, GAMInventoryFactory
+
+    with server_seeding():
+        tenant = server_tenant("ui_inventory", ad_server="mock")
+        AdapterConfigFactory(tenant=tenant, adapter_type="gam")
+        GAMInventoryFactory(tenant=tenant, inventory_id="smoke-au-001", name="Smoke Inventory Ad Unit")
+        return tenant.tenant_id
 
 
 class TestInventoryPageLoads:
@@ -30,10 +41,10 @@ class TestInventoryPageLoads:
         # No JS errors
         assert page.js_errors == [], f"JS errors on inventory unified: {page.js_errors}"
 
-    def test_inventory_browser_tree_loads_if_gam(self, authenticated_page: Page, base_url):
-        """On GAM tenants, the Browse Inventory tab renders the ad unit tree."""
+    def test_inventory_browser_tree_loads_if_gam(self, authenticated_page: Page, base_url, gam_inventory_tenant):
+        """The selected GAM connection exposes the browser and its stored ad unit."""
         page = authenticated_page
-        page.goto(f"{base_url}/tenant/default/inventory")
+        page.goto(f"{base_url}/tenant/{gam_inventory_tenant}/inventory")
         page.wait_for_load_state("networkidle")
 
         browser_tab = page.locator("#browser-tab")
@@ -48,6 +59,7 @@ class TestInventoryPageLoads:
             "#adUnitTree .inventory-tree-view, #adUnitTree .tree-empty, #adUnitTree .tree-loading"
         )
         expect(tree_content.first).to_be_visible(timeout=5000)
+        expect(tree).to_contain_text("Smoke Inventory Ad Unit", timeout=5000)
 
         assert page.js_errors == [], f"JS errors on browse inventory tab: {page.js_errors}"
 
