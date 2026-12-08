@@ -3501,12 +3501,23 @@ def then_package_creative_deadline_overrides_buy(ctx: dict, pkg_id: str, timesta
     )
 
 
-@then(parsers.parse('response.errors[] should carry exactly {count:d} advisories with code "{code}"'))
-def then_advisory_count_and_classification(ctx: dict, count: int, code: str) -> None:
-    """Assert the whole advisory array, including missing or duplicated entries."""
+@then(
+    parsers.parse(
+        'response.errors[] should carry exactly {count:d} advisories with code "{code}" and recovery "{recovery}"'
+    )
+)
+def then_advisory_count_and_classification(ctx: dict, count: int, code: str, recovery: str) -> None:
+    """Assert the whole advisory array, grading code AND recovery off the wire for every advisory.
+
+    AdCP 3.2.7 L3/error-handling.mdx: 3.2 producers MUST populate recovery on every error; the
+    expected recovery comes from the scenario (local seller policy), never from production.
+    """
     advisories = wire_advisory_errors(ctx)
-    assert len(advisories) == count
-    assert [advisory.get("code") for advisory in advisories] == [code] * count
+    assert len(advisories) == count, f"expected {count} advisories on the wire, got {len(advisories)}: {advisories!r}"
+    actual = [(advisory.get("code"), advisory.get("recovery")) for advisory in advisories]
+    assert actual == [(code, recovery)] * count, (
+        f"expected every advisory to carry (code, recovery) == {(code, recovery)!r}, got {actual!r}"
+    )
 
 
 @then(

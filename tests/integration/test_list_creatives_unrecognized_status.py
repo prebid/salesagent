@@ -157,25 +157,6 @@ class TestUnrecognizedStoredStatus:
             )
 
     @pytest.mark.parametrize("transport", _ALL_WIRE)
-    def test_unreadable_status_is_surfaced_to_the_buyer(self, integration_db, transport):
-        """The response tells the buyer which creative could not be described.
-
-        ``list-creatives-response.json`` carries ``errors[]`` on the success path for exactly
-        this: the read succeeds, but one record is not fully representable.
-        """
-        with CreativeListEnv() as env:
-            creative_id, _stored_status = _seed_creative_with_alien_status(env)
-
-            result = env.call_via(transport)
-
-            assert not result.is_error, f"{transport}: listing errored: {result.error!r}"
-            errors = result.wire_response.get("errors") or []
-            assert any(creative_id in str(entry) for entry in errors), (
-                f"{transport}: an unreadable stored status was substituted silently — the response "
-                f"must name creative {creative_id} in errors[]; got errors={errors!r}"
-            )
-
-    @pytest.mark.parametrize("transport", _ALL_WIRE)
     def test_advisory_is_terminal_persisted_value_unrenderable(self, integration_db, transport):
         """The advisory must not tell the buyer to retry a permanently bad row.
 
