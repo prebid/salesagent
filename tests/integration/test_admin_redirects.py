@@ -36,6 +36,18 @@ def assert_redirects_to(client, response, path, script_root):
     assert page.status_code == 200
 
 
+def prepare_gam_callback_as_admin(client, tenant, local_origin_tls, monkeypatch):
+    """Log in a fresh tenant admin and send Google's token exchange to the local origin."""
+    from tests.factories import UserFactory
+
+    user = UserFactory(tenant=tenant, role="admin")
+    with client.session_transaction() as session:
+        session.clear()
+    log_in(client, user)
+    allow_local_origin(monkeypatch)
+    point_google_token_url_at(local_origin_tls, monkeypatch)
+
+
 @pytest.fixture
 def admin_env(integration_db, monkeypatch, admin_client):
     from src.core.config import get_settings
@@ -107,16 +119,9 @@ def test_unconfigured_gam_returns_to_tenant_settings(admin_env, script_root, gam
 def test_gam_callback_redirect_and_persistence(
     admin_env, local_origin_tls, gam_oauth_configured, monkeypatch, script_root, status, body, saved_token
 ):
-    from tests.factories import UserFactory
-
     env, client, tenant = admin_env
     tenant_id = tenant.tenant_id
-    user = UserFactory(tenant=tenant, role="admin")
-    with client.session_transaction() as session:
-        session.clear()
-    log_in(client, user)
-    allow_local_origin(monkeypatch)
-    point_google_token_url_at(local_origin_tls, monkeypatch)
+    prepare_gam_callback_as_admin(client, tenant, local_origin_tls, monkeypatch)
     local_origin_tls.respond_with(status, body=body)
 
     before = persisted(env.get_session(), tenant_id)
@@ -188,16 +193,9 @@ def test_gam_callback_error_page_links_back_to_tenant_settings(
     admin_env, local_origin_tls, gam_oauth_configured, monkeypatch, script_root
 ):
     """A GAM callback that fails unexpectedly arrives from Google, so its error page links to the tenant's settings."""
-    from tests.factories import UserFactory
-
     _, client, tenant = admin_env
     tenant_id = tenant.tenant_id
-    user = UserFactory(tenant=tenant, role="admin")
-    with client.session_transaction() as session:
-        session.clear()
-    log_in(client, user)
-    allow_local_origin(monkeypatch)
-    point_google_token_url_at(local_origin_tls, monkeypatch)
+    prepare_gam_callback_as_admin(client, tenant, local_origin_tls, monkeypatch)
     # Google answers the exchange with a body that is not JSON, which nothing in the route expects.
     local_origin_tls.respond_with(200, body=b"<html>not a token response</html>")
 
