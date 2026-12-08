@@ -27,6 +27,9 @@ directory and what the gaps cost.
 - **`mint()` RECORDS a value as test-generated; it does not generate one.** `mint_id(prefix)`
   does both. The BDD steps, the harness and the factories take every `<prefix>_<hex>` id from
   it, so an id stays unique in a database that outlives the test, such as the e2e stack's.
+- **Build a parent only when no id names it.** A factory whose parent a caller can name by id
+  subclasses `ParentRowsFactory` and declares that parent as a `ParentRow`; the contract is on
+  `ParentRow` and `ParentRowsFactory` in `core.py`.
 
 ## Multi-row facts belong in a seeder, not in each caller
 

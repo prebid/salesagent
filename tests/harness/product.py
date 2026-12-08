@@ -93,6 +93,7 @@ class ProductEnv(PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin,
         set_ranking_failure(failure)       -- the ranking model fails as a ScriptedFailure declares
         set_ranking_unavailable()          -- the ranking model answers 503
         set_ranking_connection_dropped()   -- the ranking model's endpoint drops the connection
+        set_ranking_body_undecodable()     -- the ranking model answers a body that does not decode
 
     Over e2e the scripted answers come from the compose ``scripted-llm`` origin
     (``tests/e2e/scripted_llm_origin_service.py``), keyed by ``scripted_model_key``.
@@ -363,6 +364,16 @@ class ProductEnv(PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin,
 
         self.set_ranking_failure(CONNECTION_DROPPED)
 
+    def set_ranking_body_undecodable(self) -> None:
+        """The seller's provider answers a body its client cannot decode.
+
+        The client raises ``httpx2.DecodingError``, which pydantic-ai does not wrap and which
+        is no ``httpx.HTTPError``.
+        """
+        from tests.e2e._scripted_llm import UNDECODABLE_BODY
+
+        self.set_ranking_failure(UNDECODABLE_BODY)
+
     def _install_scripted_ranking(self) -> None:
         """Replace ``rank_products_async`` with the scripted model, once per env."""
         if self._ranking_patch_started:
@@ -456,8 +467,11 @@ class ProductEnv(PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin,
         `@accepts_spec_request_fields` carries it to the tool, which honors or
         refuses each field. The harness's only job is to put the buyer's bytes on
         the wire unaltered.
+
+        The dispatched kwargs are the wire document on every transport: an absent key is
+        unset, ``None`` is JSON ``null``, as the a2a and mcp legs send it.
         """
-        return {k: v for k, v in kwargs.items() if v is not None}
+        return dict(kwargs)
 
     # parse_rest_response: the base's, which revives RESPONSE_MODEL. The one-line override
     # here read GetProductsResponse(**data), which the served document's boundary-stamped

@@ -118,7 +118,7 @@ class TestSchemaMatchesLibrary:
         # push_notification_config — a real library field on GetProductsWholesaleRequest
         #   (adcp 6.6 / spec 3.1.1); inherited, present in both sets
         # buying_mode and account are in the library (adcp 3.9) but overridden locally
-        # (buying_mode widened to str|None, account made optional)
+        # (buying_mode made optional, still the pinned BuyingMode enum; account made optional)
         lib_fields = set(LibGetProductsRequest.model_fields.keys())
         local_fields = set(GetProductsRequest.model_fields.keys())
         assert lib_fields == local_fields, f"GetProductsRequest drift: lib={lib_fields}, local={local_fields}"
@@ -184,6 +184,15 @@ class TestSchemaMatchesLibrary:
         assert our_req.brief is None
         assert our_req.brand is None  # adcp 3.6.0: brand replaces brand_manifest
 
+    def test_get_products_companion_refusal_retains_candidate_input(self):
+        """The diagnostic input is the request document; this value is not exposed on the wire."""
+        from pydantic import ValidationError
+
+        candidate = {"buying_mode": "wholesale", "brief": "video ads"}
+        with pytest.raises(ValidationError) as excinfo:
+            GetProductsRequest(**candidate)
+        assert excinfo.value.errors()[0]["input"] == candidate
+
     def test_get_products_request_brand_accepts_domain(self):
         """Verify brand (BrandReference) accepts domain field per adcp 3.6.0."""
         from adcp.types import LegacyGetProductsRequest as LibraryGetProductsRequest
@@ -217,9 +226,9 @@ class TestSchemaMatchesLibrary:
         # buying_mode is required for the wholesale variant in adcp 3.9
         test_cases = [
             {"buying_mode": "wholesale"},  # Minimal valid
-            {"buying_mode": "wholesale", "brief": "test"},  # Brief only
+            {"buying_mode": "brief", "brief": "test"},  # Brief only
             {"buying_mode": "wholesale", "brand": {"domain": "acme.com"}},  # BrandReference
-            {"buying_mode": "wholesale", "brief": "test", "brand": {"domain": "acme.com"}},  # Both
+            {"buying_mode": "brief", "brief": "test", "brand": {"domain": "acme.com"}},  # Both
         ]
 
         for case in test_cases:

@@ -50,6 +50,22 @@ logger = logging.getLogger(__name__)
 #: reason, a requires_gam test's xfail reason.
 NO_GAM_NETWORK = "this environment configures no GAM network"
 
+
+def configured_network() -> GamSuiteNetwork:
+    """The GAM network the environment configures, for an e2e Given that needs it.
+
+    No GAM setting at all is :data:`NO_GAM_NETWORK`, declared as an E2EUnsupportedSetup. A
+    partial configuration raises ``GamSuiteNetworkUnconfigured``, naming each unset setting.
+    """
+    from src.core.config import ToolingSettings
+    from tests.harness._realize import E2EUnsupportedSetup
+
+    network = ToolingSettings().gam_suite_network()
+    if network is None:
+        raise E2EUnsupportedSetup(NO_GAM_NETWORK)
+    return network
+
+
 #: This test process's part of every name it gives a GAM object.
 RUN_PREFIX = f"sa-e2e-{uuid.uuid4().hex[:8]}"
 
@@ -142,8 +158,19 @@ class ConfiguredGamNetwork:
         return self._select("OrderService", "getOrdersByStatement", f"name LIKE '{self.prefix}%'")
 
     def _line_items(self, order_ids: Iterable[str]) -> list[Any]:
+        """The orders' line items in the order the network created them (ascending id).
+
+        A statement with no ORDER BY comes back in no defined order, so a Then reading
+        "in package order" passed or failed by chance. The seller creates one line item per
+        ``createLineItems`` call, package by package, and the network assigns ids in
+        creation order.
+        """
         ids = ",".join(order_ids)
-        return self._select("LineItemService", "getLineItemsByStatement", f"orderId IN ({ids})") if ids else []
+        return (
+            self._select("LineItemService", "getLineItemsByStatement", f"orderId IN ({ids}) ORDER BY id ASC")
+            if ids
+            else []
+        )
 
     def _scenario_named(self, objects: Sequence[Any]) -> list[dict[str, Any]]:
         return scenario_named(objects, self._scenario_ids)

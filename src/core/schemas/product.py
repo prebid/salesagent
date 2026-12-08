@@ -6,9 +6,9 @@ All classes are re-exported from src.core.schemas for backward compatibility.
 
 from typing import Annotated, Any, ClassVar
 
+from adcp.types import BuyingMode, TargetingOverlay
 from adcp.types import ProductCard as LibraryProductCard
 from adcp.types import ProductCardDetailed as LibraryProductCardDetailed
-from adcp.types import TargetingOverlay
 
 # The legacy arm is imported from ``adcp.types.legacy``, the module that contains ONLY it.
 # See the note in ``_base.py`` on why the module and not the ``adcp.types`` facade. All five
@@ -37,7 +37,7 @@ from src.core.schemas._base import (
     SalesAgentAdcpResponse,
     SalesAgentBaseModel,
 )
-from src.core.schemas._dependencies import SchemaDependencies, as_local, narrowed_from
+from src.core.schemas._dependencies import CompanionRules, SchemaDependencies, as_local, narrowed_from
 
 # Private alias: product.py is star-imported by the package __init__, and a bare
 # `PricingOption` import here would re-export the pricing wrapper over the legacy
@@ -148,18 +148,6 @@ class Product(LibraryProduct):
     )
 
     @model_validator(mode="after")
-    def validate_pricing_fields(self) -> "Product":
-        """Validate pricing_options per AdCP spec.
-
-        Per AdCP PR #88: All products must use pricing_options in the database.
-        However, pricing_options may be empty in API responses for anonymous/unauthenticated
-        users to hide pricing information.
-        """
-        # pricing_options defaults to empty list if not provided
-        # This allows filtering pricing info for anonymous users
-        return self
-
-    @model_validator(mode="after")
     def validate_publisher_properties(self) -> "Product":
         """Validate publisher_properties per AdCP spec.
 
@@ -181,8 +169,7 @@ class Product(LibraryProduct):
     # No wire shaping of its own. implementation_config is Field(exclude=True) at its
     # declaration; expires_at is a PINNED field (core/product.json) and stays on the wire
     # -- a strip of it here used to hide a spec field. Nulls are omitted by exclude_none at
-    # every typed level; pricing_options=[] (the anonymous-user shape) is an empty array,
-    # kept as the spec requires.
+    # every typed level. Anonymous discovery retains nonempty options without price values.
 
 
 class ProductFilters(LibraryFilters):
@@ -220,10 +207,9 @@ class ProductMediaBuySupportRequirements(SchemaDependencies, LibraryProductMedia
 
 
 class GetProductsRequest(SchemaDependencies, BuyerRequest, LibraryGetProductsRequest):
-    """Extends library GetProductsWholesaleRequest (the pinned SDK: GetProductsRequest is a union alias).
+    """Extends the pinned library ``GetProductsRequest``.
 
-    Base class: GetProductsWholesaleRequest (brief optional, buying_mode='wholesale').
-    We widen buying_mode to str|None so callers aren't forced into a single mode.
+    ``buying_mode`` is the pinned enum made optional (#2710, D1).
 
     Library provides: account, brand, brief, buyer_campaign_ref, catalog,
     context, ext, fields, filters, pagination, property_list, refine.
@@ -257,14 +243,35 @@ class GetProductsRequest(SchemaDependencies, BuyerRequest, LibraryGetProductsReq
 
     model_config = ConfigDict(extra=get_pydantic_extra_mode())
 
-    # Widen buying_mode from Literal['wholesale'] to str|None (we accept any mode or none)
-    buying_mode: str | None = Field(  # type: ignore[assignment]
-        None,
-        description="Buyer intent: 'brief' (publisher curates) or 'wholesale' (buyer applies own audiences)",
+    # Optional, where the pin requires it: get-products-request.json says sellers receiving a
+    # pre-v3 request without buying_mode "SHOULD default to 'brief'", and a missing mode takes
+    # the brief path (#2710, D1). A mode that IS sent must be one the pinned enum lists (#2117).
+    # ``narrowed_from`` keeps the pin's own declaration, description included; only the default
+    # (and so ``required``) differs.
+    buying_mode: BuyingMode | None = narrowed_from(  # type: ignore[assignment]
+        LibraryGetProductsRequest, "buying_mode", default=None
     )
 
     # media-buy/get-products-request.json's own ``dependencies``.
     _SCHEMA_DEPENDENCIES = {"catalog": ("brand",), "if_pricing_version": ("if_wholesale_feed_version",)}
+
+    #: Each member the pin ties to one ``buying_mode``, one pin sentence per row. ``brief`` and
+    #: ``refine`` are also required with their mode (get_products.mdx: refine "Required when
+    #: `buying_mode` is `"refine"`"). The two feed tokens are ``allOf[1]``: when either is present,
+    #: buying_mode is wholesale. A request without a mode is judged as brief, as the pin says it
+    #: SHOULD be ("SHOULD default to 'brief'", #2710 D1), so it is refused a ``refine`` or a token
+    #: but not required to carry a ``brief``.
+    _COMPANION_RULES: ClassVar[CompanionRules | None] = CompanionRules(
+        discriminator="buying_mode",
+        only_when={
+            "brief": BuyingMode.brief,  # /properties/brief
+            "refine": BuyingMode.refine,  # /properties/refine
+            "if_wholesale_feed_version": BuyingMode.wholesale,  # /properties/if_wholesale_feed_version, allOf[1]
+            "if_pricing_version": BuyingMode.wholesale,  # allOf[1]
+        },
+        required=frozenset({"brief", "refine"}),
+        default=BuyingMode.brief,
+    )
 
     # Narrowed to the local classes, each of which carries its schema's ``dependencies`` or
     # holds one that does.
