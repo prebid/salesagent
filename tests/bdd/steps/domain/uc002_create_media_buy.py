@@ -795,18 +795,7 @@ def given_package_catalog_not_found(ctx: dict, catalog_id: str) -> None:
 
 @given(parsers.parse("the request uses a natural-key account reference with brand and operator and sandbox true"))
 def given_request_natural_key_sandbox(ctx: dict) -> None:
-    """Attach a natural-key (brand+operator+sandbox:true) account reference.
-
-    BR-RULE-209 INV-8 wants this to resolve to a sandbox account WITHOUT prior
-    sync_accounts provisioning and echo sandbox=true on the response.
-
-    Production gap: _resolve_by_natural_key (account_helpers.py:110) requires the
-    account to already exist (raises ACCOUNT_NOT_FOUND otherwise — there is no
-    sandbox auto-provisioning), and CreateMediaBuyResult exposes no ``sandbox``
-    field. So with no prior provisioning the create fails ACCOUNT_NOT_FOUND and
-    the sandbox echo cannot be asserted. Wire-ready: dispatch a full create
-    carrying the natural-key reference so production resolves it at the boundary.
-    """
+    """Name a distinct sandbox natural key for which the seller has no account."""
     from adcp.types import AccountReferenceByNaturalKey, BrandReference
 
     ctx["account_ref"] = AccountReferenceByNaturalKey(

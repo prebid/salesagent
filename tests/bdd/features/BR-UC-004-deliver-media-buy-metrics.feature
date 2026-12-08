@@ -975,41 +975,39 @@ Feature: BR-UC-004 Deliver Media Buy Metrics
 
   @T-UC-004-partition-account @partition @delivery_account
   Scenario Outline: Delivery account partition - <partition>
-    Given a media buy "mb-001" owned by "buyer-001" with status "active"
-    And the ad server adapter has delivery data for "mb-001"
+    Given the buyer has a production account and a sandbox account with one active buy each
     When the Buyer Agent requests delivery metrics with account <value>
     Then the response is compliant with the get_media_buy_delivery spec
-    And the account validation should result in <expected>
+    And <expected>
 
     Examples: Valid partitions
       | partition | value | expected |
-      | omitted | (field absent) | valid |
-      | explicit_account_id | {"account_id": "acc_acme_001"} | valid |
-      | natural_key | {"brand": {"domain": "acme-corp.com"}, "operator": "acme-corp.com"} | valid |
+      | omitted | (field absent) | the delivery lists exactly the buys of "production,sandbox" |
+      | explicit_account_id | {"account_id": "acc_acme_001"} | the delivery lists exactly the buys of "production" |
+      | natural_key | {"brand": {"domain": "acme-corp.com"}, "operator": "acme-corp.com"} | the delivery lists exactly the buys of "production" |
 
     Examples: Invalid partitions
       | partition | value | expected |
-      | invalid_oneOf_both | {"account_id": "acc_001", "brand": {"domain": "x.com"}, "operator": "x.com"} | error "INVALID_REQUEST" with suggestion |
-      | account_not_found | {"account_id": "acc_nonexistent"} | error "ACCOUNT_NOT_FOUND" with suggestion |
-      | empty_object | {} | error "INVALID_REQUEST" with suggestion |
+      | invalid_oneOf_both | {"account_id": "acc_001", "brand": {"domain": "x.com"}, "operator": "x.com"} | the account validation should result in error "INVALID_REQUEST" with suggestion |
+      | account_not_found | {"account_id": "acc_nonexistent"} | the account validation should result in error "ACCOUNT_NOT_FOUND" with suggestion |
+      | empty_object | {} | the account validation should result in error "INVALID_REQUEST" with suggestion |
 
   @T-UC-004-boundary-account @boundary @delivery_account
   Scenario Outline: Delivery account boundary - <boundary_point>
-    Given a media buy "mb-001" owned by "buyer-001" with status "active"
-    And the ad server adapter has delivery data for "mb-001"
+    Given the buyer has a production account and a sandbox account with one active buy each
     When the Buyer Agent requests delivery metrics with account <value>
     Then the response is compliant with the get_media_buy_delivery spec
-    And the account handling should be <expected>
+    And <expected>
 
     Examples: Boundary values
       | boundary_point | value | expected |
-      | omitted (no account field) | (field absent) | valid |
-      | account_id present + account exists | {"account_id": "acc_acme_001"} | valid |
-      | brand + operator present + single match | {"brand": {"domain": "acme-corp.com"}, "operator": "acme-corp.com"} | valid |
-      | both account_id and brand/operator present | {"account_id": "acc_001", "brand": {"domain": "x.com"}, "operator": "x.com"} | invalid |
-      | account_id present + not found | {"account_id": "acc_nonexistent"} | invalid |
-      | empty object {} | {} | invalid |
-      | brand + operator + sandbox:true present + sandbox account exists | {"brand": {"domain": "acme-corp.com"}, "operator": "acme-corp.com", "sandbox": true} | valid |
+      | omitted (no account field) | (field absent) | the delivery lists exactly the buys of "production,sandbox" |
+      | account_id present + account exists | {"account_id": "acc_acme_001"} | the delivery lists exactly the buys of "production" |
+      | brand + operator present + single match | {"brand": {"domain": "acme-corp.com"}, "operator": "acme-corp.com"} | the delivery lists exactly the buys of "production" |
+      | both account_id and brand/operator present | {"account_id": "acc_001", "brand": {"domain": "x.com"}, "operator": "x.com"} | the account validation should result in error "INVALID_REQUEST" with suggestion |
+      | account_id present + not found | {"account_id": "acc_nonexistent"} | the account validation should result in error "ACCOUNT_NOT_FOUND" with suggestion |
+      | empty object {} | {} | the account validation should result in error "INVALID_REQUEST" with suggestion |
+      | brand + operator + sandbox:true present + sandbox account exists | {"brand": {"domain": "acme-corp.com"}, "operator": "acme-corp.com", "sandbox": true} | the delivery lists exactly the buys of "sandbox" |
 
   @T-UC-004-partition-status-filter @partition @status_filter
   Scenario Outline: Status filter partition - <partition>
@@ -1201,13 +1199,14 @@ Feature: BR-UC-004 Deliver Media Buy Metrics
   # (BR-RULE-185 INV-3 and the partition rows beneath it). No coverage is lost here.
   @T-UC-004-sandbox-happy @invariant @br-rule-209 @sandbox
   Scenario: Sandbox account receives simulated delivery metrics with sandbox flag
-    Given a media buy "mb-001" owned by "buyer-001" with status "active"
-    And the request targets a sandbox account
-    When the Buyer Agent queries delivery metrics for media buy "mb-001"
-    Then the response is compliant with the get_media_buy_delivery spec
+    Given the request targets a sandbox account
+    And the selected account has a buy with 1700 impressions and 17 spend, and a sibling account has another buy
+    When the buyer requests both buys in the selected account
+    Then the report contains only the selected account's buy with 1700 impressions and 17 spend
+    And the response is compliant with the get_media_buy_delivery spec
     And the response status should be "completed"
     And the response should include sandbox equals true
-    And no real billing records should have been created
+    And the delivery read preserves both booked orders' financial terms
     # BR-RULE-209 INV-1: inputs validated same as production
     # BR-RULE-209 INV-2: real ad platform calls suppressed
     # BR-RULE-209 INV-3: real billing suppressed
@@ -1215,24 +1214,31 @@ Feature: BR-UC-004 Deliver Media Buy Metrics
 
   @T-UC-004-sandbox-production @invariant @br-rule-209 @sandbox
   Scenario: Production account delivery metrics response does not include sandbox flag
-    Given a media buy "mb-001" owned by "buyer-001" with status "active"
-    And the request targets a production account
-    When the Buyer Agent queries delivery metrics for media buy "mb-001"
-    Then the response is compliant with the get_media_buy_delivery spec
+    Given the request targets a production account
+    And the selected account has a buy with 1700 impressions and 17 spend, and a sibling account has another buy
+    When the buyer requests both buys in the selected account
+    Then the report contains only the selected account's buy with 1700 impressions and 17 spend
+    And the response is compliant with the get_media_buy_delivery spec
     And the response status should be "completed"
     And the response should not include a sandbox field
     # BR-RULE-209 INV-5: production account -> sandbox absent
 
   @T-UC-004-sandbox-validation @invariant @br-rule-209 @sandbox
-  Scenario: Sandbox account with invalid media buy ID returns real validation error
+  Scenario: Sandbox account requesting a missing buy receives a per-buy error
     Given the request targets a sandbox account
     When the Buyer Agent queries delivery metrics for a non-existent media buy
+    Then the response is compliant with the get_media_buy_delivery spec
+    And the response errors include code "MEDIA_BUY_NOT_FOUND" for media buy "mb-nonexistent"
+    And the response should include sandbox equals true
+
+  @T-UC-004-sandbox-date-order @invariant @br-rule-209 @sandbox
+  Scenario: Sandbox account requesting an inverted date range receives a correctable refusal
+    Given the request targets a sandbox account
+    When the buyer requests delivery for the selected account with start_date "2026-02-01" and end_date "2026-01-01"
     Then the error is compliant with the AdCP error spec
-    And the response should indicate a validation error
-    And the error should be a real validation error, not simulated
-    And the error should include a suggestion for how to fix the issue
-    # BR-RULE-209 INV-7: sandbox validation errors are real
-    # POST-F3: suggestion field present
+    And the error code should be "VALIDATION_ERROR"
+    And the error recovery should be "correctable"
+    And the error should include "field" field with value "start_date"
 
   @T-UC-004-webhook-window-update @alternative @webhook @invariant @BR-RULE-029 @BR-RULE-221 @measurement-window @v3-1 @post-s9
   Scenario: Webhook notification_type window_update supersedes a prior measurement window
@@ -1905,15 +1911,20 @@ Feature: BR-UC-004 Deliver Media Buy Metrics
     # BR-RULE-030 INV-7: account filter provided -> resolution scoped to that account (omitted -> all accessible accounts)
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-media-buy-delivery-request.json
 
+  # sandbox.mdx, Full lifecycle example: only a previously declared natural key resolves.
   @T-UC-004-sandbox-natural-key @invariant @BR-RULE-209 @sandbox
-  Scenario: Natural-key sandbox reference resolves without prior provisioning
-    Given a sandbox account referenced by natural key brand "acme" and operator "gam" with sandbox true
-    When the Buyer Agent requests delivery metrics referencing that sandbox account
-    Then the response is compliant with the get_media_buy_delivery spec
-    And the seller MUST resolve the reference to the sandbox account for that brand/operator pair
-    And no prior provisioning should be required
-    # BR-RULE-209 INV-8: natural-key (brand+operator) + sandbox:true -> resolves to sandbox account without prior provisioning
-    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-media-buy-delivery-request.json
+  Scenario: Delivery resolves a declared sandbox natural key
+    Given the request targets a declared sandbox account by natural key
+    And the selected account has a buy with 1900 impressions and 19 spend, and a sibling account has another buy
+    When the buyer requests both buys in the selected account
+    Then the report contains only the selected account's buy with 1900 impressions and 19 spend
+    And the response should include sandbox equals true
+
+  @T-UC-004-sandbox-key-absent @sandbox
+  Scenario: Delivery refuses an undeclared sandbox natural key
+    When the buyer requests delivery for an undeclared sandbox natural key
+    Then the error code should be "ACCOUNT_NOT_FOUND"
+    And the error recovery should be "terminal"
 
   @T-UC-004-envelope-two-layer @invariant @BR-RULE-018 @response @error @webhook
   Scenario Outline: Two-layer error envelope distinguishes fatal failures from warnings
@@ -2103,19 +2114,19 @@ Feature: BR-UC-004 Deliver Media Buy Metrics
       | delayed data reported as zero/final rather than flagged          | invalid  |
 
   @T-UC-004-boundary-sandbox @boundary @sandbox @BR-RULE-209
-  Scenario Outline: sandbox response flag boundary - <boundary_point>
-    Given a media buy "mb-001" owned by "buyer-001" with status "active"
-    When the response is assembled at sandbox boundary "<boundary_point>"
+  Scenario Outline: Sandbox response flag boundary for <selector>
+    Given the request targets <selector>
+    And the selected account has a buy with 1700 impressions and 17 spend, and a sibling account has another buy
+    When the buyer requests both buys in the selected account
     Then the response is compliant with the get_media_buy_delivery spec
-    And the sandbox flag handling should be <expected>
-    # BR-RULE-209 INV-4/INV-5: sandbox account -> sandbox:true echoed; production account -> sandbox absent (or explicit false)
-    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-media-buy-delivery-request.json
+    And the report contains only the selected account's buy with 1700 impressions and 17 spend
+    And the response <sandbox_assertion>
 
-    Examples: Response flag semantics
-      | boundary_point                                  | expected |
-      | sandbox: true in response (sandbox account)     | valid    |
-      | sandbox absent in response (production account) | valid    |
-      | sandbox: false in response (explicit production) | valid    |
+    Examples:
+      | selector                       | sandbox_assertion                     |
+      | a sandbox account              | should include sandbox equals true    |
+      | a production account           | should not include a sandbox field    |
+      | an explicit production account | should have "sandbox" absent or false |
 
   @T-UC-004-boundary-package-commercial @boundary @package-commercial
   Scenario Outline: package commercial enum boundary - <boundary_point>

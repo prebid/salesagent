@@ -1702,7 +1702,6 @@ def when_boundary_daily_breakdown(ctx: dict, value: str) -> None:
 @when(parsers.parse("the Buyer Agent requests delivery metrics with account {value}"))
 def when_partition_account(ctx: dict, value: str) -> None:
     """Partition test: account value."""
-    _seed_valid_account_if_named(ctx, value)
     _dispatch_partition(ctx, "account", value)
 
 
@@ -1781,7 +1780,7 @@ def when_boundary_ownership(ctx: dict, boundary_point: str) -> None:
 @when("the Buyer Agent queries delivery metrics for a non-existent media buy")
 def when_query_nonexistent(ctx: dict) -> None:
     """Query delivery metrics for a non-existent media buy."""
-    dispatch_request(ctx, media_buy_ids=["mb-nonexistent"])
+    _dispatch_account_delivery(ctx, media_buy_ids=["mb-nonexistent"])
 
 
 @when(
@@ -3705,6 +3704,96 @@ def then_delivery_report_has_packages(ctx: dict, mb_id: str, datatable: list[lis
     assert_by_package_exactly(wire_entry(ctx, "media_buy_deliveries", media_buy_id=mb_id), table_rows(datatable))
 
 
+@given("the buyer has a production account and a sandbox account with one active buy each")
+def given_account_delivery_catalog(ctx: dict) -> None:
+    from tests.helpers.account_seeding import seed_account_with_access
+
+    env = ctx["env"]
+    tenant = ctx["db_tenant"]
+    principal = ctx["db_principal_buyer-001"]
+    buys = {}
+    for kind, account_id in (("production", "acc_acme_001"), ("sandbox", "acc_acme_sandbox")):
+        account = seed_account_with_access(
+            tenant,
+            principal,
+            account_id=account_id,
+            brand_domain="acme-corp.com",
+            operator="acme-corp.com",
+            sandbox=kind == "sandbox",
+        )
+        buys[kind] = env.seed_account_delivery(tenant, principal, account.account_id, impressions=100, spend=3)
+    ctx["buys_by_account_kind"] = buys
+
+
+@then(parsers.parse('the delivery lists exactly the buys of "{account_kinds}"'))
+def then_delivery_lists_account_buys(ctx: dict, account_kinds: str) -> None:
+    expected = sorted(ctx["buys_by_account_kind"][kind] for kind in account_kinds.split(","))
+    actual = sorted(entry["media_buy_id"] for entry in wire_field(ctx, "media_buy_deliveries"))
+    assert actual == expected
+
+
+@given(
+    parsers.parse(
+        "the selected account has a buy with {impressions:d} impressions and {spend:g} spend, "
+        "and a sibling account has another buy"
+    )
+)
+def given_two_account_deliveries(ctx: dict, impressions: int, spend: float) -> None:
+    from tests.factories.account import AccountFactory, AgentAccountAccessFactory
+
+    env = ctx["env"]
+    tenant, principal = ctx["tenant"], ctx["principal"]
+    sibling = AccountFactory(tenant=tenant)
+    AgentAccountAccessFactory(tenant=tenant, principal=principal, account=sibling)
+    purchases = {}
+    for account_id, count, amount in (
+        (ctx["selected_account_id"], impressions, spend),
+        (sibling.account_id, impressions + 1, spend + 1),
+    ):
+        buy_id = env.seed_account_delivery(tenant, principal, account_id, impressions=count, spend=amount)
+        purchases[buy_id] = env.committed_order_terms(buy_id)
+    ctx["delivery_order_terms"] = purchases
+
+
+@when("the buyer requests delivery for an undeclared sandbox natural key")
+def when_read_undeclared_delivery(ctx: dict) -> None:
+    domain = "undeclared-account.example.com"
+    dispatch_request(ctx, account={"brand": {"domain": domain}, "operator": domain, "sandbox": True})
+
+
+def _dispatch_account_delivery(ctx: dict, **params) -> None:
+    dispatch_request(ctx, account=ctx["account_ref"].model_dump(mode="json", exclude_none=True), **params)
+
+
+@when("the buyer requests both buys in the selected account")
+def when_read_account_delivery(ctx: dict) -> None:
+    _dispatch_account_delivery(ctx, media_buy_ids=list(ctx["delivery_order_terms"]))
+
+
+@when(
+    parsers.parse('the buyer requests delivery for the selected account with start_date "{start}" and end_date "{end}"')
+)
+def when_account_delivery_dates(ctx: dict, start: str, end: str) -> None:
+    _dispatch_account_delivery(ctx, start_date=start, end_date=end)
+
+
+@then(
+    parsers.parse(
+        "the report contains only the selected account's buy with {impressions:d} impressions and {spend:g} spend"
+    )
+)
+def then_only_selected_delivery(ctx: dict, impressions: int, spend: float) -> None:
+    (own_buy, sibling_buy) = ctx["delivery_order_terms"]
+    _assert_wire_delivery_totals(ctx, own_buy, impressions=impressions, spend=spend)
+    assert [entry["media_buy_id"] for entry in wire_field(ctx, "media_buy_deliveries")] == [own_buy], sibling_buy
+
+
+@then("the delivery read preserves both booked orders' financial terms")
+def then_committed_delivery_terms(ctx: dict) -> None:
+    before = ctx["delivery_order_terms"]
+    assert {key: ctx["env"].committed_order_terms(key) for key in before} == before
+
+
 @then("no real billing records should have been created")
 def then_no_billing(ctx: dict) -> None:
     """Assert sandbox mode — verify via response flag and absence of billing adapter calls."""
@@ -4333,80 +4422,6 @@ def _validate_reporting_webhook_credentials(ctx: dict, auth_scheme: str, credent
             f"boundary, but the base request failed elsewhere: {sorted(offending)}"
         )
         ctx["error"] = exc
-
-
-# The account values the UC-004 delivery_account/boundary scenarios assert are
-# VALID (BR-UC-004 feature Examples). Only these are seeded — the invalid rows
-# (acc_nonexistent, acc_001+x.com, {}) name accounts we deliberately never seed
-# so production still raises ACCOUNT_NOT_FOUND / INVALID_REQUEST for them.
-_VALID_ACCOUNT_ID = "acc_acme_001"
-_VALID_BRAND_DOMAIN = "acme-corp.com"
-_VALID_OPERATOR = "acme-corp.com"
-
-
-def _seed_valid_account_if_named(ctx: dict, value: str) -> None:
-    """Seed the account a VALID delivery_account row names, so resolution succeeds.
-
-    The delivery_account partition/boundary scenarios share one media-buy Given
-    step across valid AND invalid rows, so account seeding must happen here in the
-    When step where the account value is known. We seed ONLY the exact valid
-    values the feature Examples mark ``valid`` (explicit acc_acme_001, the
-    acme-corp.com natural key, and its sandbox:true variant); every other value —
-    including the invalid rows — is left unseeded so production correctly emits
-    ACCOUNT_NOT_FOUND / INVALID_REQUEST. Historically these rows only passed
-    because the a2a account param was wire-dropped ; now that
-    resolution runs, a valid row REQUIRES its account to exist.
-    """
-    env = ctx.get("env")
-    if env is None or not hasattr(env, "_session"):
-        return
-
-    try:
-        parsed = json.loads(value.strip())
-    except (json.JSONDecodeError, TypeError):
-        return
-    if not isinstance(parsed, dict):
-        return
-
-    tenant = ctx.get("db_tenant")
-    principal = ctx.get(f"db_principal_{getattr(env, '_principal_id', '')}")
-    if tenant is None or principal is None:
-        return
-
-    from tests.helpers.account_seeding import seed_account_with_access
-
-    # Explicit account_id ONLY (the invalid oneOf row also carries account_id but
-    # pairs it with brand/operator — exclude it so it still errors).
-    if set(parsed) == {"account_id"} and parsed["account_id"] == _VALID_ACCOUNT_ID:
-        seed_account_with_access(
-            tenant,
-            principal,
-            account_id=_VALID_ACCOUNT_ID,
-            status="active",
-            brand_domain=_VALID_BRAND_DOMAIN,
-            operator=_VALID_OPERATOR,
-        )
-        return
-
-    # Natural key (brand + operator), optionally sandbox:true. Non-sandbox and
-    # sandbox variants are distinct accounts (the repo scopes the query by the
-    # sandbox flag), so each valid row resolves to exactly one match.
-    brand = parsed.get("brand")
-    if (
-        isinstance(brand, dict)
-        and brand.get("domain") == _VALID_BRAND_DOMAIN
-        and parsed.get("operator") == _VALID_OPERATOR
-    ):
-        sandbox = bool(parsed.get("sandbox", False))
-        seed_account_with_access(
-            tenant,
-            principal,
-            account_id=f"acc-acme-corp{'-sandbox' if sandbox else ''}",
-            status="active",
-            brand_domain=_VALID_BRAND_DOMAIN,
-            operator=_VALID_OPERATOR,
-            sandbox=sandbox,
-        )
 
 
 def _dispatch_partition(ctx: dict, field: str, value: str) -> None:

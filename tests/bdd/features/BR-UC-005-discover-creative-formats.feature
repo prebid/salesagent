@@ -47,6 +47,15 @@ Feature: BR-UC-005 Discover Creative Formats
     # graded on its own by @T-UC-005-inv-031-2-holds, so it is no longer hostage to this
     # scenario's remaining gap.
 
+  @T-UC-005-local-broadstreet-declarations @main-flow
+  Scenario: A product declares both a peer format and the registered Broadstreet catalog
+    Given the registry has formats:
+      | name          |
+      | hosted banner |
+    And the seller's product declares the hosted banner and the Broadstreet templates
+    When the Buyer Agent requests all formats with no filters
+    Then the listing contains exactly the hosted banner and the Broadstreet templates with their declared assets
+
   @T-UC-005-local-product-projection @hand-edited @main-flow @post-s1
   Scenario: the compatibility list names only the formats the seller's products declare
     Given the registry has formats:

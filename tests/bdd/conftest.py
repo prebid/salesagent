@@ -819,16 +819,6 @@ _XFAIL_TAGS: dict[str, str] = {
     # Graduated: T-UC-002-sandbox-happy. XPASS(strict) on a2a, mcp, rest and e2e_rest in
     # measure_innet_291026_1202, the first run that dispatched it: the Thens grade the success
     # branch, status "completed", sandbox true on the wire, and no billing records.
-    "T-UC-002-sandbox-validation": "sandbox mode not implemented in create_media_buy — spec-production gap",
-    # FIXME(production-gap bead): natural-key sandbox resolution
-    # without prior provisioning is unimplemented. _resolve_by_natural_key
-    # (account_helpers.py:110) requires the sandbox account to already exist —
-    # raises ACCOUNT_NOT_FOUND rather than auto-provisioning — and
-    # CreateMediaBuyResult exposes no sandbox field to echo. Step dispatches the
-    # real natural-key create on the wire; flips to a pass when sandbox
-    # auto-provisioning + the sandbox echo land. BR-RULE-209 INV-8.
-    "T-UC-002-sandbox-natural-key": "natural-key sandbox auto-provisioning + sandbox echo not implemented "
-    "in create_media_buy (ACCOUNT_NOT_FOUND without prior provisioning) — spec-production gap",
     # Graduated: T-UC-002-alt-creatives. The inline creatives and their assignment rows were
     # persisted all along; the failing Then was packages[0].creative_assignments on the
     # create response. c0085b9df reports each created package's assignments from the rows
@@ -3325,9 +3315,6 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             # Graduated: T-UC-004-webhook-circuit-halfopen (merge from main fixed circuit breaker probe timing)
             # Graduated: T-UC-004-webhook-retry-5xx (production fixed: retry count now correct)
             # Graduated: T-UC-004-webhook-retry-network (ebb527c6 fixed the off-by-one)
-            # Sandbox: not yet in delivery _impl
-            "T-UC-004-sandbox-happy": ("sandbox mode not implemented in delivery", True),
-            "T-UC-004-sandbox-validation": ("sandbox mode not implemented in delivery", True),
         }
         for tag, (reason, strict) in _UC004_XFAIL_TAGS.items():
             if tag in marker_names:
@@ -7208,6 +7195,17 @@ ENV_ROUTES: list[EnvRoute] = [
     ),
     # ── UC-002 ──────────────────────────────────────────────────────────────
     EnvRoute(
+        tag="uc002-sandbox-account",
+        when=_uc(
+            "UC-002",
+            lambda m: bool(
+                {"T-UC-002-sandbox-key-absent", "T-UC-002-sandbox-natural-key", "T-UC-002-sandbox-validation"} & m
+            ),
+        ),
+        env_builder=_env("tests.harness.media_buy_create.AccountCreateEnv"),
+        seed=_seed_media_buy_chain,
+    ),
+    EnvRoute(
         tag="uc002-account",
         when=_uc("UC-002", lambda m: "account" in m),
         env_builder=_env("tests.harness.media_buy_create.MediaBuyCreateEnv"),
@@ -7417,7 +7415,34 @@ ENV_ROUTES: list[EnvRoute] = [
         env_builder=_env("tests.harness.media_buy_dual.MediaBuyDualEnv"),
         seed=_seed_update_with_existing_buy,
     ),
+    EnvRoute(
+        tag="uc005-broadstreet-declarations",
+        when=_uc("UC-005", lambda m: "T-UC-005-local-broadstreet-declarations" in m),
+        env_builder=_env("tests.harness.catalog_creative_sync.CatalogCreativeFormatsEnv"),
+        seed=_seed_default_data,
+    ),
     # ── UC-006 ──────────────────────────────────────────────────────────────
+    EnvRoute(
+        tag="uc006-catalog-no-upload",
+        when=_uc("UC-006", lambda m: "T-UC-006-local-gam-other-ad-server-takes-no-creatives" in m),
+        env_builder=_env("tests.harness.catalog_creative_sync.CatalogNoUploadCreativeSyncEnv"),
+    ),
+    EnvRoute(
+        tag="uc006-catalog-receiving",
+        when=_uc(
+            "UC-006",
+            lambda m: bool(
+                m
+                & {
+                    "T-UC-006-rule-035-static",
+                    "T-UC-006-rule-035-inv2",
+                    "T-UC-006-partition-format-id",
+                    "T-UC-006-boundary-format-id",
+                }
+            ),
+        ),
+        env_builder=_env("tests.harness.catalog_creative_sync.CatalogCreativeSyncEnv"),
+    ),
     # @request-signing scenarios (salesagent-n78j0.1.3) grade the INBOUND RFC 9421
     # enforcement ladder — the composition rule and the webhook-credential
     # escalation — on the same sync_creatives dispatch. They need nothing from this
@@ -7585,6 +7610,28 @@ ENV_ROUTES: list[EnvRoute] = [
         env_builder=_env("tests.harness.account_sync.AccountSyncEnv"),
     ),
     # ── UC-004 ──────────────────────────────────────────────────────────────
+    EnvRoute(
+        tag="uc004-account-delivery",
+        when=_uc(
+            "UC-004",
+            lambda m: bool(
+                {
+                    "T-UC-004-sandbox-happy",
+                    "T-UC-004-sandbox-production",
+                    "T-UC-004-partition-account",
+                    "T-UC-004-boundary-account",
+                    "T-UC-004-sandbox-natural-key",
+                    "T-UC-004-sandbox-key-absent",
+                    "T-UC-004-boundary-sandbox",
+                    "T-UC-004-sandbox-validation",
+                    "T-UC-004-sandbox-date-order",
+                }
+                & m
+            ),
+        ),
+        env_builder=_env("tests.harness.delivery_poll.AccountDeliveryEnv", principal_id="buyer-001"),
+        seed=_seed_delivery_poll,
+    ),
     EnvRoute(
         tag="uc004-create",
         when=_uc("UC-004", lambda m: storyboard_spec.uc004_harness(m) == "create"),

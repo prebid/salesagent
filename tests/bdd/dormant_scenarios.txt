@@ -75,9 +75,6 @@ T-UC-004-boundary-missing-metrics :: given a package for media buy "<>" with com
 # T-UC-004-boundary-package-commercial  (test_uc004_deliver_media_buy_metrics.py)
 T-UC-004-boundary-package-commercial :: when the response reports per-package commercial fields at boundary "<>"
 
-# T-UC-004-boundary-sandbox  (test_uc004_deliver_media_buy_metrics.py)
-T-UC-004-boundary-sandbox :: when the response is assembled at sandbox boundary "<>"
-
 # T-UC-004-delayed-all-available  (test_uc004_deliver_media_buy_metrics.py)
 T-UC-004-delayed-all-available :: given a webhook delivery covering three media buys for "<>"
 
@@ -171,9 +168,6 @@ T-UC-004-reach-frequency-gate :: given delivery data for media buys owned by "<>
 
 # T-UC-004-reach-nonnegative  (test_uc004_deliver_media_buy_metrics.py)
 T-UC-004-reach-nonnegative :: given delivery data for media buys owned by "<>" with aggregated reach present
-
-# T-UC-004-sandbox-natural-key  (test_uc004_deliver_media_buy_metrics.py)
-T-UC-004-sandbox-natural-key :: given a sandbox account referenced by natural key brand "<>" and operator "<>" with sandbox true
 
 # T-UC-004-status-reporting-delayed  (test_uc004_deliver_media_buy_metrics.py)
 T-UC-004-status-reporting-delayed :: given the ad server adapter cannot return data for "<>" yet

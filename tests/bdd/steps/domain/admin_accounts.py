@@ -72,6 +72,29 @@ def _json_error(ctx: dict) -> object:
     return _require_admin_page(ctx).get_json().get("error")
 
 
+@given(parsers.parse('the seller with the "{key}" connection has its approval requirement switched off'))
+def given_seller_review_connection(ctx: dict, key: str) -> None:
+    _env(ctx).seed_gam_review_connection(key)
+
+
+@when("the operator changes the order name template by JSON without a review setting")
+def when_save_only_naming(ctx: dict) -> None:
+    env = _env(ctx)
+    ctx["admin_page"] = env.client.request(
+        "post", f"/tenant/{env.tenant_id}/settings/business-rules", json={"order_name_template": "{campaign_name}"}
+    )
+
+
+@then("the tenant and GAM connection both require review")
+def then_review_required(ctx: dict) -> None:
+    assert _env(ctx).saved_gam_review_settings() == (True, True)
+
+
+@then("the tenant and GAM connection both allow automatic approval")
+def then_review_disabled(ctx: dict) -> None:
+    assert _env(ctx).saved_gam_review_settings() == (False, False)
+
+
 @given("this tenant has a configured Broadstreet connection despite its legacy GAM choice")
 def given_broadstreet_product_connection(ctx: dict) -> None:
     ctx["broadstreet_property_selection"] = _env(ctx).configure_broadstreet_product_authoring()

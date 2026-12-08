@@ -33,6 +33,7 @@ import json
 import re
 from collections.abc import Callable
 from contextlib import contextmanager
+from copy import deepcopy
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any
 from urllib.parse import SplitResult, urlsplit
@@ -43,7 +44,7 @@ from src.core.errors.codes import ErrorCode
 from tests.bdd.steps._harness_db import db_session
 from tests.bdd.steps._outcome_helpers import is_e2e, payload_or_none, require_payload, wire_field
 from tests.bdd.steps.generic._account_resolution import ensure_tenant_principal
-from tests.bdd.steps.generic._dispatch import dispatch_request
+from tests.bdd.steps.generic._dispatch import dispatch_request, dispatch_via_client
 from tests.bdd.steps.generic._table import comma_list
 from tests.factories import CreativeFactory
 from tests.factories.core import set_adapter_type
@@ -2100,16 +2101,7 @@ def then_assignment_created_as_paused(ctx: dict) -> None:
 
 @given("a creative with a format_id that does not exist in any agent registry")
 def given_creative_with_unknown_format(ctx: dict) -> None:
-    """Set up a creative whose format is not registered with any agent.
-
-    Configures the registry mock's ``get_format`` coroutine to return None
-    (agent is reachable but format does not exist), so
-    ``_validate_creative_input`` raises a ValueError whose message points
-    the buyer at ``list_creative_formats`` (spec POST-F2/F3 → error_code
-    CREATIVE_FORMAT_UNKNOWN).
-    """
-    from unittest.mock import AsyncMock
-
+    """Name an absent ID at the actual reachable agent that serves this catalog."""
     env = ctx["env"]
     ensure_tenant_principal(ctx, env)
 
@@ -2130,9 +2122,6 @@ def given_creative_with_unknown_format(ctx: dict) -> None:
     )
     ctx.setdefault("creatives", []).append(creative_payload)
     ctx["creative_format_id"] = format_id
-
-    registry = env.mock["registry"].return_value
-    registry.get_format = AsyncMock(return_value=None)
 
 
 @given("a creative with a format_id whose agent_url is unreachable")
@@ -4405,6 +4394,9 @@ def given_creative_with_adapter_format(ctx: dict) -> None:
     ensure_tenant_principal(ctx, env)
     tenant_id = ctx["tenant"].tenant_id
     set_adapter_type(env, tenant_id, "broadstreet")
+    # A real, reachable peer observes discovery separately from per-creative validation.
+    # The static sibling exercises its preview receiver as the positive control.
+    env.host_reference_format(_CATALOG_FORMAT_ID)
     format_id = "broadstreet_static"
     creative_payload = CreativeAssetRequestFactory.payload(
         creative_id="creative-adapter-fmt-001",
@@ -4413,74 +4405,55 @@ def given_creative_with_adapter_format(ctx: dict) -> None:
     )
     ctx.setdefault("creatives", []).append(creative_payload)
     ctx["creative_format_id"] = format_id
+    ctx["adapter_creative_input"] = deepcopy(creative_payload)
+    assert not _catalog_creatives(ctx, creative_payload["creative_id"]), "the new creative already exists"
+
+
+def _catalog_creatives(ctx: dict, creative_id: str) -> list[dict]:
+    """Read the actual public library through the scenario's existing transport."""
+    read_ctx = {key: ctx[key] for key in ("env", "client", "transport")}
+    dispatch_via_client(read_ctx, "list_creatives", {"filters": {"creative_ids": [creative_id]}})
+    creatives = wire_field(read_ctx, "creatives")
+    assert isinstance(creatives, list), f"list_creatives returned a non-array: {creatives!r}"
+    assert all(isinstance(creative, dict) for creative in creatives), "list_creatives returned a non-object entry"
+    return creatives
 
 
 @then("the creative should be processed without external agent validation")
 def then_processed_without_external_validation(ctx: dict) -> None:
-    """The creative is processed, AND no request was made to a creative agent for it.
+    """A NEW adapter creative survives public readback without a peer preview request.
 
-    Two assertions, and the second is the one the sentence is about. Processed alone
-    would pass for a creative the seller merely stored; no-dial alone would pass for a
-    creative the seller REFUSED, because a refusal dials nothing either.
-
-    THE OBSERVABLE IS ``preview_creative``, which is the external validation for a static
-    creative -- ``_processing.py`` calls it "for validation (update)" / "for validation",
-    reaching the agent named by ``format_obj.agent_url``. It is one of the two recorders
-    ``HarnessCreativeAgentRegistry`` adds, so the count is readable with no instrument of
-    this step's own.
-
-    IT USED TO READ ``get_format.await_count``, and that was unreadable here. Land
-    replaced the registry stand-in with production's own ``ReferenceFormatsRegistry``
-    (salesagent-6xtxb), so ``get_format`` is a bound METHOD with no counter unless a
-    Given has replaced it -- which the sibling "the creative agent is reachable" Given
-    does and this scenario, correctly, does not. Measured on box run innet_171026_2343:
-    ``AttributeError: 'function' object has no attribute 'await_count'`` on all nine
-    in-process rows, reached only because the action assertion above had STARTED passing.
-
-    ``preview_creative`` is also the call that was being made wrongly: with the format
-    resolvable, the agent-backed branch dialled ``broadstreet://<tenant_id>`` and the
-    egress seam refused it (salesagent-zufx8). So this assertion now grades the fix
-    rather than an attribute that happened to exist.
+    Discovery is legitimate: the real peer must have received its catalog request.
+    Preview receipts are read at that peer on every transport, never from a seller
+    process counter. The static sibling proves the same receiver records previews.
     """
-    assert "error" not in ctx, (
-        f"Expected adapter format to skip external validation, but production raised: {ctx.get('error')}"
-    )
-    resp = require_payload(ctx)
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
-    assert results, "Expected at least one SyncCreativeResult"
+    results = wire_field(ctx, "creatives")
+    assert isinstance(results, list) and len(results) == 1, f"unexpected sync results: {results!r}"
     first = results[0]
-    action_str = str(getattr(getattr(first, "action", None), "value", getattr(first, "action", None)))
-    assert action_str in ("created", "updated", "unchanged"), (
-        f"Expected creative processed successfully (created/updated/unchanged), got action='{action_str}'"
-    )
-    # The external validation IS the creative-agent registry lookup: _validation.py
-    # resolves a dialled agent_url through fetch_format_spec -> registry.get_format,
-    # and skips that call for an adapter (non-HTTP) agent_url. So "no external
-    # validation" is measurable as "the registry's single-format read never ran" --
-    # counted on the env's real registry, not read as an await_count off a stand-in
-    # (the registry is production's ReferenceFormatsRegistry now, whose get_format is a
-    # method and has no mock counters). This used to look for validate_creative /
-    # external_validation / creative_agent_validate -- names no env has ever wired --
-    # and refused on the missing mock, which parked every scenario carrying the sentence.
-    fetches = ctx["env"].format_fetches
-    assert fetches == 0, (
-        f"an adapter (non-HTTP) format must not be looked up with the creative agent, "
-        f"but the registry's single-format read ran {fetches} time(s)"
-    )
+    assert isinstance(first, dict), f"sync result is not an object: {first!r}"
+    assert first.get("action") == "created", f"expected a NEW creative: {first!r}"
+    creative_id = first.get("creative_id")
+    assert isinstance(creative_id, str) and creative_id, f"missing returned creative ID: {first!r}"
+    expected = ctx["adapter_creative_input"]
+    assert creative_id == expected["creative_id"]
+    stored = _catalog_creatives(ctx, creative_id)
+    assert len(stored) == 1, f"created creative absent from public readback: {stored!r}"
+    assert stored[0]["creative_id"] == creative_id
+    for field in ("name", "format_id", "assets"):
+        assert stored[0].get(field) == expected[field], f"persisted {field} differs: {stored[0]!r}"
+    env = ctx["env"]
+    assert env.hosted_agent_calls("list_creative_formats"), "the seeded peer received no discovery request"
+    assert env.hosted_agent_calls("preview_creative") == [], "adapter creative was sent to external validation"
 
 
 @then('the creative should have action "created" or "updated"')
 def then_creative_action_created_or_updated(ctx: dict) -> None:
     """Assert the creative's action is either "created" or "updated"."""
-    error = ctx.get("error")
-    assert error is None, (
-        f"SPEC-PRODUCTION GAP: expected action created/updated, but production raised {type(error).__name__}: {error}"
-    )
-    resp = require_payload(ctx)
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
-    assert results, "Expected at least one SyncCreativeResult"
+    results = wire_field(ctx, "creatives")
+    assert isinstance(results, list) and results, "Expected at least one wire SyncCreativeResult"
     first = results[0]
-    action_str = str(getattr(getattr(first, "action", None), "value", getattr(first, "action", None)))
+    assert isinstance(first, dict), f"sync result is not an object: {first!r}"
+    action_str = first.get("action")
     assert action_str in ("created", "updated"), f"Expected action 'created' or 'updated', got '{action_str}'"
 
 
@@ -6089,24 +6062,22 @@ def then_creative_validated_by_agent(ctx: dict) -> None:
     installed -- an instrument with no e2e realization, which parked the scenario on
     e2e_rest, and a count of a lookup rather than of the validation itself.
     """
-    error = ctx.get("error")
-    assert error is None, (
-        f"SPEC-PRODUCTION GAP: expected creative agent validation, but production raised {type(error).__name__}: {error}"
+    results = wire_field(ctx, "creatives")
+    assert isinstance(results, list) and results, "Expected wire SyncCreativeResults from agent-validated sync"
+    assert all(isinstance(result, dict) for result in results), f"invalid sync results: {results!r}"
+    assert all(result.get("action") in ("created", "updated") for result in results), (
+        f"expected accepted creatives: {results!r}"
     )
-    resp = require_payload(ctx)
-
-    # Assert observable outcome: the creative was successfully synced
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
-    assert results, "Expected at least one SyncCreativeResult from agent-validated sync"
-    actions = [str(getattr(getattr(r, "action", None), "value", getattr(r, "action", None))) for r in results]
-    assert any(a in ("created", "updated") for a in actions), (
-        f"Expected created/updated action for agent-validated creative, got {actions}"
+    assert all(isinstance(result.get("creative_id"), str) and result["creative_id"] for result in results), (
+        f"missing returned creative IDs: {results!r}"
     )
+    returned_ids = sorted(result["creative_id"] for result in results)
+    assert returned_ids == _requested_creative_ids(ctx), f"unexpected returned creative IDs: {results!r}"
 
     requests = ctx["env"].creative_agent_requests("preview_creative")
     validated = sorted({(request.get("creative_manifest") or {}).get("creative_id") for request in requests})
-    assert validated == _requested_creative_ids(ctx), (
-        f"expected the creative agent to be asked to validate exactly {_requested_creative_ids(ctx)}, "
+    assert validated == returned_ids, (
+        f"expected the creative agent to be asked to validate exactly {returned_ids}, "
         f"but its preview_creative requests named {validated} ({len(requests)} request(s))"
     )
 

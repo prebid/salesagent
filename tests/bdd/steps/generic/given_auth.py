@@ -159,7 +159,7 @@ def _seed_account_for_principal(ctx: dict, *, sandbox: bool, natural_key: bool =
     # Background's authentication reached this step with no ctx["tenant"] and raised
     # KeyError. The shared bootstrap is a no-op when they are already there.
     ensure_tenant_principal(ctx, env)
-    domain = "explicit-production.example.com"
+    domain = "declared-account.example.com"
     key = {"brand": {"domain": domain}, "operator": domain} if natural_key else {}
     account = AccountFactory(tenant=ctx["tenant"], sandbox=sandbox, **key)
     AgentAccountAccessFactory(tenant=ctx["tenant"], principal=ctx["principal"], account=account)
@@ -186,6 +186,11 @@ def given_sandbox_account(ctx: dict) -> None:
 def given_production_account(ctx: dict) -> None:
     """Seed a production (non-sandbox) account for the principal."""
     _seed_account_for_principal(ctx, sandbox=False)
+
+
+@given("the request targets a declared sandbox account by natural key")
+def given_declared_sandbox_by_key(ctx: dict) -> None:
+    _seed_account_for_principal(ctx, sandbox=True, natural_key=True)
 
 
 @given("the request targets an explicit production account")

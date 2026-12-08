@@ -961,3 +961,12 @@ class RealFormatResolverMediaBuyCreateEnv(MediaBuyCreateEnv):
             super()._configure_mocks()
         finally:
             del self.mock["format_spec"]
+
+
+class AccountCreateEnv(MediaBuyCreateEnv):
+    """Resolve the buyer's real account and book through the seller's stored connection."""
+
+    EXTERNAL_PATCHES = {}
+
+    def _configure_mocks(self) -> None:
+        """All scenario state comes from the seller database."""

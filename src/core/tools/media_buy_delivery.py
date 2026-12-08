@@ -212,7 +212,8 @@ def get_media_buy_delivery(
         assert uow.media_buys is not None
         repo = uow.media_buys
 
-        target_media_buys = _get_target_media_buys(req, principal_id, repo, reference_date)
+        account_id = identity.account.account_id if identity.account else None
+        target_media_buys = _get_target_media_buys(req, principal_id, repo, reference_date, account_id=account_id)
 
         # Diff requested IDs vs found IDs to report missing ones
         not_found_errors: list[Error] = []
@@ -607,6 +608,7 @@ def get_media_buy_delivery(
 
         # Create AdCP-compliant response
         response = GetMediaBuyDeliveryResponse(
+            sandbox=identity.sandbox_echo,
             reporting_period={"start": reporting_period.start, "end": reporting_period.end},
             currency="USD",  # TODO: @yusuf - This is wrong. Currency should be at the media buy delivery level, not on aggregated totals.
             aggregated_totals=AggregatedTotals(
@@ -693,6 +695,8 @@ def _get_target_media_buys(
     principal_id: str,
     repo: MediaBuyRepository,
     reference_date: date,
+    *,
+    account_id: str | None = None,
 ) -> list[tuple[str, MediaBuy]]:
     # The internal delivery filter vocabulary is exactly the canonical status
     # set (pending_creatives, pending_start, active, paused, completed,
@@ -708,11 +712,7 @@ def _get_target_media_buys(
     else:
         filter_statuses = _resolve_delivery_status_filter(req.status_filter, valid_internal_statuses)
 
-    # Fetch media buys by IDs or all for principal
-    if req.media_buy_ids:
-        fetched_buys = repo.get_by_principal(principal_id, media_buy_ids=req.media_buy_ids)
-    else:
-        fetched_buys = repo.get_by_principal(principal_id)
+    fetched_buys = repo.get_by_principal(principal_id, media_buy_ids=req.media_buy_ids or None, account_id=account_id)
 
     # Filter on the persisted status (authoritative), date-refined against the same
     # reference date the reported status uses.

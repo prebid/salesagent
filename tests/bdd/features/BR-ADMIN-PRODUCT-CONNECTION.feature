@@ -30,3 +30,8 @@ Feature: BR-ADMIN-PRODUCT-CONNECTION Product authoring follows the stored connec
     Then the product form offers Broadstreet zones and pacing instead of GAM inventory
     When the operator renames Broadstreet product "broadstreet_authored" to "Broadstreet Updated" through its edit form
     Then Broadstreet product "broadstreet_authored" keeps its saved configuration and flat rate under "Broadstreet Updated"
+
+  @T-ADMIN-PRODUCT-CONNECTION-INVENTORY
+  Scenario: The operator can browse and sync inventory using the stored Broadstreet connection
+    When the inventory page is opened
+    Then the inventory page offers publisher, profile, browser and sync controls

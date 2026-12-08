@@ -1073,6 +1073,7 @@ def update_business_rules(tenant_id):
     This function uses PolicyService for validation and updates. The service layer
     provides clean, testable business logic with comprehensive validation.
     """
+    from src.adapters import ADAPTER_REGISTRY
     from src.services.policy_service import PolicyService, ValidationError
 
     try:
@@ -1090,32 +1091,14 @@ def update_business_rules(tenant_id):
         # This is operational config, not policy, so kept in route handler
         with get_db_session() as db_session:
             tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
-            if tenant:
-                if "human_review_required" in data:
-                    manual_approval_value = data.get("human_review_required") in [True, "true", "on", 1, "1"]
-                    tenant.human_review_required = manual_approval_value
-
-                    # Update ALL adapters' manual approval settings
-                    if tenant.adapter_config:
-                        adapter_type = tenant.adapter_config.adapter_type
-                        if adapter_type == "google_ad_manager":
-                            tenant.adapter_config.gam_manual_approval_required = manual_approval_value
-                        elif adapter_type == "mock":
-                            tenant.adapter_config.mock_manual_approval_required = manual_approval_value
-                        elif adapter_type == "kevel":
-                            tenant.adapter_config.kevel_manual_approval_required = manual_approval_value
-                elif not request.is_json:
-                    # Checkbox not present in form data means unchecked
-                    tenant.human_review_required = False
-                    if tenant.adapter_config:
-                        adapter_type = tenant.adapter_config.adapter_type
-                        if adapter_type == "google_ad_manager":
-                            tenant.adapter_config.gam_manual_approval_required = False
-                        elif adapter_type == "mock":
-                            tenant.adapter_config.mock_manual_approval_required = False
-                        elif adapter_type == "kevel":
-                            tenant.adapter_config.kevel_manual_approval_required = False
-
+            if tenant and ("human_review_required" in data or not request.is_json):
+                # An unchecked form omits the checkbox. A JSON patch only changes fields it sends.
+                required = data.get("human_review_required") in [True, "true", "on", 1, "1"]
+                tenant.human_review_required = required
+                if connection := tenant.adapter_config:
+                    adapter_class = ADAPTER_REGISTRY.get(connection.adapter_type.lower())
+                    if adapter_class and (field := adapter_class.legacy_review_required_field):
+                        setattr(connection, field, required)
                 db_session.commit()
 
     except ValidationError as e:
