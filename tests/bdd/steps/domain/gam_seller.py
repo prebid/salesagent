@@ -702,6 +702,8 @@ def given_buyer_holds_booked_buy(
     if principal is None:
         # The buyer's own booked buy: the one the seller's approval of a creative pushes to.
         ctx["live_media_buy"] = media_buy
+    else:
+        ctx["other_buyers_media_buy"] = media_buy
 
 
 @given(parsers.re(r'the buyer has (?P<state>paused|left) package "(?P<package>[^"]+)" of the buy$'))
@@ -740,12 +742,12 @@ def _image_creative(creative_id: str, url: str) -> dict[str, Any]:
 @given(
     parsers.re(
         r'the buyer (?P<tense>syncs|synced) a 300x250 image creative "(?P<creative_id>[^"]+)" showing '
-        r'"(?P<url>[^"]+)" assigned to packages? "(?P<packages>[^"]+)"'
+        r'"(?P<url>[^"]+)"(?: assigned to packages? "(?P<packages>[^"]+)")?'
         r"(?: with weight (?P<weight>\d+))?(?P<dry_run> as a dry run)?$"
     )
 )
 def given_buyer_syncs_image_creative(
-    ctx: dict, tense: str, creative_id: str, url: str, packages: str, weight: str | None, dry_run: str | None
+    ctx: dict, tense: str, creative_id: str, url: str, packages: str | None, weight: str | None, dry_run: str | None
 ) -> None:
     """The buyer's sync of one image creative assigned to the stated packages: sent now ("synced"), or by the When.
 
@@ -753,7 +755,8 @@ def given_buyer_syncs_image_creative(
     succeeded, so a later step grades what the seller did with it rather than a refusal.
     """
     ctx["creatives"] = [_image_creative(creative_id, url)]
-    ctx["assignments"] = {creative_id: comma_list(packages)}
+    if packages is not None:
+        ctx["assignments"] = {creative_id: comma_list(packages)}
     if weight is not None:
         for package in ctx["assignments"][creative_id]:
             _ask_assignment_terms(ctx, creative_id, package, weight=int(weight))
@@ -766,6 +769,34 @@ def given_buyer_syncs_image_creative(
         ctx.pop("assignments", None)
         ctx.pop("assignment_terms", None)
         ctx.pop("dry_run", None)
+
+
+@given(
+    parsers.re(
+        r'the buyer synced a 300x250 image creative "(?P<creative_id>[^"]+)" showing "(?P<url>[^"]+)", which a sync '
+        r"from before #2417 assigned to the other buyer's package \"(?P<package>[^\"]+)\"$"
+    )
+)
+def given_pre_2417_assignment_to_other_buyers_package(ctx: dict, creative_id: str, url: str, package: str) -> None:
+    """The buyer's synced creative, and the assignment row the unscoped package lookup wrote before #2417.
+
+    sync_creatives now refuses that assignment (PACKAGE_NOT_FOUND), so the sync sends the
+    creative alone and the row is stored directly: a database written before the fix still
+    holds such rows.
+    """
+    from tests.factories import CreativeAssignmentFactory
+
+    ctx["creatives"] = [_image_creative(creative_id, url)]
+    when_sync_creative_with_assignments(ctx)
+    assert ctx.get("error") is None, f"the buyer's earlier sync of {creative_id!r} failed: {ctx.get('error')!r}"
+    ctx.pop("creatives", None)
+    CreativeAssignmentFactory(
+        tenant_id=ctx["tenant"].tenant_id,
+        creative_id=creative_id,
+        principal_id=ctx["principal"].principal_id,
+        media_buy_id=ctx["other_buyers_media_buy"].media_buy_id,
+        package_id=package,
+    )
 
 
 _REFERENCES_LIBRARY_CREATIVE = (
