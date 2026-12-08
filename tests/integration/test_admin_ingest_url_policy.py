@@ -307,9 +307,7 @@ def test_signals_agent_add_refusal_reason_reaches_the_logs(
     assert admin_records == ["[SECURITY] Rejected Agent URL at ingest: refused by outbound egress policy"]
 
 
-def test_a_refused_url_log_omits_the_url(
-    authenticated_admin_client, seeded_tenant, monkeypatch, caplog
-):
+def test_a_refused_url_log_omits_the_url(authenticated_admin_client, seeded_tenant, monkeypatch, caplog):
     """A refused URL with credentials logs only its field and the policy refusal."""
     set_flags(monkeypatch)
     caplog.set_level(logging.WARNING)
