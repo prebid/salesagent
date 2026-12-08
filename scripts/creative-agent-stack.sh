@@ -186,7 +186,7 @@ _raise_mcp_rate_limit() {
 #     line (undici has three: the agent's 8.x, @slack/bolt's 7.x, @adcp/sdk's 6.x);
 #   - the runtime stage upgrades its Debian packages from bookworm-security and replaces the
 #     bundled npm with npm_version, after running that bundled version through the same
-#     check as the entries below (as an "npm" entry).
+#     check as the entries below (as an "npm" entry), and deletes npm at the end of the build.
 # Each version is the lowest release that fixes every alert open on that package;
 # @modelcontextprotocol/core follows client and server so one copy is installed. The lockfile is
 # resolved as of resolve_before, so a package a listed version newly requires gets the same
@@ -204,7 +204,7 @@ _dockerfile_with_dependency_updates() {
     local src_dockerfile="$(_dockerfile_without_fly_size_check)"
     local out="${SRC}/Dockerfile.salesagent-deps"
     local npm_version="11.21.3"
-    local resolve_before="2026-11-19T23:59:59Z"
+    local resolve_before="2026-11-28T23:59:59Z"
     local last_from
     last_from="$(grep -n '^FROM ' "$src_dockerfile" | tail -n 1 | cut -d: -f1)"
     {
@@ -226,10 +226,11 @@ COPY <<'VERSIONS' /tmp/salesagent-dependency-updates.json
     "@modelcontextprotocol/server": "2.3.0",
     "body-parser@2": "2.4.0",
     "brace-expansion@1": "1.1.21",
-    "dompurify": "3.4.17",
+    "cross-spawn": "7.1.1",
+    "dompurify": "3.5.0",
     "fast-copy": "4.1.0",
     "fast-uri@3": "3.1.9",
-    "fast-xml-parser": "5.12.0",
+    "fast-xml-parser": "5.12.1",
     "follow-redirects": "1.16.2",
     "hono": "4.13.16",
     "ip-address": "10.7.4",
@@ -237,7 +238,9 @@ COPY <<'VERSIONS' /tmp/salesagent-dependency-updates.json
     "proxy-addr": "2.0.8",
     "qs@6": "6.16.1",
     "sharp@0.35": "0.35.5",
-    "source-map-js": "1.2.2"
+    "source-map-js": "1.2.2",
+    "unzipper": "0.12.4",
+    "ws": "8.23.0"
   }
 VERSIONS
 COPY <<'MERGE' /tmp/salesagent-dependency-updates.cjs
@@ -312,6 +315,10 @@ RUNTIME
             "(adcp@${ADCP_PIN}); update _dockerfile_with_dependency_updates for this pin" >&2
         return 1
     fi
+    # No npm release yet bundles a tar, glob and minimatch that fix the scan's alerts (12.2.3
+    # ships tar 7.5.22, glob 13.0.6 and minimatch 10.2.5), and the agent runs as
+    # `node dist/index.js`, so the image drops npm after the Dockerfile's last npm command.
+    echo 'RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx' >> "$out"
     echo "$out"
 }
 
