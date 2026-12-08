@@ -27,7 +27,7 @@ from src.core.database.models import Account, MediaBuy, Product, Tenant
 from tests.harness._realize import e2e_unsupported, realize_e2e
 from tests.harness.admin_client import AdminClient, AdminResponse
 from tests.helpers.admin_session import admin_session_payload
-from tests.utils.database_helpers import bind_factories_to_session, create_tenant_with_timestamps
+from tests.utils.database_helpers import bind_factories_to_session, bound_factory_session
 
 
 class AdminTransport(StrEnum):
@@ -404,6 +404,14 @@ class AdminAccountEnv:
     def post_adapter_config(self, body: dict[str, Any]) -> AdminResponse:
         """POST this tenant's adapter connection config, as the adapter settings page does with fetch()."""
         return self.client.request("post", f"/api/tenant/{self._tenant_id}/adapter-config", json=body)
+
+    def configure_mock_adapter(self, tenant_id: str) -> None:
+        """Configure the explicitly named tenant's Mock connection through factories."""
+        from tests.factories import AdapterConfigFactory
+
+        with self._seeding(tenant_id) as (_, tenant):
+            tenant.ad_server = "mock"
+            AdapterConfigFactory(tenant=tenant, adapter_type="mock", config_json={})
 
     def post_oidc_config(self, body: dict[str, str]) -> AdminResponse:
         """POST this tenant's OIDC configuration, as the users page does with fetch()."""
@@ -804,20 +812,23 @@ class AdminAccountEnv:
 
     def _ensure_tenant_for_id(self, tenant_id: str) -> None:
         """Ensure a tenant with the given ID exists in the database."""
-        with get_db_session() as session:
-            from sqlalchemy import select
+        from sqlalchemy import select
 
+        from tests.factories import TenantFactory
+
+        with bound_factory_session() as session:
             existing = session.scalars(select(Tenant).where(Tenant.tenant_id == tenant_id)).first()
             if not existing:
-                tenant = create_tenant_with_timestamps(
+                TenantFactory(
                     tenant_id=tenant_id,
                     name=f"BDD Test Tenant {tenant_id}",
-                    subdomain=f"bdd-{tenant_id}".replace("_", "-"),
                     ad_server="mock",
                     is_active=True,
+                    billing_plan="test",
+                    human_review_required=True,
+                    authorized_emails=None,
+                    authorized_domains=None,
                 )
-                session.add(tenant)
-                session.commit()
 
     def _cleanup_accounts(self) -> None:
         """Remove the accounts THIS env created, by id.
