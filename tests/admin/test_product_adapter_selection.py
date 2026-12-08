@@ -97,7 +97,6 @@ def _create_form(selection, **overrides):
         ("kevel", "google_ad_manager", "generic"),
         ("triton", "google_ad_manager", "generic"),
         ("triton_digital", "google_ad_manager", "generic"),
-        ("broadstreet", "google_ad_manager", "generic"),
     ),
 )
 def test_product_editor_uses_the_registered_connection(
@@ -166,7 +165,7 @@ def test_gam_connection_rejects_invalid_create_without_storing_a_product(product
     assert product_state(tenant.tenant_id) is None
 
 
-@pytest.mark.parametrize("adapter_type", ("mock", "kevel", "triton", "triton_digital", "broadstreet"))
+@pytest.mark.parametrize("adapter_type", ("mock", "kevel", "triton", "triton_digital"))
 def test_non_gam_connection_uses_the_existing_generic_save_path(
     product_seller, admin_client, product_state, adapter_type
 ):

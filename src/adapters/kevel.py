@@ -25,9 +25,8 @@ from src.adapters.utils.pricing import resolve_package_rate
 from src.adapters.vendor_http import VendorHttpClient, require_vendor
 from src.core.adapter_types import ConnectionConfig, NoProductConfig
 from src.core.adapter_types import Placement as AdapterPlacement
-from src.core.errors.details import CapabilityRefusalDetails, EntityRefDetails
+from src.core.errors.details import EntityRefDetails
 from src.core.exceptions import (
-    AdCPCapabilityNotSupportedError,
     AdCPPackageNotFoundError,
 )
 from src.core.schemas import *
@@ -265,6 +264,7 @@ class Kevel(LegacyAdServerAdapter[NoProductConfig]):
         creatives_by_package: CreativesByPackage | None = None,
     ) -> AdapterCreateResult:
         """Creates a new Campaign and associated Flights in Kevel."""
+        self._validate_package_targeting(packages)
         # Log operation
         self.audit_logger.log_operation(
             operation="create_media_buy",
@@ -278,19 +278,6 @@ class Kevel(LegacyAdServerAdapter[NoProductConfig]):
         self.log(
             f"Kevel.create_media_buy for principal '{self.principal.name}' (Kevel advertiser ID: {self.advertiser_id})",
         )
-
-        # Validate targeting from MediaPackage objects (targeting_overlay is populated from request)
-        unsupported_features = []
-        for package in packages:
-            if package.targeting_overlay:
-                features = self._validate_targeting(package.targeting_overlay)
-                if features:
-                    unsupported_features.extend(features)
-
-        if unsupported_features:
-            error_msg = f"Unsupported targeting features for Kevel: {'; '.join(unsupported_features)}"
-            self.log(f"[red]Error: {error_msg}[/red]")
-            raise AdCPCapabilityNotSupportedError(details=CapabilityRefusalDetails(rejected_value=unsupported_features))
 
         # Generate a media buy ID
         media_buy_id = f"kevel_{request.po_number}" if request.po_number else f"kevel_{uuid.uuid4().hex[:8]}"

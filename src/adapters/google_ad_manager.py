@@ -449,6 +449,12 @@ class GoogleAdManager(LegacyAdServerAdapter[GAMProductConfig]):
     def SUPPORTED_MEDIA_TYPES(self):
         return self.targeting_manager.SUPPORTED_MEDIA_TYPES
 
+    def _validate_package_targeting(self, packages: Sequence[MediaPackage]) -> None:
+        """Keep preflight on the pure C14 policy, without constructing a manager."""
+        for package in packages:
+            if package.targeting_overlay:
+                refuse_unsupported_targeting(package.targeting_overlay)
+
     def validate_media_buy_request(
         self,
         request: AdapterCreateRequest,
@@ -472,9 +478,6 @@ class GoogleAdManager(LegacyAdServerAdapter[GAMProductConfig]):
         computation itself refuses (a format family the product excludes, audio, a format
         lookup that fails) it raises, and core treats that raise as a refusal before booking.
         """
-        for package in packages:
-            if package.targeting_overlay:
-                refuse_unsupported_targeting(package.targeting_overlay)
         problems = super().validate_media_buy_request(
             request,
             packages,

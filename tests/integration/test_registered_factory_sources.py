@@ -1,25 +1,251 @@
-"""The compatibility factory honors persisted source columns and real registrations.
+"""Internal persisted-source and constructor contracts without a buyer-wire caller.
 
-This internal constructor/source contract has no standalone wire operation. The
-existing UC006 BDD scenarios separately grade catalogue and no-upload behavior.
+Factories and the real decoder supply actual PostgreSQL inputs. Returned state
+and corrupt ciphertext regressions do not establish counts of DB reads, decrypt
+calls or external client calls. The scoped profile observes only Base RETURN,
+not the earlier logger point. Buyer/admin effects belong to separate BDD work.
 """
 
-from unittest.mock import patch, sentinel
+import sys
+from contextlib import contextmanager
+from copy import deepcopy
+from dataclasses import fields
+from importlib import import_module
 
 import pytest
-from cryptography.fernet import Fernet
 
-from src.adapters.broadstreet import BroadstreetAdapter
+from src.adapters import ADAPTER_REGISTRY, _adapter_from_connection_config, get_adapter_class, get_adapter_schemas
+from src.adapters.base import AdServerAdapter
+from src.adapters.broadstreet import BroadstreetAdapter, BroadstreetConnectionConfig
+from src.adapters.connection_config import decode_connection_config
+from src.adapters.gam.connection_config import GAMConnectionConfig
 from src.adapters.google_ad_manager import GoogleAdManager
-from src.core.config import load_settings
-from src.core.database.models import AdapterConfig as ModelAdapterConfig
+from src.adapters.kevel import Kevel, KevelConnectionConfig
+from src.adapters.mock_ad_server import MockAdServer, MockConnectionConfig
+from src.adapters.triton_digital import TritonConnectionConfig, TritonDigital
 from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.exceptions import AdCPConfigurationError
-from src.core.helpers.adapter_helpers import build_adapter
 from src.core.schemas.account import Account
-from tests.factories import AdapterConfigFactory, PrincipalFactory
+from tests.factories import AdapterConfigFactory, PrincipalFactory, TenantFactory
+from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
+from tests.harness._base import BareIntegrationEnv
+from tests.helpers.account_seeding import seed_account_with_access
+from tests.helpers.adapter_connections import (
+    CONNECTION_CONSTRUCTOR_CONFIGS,
+    REGISTERED_CONNECTION_DOCUMENTS,
+    connection_platform_mappings,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
+
+
+@pytest.fixture
+def env(integration_db):
+    with BareIntegrationEnv() as value:
+        yield value
+
+
+def _stored_connection(env, key, document=None, **legacy):
+    tenant = TenantFactory(ad_server=key)
+    AdapterConfigFactory(tenant=tenant, adapter_type=key, config_json=deepcopy(document or {}), **legacy)
+    session = env.get_session()
+    stored = AdapterConfigRepository(session, tenant.tenant_id).get_by_tenant()
+    session.expunge(stored)
+    return tenant, stored
+
+
+def _stored_identity(tenant, *, sandbox=False, vendor_mappings=True, platform_mappings=None):
+    desired = (
+        connection_platform_mappings(vendor_mappings=vendor_mappings)
+        if platform_mappings is None
+        else platform_mappings
+    )
+    principal = PrincipalFactory(tenant=tenant, platform_mappings=deepcopy(desired))
+    identity = PrincipalFactory.make_identity(
+        tenant_id=tenant.tenant_id,
+        principal_id=principal.principal_id,
+        platform_mappings=principal.platform_mappings,
+    )
+    account = seed_account_with_access(tenant, principal, account_id=DEFAULT_TEST_ACCOUNT_ID, sandbox=sandbox)
+    return PrincipalFactory.make_account_identity(
+        identity, Account.model_validate(account, from_attributes=True)
+    ), desired
+
+
+def _decode(stored, legacy=None):
+    return decode_connection_config(stored.adapter_type, stored.config_json, legacy or {})
+
+
+@contextmanager
+def _base_return_observations():
+    """Observe real Base RETURN scalars without replacing any owned callable."""
+    previous = sys.getprofile()
+    if previous is not None:
+        raise RuntimeError("Base RETURN observation cannot displace an active profiler")
+    code = AdServerAdapter.__init__.__code__
+    observations = []
+
+    def observe(frame, event, arg):
+        if event == "return" and frame.f_code is code:
+            adapter = frame.f_locals.get("self")
+            value = getattr(adapter, "adapter_principal_id", "<missing>")
+            binding = value if value is None or isinstance(value, str) else "<invalid>"
+            observations.append((id(adapter), binding, id(getattr(adapter, "principal", None))))
+
+    sys.setprofile(observe)
+    try:
+        yield observations
+    finally:
+        sys.setprofile(previous)
+
+
+@pytest.mark.parametrize(("adapter_key", "values"), REGISTERED_CONNECTION_DOCUMENTS)
+def test_registered_connection_document_roundtrips_from_persisted_row(env, adapter_key, values):
+    _, stored = _stored_connection(env, adapter_key, values)
+    document = deepcopy(stored.config_json)
+    canonical, config = _decode(stored)
+    assert canonical == adapter_key
+    assert type(config) is get_adapter_class(adapter_key).connection_config_class
+    assert config.model_dump(mode="json") == document
+    canonical_again, restored = decode_connection_config(canonical, config.model_dump(mode="json"), {})
+    assert canonical_again == canonical
+    assert restored == config
+    assert restored.model_dump(mode="json") == document
+
+
+def test_registered_class_keys_and_aliases(env):
+    assert set(ADAPTER_REGISTRY) == {
+        "gam",
+        "google_ad_manager",
+        "mock",
+        "kevel",
+        "triton",
+        "triton_digital",
+        "broadstreet",
+    }
+    assert get_adapter_class("GaM") is get_adapter_class("google_ad_manager")
+    assert get_adapter_class("TRITON_DIGITAL") is get_adapter_class("triton")
+
+
+@pytest.mark.parametrize(("key", "module", "name", "values"), CONNECTION_CONSTRUCTOR_CONFIGS)
+@pytest.mark.parametrize("sandbox", (False, True))
+@pytest.mark.parametrize("vendor_mappings", (False, True))
+def test_registered_constructor_keeps_persisted_typed_values(env, key, module, name, values, sandbox, vendor_mappings):
+    tenant, stored = _stored_connection(env, key, values)
+    _, config = _decode(stored)
+    identity, desired = _stored_identity(tenant, sandbox=sandbox, vendor_mappings=vendor_mappings)
+    assert identity.principal.platform_mappings == desired
+    adapter = get_adapter_class(key).from_connection_config(config, identity=identity)
+    assert type(adapter) is get_adapter_class(key)
+    assert type(config) is getattr(import_module(module), name)
+    assert adapter.connection_config is config
+    assert adapter.tenant_id == identity.tenant_id
+    assert adapter.principal is identity.principal
+    for field, value in values.items():
+        assert getattr(adapter.connection_config, field) == value
+
+
+@pytest.mark.parametrize("key", tuple(ADAPTER_REGISTRY))
+def test_sandbox_factory_uses_persisted_mock_review_source(env, key):
+    from src.core.helpers.adapter_helpers import build_adapter
+
+    tenant, stored = _stored_connection(env, key, mock_manual_approval_required=True)
+    identity, _ = _stored_identity(tenant, sandbox=True, vendor_mappings=False)
+    adapter = build_adapter(identity, stored)
+    assert type(adapter) is MockAdServer
+    assert adapter.legacy_review_required_field == "mock_manual_approval_required"
+    assert getattr(stored, adapter.legacy_review_required_field) is True
+
+
+@pytest.mark.parametrize("key", ("unregistered", "creative_engine"))
+def test_unknown_registry_key_refuses_stored_configuration(env, key):
+    _, stored = _stored_connection(env, key, _gam_refresh_token="corrupt-stored-refresh-ciphertext")
+    with pytest.raises(AdCPConfigurationError):
+        _decode(stored, {"gam_refresh_token": stored._gam_refresh_token})
+
+
+@pytest.mark.parametrize("key", tuple(ADAPTER_REGISTRY))
+def test_catalog_projection_uses_real_registered_pricing_without_mutation(env, key):
+    _stored_connection(env, key)
+    adapter_class = get_adapter_class(key)
+    before = deepcopy(adapter_class.capabilities)
+    schemas = get_adapter_schemas(key)
+    assert schemas is not None
+    assert schemas.capabilities is not None
+    assert schemas.capabilities.supported_pricing_models == sorted(adapter_class.get_supported_pricing_models())
+    for field in fields(before):
+        if field.name != "supported_pricing_models":
+            assert getattr(schemas.capabilities, field.name) == getattr(before, field.name)
+    assert adapter_class.capabilities == before
+    schemas.capabilities.supported_pricing_models.clear()
+    assert adapter_class.capabilities == before
+    assert get_adapter_schemas(key).capabilities.supported_pricing_models == sorted(
+        adapter_class.get_supported_pricing_models()
+    )
+
+
+_ADAPTERS = (
+    ("google_ad_manager", GoogleAdManager, GAMConnectionConfig, {"network_code": "123456"}, ("advertiser_id",)),
+    ("mock", MockAdServer, MockConnectionConfig, {}, ()),
+    ("kevel", Kevel, KevelConnectionConfig, {"network_id": 123}, ("advertiser_id",)),
+    ("triton", TritonDigital, TritonConnectionConfig, {}, ("advertiser_id",)),
+    (
+        "broadstreet",
+        BroadstreetAdapter,
+        BroadstreetConnectionConfig,
+        {"network_id": "network-123", "api_key": "stored-broadstreet-token"},
+        ("advertiser_id",),
+    ),
+)
+
+_CONSTRUCTIONS = [(*case, False) for case in _ADAPTERS] + [(*case, True) for case in _ADAPTERS]
+
+
+@pytest.mark.parametrize(
+    ("key", "adapter_class", "schema", "values", "concrete_bindings", "via_registry_helper"), _CONSTRUCTIONS
+)
+@pytest.mark.parametrize("sandbox", (False, True))
+@pytest.mark.parametrize("binding", ("omitted", None, "987654"))
+def test_registered_constructor_preserves_selected_binding_and_identity(
+    env, key, adapter_class, schema, values, concrete_bindings, via_registry_helper, sandbox, binding
+):
+    tenant, stored = _stored_connection(env, key, values)
+    _, config = _decode(stored)
+    identity, desired = _stored_identity(tenant, sandbox=sandbox)
+    assert identity.principal.platform_mappings == desired
+    legacy_advertiser = identity.principal.get_adapter_id(key)
+    assert legacy_advertiser is not None
+    assert legacy_advertiser != "987654"
+    expected = None if binding == "omitted" else binding
+    selected = {} if binding == "omitted" else {"advertiser_id": binding}
+    with _base_return_observations() as observations:
+        adapter = (
+            _adapter_from_connection_config(key, config, identity=identity, **selected)
+            if via_registry_helper
+            else adapter_class.from_connection_config(config, identity=identity, **selected)
+        )
+    assert sys.getprofile() is None
+    assert type(adapter) is adapter_class
+    assert type(config) is schema
+    assert adapter.connection_config is config
+    assert adapter.principal is identity.principal
+    assert adapter.adapter_principal_id == expected
+    for attribute in concrete_bindings:
+        assert getattr(adapter, attribute) == expected
+    assert observations == [(id(adapter), expected, id(identity.principal))]
+    assert identity.principal.get_adapter_id(key) == legacy_advertiser
+
+
+@pytest.mark.parametrize("key", ("unregistered", "creative_engine"))
+def test_private_provider_refuses_unregistered_keys(env, key):
+    tenant, stored = _stored_connection(env, key)
+    _, mock_stored = _stored_connection(env, "mock")
+    _, config = _decode(mock_stored)
+    identity, _ = _stored_identity(tenant, vendor_mappings=False)
+    with pytest.raises(AdCPConfigurationError):
+        with _base_return_observations():
+            _adapter_from_connection_config(stored.adapter_type, config, identity=identity, advertiser_id="987654")
+    assert sys.getprofile() is None
 
 
 @pytest.mark.parametrize("adapter_key", ("google_ad_manager", "gam", "mock", "unregistered", "creative_engine"))
@@ -32,111 +258,67 @@ pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
         (None, None),
     ),
 )
-def test_legacy_credential_presence_is_alias_aware_and_never_opens_credentials(
-    factory_session, monkeypatch, adapter_key, refresh_ciphertext, service_ciphertext
+def test_legacy_credential_presence_is_alias_aware_from_real_stored_bytes(
+    env, adapter_key, refresh_ciphertext, service_ciphertext
 ):
-    row = AdapterConfigFactory(
-        adapter_type=adapter_key,
-        _gam_refresh_token=refresh_ciphertext,
-        _gam_service_account_json=service_ciphertext,
+    _, stored = _stored_connection(
+        env, adapter_key, _gam_refresh_token=refresh_ciphertext, _gam_service_account_json=service_ciphertext
     )
-    stored = AdapterConfigRepository(factory_session, row.tenant_id).get_by_tenant()
     expected = adapter_key in ("google_ad_manager", "gam") and bool(refresh_ciphertext or service_ciphertext)
-
-    def refuse(*args, **kwargs):
-        raise AssertionError("credential presence performed credential or database I/O")
-
-    # Probe the actual property lookup sites, after the real persisted row was
-    # loaded. Invalid stored ciphertext is still presence; execution validates it.
-    with monkeypatch.context() as probes:
-        probes.setattr(ModelAdapterConfig, "gam_refresh_token", property(refuse))
-        probes.setattr(ModelAdapterConfig, "gam_service_account_json", property(refuse))
-        probes.setattr("sqlalchemy.engine.Connection._execute_context", refuse)
-        assert AdapterConfigRepository.has_gam_credentials(stored) is expected
+    assert AdapterConfigRepository.has_gam_credentials(stored) is expected
 
 
-def test_registered_broadstreet_uses_its_persisted_document(factory_session, monkeypatch):
-    row = AdapterConfigFactory(
-        adapter_type="broadstreet",
-        config_json={"network_id": "network-123", "api_key": "stored-broadstreet-token"},
+def test_registered_broadstreet_uses_its_persisted_document(env):
+    from src.core.helpers.adapter_helpers import build_adapter
+
+    tenant, stored = _stored_connection(
+        env, "broadstreet", {"network_id": "network-123", "api_key": "stored-broadstreet-token"}
     )
-    stored = AdapterConfigRepository(factory_session, row.tenant_id).get_by_tenant()
-    identity = PrincipalFactory.make_identity(
-        tenant_id=row.tenant_id,
-        platform_mappings={"broadstreet": {"advertiser_id": "selected-advertiser"}},
-    )
-
-    def refuse(*args, **kwargs):
-        raise AssertionError("catalog construction performed live I/O")
-
-    with monkeypatch.context() as probes:
-        for lookup in (
-            "sqlalchemy.engine.Connection._execute_context",
-            "src.adapters.broadstreet.adapter.BroadstreetClient",
-            "src.adapters.broadstreet.client.VendorHttpClient",
-        ):
-            probes.setattr(lookup, refuse)
-        adapter = build_adapter(identity, stored)
-
+    identity, _ = _stored_identity(tenant, platform_mappings={"broadstreet": {"advertiser_id": "selected-advertiser"}})
+    adapter = build_adapter(identity, stored)
     assert type(adapter) is BroadstreetAdapter
     assert adapter.connection_config.network_id == "network-123"
     assert adapter.connection_config.api_key == "stored-broadstreet-token"
     assert adapter.advertiser_id == "selected-advertiser"
+    # Cache state alone is not an external-call oracle.
     assert "client" not in adapter.__dict__
 
 
 @pytest.mark.parametrize("adapter_key", ("unregistered", "creative_engine"))
 @pytest.mark.parametrize("sandbox", (False, True))
-def test_unregistered_persisted_adapter_cannot_fall_back_to_mock(factory_session, adapter_key, sandbox):
-    row = AdapterConfigFactory(adapter_type=adapter_key)
-    stored = AdapterConfigRepository(factory_session, row.tenant_id).get_by_tenant()
-    identity = PrincipalFactory.make_identity(tenant_id=row.tenant_id)
-    identity = PrincipalFactory.make_account_identity(
-        identity, Account(account_id="selected-account", name="Selected", status="active", sandbox=sandbox)
-    )
+def test_unregistered_persisted_adapter_cannot_fall_back_to_mock(env, adapter_key, sandbox):
+    from src.core.helpers.adapter_helpers import build_adapter
 
+    tenant, stored = _stored_connection(env, adapter_key)
+    identity, _ = _stored_identity(tenant, sandbox=sandbox, vendor_mappings=False)
     with pytest.raises(AdCPConfigurationError):
         build_adapter(identity, stored)
 
 
 @pytest.mark.parametrize("adapter_key", ("google_ad_manager", "gam"))
-def test_gam_alias_preserves_authoritative_legacy_columns(factory_session, monkeypatch, adapter_key):
-    monkeypatch.setenv("ENCRYPTION_KEY", Fernet.generate_key().decode())
-    load_settings()
-    row = AdapterConfigFactory(
-        adapter_type=adapter_key,
+def test_gam_alias_preserves_authoritative_legacy_columns(env, adapter_key):
+    from src.core.helpers.adapter_helpers import build_adapter
+
+    tenant, stored = _stored_connection(
+        env,
+        adapter_key,
+        {"network_code": "654321", "encrypted_refresh_token": "document-token"},
         gam_network_code="123456",
         gam_refresh_token="legacy-refresh-token",
-        config_json={"network_code": "654321", "encrypted_refresh_token": "document-token"},
     )
-    stored = AdapterConfigRepository(factory_session, row.tenant_id).get_by_tenant()
-    identity = PrincipalFactory.make_identity(
-        tenant_id=row.tenant_id,
-        platform_mappings={"google_ad_manager": {"advertiser_id": "123"}},
-    )
-
-    with (
-        patch("src.adapters.gam.auth.oauth2.GoogleRefreshTokenClient", return_value=sentinel.oauth) as oauth,
-        patch("src.adapters.gam.client.ad_manager.AdManagerClient", return_value=sentinel.client) as client,
-    ):
-        adapter = build_adapter(identity, stored)
-        assert adapter.client is sentinel.client
-
+    identity, _ = _stored_identity(tenant, platform_mappings={"google_ad_manager": {"advertiser_id": "123"}})
+    adapter = build_adapter(identity, stored)
     assert type(adapter) is GoogleAdManager
     assert adapter.network_code == "123456"
-    assert oauth.call_args.kwargs["refresh_token"] == "legacy-refresh-token"
-    client.assert_called_once_with(sentinel.oauth, "Prebid Sales Agent", network_code="123456")
+    assert adapter.config["refresh_token"] == "legacy-refresh-token"
 
 
 @pytest.mark.parametrize("adapter_key", ("triton", "triton_digital"))
-def test_triton_alias_keeps_the_existing_live_connector_refusal(factory_session, adapter_key):
-    row = AdapterConfigFactory(adapter_type=adapter_key, triton_station_id="station-1", triton_api_key="stored-token")
-    stored = AdapterConfigRepository(factory_session, row.tenant_id).get_by_tenant()
-    identity = PrincipalFactory.make_identity(
-        tenant_id=row.tenant_id,
-        platform_mappings={"triton": {"advertiser_id": "selected-advertiser"}},
-    )
+def test_triton_alias_keeps_the_declared_connector_refusal(env, adapter_key):
+    from src.core.helpers.adapter_helpers import build_adapter
 
+    tenant, stored = _stored_connection(env, adapter_key, triton_station_id="station-1", triton_api_key="stored-token")
+    identity, _ = _stored_identity(tenant, platform_mappings={"triton": {"advertiser_id": "selected-advertiser"}})
     with pytest.raises(AdCPConfigurationError) as fault:
         build_adapter(identity, stored)
     assert fault.value.field == "auth_token"

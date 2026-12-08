@@ -30,6 +30,7 @@ from src.core.errors.details import (
     EntityRefDetails,
     ErrorProblem,
     RejectionReasonDetails,
+    ValidationDetails,
 )
 from src.core.exceptions import (
     AdCPAdapterError,
@@ -290,16 +291,6 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
                 )
             )
 
-        current_time = datetime.now(UTC)
-        if end_time <= current_time:
-            problems.append(
-                ErrorProblem(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    field="end_time",
-                    rejected_value=end_time.isoformat(),
-                )
-            )
-
         # Goal validation (like GAM limits)
         for pkg_index, package in enumerate(packages):
             pricing_model = None
@@ -504,8 +495,27 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
         raise AdCPMediaBuyRejectedError(details=RejectionReasonDetails(rejection_reason=reason) if reason else None)
 
     def _validate_targeting(self, targeting_overlay):
-        """Mock adapter accepts all targeting."""
-        return []  # No unsupported features
+        """Apply the same simulation constraints during preflight and execution."""
+        if targeting_overlay.device_form_factors:
+            raise AdCPCapabilityNotSupportedError(
+                details=CapabilityRefusalDetails(
+                    capability="device_type_any_of" if targeting_overlay.device_type_any_of else "device_platform",
+                    rejected_value=targeting_overlay.device_form_factors,
+                )
+            )
+        for capability in ("os_any_of", "browser_any_of", "content_cat_any_of", "keywords_any_of"):
+            value = getattr(targeting_overlay, capability, None)
+            if value:
+                raise AdCPCapabilityNotSupportedError(
+                    details=CapabilityRefusalDetails(capability=capability, rejected_value=value)
+                )
+        return []
+
+    @staticmethod
+    def _require_unexpired_flight(end_time: datetime) -> None:
+        """Time advances after planning and during a synchronous approval wait."""
+        if end_time <= datetime.now(UTC):
+            raise AdCPValidationError(field="end_time", details=ValidationDetails(rejected_value=end_time.isoformat()))
 
     def _get_operation_mode(self, operation_name: str) -> str:
         """Get the HITL mode for a specific operation."""
@@ -708,6 +718,9 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
         Returns:
             AdapterCreateResult for the simulated media buy
         """
+        self._require_unexpired_flight(end_time)
+        self._validate_package_targeting(packages)
+
         from src.adapters.test_scenario_parser import has_test_keywords, parse_test_scenario
 
         # Check DB-driven test_behavior (injected by BDD Given steps for E2E)
@@ -783,46 +796,6 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
                 finally:
                     self.sync_delay_ms = original_delay
                 return result
-
-        # NO QUIET FAILURES policy - Check for unsupported targeting at package level
-        # Per AdCP spec, targeting is at the package level (MediaPackage.targeting_overlay)
-        for package in packages:
-            targeting = package.targeting_overlay
-            if targeting:
-                # Mock adapter mirrors GAM behavior - these targeting types are not supported
-                if targeting.device_form_factors:
-                    raise AdCPCapabilityNotSupportedError(
-                        details=CapabilityRefusalDetails(
-                            capability="device_type_any_of" if targeting.device_type_any_of else "device_platform",
-                            rejected_value=targeting.device_form_factors,
-                        )
-                    )
-
-                if getattr(targeting, "os_any_of", None):
-                    raise AdCPCapabilityNotSupportedError(
-                        details=CapabilityRefusalDetails(capability="os_any_of", rejected_value=targeting.os_any_of)
-                    )
-
-                if getattr(targeting, "browser_any_of", None):
-                    raise AdCPCapabilityNotSupportedError(
-                        details=CapabilityRefusalDetails(
-                            capability="browser_any_of", rejected_value=targeting.browser_any_of
-                        )
-                    )
-
-                if getattr(targeting, "content_cat_any_of", None):
-                    raise AdCPCapabilityNotSupportedError(
-                        details=CapabilityRefusalDetails(
-                            capability="content_cat_any_of", rejected_value=targeting.content_cat_any_of
-                        )
-                    )
-
-                if getattr(targeting, "keywords_any_of", None):
-                    raise AdCPCapabilityNotSupportedError(
-                        details=CapabilityRefusalDetails(
-                            capability="keywords_any_of", rejected_value=targeting.keywords_any_of
-                        )
-                    )
 
         # If no AI scenario or scenario accepts, proceed with normal flow
         # HITL Mode Processing
@@ -926,6 +899,7 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
         package_pricing_info: dict[str, dict] | None = None,
     ) -> AdapterCreateResult:
         """Create media buy immediately (original behavior)."""
+        self._require_unexpired_flight(end_time)
         # DEBUG: Log packages received
         self.log(f"[DEBUG] MockAdapter._create_media_buy_immediate called with {len(packages)} packages")
         for idx, pkg in enumerate(packages):

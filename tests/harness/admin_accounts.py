@@ -413,6 +413,47 @@ class AdminAccountEnv:
             tenant.ad_server = "mock"
             AdapterConfigFactory(tenant=tenant, adapter_type="mock", config_json={})
 
+    def configure_broadstreet_product_authoring(self) -> str:
+        """A real Broadstreet connection wins over this tenant's legacy GAM choice."""
+        from tests.factories import AdapterConfigFactory
+        from tests.factories.core import seed_property_tag_selection
+
+        with self._seeding() as (_, tenant):
+            tenant.ad_server = "google_ad_manager"
+            AdapterConfigFactory(
+                tenant=tenant,
+                adapter_type="broadstreet",
+                config_json={"network_id": "catalog-network", "api_key": "catalog-stored-token"},
+            )
+            return seed_property_tag_selection(tenant)
+
+    def product_authoring_state(self, product_id: str) -> dict[str, Any]:
+        """Fresh committed product, pricing and inventory facts after an admin request."""
+        from copy import deepcopy
+
+        from sqlalchemy import select
+
+        from src.core.database.models import ProductInventoryMapping
+        from src.core.database.repositories.product import ProductRepository
+
+        with get_db_session() as session:
+            product = ProductRepository(session, self._tenant_id).get_by_id_with_pricing(product_id)
+            assert product is not None, f"No product {product_id!r} was saved for this tenant"
+            mappings = session.scalars(
+                select(ProductInventoryMapping).filter_by(tenant_id=self._tenant_id, product_id=product_id)
+            ).all()
+            return {
+                "product_id": product.product_id,
+                "name": product.name,
+                "format_options": deepcopy(product.format_options),
+                "implementation_config": deepcopy(product.implementation_config),
+                "pricing": sorted(
+                    (option.pricing_model, option.currency, option.rate, option.is_fixed)
+                    for option in product.pricing_options
+                ),
+                "inventory_mappings": sorted((row.inventory_type, row.inventory_id) for row in mappings),
+            }
+
     def post_oidc_config(self, body: dict[str, str]) -> AdminResponse:
         """POST this tenant's OIDC configuration, as the users page does with fetch()."""
         return self.client.request("post", f"/auth/oidc/tenant/{self._tenant_id}/config", json=body)

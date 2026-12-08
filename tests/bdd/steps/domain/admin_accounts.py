@@ -72,6 +72,100 @@ def _json_error(ctx: dict) -> object:
     return _require_admin_page(ctx).get_json().get("error")
 
 
+@given("this tenant has a configured Broadstreet connection despite its legacy GAM choice")
+def given_broadstreet_product_connection(ctx: dict) -> None:
+    ctx["broadstreet_property_selection"] = _env(ctx).configure_broadstreet_product_authoring()
+
+
+@given(parsers.parse('this tenant already has the Broadstreet editor product "{product_id}"'))
+def given_broadstreet_editor_product(ctx: dict, product_id: str) -> None:
+    from tests.factories.product import PRODUCT_LOCAL_MREC
+
+    env = _env(ctx)
+    env.seed_product(
+        product_id,
+        tenant_id=env.tenant_id,
+        format_ids=None,
+        format_options=[PRODUCT_LOCAL_MREC],
+        implementation_config={"targeted_zone_ids": ["zone-41"]},
+    )
+
+
+@when(parsers.parse('the operator opens the "{operation}" product editor for "{product_id}"'))
+def when_open_broadstreet_product_editor(ctx: dict, operation: str, product_id: str) -> None:
+    env = _env(ctx)
+    suffix = "add" if operation == "add" else f"{product_id}/edit"
+    ctx["admin_page"] = env.client.request("get", env.products_path(suffix))
+
+
+@then("the product form offers Broadstreet zones and pacing instead of GAM inventory")
+def then_broadstreet_product_editor(ctx: dict) -> None:
+    from bs4 import BeautifulSoup
+
+    page = _require_admin_page(ctx)
+    assert page.status_code == 200
+    form = BeautifulSoup(page.data, "html.parser")
+    assert form.select_one('.adapter-product-config[data-adapter-type="broadstreet"]') is not None
+    assert form.select_one('[name="impl_targeted_zone_ids"]') is not None
+    pacing = form.select_one('[name="impl_delivery_rate"]')
+    assert pacing is not None
+    assert {option["value"] for option in pacing.select("option")} == {"EVEN", "FRONTLOADED", "ASAP"}
+    assert form.select_one('[name="targeted_ad_unit_ids"]') is None
+    assert form.select_one('[name="format_options"]') is not None
+
+
+@when(parsers.parse('the operator creates Broadstreet product "{product_id}" named "{name}" at a flat rate'))
+def when_create_broadstreet_product(ctx: dict, product_id: str, name: str) -> None:
+    from tests.factories.product import PRODUCT_LOCAL_MREC
+    from tests.helpers.admin_product_form import minimal_product_create_form
+
+    form = minimal_product_create_form(
+        ctx["broadstreet_property_selection"],
+        product_id=product_id,
+        name=name,
+        format_options=json.dumps([PRODUCT_LOCAL_MREC]),
+        pricing_model_0="flat_rate",
+        rate_0="450.00",
+        targeted_ad_unit_ids="not-gam-inventory",
+    )
+    ctx["admin_page"] = _env(ctx).submit_create_product(form)
+
+
+@then(parsers.parse('Broadstreet product "{product_id}" is stored as "{name}" with its image and flat rate'))
+def then_broadstreet_product_created(ctx: dict, product_id: str, name: str) -> None:
+    from decimal import Decimal
+
+    from tests.factories.product import PRODUCT_LOCAL_MREC
+
+    assert _require_admin_page(ctx).status_code == 200
+    state = _env(ctx).product_authoring_state(product_id)
+    assert state["product_id"] == product_id
+    assert state["name"] == name
+    assert state["format_options"] == [PRODUCT_LOCAL_MREC]
+    assert state["pricing"] == [("flat_rate", "USD", Decimal("450.00"), True)]
+    assert state["inventory_mappings"] == []
+    assert "not-gam-inventory" not in state["implementation_config"].get("targeted_ad_unit_ids", [])
+    ctx["broadstreet_created_state"] = state
+
+
+@when(parsers.parse('the operator renames Broadstreet product "{product_id}" to "{name}" through its edit form'))
+def when_edit_broadstreet_product(ctx: dict, product_id: str, name: str) -> None:
+    from tests.helpers.admin_product_form import minimal_product_edit_form
+
+    env = _env(ctx)
+    form = minimal_product_edit_form(
+        name=name, pricing_model_0="flat_rate", rate_0="450.00", targeted_ad_unit_ids="still-not-gam-inventory"
+    )
+    ctx["admin_page"] = env.submit_product_edit(env.tenant_id, product_id, form)
+
+
+@then(parsers.parse('Broadstreet product "{product_id}" keeps its saved configuration and flat rate under "{name}"'))
+def then_broadstreet_product_edited(ctx: dict, product_id: str, name: str) -> None:
+    assert _require_admin_page(ctx).status_code == 200
+    expected = ctx["broadstreet_created_state"] | {"name": name}
+    assert _env(ctx).product_authoring_state(product_id) == expected
+
+
 @given(parsers.parse('an admin user is authenticated for tenant "{tenant_id}"'))
 def given_admin_authenticated(ctx: dict, tenant_id: str) -> None:
     """Authenticate the admin user for the given tenant.

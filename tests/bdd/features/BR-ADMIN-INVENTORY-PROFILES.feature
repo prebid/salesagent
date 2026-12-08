@@ -69,6 +69,7 @@ Feature: The inventory page's profile modal authors canonical format declaration
 
   @T-ADMIN-INVPROF-008 @error-path
   Scenario: The product form refuses a format option naming the seller's own host as publisher
+    Given this tenant has a configured Mock adapter
     When the operator submits the product form for "host_option" declaring format option "homepage_mrec" under the seller's own host
     Then the refusal names the seller's own host as the format option's publisher
     And no product "host_option" is stored

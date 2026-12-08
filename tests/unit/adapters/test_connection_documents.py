@@ -10,48 +10,6 @@ from src.core.exceptions import AdCPConfigurationError
 pytestmark = pytest.mark.unit
 
 
-_DOCUMENTS = (
-    (
-        "google_ad_manager",
-        {
-            "network_code": "123456",
-            "auth_method": "service_account",
-            "encrypted_refresh_token": "stored-oauth",
-            "encrypted_service_account_json": "stored-service",
-            "trafficker_id": "456",
-            "order_name_template": "{po_number}",
-            "line_item_name_template": "{package_name}",
-            "network_time_zone": "Europe/Zagreb",
-            "axe_include_key": "include",
-            "axe_exclude_key": "exclude",
-            "axe_macro_key": "macro",
-            "custom_targeting_keys": {"segment": "123"},
-            "applied_team_ids": ("789",),
-            "custom_targeting_value_ids": {"123": {"sports": "456"}},
-        },
-    ),
-    ("mock", {"test_behavior": {"latency_ms": 12}, "delivery_simulation": {"enabled": True}}),
-    (
-        "kevel",
-        {"network_id": 123, "api_key": "stored-kevel-key", "userdb_enabled": True, "frequency_capping_enabled": True},
-    ),
-    ("triton", {"base_url": "https://tap.example.test/v1", "auth_token": "stored-triton-key"}),
-    ("broadstreet", {"network_id": "network-123", "api_key": "stored-broadstreet-token"}),
-)
-
-
-@pytest.mark.parametrize(("adapter_key", "values"), _DOCUMENTS)
-def test_registered_connection_document_roundtrips_without_legacy_values(adapter_key, values):
-    schema = get_adapter_class(adapter_key).connection_config_class
-    original = schema(**values)
-    document = original.model_dump(mode="json")
-    canonical, restored = decode_connection_config(adapter_key, document, {})
-    assert canonical == adapter_key
-    assert type(restored) is schema
-    assert restored == original
-    assert restored.model_dump(mode="json") == document
-
-
 @pytest.mark.parametrize("legacy_network", (None, "legacy-network"))
 def test_legacy_presence_is_authoritative_even_when_value_is_null(legacy_network):
     key, config = decode_connection_config(

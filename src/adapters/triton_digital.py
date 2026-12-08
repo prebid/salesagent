@@ -23,10 +23,9 @@ from src.adapters.utils.pricing import resolve_package_rate
 from src.adapters.vendor_http import VendorHttpClient, require_vendor
 from src.core.adapter_types import ConnectionConfig, NoProductConfig
 from src.core.adapter_types import Placement as AdapterPlacement
-from src.core.errors.details import CapabilityRefusalDetails, EntityRefDetails
+from src.core.errors.details import EntityRefDetails
 from src.core.exceptions import (
     AdCPAdapterError,
-    AdCPCapabilityNotSupportedError,
     AdCPPackageNotFoundError,
 )
 from src.core.schemas import *
@@ -194,6 +193,7 @@ class TritonDigital(LegacyAdServerAdapter[NoProductConfig]):
         creatives_by_package: CreativesByPackage | None = None,
     ) -> AdapterCreateResult:
         """Creates a new Campaign and Flights in the Triton TAP API."""
+        self._validate_package_targeting(packages)
         # Log operation
         self.audit_logger.log_operation(
             operation="create_media_buy",
@@ -207,19 +207,6 @@ class TritonDigital(LegacyAdServerAdapter[NoProductConfig]):
         self.log(
             f"TritonDigital.create_media_buy for principal '{self.principal.name}' (Triton advertiser ID: {self.advertiser_id})",
         )
-
-        # Validate targeting from MediaPackage objects (targeting_overlay is populated from request)
-        unsupported_features = []
-        for package in packages:
-            if package.targeting_overlay:
-                features = self._validate_targeting(package.targeting_overlay)
-                if features:
-                    unsupported_features.extend(features)
-
-        if unsupported_features:
-            error_msg = f"Unsupported targeting features for Triton Digital: {'; '.join(unsupported_features)}"
-            self.log(f"[red]Error: {error_msg}[/red]")
-            raise AdCPCapabilityNotSupportedError(details=CapabilityRefusalDetails(rejected_value=unsupported_features))
 
         # Generate a media buy ID
         media_buy_id = (

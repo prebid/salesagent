@@ -40,10 +40,12 @@ class PlatformMappingModel(BaseModel):
     google_ad_manager: dict[str, Any] | None = None
     kevel: dict[str, Any] | None = None
     mock: dict[str, Any] | None = None
+    broadstreet: dict[str, Any] | None = None
+    triton: dict[str, Any] | None = None
 
     @model_validator(mode="after")
     def at_least_one_platform(self):
-        if not any([self.google_ad_manager, self.kevel, self.mock]):
+        if not any(getattr(self, name) for name in type(self).model_fields):
             raise ValueError("At least one platform mapping is required")
         return self
 

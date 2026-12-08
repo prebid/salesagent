@@ -9,7 +9,7 @@ from hashlib import sha256
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Never, Self, TypeVar
 
 if TYPE_CHECKING:
-    from src.core.schemas import Snapshot, Targeting
+    from src.core.schemas import AnyTargeting, Snapshot, Targeting
 
 from adcp.types import BrandReference
 
@@ -622,6 +622,21 @@ class AdServerAdapter[ProductConfigT: ProductConfig](ABC):
         """
         return TargetingCapabilities(geo_countries=True)
 
+    def _validate_targeting(self, targeting_overlay: AnyTargeting) -> list[str]:
+        """Return any constraints the adapter cannot apply to this overlay."""
+        return []
+
+    def _validate_package_targeting(self, packages: Sequence[MediaPackage]) -> None:
+        """Use each adapter's existing checks before either planning or booking."""
+        unsupported = [
+            feature
+            for package in packages
+            if package.targeting_overlay
+            for feature in self._validate_targeting(package.targeting_overlay)
+        ]
+        if unsupported:
+            raise AdCPCapabilityNotSupportedError(details=CapabilityRefusalDetails(rejected_value=unsupported))
+
     def validate_media_buy_request(
         self,
         request: AdapterCreateRequest,
@@ -659,6 +674,7 @@ class AdServerAdapter[ProductConfigT: ProductConfig](ABC):
         Returns:
             One problem per violation. Empty list means validation passed.
         """
+        self._validate_package_targeting(packages)
         problems: list[ErrorProblem] = []
         supported = self.get_supported_pricing_models()
 
