@@ -36,8 +36,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _TENANT_CREATION_PATHS = (
     "src/admin/blueprints/public.py",
     "src/admin/tenant_management_api.py",
-    "scripts/setup/setup_tenant.py",
-    "scripts/setup/init_database.py",
+    "src/services/tenant_provisioning.py",
 )
 
 #: Where the harness builds the tenant every in-process scenario runs against.
@@ -91,6 +90,28 @@ def _models_constructed_in(relative_path: str) -> set[str]:
     """
     tree = ast.parse((_REPO_ROOT / relative_path).read_text(encoding="utf-8"), filename=relative_path)
     called = called_function_names(tree)
+    # Creation routes now delegate row construction to the provisioning service.
+    # Follow the builders they actually call, including local helper calls, rather
+    # than treating an import as constructing every optional catalogue row.
+    service = "src.services.tenant_provisioning"
+    builder_tree = ast.parse((_REPO_ROOT / "src/services/tenant_provisioning.py").read_text(encoding="utf-8"))
+    builders = {node.name: node for node in builder_tree.body if isinstance(node, ast.FunctionDef)}
+    pending = {
+        alias.name
+        for node in tree.body
+        if isinstance(node, ast.ImportFrom) and node.module == service
+        for alias in node.names
+        if (alias.asname or alias.name) in called
+    }
+    visited: set[str] = set()
+    while pending:
+        name = pending.pop()
+        if name in visited or name not in builders:
+            continue
+        visited.add(name)
+        nested_calls = called_function_names(builders[name])
+        called.update(nested_calls)
+        pending.update(nested_calls - visited)
     return {name.removesuffix("Factory") for name in called if name.removesuffix("Factory") in _ORM_MODELS}
 
 

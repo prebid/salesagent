@@ -27,16 +27,20 @@ saved reached the policy prompt (``ProductMixin.set_policy_blocked_if_prompt_nam
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+import re
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from pytest_bdd import given, parsers, then, when
 
-from tests.bdd.steps._outcome_helpers import assert_wire_rejection, wire_product_ids
+from tests.bdd.steps._outcome_helpers import wire_field, wire_product_ids
 from tests.bdd.steps.domain.uc_get_products_inventory import given_tenant
+from tests.bdd.steps.generic._brand_param import parse_brand_gherkin_param
 from tests.bdd.steps.generic._dispatch import dispatch_request
 from tests.bdd.steps.generic._table import rows as table_rows
-from tests.factories import AdvertisingPolicyFactory, PricingOptionFactory, ProductFactory
+from tests.factories import AdvertisingPolicyFactory, PrincipalFactory
+from tests.factories.product import priced_product
+from tests.factories.request import OMIT, REFINE_ENTRY, GetProductsRequestFactory
 from tests.helpers.pinned_schema import recovery_by_code
 from tests.helpers.settings_injection import KEYLESS_AI_CONFIG
 
@@ -50,17 +54,24 @@ _CATALOG: tuple[tuple[str, str], ...] = (
 
 _BRIEF = "video campaign for a sports launch"
 _RANKING_PROMPT = "Prefer video inventory"
+_REQUEST_BRAND = "uc001_request_brand"
 
 
-def _add_catalog_product(ctx: dict, product_id: str, name: str, **columns: Any) -> None:
+def _add_catalog_product(
+    ctx: dict,
+    product_id: str,
+    name: str,
+    *,
+    pricing_options: Iterable[Mapping[str, Any]] = ({},),
+    **columns: Any,
+) -> None:
     """Create a priced product (pricing so it survives conversion) at the end of the catalog."""
     catalog: list[str] = ctx.setdefault("catalog", [])
     assert not catalog or product_id > catalog[-1], (
         f"{product_id!r} does not sort after {catalog[-1]!r}; ProductRepository.list_all orders by "
         "product_id, so a product added 'after it in catalog order' must sort after it"
     )
-    product = ProductFactory(tenant=ctx["tenant"], product_id=product_id, name=name, **columns)
-    PricingOptionFactory(product=product)
+    priced_product(ctx["tenant"], product_id=product_id, name=name, pricing_options=pricing_options, **columns)
     catalog.append(product_id)
 
 
@@ -143,6 +154,45 @@ def given_tenant_with_a_product(ctx: dict) -> None:
     """The discovery tenant and principal, and one priced product: the scenarios' "a product"."""
     given_tenant(ctx)
     _add_catalog_product(ctx, *_CATALOG[0])
+
+
+@given(parsers.parse('the tenant brand_manifest_policy is "{policy}"'))
+def given_brand_policy(ctx: dict, policy: str) -> None:
+    """Configure the real seller policy that the resolver and product tool read."""
+    assert policy in {"public", "require_auth", "require_brand"}, policy
+    ctx["env"].configure_tenant_field("brand_manifest_policy", policy)
+
+
+@given(parsers.parse("the request includes brand {brand}"))
+def given_discovery_brand(ctx: dict, brand: str) -> None:
+    """Remember the brand the buyer will actually send."""
+    ctx[_REQUEST_BRAND] = parse_brand_gherkin_param(brand)
+
+
+@given("the request does NOT include a brand field")
+def given_discovery_without_brand(ctx: dict) -> None:
+    """Omit brand even though the request factory's baseline provides one."""
+    ctx[_REQUEST_BRAND] = OMIT
+
+
+@given("the catalog also contains a product restricted to an authenticated buyer")
+def given_restricted_catalog_product(ctx: dict) -> None:
+    """A priced private product makes anonymous visibility and pricing non-vacuous."""
+    buyer = PrincipalFactory(tenant=ctx["tenant"])
+    product_id, name = _CATALOG[1]
+    _add_catalog_product(ctx, product_id, name, allowed_principal_ids=[buyer.principal_id])
+    ctx["restricted_product_ids"] = [product_id]
+
+
+@given("the catalog also contains a product with only CPA pricing")
+def given_cpa_catalog_product(ctx: dict) -> None:
+    """CPA requires a price, so a CPA-only offer cannot appear in anonymous discovery."""
+    _add_catalog_product(
+        ctx,
+        "prod_c_action",
+        "Action Campaign",
+        pricing_options=[{"pricing_model": "cpa", "parameters": {"event_type": "qualify_lead"}}],
+    )
 
 
 @given(parsers.re(r"the tenant has advertising_policy (?P<state>enabled|disabled)"))
@@ -275,19 +325,66 @@ def given_product_declaring_a_channel(ctx: dict, product_id: str, channel: str) 
 # ── When steps ──────────────────────────────────────────────────────
 
 
+@when("the Buyer Agent sends a valid get_products request")
+def when_get_products_valid_request(ctx: dict) -> None:
+    """Dispatch a valid brief request with exactly the brand presence the Given names."""
+    brand = ctx.get(_REQUEST_BRAND, OMIT)
+    request = GetProductsRequestFactory.payload(brief=ctx["env"].scripted_brief(_BRIEF), brand=brand)
+    if brand is OMIT:
+        assert "brand" not in request, request
+    else:
+        assert request["brand"] == brand, request
+    dispatch_request(ctx, **request)
+
+
 @when("the system applies AI ranking")
 @when("the Buyer Agent sends a get_products request with a brief")
+@when("the Buyer Agent sends a get_products request with a brief and no buying_mode")
 @when("the Buyer Agent sends a get_products request with a non-compliant brief")
 @when("the Buyer Agent sends a get_products request with any brief content")
 @when("the Buyer Agent sends a get_products request with a compliant brief")
 def when_get_products_with_brief(ctx: dict) -> None:
-    """Dispatch get_products with a brief through the current transport.
+    """Dispatch get_products with a brief, and no ``buying_mode``, through the current transport.
 
     One brief for every wording: whether it is "non-compliant" or "compliant" is the
     scripted policy model's verdict (a Given), not a property of the text. It carries the
     env's nonce (``scripted_brief``), which is what the scripted verdict answers to over e2e.
+
+    No wording sends a mode, so the absence is checked on the request sent: the factory
+    baseline defaults ``buying_mode`` to "brief", and a request built from it would grade
+    brief mode where inv-079 grades the mode-less default.
     """
-    dispatch_request(ctx, brief=ctx["env"].scripted_brief(_BRIEF))
+    request = {"brief": ctx["env"].scripted_brief(_BRIEF)}
+    assert "buying_mode" not in request, f"a brief-only request must send no buying_mode: {request!r}"
+    dispatch_request(ctx, **request)
+
+
+@when(parsers.parse("the Buyer Agent sends a get_products request in {buying_mode} buying mode"))
+def when_get_products_in_buying_mode(ctx: dict, buying_mode: str) -> None:
+    """Dispatch get_products in the named buying mode through the current transport."""
+    request = _BUYING_MODE_PAYLOADS[f"{buying_mode}_mode"].copy()
+    if buying_mode == "brief":
+        request["brief"] = ctx["env"].scripted_brief(_BRIEF)
+    dispatch_request(ctx, **request)
+
+
+# ── Catalog-driven discovery (#2710 item 8) ─────────────────────────
+#
+# This seller does not match catalogs (#2710 D3). get_products.mdx at the pinned 3.2.7
+# allows that: catalog_applied is "Absent or `false` if no catalog was provided or the
+# seller does not support catalog matching". Ungraded by any storyboard.
+
+
+@when("the Buyer Agent sends a get_products request with:")
+def when_get_products_with_table(ctx: dict, datatable: list) -> None:
+    """Dispatch get_products with the field/value rows of the step's data table.
+
+    Rows go through the shared table parser (``strict=True``, so a malformed row fails)
+    and each value through the shared cell parser: JSON when it parses, the text otherwise.
+    """
+    table = table_rows(datatable)
+    assert table and set(table[0]) == {"field", "value"}, f"expected a field/value table, got {datatable[0]}"
+    dispatch_request(ctx, **{row["field"].strip(): parse_brand_gherkin_param(row["value"].strip()) for row in table})
 
 
 @when(parsers.parse("the Buyer Agent sends a get_products request with channels filter {partition}"))
@@ -308,17 +405,23 @@ def when_get_products_with_channels_filter(ctx: dict, partition: str) -> None:
 # ── Then steps ──────────────────────────────────────────────────────
 
 
+@then(parsers.parse("the discovery result should be {outcome}"))
 @then(parsers.parse("the filter result should be {outcome}"))
 def then_filter_result(ctx: dict, outcome: str) -> None:
     """products[] is exactly the products the row names, or the request is refused as it says.
 
     ``products a, b`` and ``no products`` read products[], whose order is not graded;
-    ``error CODE naming FIELD`` reads the error envelope, with the recovery the pinned
-    error-code enum gives CODE.
+    ``error CODE`` with optional ``naming FIELD`` grades the wire code and pinned recovery,
+    the field when named, and a corrective suggestion for access-policy refusals.
     """
     if outcome.startswith("error "):
-        code, field = outcome.removeprefix("error ").split(" naming ")
-        assert_wire_rejection(ctx, code, recovery=recovery_by_code()[code], field=field)
+        code, _, field = outcome.removeprefix("error ").partition(" naming ")
+        ctx["result"].assert_wire_error(
+            code,
+            recovery=recovery_by_code()[code],
+            field=field or None,
+            require_suggestion=code in {"AUTH_MISSING", "PERMISSION_DENIED"},
+        )
     else:
         assert outcome == "no products" or outcome.startswith("products "), f"no grading for {outcome!r}"
         expected = [] if outcome == "no products" else outcome.removeprefix("products ").split(", ")
@@ -350,10 +453,25 @@ def then_products_sorted_by_score(ctx: dict) -> None:
     assert actual == expected, f"Expected products[] sorted by score {expected}, got {actual}"
 
 
+@then("every product should have pricing options without price values")
+def then_anonymous_pricing_suppressed(ctx: dict) -> None:
+    """A nonempty public result retains option metadata and exposes no price values."""
+    assert [product["pricing_options"] for product in wire_field(ctx, "products")] == [
+        [{"pricing_option_id": "cpm_usd_fixed", "pricing_model": "cpm", "currency": "USD", "max_bid": False}]
+    ]
+
+
+@then("no products with allowed_principal_ids restrictions should be visible")
+def then_anonymous_products_unrestricted(ctx: dict) -> None:
+    """None of the deliberately seeded private products reaches the anonymous buyer."""
+    assert set(wire_product_ids(ctx)).isdisjoint(ctx["restricted_product_ids"])
+
+
+@then("the request should proceed to product discovery")
 @then("products should be returned unranked with no threshold applied")
 @then("the request should proceed to product discovery without policy check")
-@then("the request should proceed (fail-open behavior)")
 @then("the request should proceed with full product catalog")
+@then("the products should be the catalog, unfiltered by the buyer's catalog")
 def then_full_catalog_in_catalog_order(ctx: dict) -> None:
     """products[] is the whole catalog, in catalog order: nothing ranked, filtered or blocked."""
     expected = ctx["catalog"]
@@ -361,20 +479,173 @@ def then_full_catalog_in_catalog_order(ctx: dict) -> None:
     assert actual == expected, f"Expected the catalog {expected} in catalog order, got {actual}"
 
 
+# ── BR-RULE-084: a catalog needs a brand ────────────────────────────
+#
+# ``dependencies: {"catalog": ["brand"]}`` in media-buy/get-products-request.json at the
+# pinned 3.2.7, enforced by ``GetProductsRequest._SCHEMA_DEPENDENCIES``. The seller does no
+# catalog matching, so a catalog with its brand is simply accepted. Graded by the shared
+# outcome Thens (``the request should proceed normally``, ``the result should be``).
+
+_CATALOG_REF = {"type": "product", "catalog_id": "gmc-primary"}
+_BRAND_REF = {"domain": "acme.com"}
+
+#: The catalog and brand each partition sends, each payload written once.
+_CATALOG_BRAND_PARTITIONS: dict[str, dict[str, Any]] = {
+    "catalog_with_brand": {"catalog": _CATALOG_REF, "brand": _BRAND_REF},
+    "catalog_with_full_brand_ref": {"catalog": _CATALOG_REF, "brand": {**_BRAND_REF, "brand_id": "acme_outdoor"}},
+    "catalog_without_brand": {"catalog": _CATALOG_REF},
+    "no_catalog_with_brand": {"brand": _BRAND_REF},
+    "no_catalog_no_brand": {},
+}
+
+#: The invariant scenarios' wordings, onto the partition each sends.
+_CATALOG_BRAND_INVARIANTS = {
+    "with catalog and brand": "catalog_with_brand",
+    "with catalog but no brand": "catalog_without_brand",
+    "without catalog": "no_catalog_no_brand",
+}
+
+#: The boundary outline's labels, onto the partition each sends (the pattern of
+#: ``generic/when_request.py``'s boundary steps). The step claims exactly these labels of
+#: the ``at boundary <boundary_point>`` sentence other UC-001 outlines share, so a label
+#: it does not own is reported by pytest-bdd as a missing step, not raised as a KeyError.
+_CATALOG_BRAND_BOUNDARIES = {
+    "catalog present + brand present (both provided)": "catalog_with_brand",
+    "catalog absent + brand absent (neither provided)": "no_catalog_no_brand",
+    "catalog absent + brand present (brand alone)": "no_catalog_with_brand",
+    "catalog present + brand absent (dependency violation)": "catalog_without_brand",
+    "catalog present + brand with domain only (minimal brand-ref)": "catalog_with_brand",
+    "catalog present + brand with domain and brand_id (full brand-ref)": "catalog_with_full_brand_ref",
+}
+
+
+def _one_of(labels: Iterable[str]) -> str:
+    """A regex alternation matching exactly *labels*, generated so it cannot drift from them."""
+    return "|".join(re.escape(label) for label in labels)
+
+
+def _send_catalog_brand(ctx: dict, partition: str) -> None:
+    """Dispatch get_products with a brief and the catalog and brand *partition* names."""
+    dispatch_request(ctx, brief=ctx["env"].scripted_brief(_BRIEF), **_CATALOG_BRAND_PARTITIONS[partition])
+
+
+@when(parsers.re(rf"the Buyer Agent sends a get_products request (?P<wording>{_one_of(_CATALOG_BRAND_INVARIANTS)})"))
+def when_get_products_catalog_brand_invariant(ctx: dict, wording: str) -> None:
+    """The BR-RULE-084 invariant scenarios."""
+    _send_catalog_brand(ctx, _CATALOG_BRAND_INVARIANTS[wording])
+
+
+@when(
+    parsers.re(
+        rf"the Buyer Agent sends a get_products request with (?P<partition>{_one_of(_CATALOG_BRAND_PARTITIONS)})"
+        r" field combination"
+    )
+)
+def when_get_products_catalog_brand_partition(ctx: dict, partition: str) -> None:
+    """The catalog/brand partition outline: the row names its partition."""
+    _send_catalog_brand(ctx, partition)
+
+
+@when(
+    parsers.re(
+        rf"the Buyer Agent sends a get_products request at boundary (?P<boundary_point>{_one_of(_CATALOG_BRAND_BOUNDARIES)})"
+    )
+)
+def when_get_products_catalog_brand_boundary(ctx: dict, boundary_point: str) -> None:
+    """The catalog/brand boundary outline: each label maps onto a partition."""
+    _send_catalog_brand(ctx, _CATALOG_BRAND_BOUNDARIES[boundary_point])
+
+
 # ── BR-RULE-079: buying_mode ────────────────────────────────────────
 #
 # get-products-request.json at the pinned 3.2.7 types ``buying_mode`` as the enum brief /
 # wholesale / refine. A request without it keeps the pre-v3 default to brief (#2710 D1).
-# Every row also sends a brand, the search criterion the seller's own check wants when a
-# mode sends no brief.
+# Each token owns its complete request, including deliberate omissions of brand or brief.
 
-#: The fields each row sends besides the brand, by the wording of its When.
-_BUYING_MODE_ROWS: dict[str, dict[str, Any]] = {
-    "buying_mode=auction, brief present": {"buying_mode": "auction", "brief": _BRIEF},
+_BRAND = {"brand": _BRAND_REF}
+
+
+#: Whole request payloads, declared once per partition token. An absent key stays absent;
+#: None is an explicit JSON null on every transport.
+_BUYING_MODE_PAYLOADS: dict[str, dict[str, Any]] = {
+    "brief_mode": {**_BRAND, "buying_mode": "brief", "brief": _BRIEF},
+    "wholesale_mode": {**_BRAND, "buying_mode": "wholesale"},
+    "refine_mode": {**_BRAND, "buying_mode": "refine", "refine": [REFINE_ENTRY]},
+    "refine_mode_without_search_criterion": {"buying_mode": "refine", "refine": [REFINE_ENTRY]},
+    "pre_v3_default": {**_BRAND, "brief": _BRIEF},
+    "pre_v3_default_with_refine": {**_BRAND, "refine": [REFINE_ENTRY]},
+    "unknown_value": {**_BRAND, "buying_mode": "auction", "brief": _BRIEF},
+    "brief_mode_missing_brief": {**_BRAND, "buying_mode": "brief"},
+    "brief_mode_with_refine": {**_BRAND, "buying_mode": "brief", "brief": _BRIEF, "refine": [REFINE_ENTRY]},
+    "wholesale_with_brief": {**_BRAND, "buying_mode": "wholesale", "brief": _BRIEF},
+    "wholesale_with_null_brief": {**_BRAND, "buying_mode": "wholesale", "brief": None},
+    "wholesale_with_refine": {**_BRAND, "buying_mode": "wholesale", "refine": [REFINE_ENTRY]},
+    "refine_mode_missing_refine": {**_BRAND, "buying_mode": "refine"},
+    "refine_mode_with_brief_missing_refine": {**_BRAND, "buying_mode": "refine", "brief": _BRIEF},
+    "brief_mode_with_feed_version": {
+        **_BRAND,
+        "buying_mode": "brief",
+        "brief": _BRIEF,
+        "if_wholesale_feed_version": "feed-v1",
+    },
+    "refine_mode_empty_refine": {**_BRAND, "buying_mode": "refine", "refine": []},
+    "refine_mode_with_brief": {**_BRAND, "buying_mode": "refine", "brief": _BRIEF, "refine": [REFINE_ENTRY]},
+    "brief_mode_with_pricing_version": {
+        **_BRAND,
+        "buying_mode": "brief",
+        "brief": _BRIEF,
+        "if_pricing_version": "pricing-v1",
+    },
+    "pre_v3_default_with_feed_version": {**_BRAND, "if_wholesale_feed_version": "feed-v1"},
+    "wholesale_with_brief_and_catalog_without_brand": {
+        "buying_mode": "wholesale",
+        "brief": _BRIEF,
+        "catalog": _CATALOG_REF,
+    },
+    "brief_without_brief_with_catalog_without_brand": {"buying_mode": "brief", "catalog": _CATALOG_REF},
 }
 
 
-@when(parsers.re(r"the Buyer Agent sends a get_products request with (?P<row>buying_mode=.+)$"))
+#: Ext-d and boundary wordings mapped to the token of the exact request they send.
+_BUYING_MODE_ROWS: dict[str, str] = {
+    "buying_mode='refine' without brief, brand or filters": "refine_mode_without_search_criterion",
+    "buying_mode=brief, no brief field": "brief_mode_missing_brief",
+    "buying_mode=wholesale, brief present": "wholesale_with_brief",
+    "buying_mode=wholesale, brief null": "wholesale_with_null_brief",
+    "buying_mode=wholesale, refine present": "wholesale_with_refine",
+    "buying_mode=refine, brief present, no refine array": "refine_mode_with_brief_missing_refine",
+    "buying_mode=brief, brief present, if_wholesale_feed_version present": "brief_mode_with_feed_version",
+    "buying_mode=refine, no refine array": "refine_mode_missing_refine",
+    "buying_mode=refine, brief present, refine present": "refine_mode_with_brief",
+    "buying_mode=brief, brief present, refine present": "brief_mode_with_refine",
+    "buying_mode='brief' with brief present (valid brief mode)": "brief_mode",
+    "buying_mode='wholesale' with no brief, no refine (valid wholesale mode)": "wholesale_mode",
+    "buying_mode='refine' with refine=[1 entry] (valid refine mode, minItems boundary)": "refine_mode",
+    "buying_mode absent, pre-v3 client (defaulted to brief)": "pre_v3_default",
+    "buying_mode='auction' (unknown enum value)": "unknown_value",
+    "buying_mode='brief', brief absent (required companion missing)": "brief_mode_missing_brief",
+    "buying_mode='brief', refine present (prohibited companion present)": "brief_mode_with_refine",
+    "buying_mode='wholesale', brief present (prohibited companion present)": "wholesale_with_brief",
+    "buying_mode='wholesale', refine present (prohibited companion present)": "wholesale_with_refine",
+    "buying_mode='refine', refine absent (required companion missing)": "refine_mode_missing_refine",
+    "buying_mode='refine', refine=[] (minItems:1 boundary violation)": "refine_mode_empty_refine",
+    "buying_mode='refine', brief present (prohibited companion present)": "refine_mode_with_brief",
+    "buying_mode=brief, brief present, if_pricing_version present": "brief_mode_with_pricing_version",
+    "buying_mode absent, refine present": "pre_v3_default_with_refine",
+    "buying_mode absent, if_wholesale_feed_version present": "pre_v3_default_with_feed_version",
+    "buying_mode=wholesale, brief present, catalog present, no brand": "wholesale_with_brief_and_catalog_without_brand",
+    "buying_mode=brief, no brief field, catalog present, no brand": "brief_without_brief_with_catalog_without_brand",
+}
+
+
+_PARTITION_WORDING = "buying_mode configuration "
+
+
+@when(parsers.re(r"the Buyer Agent sends a get_products request (?:with |at boundary )(?P<row>buying_mode.+)$"))
 def when_get_products_buying_mode(ctx: dict, row: str) -> None:
-    """Dispatch get_products with a brand and the mode and companions the row names."""
-    dispatch_request(ctx, brand={"domain": "acme.com"}, **_BUYING_MODE_ROWS[row])
+    """Dispatch exactly the payload named by the partition, boundary or companion row."""
+    token = row.removeprefix(_PARTITION_WORDING) if row.startswith(_PARTITION_WORDING) else _BUYING_MODE_ROWS[row]
+    request = _BUYING_MODE_PAYLOADS[token]
+    if token == "refine_mode_without_search_criterion":
+        assert not {"brief", "brand", "filters"} & request.keys(), request
+    dispatch_request(ctx, **request)

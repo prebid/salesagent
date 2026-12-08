@@ -6,29 +6,30 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from flask import Blueprint, jsonify, render_template
+from google.auth.exceptions import RefreshError
 from googleads import ad_manager, oauth2
 from sqlalchemy import select
 
-from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS
+from src.adapters.gam.client import GAMCallFailed, accessible_networks, current_network, current_network_user
 from src.adapters.gam_inventory_discovery import GAMInventoryDiscovery
 from src.adapters.gam_reporting_service import GAMReportingService
 from src.admin.form_validation import json_object_body, parse_json_field
-from src.admin.gam_utils import GAMOAuthNotConfigured
+from src.admin.gam_utils import GAMOAuthNotConfigured, InvalidGAMRefreshToken
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
-from src.core.database.models import AdapterConfig, GAMLineItem, GAMOrder, Tenant, UserRole
+from src.core.database.models import AdapterConfig, GAMLineItem, GAMOrder, Tenant, UserRole, usable_client_email
 from src.core.database.repositories.adapter_config import AdapterConfigRepository, read_adapter_config
 from src.core.database.repositories.sync_job import SyncJobRepository
+from src.core.exceptions import AdCPSalesAgentError
 from src.core.operator_errors import (
     ConnectionTestFailed,
     FormIssue,
     InvalidFormInput,
     StateConflict,
     TenantNotFound,
-    safe_error_message,
 )
 
 logger = logging.getLogger(__name__)
@@ -98,6 +99,14 @@ def _presented_or_stored_refresh_token(tenant_id: str, presented: object) -> str
     return config.gam_refresh_token or ""
 
 
+def _refresh_or_refuse(oauth2_client: oauth2.GoogleRefreshTokenClient) -> None:
+    """Exchange the refresh token for an access token; Google refusing it is the operator's to fix."""
+    try:
+        oauth2_client.Refresh()
+    except RefreshError as e:
+        raise InvalidGAMRefreshToken("Google refused the GAM refresh token") from e
+
+
 def validate_gam_network_response(network) -> tuple[bool, str | None]:
     """Validate GAM network response structure."""
     if not network:
@@ -112,27 +121,28 @@ def validate_gam_network_response(network) -> tuple[bool, str | None]:
     return True, None
 
 
-def validate_gam_user_response(user) -> tuple[bool, str | None]:
-    """Validate GAM user response structure."""
-    if not user:
-        return False, "User response is None"
+def _service_account_key_issue(key_data: object) -> str | None:
+    """What is wrong with a parsed service-account key document, or ``None`` when it can be stored.
 
-    # Check required fields
-    if "id" not in user:
-        return False, "Missing required field: id"
-
-    return True, None
-
-
-def safe_get(obj, key, default=None):
-    """Get value from dict or zeep SOAP object.
-
-    GAM API returns zeep objects which support bracket notation (obj["key"])
-    but not .get() method. This helper handles both dict and zeep objects.
+    Its ``client_email`` becomes ``gam_service_account_email`` (the ``AdapterConfig`` setter),
+    which ``tenant_status`` needs, so an empty or null one is refused rather than stored.
     """
-    if hasattr(obj, "get"):
-        return obj.get(key, default)
-    return getattr(obj, key, default)
+    if not isinstance(key_data, dict):
+        return "Service account JSON must be a JSON object"
+    required_fields = ["type", "project_id", "private_key_id", "private_key", "client_email"]
+    missing_fields = [field for field in required_fields if field not in key_data]
+    if missing_fields:
+        return f"Service account JSON missing required fields: {', '.join(missing_fields)}"
+    if key_data.get("type") != "service_account":
+        return "Service account JSON must be of type 'service_account'"
+    client_email = usable_client_email(key_data)
+    if not client_email:
+        return "Service account JSON client_email must not be empty"
+    if len(client_email) > 255:
+        # gam_service_account_email is String(255); refuse here with a 400 rather than let the
+        # setter store it and the commit fail with a 500.
+        return "Service account JSON client_email is too long"
+    return None
 
 
 def validate_gam_config(data: dict) -> None:
@@ -169,19 +179,8 @@ def validate_gam_config(data: dict) -> None:
                 import json
 
                 key_data = json.loads(service_account_json)
-                required_fields = ["type", "project_id", "private_key_id", "private_key", "client_email"]
-                missing_fields = [field for field in required_fields if field not in key_data]
-                if missing_fields:
-                    errors.append(
-                        FormIssue(
-                            "service_account_json",
-                            f"Service account JSON missing required fields: {', '.join(missing_fields)}",
-                        )
-                    )
-                elif key_data.get("type") != "service_account":
-                    errors.append(
-                        FormIssue("service_account_json", "Service account JSON must be of type 'service_account'")
-                    )
+                if issue := _service_account_key_issue(key_data):
+                    errors.append(FormIssue("service_account_json", issue))
             except json.JSONDecodeError:
                 errors.append(FormIssue("service_account_json", "Invalid JSON format in service account JSON"))
 
@@ -228,7 +227,7 @@ def detect_gam_network(tenant_id):
     )
 
     # Test if credentials are valid
-    oauth2_client.Refresh()
+    _refresh_or_refuse(oauth2_client)
 
     # Create GAM client
     client = ad_manager.AdManagerClient(oauth2_client, "AdCP-Sales-Agent")
@@ -237,118 +236,83 @@ def detect_gam_network(tenant_id):
     # get trafficker ID and network currency for that network
     if network_code_provided:
         client.network_code = network_code_provided
-        user_service = client.GetService("UserService")
-        current_user = user_service.getCurrentUser()
-
-        trafficker_id = None
-        if current_user:
-            is_valid, error_msg = validate_gam_user_response(current_user)
-            if is_valid:
-                trafficker_id = str(current_user["id"])
-            else:
-                logger.warning(f"Invalid user response: {error_msg}")
-
-        # Also get network info for currency and timezone
-        network_service = client.GetService("NetworkService")
-        current_network = network_service.getCurrentNetwork()
-        currency_code = safe_get(current_network, "currencyCode", "USD") if current_network else "USD"
-        secondary_currencies = safe_get(current_network, "secondaryCurrencyCodes") or [] if current_network else []
-        timezone = safe_get(current_network, "timeZone") if current_network else None
-
+        user = current_network_user(client)
+        network = current_network(client)
         return jsonify(
             {
                 "success": True,
                 "network_code": network_code_provided,
-                "trafficker_id": trafficker_id,
-                "currency_code": currency_code,
-                "secondary_currencies": secondary_currencies,
-                "timezone": timezone,
+                "trafficker_id": str(user.id),
+                "currency_code": network["currencyCode"],
+                "secondary_currencies": network["secondaryCurrencyCodes"],
+                "timezone": network["timeZone"],
             }
         )
 
-    # Get network service and retrieve network info
-    network_service = client.GetService("NetworkService")
-
-    # Try getAllNetworks first (doesn't require network_code)
-    try:
-        all_networks = network_service.getAllNetworks()
-        logger.info(f"getAllNetworks() returned: {all_networks}")
-        if all_networks and len(all_networks) > 0:
-            # Validate all networks
-            validated_networks = []
-            for network in all_networks:
-                is_valid, error_msg = validate_gam_network_response(network)
-                if is_valid:
-                    validated_networks.append(
-                        {
-                            "network_code": str(network["networkCode"]),
-                            "network_name": network["displayName"],
-                            "network_id": str(network["id"]),
-                            "currency_code": safe_get(network, "currencyCode", "USD"),
-                            "secondary_currencies": safe_get(network, "secondaryCurrencyCodes") or [],
-                            "timezone": safe_get(network, "timeZone"),
-                        }
-                    )
-                else:
-                    logger.warning(f"Invalid network in list: {error_msg}")
-
-            if not validated_networks:
-                raise ConnectionTestFailed(
-                    f"GAM network detection for tenant {tenant_id}: no network validated",
-                    details=("No valid networks found in GAM account",),
-                )
-
-            # If multiple networks, return list for user to choose
-            if len(validated_networks) > 1:
-                return jsonify(
+    all_networks = accessible_networks(client, "oauth")
+    if all_networks:
+        # Validate all networks
+        validated_networks = []
+        for network in all_networks:
+            is_valid, error_msg = validate_gam_network_response(network)
+            if is_valid:
+                validated_networks.append(
                     {
-                        "success": True,
-                        "multiple_networks": True,
-                        "networks": validated_networks,
-                        "network_count": len(validated_networks),
+                        "network_code": str(network["networkCode"]),
+                        "network_name": network["displayName"],
+                        "network_id": str(network["id"]),
+                        "currency_code": network["currencyCode"],
+                        "secondary_currencies": network["secondaryCurrencyCodes"],
+                        "timezone": network["timeZone"],
                     }
                 )
+            else:
+                logger.warning(f"Invalid network in list: {error_msg}")
 
-            # Single network - auto-select and get trafficker ID
-            network = all_networks[0]
-            trafficker_id = None
-            try:
-                # Set the network code in the client so we can get user info
-                client.network_code = str(network["networkCode"])
-                user_service = client.GetService("UserService")
-                current_user = user_service.getCurrentUser()
+        if not validated_networks:
+            raise ConnectionTestFailed(
+                f"GAM network detection for tenant {tenant_id}: no network validated",
+                details=("No valid networks found in GAM account",),
+            )
 
-                if current_user:
-                    # Validate user response
-                    is_valid, error_msg = validate_gam_user_response(current_user)
-                    if is_valid:
-                        trafficker_id = str(current_user["id"])
-                        logger.info(f"Detected current user ID: {trafficker_id}")
-                    else:
-                        logger.warning(f"Invalid user response: {error_msg}")
-            except GAM_CALL_ERRORS:
-                # The trafficker id is optional here: the operator can enter it.
-                logger.warning("Could not get the current GAM user; trafficker id left unset", exc_info=True)
-
+        # If multiple networks, return list for user to choose
+        if len(validated_networks) > 1:
             return jsonify(
                 {
                     "success": True,
-                    "network_code": str(network["networkCode"]),
-                    "network_name": network["displayName"],
-                    "network_id": str(network["id"]),
-                    "network_count": 1,
-                    "trafficker_id": trafficker_id,
-                    "currency_code": safe_get(network, "currencyCode", "USD"),
-                    "secondary_currencies": safe_get(network, "secondaryCurrencyCodes") or [],
-                    "timezone": safe_get(network, "timeZone"),
+                    "multiple_networks": True,
+                    "networks": validated_networks,
+                    "network_count": len(validated_networks),
                 }
             )
-    except AttributeError as e:
-        # getAllNetworks might not be available in this GAM version
-        logger.info(f"getAllNetworks AttributeError: {e}")
-        pass
 
-    # If getAllNetworks didn't work, we can't get the network without a network_code
+        # Single network - auto-select and get trafficker ID
+        network = all_networks[0]
+        trafficker_id = None
+        try:
+            # Set the network code in the client so we can get user info
+            client.network_code = str(network["networkCode"])
+            trafficker_id = str(current_network_user(client).id)
+            logger.info(f"Detected current user ID: {trafficker_id}")
+        except GAMCallFailed:
+            # The trafficker id is optional here: the operator can enter it. The fault is logged.
+            logger.warning("Could not get the current GAM user; trafficker id left unset")
+
+        return jsonify(
+            {
+                "success": True,
+                "network_code": str(network["networkCode"]),
+                "network_name": network["displayName"],
+                "network_id": str(network["id"]),
+                "network_count": 1,
+                "trafficker_id": trafficker_id,
+                "currency_code": network["currencyCode"],
+                "secondary_currencies": network["secondaryCurrencyCodes"],
+                "timezone": network["timeZone"],
+            }
+        )
+
+    # getAllNetworks() answered no network, and without a network_code there is nothing else to ask for
     raise ConnectionTestFailed(
         f"GAM network detection for tenant {tenant_id}: getAllNetworks() returned nothing",
         details=(
@@ -685,22 +649,18 @@ def reset_stuck_sync(tenant_id):
     Marks any running inventory sync as failed and allows a new sync to start.
     Use this when a sync appears to be hanging or frozen.
     """
-    with get_db_session() as db_session:
-        from src.core.database.models import SyncJob
+    from src.core.database.repositories.uow import SyncJobUoW
+
+    with SyncJobUoW(tenant_id) as uow:
+        assert uow.sync_jobs is not None
 
         # Find running inventory sync
-        running_sync = db_session.scalars(
-            select(SyncJob).where(
-                SyncJob.tenant_id == tenant_id, SyncJob.status == "running", SyncJob.sync_type == "inventory"
-            )
-        ).first()
+        running_sync = uow.sync_jobs.find_running("inventory")
 
         if not running_sync:
             raise NoRunningSyncToReset(f"Stuck-sync reset for tenant {tenant_id}: no inventory sync is running")
 
-        running_sync.mark_failed("Manually reset by admin (sync appeared to be stuck)")
-
-        db_session.commit()
+        uow.sync_jobs.record_failure(running_sync.sync_id, "Manually reset by admin (sync appeared to be stuck)")
 
         logger.info(
             f"Admin reset stuck sync {running_sync.sync_id} for tenant {tenant_id} "
@@ -761,38 +721,6 @@ def get_service_account_email(tenant_id):
         return jsonify({"success": True, "service_account_email": None, "message": "No service account created"})
 
 
-def _network_summary(network) -> dict:
-    """The fields of a GAM ``Network`` the connection test reports (GAM's camelCase names)."""
-    return {
-        "id": network["id"],
-        "displayName": network["displayName"],
-        "networkCode": network["networkCode"],
-        "currencyCode": safe_get(network, "currencyCode", "USD"),
-        "secondaryCurrencyCodes": safe_get(network, "secondaryCurrencyCodes") or [],
-        "timeZone": safe_get(network, "timeZone"),
-    }
-
-
-def _accessible_networks(network_service, auth_method: str) -> list[dict]:
-    """The networks the credentials reach; raises one of :data:`GAM_CALL_ERRORS` when GAM fails.
-
-    A service account has its network code set already, so it asks for the current network.
-    OAuth asks for all networks, and falls back to the current one when this API version
-    has no ``getAllNetworks``.
-    """
-    if auth_method != "service_account":
-        try:
-            all_networks = network_service.getAllNetworks()
-        except AttributeError:
-            logger.info("getAllNetworks not available, falling back to getCurrentNetwork")
-        else:
-            logger.info(f"getAllNetworks() returned {len(all_networks or [])} networks")
-            return [_network_summary(network) for network in all_networks or []]
-    current_network = network_service.getCurrentNetwork()
-    logger.info(f"getCurrentNetwork() returned: {current_network}")
-    return [_network_summary(current_network)]
-
-
 @gam_bp.route("/test-connection", methods=["POST"])
 @log_admin_action("test_gam_connection")
 @require_tenant_access()
@@ -844,7 +772,7 @@ def test_gam_connection(tenant_id):
         )
 
         # Test if credentials are valid by trying to refresh
-        oauth2_client.Refresh()
+        _refresh_or_refuse(oauth2_client)
         # The adapter config keys GAMAuthManager reads (build_gam_config_from_adapter's).
         gam_config = {"refresh_token": refresh_token}
 
@@ -901,17 +829,9 @@ def test_gam_connection(tenant_id):
     else:
         client = ad_manager.AdManagerClient(oauth2_client, "AdCP-Sales-Agent-Setup")
 
-    # Get network service
-    network_service = client.GetService("NetworkService")
-
-    # Get all networks user has access to. A failed lookup is reported below with the
-    # reference it was logged under.
-    networks: list[dict] = []
-    network_error = None
-    try:
-        networks = _accessible_networks(network_service, auth_method)
-    except GAM_CALL_ERRORS as e:
-        network_error = safe_error_message(e, f"Network lookup failed for tenant {tenant_id}")
+    # Get all networks user has access to. A failed lookup raises GAMCallFailed, which the
+    # error handler answers.
+    networks = accessible_networks(client, auth_method)
 
     # If no network is accessible, the connection test must fail.
     # The OAuth / service-account handshake can succeed while the
@@ -939,7 +859,7 @@ def test_gam_connection(tenant_id):
             )
         raise ConnectionTestFailed(
             f"GAM connection test for tenant {tenant_id}: no accessible network",
-            details=(error_msg, network_error) if network_error else (error_msg,),
+            details=(error_msg,),
         )
 
     result = {
@@ -989,17 +909,21 @@ def test_gam_connection(tenant_id):
             result["companies"] = companies
 
             # Get current user info
-            user_service = client.GetService("UserService")
-            current_user = user_service.getCurrentUser()
+            current_user = current_network_user(client)
             result["current_user"] = {
                 "id": current_user.id,
                 "name": current_user.name,
                 "email": current_user.email,
             }
 
-        except GAM_CALL_ERRORS as e:
-            # It's okay if we can't fetch companies/users.
-            result["warning"] = safe_error_message(e, "Connected but couldn't fetch all resources")
+        except GAMCallFailed as e:
+            # It's okay if we can't fetch companies/users. The detail names the logged fault.
+            result["warning"] = " ".join(("Connected but couldn't fetch all resources.", *e.details()))
+        except AdCPSalesAgentError as e:
+            # Building the adapter refused the configuration: still a working connection. The
+            # warning is the error's code-table sentence, never the cause's text.
+            logger.warning("GAM connection test for tenant %s: resource fetch refused", tenant_id, exc_info=True)
+            result["warning"] = f"Connected but couldn't fetch all resources. {e.message}"
 
     return jsonify(result)
 

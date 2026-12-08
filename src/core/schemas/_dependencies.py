@@ -1,10 +1,17 @@
-"""Enforce a pinned schema's ``dependencies`` keyword on a local subclass of an SDK model.
+"""Enforce a pinned schema's dependencies and companion rules on an SDK model subclass.
 
 The SDK's generated models compile ``required``, ``anyOf`` groups and the field constraints, but
 not the draft-07 ``dependencies`` keyword: ``adcp.types.FrequencyCap`` accepts
 ``{"max_impressions": 3}`` although ``core/frequency-cap.json`` declares
 ``"dependencies": {"max_impressions": ["per", "window"], ...}``. A local subclass supplies the
 schema's map as data and this mixin enforces it; nothing else changes.
+
+``_COMPANION_RULES`` states the rules a pin gives in field descriptions ("Only valid when
+buying_mode is X", "Required when buying_mode is X") one member per row, see ``CompanionRules``.
+Both maps are checked before one refusal is raised, so a missing dependency cannot hide a
+forbidden companion on the same request. A request without the discriminator is judged as the
+rules' ``default`` for the ``only_when`` half; the ``required`` half applies only to a value
+the caller sent, so the seller's own checks still see a request that sent neither.
 
 THE MAP IS COPIED, AND CHECKED. A class states its schema's ``dependencies`` verbatim in
 ``_SCHEMA_DEPENDENCIES``. ``tests/unit/test_schema_dependencies_match_pin.py`` walks every
@@ -41,18 +48,19 @@ description, the ``deprecated`` marker and constraints such as ``min_length``.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from copy import copy
+from enum import Enum
 from functools import partial
-from typing import Any, ClassVar, Self
+from typing import Any, ClassVar, Literal, NamedTuple, Self
 
 from adcp.types.base import AdCPBaseModel as LibraryAdCPBaseModel
 from pydantic import BaseModel, BeforeValidator, ModelWrapValidatorHandler, model_validator
-from pydantic_core import InitErrorDetails, ValidationError
+from pydantic_core import InitErrorDetails, PydanticCustomError, ValidationError
 
 
 class SchemaDependencies(LibraryAdCPBaseModel):
-    """Mixin: enforce ``_SCHEMA_DEPENDENCIES``, the pinned schema's ``dependencies`` map.
+    """Mixin: enforce a pinned schema's ``dependencies`` and, where it states them, companion rules.
 
     List it FIRST among a subclass's bases. It declares no field and no config of its own, but
     it inherits ``AdCPBaseModel``'s ``extra="ignore"``, and pydantic merges base configs in
@@ -61,25 +69,100 @@ class SchemaDependencies(LibraryAdCPBaseModel):
     """
 
     _SCHEMA_DEPENDENCIES: ClassVar[Mapping[str, tuple[str, ...]]] = {}
+    _COMPANION_RULES: ClassVar[CompanionRules | None] = None
+
+    @classmethod
+    def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
+        super().__pydantic_init_subclass__(**kwargs)
+        if (rules := cls._COMPANION_RULES) is not None:
+            unknown = {rules.discriminator, *rules.only_when, *rules.required} - set(cls.model_fields)
+            if unknown:
+                raise TypeError(f"{cls.__name__}._COMPANION_RULES names {sorted(unknown)}, which are not fields.")
 
     @model_validator(mode="wrap")
     @classmethod
     def _enforce_schema_dependencies(cls, data: Any, handler: ModelWrapValidatorHandler[Self]) -> Self:
         model = handler(data)
         sent = model.model_fields_set
-        absent = dict.fromkeys(
-            needed
+        refusals = cls._companion_refusals(model, data)
+        refusals += [
+            Refusal((needed,), data, "Field required", "missing")
             for present, required in cls._SCHEMA_DEPENDENCIES.items()
             if present in sent
             for needed in required
             if needed not in sent
-        )
-        if absent:
-            raise ValidationError.from_exception_data(
-                cls.__name__,
-                [InitErrorDetails(type="missing", loc=(name,), input=data) for name in absent],
-            )
+        ]
+        if refusals:
+            raise schema_refusal(cls.__name__, refusals)
         return model
+
+    @classmethod
+    def _companion_refusals(cls, model: Self, data: Any) -> list[Refusal]:
+        """The ``_COMPANION_RULES`` the request breaks, one refusal per member."""
+        if (rules := cls._COMPANION_RULES) is None:
+            return []
+        sent = model.model_fields_set
+        chosen = getattr(model, rules.discriminator)
+        judged_as = chosen if chosen is not None else rules.default
+        refusals = []
+        for member, only in rules.only_when.items():
+            if member in sent and judged_as is not None and judged_as != only:
+                reason = f"only valid when {rules.discriminator} is {only.value}"
+                refusals.append(Refusal((member,), data, reason, "not"))
+            elif chosen == only and member in rules.required and getattr(model, member) is None:
+                refusals.append(Refusal((member,), data, "Field required", "missing"))
+        return refusals
+
+
+class CompanionRules(NamedTuple):
+    """The members one discriminator field admits, as the pin's field descriptions state them.
+
+    ``only_when`` maps a member to the one discriminator value it is valid with; under any other
+    value it is refused as ``not``. A member also listed in ``required`` is refused as ``missing``
+    when that value is sent without it. ``default`` is the value a request without the
+    discriminator is judged as, for ``only_when`` alone.
+    """
+
+    discriminator: str
+    only_when: Mapping[str, Enum]
+    required: frozenset[str] = frozenset()
+    default: Enum | None = None
+
+
+RefusalKeyword = Literal["missing", "not"]
+
+
+class Refusal(NamedTuple):
+    """One entry of a refusal: where it is, the input, the keyword it reaches ``issues[]`` with, and why.
+
+    ``keyword`` is the vocabulary this builder emits to ``issues[]``: ``missing`` for a required
+    member that is absent, ``not`` (a ``SELLER_RAISED_KEYWORDS`` key) for one that is ruled out.
+    A keyword outside it would be dropped by ``issue_from_pydantic_error``, so the type refuses it.
+    """
+
+    loc: tuple[str | int, ...]
+    input: Any
+    message: str
+    keyword: RefusalKeyword
+
+
+def schema_refusal(title: str, refusals: Iterable[Refusal]) -> ValidationError:
+    """The ``ValidationError`` a pin constraint the SDK does not compile is refused with.
+
+    One entry per member, in the order given, so ``issues[]`` names every offender. The one
+    builder in ``src/``: a change to the refusal's shape is made here.
+    """
+    return ValidationError.from_exception_data(
+        title,
+        [
+            InitErrorDetails(
+                type=PydanticCustomError(r.keyword, "{message}", {"message": r.message}),
+                loc=r.loc,
+                input=r.input,
+            )
+            for r in refusals
+        ],
+    )
 
 
 _KEEP_DEFAULT: Any = object()

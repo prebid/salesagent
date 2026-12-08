@@ -16,12 +16,10 @@ rules:
   # dangerous-triggers — pull_request_target permitted ONLY for metadata-only
   # workflows that do NOT check out PR source code (ADR-003).
   # ipr-agreement.yml: reads PR author/comment, writes CLA status — no checkout.
-  # pr-title-check.yml: reads PR title metadata only — no checkout.
   # ─────────────────────────────────────────────────────────────────────────────
   dangerous-triggers:
     ignore:
       - ipr-agreement.yml
-      - pr-title-check.yml
 
   # ─────────────────────────────────────────────────────────────────────────────
   # archived-uses — ipr-agreement.yml uses contributor-assistant/github-action
@@ -37,7 +35,7 @@ rules:
   # unpinned-images — ci.yml postgres service containers use the unified rolling
   # tag postgres:17-alpine (PR 5 / ADR-008). Digest pin for service containers
   # is deferred; test_architecture_postgres_image_anchor enforces tag consistency.
-  # gam-nightly.yml uses the same GHA postgres service pattern for gam_lifecycle_db.
+  # gam-nightly.yml uses the same GHA postgres service pattern.
   # ─────────────────────────────────────────────────────────────────────────────
   unpinned-images:
     ignore:
