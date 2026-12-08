@@ -794,21 +794,28 @@ def sole_audit_row(ctx: dict, operation: str) -> AuditLog:
     return row
 
 
+def _assert_create_audited(ctx: dict, carries: Callable[[AuditLog], object], what: str) -> None:
+    """Assert the audit trail holds a pending-approval row, or a successful create row that ``carries``.
+
+    The one rule both create_media_buy audit Thens share: a pending-approval row stands
+    in for the create row, since the adapter is not called until approval.
+    """
+    env = ctx["env"]
+    found = bool(env.get_audit_logs(operation_substring="pending_approval")) or any(
+        log.success is True and carries(log) for log in env.get_audit_logs(operation="create_media_buy")
+    )
+    assert found, (
+        f"Expected audit entry for {what}, found: {[(log.operation, log.success) for log in env.get_audit_logs()]}"
+    )
+
+
 def assert_audit_approval_logged(ctx: dict) -> None:
     """Assert the persisted audit trail records the approval decision.
 
     Either the pending-approval entry, or the successful create entry carrying the
     created media buy's id -- the auto-approved decision.
     """
-    env = ctx["env"]
-    found = bool(env.get_audit_logs(operation_substring="pending_approval")) or any(
-        log.success is True and "media_buy_id" in (log.details or {})
-        for log in env.get_audit_logs(operation="create_media_buy")
-    )
-    assert found, (
-        f"Expected audit entry for approval decision, "
-        f"found: {[(log.operation, log.success) for log in env.get_audit_logs()]}"
-    )
+    _assert_create_audited(ctx, lambda log: "media_buy_id" in (log.details or {}), "approval decision")
 
 
 def assert_audit_adapter_logged(ctx: dict) -> None:
@@ -817,11 +824,4 @@ def assert_audit_adapter_logged(ctx: dict) -> None:
     If the media buy went to pending_approval, the adapter was not called — that's
     correct behavior, and the pending entry is what the trail carries instead.
     """
-    env = ctx["env"]
-    found = bool(env.get_audit_logs(operation_substring="pending_approval")) or any(
-        log.success is True and log.details for log in env.get_audit_logs(operation="create_media_buy")
-    )
-    assert found, (
-        f"Expected audit entry for adapter execution or pending_approval, "
-        f"found: {[(log.operation, log.success) for log in env.get_audit_logs()]}"
-    )
+    _assert_create_audited(ctx, lambda log: log.details, "adapter execution or pending_approval")
