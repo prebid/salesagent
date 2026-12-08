@@ -1,0 +1,43 @@
+# BDD use case -> the AdCP tools it exercises.
+#
+# Read by scripts/audit/coverage_scoreboard.py to mark each feature `offered`: a
+# use case is offered when this agent advertises at least one of its tools, and the
+# advertised set is the registry's own keys (src/core/tools/registry.py TOOLS, the
+# same set storyboard_coverage_map.ADVERTISED_TOOLS prints). Whether a use case is
+# shipped is therefore DERIVED; this file records only which tools a use case is
+# about, which is a fact about the AdCP task, not about this agent.
+#
+# Keys are coverage_scoreboard.use_case() ids. Every BR-UC-<number> use case must
+# appear (tests/unit/test_coverage_scoreboard.py fails otherwise), so a new use case
+# is triaged here rather than defaulting to "offered". Use cases not listed (admin,
+# BR-CODES, BR-PROTOCOL, BR-SECURITY, local, and the BR-UC-GET-PRODUCTS /
+# BR-UC-FORMAT-SATISFACTION feature groups) are cross-cutting and count as offered.
+use_cases:
+  BR-UC-001: [get_products]
+  BR-UC-002: [create_media_buy]
+  BR-UC-003: [update_media_buy]
+  BR-UC-004: [get_media_buy_delivery]
+  BR-UC-005: [list_creative_formats]
+  BR-UC-006: [sync_creatives]
+  BR-UC-008: [get_signals, activate_signal]
+  BR-UC-010: [get_adcp_capabilities]
+  BR-UC-011: [sync_accounts, list_accounts]
+  BR-UC-012: [create_content_standards, get_content_standards, list_content_standards, update_content_standards]
+  BR-UC-013: [create_property_list, get_property_list, list_property_lists, update_property_list, delete_property_list]
+  BR-UC-014: [si_get_offering, si_initiate_session, si_send_message, si_terminate_session]
+  BR-UC-015: [sync_event_sources, log_event]
+  BR-UC-016: [sync_audiences]
+  BR-UC-017: [get_account_financials, report_usage]
+  BR-UC-018: [list_creatives]
+  BR-UC-019: [get_media_buys]
+  BR-UC-020: [build_creative]
+  BR-UC-021: [preview_creative]
+  BR-UC-022: [get_creative_delivery, get_creative_features]
+  BR-UC-023: [sync_catalogs]
+  BR-UC-024: [calibrate_content, validate_content_delivery, get_media_buy_artifacts]
+  BR-UC-025: [validate_property_delivery]
+  BR-UC-026: [create_media_buy]
+  BR-UC-027: [list_tasks, get_task_status]
+  BR-UC-028: [create_collection_list, get_collection_list, list_collection_lists, update_collection_list, delete_collection_list]
+  BR-UC-030: [sync_governance, check_governance]
+  BR-UC-032: [comply_test_controller]

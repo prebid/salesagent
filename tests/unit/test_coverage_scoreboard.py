@@ -316,3 +316,30 @@ def test_an_in_process_row_selected_by_the_in_network_manifest_is_refused(tmp_pa
 
     with pytest.raises(IncompleteLivenessRun, match=r"\['mcp'\]"):
         sb.build(FIXTURE / "repo", _copy_artifacts(tmp_path, E2E_MANIFEST, select_mcp))
+
+
+def test_offered_is_derived_from_the_advertised_tools() -> None:
+    advertised = sorted(sb.storyboard_coverage_map.ADVERTISED_TOOLS)
+    assert sb.offering(None) == {"offered": True, "missing_tools": []}
+    assert sb.offering([advertised[0], "not_a_tool"]) == {"offered": True, "missing_tools": ["not_a_tool"]}
+    assert sb.offering(["not_a_tool", "nor_this"]) == {"offered": False, "missing_tools": ["nor_this", "not_a_tool"]}
+
+
+def test_every_numbered_use_case_names_its_tools() -> None:
+    """A new BR-UC-<n> use case is triaged into the tools map, never defaulted to offered."""
+    repo = Path(__file__).resolve().parents[2]
+    numbered = {
+        sb.use_case(f.stem)
+        for f in (repo / sb.FEATURES_SUBDIR).glob("*.feature")
+        if sb.use_case(f.stem).removeprefix("BR-UC-").isdigit()
+    }
+    tools = sb.use_case_tools(repo)
+    assert sorted(numbered - set(tools)) == [], f"add these to {sb.USE_CASE_TOOLS}"
+    assert sorted(set(tools) - numbered) == [], f"stale entries in {sb.USE_CASE_TOOLS}"
+    assert sb.offering(tools["BR-UC-002"])["offered"] is True
+    assert sb.offering(tools["BR-UC-014"])["offered"] is False
+
+
+def test_features_carry_their_offering(board: dict) -> None:
+    # The fixture repo carries no tools map, so every feature is cross-cutting.
+    assert {(f["offered"], tuple(f["missing_tools"])) for f in board["features"]} == {(True, ())}

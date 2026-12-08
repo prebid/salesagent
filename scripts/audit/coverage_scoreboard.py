@@ -45,7 +45,8 @@ Output, under ``--out``:
     statuses        [{id, label, description}]  the vocabulary above, in order
     totals          {scenarios, passing, partial, dormant, xfail, failing, skipped,
                      not_collected, untagged}
-    features        [{feature, use_case, file, scenarios, <one count per status>}]
+    features        [{feature, use_case, file, offered, missing_tools, scenarios,
+                      <one count per status>}]
     scenarios       [{feature, use_case, tag, title, line, status,
                       transports: {transport: outcome}, xfail_reason, xfail_strict}]
 
@@ -56,6 +57,14 @@ first xfailed observation's reason. ``xfail_strict`` is ``null`` when the artifa
 predates the field or the observations disagree. ``use_case`` is the feature name
 's leading upper-case segments
 (``BR-UC-002-create-media-buy`` -> ``BR-UC-002``; ``local-*`` -> ``local``).
+
+``offered`` says whether this agent ships the feature's use case at all: true when it
+advertises at least one of the AdCP tools ``docs/test-obligations/use-case-tools.yaml``
+lists for the use case (the advertised set is ``storyboard_coverage_map.ADVERTISED_TOOLS``,
+the registry's own keys), and true for a use case the file does not list (admin and the
+cross-cutting features). ``missing_tools`` names the listed tools it does not advertise.
+A scenario of an unoffered use case is ``not_collected`` because there is nothing to
+run it against, which a reader must not take for a gap in a shipped feature.
 
 ``scoreboard.md`` — the per-feature table, for a job summary.
 
@@ -87,7 +96,9 @@ from typing import Any
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_REPO_ROOT))
 
-from scripts.audit import run_identity, storyboard_spec  # noqa: E402
+import yaml  # noqa: E402
+
+from scripts.audit import run_identity, storyboard_coverage_map, storyboard_spec  # noqa: E402
 from tests._collection_manifest import (  # noqa: E402
     IncompleteLivenessRun,
     merged_records,
@@ -99,6 +110,7 @@ from tests.helpers.bdd_transport import NODEID_TRANSPORTS, transport_of  # noqa:
 SCHEMA_VERSION = 1
 
 FEATURES_SUBDIR = Path("tests") / "bdd" / "features"
+USE_CASE_TOOLS = Path("docs") / "test-obligations" / "use-case-tools.yaml"
 
 STATUSES: tuple[tuple[str, str, str], ...] = (
     ("passing", "Passing", "Passed on every transport it runs on"),
@@ -152,6 +164,22 @@ def use_case(feature: str) -> str:
     parts = feature.split("-")
     upper = list(itertools.takewhile(lambda part: part == part.upper(), parts))
     return "-".join(upper) if upper else parts[0]
+
+
+def use_case_tools(repo: Path) -> dict[str, list[str]]:
+    """use case -> the AdCP tools it exercises, from ``USE_CASE_TOOLS`` (empty if absent)."""
+    path = repo / USE_CASE_TOOLS
+    if not path.is_file():
+        return {}
+    return (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("use_cases") or {}
+
+
+def offering(tools: list[str] | None) -> dict[str, Any]:
+    """``offered`` and ``missing_tools`` for a use case exercising *tools* (None: cross-cutting)."""
+    if not tools:
+        return {"offered": True, "missing_tools": []}
+    missing = sorted(set(tools) - storyboard_coverage_map.ADVERTISED_TOOLS)
+    return {"offered": len(missing) < len(set(tools)), "missing_tools": missing}
 
 
 def feature_scenarios(repo: Path) -> list[Scenario]:
@@ -290,6 +318,7 @@ def build(
     for scenario in scenarios:
         grade(scenario, measured)
 
+    tools = use_case_tools(repo)
     features: dict[str, dict[str, Any]] = {}
     for scenario in scenarios:
         row = features.setdefault(
@@ -298,6 +327,7 @@ def build(
                 "feature": scenario.feature,
                 "use_case": use_case(scenario.feature),
                 "file": f"{FEATURES_SUBDIR.as_posix()}/{scenario.feature}.feature",
+                **offering(tools.get(use_case(scenario.feature))),
                 "scenarios": 0,
                 **dict.fromkeys(STATUS_IDS, 0),
             },
