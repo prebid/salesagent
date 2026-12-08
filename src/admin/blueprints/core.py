@@ -25,6 +25,7 @@ from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant
 from src.core.database.repositories import TenantLookupRepository
 from src.core.http_utils import requested_host
+from src.services.tenant_provisioning import TenantSetup, build_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -47,11 +48,35 @@ def get_tenant_from_hostname():
 
     A host under ``admin.`` names the admin domain itself, not a tenant.
     """
-    host = requested_host(request.headers)
-    if not host or host.startswith("admin."):
+    host = _tenant_host()
+    if host is None:
         return None
     with get_db_session() as db_session:
         return TenantLookupRepository(db_session).find_active_by_virtual_host(host)
+
+
+def _tenant_host() -> str | None:
+    """The request's host when it could name a tenant: present and not the ``admin.`` domain."""
+    host = requested_host(request.headers)
+    if not host or host.startswith("admin."):
+        return None
+    return host
+
+
+def single_tenant_admin_tenant() -> Tenant | None:
+    """The tenant a single-tenant deployment's Admin UI serves, or None.
+
+    The tenant this request's host names, else the deployment's one active tenant whatever
+    its id. Nothing creates a ``default`` tenant any more (#2260): the first one comes from
+    ``setup_tenant``, the demo profile (``demo``) or a super admin. None means the database
+    holds no active tenant, or several and the host names none of them; the caller then
+    takes the multi-tenant path (sign in, then the super admin's tenant list).
+    """
+    host = _tenant_host()
+    with get_db_session() as db_session:
+        lookup = TenantLookupRepository(db_session)
+        tenant = lookup.find_active_by_virtual_host(host) if host else None
+        return tenant or lookup.find_sole_active()
 
 
 def render_super_admin_index():
@@ -194,8 +219,7 @@ def index():
     # Single-tenant mode: root URL ALWAYS shows the landing page (public API info)
     # Admin UI is only accessible at /admin/
     if is_single_tenant_mode():
-        with get_db_session() as db_session:
-            tenant = db_session.scalars(select(Tenant).filter_by(tenant_id="default")).first()
+        tenant = single_tenant_admin_tenant()
         if tenant:
             from src.landing.landing_page import generate_tenant_landing_page
 
@@ -209,7 +233,7 @@ def index():
             }
             html_content = generate_tenant_landing_page(tenant_dict)
             return Response(html_content, mimetype="text/html")
-        # No default tenant yet - redirect to login to set up
+        # No tenant to show yet: sign in, where a super admin can create one
         return redirect(url_for("auth.login"))
 
     # Multi-tenant mode below - behavior depends on authentication
@@ -276,10 +300,14 @@ def admin_index():
 
     logger.debug("admin_index hit, session_keys=%s, has_user=%s", list(session.keys()), "user" in session)
 
-    # Single-tenant mode: always redirect to default tenant dashboard
-    # (the @require_tenant_access decorator handles auth redirect)
+    # Single-tenant mode: redirect to the deployment's tenant dashboard (the
+    # @require_tenant_access decorator handles the auth redirect). With no tenant to name --
+    # an empty database, or several tenants and a host naming none -- fall through to the
+    # multi-tenant path: sign in, then a super admin sees the tenant list and can create one.
     if is_single_tenant_mode():
-        return redirect(url_for("tenants.dashboard", tenant_id="default"))
+        tenant = single_tenant_admin_tenant()
+        if tenant is not None:
+            return redirect(url_for("tenants.dashboard", tenant_id=tenant.tenant_id))
 
     # Multi-tenant mode: check authentication
     if "user" not in session:
@@ -402,18 +430,29 @@ def create_tenant():
 
     with get_db_session() as db_session:
         # Create new tenant
-        new_tenant = Tenant(
+        # Authorization is input to the shared builder; the model validates domains.
+        authorized_emails = request.form.get("authorized_emails", "")
+        email_list = [email.strip() for email in authorized_emails.split(",") if email.strip()]
+        creator_email = session.get("user")
+        if creator_email and creator_email not in email_list:
+            email_list.append(creator_email)
+        domains = [domain.strip() for domain in request.form.get("authorized_domains", "").split(",") if domain.strip()]
+
+        tenant_setup = TenantSetup(
             tenant_id=tenant_id,
             name=tenant_name,
             subdomain=subdomain,
             virtual_host=virtual_host,
             is_active=True,
-            ad_server=ad_server,
-            created_at=datetime.now(UTC),
-            updated_at=datetime.now(UTC),
-            # Set default measurement provider (Publisher Ad Server)
             measurement_providers={"providers": ["Publisher Ad Server"], "default": "Publisher Ad Server"},
+            adapter=ad_server,
+            authorized_emails=email_list or None,
+            authorized_domains=domains,
+            auto_approve_format_ids=None,
+            enable_axe_signals="enable_axe_signals" in request.form,
+            human_review_required="human_review_required" in request.form,
         )
+        new_tenant = build_tenant(tenant_setup, now=datetime.now(UTC))
 
         # Set default configuration based on ad server
         if ad_server == "google_ad_manager":
@@ -423,28 +462,6 @@ def create_tenant():
 
         # Set feature flags
         new_tenant.max_daily_budget = float(request.form.get("max_daily_budget", "10000"))
-        new_tenant.enable_axe_signals = "enable_axe_signals" in request.form
-        new_tenant.human_review_required = "human_review_required" in request.form
-
-        # Set authorization settings
-        authorized_emails = request.form.get("authorized_emails", "")
-        email_list = [e.strip() for e in authorized_emails.split(",") if e.strip()]
-
-        # Automatically add the creator's email to authorized list
-        creator_email = session.get("user")
-        if creator_email and creator_email not in email_list:
-            email_list.append(creator_email)
-
-        # JSONType/JSONB columns take the list directly — json.dumps here
-        # stores a JSON-encoded STRING, which breaks the jsonb operators
-        # behind TenantConfigRepository's atomic list mutations.
-        if email_list:
-            new_tenant.authorized_emails = email_list  # noqa: authorized-list-assign — construction of a not-yet-persisted tenant, race-free
-
-        # The column refuses a value that is not a domain name with InvalidDomainNameError, an
-        # OperatorRefusal the admin error handler answers.
-        raw_domains = request.form.get("authorized_domains", "")
-        new_tenant.authorized_domains = [d.strip() for d in raw_domains.split(",") if d.strip()]  # noqa: authorized-list-assign — construction of a not-yet-persisted tenant, race-free
 
         conflict = resolve_or_write(
             db_session,
