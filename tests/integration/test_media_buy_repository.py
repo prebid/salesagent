@@ -8,7 +8,9 @@ Tests the repository pattern with real PostgreSQL to verify:
 
 """
 
+from contextlib import nullcontext
 from datetime import UTC
+from decimal import Decimal
 
 import pytest
 from sqlalchemy import delete
@@ -22,6 +24,55 @@ from tests.integration.conftest import make_media_buy, make_package
 from tests.utils.database_helpers import delete_tenant, tenant_row_counts, vhost_for
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
+
+
+@pytest.mark.parametrize("budget", [12.34, 0.0, None], ids=["fractional", "zero", "absent"])
+def test_requested_package_budget_has_one_persisted_source(bound_factory_session, budget):
+    """Creation and the adapter snapshot use the budget column, with no JSON mirror."""
+    from sqlalchemy.exc import IntegrityError
+
+    from src.core.database.repositories.media_buy import RequestedPackage
+    from src.core.database.repositories.uow import MediaBuyUoW
+    from tests.factories import PrincipalFactory, TenantFactory
+    from tests.factories.request import CreateMediaBuyRequestFactory, PackageRequestFactory
+
+    tenant = TenantFactory()
+    principal = PrincipalFactory(tenant=tenant)
+    package = PackageRequestFactory.build(budget=budget)
+    request = CreateMediaBuyRequestFactory.build(packages=[package])
+    requested = RequestedPackage(package_id="pkg_budget_source", request=package, pricing_info=None)
+    # A zero stays zero in the builder; the existing positive-budget DB constraint
+    # still refuses it. This cleanup must not widen the persistence contract.
+    expectation = (
+        pytest.raises(IntegrityError, match="ck_media_packages_budget_positive") if budget == 0 else nullcontext()
+    )
+    with expectation, MediaBuyUoW(tenant.tenant_id) as uow:
+        uow.media_buys.create_from_request(
+            media_buy_id="mb_budget_source",
+            req=request,
+            principal_id=principal.principal_id,
+            advertiser_name="Budget source regression",
+            budget=budget or 0,
+            currency="USD",
+            start_time=request.start_time,
+            end_time=request.end_time,
+            packages=[requested],
+        )
+
+    if budget == 0:
+        from src.core.database.repositories.media_buy import MediaBuyRepository
+
+        row = MediaBuyRepository._requested_package_row("mb_budget_source", requested)
+        assert row.budget == Decimal("0")
+        assert "budget" not in row.package_config
+        return
+
+    with MediaBuyUoW(tenant.tenant_id) as uow:
+        stored = uow.media_buys.get_package_or_raise("mb_budget_source", "pkg_budget_source")
+        assert stored.budget == (Decimal(str(budget)) if budget is not None else None)
+        assert "budget" not in stored.package_config
+        [snapshot] = uow.media_buys.get_stored_packages("mb_budget_source")
+        assert snapshot.budget == budget
 
 
 # ---------------------------------------------------------------------------

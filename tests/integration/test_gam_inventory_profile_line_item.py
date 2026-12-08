@@ -15,7 +15,7 @@ import pytest
 from src.core.schemas import CreateMediaBuyRequest
 from tests.factories import InventoryProfileFactory
 from tests.factories.product import default_publisher_properties
-from tests.harness.media_buy_create import MediaBuyCreateEnv
+from tests.harness.media_buy_create_update_list import MediaBuyTransactionEnv
 
 _PROFILE_PLACEMENT_ID = "32261394"
 
@@ -26,7 +26,7 @@ def _future(days: int) -> str:
 
 @pytest.mark.requires_db
 def test_profile_product_books_profile_inventory_with_its_own_line_item_settings(integration_db):
-    with MediaBuyCreateEnv() as env:
+    with MediaBuyTransactionEnv() as env:
         tenant, _principal, product, pricing_option = env.setup_media_buy_data()
         env.sell_through_gam(
             advertiser_id="5000001",

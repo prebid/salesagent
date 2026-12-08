@@ -66,6 +66,7 @@ def _live_buy(adapter: MockAdServer) -> str:
         ],
         start,
         start + timedelta(days=30),
+        product_inputs={},
     )
     return result.media_buy_id
 

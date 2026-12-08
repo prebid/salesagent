@@ -31,6 +31,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.adapters.base import AdapterCreateRequest
+from src.core.database.repositories.product import ProductRepository
 from src.core.helpers.adapter_helpers import get_adapter
 from src.core.schemas import FormatId, MediaPackage
 from src.core.schemas.account import Account
@@ -282,6 +283,7 @@ def _create_gam_buy(session, ai_config, gemini_api_key, *, manual_approval: bool
     with patch("src.adapters.google_ad_manager.GAMClientManager", return_value=gam_client):
         adapter = _adapter_for(tenant, principal)
 
+    inputs = ProductRepository(session, tenant.tenant_id).legacy_booking_inputs([product.product_id])
     with _model_call() as model_call:
         result = adapter.create_media_buy(
             _request(),
@@ -289,6 +291,7 @@ def _create_gam_buy(session, ai_config, gemini_api_key, *, manual_approval: bool
             _START,
             _END,
             package_pricing_info={package.package_id: pricing_info_for(pricing_option)},
+            product_inputs=inputs,
         )
 
     return tenant, result, model_call, gam_client

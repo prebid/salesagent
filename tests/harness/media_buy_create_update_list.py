@@ -26,6 +26,8 @@ GH #1941
 
 from __future__ import annotations
 
+from tests.harness._mixins import DeliveryPollMixin, _persist_simulation_config
+from tests.harness.gam import GAM_CLIENT_PATCH
 from tests.harness.media_buy_create_list import MediaBuyCreateListEnv
 from tests.harness.media_buy_dual import MediaBuyDualEnv
 
@@ -40,3 +42,34 @@ class MediaBuyCreateUpdateListEnv(MediaBuyCreateListEnv, MediaBuyDualEnv):
     anything else reaches create. The update-module patches come from
     ``MediaBuyDualEnv.__enter__``; get_media_buys needs none (pure DB read).
     """
+
+
+class MediaBuyTransactionEnv(DeliveryPollMixin, MediaBuyCreateUpdateListEnv):
+    """Real controller/state paths, with only Google's SOAP boundary replaced.
+
+    Reuse the existing create/update/list/delivery dispatchers. Simulated Mock
+    delivery is a caller-read database fact on every transport, rather than a
+    stubbed response on the in-process transports.
+    """
+
+    EXTERNAL_PATCHES = {"gam_client": GAM_CLIENT_PATCH["gam_client"]}
+
+    def _configure_mocks(self) -> None:
+        self._configure_gam_client()
+
+    def _realize_adapter_response(self, response):
+        _persist_simulation_config(self, response)
+
+    def adapter_mocks(self):
+        """There are no adapter substitutes; policy Givens configure the real row."""
+        return []
+
+    def require_mock_update_review(self, media_buy_id: str) -> None:
+        """An active buy whose selected Mock adapter requires update review."""
+        from src.core.database.models import MediaBuy
+        from tests.factories.core import set_adapter_test_behavior
+
+        buy = self.get_one(MediaBuy, media_buy_id=media_buy_id)
+        assert buy is not None, "the update fixture did not create its buy"
+        buy.status = "active"
+        set_adapter_test_behavior(self, self.tenant_id, manual_approval_required=True)

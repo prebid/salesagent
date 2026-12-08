@@ -179,7 +179,11 @@ def test_adapter_returns_one_package_per_requested_package(
 
     with build_adapter(mock_principal) as adapter:
         response = adapter.create_media_buy(
-            request=sample_request, packages=sample_packages, start_time=start_time, end_time=end_time
+            request=sample_request,
+            packages=sample_packages,
+            start_time=start_time,
+            end_time=end_time,
+            product_inputs={},
         )
 
     assert len(response.packages) == len(sample_packages)

@@ -165,10 +165,6 @@ def test_simplified_context(integration_db):
         raise
 
     finally:
-        # Clean up context manager
-        if "ctx_manager" in locals():
-            ctx_manager.close()
-
         # Cleanup: Delete test data
         from sqlalchemy import select
 

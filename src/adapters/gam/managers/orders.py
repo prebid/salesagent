@@ -114,7 +114,11 @@ def _legacy_format_placeholder(
         # Pass product_id (not package_id) to enable format_overrides lookup
         product_id_for_format = package.product_id if hasattr(package, "product_id") else package.package_id
         format_obj = get_format(
-            format_id_str, agent_url=agent_url, tenant_id=tenant_id, product_id=product_id_for_format
+            format_id_str,
+            agent_url=agent_url,
+            tenant_id=tenant_id,
+            product_id=product_id_for_format,
+            implementation_config=impl_config,
         )
     except (AdCPNotFoundError, AdCPAdapterError):
         # Already typed by get_format. Re-raise rather than flatten:

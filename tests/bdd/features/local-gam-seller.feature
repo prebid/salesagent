@@ -118,3 +118,25 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
       | status                       | associated         |
       | approved                     | creative "7000001" |
       | awaiting the seller's review | no creative        |
+
+  # Declared seller extensions, ungraded by the upstream storyboard. The pinned
+  # targeting.mdx Implementation Guidelines require rejecting unsupported targeting.
+  # These preserve the rejection intent formerly in test_gam_supported_only.py;
+  # automatic booking builds package targeting before it creates the GAM order.
+  @T-UC-002-local-gam-unsupported-targeting @extension @error
+  Scenario Outline: An automatic buy with unsupported targeting is refused before GAM books it - <case>
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    And the package targeting_overlay is <overlay>
+    When the Buyer Agent sends the create_media_buy request
+    Then the response contains error code UNSUPPORTED_FEATURE
+    And the wire error details should include capability "<capability>"
+    And the wire error details should include rejected_value "<value>"
+    And Google Ad Manager received no order and no line item
+
+    Examples:
+      | case     | overlay                              | capability         | value  |
+      | device   | {"device_type_any_of": ["mobile"]}   | device_type_any_of | mobile |
+      | OS       | {"os_any_of": ["iOS"]}               | os_any_of          | iOS    |
+      | keywords | {"keywords_any_of": ["sports"]}      | keywords_any_of    | sports |

@@ -177,6 +177,7 @@ def stub_gam_client(
     current_user_fault: str | None = None,
     custom_targeting_values: dict[tuple[int, str], int] | None = None,
     all_networks: tuple[SoapObject, ...] = (),
+    order_approval_faults: Sequence[str] = (),
 ) -> MagicMock:
     """An ``AdManagerClient`` stand-in: one recorded GAM network.
 
@@ -210,7 +211,8 @@ def stub_gam_client(
     * ``OrderService.performOrderAction`` answers ``numChanges: 1``, so the adapter's
       in-request approval takes its success branch (``approve_order``). An approval action
       (``ApproveOrders``, ``ApproveAndOverbookOrders``) sets ``status`` APPROVED on the order it
-      created whose ``id`` the statement binds (``orderId``).
+      created whose ``id`` the statement binds (``orderId``). ``order_approval_faults``
+      are the consecutive approval refusals before that network becomes ready.
     * The ``create*`` methods in ``GAM_CREATE_METHODS`` answer each sent object with a copy
       carrying a fresh NUMERIC id, and keep that answer in ``client.created_objects``, keyed
       by ``(service, method)``: what the network holds after the scenario. The ids are
@@ -268,8 +270,12 @@ def stub_gam_client(
     def _update_line_items(objects: list[Any], *_args: Any, **_kwargs: Any) -> list[SoapObject]:
         return _update_held(_held_line_items(), objects, readonly=("status",))
 
+    approval_faults = iter(order_approval_faults)
+
     def _order_action(action: Mapping[str, Any], statement: Mapping[str, Any], *_a: Any, **_k: Any) -> SoapObject:
         if action["xsi_type"] in ("ApproveOrders", "ApproveAndOverbookOrders"):
+            if (fault := next(approval_faults, None)) is not None:
+                raise gam_fault(fault)
             bound = _bound(statement)
             for order in created.get(("OrderService", "createOrders"), []):
                 if str(order["id"]) == bound.get("orderId"):

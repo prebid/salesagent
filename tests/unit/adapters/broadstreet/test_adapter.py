@@ -210,6 +210,7 @@ class TestBroadstreetAdapterCreateMediaBuy:
                 packages=[package],
                 start_time=start_time,
                 end_time=end_time,
+                product_inputs={},
             )
 
         assert exc_info.value.error_code == "VALIDATION_ERROR"
@@ -510,9 +511,7 @@ class TestBroadstreetAdapterDelivery:
         )
 
         result = adapter.get_media_buy_delivery(
-            media_buy_id="bs_12345",
-            date_range=date_range,
-            today=datetime.now(UTC),
+            media_buy_id="bs_12345", date_range=date_range, today=datetime.now(UTC), delivery_inputs=None
         )
 
         assert result.media_buy_id == "bs_12345"

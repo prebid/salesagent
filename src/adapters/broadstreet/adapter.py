@@ -14,7 +14,7 @@ Entity Mapping:
 """
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -48,6 +48,8 @@ from src.adapters.broadstreet.managers import (
 )
 from src.adapters.broadstreet.schemas import BroadstreetConnectionConfig, BroadstreetProductConfig
 from src.adapters.constants import require_supported_update_action
+from src.core.adapter_delivery import MediaBuyDeliveryInputs
+from src.core.adapter_product import LegacyProductInputs
 from src.core.errors.codes import AppErrorCode
 from src.core.errors.details import (
     AdapterFailureDetails,
@@ -351,6 +353,7 @@ class BroadstreetAdapter(AdServerAdapter):
         package_pricing_info: dict[str, dict] | None = None,
         *,
         creatives_by_package: CreativesByPackage | None = None,
+        product_inputs: Mapping[str, LegacyProductInputs],
     ) -> AdapterCreateResult:
         """Create a new media buy (campaign) in Broadstreet.
 
@@ -569,7 +572,12 @@ class BroadstreetAdapter(AdServerAdapter):
         return CheckMediaBuyStatusResponse(media_buy_id=media_buy_id, status="active")
 
     def get_media_buy_delivery(
-        self, media_buy_id: str, date_range: ReportingPeriod, today: datetime
+        self,
+        media_buy_id: str,
+        date_range: ReportingPeriod,
+        today: datetime,
+        *,
+        delivery_inputs: MediaBuyDeliveryInputs | None,
     ) -> AdapterGetMediaBuyDeliveryResponse:
         """Get delivery data for a media buy.
 

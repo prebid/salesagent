@@ -5,16 +5,19 @@ can be approved. This service polls GAM in the background and notifies via webho
 when approval completes or fails.
 """
 
+from __future__ import annotations
+
 import logging
 import threading
-import time
+import uuid
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SyncJob
+from src.core.database.repositories.sync_job import SyncJobRepository
 from src.core.operator_errors import safe_error_message
 from src.core.security.webhook_egress import deliver_webhook
 from src.core.signing.outbound import delivery_signer_for_tenant
@@ -22,6 +25,9 @@ from src.core.thread_registry import ThreadRegistry
 from src.core.webhook_validator import webhook_url_for_log
 from src.core.webhooks.delivery import WebhookDeliveryOutcome
 from src.services.sync_jobs import record_sync_failure
+
+if TYPE_CHECKING:
+    from src.adapters.gam.managers.orders import GAMOrdersManager
 
 logger = logging.getLogger(__name__)
 
@@ -80,20 +86,20 @@ def cancel_order_approval(approval_id: str) -> bool:
 
 
 def start_order_approval_background(
+    sync_jobs: SyncJobRepository,
     order_id: str,
     media_buy_id: str,
-    tenant_id: str,
     principal_id: str,
     webhook_url: str | None = None,
     max_attempts: int = 12,
     poll_interval_seconds: int = 10,
 ) -> str:
-    """Start background order approval polling.
+    """Record approval work in the caller's transaction; start polling only after commit.
 
     Args:
         order_id: GAM order ID to approve
         media_buy_id: Associated media buy ID
-        tenant_id: Tenant identifier
+        sync_jobs: The caller's joined, tenant-scoped job repository.
         principal_id: Principal identifier
         webhook_url: Optional webhook URL to notify on completion
         max_attempts: Maximum polling attempts (default: 12 = 2 minutes)
@@ -105,51 +111,64 @@ def start_order_approval_background(
     Raises:
         ValueError: If an approval is already running for this order
     """
-    # Check if approval already running
-    with get_db_session() as db:
-        stmt = select(SyncJob).where(
-            SyncJob.sync_type == "order_approval",
-            SyncJob.status == "running",
-        )
-        existing_approvals = db.scalars(stmt).all()
+    tenant_id = sync_jobs.tenant_id
+    existing = sync_jobs.find_running("order_approval", order_id=order_id)
+    if existing is not None:
+        raise ValueError(f"Approval already running for order {order_id}: {existing.sync_id}")
 
-        # Check if any existing approval is for this order
-        for approval in existing_approvals:
-            if approval.progress and approval.progress.get("order_id") == order_id:
-                raise ValueError(f"Approval already running for order {order_id}: {approval.sync_id}")
+    approval_id = f"approval_{order_id}_{int(datetime.now(UTC).timestamp())}_{uuid.uuid4().hex}"
+    sync_jobs.create(
+        approval_id,
+        "order_approval",
+        adapter_type="google_ad_manager",
+        status="running",
+        triggered_by="order_creation",
+        triggered_by_id=media_buy_id,
+        progress={
+            "order_id": order_id,
+            "media_buy_id": media_buy_id,
+            "principal_id": principal_id,
+            "webhook_url": webhook_url,
+            "attempts": 0,
+            "max_attempts": max_attempts,
+            "phase": "Starting approval polling",
+        },
+    )
+    sync_jobs.after_commit(
+        lambda: _start_approval_thread(
+            approval_id,
+            order_id,
+            media_buy_id,
+            tenant_id,
+            principal_id,
+            webhook_url,
+            max_attempts,
+            poll_interval_seconds,
+        ),
+        label="start GAM order approval polling",
+    )
+    return approval_id
 
-        # Create new approval job
-        approval_id = f"approval_{order_id}_{int(datetime.now(UTC).timestamp())}"
 
-        approval_job = SyncJob(
-            sync_id=approval_id,
-            tenant_id=tenant_id,
-            adapter_type="google_ad_manager",
-            sync_type="order_approval",
-            status="running",
-            started_at=datetime.now(UTC),
-            triggered_by="order_creation",
-            triggered_by_id=media_buy_id,
-            progress={
-                "order_id": order_id,
-                "media_buy_id": media_buy_id,
-                "principal_id": principal_id,
-                "webhook_url": webhook_url,
-                "attempts": 0,
-                "max_attempts": max_attempts,
-                "phase": "Starting approval polling",
-            },
-        )
-        db.add(approval_job)
-        db.commit()
-
+def _start_approval_thread(
+    approval_id: str,
+    order_id: str,
+    media_buy_id: str,
+    tenant_id: str,
+    principal_id: str,
+    webhook_url: str | None,
+    max_attempts: int,
+    poll_interval_seconds: int,
+) -> None:
+    """Release the recorded job after its owner commits and closes."""
     # Reserve the stop signal BEFORE starting the thread, so a cancel racing the
     # start still lands: the worker reads the signal, and a caller that cancels
     # between add() and the worker's first sleep finds an Event already there.
     # Never call into the registry while holding this lock — the registry has its
     # own, and the reap callback re-enters _stop_signals (ABBA avoidance).
+    stop_signal = threading.Event()
     with _stop_signals_lock:
-        _stop_signals[approval_id] = threading.Event()
+        _stop_signals[approval_id] = stop_signal
 
     # Start background thread
     thread = threading.Thread(
@@ -163,6 +182,7 @@ def start_order_approval_background(
             webhook_url,
             max_attempts,
             poll_interval_seconds,
+            stop_signal,
         ),
         daemon=True,
         name=f"approval-{approval_id}",
@@ -172,8 +192,6 @@ def start_order_approval_background(
 
     thread.start()
     logger.info(f"Started background approval polling thread: {approval_id}")
-
-    return approval_id
 
 
 def _run_approval_thread(
@@ -185,6 +203,7 @@ def _run_approval_thread(
     webhook_url: str | None,
     max_attempts: int,
     poll_interval_seconds: int,
+    stop_signal: threading.Event,
 ):
     """Run the actual approval polling in a background thread.
 
@@ -192,7 +211,10 @@ def _run_approval_thread(
     for up to 2 minutes (12 attempts) to approve the order. Updates the SyncJob
     record as it progresses.
     """
+    cancelled = False
     try:
+        if cancelled := stop_signal.is_set():
+            return
         logger.info(f"[{approval_id}] Starting order approval polling for order {order_id}")
 
         # Import here to avoid circular dependencies
@@ -219,81 +241,18 @@ def _run_approval_thread(
         client_manager = GAMClientManager(gam_config, adapter_config.gam_network_code)
         orders_manager = GAMOrdersManager(client_manager)
 
-        # Poll GAM approval endpoint
-        for attempt in range(1, max_attempts + 1):
-            try:
-                _update_approval_progress(
-                    approval_id, {"attempts": attempt, "phase": f"Approval attempt {attempt}/{max_attempts}"}
-                )
-
-                logger.info(f"[{approval_id}] Approval attempt {attempt}/{max_attempts} for order {order_id}")
-
-                # Attempt approval
-                success = orders_manager.approve_order(order_id, max_retries=1)
-
-                if success:
-                    # Approval succeeded
-                    _mark_approval_complete(
-                        approval_id,
-                        {
-                            "order_id": order_id,
-                            "media_buy_id": media_buy_id,
-                            "attempts": attempt,
-                            "duration_seconds": attempt * poll_interval_seconds,
-                        },
-                        webhook_url,
-                        tenant_id,
-                        principal_id,
-                        media_buy_id,
-                    )
-                    logger.info(f"[{approval_id}] Order {order_id} approved after {attempt} attempts")
-                    return
-
-                # Check if we should retry
-                if attempt < max_attempts:
-                    logger.info(
-                        f"[{approval_id}] Approval not ready yet, waiting {poll_interval_seconds}s before retry"
-                    )
-                    time.sleep(poll_interval_seconds)
-                else:
-                    # Max attempts reached
-                    error_msg = f"Order approval failed after {max_attempts} attempts (2 minutes). GAM forecasting may still be in progress."
-                    _mark_approval_failed(approval_id, error_msg, webhook_url, tenant_id, principal_id, media_buy_id)
-                    return
-
-            except Exception as e:
-                # The text is read to classify the failure only: the stored message and the
-                # buyer's webhook carry fixed text and a log reference, never GAM's text.
-                error_str = str(e)
-
-                # Check for non-retryable errors
-                if "NO_FORECAST_YET" not in error_str and "ForecastingError" not in error_str:
-                    # Non-retryable error
-                    _mark_approval_failed(
-                        approval_id,
-                        safe_error_message(e, "Order approval failed with a non-retryable error"),
-                        webhook_url,
-                        tenant_id,
-                        principal_id,
-                        media_buy_id,
-                    )
-                    return
-
-                # Retryable error - continue polling
-                if attempt < max_attempts:
-                    logger.warning(f"[{approval_id}] Retryable error: {error_str}, will retry")
-                    time.sleep(poll_interval_seconds)
-                else:
-                    # Max attempts reached
-                    _mark_approval_failed(
-                        approval_id,
-                        safe_error_message(e, f"Order approval timed out after {max_attempts} attempts"),
-                        webhook_url,
-                        tenant_id,
-                        principal_id,
-                        media_buy_id,
-                    )
-                    return
+        cancelled = _poll_order_approval(
+            orders_manager,
+            approval_id,
+            order_id,
+            media_buy_id,
+            tenant_id,
+            principal_id,
+            webhook_url,
+            max_attempts,
+            poll_interval_seconds,
+            stop_signal,
+        )
 
     except Exception as e:
         _mark_approval_failed(
@@ -306,8 +265,110 @@ def _run_approval_thread(
         )
 
     finally:
-        # Remove from active approvals
-        _active_approvals.remove(approval_id)
+        try:
+            if cancelled:
+                # Only a true cancel exit terminates the job. A successful in-flight
+                # approval keeps its completed result even if the signal was set.
+                record_sync_failure(tenant_id, approval_id, "Order approval polling cancelled")
+        finally:
+            _active_approvals.remove(approval_id)
+            # Explicit removal cannot be reaped later, so release its signal too.
+            _on_approval_reaped(approval_id)
+
+
+def _poll_order_approval(
+    orders_manager: GAMOrdersManager,
+    approval_id: str,
+    order_id: str,
+    media_buy_id: str,
+    tenant_id: str,
+    principal_id: str,
+    webhook_url: str | None,
+    max_attempts: int,
+    poll_interval_seconds: int,
+    stop_signal: threading.Event,
+) -> bool:
+    """Poll until a terminal result; return True only for a cooperative cancel."""
+    # Poll GAM approval endpoint
+    for attempt in range(1, max_attempts + 1):
+        if stop_signal.is_set():
+            return True
+        try:
+            _update_approval_progress(
+                approval_id, {"attempts": attempt, "phase": f"Approval attempt {attempt}/{max_attempts}"}
+            )
+
+            logger.info(f"[{approval_id}] Approval attempt {attempt}/{max_attempts} for order {order_id}")
+
+            # Attempt approval
+            success = orders_manager.approve_order(order_id, max_retries=1)
+
+            if success:
+                # Approval succeeded
+                _mark_approval_complete(
+                    approval_id,
+                    {
+                        "order_id": order_id,
+                        "media_buy_id": media_buy_id,
+                        "attempts": attempt,
+                        "duration_seconds": attempt * poll_interval_seconds,
+                    },
+                    webhook_url,
+                    tenant_id,
+                    principal_id,
+                    media_buy_id,
+                )
+                logger.info(f"[{approval_id}] Order {order_id} approved after {attempt} attempts")
+                return False
+
+            # Check if we should retry
+            if attempt < max_attempts:
+                logger.info(f"[{approval_id}] Approval not ready yet, waiting {poll_interval_seconds}s before retry")
+            else:
+                # Max attempts reached
+                error_msg = f"Order approval failed after {max_attempts} attempts (2 minutes). GAM forecasting may still be in progress."
+                _mark_approval_failed(approval_id, error_msg, webhook_url, tenant_id, principal_id, media_buy_id)
+                return False
+
+        except Exception as e:
+            # The text is read to classify the failure only: the stored message and the
+            # buyer's webhook carry fixed text and a log reference, never GAM's text.
+            error_str = str(e)
+
+            # Check for non-retryable errors
+            if "NO_FORECAST_YET" not in error_str and "ForecastingError" not in error_str:
+                # Non-retryable error
+                _mark_approval_failed(
+                    approval_id,
+                    safe_error_message(e, "Order approval failed with a non-retryable error"),
+                    webhook_url,
+                    tenant_id,
+                    principal_id,
+                    media_buy_id,
+                )
+                return False
+
+            # Retryable error - continue polling
+            if attempt < max_attempts:
+                logger.warning(f"[{approval_id}] Retryable error: {error_str}, will retry")
+            else:
+                # Max attempts reached
+                _mark_approval_failed(
+                    approval_id,
+                    safe_error_message(e, f"Order approval timed out after {max_attempts} attempts"),
+                    webhook_url,
+                    tenant_id,
+                    principal_id,
+                    media_buy_id,
+                )
+                return False
+
+        # A cancel cannot interrupt an in-flight SOAP call. Once it returns,
+        # both retry paths wait on the same registered signal, so cancellation
+        # stops the retry delay and prevents another vendor attempt.
+        if stop_signal.wait(poll_interval_seconds):
+            return True
+    return False
 
 
 def _update_approval_progress(approval_id: str, progress_data: dict[str, Any]):

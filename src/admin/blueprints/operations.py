@@ -223,12 +223,14 @@ def media_buy_detail(tenant_id, media_buy_id):
             with best_effort(f"Could not fetch delivery metrics for media buy {media_buy_id}"):
                 from datetime import UTC, datetime, timedelta
 
-                from src.core.helpers.adapter_helpers import get_adapter
+                from src.core.config import get_settings
+                from src.core.database.repositories.adapter_config import AdapterConfigRepository
+                from src.core.helpers.adapter_helpers import build_adapter
                 from src.core.schemas import ReportingPeriod
 
                 if owner:
                     # The operator view acts as the buy's owner, resolved above.
-                    adapter = get_adapter(owner)
+                    adapter = build_adapter(owner, AdapterConfigRepository(db_session, tenant_id).find_by_tenant())
 
                     # Calculate date range (last 7 days or campaign duration) - always use UTC
                     end_date = datetime.now(UTC)
@@ -246,7 +248,14 @@ def media_buy_detail(tenant_id, media_buy_id):
 
                     # Fetch delivery metrics from adapter
                     delivery_response = adapter.get_media_buy_delivery(
-                        media_buy_id=media_buy_id, date_range=reporting_period, today=datetime.now(UTC)
+                        media_buy_id=media_buy_id,
+                        date_range=reporting_period,
+                        today=datetime.now(UTC),
+                        delivery_inputs=repo.delivery_inputs(
+                            media_buy,
+                            media_packages,
+                            include_simulation=get_settings().mock_delivery_seed_enabled,
+                        ),
                     )
 
                     delivery_metrics = {

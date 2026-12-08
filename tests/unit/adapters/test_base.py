@@ -81,7 +81,7 @@ def test_mock_ad_server_create_media_buy(sample_packages, mocker):
 
     # Act
     response = adapter.create_media_buy(
-        request=request, packages=sample_packages, start_time=start_time, end_time=end_time
+        request=request, packages=sample_packages, start_time=start_time, end_time=end_time, product_inputs={}
     )
 
     # Assert

@@ -117,13 +117,16 @@ class _PackageData:
     package_config: dict | None
     budget: Decimal | None
     bid_price: Decimal | None
+    platform_line_item_id: str | None
 
 
 from adcp.types import MediaBuyStatus
 
+from src.core.adapter_delivery import CachedLineItemStats
 from src.core.database.models import CreativeAssignment, MediaBuy
 from src.core.database.repositories import MediaBuyUoW
 from src.core.database.repositories.creative import CreativeRepository
+from src.core.database.repositories.media_buy import stored_line_item_id
 from src.core.exceptions import (
     AdCPPersistedStateError,
     AdCPValidationError,
@@ -213,6 +216,20 @@ def _get_media_buys_impl(
         # Resolve package configs for all media buys in one batch query
         packages_by_media_buy = _fetch_packages(all_media_buy_ids, uow)
 
+        # Materialize the legacy references and cache values while this unit owns
+        # their reads. The adapter still computes snapshots only after it exits.
+        package_refs: list[tuple[str, str, str | None]] = []
+        cached_stats: tuple[CachedLineItemStats, ...] = ()
+        if req.include_snapshot:
+            package_refs = [
+                (buy.media_buy_id, pkg.package_id, pkg.platform_line_item_id)
+                for buy in target_media_buys
+                for pkg in packages_by_media_buy.get(buy.media_buy_id, [])
+            ]
+            cached_stats = uow.media_buys.snapshot_stats(
+                [line_item_id for _, _, line_item_id in package_refs if line_item_id is not None]
+            )
+
     # Get snapshots from adapter if requested
     snapshot_data: dict[str, dict[str, Snapshot | None]] = {}  # media_buy_id -> package_id -> Snapshot
     unavailable_reason: SnapshotUnavailableReason | None = None
@@ -220,14 +237,7 @@ def _get_media_buys_impl(
     if req.include_snapshot:
         adapter = get_adapter(identity)
         if adapter.capabilities.supports_realtime_reporting:
-            # Build list of (media_buy_id, package_id, platform_line_item_id) for the adapter
-            package_refs = []
-            for buy in target_media_buys:
-                for pkg in packages_by_media_buy.get(buy.media_buy_id, []):
-                    line_item_id = (pkg.package_config or {}).get("platform_line_item_id")
-                    package_refs.append((buy.media_buy_id, pkg.package_id, line_item_id))
-
-            snapshot_data = adapter.get_packages_snapshot(package_refs)
+            snapshot_data = adapter.get_packages_snapshot(package_refs, cached_stats=cached_stats)
         else:
             unavailable_reason = SnapshotUnavailableReason.SNAPSHOT_UNSUPPORTED
 
@@ -697,6 +707,7 @@ def _fetch_packages(media_buy_ids: list[str], uow: MediaBuyUoW) -> dict[str, lis
                 package_config=pkg.package_config,
                 budget=pkg.budget,
                 bid_price=pkg.bid_price,
+                platform_line_item_id=stored_line_item_id(pkg),
             )
             for pkg in packages
         ]

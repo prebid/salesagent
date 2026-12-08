@@ -72,7 +72,8 @@ def _the_configured_network_answers(self: Any, **network_answers: Any) -> None:
     google_client = patch.object(ad_manager, "AdManagerClient", _AD_MANAGER_CLIENT)
     google_client.start()
     self._guard("gam client: Google's, on e2e", google_client.stop)
-    self.mock["gam_report_download"].side_effect = _send
+    if "gam_report_download" in self.mock:
+        self.mock["gam_report_download"].side_effect = _send
 
 
 def _sell_through_the_configured_network(
@@ -312,7 +313,35 @@ class GamSellerMixin:
         *network_answers* are ``stub_gam_client``'s keywords.
         """
         self.mock["gam_client"].return_value = stub_gam_client(**network_answers)
-        self.serve_gam_report_rows(())
+        if "gam_report_download" in self.mock:
+            self.serve_gam_report_rows(())
+
+    def gate_gam_order_approval(self, *, approve: bool = False):
+        """Hold the external SOAP approval response until the test releases it.
+
+        The actual worker/controller continues through the real GAM managers.
+        By default forecasting remains pending; ``approve`` releases a success.
+        """
+        import threading
+
+        from tests.helpers.gam_client import gam_fault
+
+        self._configure_gam_client()
+        reached, release = threading.Event(), threading.Event()
+        service = self.mock["gam_client"].return_value.GetService("OrderService")
+        original = service.performOrderAction.side_effect
+
+        def answer(action, statement):
+            if action["xsi_type"] in ("ApproveOrders", "ApproveAndOverbookOrders"):
+                reached.set()
+                assert release.wait(30), "test never released the SOAP approval response"
+                if not approve:
+                    raise gam_fault("ForecastingError.NO_FORECAST_YET")
+            return original(action, statement)
+
+        service.performOrderAction.side_effect = answer
+        self._guard("held SOAP approval response", release.set)
+        return reached, release
 
     @realize_e2e(
         e2e_unsupported(
@@ -326,9 +355,31 @@ class GamSellerMixin:
         Rows are keyed by GAM's own column names (``Dimension.*``, ``Column.*``), as
         ``serve_gam_report`` writes them.
         """
-        self.mock["gam_report_download"].return_value = serve_gam_report(
-            self.mock["gam_client"].return_value, rows=list(rows), job_status=job_status
-        )
+        client = self.mock["gam_client"].return_value
+        if "gam_report_download" in self.mock:
+            self.mock["gam_report_download"].return_value = serve_gam_report(
+                client, rows=list(rows), job_status=job_status
+            )
+        else:
+            # Keep Google's provenance URL; replace only the external HTTP/DNS
+            # boundary so our downloader and CSV parser execute unchanged.
+            from contextlib import ExitStack
+            from types import SimpleNamespace
+
+            from tests.helpers.gam_client import GAM_REPORT_DOWNLOAD_URL
+            from tests.helpers.webhook_wire import stub_outbound_webhooks
+
+            response = serve_gam_report(client, rows=list(rows), job_status=job_status)
+            self.gam_report_downloads = []
+
+            def answer(url, **_kwargs):
+                assert url == GAM_REPORT_DOWNLOAD_URL
+                self.gam_report_downloads.append(url)
+                return SimpleNamespace(status_code=200, content=response.content)
+
+            scope = ExitStack()
+            self._guard("Google report HTTP boundary", scope.close)
+            scope.enter_context(stub_outbound_webhooks(answer))
 
     @realize_e2e(_live_server_builds_its_own_adapter)
     def sell_through_tenant_adapter(self) -> None:

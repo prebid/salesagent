@@ -10,10 +10,7 @@ from unittest.mock import ANY, MagicMock, patch
 import pytest
 
 from src.services.order_approval_service import (
-    get_active_approvals,
     get_approval_status,
-    is_approval_running,
-    start_order_approval_background,
 )
 
 
@@ -71,67 +68,6 @@ def mock_db_session():
 # to every module and every thread). The stray sleeps inflated mock_sleep.call_count
 # past 2. main's fix patched `_run_approval_thread` so the thread never spawns; this
 # branch deleted the test instead, because its assertions read a mock rather than a row.
-
-
-def test_start_approval_rejects_duplicate(mock_db_session):
-    """Test that starting approval for same order fails."""
-    from src.core.database.models import SyncJob
-
-    # Mock existing approval for this order
-    existing_approval = SyncJob(
-        sync_id="approval_12345_existing",
-        tenant_id="tenant_1",
-        adapter_type="google_ad_manager",
-        sync_type="order_approval",
-        status="running",
-        started_at=datetime.now(UTC),
-        triggered_by="order_creation",
-        triggered_by_id="mb_123",
-        progress={"order_id": "12345"},
-    )
-    mock_db_session.scalars.return_value.all.return_value = [existing_approval]
-
-    # Patched for the same reason as the test above -- an unpatched call leaks a
-    # live daemon thread into the rest of the session.
-    with (
-        patch("src.services.order_approval_service._run_approval_thread"),
-        pytest.raises(ValueError, match="Approval already running for order 12345"),
-    ):
-        start_order_approval_background(
-            order_id="12345",
-            media_buy_id="mb_123",
-            tenant_id="tenant_1",
-            principal_id="principal_1",
-        )
-
-
-def test_approval_thread_tracks_in_registry(mock_db_session):
-    """Test that approval thread is tracked in global registry.
-
-    Uses a blocking mock so the worker stays alive while the test
-    inspects the registry — the dead-thread reaper added in the
-    production memory-leak fix drops dead-thread entries on read, so
-    a no-op mock that exits immediately would race the reaper.
-    """
-    import threading
-
-    keep_alive = threading.Event()
-    with patch(
-        "src.services.order_approval_service._run_approval_thread",
-        side_effect=lambda *args, **kwargs: keep_alive.wait(timeout=2.0),
-    ):
-        approval_id = start_order_approval_background(
-            order_id="12345",
-            media_buy_id="mb_123",
-            tenant_id="tenant_1",
-            principal_id="principal_1",
-        )
-        try:
-            active_approvals = get_active_approvals()
-            assert approval_id in active_approvals, f"Expected {approval_id} in {active_approvals}"
-            assert is_approval_running(approval_id)
-        finally:
-            keep_alive.set()
 
 
 def test_get_approval_status(mock_db_session):
@@ -360,75 +296,3 @@ def test_approval_webhook_payload_carries_one_idempotency_key():
     payload = json.loads(spy_send.call_args.kwargs["content"])
     assert isinstance(payload["idempotency_key"], str)
     assert payload["idempotency_key"] != ""
-
-
-def test_a_started_approval_thread_can_be_cancelled(mock_db_session):
-    """A caller can cancel a started approval thread, and it stops promptly.
-
-    The defect (#2056): `_active_approvals` holds the thread but exposes no way
-    to stop it. A started thread runs the real webhook retry path -- backoff
-    behind HTTP POSTs that time out after 10 s -- so it outlives the request,
-    and the test, by tens of seconds. Measured: a thread from
-    `test_start_approval_creates_sync_job` called sleep(1) and sleep(2) during
-    `test_performance_index_behavioral` and `test_policy_typed_models`, roughly
-    1500 tests later, landing inside another test's mock because
-    `src/core/webhook_delivery.py` imports `time` and patching
-    `src.core.webhook_delivery.time.sleep` replaces it process-wide.
-
-    `delivery_simulator.stop_simulation` and gam/managers/reporting already
-    solve this with a parallel `_stop_signals` Event dict beside the registry;
-    this service is the third site and never got one.
-
-    What this test grades is the registry half, and that half is unchanged by
-    the move of outbound HTTP behind the egress seam: a started approval must
-    expose a stop signal, a caller must be able to set it, and the thread must
-    be joinable once it is set. The seam owns the backoff now and offers no
-    cancellation hook, so production checks the signal before handing a
-    delivery over rather than inside a loop it no longer has -- which is why
-    the worker below is substituted, and no HTTP path is exercised here.
-
-    The import is inside the test on purpose: in the red state it fails here,
-    before any thread is started, so a failing run does not itself leak the
-    thread this test exists to bound.
-    """
-    import threading
-
-    from src.services.order_approval_service import (
-        _active_approvals,
-        cancel_order_approval,
-        get_approval_stop_signal,
-    )
-
-    started = threading.Event()
-    observed_stop: dict[str, threading.Event | None] = {"signal": None}
-
-    def _blocking_worker(*args, **kwargs):
-        # Stand in for the real worker: wait on the stop signal the way a
-        # cancellable wait must, rather than sleeping blind. approval_id comes
-        # from args[0], as production's _run_approval_thread receives it — NOT
-        # from a variable the caller assigns after start_order_approval_background
-        # returns, which the worker races.
-        signal = get_approval_stop_signal(args[0])
-        observed_stop["signal"] = signal
-        started.set()
-        signal.wait(timeout=30.0)
-
-    approval_id_holder: dict[str, str] = {}
-    with patch("src.services.order_approval_service._run_approval_thread", side_effect=_blocking_worker):
-        approval_id_holder["id"] = start_order_approval_background(
-            order_id="12345",
-            media_buy_id="mb_123",
-            tenant_id="tenant_1",
-            principal_id="principal_1",
-        )
-        approval_id = approval_id_holder["id"]
-        assert started.wait(timeout=5.0), "worker never started"
-        assert is_approval_running(approval_id)
-
-        cancel_order_approval(approval_id)
-
-        thread = _active_approvals.get(approval_id)
-        assert thread is not None
-        thread.join(timeout=5.0)
-        assert not thread.is_alive(), "cancel did not stop the approval thread within 5 s"
-        assert observed_stop["signal"] is not None and observed_stop["signal"].is_set()

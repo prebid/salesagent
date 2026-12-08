@@ -22,6 +22,27 @@ from src.services.ai.config import SellerAIConfig
 logger = logging.getLogger(__name__)
 
 
+def activation_workflow_details(media_buy_id: str, packages: list[MediaPackage]) -> dict[str, Any]:
+    """The existing operator action document for reviewing a booked GAM order."""
+    # Build detailed action list for humans
+    return {
+        "action_type": "activate_gam_order",
+        "order_id": media_buy_id,
+        "platform": "Google Ad Manager",
+        "automation_mode": "confirmation_required",
+        "instructions": [
+            f"Review GAM Order {media_buy_id} in your GAM account",
+            "Verify line item settings, targeting, and creative placeholders are correct",
+            "Confirm budget, flight dates, and delivery settings are acceptable",
+            "Check that ad units and placements are properly targeted",
+            "Once verified, approve this task to automatically activate the order and line items",
+        ],
+        "gam_order_url": f"https://admanager.google.com/orders/{media_buy_id}",
+        "packages": [{"name": pkg.name, "impressions": pkg.impressions, "cpm": pkg.cpm} for pkg in packages],
+        "next_action_after_approval": "automatic_activation",
+    }
+
+
 class GAMWorkflowManager(BaseWorkflowManager):
     """Manages Human-in-the-Loop workflows for Google Ad Manager operations.
 
@@ -54,23 +75,7 @@ class GAMWorkflowManager(BaseWorkflowManager):
         """
         step_id = f"a{uuid.uuid4().hex[:8]}"  # 9 chars total
 
-        # Build detailed action list for humans
-        action_details = {
-            "action_type": "activate_gam_order",
-            "order_id": media_buy_id,
-            "platform": "Google Ad Manager",
-            "automation_mode": "confirmation_required",
-            "instructions": [
-                f"Review GAM Order {media_buy_id} in your GAM account",
-                "Verify line item settings, targeting, and creative placeholders are correct",
-                "Confirm budget, flight dates, and delivery settings are acceptable",
-                "Check that ad units and placements are properly targeted",
-                "Once verified, approve this task to automatically activate the order and line items",
-            ],
-            "gam_order_url": f"https://admanager.google.com/orders/{media_buy_id}",
-            "packages": [{"name": pkg.name, "impressions": pkg.impressions, "cpm": pkg.cpm} for pkg in packages],
-            "next_action_after_approval": "automatic_activation",
-        }
+        action_details = activation_workflow_details(media_buy_id, packages)
 
         try:
             with get_db_session() as db_session:

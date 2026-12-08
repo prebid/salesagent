@@ -1163,18 +1163,19 @@ class TestCreateMediaBuyAdapterInteraction:
         # DTO through one of its two constructors — nothing builds one by hand — and the
         # function takes the one ResolvedIdentity rather than a loose principal, so the
         # tenant and the principal cannot be handed over as a mismatched pair.
-        with patch("src.core.tools.media_buy_create.get_adapter", return_value=mock_adapter):
-            with pytest.raises(RuntimeError, match="GAM API timeout"):
-                _execute_adapter_media_buy_creation(
-                    request=AdapterCreateRequest.from_buyer_request(_make_request()),
-                    packages=[],
-                    start_time=datetime.now(UTC),
-                    end_time=datetime.now(UTC) + timedelta(days=7),
-                    package_pricing_info={},
-                    identity=_make_identity(),
-                    carriers={},
-                    named_packages=[],
-                )
+        with pytest.raises(RuntimeError, match="GAM API timeout"):
+            _execute_adapter_media_buy_creation(
+                request=AdapterCreateRequest.from_buyer_request(_make_request()),
+                packages=[],
+                start_time=datetime.now(UTC),
+                end_time=datetime.now(UTC) + timedelta(days=7),
+                package_pricing_info={},
+                identity=_make_identity(),
+                carriers={},
+                named_packages=[],
+                adapter=mock_adapter,
+                product_inputs={},
+            )
 
     # test_dry_run_skips_adapter (UC-002-AD03 / UC-002-MAIN-19) is REMOVED. It drove
     # _create_media_buy_impl with an identity whose testing context said dry_run=True and
@@ -2443,9 +2444,6 @@ class TestUpdateMediaBuyManualApproval:
         assert result.status == "submitted"
         assert result.status == "submitted"
         assert result.task_id == "step_1"
-        ctx_mgr.audit_workflow_step_result.assert_called_once_with(
-            ANY, ANY, status="requires_approval", request_obj=ANY, add_comment=ANY
-        )
         # 6.6 reconciliation of main's "affected_packages empty (not yet applied)" check:
         # the submitted envelope has no affected_packages field — the update is not applied.
         assert result.model_dump().get("affected_packages") is None

@@ -16,6 +16,7 @@ from typing import Any, cast
 from pydantic import RootModel
 from rich.console import Console
 
+from src.core.config import get_settings
 from src.core.errors.codes import AppErrorCode, ErrorCode
 from src.core.errors.details import ConfigurationDetails, EntityRefDetails
 from src.core.exceptions import (
@@ -317,6 +318,11 @@ def get_media_buy_delivery(
                         media_buy_id=media_buy_id,
                         date_range=reporting_period,
                         today=end_dt,
+                        delivery_inputs=repo.delivery_inputs(
+                            buy,
+                            packages_by_buy.get(media_buy_id, []),
+                            include_simulation=get_settings().mock_delivery_seed_enabled,
+                        ),
                     )
 
                     # Map adapter's by_package to package_id -> metrics

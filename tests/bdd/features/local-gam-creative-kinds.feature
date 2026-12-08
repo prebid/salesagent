@@ -400,7 +400,8 @@ Feature: A Google Ad Manager seller creates each creative as the GAM creative it
     And the package references the buyer's approved display_tag creative "cr-both" carrying the tag URL "https://ads.example.com/tag.js?slot=5"
     And creative "cr-both" is named on every package of the request
     When the Buyer Agent sends the create_media_buy request, which the seller books <booked>
-    Then the response status should be "<status>"
+    Then the response should succeed
+    And the response status should be "<status>"
     And Google Ad Manager created one third-party creative for advertiser "3000001" whose snippet is '<script src="https://ads.example.com/tag.js?slot=5"></script>' and which names no image URL
     And Google Ad Manager serves that creative on the "prod_a" package's line item at sizes "300x250" only
     And Google Ad Manager serves that creative on the "prod_b" package's line item at sizes "728x90" only
@@ -513,7 +514,8 @@ Feature: A Google Ad Manager seller creates each creative as the GAM creative it
     Given the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product formats '{"format_options": [{"format_kind": "html5", "format_option_id": "html5_300x250", "params": {"width": 300, "height": 250}}]}'
     And the package references the buyer's approved html5 creative "cr-bundle-reused-buy" bundled by the buyer's bundle host, with backup image "https://cdn.example.com/backup.png"
     When the Buyer Agent sends the create_media_buy request
-    Then Google Ad Manager created one HTML5 creative for advertiser "3000001" whose html5 asset is the buyer's zip bundle, in a file with a zip extension, and which names no image URL
+    Then the response should succeed
+    And Google Ad Manager created one HTML5 creative for advertiser "3000001" whose html5 asset is the buyer's zip bundle, in a file with a zip extension, and which names no image URL
     When the buyer's bundle host stops serving its bundle
     And the Buyer Agent creates another buy with the same creative
     Then Google Ad Manager created one HTML5 creative for advertiser "3000001" whose html5 asset is the buyer's zip bundle, in a file with a zip extension, and which names no image URL
@@ -524,11 +526,13 @@ Feature: A Google Ad Manager seller creates each creative as the GAM creative it
     Given the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product formats '{"format_options": [{"format_kind": "html5", "format_option_id": "html5_300x250", "params": {"width": 300, "height": 250}}]}'
     And the package references the buyer's approved html5 creative "cr-bundle-reused-buy" bundled by the buyer's bundle host, with backup image "https://cdn.example.com/backup.png"
     When the Buyer Agent sends the create_media_buy request
-    Then Google Ad Manager created one HTML5 creative for advertiser "3000001" whose html5 asset is the buyer's zip bundle, in a file with a zip extension, and which names no image URL
+    Then the response should succeed
+    And Google Ad Manager created one HTML5 creative for advertiser "3000001" whose html5 asset is the buyer's zip bundle, in a file with a zip extension, and which names no image URL
     When the buyer's bundle host stops serving its bundle
     Given the tenant requires manual approval
     When the Buyer Agent creates another buy with the same creative
     Then the response status should be "submitted"
     When the seller approves the media buy
-    Then Google Ad Manager created one HTML5 creative for advertiser "3000001" whose html5 asset is the buyer's zip bundle, in a file with a zip extension, and which names no image URL
+    Then the seller's approval books the media buy
+    And Google Ad Manager created one HTML5 creative for advertiser "3000001" whose html5 asset is the buyer's zip bundle, in a file with a zip extension, and which names no image URL
     And Google Ad Manager associated that creative with both line items it created

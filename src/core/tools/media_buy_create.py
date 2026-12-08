@@ -64,6 +64,7 @@ from src.core.helpers.brand_key import brand_key_parts
 from src.core.idempotency_canonical import canonical_request_hash
 from src.core.idempotency_policy import DEFAULT_REPLAY_TTL
 from src.core.idempotency_replay import raise_on_payload_conflict
+from src.core.tools._adapter_booking import record_adapter_booking_requirements
 from src.core.tools._creative_trafficking import (
     CarrierKey,
     _adapter_refusal,
@@ -119,7 +120,8 @@ from enum import StrEnum
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from src.adapters.base import AdapterCreateRequest, AdapterCreateResult
+from src.adapters.base import AdapterCreateRequest, AdapterCreateResult, AdServerAdapter
+from src.core.adapter_product import LegacyProductInputs
 from src.core.audit_logger import get_audit_logger
 from src.core.context_manager import get_context_manager
 from src.core.database.models import AdapterConfig, CurrencyLimit, MediaBuy, PersistedMediaBuyStatus, Tenant
@@ -627,6 +629,9 @@ def _execute_adapter_media_buy_creation(
     carriers: Mapping[CarrierKey, CreativeToTraffic],
     named_packages: Sequence[MediaPackage],
     on_refused_before_booking: Callable[[], None] | None = None,
+    *,
+    adapter: AdServerAdapter,
+    product_inputs: Mapping[str, LegacyProductInputs],
 ) -> AdapterCreateResult:
     """Execute adapter's create_media_buy call.
 
@@ -660,23 +665,20 @@ def _execute_adapter_media_buy_creation(
         Exception: If adapter creation fails (with detailed logging)
     """
     principal = identity.principal
-    adapter = get_adapter(identity)
 
     # Both order-writing paths, the direct create and the manual approval, come through here,
     # so this is the one place an adapter checks a buy before its ad server is written: the
     # pricing models it sells, its own limits, and every creative on its package. It answers
     # problems; the error is built here, once.
     creatives_by_package = _carriers_by_package_id(packages, carriers)
+    booking_args = (request, packages, start_time, end_time, package_pricing_info)
     # The check writes nothing, so a typed error it raises is a refusal before booking too,
     # exactly as the problems it returns are.
     try:
         problems = adapter.validate_media_buy_request(
-            request,
-            packages,
-            start_time,
-            end_time,
-            package_pricing_info,
+            *booking_args,
             creatives_by_package=creatives_by_package,
+            product_inputs=product_inputs,
         )
         if problems:
             logger.error(f"[PRE-VALIDATE] Adapter validation failed: {problems}")
@@ -689,7 +691,9 @@ def _execute_adapter_media_buy_creation(
     # Call adapter with detailed error logging
     try:
         response = adapter.create_media_buy(
-            request, packages, start_time, end_time, package_pricing_info, creatives_by_package=creatives_by_package
+            *booking_args,
+            creatives_by_package=creatives_by_package,
+            product_inputs=product_inputs,
         )
         logger.info(
             f"[ADAPTER] create_media_buy succeeded: {response.media_buy_id} with {len(response.packages)} packages"
@@ -1277,6 +1281,11 @@ def execute_approved_media_buy(
                     logger.error(f"[APPROVAL] Failed to reconstruct package {db_pkg.package_id}: {e}")
                     return ApprovalResult.failed(_stored_error(package_id=db_pkg.package_id, field=None, cause=e))
 
+            assert uow.products is not None
+            product_inputs = uow.products.legacy_booking_inputs(
+                [package.product_id for package in packages if package.product_id]
+            )
+
             # Use start_time/end_time from media_buy (already resolved)
             start_time = media_buy.start_time
             end_time = media_buy.end_time
@@ -1337,6 +1346,7 @@ def execute_approved_media_buy(
         # pending_approval, because nothing was booked.
         carriers = run_async_in_sync_context(_with_html5_bundles(adapter, carriers, gate_packages))
 
+        booking_result: AdapterCreateResult | None = None
         if stored_order_id:
             # Already booked: upload the creatives to that order and approve it (#1690).
             order_id: str = stored_order_id
@@ -1366,7 +1376,10 @@ def execute_approved_media_buy(
                 carriers,
                 gate_packages,
                 on_refused_before_booking=_nothing_booked,
+                adapter=adapter,
+                product_inputs=product_inputs,
             )
+            booking_result = response
             order_id = response.media_buy_id
             creative_deadline = response.creative_deadline
 
@@ -1499,6 +1512,9 @@ def execute_approved_media_buy(
             if hasattr(adapter, "orders_manager") and adapter.orders_manager:
                 approval_success = adapter.orders_manager.approve_order(order_id)
                 if approval_success:
+                    if booking_result is not None:
+                        # The later retry supersedes the booking's earlier pending fact.
+                        booking_result = booking_result.model_copy(update={"requires_order_approval_polling": False})
                     logger.info(log_safe(f"[APPROVAL] Successfully approved GAM order {order_id}"))
                 else:
                     # GAM approval failed - return failure so status can be updated
@@ -1557,6 +1573,15 @@ def execute_approved_media_buy(
                 creative_deadline=creative_deadline,
             )
             assert written is not None, f"media buy {media_buy_id!r} vanished mid-write"
+            if booking_result is not None:
+                record_adapter_booking_requirements(
+                    uow3,
+                    result=booking_result,
+                    media_buy_id=media_buy_id,
+                    identity=identity,
+                    webhook_url=str(request.push_notification_config.url) if request.push_notification_config else None,
+                    packages=packages,
+                )
             logger.info(log_safe(f"[APPROVAL] Media buy {media_buy_id} -> {resolved}"))
             return ApprovalResult(
                 outcome=ApprovalOutcome.EXECUTED,
@@ -3722,6 +3747,12 @@ async def _create_media_buy_impl(
         # (pricing models, its limits, the creatives) before anything is booked.
         # Note: start_time variable already resolved from 'asap' to actual datetime if needed
         # This uses the same function as manual approval to ensure consistency across adapters
+        with MediaBuyUoW(tenant.tenant_id) as booking_read_uow:
+            assert booking_read_uow.products is not None
+            product_inputs = booking_read_uow.products.legacy_booking_inputs(
+                [package.product_id for package in packages if package.product_id]
+            )
+
         try:
             response = _execute_adapter_media_buy_creation(
                 adapter_request,
@@ -3732,6 +3763,8 @@ async def _create_media_buy_impl(
                 identity,
                 carriers,
                 packages,
+                adapter=adapter,
+                product_inputs=product_inputs,
                 on_refused_before_booking=(
                     (
                         lambda: ctx_manager.update_workflow_step(
@@ -3843,6 +3876,14 @@ async def _create_media_buy_impl(
                 # row is still attached. The response reports what was persisted; it
                 # does not mint its own (see CreateMediaBuySuccess: both fields lost
                 # their defaults precisely so this read is not optional).
+                record_adapter_booking_requirements(
+                    create_uow,
+                    result=response,
+                    media_buy_id=response.media_buy_id,
+                    identity=identity,
+                    webhook_url=registration.url if req.push_notification_config else None,
+                    packages=packages,
+                )
                 persisted_confirmed_at = created_row.confirmed_at
                 persisted_revision = created_row.revision
                 # UoW auto-commits on clean exit
@@ -3884,7 +3925,7 @@ async def _create_media_buy_impl(
                     if missing_ids:
                         error_msg = f"Creative IDs not found: {', '.join(sorted(missing_ids))}"
                         logger.error(error_msg)
-                        ctx_manager.update_workflow_step(step.step_id, status="failed", error_message=error_msg)
+                        # The outer failure fence audits this after creative_uow rolls back.
                         # Same MUST as the pre-adapter gate above: uniform
                         # CREATIVE_NOT_FOUND for any creative_id not owned by the caller.
                         raise AdCPCreativeNotFoundError(

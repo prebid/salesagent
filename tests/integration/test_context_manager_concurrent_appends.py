@@ -1,16 +1,13 @@
 """Integration repro: concurrent JSON appends must not lose an entry.
 
-``ContextManager.add_message()`` and ``update_workflow_step(add_comment=...)``
-append to a JSONType collection by loading the whole list, appending in
-Python, and writing the whole list back. Two concurrent appenders on the same
-row can each read the same snapshot; the later commit erases the earlier
-append — silently lost conversation history / comments (salesagent-pgqs; same
-disease as the v8dt authorized-list races).
+Before the atomic-append fix, ``ContextManager.add_message()`` and
+``update_workflow_step(add_comment=...)`` loaded and wrote back whole JSON
+lists. Two appenders could read the same snapshot, and the later commit erased
+the earlier append (salesagent-pgqs; the same lost-update disease as v8dt).
 
 The rival append runs on its own thread-local scoped session (a genuinely
 separate transaction) and is fired deterministically inside the main call's
-write window via ``rival_fires_in_session_write_window`` — same technique as
-the v8dt race repros, adapted to ``DatabaseManager``'s long-lived session.
+write window via SQLAlchemy's real statement-execution event.
 The assertion is interleaving-independent: BOTH entries must survive.
 """
 
@@ -20,7 +17,7 @@ import threading
 
 import pytest
 
-from tests.helpers.race_window import rival_fires_in_session_write_window
+from tests.helpers.race_window import concurrent_commit_before_update
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -72,7 +69,7 @@ class TestConversationHistoryConcurrentAppend:
         # the write instant moved from commit to the statement's execute — the
         # rival lands just before it and must still survive (v8dt precedent;
         # the assertion is unchanged from the red run, which used "commit").
-        with rival_fires_in_session_write_window(cm.session, rival_append, trigger="execute"):
+        with concurrent_commit_before_update(seeded.get_session().bind, rival_append):
             cm.add_message(ctx.context_id, "assistant", "main message")
 
         history = ContextManager().get_context(ctx.context_id).conversation_history
@@ -105,7 +102,7 @@ class TestWorkflowStepCommentsConcurrentAppend:
 
         # trigger="execute" — see the conversation_history test for why the
         # write instant moved with the fix; assertion unchanged from red.
-        with rival_fires_in_session_write_window(cm.session, rival_append, trigger="execute"):
+        with concurrent_commit_before_update(seeded.get_session().bind, rival_append):
             cm.update_workflow_step(step.step_id, add_comment={"user": "main", "comment": "main comment"})
 
         session = seeded.get_session()

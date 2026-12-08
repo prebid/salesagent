@@ -65,8 +65,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/adapters/gam/managers/targeting.py", "_load_axe_keys"),
     ("src/adapters/gam/managers/targeting.py", "_load_custom_targeting_key_ids"),
     # sync_custom_targeting_keys removed — uses AdapterConfigRepository
-    ("src/adapters/google_ad_manager.py", "create_media_buy"),
-    ("src/adapters/google_ad_manager.py", "get_packages_snapshot"),
     ("src/adapters/xandr.py", "_create_human_task"),
     # ── Admin app ──
     ("src/admin/app.py", "create_app"),
@@ -214,14 +212,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     # add_message removed — now sa_update + jsonb_list_append, zero selects.
     # _send_push_notifications removed — its config lookup routes through
     # PushNotificationConfigRepository.
-    ("src/core/context_manager.py", "get_context"),
-    ("src/core/context_manager.py", "get_context_status"),
-    ("src/core/context_manager.py", "get_contexts_for_principal"),
-    ("src/core/context_manager.py", "get_object_lifecycle"),
-    ("src/core/context_manager.py", "get_pending_steps"),
-    ("src/core/context_manager.py", "link_workflow_to_object"),
-    ("src/core/context_manager.py", "update_activity"),
-    ("src/core/context_manager.py", "update_workflow_step"),
     ("src/core/database/queries.py", "get_ai_accuracy_metrics"),
     ("src/core/database/queries.py", "get_ai_review_stats"),
     ("src/core/database/queries.py", "get_creative_reviews"),
@@ -280,7 +270,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     # which routes through PushNotificationConfigRepository (C901 ratchet fix)
     ("src/services/order_approval_service.py", "_update_approval_progress"),
     ("src/services/order_approval_service.py", "get_approval_status"),
-    ("src/services/order_approval_service.py", "start_order_approval_background"),
     ("src/services/policy_service.py", "_update_currencies"),
     ("src/services/policy_service.py", "get_policies"),
     ("src/services/policy_service.py", "update_policies"),

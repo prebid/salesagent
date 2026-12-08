@@ -153,6 +153,7 @@ class TestInlineCreativesInAdapters:
             packages=[mock_package_with_creatives],
             start_time=start_time,
             end_time=end_time,
+            product_inputs={},
         )
 
         # Mock adapter returns AdCP-compliant Package objects

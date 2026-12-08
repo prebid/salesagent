@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
 
 if TYPE_CHECKING:
+    from src.core.adapter_delivery import CachedLineItemStats, MediaBuyDeliveryInputs
     from src.core.schemas import Snapshot, Targeting
 
 from adcp.types import BrandReference
@@ -21,6 +22,7 @@ from adcp.types.legacy import LegacyPackage as ResponsePackage
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from rich.console import Console
 
+from src.core.adapter_product import LegacyProductInputs
 from src.core.audit_logger import get_audit_logger
 from src.core.enum_helpers import enum_value
 from src.core.errors.codes import ErrorCode
@@ -284,8 +286,8 @@ class AdapterCreateResult(BaseModel):
     ``CreateMediaBuySuccess`` itself from the persisted row. This is never serialized
     to a buyer, so it carries a seller-internal value (the per-package ad-server
     line-item ids) without a wire model having to strip it. It carries exactly what the
-    tool reads: a workflow step an adapter opens is tracked by the workflow tables, not
-    handed back here.
+    tool reads. Post-booking requirements are facts: core writes their seller
+    workflow/job state with the buy and releases their effects after commit.
 
     ``extra="forbid"`` is what makes "exactly what the tool reads" a check rather than a
     claim: a kwarg no tool reads raises at construction instead of being dropped. One
@@ -302,6 +304,8 @@ class AdapterCreateResult(BaseModel):
     creative_deadline: AwareDatetime | None = None
     #: package_id -> ad-server line-item id, persisted as package_config["platform_line_item_id"].
     platform_line_item_ids: dict[str, str] = Field(default_factory=dict)
+    requires_activation_approval: bool = False
+    requires_order_approval_polling: bool = False
 
 
 class AdapterUpdateResult(BaseModel):
@@ -444,6 +448,8 @@ class AdServerAdapter(ABC):
         creative_deadline_days: int | None = 2,
         package_responses: list[ResponsePackage] | None = None,
         platform_line_item_ids: dict[str, str] | None = None,
+        requires_activation_approval: bool = False,
+        requires_order_approval_polling: bool = False,
     ) -> AdapterCreateResult:
         """Build an AdapterCreateResult with standard fields.
 
@@ -479,6 +485,8 @@ class AdServerAdapter(ABC):
             creative_deadline=creative_deadline,
             packages=package_responses,
             platform_line_item_ids=platform_line_item_ids or {},
+            requires_activation_approval=requires_activation_approval,
+            requires_order_approval_polling=requires_order_approval_polling,
         )
 
     @staticmethod
@@ -528,6 +536,7 @@ class AdServerAdapter(ABC):
         package_pricing_info: dict[str, dict] | None = None,
         *,
         creatives_by_package: CreativesByPackage,
+        product_inputs: Mapping[str, LegacyProductInputs],
     ) -> list[ErrorProblem]:
         """Pre-validate a media buy request without creating anything: the one pre-booking seam.
 
@@ -556,6 +565,12 @@ class AdServerAdapter(ABC):
         Returns:
             One problem per violation. Empty list means validation passed.
         """
+        return self._validate_pricing_models(packages, package_pricing_info)
+
+    def _validate_pricing_models(
+        self, packages: list[MediaPackage], package_pricing_info: dict[str, dict] | None
+    ) -> list[ErrorProblem]:
+        """The common pre-booking check, using only the values it inspects."""
         problems: list[ErrorProblem] = []
         supported = self.get_supported_pricing_models()
 
@@ -595,6 +610,7 @@ class AdServerAdapter(ABC):
         package_pricing_info: dict[str, dict] | None = None,
         *,
         creatives_by_package: CreativesByPackage | None = None,
+        product_inputs: Mapping[str, LegacyProductInputs],
     ) -> AdapterCreateResult:
         """Creates a new media buy on the ad server from selected packages.
 
@@ -646,13 +662,21 @@ class AdServerAdapter(ABC):
 
     @abstractmethod
     def get_media_buy_delivery(
-        self, media_buy_id: str, date_range: ReportingPeriod, today: datetime
+        self,
+        media_buy_id: str,
+        date_range: ReportingPeriod,
+        today: datetime,
+        *,
+        delivery_inputs: MediaBuyDeliveryInputs | None,
     ) -> AdapterGetMediaBuyDeliveryResponse:
         """Gets delivery data for a media buy."""
         pass
 
     def get_packages_snapshot(
-        self, package_refs: list[tuple[str, str, str | None]]
+        self,
+        package_refs: list[tuple[str, str, str | None]],
+        *,
+        cached_stats: tuple[CachedLineItemStats, ...],
     ) -> dict[str, dict[str, Snapshot | None]]:
         """Get near-real-time delivery snapshots for packages.
 

@@ -22,9 +22,10 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from typing import cast as type_cast
 
+from pydantic import BaseModel
 from sqlalchemy import ColumnElement, Select, SQLColumnExpression, case, func, literal, select, update
 from sqlalchemy.engine import CursorResult
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from src.core.database.jsonb_append import jsonb_list_append
 from src.core.database.models import Context as DBContext
@@ -32,6 +33,194 @@ from src.core.database.models import ObjectWorkflowMapping, Principal, WorkflowS
 from src.core.database.repositories.base import Repository
 from src.core.errors.details import EntityRefDetails
 from src.core.operator_errors import WorkflowStepNotFound
+
+
+def workflow_result_data(response_obj: BaseModel, request_obj: BaseModel | None = None) -> dict[str, Any]:
+    """The result document shared by standalone audit and caller-owned writes."""
+    data = response_obj.model_dump(mode="json")
+    if request_obj is not None:
+        data["request_data"] = request_obj.model_dump(mode="json")
+    return data
+
+
+def get_context(session: Session, context_id: str) -> DBContext | None:
+    """Resolve the legacy manager's globally unique context ID."""
+    return session.scalars(select(DBContext).filter_by(context_id=context_id)).first()
+
+
+def update_activity(session: Session, context_id: str) -> None:
+    """Update a context in the standalone operation's transaction."""
+    context = get_context(session, context_id)
+    if context is not None:
+        context.last_activity_at = datetime.now(UTC)
+
+
+def update_workflow_step(
+    session: Session,
+    step_id: str,
+    status: str | None = None,
+    response_data: BaseModel | dict[str, Any] | None = None,
+    error_message: str | None = None,
+    transaction_details: dict[str, Any] | None = None,
+    add_comment: dict[str, str] | None = None,
+    tenant_id: str | None = None,
+) -> WorkflowStep | None:
+    """Update and load the values the manager's post-commit notifier consumes."""
+    if isinstance(response_data, BaseModel):
+        response_data = response_data.model_dump(mode="json")
+    stmt = (
+        select(WorkflowStep)
+        .filter_by(step_id=step_id)
+        .options(selectinload(WorkflowStep.object_mappings), selectinload(WorkflowStep.context))
+    )
+    if tenant_id:
+        stmt = stmt.join(DBContext).where(DBContext.tenant_id == tenant_id)
+    step = session.scalars(stmt).first()
+    if step is None:
+        return None
+    if status:
+        step.status = status
+        if status in ["completed", "failed"] and not step.completed_at:
+            step.completed_at = datetime.now(UTC)
+    if response_data is not None:
+        step.response_data = response_data
+    if error_message is not None:
+        step.error_message = error_message
+    if transaction_details is not None:
+        step.transaction_details = transaction_details
+    if add_comment:
+        append_step_comment(
+            session,
+            step_id,
+            user=add_comment.get("user", "system"),
+            text=add_comment.get("text", add_comment.get("comment", "")),
+            tenant_id=tenant_id,
+        )
+        session.refresh(step, attribute_names=["comments"])
+    return step
+
+
+def get_pending_steps(
+    session: Session,
+    owner: str | None = None,
+    assigned_to: str | None = None,
+    tenant_id: str | None = None,
+) -> list[WorkflowStep]:
+    """Read the legacy operator queue, preserving its optional tenant scope."""
+    stmt = select(WorkflowStep).where(WorkflowStep.status.in_(["pending", "requires_approval"]))
+    if tenant_id:
+        stmt = stmt.join(DBContext).where(DBContext.tenant_id == tenant_id)
+    if owner:
+        stmt = stmt.where(WorkflowStep.owner == owner)
+    if assigned_to:
+        stmt = stmt.where(WorkflowStep.assigned_to == assigned_to)
+    return list(session.scalars(stmt).all())
+
+
+def get_object_lifecycle(
+    session: Session, object_type: str, object_id: str, tenant_id: str | None = None
+) -> list[dict[str, Any]]:
+    """Materialize an object's workflow history before its session closes."""
+    stmt = (
+        select(ObjectWorkflowMapping)
+        .join(WorkflowStep)
+        .where(ObjectWorkflowMapping.object_type == object_type, ObjectWorkflowMapping.object_id == object_id)
+        .order_by(ObjectWorkflowMapping.created_at)
+    )
+    if tenant_id:
+        stmt = stmt.join(DBContext).where(DBContext.tenant_id == tenant_id)
+    lifecycle = []
+    for mapping in session.scalars(stmt).all():
+        step = mapping.workflow_step
+        if step:
+            lifecycle.append(
+                {
+                    "step_id": step.step_id,
+                    "action": mapping.action,
+                    "step_type": step.step_type,
+                    "status": step.status,
+                    "owner": step.owner,
+                    "assigned_to": step.assigned_to,
+                    "created_at": step.created_at.isoformat() if step.created_at else None,
+                    "completed_at": step.completed_at.isoformat() if step.completed_at else None,
+                    "tool_name": step.tool_name,
+                    "error_message": step.error_message,
+                    "comments": step.comments,
+                }
+            )
+    return lifecycle
+
+
+def add_message(session: Session, context_id: str, role: str, content: str) -> None:
+    """Append atomically, on the standalone operation's transaction."""
+    entry = func.jsonb_build_object(
+        "role", literal(role), "content", literal(content), "timestamp", literal(datetime.now(UTC).isoformat())
+    )
+    session.execute(
+        update(DBContext)
+        .where(DBContext.context_id == context_id)
+        .values(
+            conversation_history=jsonb_list_append(DBContext.conversation_history, entry),
+            last_activity_at=datetime.now(UTC),
+        )
+        .execution_options(synchronize_session=False)
+    )
+
+
+def get_context_status(session: Session, context_id: str) -> dict[str, Any]:
+    """Derive the legacy context summary from its current workflow steps."""
+    steps = session.scalars(select(WorkflowStep).filter_by(context_id=context_id)).all()
+    if not steps:
+        return {"status": "no_steps", "summary": "No workflow steps created"}
+    status_counts = {"pending": 0, "in_progress": 0, "requires_approval": 0, "completed": 0, "failed": 0}
+    for step in steps:
+        if step.status in status_counts:
+            status_counts[step.status] += 1
+    if status_counts["failed"] > 0:
+        overall_status = "has_failures"
+    elif status_counts["requires_approval"] > 0:
+        overall_status = "awaiting_approval"
+    elif status_counts["pending"] > 0 or status_counts["in_progress"] > 0:
+        overall_status = "pending_steps"
+    else:
+        overall_status = "all_completed"
+    return {"status": overall_status, "counts": status_counts, "total_steps": len(steps)}
+
+
+def get_contexts_for_principal(session: Session, tenant_id: str, principal_id: str, limit: int = 10) -> list[DBContext]:
+    """Read recent contexts for the explicitly named tenant and principal."""
+    stmt = (
+        select(DBContext)
+        .filter_by(tenant_id=tenant_id, principal_id=principal_id)
+        .order_by(DBContext.last_activity_at.desc())
+        .limit(limit)
+    )
+    return list(session.scalars(stmt).all())
+
+
+def link_workflow_to_object(
+    session: Session,
+    step_id: str,
+    object_type: str,
+    object_id: str,
+    action: str | None = None,
+    tenant_id: str | None = None,
+) -> None:
+    """Link an existing step within the legacy caller's optional tenant scope."""
+    stmt = select(WorkflowStep).filter_by(step_id=step_id)
+    if tenant_id:
+        stmt = stmt.join(DBContext).where(DBContext.tenant_id == tenant_id)
+    step = session.scalars(stmt).first()
+    if step is not None:
+        session.add(
+            ObjectWorkflowMapping(
+                object_type=object_type,
+                object_id=object_id,
+                step_id=step_id,
+                action=action or step.step_type,
+                created_at=datetime.now(UTC),
+            )
+        )
 
 
 def build_context(
@@ -63,6 +252,7 @@ def build_context(
 def build_workflow_step(
     session: Session,
     *,
+    step_id: str | None = None,
     context_id: str,
     step_type: str,
     owner: str,
@@ -105,7 +295,7 @@ def build_workflow_step(
         comments.append({"user": "system", "timestamp": datetime.now(UTC).isoformat(), "text": initial_comment})
 
     step = WorkflowStep(
-        step_id=f"step_{uuid.uuid4().hex[:12]}",
+        step_id=step_id if step_id is not None else f"step_{uuid.uuid4().hex[:12]}",
         context_id=context_id,
         step_type=step_type,
         owner=owner,
@@ -560,6 +750,15 @@ class WorkflowRepository(Repository):
             )
         return build_workflow_step(self._session, context_id=persistent_context.context_id, **fields)
 
+    def create_adapter_step(self, *, principal_id: str, step_prefix: str, **fields: Any) -> WorkflowStep:
+        """An adapter's legacy task and context on the caller's transaction.
+
+        Preserve the legacy nine-character ids while sharing all row builders.
+        The new context is this repository's tenant, never a caller-supplied id.
+        """
+        context = self.create_context(principal_id=principal_id)
+        return self.create_step(persistent_context=context, step_id=f"{step_prefix}{uuid.uuid4().hex[:8]}", **fields)
+
     # ------------------------------------------------------------------
     # ObjectWorkflowMapping writes
     # ------------------------------------------------------------------
@@ -605,6 +804,32 @@ class WorkflowRepository(Repository):
     # ------------------------------------------------------------------
     # WorkflowStep writes
     # ------------------------------------------------------------------
+
+    def record_result(
+        self,
+        step_id: str,
+        response_obj: BaseModel,
+        *,
+        status: str = "completed",
+        error_message: str | None = None,
+        add_comment: dict[str, str] | None = None,
+        request_obj: BaseModel | None = None,
+    ) -> None:
+        """Store an initial result on the caller's transaction, without emitting a webhook.
+
+        Initial completed/submitted responses are not later task status changes
+        (webhooks.mdx, When webhooks fire). Standalone later completions retain
+        their existing notification path in ContextManager.
+        """
+        update_workflow_step(
+            self._session,
+            step_id,
+            status=status,
+            response_data=workflow_result_data(response_obj, request_obj),
+            error_message=error_message,
+            add_comment=add_comment,
+            tenant_id=self._tenant_id,
+        )
 
     def update_status(
         self,

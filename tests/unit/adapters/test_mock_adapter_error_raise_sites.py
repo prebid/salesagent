@@ -90,10 +90,7 @@ class TestMockMediaBuyRejectedRaiseSites:
 
         with pytest.raises(AdCPMediaBuyRejectedError) as exc_info:
             adapter.create_media_buy(
-                request=request,
-                packages=_make_packages(),
-                start_time=start_time,
-                end_time=end_time,
+                request=request, packages=_make_packages(), start_time=start_time, end_time=end_time, product_inputs={}
             )
 
         assert exc_info.value.error_code == "MEDIA_BUY_REJECTED"

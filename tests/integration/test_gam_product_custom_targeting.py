@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from src.adapters.base import AdapterCreateRequest
+from src.core.database.repositories.uow import ProductUoW
 from src.core.exceptions import AdCPAdapterError, AdCPConfigurationError, AdCPValidationError
 from src.core.schemas import MediaPackage, Targeting
 from tests.factories import ProductFactory, TenantFactory
@@ -79,9 +80,14 @@ def _create_media_buy(client_manager, custom_targeting_keys: dict, targeting_ove
         targeting_overlay=targeting_overlay,
     )
 
+    with ProductUoW(tenant.tenant_id) as unit:
+        assert unit.products is not None
+        inputs = unit.products.legacy_booking_inputs([product.product_id])
     adapter = build_gam_adapter(client_manager, tenant_id=tenant.tenant_id)
     pricing = {"pricing_model": "cpm", "rate": 5.0, "currency": "USD", "is_fixed": True, "bid_price": None}
-    adapter.create_media_buy(request, [package], start_time, end_time, package_pricing_info={"pkg_001": pricing})
+    adapter.create_media_buy(
+        request, [package], start_time, end_time, package_pricing_info={"pkg_001": pricing}, product_inputs=inputs
+    )
 
 
 def _custom_targeting_sent_to_gam(custom_targeting_keys: dict, targeting_overlay: Targeting | None = None) -> dict:

@@ -125,6 +125,7 @@ def make_package(
     pkg.budget = budget
     pkg.bid_price = bid_price
     pkg.package_config = package_config or {}
+    pkg.platform_line_item_id = pkg.package_config.get("platform_line_item_id")
     return pkg
 
 

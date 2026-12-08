@@ -1,6 +1,6 @@
 import logging
 import random
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -21,6 +21,8 @@ from src.adapters.base import (
 )
 from src.adapters.constants import REQUIRED_UPDATE_ACTIONS
 from src.adapters.utils.pricing import resolve_package_rate
+from src.core.adapter_delivery import CachedLineItemStats, MediaBuyDeliveryInputs
+from src.core.adapter_product import LegacyProductInputs
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import (
     CapabilityRefusalDetails,
@@ -221,6 +223,7 @@ class MockAdServer(AdServerAdapter):
         package_pricing_info: dict[str, dict] | None = None,
         *,
         creatives_by_package: CreativesByPackage,
+        product_inputs: Mapping[str, LegacyProductInputs],
     ) -> list[ErrorProblem]:
         """Validate media buy request with GAM-like validation rules.
 
@@ -230,9 +233,7 @@ class MockAdServer(AdServerAdapter):
         (salesagent-rys3u.4): the same facts, in fields a machine can read, with the
         sentence coming from CODE_TABLE.
         """
-        problems = super().validate_media_buy_request(
-            request, packages, start_time, end_time, package_pricing_info, creatives_by_package=creatives_by_package
-        )
+        problems = self._validate_pricing_models(packages, package_pricing_info)
 
         # Date validation (like GAM)
         if start_time >= end_time:
@@ -648,6 +649,7 @@ class MockAdServer(AdServerAdapter):
         package_pricing_info: dict[str, dict] | None = None,
         *,
         creatives_by_package: CreativesByPackage | None = None,
+        product_inputs: Mapping[str, LegacyProductInputs],
     ) -> AdapterCreateResult:
         """Simulates the creation of a media buy using GAM-like templates.
 
@@ -1201,37 +1203,13 @@ class MockAdServer(AdServerAdapter):
 
         return CheckMediaBuyStatusResponse(media_buy_id=media_buy_id, status=status)
 
-    def _load_delivery_simulation(self, media_buy_id: str) -> AdapterGetMediaBuyDeliveryResponse | None:
-        """Return a server-seeded delivery response for this media buy, or None (#1418).
-
-        The e2e harness writes the exact wire payload
-        (``AdapterGetMediaBuyDeliveryResponse.model_dump(mode="json")``) into a
-        ``delivery_simulation_configs`` row keyed by (tenant_id, media_buy_id).
-        The live server's Mock adapter reads it here so in-process and e2e
-        return byte-identical payloads. No row -> None -> legacy behavior.
-
-        Read only where the deployment allows it: the table has no production writer, so
-        the per-poll DB read is pure test plumbing — a production deployment must not
-        query it at all (#1430: simulation-read gating).
-        """
-        from src.core.config import get_settings
-
-        if not get_settings().mock_delivery_seed_enabled:
-            return None
-        if not self.tenant_id:
-            return None
-
-        from src.core.database.database_session import get_db_session
-        from src.core.database.repositories.delivery_simulation import DeliverySimulationConfigRepository
-
-        with get_db_session() as session:
-            row = DeliverySimulationConfigRepository(session, self.tenant_id).get(media_buy_id)
-            if row is None:
-                return None
-            return AdapterGetMediaBuyDeliveryResponse.model_validate(row.response_payload)
-
     def get_media_buy_delivery(
-        self, media_buy_id: str, date_range: ReportingPeriod, today: datetime
+        self,
+        media_buy_id: str,
+        date_range: ReportingPeriod,
+        today: datetime,
+        *,
+        delivery_inputs: MediaBuyDeliveryInputs | None,
     ) -> AdapterGetMediaBuyDeliveryResponse:
         """Simulates getting delivery data for a media buy with testing hooks support."""
         self.log(
@@ -1243,7 +1221,7 @@ class MockAdServer(AdServerAdapter):
         # row for this (tenant, media_buy), return it verbatim. This lets the
         # e2e harness set exact delivery numbers by writing a DB row instead of
         # patching an in-process MagicMock. Absent a row, behavior is unchanged.
-        seeded = self._load_delivery_simulation(media_buy_id)
+        seeded = delivery_inputs.simulated_response if delivery_inputs is not None else None
         if seeded is not None:
             return seeded
 
@@ -1381,7 +1359,10 @@ class MockAdServer(AdServerAdapter):
         )
 
     def get_packages_snapshot(
-        self, package_refs: list[tuple[str, str, str | None]]
+        self,
+        package_refs: list[tuple[str, str, str | None]],
+        *,
+        cached_stats: tuple[CachedLineItemStats, ...],
     ) -> dict[str, dict[str, "Snapshot | None"]]:
         """Return simulated near-real-time delivery snapshots for packages."""
         from datetime import UTC, datetime

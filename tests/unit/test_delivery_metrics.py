@@ -39,14 +39,11 @@ def test_get_media_buy_delivery_media_buy_not_found(gam_adapter):
         end=datetime.now(UTC) + timedelta(days=7),
     )
 
-    # Mock database query to return None
+    # Absence is supplied by the caller; the adapter performs no database lookup.
     with patch("src.core.database.database_session.get_db_session") as mock_db:
-        mock_session = MagicMock()
-        mock_db.return_value.__enter__.return_value = mock_session
-        mock_session.scalars.return_value.first.return_value = None
-
         # Execute
-        result = gam_adapter.get_media_buy_delivery(media_buy_id, date_range, datetime.now())
+        result = gam_adapter.get_media_buy_delivery(media_buy_id, date_range, datetime.now(), delivery_inputs=None)
+        mock_db.assert_not_called()
 
         # Assert - should return empty metrics
         assert result is not None

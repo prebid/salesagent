@@ -55,7 +55,6 @@ from src.core.context_manager import get_context_manager
 from src.core.database.models import (
     MediaBuy,
     MediaPackage,
-    ObjectWorkflowMapping,
     PersistedMediaBuyStatus,
 )
 from src.core.database.models import (
@@ -63,7 +62,7 @@ from src.core.database.models import (
 )
 from src.core.database.repositories import MediaBuyRepository, MediaBuyUoW
 from src.core.database.repositories.media_buy import stored_package_of
-from src.core.database.repositories.uow import CreativeUoW
+from src.core.database.repositories.uow import CreativeUoW, WorkflowUoW
 from src.core.errors.details import (
     AdapterFailureDetails,
     CapabilityRefusalDetails,
@@ -962,15 +961,9 @@ def _update_media_buy_impl(
     step = None
 
     with ctx_manager.audit_workflow_step_failure_ctx(lambda: step):
-        # The context, the workflow step and the format catalogue come before the unit opens,
-        # because each one ends an open unit's transaction. ``get_or_create_context`` and
-        # ``create_workflow_step`` commit and close the ContextManager's cached session, which
-        # can be the unit's own session (#2682). The catalogue is read through
-        # ``get_db_session()``, whose exit closes the unit's session (#1644). Inside the unit,
-        # either one released the revision lock ``_refuse_stale_revision`` takes before any
-        # write it guards, and the catalogue read rolled back the writes flushed before it
-        # (#2647). A request the unit refuses therefore leaves a workflow step, which the
-        # fence above marks failed.
+        # The attempt is durable before business writes begin, and the fence marks
+        # it failed only after a refused business unit has rolled back. The format
+        # catalogue stays outside the unit because its scoped read closes the session.
         persistent_ctx = ctx_manager.get_or_create_context(
             tenant_id=tenant.tenant_id,
             principal_id=principal_id,
@@ -997,6 +990,8 @@ def _update_media_buy_impl(
         # Single UoW for entire update operation — one session, one transaction
         with MediaBuyUoW(tenant.tenant_id) as uow:
             assert uow.media_buys is not None
+            workflows = uow.join(WorkflowUoW).workflows
+            assert workflows is not None
             # FIXME(#2128): raw session usages below should migrate to repository methods
             assert uow.session is not None
             session = uow.session
@@ -1138,7 +1133,7 @@ def _update_media_buy_impl(
                     message=f"Media buy update submitted for approval (task {step.step_id}).",
                     errors=property_list_unsupported_advisories(req.packages, adapter),
                 )
-                ctx_manager.audit_workflow_step_result(
+                workflows.record_result(
                     step.step_id,
                     approval_response,
                     status="requires_approval",
@@ -1151,13 +1146,12 @@ def _update_media_buy_impl(
 
                 # Create ObjectWorkflowMapping so the admin approval flow can
                 # find this update and execute it after human approval.
-                mapping = ObjectWorkflowMapping(
+                workflows.add_mapping(
                     step_id=step.step_id,
                     object_type="media_buy",
                     object_id=req.media_buy_id,
                     action="update",
                 )
-                session.add(mapping)
 
                 approval_response.status = AdcpTaskStatus.submitted
                 return approval_response
@@ -1831,15 +1825,14 @@ def _update_media_buy_impl(
             assert uow.assignments is not None
             advance_past_pending_creatives(uow.media_buys, uow.assignments, req.media_buy_id or "")
 
-            # Create ObjectWorkflowMapping to link media buy update to workflow step
-            # This enables webhook delivery when the update completes
-            mapping = ObjectWorkflowMapping(
+            # Link the durable attempt to the buy in the same transaction as its result.
+            # This initial response emits no task webhook (webhooks.mdx).
+            workflows.add_mapping(
                 step_id=step.step_id,
                 object_type="media_buy",
                 object_id=req.media_buy_id,
                 action="update",
             )
-            session.add(mapping)
 
             # THE ONE ASSEMBLY POINT for affected_packages: one snapshot per package this
             # update modified, built after every branch has run, so a package touched on
@@ -1895,9 +1888,8 @@ def _update_media_buy_impl(
                 },
             )
 
-            # Persist success with response data, then return
-            # Use mode="json" to ensure enums are serialized as strings for JSONB storage
-            ctx_manager.audit_workflow_step_result(step.step_id, final_response)
+            # The initial result commits or rolls back with every seller-state write.
+            workflows.record_result(step.step_id, final_response)
 
         # No status assignment: UpdateMediaBuySuccess IS the completed branch of
         # update-media-buy-response.json's oneOf, so its ``status`` is the const

@@ -83,6 +83,7 @@ pytest_plugins = [
     "tests.bdd.steps.domain.uc002_invariants",
     "tests.bdd.steps.domain.uc002_creative_kind",
     "tests.bdd.steps.domain.gam_seller",
+    "tests.bdd.steps.domain.a_session_regression",
     "tests.bdd.steps.domain.uc003_update_media_buy",
     "tests.bdd.steps.domain.uc003_ext_error_scenarios",
     "tests.bdd.steps.domain.uc003_storyboard_generic_client",
@@ -6777,6 +6778,32 @@ ENV_ROUTES: list[EnvRoute] = [
         tag="first-run-setup",
         when=lambda m: "first_run_setup" in m,
         env_builder=_env("tests.harness.first_run.FirstRunEnv"),
+    ),
+    EnvRoute(
+        tag="a-session-readback",
+        when=lambda m: "a-session-readback" in m,
+        env_builder=_env("tests.harness.media_buy_create_update_list.MediaBuyTransactionEnv", principal_id="buyer-001"),
+        seed=_seed_media_buy_chain_create_dispatch,
+    ),
+    EnvRoute(
+        tag="a-session-update",
+        when=lambda m: "a-session-update" in m,
+        env_builder=_env("tests.harness.media_buy_create_update_list.MediaBuyTransactionEnv", principal_id="buyer-001"),
+        seed=_seed_update_with_existing_buy,
+    ),
+    EnvRoute(
+        tag="a-gam-real-state",
+        when=lambda m: bool(
+            m
+            & {
+                "T-UC-002-local-gam-unsupported-targeting",
+                "T-UC-002-local-gam-creative-two-packages-own-sizes",
+                "T-UC-002-local-gam-html5-create-reuses-expired-bundle",
+                "T-UC-002-local-gam-html5-approval-reuses-expired-bundle",
+            }
+        ),
+        env_builder=_env("tests.harness.media_buy_create_update_list.MediaBuyTransactionEnv", principal_id="buyer-001"),
+        seed=_seed_media_buy_chain_create_dispatch,
     ),
     # ── ADMIN (hand-authored admin UI features) ─────────────────────────────
     # T-ADMIN-* detects as the ADMIN bucket (storyboard_spec.detect_uc); the

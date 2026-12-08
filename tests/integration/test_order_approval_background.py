@@ -16,6 +16,7 @@ nothing escapes into a sibling test.
 """
 
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from unittest.mock import patch
 
@@ -24,10 +25,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session as SASession
 
 from src.core.database.models import SyncJob
+from src.core.database.repositories.uow import SyncJobUoW
 from src.services.order_approval_service import (
     get_approval_status,
     start_order_approval_background,
 )
+from tests.harness._base import BareIntegrationEnv
+from tests.harness.gam import GAM_CLIENT_PATCH, GamSellerMixin
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -48,6 +52,133 @@ _GATE_TIMEOUT_SECONDS = 30.0
 # which the gate stops from ever running — and the reserved host keeps that true even
 # if a later edit removes the gate.
 _GATED_WEBHOOK_URL = "https://approval-callbacks.invalid/order-approval"
+
+
+class ApprovalWorkerEnv(GamSellerMixin, BareIntegrationEnv):
+    """The real approval worker's factory state and external SOAP boundary."""
+
+    EXTERNAL_PATCHES = {"gam_client": GAM_CLIENT_PATCH["gam_client"]}
+
+    def _configure_mocks(self):
+        self._configure_gam_client()
+
+    @contextmanager
+    def held_approval(self, principal_id: str, *, approve: bool = False):
+        """Own the real worker and hold only its network response for observation."""
+        from src.services.order_approval_service import _active_approvals, cancel_order_approval
+
+        reached, release = self.gate_gam_order_approval(approve=approve)
+        with SyncJobUoW(self.tenant_id) as unit:
+            approval_id = start_order_approval_background(
+                unit.sync_jobs,
+                order_id="12345",
+                media_buy_id="mb_registry",
+                principal_id=principal_id,
+                max_attempts=2,
+                poll_interval_seconds=10,
+            )
+        worker = _active_approvals.get(approval_id)
+        try:
+            assert reached.wait(10), "the real worker never reached Google's approval API"
+            assert worker is not None
+            yield approval_id, worker, release
+        finally:
+            release.set()
+            cancel_order_approval(approval_id)
+            if worker is not None:
+                worker.join(timeout=15)
+                assert not worker.is_alive(), "approval worker leaked after the cancellation check"
+
+
+@pytest.fixture
+def approval_worker_env(integration_db):
+    with ApprovalWorkerEnv() as env:
+        _tenant, principal = env.setup_default_data()
+        env.sell_through_gam(advertiser_id="123", products=[])
+        yield env, principal
+
+
+@pytest.mark.parametrize("approve", [False, True], ids=["refused-call", "successful-in-flight-call"])
+def test_real_approval_worker_registry_duplicate_and_cancellation(approval_worker_env, approve):
+    """Cancellation terminates retrying jobs but preserves a real in-flight success.
+
+    This internal registry/transaction contract has no buyer wire surface.
+    Only the external SOAP response is held; our worker and database are real.
+    """
+    from src.services.order_approval_service import (
+        cancel_order_approval,
+        get_active_approvals,
+        get_approval_stop_signal,
+        is_approval_running,
+    )
+
+    env, principal = approval_worker_env
+    with env.held_approval(principal.principal_id, approve=approve) as (approval_id, worker, release):
+        assert approval_id in get_active_approvals()
+        assert is_approval_running(approval_id)
+        assert env.get_one(SyncJob, sync_id=approval_id).status == "running"
+        with SyncJobUoW(env.tenant_id) as duplicate, pytest.raises(ValueError, match="Approval already running"):
+            start_order_approval_background(
+                duplicate.sync_jobs,
+                order_id="12345",
+                media_buy_id="mb_duplicate",
+                principal_id=principal.principal_id,
+            )
+        assert cancel_order_approval(approval_id) is True
+        assert get_approval_stop_signal(approval_id).is_set()
+        release.set()
+        worker.join(timeout=3)
+        assert not worker.is_alive(), "cancel did not stop the real worker at its retry boundary"
+        assert not is_approval_running(approval_id)
+        assert get_approval_stop_signal(approval_id) is None
+        env.mock["gam_client"].return_value.GetService("OrderService").performOrderAction.assert_called_once_with(
+            {"xsi_type": "ApproveAndOverbookOrders"},
+            {
+                "query": "WHERE id = :orderId LIMIT 500 OFFSET 0",
+                "values": [{"key": "orderId", "value": {"value": 12345, "xsi_type": "NumberValue"}}],
+            },
+        )
+        env.get_session().expire_all()
+        finished = env.get_one(SyncJob, sync_id=approval_id)
+        assert finished.status == ("completed" if approve else "failed")
+        assert finished.error_message == (None if approve else "Order approval polling cancelled")
+        with SyncJobUoW(env.tenant_id) as owner:
+            assert owner.sync_jobs.find_running("order_approval", order_id="12345") is None
+
+    if not approve:
+        # A stopped job must not prevent a new attempt on the same real order.
+        with env.held_approval(principal.principal_id, approve=True) as (retry_id, retry_worker, retry_release):
+            assert retry_id != approval_id
+            retry_release.set()
+            retry_worker.join(timeout=3)
+            assert not retry_worker.is_alive()
+            env.get_session().expire_all()
+            assert env.get_one(SyncJob, sync_id=retry_id).status == "completed"
+
+
+def test_presignalled_worker_records_cancellation_without_contacting_google(approval_worker_env):
+    """Cancel may land after registration but before the OS schedules the worker."""
+    from src.services.order_approval_service import _active_approvals, _run_approval_thread, is_approval_running
+    from tests.factories import SyncJobFactory
+
+    env, principal = approval_worker_env
+    job = SyncJobFactory(tenant=env.ensure_tenant(), sync_type="order_approval")
+    stop_signal = threading.Event()
+    stop_signal.set()
+    worker = threading.Thread(
+        target=_run_approval_thread,
+        args=(job.sync_id, "12345", "mb_presignalled", env.tenant_id, principal.principal_id, None, 2, 10, stop_signal),
+    )
+    _active_approvals.add(job.sync_id, worker)
+    worker.start()
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert not is_approval_running(job.sync_id)
+    env.mock["gam_client"].assert_not_called()
+    env.get_session().expire_all()
+    cancelled = env.get_one(SyncJob, sync_id=job.sync_id)
+    assert cancelled.status == "failed"
+    assert cancelled.error_message == "Order approval polling cancelled"
 
 
 @dataclass
@@ -128,17 +259,20 @@ def test_start_approval_persists_job_then_worker_marks_it_failed_without_gam_con
     assertion below — that ordering is what makes the status read that follows final by
     construction rather than a poll.
     """
-    approval_id = start_order_approval_background(
-        order_id="12345",
-        media_buy_id="mb_123",
-        tenant_id=approval_env.tenant_id,
-        principal_id="principal_1",
-        # No webhook_url: this test drives the failure path, and _mark_approval_failed
-        # POSTs to ANY truthy URL (order_approval_service.py:320 ->
-        # _post_approval_webhook_with_retries:359-408, up to 3 httpx posts). Only the
-        # gated sibling below, whose worker body never runs, may pass a URL.
-        webhook_url=None,
-    )
+    with SyncJobUoW(approval_env.tenant_id) as unit:
+        assert unit.sync_jobs is not None
+        jobs = unit.sync_jobs
+        approval_id = start_order_approval_background(
+            jobs,
+            order_id="12345",
+            media_buy_id="mb_123",
+            principal_id="principal_1",
+            # No webhook_url: this test drives the failure path, and _mark_approval_failed
+            # POSTs to ANY truthy URL (order_approval_service.py:320 ->
+            # _post_approval_webhook_with_retries:359-408, up to 3 httpx posts). Only the
+            # gated sibling below, whose worker body never runs, may pass a URL.
+            webhook_url=None,
+        )
 
     assert approval_id.startswith("approval_12345_")
 
@@ -208,13 +342,16 @@ def test_start_approval_persists_running_row_with_webhook_url_before_worker_runs
         "src.services.order_approval_service._run_approval_thread",
         side_effect=lambda *args, **kwargs: gate.wait(timeout=_GATE_TIMEOUT_SECONDS),
     ):
-        approval_id = start_order_approval_background(
-            order_id="12345",
-            media_buy_id="mb_123",
-            tenant_id=approval_env.tenant_id,
-            principal_id="principal_1",
-            webhook_url=_GATED_WEBHOOK_URL,
-        )
+        with SyncJobUoW(approval_env.tenant_id) as unit:
+            assert unit.sync_jobs is not None
+            jobs = unit.sync_jobs
+            approval_id = start_order_approval_background(
+                jobs,
+                order_id="12345",
+                media_buy_id="mb_123",
+                principal_id="principal_1",
+                webhook_url=_GATED_WEBHOOK_URL,
+            )
         try:
             status = get_approval_status(approval_id)
             assert status is not None, f"production never persisted a SyncJob for {approval_id}"

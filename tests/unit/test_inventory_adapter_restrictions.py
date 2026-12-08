@@ -100,6 +100,7 @@ class TestInventoryAdapterRestrictions:
             start_time=start_time,
             end_time=end_time,
             creatives_by_package={},
+            product_inputs={},
         )
         assert errors == [], f"Expected no validation errors, got: {errors}"
 

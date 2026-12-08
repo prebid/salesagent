@@ -11,10 +11,11 @@ from sqlalchemy.orm import Session
 
 from src.core.database.models import SyncJob
 from src.core.database.repositories.base import Repository
+from src.core.database.repositories.effects import SessionEffectsMixin
 from src.core.operator_errors import SyncJobNotFound
 
 
-class SyncJobRepository(Repository):
+class SyncJobRepository(SessionEffectsMixin, Repository):
     """Tenant-scoped access to sync jobs (inventory syncs, order approvals).
 
     Args:
@@ -27,6 +28,10 @@ class SyncJobRepository(Repository):
     def __init__(self, session: Session, tenant_id: str) -> None:
         self._session = session
         self._tenant_id = tenant_id
+
+    @property
+    def tenant_id(self) -> str:
+        return self._tenant_id
 
     def create(
         self,
@@ -58,11 +63,12 @@ class SyncJobRepository(Repository):
         """The job *sync_id* of this tenant, or ``None``."""
         return self._session.scalars(select(SyncJob).filter_by(tenant_id=self._tenant_id, sync_id=sync_id)).first()
 
-    def find_running(self, sync_type: str) -> SyncJob | None:
+    def find_running(self, sync_type: str, *, order_id: str | None = None) -> SyncJob | None:
         """This tenant's running job of *sync_type*, or ``None``."""
-        return self._session.scalars(
-            select(SyncJob).filter_by(tenant_id=self._tenant_id, sync_type=sync_type, status="running")
-        ).first()
+        stmt = select(SyncJob).filter_by(tenant_id=self._tenant_id, sync_type=sync_type, status="running")
+        if order_id is not None:
+            stmt = stmt.where(SyncJob.progress["order_id"].as_string() == order_id)
+        return self._session.scalars(stmt).first()
 
     def find_recent(self, sync_type: str, since: datetime) -> SyncJob | None:
         """A job of *sync_type* started at or after *since* that is running or completed, or ``None``."""

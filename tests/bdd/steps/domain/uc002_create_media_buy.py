@@ -1792,7 +1792,7 @@ def given_idempotency_key_set(ctx: dict, value: str) -> None:
 @then("the response should succeed")
 def then_response_should_succeed(ctx: dict) -> None:
     """Assert the response indicates success (no error)."""
-    assert "error" not in ctx, f"Expected success but got error: {ctx.get('error')}"
+    assert "error" not in ctx, f"Expected success but got error: {ctx.get('error')} (tenant_id={ctx['env'].tenant_id})"
     require_payload(ctx)  # raises with a diagnostic if the dispatch produced none
 
 

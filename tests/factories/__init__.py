@@ -37,6 +37,7 @@ from tests.factories.creative import (
 from tests.factories.creative_asset import CreativeAssetFactory
 from tests.factories.delivery_simulation import DeliverySimulationConfigFactory
 from tests.factories.format import FormatFactory, FormatIdFactory
+from tests.factories.gam import GAMLineItemFactory
 from tests.factories.inventory_profile import InventoryProfileFactory
 from tests.factories.media_buy import GetMediaBuysMediaBuyFactory, MediaBuyFactory, MediaPackageFactory
 from tests.factories.metrics import FormatPerformanceMetricsFactory
@@ -45,6 +46,7 @@ from tests.factories.product import (
     PricingOptionFactory,
     PricingOptionRequestFactory,
     ProductFactory,
+    ProductInventoryMappingFactory,
     StoredPlacementFactory,
 )
 from tests.factories.publisher import PublisherFactory
@@ -82,6 +84,7 @@ ALL_FACTORIES = [
     AdapterConfigFactory,
     CurrencyLimitFactory,
     GAMInventoryFactory,
+    GAMLineItemFactory,
     PropertyTagFactory,
     PublisherFactory,
     CreativeAgentFactory,
@@ -92,6 +95,7 @@ ALL_FACTORIES = [
     InventoryProfileFactory,
     ProductFactory,
     PricingOptionFactory,
+    ProductInventoryMappingFactory,
     MediaBuyFactory,
     MediaPackageFactory,
     PushNotificationConfigFactory,
@@ -134,6 +138,7 @@ __all__ = [
     "ListCreativeFormatsRequestFactory",
     "CurrencyLimitFactory",
     "GAMInventoryFactory",
+    "GAMLineItemFactory",
     "FormatPerformanceMetricsFactory",
     "FrequencyCapFactory",
     "MediaBuyFactory",
@@ -144,6 +149,7 @@ __all__ = [
     "PrincipalFactory",
     "PrincipalSigningKeyidFactory",
     "ProductFactory",
+    "ProductInventoryMappingFactory",
     "StoredPlacementFactory",
     "PropertyListReferenceFactory",
     "PropertyTagFactory",

@@ -185,18 +185,21 @@ def _deliver_order_approval_notification(
     approve_raises: Exception | None = None,
 ) -> CapturedWebhook:
     """Run the background approval to completion; return its outbound request."""
+    from src.core.database.repositories.uow import SyncJobUoW
     from src.services.order_approval_service import start_order_approval_background
 
     with capture_outbound_webhooks() as captured, _gam_order_approval(approve_raises=approve_raises):
-        start_order_approval_background(
-            order_id=order_id,
-            media_buy_id=_MEDIA_BUY_ID,
-            tenant_id=_TENANT_ID,
-            principal_id=_PRINCIPAL_ID,
-            webhook_url=_WEBHOOK_URL,
-            max_attempts=1,
-            poll_interval_seconds=0,
-        )
+        with SyncJobUoW(_TENANT_ID) as unit:
+            assert unit.sync_jobs is not None
+            start_order_approval_background(
+                unit.sync_jobs,
+                order_id=order_id,
+                media_buy_id=_MEDIA_BUY_ID,
+                principal_id=_PRINCIPAL_ID,
+                webhook_url=_WEBHOOK_URL,
+                max_attempts=1,
+                poll_interval_seconds=0,
+            )
 
         deadline = time.monotonic() + 10.0
         while not captured and time.monotonic() < deadline:

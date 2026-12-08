@@ -298,12 +298,11 @@ def get_db_session() -> Generator[Session, None, None]:
 def get_separate_session() -> Generator[Session, None, None]:
     """A session of its own, outside the thread's scoped registry, for a unit of work that stands alone.
 
-    Its one caller is ``AuditUoW``, whose record must neither join nor end the caller's
-    transaction: an audit record of an ad-server call is written while the request that
-    made the call holds its unit of work open, and must stay recorded if that request is
-    refused. Through :func:`get_db_session` the record would be written on the unit's own
-    session, and the exit would close it, releasing the unit's locks and detaching its rows
-    (#1644). Commits are the unit's, as with :func:`get_db_session`.
+    The repository/UoW layer uses this for independent audit and standalone workflow
+    operations. Those records must neither join nor end the caller's transaction and may
+    need to survive its refusal. Through :func:`get_db_session` the record could be written
+    on the caller's session, and closing it would release its locks and detach its rows
+    (#1644, #2682). Commits remain the owning operation's responsibility.
     """
     with _guarded_session(_new_unscoped_session, Session.close) as session:
         yield session

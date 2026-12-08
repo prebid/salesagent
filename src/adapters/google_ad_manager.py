@@ -14,7 +14,7 @@ __all__ = [
 
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -53,6 +53,8 @@ from src.adapters.gam.pricing_compatibility import PricingCompatibility
 from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_exception
 from src.adapters.gam_data_freshness import GAMDataFreshnessValidator
 from src.adapters.gam_implementation_config_schema import CustomTargeting
+from src.core.adapter_delivery import CachedLineItemStats, MediaBuyDeliveryInputs
+from src.core.adapter_product import LegacyProductInputs
 from src.core.audit_logger import AuditLogger
 from src.core.errors.codes import AppErrorCode
 from src.core.errors.details import (
@@ -356,6 +358,7 @@ class GoogleAdManager(AdServerAdapter):
         package_pricing_info: dict[str, dict] | None = None,
         *,
         creatives_by_package: CreativesByPackage,
+        product_inputs: Mapping[str, LegacyProductInputs],
     ) -> list[ErrorProblem]:
         """The base checks, plus each creative GAM has no creative for on its package's line item.
 
@@ -370,31 +373,20 @@ class GoogleAdManager(AdServerAdapter):
         computation itself refuses (a format family the product excludes, audio, a format
         lookup that fails) it raises, and core treats that raise as a refusal before booking.
         """
-        problems = super().validate_media_buy_request(
-            request,
-            packages,
-            start_time,
-            end_time,
-            package_pricing_info,
-            creatives_by_package=creatives_by_package,
-        )
+        problems = self._validate_pricing_models(packages, package_pricing_info)
         planned = [package for package in packages if creatives_by_package.get(package.package_id)]
         if not planned:
             return problems
-        from src.core.database.repositories.uow import ProductUoW
-
-        # Read and closed before the placeholders are computed: the computation opens a
-        # session of its own, which would close one still open here.
-        with ProductUoW(self.tenant_id) as uow:
-            assert uow.products is not None
-            impl_configs = {}
-            for package in planned:
-                product = uow.products.get_by_id(package.product_id) if package.product_id else None
-                impl_configs[package.package_id] = dict((product.implementation_config if product else None) or {})
         for package in planned:
             creatives = creatives_by_package[package.package_id]
             placeholders = self.orders_manager.line_item_placeholders(
-                package, impl_configs[package.package_id], creatives, tenant_id=self.tenant_id, log=self.log
+                package,
+                product_inputs[package.product_id].implementation_config
+                if package.product_id and package.product_id in product_inputs
+                else {},
+                creatives,
+                tenant_id=self.tenant_id,
+                log=self.log,
             )
             plans = [plan_or_refuse(creative, placeholders, package.package_id) for creative in creatives]
             problems.extend(plan for plan in plans if isinstance(plan, ErrorProblem))
@@ -409,6 +401,7 @@ class GoogleAdManager(AdServerAdapter):
         package_pricing_info: dict[str, dict] | None = None,
         *,
         creatives_by_package: CreativesByPackage | None = None,
+        product_inputs: Mapping[str, LegacyProductInputs],
     ) -> AdapterCreateResult:
         """Create a new media buy (order) in GAM - main orchestration method.
 
@@ -464,97 +457,16 @@ class GoogleAdManager(AdServerAdapter):
             self.log(f"[red]Error: {error_msg}[/red]")
             raise AdCPConfigurationError(field=", ".join(missing))
 
-        # Get products to access implementation_config
-
-        from src.core.database.database_session import get_db_session
-        from src.core.database.models import GAMInventory, Product, ProductInventoryMapping
-
-        products_map = {}
-        with get_db_session() as db_session:
-            for package in packages:
-                from sqlalchemy import select
-
-                # Extract product_id from package (not package_id!)
-                # package.package_id is like "pkg_prod_610fbb8b_08dec6ae_1"
-                # package.product_id is like "prod_610fbb8b"
-                product_id = package.product_id
-                logger.info(f"Looking up product for package {package.package_id}: product_id={product_id}")
-
-                stmt = select(Product).filter_by(
-                    tenant_id=self.tenant_id,
-                    product_id=product_id,
-                )
-                product = db_session.scalars(stmt).first()
-                if product:
-                    logger.info(f"Found product: {product.product_id} (name={product.name})")
-                    # Start with the product's effective config: its own implementation_config
-                    # with its inventory profile's inventory overlaid when one is set. Reading the
-                    # raw column dropped the profile's inventory.
-                    impl_config = dict(product.effective_implementation_config)
-                    logger.info(
-                        f"Effective implementation_config (inventory_profile_id={product.inventory_profile_id}): "
-                        f"{impl_config}"
-                    )
-
-                    # Load inventory mappings from ProductInventoryMapping table
-                    inventory_stmt = select(ProductInventoryMapping).filter_by(
-                        product_id=product.product_id,
-                        tenant_id=self.tenant_id,  # Use product_id string, not integer id
-                    )
-                    inventory_mappings = db_session.scalars(inventory_stmt).all()
-                    logger.info(f"Found {len(inventory_mappings)} inventory mappings for product {product.product_id}")
-
-                    if inventory_mappings:
-                        # Get GAM ad unit IDs from the mappings
-                        ad_unit_ids = []
-                        placement_ids = []
-                        for mapping in inventory_mappings:
-                            logger.info(
-                                f"Processing mapping: type={mapping.inventory_type}, inventory_id={mapping.inventory_id}"
-                            )
-                            if mapping.inventory_type == "ad_unit":
-                                # Load the actual GAM inventory record
-                                gam_inv_stmt = select(GAMInventory).filter_by(
-                                    inventory_id=mapping.inventory_id,  # Match by inventory_id string
-                                    inventory_type="ad_unit",
-                                    tenant_id=self.tenant_id,
-                                )
-                                gam_inv = db_session.scalars(gam_inv_stmt).first()
-                                if gam_inv:
-                                    logger.info(f"Found GAM ad unit: {gam_inv.inventory_id}")
-                                    ad_unit_ids.append(str(gam_inv.inventory_id))
-                                else:
-                                    logger.warning(f"GAM ad unit not found for inventory_id={mapping.inventory_id}")
-                            elif mapping.inventory_type == "placement":
-                                # Load the actual GAM placement record
-                                gam_inv_stmt = select(GAMInventory).filter_by(
-                                    inventory_id=mapping.inventory_id,
-                                    inventory_type="placement",
-                                    tenant_id=self.tenant_id,
-                                )
-                                gam_inv = db_session.scalars(gam_inv_stmt).first()
-                                if gam_inv:
-                                    logger.info(f"Found GAM placement: {gam_inv.inventory_id}")
-                                    placement_ids.append(str(gam_inv.inventory_id))
-                                else:
-                                    logger.warning(f"GAM placement not found for inventory_id={mapping.inventory_id}")
-
-                        # Merge inventory mappings into implementation_config
-                        if ad_unit_ids:
-                            impl_config["targeted_ad_unit_ids"] = ad_unit_ids
-                            logger.info(f"Set targeted_ad_unit_ids: {ad_unit_ids}")
-                        if placement_ids:
-                            impl_config["targeted_placement_ids"] = placement_ids
-                            logger.info(f"Set targeted_placement_ids: {placement_ids}")
-
-                    logger.info(f"Final impl_config for {package.package_id}: {impl_config}")
-                    products_map[package.package_id] = {
-                        "product_id": product.product_id,
-                        "implementation_config": impl_config,
-                        "delivery_type": product.delivery_type,
-                    }
-                else:
-                    logger.error(f"Product NOT FOUND for package_id: {package.package_id}")
+        # Caller-owned values: validation and booking use the same product snapshot.
+        products_map = {
+            package.package_id: {
+                "product_id": product.product_id,
+                "implementation_config": product.implementation_config,
+                "delivery_type": product.delivery_type,
+            }
+            for package in packages
+            if package.product_id and (product := product_inputs.get(package.product_id)) is not None
+        }
 
         # Validate products have required inventory targeting BEFORE creating order
         # This prevents the "hidden failure" where order is created but line items fail
@@ -724,6 +636,8 @@ class GoogleAdManager(AdServerAdapter):
         if self._placement_targeting_map:
             self.log(f"Built placement_targeting_map with {len(self._placement_targeting_map)} placements")
 
+        requires_order_approval_polling = False
+
         # Create line items for each package
         try:
             line_item_ids = self.orders_manager.create_line_items(
@@ -760,33 +674,7 @@ class GoogleAdManager(AdServerAdapter):
                         f"[yellow]Order {order_id} forecasting not ready - starting background approval task[/yellow]"
                     )
 
-                    # Get webhook URL from push notification config — a declared field on
-                    # AdapterCreateRequest, so the getattr this replaces (which silently
-                    # returned None for a typo) is gone.
-                    webhook_url = None
-                    push_config = request.push_notification_config
-                    if push_config:
-                        webhook_url = str(push_config.url)
-
-                    # Get principal_id from adapter's principal object
-                    principal_id = self.principal.principal_id if hasattr(self.principal, "principal_id") else "unknown"
-
-                    # Start background approval polling task
-                    from src.services.order_approval_service import start_order_approval_background
-
-                    try:
-                        approval_id = start_order_approval_background(
-                            order_id=order_id,
-                            media_buy_id=order_id,  # In automatic mode, media_buy_id = order_id
-                            tenant_id=self.tenant_id,
-                            principal_id=principal_id,
-                            webhook_url=webhook_url,
-                            max_attempts=12,  # 2 minutes with 10 second intervals
-                            poll_interval_seconds=10,
-                        )
-                        self.log(f"✓ Started background approval polling (job: {approval_id})")
-                    except ValueError as e:
-                        self.log(f"[red]Failed to start background approval: {e}[/red]")
+                    requires_order_approval_polling = True
             except Exception as approval_error:
                 # Non-fatal error - order and line items were created successfully
                 self.log(f"[yellow]Warning: Could not approve order {order_id}: {approval_error}[/yellow]")
@@ -809,26 +697,15 @@ class GoogleAdManager(AdServerAdapter):
         }
         self.log(f"[DEBUG] Created platform_line_item_ids mapping: {platform_line_item_ids}")
 
-        has_guaranteed, item_types = self._check_order_has_guaranteed_items(order_id)
-        if has_guaranteed:
-            self.log("[yellow]Order contains guaranteed line items - creating activation workflow step[/yellow]")
-
-            step_id = self.workflow_manager.create_activation_workflow_step(order_id, packages)
-
-            # media_buy_create.py persists platform_line_item_ids onto the MediaPackage rows
-            return self._build_create_success(
-                order_id,
-                packages,
-                creative_deadline_days=None,
-                platform_line_item_ids=platform_line_item_ids,
-            )
-
-        # media_buy_create.py persists platform_line_item_ids onto the MediaPackage rows
+        has_guaranteed, _item_types = self._check_order_has_guaranteed_items(order_id)
+        # Core persists these seller requirements with the buy, then releases effects.
         return self._build_create_success(
             order_id,
             packages,
             creative_deadline_days=None,
             platform_line_item_ids=platform_line_item_ids,
+            requires_activation_approval=has_guaranteed,
+            requires_order_approval_polling=requires_order_approval_polling,
         )
 
     def archive_order(self, order_id: str) -> bool:
@@ -992,7 +869,12 @@ class GoogleAdManager(AdServerAdapter):
         )
 
     def get_media_buy_delivery(
-        self, media_buy_id: str, date_range: ReportingPeriod, today: datetime
+        self,
+        media_buy_id: str,
+        date_range: ReportingPeriod,
+        today: datetime,
+        *,
+        delivery_inputs: MediaBuyDeliveryInputs | None,
     ) -> AdapterGetMediaBuyDeliveryResponse:
         """Get delivery metrics for a media buy from GAM using ReportService.
 
@@ -1005,8 +887,6 @@ class GoogleAdManager(AdServerAdapter):
             AdapterGetMediaBuyDeliveryResponse with real metrics from GAM
         """
         from src.adapters.gam_reporting_service import GAMReportingService
-        from src.core.database.database_session import get_db_session
-        from src.core.database.repositories.media_buy import MediaBuyRepository
         from src.core.schemas import AdapterPackageDelivery, DeliveryTotals
 
         # Input validation
@@ -1035,36 +915,18 @@ class GoogleAdManager(AdServerAdapter):
                 currency="USD",
             )
 
-        # The buy's packages are its persisted rows, each carrying the line item create
-        # booked for it. Read through the repository, as update_media_buy does; nothing
-        # here reads a row after the session closes.
-        with get_db_session() as session:
-            repo = MediaBuyRepository(session, self.tenant_id)
-            media_buy = repo.get_by_id(media_buy_id)
-
-            if not media_buy:
-                logger.error(f"Media buy {media_buy_id} not found in database")
-                return AdapterGetMediaBuyDeliveryResponse(
-                    media_buy_id=media_buy_id,
-                    reporting_period=date_range,
-                    by_package=[],
-                    totals=DeliveryTotals(
-                        impressions=0,
-                        spend=0,
-                        clicks=0,
-                        ctr=0.0,
-                        completed_views=None,
-                        completion_rate=None,
-                    ),
-                    currency="USD",
-                )
-
-            currency = str(media_buy.currency or "USD")
-            package_by_line_item = {
-                str(package.package_config["platform_line_item_id"]): package.package_id
-                for package in repo.get_packages(media_buy_id)
-                if package.package_config.get("platform_line_item_id")
-            }
+        if delivery_inputs is None:
+            logger.error(f"Media buy {media_buy_id} not found in caller's delivery inputs")
+            return AdapterGetMediaBuyDeliveryResponse(
+                media_buy_id=media_buy_id,
+                reporting_period=date_range,
+                by_package=[],
+                totals=DeliveryTotals(
+                    impressions=0, spend=0, clicks=0, ctr=0.0, completed_views=None, completion_rate=None
+                ),
+                currency="USD",
+            )
+        currency = delivery_inputs.currency
 
         # Initialize GAM reporting service
         reporting_service = GAMReportingService(self.client)
@@ -1146,14 +1008,19 @@ class GoogleAdManager(AdServerAdapter):
                 metrics = line_item_metrics.setdefault(line_item_id, {"impressions": 0, "spend": 0.0})
                 metrics["impressions"] += row.get("impressions", 0)
                 metrics["spend"] += row.get("spend", 0.0)
-        zero = {"impressions": 0, "spend": 0.0}
+        # A package can own several vendor line items. Keep every mapping and
+        # aggregate their reported figures into the one package result.
+        package_metrics: dict[str, dict[str, float]] = {}
+        for package_id, line_item_id in delivery_inputs.package_line_item_ids:
+            metrics = package_metrics.setdefault(package_id, {"impressions": 0, "spend": 0.0})
+            reported = line_item_metrics.get(line_item_id, {})
+            metrics["impressions"] += reported.get("impressions", 0)
+            metrics["spend"] += reported.get("spend", 0.0)
         by_package = [
             AdapterPackageDelivery(
-                package_id=package_id,
-                impressions=int(line_item_metrics.get(line_item_id, zero)["impressions"]),
-                spend=line_item_metrics.get(line_item_id, zero)["spend"],
+                package_id=package_id, impressions=int(metrics["impressions"]), spend=metrics["spend"]
             )
-            for line_item_id, package_id in package_by_line_item.items()
+            for package_id, metrics in package_metrics.items()
         ]
 
         return AdapterGetMediaBuyDeliveryResponse(
@@ -1174,7 +1041,10 @@ class GoogleAdManager(AdServerAdapter):
         )
 
     def get_packages_snapshot(
-        self, package_refs: list[tuple[str, str, str | None]]
+        self,
+        package_refs: list[tuple[str, str, str | None]],
+        *,
+        cached_stats: tuple[CachedLineItemStats, ...],
     ) -> dict[str, dict[str, "Snapshot | None"]]:
         """Return near-real-time delivery snapshots using cached GAM line item stats.
 
@@ -1183,75 +1053,58 @@ class GoogleAdManager(AdServerAdapter):
         """
         from datetime import UTC
 
-        from sqlalchemy import select
-
-        from src.core.database.database_session import get_db_session
-        from src.core.database.models import GAMLineItem
         from src.core.schemas import DeliveryStatus, Snapshot
 
         result: dict[str, dict[str, Snapshot | None]] = {}
         now = datetime.now(UTC)
 
-        # Collect all line item IDs we need to look up
-        line_item_ids = [ref[2] for ref in package_refs if ref[2] is not None]
+        line_items = {row.line_item_id: row for row in cached_stats}
 
-        if not line_item_ids:
-            for media_buy_id, package_id, _ in package_refs:
+        for media_buy_id, package_id, line_item_id in package_refs:
+            if line_item_id is None or line_item_id not in line_items:
                 result.setdefault(media_buy_id, {})[package_id] = None
-            return result
+                continue
 
-        with get_db_session() as session:
-            stmt = select(GAMLineItem).where(
-                GAMLineItem.tenant_id == self.tenant_id,
-                GAMLineItem.line_item_id.in_(line_item_ids),
+            li = line_items[line_item_id]
+            impressions = float(li.stats_impressions or 0)
+            clicks = float(li.stats_clicks or 0) if li.stats_clicks else None
+
+            # Compute spend from impressions and cost_per_unit.
+            # TODO: add CPC (clicks * cost_per_unit) and flat-rate spend calculation.
+            if li.cost_per_unit and li.cost_type in ("CPM", "VCPM"):
+                spend = impressions / 1000.0 * float(li.cost_per_unit)
+            else:
+                spend = 0.0
+
+            # Staleness from last_synced timestamp
+            last_synced = li.last_synced
+            if last_synced.tzinfo is None:
+                last_synced = last_synced.replace(tzinfo=UTC)
+            staleness_seconds = max(0, int((now - last_synced).total_seconds()))
+
+            # Delivery status from GAM line item status
+            gam_status = (li.status or "").upper()
+            if gam_status in ("DELIVERING", "READY"):
+                if impressions == 0 and staleness_seconds > 900:
+                    delivery_status = DeliveryStatus.not_delivering
+                else:
+                    delivery_status = DeliveryStatus.delivering
+            elif gam_status in ("COMPLETED",):
+                delivery_status = DeliveryStatus.completed
+            elif gam_status in ("EXHAUSTED",):
+                delivery_status = DeliveryStatus.budget_exhausted
+            else:
+                delivery_status = None
+
+            snapshot = Snapshot(
+                as_of=last_synced,
+                impressions=impressions,
+                spend=spend,
+                clicks=clicks,
+                delivery_status=delivery_status,
+                staleness_seconds=staleness_seconds,
             )
-            line_items = {li.line_item_id: li for li in session.scalars(stmt).all()}
-
-            for media_buy_id, package_id, line_item_id in package_refs:
-                if line_item_id is None or line_item_id not in line_items:
-                    result.setdefault(media_buy_id, {})[package_id] = None
-                    continue
-
-                li = line_items[line_item_id]
-                impressions = float(li.stats_impressions or 0)
-                clicks = float(li.stats_clicks or 0) if li.stats_clicks else None
-
-                # Compute spend from impressions and cost_per_unit.
-                # TODO: add CPC (clicks * cost_per_unit) and flat-rate spend calculation.
-                if li.cost_per_unit and li.cost_type in ("CPM", "VCPM"):
-                    spend = impressions / 1000.0 * float(li.cost_per_unit)
-                else:
-                    spend = 0.0
-
-                # Staleness from last_synced timestamp
-                last_synced = li.last_synced
-                if last_synced.tzinfo is None:
-                    last_synced = last_synced.replace(tzinfo=UTC)
-                staleness_seconds = max(0, int((now - last_synced).total_seconds()))
-
-                # Delivery status from GAM line item status
-                gam_status = (li.status or "").upper()
-                if gam_status in ("DELIVERING", "READY"):
-                    if impressions == 0 and staleness_seconds > 900:
-                        delivery_status = DeliveryStatus.not_delivering
-                    else:
-                        delivery_status = DeliveryStatus.delivering
-                elif gam_status in ("COMPLETED",):
-                    delivery_status = DeliveryStatus.completed
-                elif gam_status in ("EXHAUSTED",):
-                    delivery_status = DeliveryStatus.budget_exhausted
-                else:
-                    delivery_status = None
-
-                snapshot = Snapshot(
-                    as_of=last_synced,
-                    impressions=impressions,
-                    spend=spend,
-                    clicks=clicks,
-                    delivery_status=delivery_status,
-                    staleness_seconds=staleness_seconds,
-                )
-                result.setdefault(media_buy_id, {})[package_id] = snapshot
+            result.setdefault(media_buy_id, {})[package_id] = snapshot
 
         return result
 

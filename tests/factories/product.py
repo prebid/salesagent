@@ -10,7 +10,7 @@ import factory
 from factory import LazyAttribute, Sequence, SubFactory
 from sqlalchemy.orm.attributes import flag_modified, set_committed_value
 
-from src.core.database.models import PricingOption, Product, ProductPublisherSelection
+from src.core.database.models import PricingOption, Product, ProductInventoryMapping, ProductPublisherSelection
 from src.core.helpers.publisher_property_helpers import AuthorizedPropertyRef
 from src.core.schemas.pricing import CpmPricingOption
 from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory
@@ -132,6 +132,21 @@ def store_channel_residue(product: Product, channels: list[str]) -> None:
     """
     set_committed_value(product, "channels", channels)
     flag_modified(product, "channels")
+
+
+class ProductInventoryMappingFactory(ParentRowsFactory):
+    """One product's reference to synced inventory, including dangling references."""
+
+    class Meta:
+        model = ProductInventoryMapping
+        sqlalchemy_session = None
+        sqlalchemy_session_persistence = "commit"
+        exclude = ("product",)
+
+    product = ParentRow(("tenant_id", "product_id"), ProductFactory)
+    inventory_type = "ad_unit"
+    inventory_id = Sequence(lambda n: f"mapped_{n:04d}")
+    is_primary = False
 
 
 class StoredPlacementFactory(factory.DictFactory):
