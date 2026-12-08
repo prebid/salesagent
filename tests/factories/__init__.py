@@ -45,6 +45,7 @@ from tests.factories.product import (
     PricingOptionFactory,
     PricingOptionRequestFactory,
     ProductFactory,
+    ProductInventoryMappingFactory,
     StoredPlacementFactory,
 )
 from tests.factories.publisher import PublisherFactory
@@ -92,6 +93,7 @@ ALL_FACTORIES = [
     InventoryProfileFactory,
     ProductFactory,
     PricingOptionFactory,
+    ProductInventoryMappingFactory,
     MediaBuyFactory,
     MediaPackageFactory,
     PushNotificationConfigFactory,
@@ -144,6 +146,7 @@ __all__ = [
     "PrincipalFactory",
     "PrincipalSigningKeyidFactory",
     "ProductFactory",
+    "ProductInventoryMappingFactory",
     "StoredPlacementFactory",
     "PropertyListReferenceFactory",
     "PropertyTagFactory",
