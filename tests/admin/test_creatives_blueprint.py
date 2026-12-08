@@ -22,7 +22,6 @@ from tests.helpers.admin_session import admin_auth_session
 from tests.helpers.media_buy_approval import (
     ADAPTER_BOUNDARY,
     adapter_success,
-    login_as,
     seed_pending_buy,
     uploadable_creative,
 )
@@ -480,7 +479,7 @@ class TestCreativeApprovalUnblocksMediaBuy:
         seeded = _seed_buy_held_on_one_creative(starts_in_days=-1)
         media_buy_id = seeded.media_buy_id
         creative_id = seeded.creative.creative_id
-        login_as(client, tenant_id=seeded.tenant_id)
+        admin_auth_session(client, seeded.tenant_id)
 
         repo = MediaBuyRepository(factory_session, seeded.tenant_id)
         before = repo.get_by_id(media_buy_id)
@@ -546,7 +545,7 @@ class TestCreativeApprovalUnblocksMediaBuy:
 
         # A window that opened 60 days ago and closed 30 days ago.
         seeded = _seed_buy_held_on_one_creative(starts_in_days=-60)
-        login_as(client, tenant_id=seeded.tenant_id)
+        admin_auth_session(client, seeded.tenant_id)
 
         with (
             patch(_SIDE_EFFECTS_PATCH),

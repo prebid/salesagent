@@ -15,11 +15,10 @@ from src.admin.app import create_app
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Context, Principal, Tenant, WorkflowStep
 from tests.factories.principal import plaintext_token_for
-from tests.helpers.admin_session import admin_auth_session
+from tests.helpers.admin_session import admin_auth_session, tenant_user_session
 from tests.helpers.media_buy_approval import (
     ADAPTER_BOUNDARY,
     adapter_success,
-    login_as,
     seed_pending_buy,
 )
 from tests.helpers.media_buy_write_seam import (
@@ -369,7 +368,7 @@ class TestWorkflowApprovalMovesMediaBuy:
         seeded = seed_pending_buy(starts_in_days=7)
 
         # A session scoped to a DIFFERENT tenant, and not a super admin.
-        login_as(client, tenant_id="some_other_tenant", email="outsider@example.com", super_admin=False)
+        tenant_user_session(client, "outsider@example.com", tenant_id="some_other_tenant")
 
         before = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)
         with patch(ADAPTER_BOUNDARY, side_effect=adapter_success):

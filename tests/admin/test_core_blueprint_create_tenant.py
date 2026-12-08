@@ -81,13 +81,13 @@ class TestCreateTenantDuplicateSubdomain:
         on the subdomain index.
         """
         TenantFactory(tenant_id="tenant_ab12cd34", subdomain=SUBDOMAIN)
-        admin_auth_session(client, "default")
+        admin_auth_session(client)
 
         assert _answer(_post_create(client)) == (200, True, False)
 
     def test_winner_and_loser_get_the_same_answer(self, client, factory_session):
         """The loser runs first, so its pre-check is genuinely clean."""
-        admin_auth_session(client, "default")
+        admin_auth_session(client)
 
         def commit_conflicting_row():
             TenantFactory(tenant_id=TENANT_ID, subdomain=SUBDOMAIN)

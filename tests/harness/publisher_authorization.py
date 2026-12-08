@@ -322,7 +322,7 @@ class PublisherAuthorizationEnv(AdminOperatorMixin, PublisherAdagentsMixin, Inte
 
     def _sign_in(self, user: User) -> None:
         """State the session *user*'s own sign-in writes: their tenant, and no super-admin or setup-mode key."""
-        self._operator_client().authenticate(user.tenant_id, tenant_user=user.email)
+        self._operator_client().authenticate_member(user.tenant_id, user.email)
 
     def _operator_client(self) -> AdminClient:
         tenant, _principal = self.setup_default_data()

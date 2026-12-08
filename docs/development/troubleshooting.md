@@ -411,8 +411,8 @@ again. If the loop continues, look for one of the following causes:
 - **The session key changes, or differs between processes.** When
   `FLASK_SECRET_KEY` is unset, each process generates its own key at startup.
   A restart then invalidates every session cookie, and two processes reject
-  each other's cookies. No compose file sets the key, so set `FLASK_SECRET_KEY`
-  in `.env`; `make setup` generates one.
+  each other's cookies. No compose file an operator starts from sets the key, so
+  set `FLASK_SECRET_KEY` in `.env`; `make setup` generates one.
 
 ### No seller is served at the address this request named
 

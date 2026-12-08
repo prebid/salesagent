@@ -213,7 +213,7 @@ class AdminAccountEnv:
         with self._seeding(tenant_id) as (session, tenant):
             if session.scalars(select(User).filter_by(tenant_id=tenant_id, email=email)).first() is None:
                 UserFactory(tenant=tenant, email=email, role="admin")
-        self.client.authenticate(tenant_id, tenant_user=email, auth_method=auth_method)
+        self.client.authenticate_member(tenant_id, email, auth_method=auth_method)
 
     def authenticate_as_super_admin_checked_at(self, email: str, checked_at: float | None) -> None:
         """State the session a sign-in as *email* left, whose super-admin answer was cached at *checked_at*.

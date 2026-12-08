@@ -20,7 +20,7 @@ from src.core.database.models import Tenant, TenantAuthConfig, User
 from src.core.database.repositories import uow as uow_module
 from tests.factories import TenantAuthConfigFactory, TenantFactory, UserFactory
 from tests.helpers import concurrent_commit_in_write_window, operator_answer
-from tests.helpers.admin_session import admin_auth_session, member_session_payload, state_flask_session
+from tests.helpers.admin_session import admin_auth_session, user_session
 
 app = create_app()
 
@@ -35,16 +35,6 @@ def client():
     app.config["SESSION_COOKIE_PATH"] = "/"
     with app.test_client() as client:
         yield client
-
-
-#: The admin the SSO tests sign in as: a member of the tenant, as a tenant's SSO issues.
-SSO_ADMIN_EMAIL = "sso-admin@example.com"
-
-
-def _sso_admin_session(client, tenant) -> None:
-    """An admin of *tenant*, signed in through that tenant's SSO."""
-    UserFactory(tenant=tenant, email=SSO_ADMIN_EMAIL, role="admin")
-    state_flask_session(client, member_session_payload(SSO_ADMIN_EMAIL, tenant.tenant_id))
 
 
 class TestListUsersPage:
@@ -270,7 +260,7 @@ class TestDisableSetupModeAuth:
     def test_rejects_when_sso_not_configured(self, client, factory_session):
         """409 when caller is SSO-authenticated but tenant has no oidc_enabled config."""
         tenant = TenantFactory(auth_setup_mode=True)
-        _sso_admin_session(client, tenant)
+        user_session(client, UserFactory(tenant=tenant, role="admin"), auth_method="oidc")
 
         response = client.post(f"/tenant/{tenant.tenant_id}/users/disable-setup-mode")
         assert response.status_code == 409
@@ -287,7 +277,7 @@ class TestDisableSetupModeAuth:
         """200 + auth_setup_mode flipped to False when all preconditions met."""
         tenant = TenantFactory(auth_setup_mode=True)
         TenantAuthConfigFactory(tenant=tenant, oidc_enabled=True)
-        _sso_admin_session(client, tenant)
+        user_session(client, UserFactory(tenant=tenant, role="admin"), auth_method="oidc")
 
         response = client.post(f"/tenant/{tenant.tenant_id}/users/disable-setup-mode")
         assert response.status_code == 200

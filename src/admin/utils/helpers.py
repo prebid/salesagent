@@ -553,14 +553,14 @@ def tenant_access_refusal(tenant_id: str, *, role: UserRole = UserRole.VIEWER):
 
     access = tenant_access(tenant_id, role, request.method)
 
+    if access in TENANT_ACCESS_GRANTED:
+        return None
     if access == "unauthenticated":
         if (refusal := _json_refusal(401, "Authentication required")) is not None:
             return refusal
         # Redirect to tenant-specific login (preserves tenant context)
         return redirect(url_for("auth.tenant_login", tenant_id=tenant_id, next=request.url))
-    elif access == "not_a_member":
-        _forbid("Access denied")
-    elif access == "role_refused":
+    if access == "role_refused":
         logger.warning(
             "Refused %s %s for tenant %s: role too low",
             log_safe(request.method),
@@ -568,7 +568,7 @@ def tenant_access_refusal(tenant_id: str, *, role: UserRole = UserRole.VIEWER):
             log_safe(tenant_id),
         )
         _forbid("Your role does not allow this")
-    return None
+    _forbid("Access denied")
 
 
 def require_tenant_access(*, role: UserRole = UserRole.VIEWER):

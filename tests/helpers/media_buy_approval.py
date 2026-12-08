@@ -21,8 +21,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from tests.helpers.admin_session import admin_session_payload, member_session_payload, state_flask_session
-
 # The ad-server boundary: the one seam worth patching in an approval test. Patched
 # on the defining module because ``execute_approved_media_buy`` resolves it as a
 # module global.
@@ -46,22 +44,6 @@ def adapter_success(*_args: Any, **_kwargs: Any) -> Any:
 def adapter_failure(*_args: Any, **_kwargs: Any) -> Any:
     """What a sick adapter does: raise out of the boundary call."""
     raise RuntimeError("ad server rejected the order")
-
-
-def login_as(client: Any, *, tenant_id: str, email: str = "test@example.com", super_admin: bool = True) -> None:
-    """Sign an admin test client in as *email*, a super admin or a user signed in at ``tenant_id``.
-
-    ``super_admin=False`` is what makes a session tell ``@require_tenant_access()``
-    apart from its absence: a super admin is allowed across tenants by design, so a
-    refusal test authenticated as one grades nothing. Such a caller reaches a tenant only
-    through an active ``User`` row there, which the test seeds.
-    """
-    payload = (
-        admin_session_payload(tenant_id, email=email)
-        if super_admin
-        else member_session_payload(email, tenant_id, auth_method=None)
-    )
-    state_flask_session(client, payload)
 
 
 def run_approval(media_buy_id: str, tenant_id: str, *, approved_by: str = "approver@example.com") -> Any:

@@ -24,11 +24,11 @@ from sqlalchemy import select
 from src.admin.app import create_app
 from src.core.database.models import Creative as CreativeModel
 from tests.factories import UserFactory
+from tests.helpers.admin_session import admin_auth_session, tenant_user_session, user_session
 from tests.helpers.media_buy_approval import (
     ADAPTER_BOUNDARY,
     adapter_failure,
     adapter_success,
-    login_as,
     seed_pending_buy,
     uploadable_creative,
 )
@@ -69,7 +69,7 @@ class TestOnePostAdapterWriter:
         calendar, and it is the column the wire projection reads.
         """
         seeded = seed_pending_buy(starts_in_days=7)
-        login_as(client, tenant_id=seeded.tenant_id, email="approver@example.com")
+        admin_auth_session(client, seeded.tenant_id, email="approver@example.com")
 
         before = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)
         with patch(ADAPTER_BOUNDARY, side_effect=adapter_success):
@@ -103,7 +103,7 @@ class TestOnePostAdapterWriter:
         committed to a buy that never reached the ad server.
         """
         seeded = seed_pending_buy(starts_in_days=7)
-        login_as(client, tenant_id=seeded.tenant_id, email="approver@example.com")
+        admin_auth_session(client, seeded.tenant_id, email="approver@example.com")
 
         with patch(ADAPTER_BOUNDARY, side_effect=adapter_failure):
             response = client.post(
@@ -162,7 +162,7 @@ class TestCreativeGateIsTenantScoped:
             status="pending",
         )
 
-        login_as(client, tenant_id=seeded.tenant_id, email="approver@example.com")
+        admin_auth_session(client, seeded.tenant_id, email="approver@example.com")
         with patch(ADAPTER_BOUNDARY, side_effect=adapter_success):
             response = client.post(
                 f"/tenant/{seeded.tenant_id}/workflows/{seeded.context_id}/steps/{seeded.step_id}/approve",
@@ -195,7 +195,7 @@ class TestApprovalRoutesRefuseForeignTenants:
         seeded = seed_pending_buy(starts_in_days=7)
         before = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)
 
-        login_as(client, tenant_id="some_other_tenant", email="outsider@example.com", super_admin=False)
+        tenant_user_session(client, "outsider@example.com", tenant_id="some_other_tenant")
         with patch(ADAPTER_BOUNDARY, side_effect=adapter_success):
             client.post(
                 f"/tenant/{seeded.tenant_id}/media-buy/{seeded.media_buy_id}/approve",
@@ -212,8 +212,7 @@ class TestApprovalRoutesRefuseForeignTenants:
         # Positive control: the same request from a tenant-scoped admin of THIS tenant
         # does move the buy. Without it, a route that 404s for an unrelated reason
         # would satisfy the refusal assertion above.
-        UserFactory(tenant=seeded.tenant, email="insider@example.com", role="admin")
-        login_as(client, tenant_id=seeded.tenant_id, email="insider@example.com", super_admin=False)
+        user_session(client, UserFactory(tenant=seeded.tenant, email="insider@example.com", role="admin"))
         with patch(ADAPTER_BOUNDARY, side_effect=adapter_success):
             client.post(
                 f"/tenant/{seeded.tenant_id}/media-buy/{seeded.media_buy_id}/approve",
@@ -233,7 +232,7 @@ class TestApprovalRoutesRefuseForeignTenants:
         creative = CreativeFactory(tenant=seeded.tenant, principal=seeded.principal, status="pending")
         creative_id = creative.creative_id
 
-        login_as(client, tenant_id="some_other_tenant", email="outsider@example.com", super_admin=False)
+        tenant_user_session(client, "outsider@example.com", tenant_id="some_other_tenant")
         client.post(
             f"/tenant/{seeded.tenant_id}/creatives/review/{creative_id}/approve",
             content_type="application/json",
@@ -246,8 +245,7 @@ class TestApprovalRoutesRefuseForeignTenants:
         )
 
         # Positive control, as above: this tenant's own admin CAN approve it.
-        UserFactory(tenant=seeded.tenant, email="insider@example.com", role="admin")
-        login_as(client, tenant_id=seeded.tenant_id, email="insider@example.com", super_admin=False)
+        user_session(client, UserFactory(tenant=seeded.tenant, email="insider@example.com", role="admin"))
         with patch(ADAPTER_BOUNDARY, side_effect=adapter_success):
             client.post(
                 f"/tenant/{seeded.tenant_id}/creatives/review/{creative_id}/approve",

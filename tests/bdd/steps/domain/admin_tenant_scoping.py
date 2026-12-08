@@ -87,7 +87,7 @@ def given_caller_super_admin_elsewhere(ctx: dict) -> None:
 
 
 @given("the caller's session carries only test-credential keys naming a super admin of the target tenant")
-def given_test_credential_session(ctx: dict) -> None:
+def given_caller_test_credential_session(ctx: dict) -> None:
     """No sign-in at all: only the keys the removed test-credential login wrote."""
     _env(ctx).state_test_credential_session()
 
@@ -96,7 +96,7 @@ def given_test_credential_session(ctx: dict) -> None:
     "the caller is an active member of a different tenant, whose session also carries test-credential keys "
     "naming a super admin of the target tenant"
 )
-def given_member_elsewhere_with_test_credential_keys(ctx: dict) -> None:
+def given_caller_member_elsewhere_with_test_credential_keys(ctx: dict) -> None:
     """A real sign-in at another tenant, with the removed login's keys beside it."""
     _env(ctx).state_test_credential_session(signed_in_elsewhere=True)
 

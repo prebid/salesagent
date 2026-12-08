@@ -187,12 +187,9 @@ def authenticated_admin_session(admin_client, integration_db):
         db_session.add(email_config)
         db_session.commit()
 
-    with admin_client.session_transaction() as sess:
-        sess["authenticated"] = True
-        sess["role"] = "super_admin"
-        sess["email"] = "test@example.com"
-        sess["user"] = {"email": "test@example.com", "role": "super_admin"}  # Required by require_auth decorator
-        sess["is_super_admin"] = True  # Blueprint sets this
+    from tests.helpers.admin_session import admin_auth_session
+
+    admin_auth_session(admin_client)
 
     yield admin_client
 

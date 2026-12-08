@@ -9,7 +9,9 @@ sessions to survive a restart sets the variable in ``.env``, which the services 
 
 The e2e stacks are the exception, and the only one: a test on the other side of HTTP states
 its session by signing a cookie (``tests/helpers/admin_session.py``), so those stacks pin the
-key the helpers sign with. The second test keeps the two from drifting apart.
+key the helpers sign with. ``PINS`` names each service that does, with the exact value, and
+the tree is compared with it by equality: a key an operator's file gains, a key the e2e stack
+loses, and a pinned value that drifts from the helpers' constant each fail the same test.
 
 Every compose file is read: the ones at the repository root and the deployment ones under
 ``deploy/``. The YAML is read in-process, as ``test_architecture_healthcheck_start_period.py`` reads it,
@@ -18,18 +20,26 @@ so the guard runs where the docker CLI is absent.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from pathlib import Path
 
-import yaml
+import pytest
 
 from tests.helpers.admin_session import TEST_FLASK_SECRET_KEY
-from tests.unit._architecture_helpers import repo_root
+from tests.unit._architecture_helpers import compose_service_environment, load_yaml, rel, repo_root
 
-#: The stacks tests sign session cookies for. Every other compose file is an operator's.
-E2E_COMPOSE = frozenset({"docker-compose.e2e.yml", "docker-compose.e2e.ports.yml"})
+pytestmark = pytest.mark.arch_guard
 
 SIGNING_KEY = "FLASK_SECRET_KEY"
+
+#: What an e2e service sets: the helpers' constant, as a default the environment may override.
+E2E_PIN = f"${{{SIGNING_KEY}:-{TEST_FLASK_SECRET_KEY}}}"
+
+#: Every (compose file, service) that sets the key, with the value it sets. Nothing else may.
+PINS = {
+    ("docker-compose.e2e.yml", "adcp-server"): E2E_PIN,
+    ("docker-compose.e2e.yml", "adcp-server-storyboard"): E2E_PIN,
+    ("docker-compose.e2e.yml", "tests"): E2E_PIN,
+}
 
 
 def _compose_files() -> list[Path]:
@@ -38,47 +48,43 @@ def _compose_files() -> list[Path]:
     return sorted([*root.glob("docker-compose*.yml"), *root.glob("deploy/**/compose*.yml")])
 
 
-def _service_environments() -> Iterator[tuple[Path, str, dict[str, str]]]:
-    """Each service of each compose file, with its ``environment`` as a dict."""
-    for path in _compose_files():
-        services = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("services") or {}
-        for name, service in services.items():
-            environment = (service or {}).get("environment") or {}
-            if isinstance(environment, list):
-                environment = dict(str(entry).partition("=")[::2] for entry in environment)
-            yield path, name, {str(key): str(value) for key, value in environment.items()}
+def signing_key_pins(compose: dict) -> dict[str, str]:
+    """Each service of a parsed compose document that sets the key, with the value it sets."""
+    environments = {name: compose_service_environment(compose, name) for name in compose.get("services") or {}}
+    return {name: environment[SIGNING_KEY] for name, environment in environments.items() if SIGNING_KEY in environment}
 
 
 def test_compose_files_are_found() -> None:
-    """The scan reads the operator's files and the e2e stack, so neither test below passes on nothing."""
-    scanned = {path.relative_to(repo_root()).as_posix() for path, _, _ in _service_environments()}
+    """The scan reads the operator's files, so the equality below does not pass on files it never opened."""
     assert {
         "docker-compose.yml",
         "docker-compose.multi-tenant.yml",
         "docker-compose.e2e.yml",
+        "docker-compose.e2e.ports.yml",
         "deploy/vm/compose.yml",
-    } <= scanned
+    } <= {rel(path) for path in _compose_files()}
 
 
-def test_no_operator_compose_file_sets_a_signing_key() -> None:
-    """An operator's compose file leaves the key to ``.env`` or to the per-process random default."""
-    offenders = {
-        (path.relative_to(repo_root()).as_posix(), service)
-        for path, service, environment in _service_environments()
-        if path.name not in E2E_COMPOSE and SIGNING_KEY in environment
+@pytest.mark.parametrize(
+    "environment",
+    [{SIGNING_KEY: "a-key", "OTHER": "1"}, [f"{SIGNING_KEY}=a-key", "OTHER=1"]],
+    ids=["mapping", "list"],
+)
+def test_a_service_that_sets_the_key_is_reported(environment: dict[str, str] | list[str]) -> None:
+    """Both compose spellings of ``environment`` are read, and a service without the key is not reported."""
+    compose = {"services": {"sets": {"environment": environment}, "unset": {"environment": {"OTHER": "1"}}}}
+    assert signing_key_pins(compose) == {"sets": "a-key"}
+
+
+def test_the_key_is_set_only_where_pinned() -> None:
+    """An operator's file sets no key, and each e2e service pins the one the test helpers sign with."""
+    found = {
+        (rel(path), service): value
+        for path in _compose_files()
+        for service, value in signing_key_pins(load_yaml(path)).items()
     }
-    assert offenders == set(), (
-        f"{sorted(offenders)} set {SIGNING_KEY} in a compose file an operator starts from. Remove the "
-        f"line: env_file passes an operator's own value from .env, and without one the app generates a key."
+    assert found == PINS, (
+        f"{SIGNING_KEY} is set by {sorted(found)}; PINS allows {sorted(PINS)} with the test helpers' key. "
+        f"Remove the line from an operator's file: env_file passes their own value from .env, and without "
+        f"one the app generates a key."
     )
-
-
-def test_the_e2e_stack_signs_with_the_key_the_test_helpers_sign_with() -> None:
-    """The e2e stack's key is the one ``sign_session`` falls back to, or a stated cookie would not verify."""
-    values = {
-        environment[SIGNING_KEY]
-        for path, _, environment in _service_environments()
-        if path.name == "docker-compose.e2e.yml" and SIGNING_KEY in environment
-    }
-    assert values, f"docker-compose.e2e.yml sets no {SIGNING_KEY}"
-    assert all(TEST_FLASK_SECRET_KEY in value for value in values), values

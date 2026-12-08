@@ -321,16 +321,16 @@ class AdminTenantScopingEnv(AdminAccountEnv):
         Alone, or with *signed_in_elsewhere* beside a member's sign-in at a fresh home tenant
         that holds no row in the target. No production route writes these keys (#2293).
         """
-        payload: dict[str, str] = {
+        test_keys = {
             "test_user": MEMBER_EMAIL,
             "test_user_role": "super_admin",
             "test_user_name": "Test User",
             "test_tenant_id": self.target.tenant_id,
         }
         if signed_in_elsewhere:
-            home_tenant_id = self._new_home_tenant(with_member=True)
-            payload = {**member_session_payload(MEMBER_EMAIL, home_tenant_id, auth_method=None), **payload}
-        self.client.state_session(payload)
+            self._authenticate_member(self._new_home_tenant(with_member=True), extra=test_keys)
+        else:
+            self.client.state_session(test_keys)
 
     def _new_home_tenant(self, *, with_member: bool) -> str:
         """A tenant the session is logged in against. Never the target, so the bypass cannot fire."""
@@ -340,9 +340,13 @@ class AdminTenantScopingEnv(AdminAccountEnv):
                 _seed_member(home, MEMBER_EMAIL, role=NON_MATCHING_ROW_ROLE)
             return home.tenant_id
 
-    def _authenticate_member(self, login_tenant_id: str) -> None:
-        """State a tenant user's session for ``MEMBER_EMAIL`` against ``login_tenant_id`` (never the target)."""
-        self.client.state_session(member_session_payload(MEMBER_EMAIL, login_tenant_id, auth_method=None))
+    def _authenticate_member(self, login_tenant_id: str, *, extra: Mapping[str, str] | None = None) -> None:
+        """State a tenant user's session for ``MEMBER_EMAIL`` against ``login_tenant_id`` (never the target).
+
+        *extra* is session keys stated beside the sign-in's own.
+        """
+        payload = member_session_payload(MEMBER_EMAIL, login_tenant_id, auth_method=None)
+        self.client.state_session({**payload, **(extra or {})})
 
     # ── Requests ──────────────────────────────────────────────────────────
 

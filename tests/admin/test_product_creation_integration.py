@@ -12,6 +12,7 @@ from src.admin.app import create_app
 app = create_app()
 from src.core.database.database_session import get_db_session
 from src.core.database.models import PricingOption, Product, Tenant
+from tests.helpers.admin_session import tenant_user_session
 from tests.integration.conftest import (
     add_required_setup_data,
     create_test_product_with_pricing,
@@ -215,18 +216,7 @@ def test_add_product_empty_json_fields(client, test_tenant, integration_db):
             session.add(user)
             session.commit()
 
-    with client.session_transaction() as sess:
-        # Use consistent session setup pattern from our authentication fixes
-        sess["user"] = {
-            "email": "test@example.com",
-            "is_super_admin": False,
-            "tenant_id": "test_product_tenant",
-            "role": "admin",
-        }
-        sess["authenticated"] = True
-        sess["email"] = "test@example.com"
-        sess["tenant_id"] = "test_product_tenant"
-        sess["role"] = "tenant_admin"
+    tenant_user_session(client, "test@example.com", tenant_id="test_product_tenant")
 
     # Product data with empty JSON fields (no formats or countries selected)
     # The required fields only: no countries and no other optional JSON field is submitted.
@@ -340,18 +330,7 @@ def test_list_products_json_parsing(client, test_tenant, integration_db):
         )
         session.commit()
 
-    with client.session_transaction() as sess:
-        # Use consistent session setup pattern from our authentication fixes
-        sess["user"] = {
-            "email": "test@example.com",
-            "is_super_admin": False,
-            "tenant_id": tenant_id,
-            "role": "admin",
-        }
-        sess["authenticated"] = True
-        sess["email"] = "test@example.com"
-        sess["tenant_id"] = tenant_id
-        sess["role"] = "tenant_admin"
+    tenant_user_session(client, "test@example.com", tenant_id=tenant_id)
 
     # Get products list using consistent tenant_id
     response = client.get(f"/tenant/{tenant_id}/products/")
