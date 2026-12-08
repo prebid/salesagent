@@ -90,7 +90,7 @@ class AdminWorkflowStepReviewEnv(AdminTenantScopingEnv):
         request_data, response_data = stored_webhook_documents(document, registration)
         with bound_factory_session() as session:
             tenant = session.get(Tenant, self.target.tenant_id)
-            step = WorkflowStepFactory(
+            step = WorkflowStepFactory.create(
                 context__principal__tenant=tenant,
                 context__principal__principal_id=mint_id("principal"),
                 step_type="approval",

@@ -82,6 +82,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         with SigningKeyUoW(args.tenant_id) as uow:
+            assert uow.signing_keys is not None
             kid = provision_signing_key(uow.signing_keys, tenant_id=args.tenant_id, alg=args.alg)
     except AdCPConfigurationError as exc:
         print(f"Could not provision a signing key for {args.tenant_id}: {_operator_reason(exc)}", file=sys.stderr)

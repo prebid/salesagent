@@ -69,7 +69,18 @@ class PublisherAdagentsMixin:
 
         def _guard(self, label: str, cleanup: Callable[[], None]) -> None: ...
 
-        def admin_request(self, tenant_id: str, method: str, path: str, **kwargs: Any) -> AdminResponse: ...
+        def admin_request(
+            self,
+            tenant_id: str,
+            method: str,
+            path: str,
+            *,
+            data: dict[str, str] | None = None,
+            json: dict[str, Any] | None = None,
+            headers: dict[str, str | None] | None = None,
+        ) -> AdminResponse: ...
+
+        def _registered_server_files(self) -> Path: ...
 
         @property
         def is_e2e(self) -> bool: ...
@@ -311,14 +322,14 @@ class PublisherAuthorizationEnv(AdminOperatorMixin, PublisherAdagentsMixin, Inte
         """An admin of another tenant, holding no row in this one: only the membership check can refuse."""
         from tests.factories import TenantFactory, UserFactory
 
-        self._sign_in(UserFactory(tenant=TenantFactory(), role=UserRole.ADMIN))
+        self._sign_in(UserFactory.create(tenant=TenantFactory(), role=UserRole.ADMIN))
 
     def login_with_target_membership(self, *, is_active: bool, role: UserRole) -> None:
         """A user of this tenant, holding *role*."""
         from tests.factories import UserFactory
 
         tenant, _principal = self.setup_default_data()
-        self._sign_in(UserFactory(tenant=tenant, role=role, is_active=is_active))
+        self._sign_in(UserFactory.create(tenant=tenant, role=role, is_active=is_active))
 
     def _sign_in(self, user: User) -> None:
         """State the session *user*'s own sign-in writes: their tenant, and no super-admin or setup-mode key."""

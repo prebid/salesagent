@@ -683,7 +683,7 @@ def create_test_media_buy_request_dict(
         }
         packages.append(package)
 
-    request = {
+    request: dict[str, Any] = {
         "brand": brand,
         "packages": packages,
         "start_time": start_time,
@@ -700,8 +700,8 @@ def create_test_media_buy_request_dict(
     # Handle targeting_overlay specially (goes in all packages, not top-level)
     targeting_overlay = kwargs.pop("targeting_overlay", None)
     if targeting_overlay is not None:
-        for package in request["packages"]:
-            package["targeting_overlay"] = targeting_overlay
+        for package_payload in packages:
+            package_payload["targeting_overlay"] = targeting_overlay
 
     # Merge remaining kwargs to top level
     request.update(kwargs)

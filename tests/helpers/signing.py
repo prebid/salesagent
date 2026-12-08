@@ -40,7 +40,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
-from typing import Any, Literal
+from typing import Any, Final, Literal
 from unittest.mock import patch
 
 from adcp import get_adcp_spec_version
@@ -58,7 +58,7 @@ SIGNATURE_BASE = (
     b'keyid="adcp-key";alg="ed25519"'
 )
 
-REQUEST_SIGNING = "request-signing"
+REQUEST_SIGNING: Final = "request-signing"
 
 # ---------------------------------------------------------------------------
 # The counterparty, the tenant and the surfaces the signing suites share
@@ -1519,7 +1519,7 @@ def request_headers(
     return headers
 
 
-def buyer_signing_profile_version() -> str:
+def buyer_signing_profile_version() -> Literal["3.0", "3.1", "3.2"]:
     """The signing profile version every test-side signer sends.
 
     DERIVED from the pin, never declared — the same rule production follows in

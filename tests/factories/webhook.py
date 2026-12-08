@@ -10,13 +10,14 @@ from factory import LazyAttribute, Sequence, SubFactory
 
 from src.core.database.models import PushNotificationConfig, WebhookDeliveryLog
 from src.core.webhooks.delivery import SCHEDULER_SEQUENCE_TASK_TYPE, WebhookTaskContext
+from tests.factories._typed import TypedFactory
 from tests.factories.core import TenantFactory
 from tests.factories.media_buy import MediaBuyFactory
 from tests.factories.principal import PrincipalFactory
 from tests.factories.request import _RequestFactory
 
 
-class PushNotificationConfigFactory(factory.alchemy.SQLAlchemyModelFactory):
+class PushNotificationConfigFactory(TypedFactory[PushNotificationConfig], factory.alchemy.SQLAlchemyModelFactory):
     class Meta:
         model = PushNotificationConfig
         sqlalchemy_session = None
@@ -58,7 +59,7 @@ class WebhookDeliveryLogFactory(factory.alchemy.SQLAlchemyModelFactory):
     attempt_count = 1
 
 
-class WebhookTaskContextFactory(factory.Factory):
+class WebhookTaskContextFactory(factory.Factory[WebhookTaskContext]):
     """A delivery's task identity — the value the sender carries to the delivery row.
 
     Seven fields, all required on the frozen dataclass, so every test that drives

@@ -170,12 +170,15 @@ def _declared_enum_members(tree: ast.Module, name: str, where: Path) -> set[str]
     against it silently improves.
     """
     for node in tree.body:
-        target = node.target if isinstance(node, ast.AnnAssign) else None
-        if target is None and isinstance(node, ast.Assign) and len(node.targets) == 1:
-            target = node.targets[0]
+        target: ast.expr
+        if isinstance(node, ast.AnnAssign):
+            target, value = node.target, node.value
+        elif isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target, value = node.targets[0], node.value
+        else:
+            continue
         if not (isinstance(target, ast.Name) and target.id == name):
             continue
-        value = node.value
         if not isinstance(value, ast.List) or not all(isinstance(e, ast.Attribute) for e in value.elts):
             raise StoryboardAuditError(
                 f"{where}: {name} is no longer a list of `Enum.member` references "

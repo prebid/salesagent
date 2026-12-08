@@ -33,7 +33,7 @@ from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory
 DEFAULT_TEST_ACCOUNT_ID = "acct_test"
 
 
-class AccountFactory(ParentRowsFactory):
+class AccountFactory(ParentRowsFactory[Account]):
     class Meta:
         model = Account
         sqlalchemy_session = None
@@ -45,7 +45,7 @@ class AccountFactory(ParentRowsFactory):
     status = "active"
 
 
-class AgentAccountAccessFactory(ParentRowsFactory):
+class AgentAccountAccessFactory(ParentRowsFactory[AgentAccountAccess]):
     class Meta:
         model = AgentAccountAccess
         sqlalchemy_session = None
@@ -102,7 +102,9 @@ def seed_default_account(
     """
     from sqlalchemy import select
 
-    session = AccountFactory._meta.sqlalchemy_session
+    from tests.factories import session_options
+
+    session = session_options(AccountFactory).sqlalchemy_session
     if session is None:
         # ``.build()`` persists nothing, so there is no row for the FK to point at and
         # nothing to query. Return the id so the built object carries what a persisted

@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeVar
 
 import factory
 from factory import LazyAttribute, RelatedFactory, Sequence, SubFactory
@@ -29,6 +29,7 @@ from src.core.database.models import (
 )
 from src.core.schemas.advertising_policy import AdvertisingPolicy
 from src.core.tenant_context import TenantContext
+from tests.factories._typed import TypedFactory
 
 
 def get_or_create(env: Any, model: type, filters: dict[str, Any], create: Any):
@@ -140,7 +141,10 @@ class ParentRow(factory.Maybe):
         return any(value_of(key) is not None for key in self.keys)
 
 
-class ParentRowsFactory(factory.alchemy.SQLAlchemyModelFactory):
+T = TypeVar("T")
+
+
+class ParentRowsFactory(TypedFactory[T], factory.alchemy.SQLAlchemyModelFactory):
     """Base for a factory whose parents are :class:`ParentRow` declarations.
 
     A factory states each parent, and the columns the row takes from it, once, and two hooks read
@@ -223,7 +227,7 @@ class ParentRowsFactory(factory.alchemy.SQLAlchemyModelFactory):
         return kwargs
 
 
-class TenantFactory(factory.alchemy.SQLAlchemyModelFactory):
+class TenantFactory(TypedFactory[Tenant], factory.alchemy.SQLAlchemyModelFactory):
     class Meta:
         model = Tenant
         sqlalchemy_session = None  # Bound dynamically by IntegrationEnv
@@ -348,7 +352,7 @@ class AdapterConfigFactory(factory.alchemy.SQLAlchemyModelFactory):
     adapter_type = "mock"
 
 
-class GAMInventoryFactory(ParentRowsFactory):
+class GAMInventoryFactory(ParentRowsFactory[GAMInventory]):
     class Meta:
         model = GAMInventory
         sqlalchemy_session = None
@@ -426,7 +430,7 @@ def seed_property_tag_selection(tenant: Tenant, env: Any = None) -> str:
 
     # A publisher of its own per call, so two calls give a product two publishers.
     publisher = authorize_properties(
-        tenant, PublisherFactory(tenant=tenant).domain, [("tagged_home", ("all_inventory",))]
+        tenant, PublisherFactory.create(tenant=tenant).domain, [("tagged_home", ("all_inventory",))]
     )
     return f"{publisher.domain}:all_inventory"
 

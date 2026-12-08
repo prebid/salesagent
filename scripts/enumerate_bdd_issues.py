@@ -177,7 +177,7 @@ def print_summary(buckets: dict) -> None:
                 print(f"       {err}")
 
         elif bucket == "XPASS_STALE":
-            by_uc = Counter()
+            by_uc: Counter[str] = Counter()
             for i in items:
                 nid = i["nodeid"]
                 for u in ["uc002", "uc003", "uc004", "uc005", "uc006", "uc011", "uc019", "uc026"]:
@@ -188,8 +188,8 @@ def print_summary(buckets: dict) -> None:
                 print(f"  {k}: {v}")
 
         elif bucket == "XPASS_WEAK":
-            by_func = Counter(i["func"] for i in items)
-            for func, count in by_func.most_common():
+            weak_by_func = Counter(i["func"] for i in items)
+            for func, count in weak_by_func.most_common():
                 print(f"  {count:3d}x {func}")
 
 

@@ -244,9 +244,7 @@ def _deliver_e2e_rest(env: BaseTestEnv, address: ToolAddress, wrapped: dict[str,
         return getattr(client, method)(wrapped["url"], json=wrapped["body"], headers=headers)
 
 
-def _deliver_e2e_mcp(
-    env: BaseTestEnv, address: ToolAddress, wrapped: dict[str, Any], credential: Any
-) -> dict[str, Any]:
+def _deliver_e2e_mcp(env: BaseTestEnv, address: ToolAddress, wrapped: dict[str, Any], credential: Any) -> DeliverResult:
     """E2E MCP DELIVER: real HTTP via ``fastmcp.Client`` against the live Docker
     stack — the transport ``runStoryboard`` (the real AdCP conformance runner)
     actually speaks (``request_signing.transport = 'mcp'``, agent URLs ending
@@ -357,9 +355,7 @@ def _artifact_data_from_json(artifact: dict[str, Any]) -> dict[str, Any]:
     return {}
 
 
-def _deliver_e2e_a2a(
-    env: BaseTestEnv, address: ToolAddress, wrapped: dict[str, Any], credential: Any
-) -> dict[str, Any]:
+def _deliver_e2e_a2a(env: BaseTestEnv, address: ToolAddress, wrapped: dict[str, Any], credential: Any) -> DeliverResult:
     """Real HTTP delivery: POST a JSON-RPC ``message/send`` request to the live
     A2A endpoint, then walk the same Task-state branches ``_run_a2a_handler``
     walks in-process (``tests/harness/_base.py``) — FAILED raises a

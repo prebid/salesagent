@@ -13,6 +13,7 @@ import factory
 from factory import LazyAttribute, LazyFunction, SubFactory
 
 from src.core.database.models import Context, WorkflowStep
+from tests.factories._typed import TypedFactory
 from tests.factories.mint import mint_id
 from tests.factories.principal import PrincipalFactory
 
@@ -35,7 +36,7 @@ class ContextFactory(factory.alchemy.SQLAlchemyModelFactory):
     last_activity_at = LazyFunction(lambda: datetime.now(UTC))
 
 
-class WorkflowStepFactory(factory.alchemy.SQLAlchemyModelFactory):
+class WorkflowStepFactory(TypedFactory[WorkflowStep], factory.alchemy.SQLAlchemyModelFactory):
     """One workflow step: what list_tasks reports as a task.
 
     ``created_at`` is set here rather than left to the column's ``now()``, which is the

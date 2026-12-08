@@ -269,7 +269,7 @@ class RestDispatcher:
         from tests.harness.client import unwrap_rest_error, unwrap_rest_response
 
         try:
-            endpoint = env.REST_ENDPOINT  # type: ignore[attr-defined]
+            endpoint = env.REST_ENDPOINT
             response = env._run_rest_request(endpoint, signed=signed, **kwargs)
         except Exception as exc:
             # ONE REST DELIVER-exception unwrap for both dispatch paths — it
@@ -477,7 +477,7 @@ class RestE2EDispatcher:
         # :1269 makes an unsigned request carrying a valid bearer a correct 200.
         credential = kwargs.pop("credential", NO_IDENTITY_OVERRIDE)
         body = env.build_rest_body(**kwargs)
-        endpoint = env.REST_ENDPOINT  # type: ignore[attr-defined]
+        endpoint = env.REST_ENDPOINT
         method = _effective_rest_method(getattr(env, "REST_METHOD", "post"), has_params=bool(kwargs))
 
         if env.can_sign:

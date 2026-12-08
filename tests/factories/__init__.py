@@ -12,6 +12,16 @@ Usage::
     buy = MediaBuyFactory(tenant=tenant, principal__tenant=tenant)
 """
 
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
+
+if TYPE_CHECKING:
+    from factory import Factory
+    from sqlalchemy.orm import Session
+
+
 from tests.factories.account import (
     AccountFactory,
     AgentAccountAccessFactory,
@@ -107,6 +117,33 @@ ALL_FACTORIES = [
     ContextFactory,
     WorkflowStepFactory,
 ]
+
+
+@runtime_checkable
+class _SessionOptions(Protocol):
+    """The session option factory_boy installs dynamically on ORM metadata."""
+
+    sqlalchemy_session: Session | None
+
+
+def session_options[T](factory: type[Factory[T]]) -> _SessionOptions:
+    """The actual SQLAlchemy metadata installed by factory_boy for one ORM factory."""
+    options = factory._meta
+    assert isinstance(options, _SessionOptions), f"{factory.__name__} has no SQLAlchemy session option"
+    return options
+
+
+def factory_session_options() -> Iterator[tuple[type, _SessionOptions]]:
+    """Validate the ORM-only registry before exposing its dynamic session option."""
+    for factory in ALL_FACTORIES:
+        yield factory, session_options(factory)
+
+
+def bind_factories(session: Session | None) -> None:
+    """Bind every registered ORM factory, or release its session on cleanup."""
+    for _, options in factory_session_options():
+        options.sqlalchemy_session = session
+
 
 __all__ = [
     "ALL_FACTORIES",

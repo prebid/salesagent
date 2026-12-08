@@ -41,10 +41,12 @@ def create_merge_migration(alembic_cfg: Config, heads: list[str]) -> str:
 
     # Create merge migration
     print(f"Creating merge migration for heads: {', '.join(heads)}")
-    result = command.merge(alembic_cfg, message=message, revisions=",".join(heads))
+    result = command.merge(alembic_cfg, message=message, revisions=heads)
 
-    print(f"✅ Created merge migration: {result}")
-    return result
+    if result is None:
+        raise RuntimeError("Alembic did not create a merge migration")
+    print(f"✅ Created merge migration: {result.revision}")
+    return result.revision
 
 
 def check_and_fix_heads(fix: bool = False, quiet: bool = False) -> tuple[bool, str | None]:

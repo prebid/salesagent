@@ -29,7 +29,7 @@ import uuid
 from collections.abc import Callable, Sequence
 from contextlib import suppress
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Self, cast, get_type_hints
+from typing import TYPE_CHECKING, Any, Literal, Protocol, Self, cast, get_type_hints
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from tests.harness._realize import e2e_unsupported, realize_e2e
@@ -662,6 +662,14 @@ def _addressed_tenant(credential: dict[str, str]) -> str | None:
     return None
 
 
+class _RelativeClock(Protocol):
+    """The relative-date operations both harness clocks expose."""
+
+    def now_iso(self) -> str: ...
+    def future_iso(self, days: int) -> str: ...
+    def past_iso(self, days: int) -> str: ...
+
+
 class _TestClock:
     """Minimal clock for BDD relative date-token resolution.
 
@@ -802,7 +810,12 @@ class BaseTestEnv:
     EXTERNAL_PATCHES: dict[str, str] = {}
     ASYNC_PATCHES: set[str] = set()  # Names that need AsyncMock (for async functions)
     MODULE: str = ""  # Convenience for unit envs building patch paths
-    REST_ENDPOINT: str = ""  # Override in subclass for REST dispatch
+
+    @property
+    def REST_ENDPOINT(self) -> str:  # noqa: N802 -- transport declaration
+        """The route concrete envs declare statically or derive per request."""
+        return ""
+
     # The tool/skill this env dispatches. Declaring these is what lets the base
     # own call_mcp/call_a2a instead of every env re-implementing the same
     # one-line delegation. REST_METHOD's de-facto
@@ -846,7 +859,7 @@ class BaseTestEnv:
         # ``switch_principal`` mints a different token.
         self._unit_principals: dict[tuple[str, str], Any] = {}
         self._rest_client: Any = None  # Lazy-created TestClient
-        self.clock = _TestClock()  # BDD steps may use env.clock for date tokens
+        self.clock: _RelativeClock = _TestClock()  # BDD steps may use env.clock for date tokens
         # Raw A2A Task returned by the last _run_a2a_handler call. The submitted
         # (manual-approval) contract lives on the Task itself — state=SUBMITTED
         # with NO artifacts, its payload in status.message.parts — and the parsed
@@ -950,7 +963,6 @@ class BaseTestEnv:
         raising.__annotations__ = {"req": declared["req"], "identity": declared["identity"]}
         patcher = patch.dict(_TOOLS, {self.MCP_TOOL: replace(spec, impl=raising)})
         patcher.start()
-        self.mock["_untyped_exception"] = raising
         self._guard("patch:_untyped_exception", patcher.stop)
         self.REST_RAISE_SERVER_EXCEPTIONS = False
 
@@ -1938,7 +1950,7 @@ class BaseTestEnv:
     def _run_a2a_handler(
         self,
         skill_name: str,
-        response_cls: type,
+        response_cls: Callable[..., object],
         **kwargs: Any,
     ) -> Any:
         """A2A dispatch via real AdCPRequestHandler — exercises full A2A pipeline.
@@ -2070,7 +2082,7 @@ class BaseTestEnv:
         task_id: str,
         artifact_data: dict[str, Any] | None,
         status_data: dict[str, Any] | None,
-        response_cls: type,
+        response_cls: Callable[..., object],
         response: Any = None,
     ) -> Any:
         """Turn one A2A Task into a parsed response, a raise, or the submitted wire.
@@ -2139,7 +2151,7 @@ class BaseTestEnv:
         # under extra="forbid" in non-production mode.
         return DeliverResult(payload=response_cls(**artifact_data), wire_response=wire_response)
 
-    def _run_a2a_over_http(self, skill_name: str, response_cls: type, **kwargs: Any) -> Any:
+    def _run_a2a_over_http(self, skill_name: str, response_cls: Callable[..., object], **kwargs: Any) -> Any:
         """A2A dispatch as a real POST to ``/a2a`` on ``src.app.app``.
 
         The leg the signing capability needs, and strictly MORE production than
@@ -2225,7 +2237,7 @@ class BaseTestEnv:
     def _run_mcp_client(
         self,
         tool_name: str,
-        response_cls: type,
+        response_cls: Callable[..., object],
         **kwargs: Any,
     ) -> Any:
         """MCP dispatch via in-memory Client — exercises full FastMCP pipeline.
@@ -2314,7 +2326,7 @@ class BaseTestEnv:
             return {**req_fields, **kwargs}
         return dict(kwargs)
 
-    def _run_mcp_over_http(self, tool_name: str, response_cls: type, **kwargs: Any) -> Any:
+    def _run_mcp_over_http(self, tool_name: str, response_cls: Callable[..., object], **kwargs: Any) -> Any:
         """MCP dispatch as real streamable-HTTP POSTs to ``/mcp/`` on ``src.app.app``.
 
         The leg the signing capability needs. FastMCP exposes no per-request
@@ -2811,7 +2823,7 @@ class BaseTestEnv:
         Presents the credential, POSTs, parses response.
         Raises on HTTP errors (dispatcher catches and wraps in TransportResult).
         """
-        endpoint = self.REST_ENDPOINT  # type: ignore[attr-defined]
+        endpoint = self.REST_ENDPOINT
         response = self._run_rest_request(endpoint, **kwargs)
 
         if response.status_code >= 400:
@@ -3099,10 +3111,10 @@ class BaseTestEnv:
         # The nested-env guard runs BEFORE the try: it must not unwind the OUTER
         # env's factories. Everything that ACQUIRES anything runs inside.
         if self.use_real_db:
-            from tests.factories import ALL_FACTORIES
+            from tests.factories import factory_session_options
 
-            for f in ALL_FACTORIES:
-                assert f._meta.sqlalchemy_session is None, (
+            for f, options in factory_session_options():
+                assert options.sqlalchemy_session is None, (
                     f"Factory {getattr(f, '__name__', type(f).__name__)} session already bound — "
                     "nested IntegrationEnv contexts are not supported"
                 )
@@ -3137,7 +3149,7 @@ class BaseTestEnv:
                 from sqlalchemy.orm import Session as SASession
 
                 from src.core.database.database_session import get_engine
-                from tests.factories import ALL_FACTORIES
+                from tests.factories import bind_factories
 
                 # E2E mode connects directly to the specified database (the live
                 # server's Postgres via e2e_config.postgres_url) instead of the
@@ -3161,8 +3173,7 @@ class BaseTestEnv:
                 for transition in ("pending_to_persistent", "persistent_to_deleted"):
                     event.listen(self._session, transition, self._track_persisted_tenant)
 
-                for f in ALL_FACTORIES:
-                    f._meta.sqlalchemy_session = self._session
+                bind_factories(self._session)
                 self._guard("db_factories", self._unbind_factories)
 
             # 2. Start patches. Unit mode first substitutes the resolver's three database
@@ -3288,10 +3299,9 @@ class BaseTestEnv:
     # exactly the order the pre-registry __exit__ used.
 
     def _unbind_factories(self) -> None:
-        from tests.factories import ALL_FACTORIES
+        from tests.factories import bind_factories
 
-        for f in ALL_FACTORIES:
-            f._meta.sqlalchemy_session = None
+        bind_factories(None)
 
     def _close_session(self) -> None:
         if self._session is not None:
@@ -3323,12 +3333,11 @@ class BaseTestEnv:
 
         if self.use_real_db:
             with suppress(Exception):
-                from tests.factories import ALL_FACTORIES
+                from tests.factories import bind_factories
 
-                for f in ALL_FACTORIES:
-                    f._meta.sqlalchemy_session = None
+                bind_factories(None)
 
-    def __exit__(self, *exc: object) -> bool:
+    def __exit__(self, *exc: object) -> Literal[False]:
         errors: list[Exception] = []
 
         # 1. Clean up REST client
@@ -3430,7 +3439,7 @@ class IntegrationEnv(BaseTestEnv):
         from tests.factories import TenantFactory
 
         tenant_id = self._tenant_id if tenant_id is None else tenant_id
-        tenant = self._session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
+        tenant = self._bound_session().scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
         if tenant is None:
             return TenantFactory(tenant_id=tenant_id, **tenant_kwargs)
         if tenant_kwargs:
@@ -3471,11 +3480,13 @@ class IntegrationEnv(BaseTestEnv):
 
         tenant = self.ensure_tenant(tenant_id, **tenant_kwargs)
 
-        principal = self._session.scalars(
-            select(Principal).filter_by(tenant_id=tenant_id, principal_id=principal_id)
-        ).first()
+        principal = (
+            self._bound_session()
+            .scalars(select(Principal).filter_by(tenant_id=tenant_id, principal_id=principal_id))
+            .first()
+        )
         if principal is None:
-            principal = PrincipalFactory(tenant=tenant, principal_id=principal_id)
+            principal = PrincipalFactory.create(tenant=tenant, principal_id=principal_id)
 
         # AN ``adapter_config`` ROW, because EVERY production tenant has one and a fixture
         # without one is state production cannot be in. Every creation path writes it --
@@ -3490,7 +3501,7 @@ class IntegrationEnv(BaseTestEnv):
         # not see it (salesagent-6d07f, salesagent-8mynh). The posture column is left at its
         # own server default (``false``); this seeds the ROW's existence, which is the fact
         # production guarantees, and states no policy a scenario did not ask for.
-        adapter_config = self._session.scalars(select(DBAdapterConfig).filter_by(tenant_id=tenant_id)).first()
+        adapter_config = self._bound_session().scalars(select(DBAdapterConfig).filter_by(tenant_id=tenant_id)).first()
         if adapter_config is None:
             AdapterConfigFactory(tenant=tenant, adapter_type="mock")
             self._commit_factory_data()
@@ -3539,12 +3550,12 @@ class IntegrationEnv(BaseTestEnv):
         from src.core.database.models import Account, AgentAccountAccess
         from tests.factories.account import AccountFactory, AgentAccountAccessFactory
 
-        account = self._session.scalars(select(Account).filter_by(tenant_id=self._tenant_id)).first()
+        account = self._bound_session().scalars(select(Account).filter_by(tenant_id=self._tenant_id)).first()
         if account is None:
             # A DETERMINISTIC id, not the factory Sequence: tests name this account by
             # literal (``{"account_id": "acct_test"}``) in ~120 request constructions, and a
             # sequence id would parse in all of them and resolve in none.
-            account = AccountFactory(tenant_id=tenant.tenant_id, account_id=DEFAULT_TEST_ACCOUNT_ID)
+            account = AccountFactory.create(tenant_id=tenant.tenant_id, account_id=DEFAULT_TEST_ACCOUNT_ID)
 
         # Only a principal that EXISTS can be granted access: agent_account_access carries
         # an FK to principals, and several scenarios drive a deliberately unknown identity
@@ -3554,16 +3565,22 @@ class IntegrationEnv(BaseTestEnv):
         from src.core.database.models import Principal
 
         grantee_exists = (
-            self._session.scalars(select(Principal).filter_by(tenant_id=self._tenant_id, principal_id=grantee)).first()
+            self._bound_session()
+            .scalars(select(Principal).filter_by(tenant_id=self._tenant_id, principal_id=grantee))
+            .first()
             is not None
         )
-        access = self._session.scalars(
-            select(AgentAccountAccess).filter_by(
-                tenant_id=self._tenant_id,
-                principal_id=grantee,
-                account_id=account.account_id,
+        access = (
+            self._bound_session()
+            .scalars(
+                select(AgentAccountAccess).filter_by(
+                    tenant_id=self._tenant_id,
+                    principal_id=grantee,
+                    account_id=account.account_id,
+                )
             )
-        ).first()
+            .first()
+        )
         if access is None and grantee_exists:
             AgentAccountAccessFactory(
                 tenant_id=tenant.tenant_id,
@@ -3648,6 +3665,10 @@ class IntegrationEnv(BaseTestEnv):
         Public accessor so step functions never reach into the private
         ``_session`` attribute. Only valid inside the ``with env:`` block.
         """
+        return self._bound_session()
+
+    def _bound_session(self) -> Session:
+        """Require a session without committing pending factory rows."""
         if self._session is None:
             raise RuntimeError(
                 f"{type(self).__name__}.get_session() called without an active session — "

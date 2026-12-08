@@ -373,7 +373,9 @@ def then_response_error_field(ctx: dict, field: str) -> None:
     assert error is not None, f"Response carries no payload-layer error object to read a field from: {envelope!r}"
     code = error.get("code")
     assert isinstance(code, str), f"Response error object carries no code: {error!r}"
-    assert_envelope_shape(envelope, code, recovery=error.get("recovery"), field=field)
+    recovery = error.get("recovery")
+    assert isinstance(recovery, str), f"Response error object carries no recovery: {error!r}"
+    assert_envelope_shape(envelope, code, recovery=recovery, field=field)
 
 
 # DELETED — the three bundled steps that used to live here
@@ -1372,6 +1374,7 @@ def then_recoverable_failure(ctx: dict, recovery: str) -> None:
     result = ctx.get("result")
     code = result.wire_error_code() if result is not None else None
     assert code is not None, f"Expected a {recovery} failure on the wire, but no wire error was captured: {result!r}"
+    assert result is not None
     result.assert_wire_error(code, recovery=recovery)
 
 
@@ -1399,6 +1402,7 @@ def then_terminal_failure(ctx: dict) -> None:
     if wire_code is not None:
         # The code is read from the wire (this step names none); the graded claim
         # is that its recovery is terminal, pinned on both envelope layers.
+        assert result is not None
         result.assert_wire_error(wire_code, recovery="terminal")
         return
 
@@ -1682,7 +1686,7 @@ def then_error_field_contains(ctx: dict, field: str) -> None:
 # different operations that happen to look similar" case. UC-004 keeps its own.
 
 
-def _entry_error_codes(ctx: dict, collection: str) -> list[str]:
+def _entry_error_codes(ctx: dict, collection: str) -> list[object]:
     """Codes on the SOLE *collection* entry's ``errors[]``, located on the wire.
 
     The count is PINNED to one. An index-0 default is only sound on a genuinely

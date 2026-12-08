@@ -18,13 +18,18 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from src.core.schemas._base import GetMediaBuysRequest, GetMediaBuysResponse
 from tests.harness._base import IntegrationEnv, rest_body_from_kwargs
 from tests.harness._realize import realize_e2e
 from tests.harness.database_faults import DatabaseFaultMixin
 from tests.harness.transport import DeliverResult
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from src.core.resolved_identity import PublicIdentity, ResolvedIdentity
 from tests.helpers.scheduler_isolation import run_status_tick
 
 
@@ -61,6 +66,21 @@ class MediaBuyListDispatchMixin:
     is that same result's ``.payload``, for a caller that routes at the
     ``call_*`` frame.
     """
+
+    if TYPE_CHECKING:
+
+        @property
+        def identity(self) -> ResolvedIdentity | PublicIdentity: ...
+
+        def _commit_factory_data(self) -> None: ...
+
+        def _run_a2a_handler(
+            self, skill_name: str, response_cls: Callable[..., object], **kwargs: object
+        ) -> DeliverResult: ...
+
+        def _run_mcp_client(
+            self, tool_name: str, response_cls: Callable[..., object], **kwargs: object
+        ) -> DeliverResult: ...
 
     def _call_list_impl(self, **kwargs: Any) -> GetMediaBuysResponse:
         """Call _get_media_buys_impl with real DB."""

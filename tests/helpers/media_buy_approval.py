@@ -190,8 +190,8 @@ def seed_pending_buy(*, starts_in_days: int, status: str = "pending_approval") -
 
     suffix = uuid.uuid4().hex[:8]
 
-    tenant = TenantFactory(tenant_id=f"t_appr_{suffix}", ad_server="mock")
-    principal = PrincipalFactory(tenant=tenant, principal_id=f"p_appr_{suffix}")
+    tenant = TenantFactory.create(tenant_id=f"t_appr_{suffix}", ad_server="mock")
+    principal = PrincipalFactory.create(tenant=tenant, principal_id=f"p_appr_{suffix}")
     product = ProductFactory(tenant=tenant, product_id=f"prod_appr_{suffix}")
     PricingOptionFactory(product=product)
 

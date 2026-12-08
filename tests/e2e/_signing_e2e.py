@@ -377,7 +377,7 @@ def _seed_buying_surface(env: Any, tenant: Any, *, access_token: str) -> None:
 
     from tests.e2e.adcp_request_builder import CI_TEST_ACCOUNT  # isort: skip  (local, avoids a cycle)
 
-    principal = PrincipalFactory(tenant=tenant, **_token_columns(access_token))
+    principal = PrincipalFactory.create(tenant=tenant, **_token_columns(access_token))
     # THE ACCOUNT THE PAYLOAD NAMES, plus the AgentAccountAccess grant resolution is gated
     # on (#1417). Without it this surface is buyable in every respect except the one that
     # matters: get_products answers, and create_media_buy refuses ACCOUNT_NOT_FOUND for
@@ -471,7 +471,7 @@ def provisioned_trust_root_tenant(
     free_host(live_server, host)
     try:
         with live_db_env(live_server) as env:
-            tenant = TenantFactory(
+            tenant = TenantFactory.create(
                 tenant_id=tenant_id,
                 subdomain=f"seller-{slug}".replace("_", "-"),
                 virtual_host=host,
@@ -484,7 +484,7 @@ def provisioned_trust_root_tenant(
             if buyer_access_token is not None:
                 _seed_buying_surface(env, tenant, access_token=buyer_access_token)
             for access_token, agent_url in (counterparty_principals or {}).items():
-                PrincipalFactory(tenant=tenant, agent_url=agent_url, **_token_columns(access_token))
+                PrincipalFactory.create(tenant=tenant, agent_url=agent_url, **_token_columns(access_token))
             if declarations_from_tenant is not None:
                 tenant.capability_declarations = declarations_from_tenant(tenant)
             env._commit_factory_data()

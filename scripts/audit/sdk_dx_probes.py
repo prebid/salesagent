@@ -71,7 +71,8 @@ def _schema(rel: str) -> dict[str, Any] | None:
 
 # ─── S1 · Can I find a tool's types by a predictable name? ────────────────────────
 def s1_discovery() -> None:
-    missing, found = [], []
+    missing: list[str] = []
+    found: list[str] = []
     for tool in TOOLS:
         req = getattr(T, f"{tool}Request", None)
         resp = getattr(T, f"{tool}Response", None)

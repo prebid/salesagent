@@ -181,7 +181,7 @@ def _gemini_user_text(request: dict) -> str:
 
 def _anthropic_user_text(request: dict) -> str:
     """Every text block of the user messages, joined."""
-    texts = []
+    texts: list[str] = []
     for message in request.get("messages") or []:
         if message.get("role") != "user":
             continue

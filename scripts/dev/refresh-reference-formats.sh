@@ -19,6 +19,8 @@ URL="https://creative-agent.adcp.test:8443/api/creative-agent/mcp"
 dc=(docker compose -f docker-compose.e2e.yml -p "$PROJECT")
 
 scripts/creative-agent-stack.sh build    # the pinned agent image
+CREATIVE_AGENT_IMAGE="$(scripts/creative-agent-stack.sh image)"
+export CREATIVE_AGENT_IMAGE
 scripts/dev/ensure-test-tls.sh           # the CA the front serves
 _slice=$(scripts/dev/alloc-e2e-subnet.sh) || exit   # stop on the allocator's own refusal
 export "$_slice"

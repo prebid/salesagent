@@ -968,7 +968,9 @@ services:
       retries: 10
 
   creative-agent:
-    image: adcp-creative-agent  # built by scripts/creative-agent-stack.sh build
+    # Runners snapshot the selected pin's immutable ID before compose starts.
+    # The alias fallback keeps direct compose callers' existing contract.
+    image: ${CREATIVE_AGENT_IMAGE:-adcp-creative-agent}
     environment:
       # NOT production: since adcp v3.1.1 the agent refuses to start with the
       # DEV_USER_* auth bypass (which the test harness needs) in a

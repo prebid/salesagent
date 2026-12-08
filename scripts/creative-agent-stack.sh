@@ -12,13 +12,22 @@
 # Usage:
 #   scripts/creative-agent-stack.sh up      # idempotent: build+run if needed, wait healthy
 #   scripts/creative-agent-stack.sh build   # idempotent: fetch+build image only (in-network compose service)
-#   scripts/creative-agent-stack.sh down    # stop+rm containers+network (keeps image/tarball cache)
+#   scripts/creative-agent-stack.sh image   # print the built pin's immutable Docker image ID
+#   scripts/creative-agent-stack.sh down    # stop+rm containers+network (keeps image cache)
 #   scripts/creative-agent-stack.sh url     # print CREATIVE_AGENT_URL (the MCP endpoint)
 #   scripts/creative-agent-stack.sh origin  # print CREATIVE_AGENT_ORIGIN (the agent's identity)
 #   scripts/creative-agent-stack.sh env     # print the exports a host process needs to dial it:
 #                                           #   eval "$(scripts/creative-agent-stack.sh env)"
 #   scripts/creative-agent-stack.sh publish # build+push pin-keyed image to ghcr.io (CI publish workflow)
 set -euo pipefail
+
+# One idempotent instance per checkout. A sibling checkout must neither discover
+# this instance through a global port nor remove it through a shared name.
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+cd "$REPO_ROOT"
+INSTANCE="$(printf '%s' "$REPO_ROOT" | cksum | cut -d' ' -f1)"
+PREFIX="sa-creative-${INSTANCE}"
+OWNER_LABEL="org.prebid.salesagent.creative.owner"
 
 # Pin to a known-good commit — bump deliberately, never to HEAD.
 # The AGENT pin follows the adcp release that matches the spec version the installed SDK
@@ -34,9 +43,8 @@ _PATCH_FUNCTIONS=(_dockerfile_without_fly_size_check _raise_mcp_rate_limit _dock
 # The canonical local tag is pin-keyed so a cached image from a DIFFERENT pin
 # can never satisfy _ensure_image (a bare `adcp-creative-agent` image left by
 # another branch/worktree on a shared Docker host would silently substitute
-# the wrong agent after a bump). The un-keyed alias is what
-# docker-compose.e2e.yml and the standalone `up` path run; _ensure_image
-# repoints it at this pin before every run.
+# the wrong agent after a bump). Runners resolve this tag to an immutable ID;
+# the un-keyed alias remains available for existing deployment callers.
 #
 # The tag also carries a checksum of the source patches in _PATCH_FUNCTIONS (the Fly size
 # check, the MCP rate limit and the dependency updates), read from the script's own text.
@@ -47,40 +55,51 @@ _PATCHES="$(awk -v names="$(IFS='|'; echo "${_PATCH_FUNCTIONS[*]}")" -v want="${
                  $0 ~ "^(" names ")[(][)] [{]$" { n++; on = 1 }
                  on { print }
                  on && /^}$/ { on = 0 }
-                 END { exit n == want ? 0 : 1 }' "${BASH_SOURCE[0]}")" || {
+                 END { exit n == want ? 0 : 1 }' "$REPO_ROOT/scripts/creative-agent-stack.sh")" || {
     echo "[creative-agent] ERROR: the source patch functions were not found in ${BASH_SOURCE[0]}" >&2
     exit 1
 }
 IMAGE_TAG="${ADCP_PIN}-p$(printf '%s\n' "$_PATCHES" | cksum | cut -d' ' -f1)"
 IMAGE_ALIAS="adcp-creative-agent"
 IMAGE="${IMAGE_ALIAS}:${IMAGE_TAG}"
-NET="creative-net"
-PG="adcp-postgres"
-AGENT="creative-agent"
-SRC="/tmp/adcp-server-${ADCP_PIN}"
-HEALTH="http://localhost:9999/api/creative-agent/health"
+NET="${PREFIX}-net"
+PG="${PREFIX}-pg"
+AGENT="${PREFIX}-agent"
+# Only a cache miss needs source. Patches/builds use a private context, so two
+# pins/recipes cannot rewrite each other's Dockerfile or partially fetched tree.
+SRC=""
+_cleanup_source() {
+    local status=$?
+    if [ -n "$SRC" ] && ! rm -rf "$SRC"; then
+        echo "[creative-agent] cannot remove owned build context $SRC" >&2
+        status=1
+    fi
+    exit "$status"
+}
+trap _cleanup_source EXIT
 
 # TLS front (salesagent-40qh): the same primitive scripts/test-stack.sh already
 # uses for the server (agent.localhost + the generated private CA + stock
 # nginx:stable + nginx-tls-test.conf.template), fronting THIS agent instead.
-# `agent.localhost` is the host-published name gen_test_tls.py's SAN already
-# reserves for exactly this; a fixed port is fine here (unlike test-stack.sh's
-# dynamic allocation) because this script runs at most one stack at a time —
-# the container names above are already fixed, not per-instance.
-TLS_PROXY="creative-agent-tls"
-TLS_PORT="9443"
-HEALTH_TLS="https://agent.localhost:${TLS_PORT}/api/creative-agent/health"
+# `agent.localhost` is already in the shared generator's SANs. Its material is
+# checkout-local, matching the rest of this checkout's test topology; a sibling
+# checkout has a different CA. Docker owns allocation of both loopback ports.
+TLS_PROXY="${PREFIX}-tls"
+TLS_DIR="${REPO_ROOT}/.test-tls"
 # The MCP ENDPOINT the seller dials. The reference agent serves MCP only at
 # POST <base>/api/creative-agent/mcp; the bare /api/creative-agent is refused.
-CREATIVE_AGENT_URL="https://agent.localhost:${TLS_PORT}/api/creative-agent/mcp"
 # The operator agent's IDENTITY, an origin. This container stands in for the
 # public reference agent: every reference a test seeds, and the checked-in
 # capture, names the public agent, so that is the origin a reference must be
 # recognized by and rerouted from. Never this container's own origin.
 CREATIVE_AGENT_ORIGIN="https://creative.adcontextprotocol.org"
 
-_healthy() { curl -sf -m 3 "$HEALTH" >/dev/null 2>&1; }
-_tls_healthy() { curl -sf -m 3 --cacert .test-tls/ca.pem "$HEALTH_TLS" >/dev/null 2>&1; }
+_healthy() { curl -sf -m 3 "http://127.0.0.1:${HTTP_PORT}/api/creative-agent/health" >/dev/null 2>&1; }
+_tls_healthy() {
+    curl -sSf -m 3 --cacert "$TLS_DIR/ca.pem" \
+        --resolve "agent.localhost:${TLS_PORT}:127.0.0.1" \
+        "https://agent.localhost:${TLS_PORT}/api/creative-agent/health" >/dev/null
+}
 
 # Retry transient network failures (ECONNRESET during npm/tarball fetch in CI).
 _retry() {
@@ -109,6 +128,7 @@ _fetch_tarball() {
 }
 
 _ensure_tarball() {
+    [ -n "$SRC" ] || SRC="$(mktemp -d "${TMPDIR:-/tmp}/adcp-server-${ADCP_PIN}.XXXXXX")"
     if [ ! -f "$SRC/Dockerfile" ]; then
         echo "[creative-agent] fetching adcp@${ADCP_PIN}"
         _retry 3 _fetch_tarball
@@ -347,8 +367,8 @@ _ensure_image() {
             _retry 3 _build_image_local
         fi
     fi
-    # Repoint the un-keyed alias (consumed by docker-compose.e2e.yml and
-    # `up`) at the current pin, clobbering any other-pin leftover.
+    # Preserve the legacy alias for existing deployment callers. Test runners
+    # and standalone instances resolve IMAGE to an immutable ID instead.
     docker tag "$IMAGE" "$IMAGE_ALIAS"
 }
 
@@ -367,7 +387,13 @@ cmd_publish() {
     fi
 }
 
-cmd_url() { echo "$CREATIVE_AGENT_URL"; }
+cmd_image() {
+    local id
+    id="$(docker image inspect --format '{{.Id}}' "$IMAGE")"
+    [ -n "$id" ] || { echo "[creative-agent] pinned image has no ID; run build first" >&2; return 1; }
+    printf '%s\n' "$id"
+}
+cmd_url() { _coordinates; echo "$CREATIVE_AGENT_URL"; }
 cmd_origin() { echo "$CREATIVE_AGENT_ORIGIN"; }
 
 # The stack's coordinates as shell exports: the endpoint and identity above, and
@@ -376,14 +402,15 @@ cmd_origin() { echo "$CREATIVE_AGENT_ORIGIN"; }
 # It deliberately does not open ADCP_OUTBOUND_ALLOW_PRIVATE: that setting is being
 # deleted (salesagent-0o5xs), and the egress guard pins the files that may still set it.
 cmd_env() {
-    echo "export CREATIVE_AGENT_URL=\"${CREATIVE_AGENT_URL}\""
-    echo "export CREATIVE_AGENT_ORIGIN=\"${CREATIVE_AGENT_ORIGIN}\""
-    echo "export SSL_CERT_FILE=\"$(pwd)/.test-tls/combined-ca.pem\""
+    _coordinates
+    printf 'export CREATIVE_AGENT_URL=%q\n' "$CREATIVE_AGENT_URL"
+    printf 'export CREATIVE_AGENT_ORIGIN=%q\n' "$CREATIVE_AGENT_ORIGIN"
+    printf 'export SSL_CERT_FILE=%q\n' "$TLS_DIR/combined-ca.pem"
 }
 
 # Fetch the pinned source + build the image only. Idempotent. Shared by `up`
 # (standalone host run) and `build` (in-network: docker-compose.e2e.yml reuses
-# the resulting `adcp-creative-agent` image as a network service, no :9999).
+# the resulting immutable image as a network service).
 cmd_build() {
     # Delegate to _ensure_image: it is idempotent (returns early if the image
     # exists), prefers a ghcr pull when CREATIVE_AGENT_GHCR_IMAGE is set, and
@@ -397,96 +424,180 @@ _emit_url_output() {
     fi
 }
 
-cmd_up() {
-    if _healthy && _tls_healthy; then
-        echo "[creative-agent] already healthy on :9999 and https (reuse)"
-        _emit_url_output
-        return 0
+# Inspect owner and ID together, then act on the ID: a name can be replaced
+# after inspection. Missing returns 1; an existing foreign resource returns 2.
+_owned_id() {
+    local kind="$1" name="$2" labels=Config.Labels info
+    [ "$kind" != network ] || labels=Labels
+    info="$(docker "$kind" inspect --format "{{.Id}} {{index .$labels \"$OWNER_LABEL\"}}" "$name" 2>/dev/null)" || return 1
+    if [ "${info#* }" != "$REPO_ROOT" ]; then
+        echo "[creative-agent] refusing unowned $kind $name" >&2
+        return 2
     fi
+    printf '%s\n' "${info%% *}"
+}
 
-    cmd_build
-
-    docker network inspect "$NET" >/dev/null 2>&1 || docker network create "$NET"
-
-    if ! docker ps --format '{{.Names}}' | grep -qx "$PG"; then
-        docker rm -f "$PG" >/dev/null 2>&1 || true
-        docker run -d --network "$NET" --name "$PG" \
-            -e POSTGRES_DB=adcp_registry -e POSTGRES_USER=adcp -e POSTGRES_PASSWORD=localdev \
-            postgres:17-alpine >/dev/null
-        sleep 5
-    fi
-
-    if ! docker ps --format '{{.Names}}' | grep -qx "$AGENT"; then
-        docker rm -f "$AGENT" >/dev/null 2>&1 || true
-        # NODE_ENV must NOT be production: since adcp v3.1.1 the agent refuses
-        # to start with the DEV_USER_* auth bypass (which the harness needs) in
-        # a production-shaped env. Mirrored in docker-compose.e2e.yml.
-        docker run -d --network "$NET" --name "$AGENT" -p 9999:8080 \
-            -e NODE_ENV=development -e PORT=8080 \
-            -e DATABASE_URL=postgresql://adcp:localdev@${PG}:5432/adcp_registry \
-            -e RUN_MIGRATIONS=true -e ALLOW_INSECURE_COOKIES=true \
-            -e DEV_USER_EMAIL=ci@test.com -e DEV_USER_ID=ci-user \
-            -e AGENT_TOKEN_ENCRYPTION_SECRET=local-ci-encryption-key-32chars!! \
-            -e WORKOS_API_KEY=sk_test_dummy -e WORKOS_CLIENT_ID=client_dummy \
-            "$IMAGE" >/dev/null
-    fi
-
-    echo "[creative-agent] waiting for health..."
-    _agent_ok=false
-    for _ in $(seq 1 60); do
-        if _healthy; then _agent_ok=true; echo "[creative-agent] healthy on :9999"; break; fi
-        sleep 2
+_check_ownership() {
+    local resource status
+    docker info >/dev/null
+    for resource in "container:$TLS_PROXY" "container:$AGENT" "container:$PG" "network:$NET"; do
+        if _owned_id "${resource%%:*}" "${resource#*:}" >/dev/null; then
+            :
+        else
+            status=$?
+            [ "$status" = 1 ] || return "$status"
+        fi
     done
-    if [ "$_agent_ok" != true ]; then
-        echo "[creative-agent] FAILED to become healthy" >&2
-        docker logs "$AGENT" 2>&1 | tail -30 >&2
+}
+
+_remove_owned() {
+    local kind="$1" name="$2" id status
+    if id="$(_owned_id "$kind" "$name")"; then
+        if [ "$kind" = network ]; then docker network rm "$id" >/dev/null;
+        else docker rm -fv "$id" >/dev/null; fi
+    else
+        status=$?
+        [ "$status" = 1 ] || return "$status"
+    fi
+}
+
+_container() {
+    local name="$1" id status
+    shift
+    if id="$(_owned_id container "$name")"; then
+        docker start "$id" >/dev/null
+    else
+        status=$?
+        [ "$status" = 1 ] || return "$status"
+        docker run -d --network "$NET" --name "$name" --label "$OWNER_LABEL=$REPO_ROOT" "$@" >/dev/null
+    fi
+}
+
+_port() {
+    local binding
+    binding="$(docker port "$1" "$2/tcp")"
+    case "$binding" in
+        127.0.0.1:*) printf '%s\n' "${binding##*:}" ;;
+        *) echo "[creative-agent] no owned loopback binding for $1:$2" >&2; return 1 ;;
+    esac
+}
+
+_coordinates() {
+    local agent tls expected
+    agent="$(_owned_id container "$AGENT")" || return
+    tls="$(_owned_id container "$TLS_PROXY")" || return
+    expected="$(cmd_image)"
+    if [ "$(docker container inspect --format '{{.Image}}' "$agent")" != "$expected" ]; then
+        echo "[creative-agent] owned agent uses another image; run up first" >&2
         return 1
     fi
+    HTTP_PORT="$(_port "$agent" 8080)"
+    TLS_PORT="$(_port "$tls" 8443)"
+    CREATIVE_AGENT_URL="https://agent.localhost:${TLS_PORT}/api/creative-agent/mcp"
+}
 
-    # TLS front (salesagent-40qh): same image+template as the shared stack's
-    # tls-proxy service (salesagent-amht.2), applied to this standalone stack —
-    # this SNI name matches nothing in that template's map, so it falls back to
-    # the TLS_UPSTREAM set below. The generator writes/refreshes .test-tls/
-    # before nginx needs it.
-    scripts/dev/ensure-test-tls.sh
-    if ! docker ps --format '{{.Names}}' | grep -qx "$TLS_PROXY"; then
-        docker rm -f "$TLS_PROXY" >/dev/null 2>&1 || true
-        docker run -d --network "$NET" --name "$TLS_PROXY" -p "${TLS_PORT}:8443" \
-            -e TLS_UPSTREAM="${AGENT}:8080" \
-            -v "$(pwd)/config/nginx/nginx-tls-test.conf.template:/etc/nginx/templates/tls-test.conf.template:ro" \
-            -v "$(pwd)/.test-tls:/app/.test-tls:ro" \
-            nginx:stable >/dev/null
-    fi
-
-    echo "[creative-agent] waiting for TLS handshake..."
+_wait() {
+    local description="$1" container="$2" id
+    shift 2
     for _ in $(seq 1 60); do
-        if _tls_healthy; then
-            echo "[creative-agent] https ready on agent.localhost:${TLS_PORT}"
-            _emit_url_output
-            return 0
-        fi
+        if "$@" 2>/dev/null; then return 0; fi
         sleep 2
     done
-    echo "[creative-agent] TLS front FAILED to complete a verified handshake at $HEALTH_TLS" >&2
-    docker logs "$TLS_PROXY" 2>&1 | tail -30 >&2
+    echo "[creative-agent] $description did not become healthy" >&2
+    "$@" >&2 || true
+    if id="$(_owned_id container "$container")"; then docker logs --tail 30 "$id" >&2; fi
     return 1
 }
 
+_postgres_healthy() {
+    [ "$(docker container inspect --format '{{.State.Health.Status}}' "$PG")" = healthy ]
+}
+
+cmd_up() {
+    _check_ownership
+    cmd_build
+    local image_id agent_id old_tls status
+    image_id="$(cmd_image)"
+    # All instances may share an immutable image, but never a mutable runtime
+    # alias. Replace only this checkout's obsolete agent/front after a pin bump.
+    if agent_id="$(_owned_id container "$AGENT")"; then
+        if [ "$(docker container inspect --format '{{.Image}}' "$agent_id")" != "$image_id" ]; then
+            _remove_owned container "$TLS_PROXY"
+            _remove_owned container "$AGENT"
+        fi
+    else
+        status=$?
+        [ "$status" = 1 ] || return "$status"
+    fi
+
+    if _owned_id network "$NET" >/dev/null; then
+        :
+    else
+        status=$?
+        [ "$status" = 1 ] || return "$status"
+        docker network create --label "$OWNER_LABEL=$REPO_ROOT" "$NET" >/dev/null
+    fi
+    _container "$PG" \
+        --health-cmd 'pg_isready -U adcp -d adcp_registry' \
+        --health-interval 1s --health-timeout 3s --health-retries 60 \
+        -e POSTGRES_DB=adcp_registry -e POSTGRES_USER=adcp -e POSTGRES_PASSWORD=localdev \
+        postgres:17-alpine
+    _wait postgres "$PG" _postgres_healthy
+
+    # Keep the pinned agent's existing development/auth/migration contract.
+    _container "$AGENT" -p 127.0.0.1::8080 \
+        -e NODE_ENV=development -e PORT=8080 \
+        -e DATABASE_URL=postgresql://adcp:localdev@${PG}:5432/adcp_registry \
+        -e RUN_MIGRATIONS=true -e ALLOW_INSECURE_COOKIES=true \
+        -e DEV_USER_EMAIL=ci@test.com -e DEV_USER_ID=ci-user \
+        -e AGENT_TOKEN_ENCRYPTION_SECRET=local-ci-encryption-key-32chars!! \
+        -e WORKOS_API_KEY=sk_test_dummy -e WORKOS_CLIENT_ID=client_dummy \
+        "$image_id"
+    agent_id="$(_owned_id container "$AGENT")"
+    HTTP_PORT="$(_port "$agent_id" 8080)"
+    _wait agent "$AGENT" _healthy
+
+    scripts/dev/ensure-test-tls.sh
+    old_tls="$(_owned_id container "$TLS_PROXY")" || {
+        status=$?
+        [ "$status" = 1 ] || return "$status"
+        old_tls=""
+    }
+    _container "$TLS_PROXY" -p 127.0.0.1::8443 \
+        -e TLS_UPSTREAM="${AGENT}:8080" \
+        -v "$REPO_ROOT/config/nginx/nginx-tls-test.conf.template:/etc/nginx/templates/tls-test.conf.template:ro" \
+        -v "$TLS_DIR:/app/.test-tls:ro" \
+        nginx:stable
+    _coordinates
+    # A regenerated CA/leaf must be loaded by this checkout's existing nginx,
+    # rather than retrying forever against its old in-memory certificate.
+    # Reload in place: restarting a dynamically published container can allocate
+    # another host port, invalidating the endpoint just resolved above.
+    if [ -n "$old_tls" ] && ! _tls_healthy; then
+        _wait 'TLS certificate reload' "$TLS_PROXY" docker exec "$old_tls" nginx -s reload
+    fi
+    _wait 'verified TLS front' "$TLS_PROXY" _tls_healthy
+    echo "[creative-agent] healthy on http :$HTTP_PORT and https agent.localhost:$TLS_PORT"
+    _emit_url_output
+}
+
 cmd_down() {
-    docker rm -f "$TLS_PROXY" >/dev/null 2>&1 || true
-    docker rm -f "$AGENT" >/dev/null 2>&1 || true
-    docker rm -f "$PG" >/dev/null 2>&1 || true
-    docker network rm "$NET" >/dev/null 2>&1 || true
-    echo "[creative-agent] torn down (image + ${SRC} cache kept for fast reuse)"
+    _check_ownership
+    _remove_owned container "$TLS_PROXY"
+    _remove_owned container "$AGENT"
+    _remove_owned container "$PG"
+    _remove_owned network "$NET"
+    echo "[creative-agent] checkout stack torn down (pinned image cache kept)"
 }
 
 case "${1:-}" in
     up) cmd_up ;;
     build) cmd_build ;;
+    image) cmd_image ;;
     down) cmd_down ;;
     url) cmd_url ;;
     origin) cmd_origin ;;
     env) cmd_env ;;
     publish) cmd_publish ;;
-    *) echo "usage: $0 {up|build|down|url|origin|env|publish}" >&2; exit 2 ;;
+    *) echo "usage: $0 {up|build|image|down|url|origin|env|publish}" >&2; exit 2 ;;
 esac
