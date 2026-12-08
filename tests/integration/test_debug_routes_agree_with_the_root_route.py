@@ -29,7 +29,8 @@ ADMIN_HOST = "admin.debug-routes.example.com"
 
 
 @pytest.mark.requires_db
-def test_the_debug_report_names_a_tenant_only_where_the_root_route_serves_one(integration_db):
+@pytest.mark.parametrize("multi_tenant", [False, True], ids=["single-tenant", "multi-tenant"])
+def test_the_debug_report_names_a_tenant_only_where_the_root_route_serves_one(integration_db, multi_tenant):
     from src.app import app
 
     with BareIntegrationEnv() as env:
@@ -37,7 +38,7 @@ def test_the_debug_report_names_a_tenant_only_where_the_root_route_serves_one(in
         env._commit_factory_data()
 
         client = TestClient(app)
-        with patch.object(get_settings().runtime, "admin_domain", ADMIN_HOST):
+        with patch.multiple(get_settings().runtime, admin_domain=ADMIN_HOST, adcp_multi_tenant=multi_tenant):
             root = client.get("/", headers={"Host": ADMIN_HOST}, follow_redirects=False)
             debug = client.get("/debug/tenant", headers={"Host": ADMIN_HOST})
 
@@ -51,7 +52,8 @@ def test_the_debug_report_names_a_tenant_only_where_the_root_route_serves_one(in
 
 
 @pytest.mark.requires_db
-def test_the_debug_report_names_the_tenant_the_root_route_serves(integration_db):
+@pytest.mark.parametrize("multi_tenant", [False, True], ids=["single-tenant", "multi-tenant"])
+def test_the_debug_report_names_the_tenant_the_root_route_serves(integration_db, multi_tenant):
     """The other half: a host a tenant declares resolves the same way on both routes."""
     from src.app import app
 
@@ -60,8 +62,9 @@ def test_the_debug_report_names_the_tenant_the_root_route_serves(integration_db)
         env._commit_factory_data()
 
         client = TestClient(app)
-        root = client.get("/", headers={"Host": "served.debug-routes.example.com"}, follow_redirects=False)
-        debug = client.get("/debug/tenant", headers={"Host": "served.debug-routes.example.com"})
+        with patch.object(get_settings().runtime, "adcp_multi_tenant", multi_tenant):
+            root = client.get("/", headers={"Host": "served.debug-routes.example.com"}, follow_redirects=False)
+            debug = client.get("/debug/tenant", headers={"Host": "served.debug-routes.example.com"})
 
     assert root.status_code == 200, f"the root route did not serve the tenant's page: {root.text[:300]}"
     assert "Debug Publisher" in root.text
