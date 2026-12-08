@@ -22,6 +22,7 @@ from pydantic import BaseModel
 
 from tests.bdd.steps._outcome_helpers import (
     WIRE_MISSING,
+    assert_refusal_problems,
     wire_absent,
     wire_absent_or_false,
     wire_dict,
@@ -891,3 +892,61 @@ class TestEntryHelpersInheritTheLoudGuard:
         ctx = {"transport": Transport.REST, "error": RuntimeError("AUTH_REQUIRED")}
         with pytest.raises(AssertionError, match="expected a success response, got error"):
             wire_entry(ctx, "accounts", index=0)
+
+
+def _refused_ctx(*problems: dict) -> dict:
+    """A ctx whose dispatch was refused VALIDATION_ERROR, carrying *problems* in ``details.problems``."""
+    envelope = _error_envelope(None)
+    for layer in (envelope["adcp_error"], envelope["errors"][0]):
+        layer["details"] = {"problems": list(problems)}
+    return {"result": wire_error_result(envelope)}
+
+
+_PRICING = {
+    "code": "UNSUPPORTED_FEATURE",
+    "subject_type": "package",
+    "subject_id": "pkg_minted_1",
+    "field": "packages[0].pricing_option_id",
+    "rejected_value": "cpcv",
+}
+_NO_FIELD = {"code": "CREATIVE_REJECTED", "subject_type": "creative", "subject_id": "cr-1"}
+_PRICING_ROW = {"field": "packages[0].pricing_option_id", "code": "UNSUPPORTED_FEATURE"}
+
+
+class TestRefusalProblems:
+    """``assert_refusal_problems``: the whole list, on the keys the rows name, and only ``ErrorProblem`` keys."""
+
+    def test_rows_that_state_every_problem_pass_whatever_the_keys_they_leave_out_hold(self):
+        assert_refusal_problems(_refused_ctx(_PRICING), "VALIDATION_ERROR", [_PRICING_ROW])
+
+    def test_an_empty_cell_is_a_problem_that_states_no_such_key(self):
+        row = {"subject_type": "creative", "subject_id": "cr-1", "field": "", "code": "CREATIVE_REJECTED"}
+        assert_refusal_problems(_refused_ctx(_NO_FIELD), "VALIDATION_ERROR", [row])
+
+    @pytest.mark.parametrize(
+        "problems",
+        [
+            pytest.param([], id="missing"),
+            pytest.param([_PRICING, _NO_FIELD], id="extra"),
+            pytest.param([_PRICING, _PRICING], id="repeated"),
+            pytest.param([_PRICING | {"field": "packages[1].pricing_option_id"}], id="another-field"),
+        ],
+    )
+    def test_a_list_that_is_not_exactly_the_rows_fails(self, problems: list[dict]):
+        with pytest.raises(AssertionError, match="refusal's problems are"):
+            assert_refusal_problems(_refused_ctx(*problems), "VALIDATION_ERROR", [_PRICING_ROW])
+
+    def test_a_column_that_is_no_problem_key_fails(self):
+        row = {"fields": "packages[0].pricing_option_id", "code": "UNSUPPORTED_FEATURE"}
+        with pytest.raises(AssertionError, match="fields"):
+            assert_refusal_problems(_refused_ctx(_PRICING), "VALIDATION_ERROR", [row])
+
+    def test_rows_that_name_no_code_fail(self):
+        with pytest.raises(AssertionError, match="no 'code'"):
+            assert_refusal_problems(
+                _refused_ctx(_PRICING), "VALIDATION_ERROR", [{"field": "packages[0].pricing_option_id"}]
+            )
+
+    def test_the_problems_of_another_refusal_are_not_read(self):
+        with pytest.raises(AssertionError):
+            assert_refusal_problems(_refused_ctx(_PRICING), "CONFIGURATION_ERROR", [_PRICING_ROW])
