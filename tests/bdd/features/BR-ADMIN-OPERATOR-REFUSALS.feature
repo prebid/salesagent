@@ -218,6 +218,16 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | 429    | 502    | AIProviderRateLimited    |
       | 400    | 400    | AIProviderRefusedRequest |
 
+  # The scripted model answers only after the connection test has stopped waiting
+  # (settings.AI_CONNECTION_TEST_TIMEOUT_SECONDS), so this scenario takes that long to run.
+  @T-ADMIN-REFUSAL-061 @json @ai-test
+  Scenario: An AI provider that does not answer the connection test in time is answered as a timeout
+    Given the AI provider answers the connection test only after the test stops waiting
+    When the settings page tests the AI connection with that key
+    Then the page returns status 502
+    And the JSON response has "success" as false
+    And the JSON error is the "AIProviderTimedOut" refusal
+
   @T-ADMIN-REFUSAL-022 @json @sync-api
   Scenario: A sync type the sync API does not run is refused for that field
     Given another tenant of this seller, onboarded to Google Ad Manager
