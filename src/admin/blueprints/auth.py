@@ -28,6 +28,7 @@ from src.admin.utils.helpers import clear_session_identity, local_path
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Tenant, UserRole
+from src.core.database.repositories.tenant_lookup import TenantLookupRepository
 from src.core.domain_config import (
     get_oauth_redirect_uri,
     get_sales_agent_url,
@@ -204,6 +205,8 @@ def login():
     oidc_configured = False
     tenant_context = None
     tenant_name = None
+    tenant_id = None
+    single_tenant_mode = is_single_tenant_mode()
 
     # Extract tenant from headers FIRST (before any redirects)
     # The admin plane's one host -> tenant lookup. ``requested_host`` is the one place that
@@ -211,40 +214,34 @@ def login():
     detected_tenant = get_tenant_from_hostname()
     if detected_tenant:
         tenant_context = detected_tenant.tenant_id
+        tenant_id = tenant_context
         tenant_name = detected_tenant.name
         logger.info(f"Detected tenant context from request host: {tenant_context}")
 
-    # Check for tenant-specific OIDC configuration (multi-tenant or single-tenant)
-    if tenant_context:
-        # For detected tenant, check if it has OIDC configured
+    elif single_tenant_mode:
+        # The host lookup already ran above. Only the sole-tenant fallback remains.
+        with get_db_session() as db_session:
+            single_tenant = TenantLookupRepository(db_session).find_sole_active()
+            if single_tenant is not None:
+                tenant_id = single_tenant.tenant_id
+                tenant_name = single_tenant.name
+
+    if tenant_id is not None:
         from src.core.database.models import TenantAuthConfig
 
         with get_db_session() as db_session:
-            config = db_session.scalars(select(TenantAuthConfig).filter_by(tenant_id=tenant_context)).first()
+            config = db_session.scalars(select(TenantAuthConfig).filter_by(tenant_id=tenant_id)).first()
             if config and config.oidc_client_id:
                 oidc_configured = True
                 oidc_enabled = config.oidc_enabled
 
         # If tenant has OIDC enabled, redirect to tenant OIDC login
         if oidc_enabled and not test_mode and not just_logged_out:
-            return redirect(url_for("oidc.login", tenant_id=tenant_context))
+            return redirect(url_for("oidc.login", tenant_id=tenant_id))
 
         # Fall back to global OAuth for this tenant
-        if oauth_configured and not test_mode and not just_logged_out:
+        if tenant_context and oauth_configured and not test_mode and not just_logged_out:
             return redirect(url_for("auth.tenant_google_auth", tenant_id=tenant_context))
-
-    elif is_single_tenant_mode():
-        # Single-tenant mode: check default tenant's OIDC config
-        from src.core.database.models import TenantAuthConfig
-
-        with get_db_session() as db_session:
-            config = db_session.scalars(select(TenantAuthConfig).filter_by(tenant_id="default")).first()
-            if config and config.oidc_client_id:
-                oidc_configured = True
-                oidc_enabled = config.oidc_enabled
-
-        if oidc_enabled and not test_mode and not just_logged_out:
-            return redirect(url_for("oidc.login", tenant_id="default"))
 
     # Fall back to global OAuth if configured (for admin domain or unknown tenants)
     if oauth_configured and not test_mode and not just_logged_out:
@@ -260,8 +257,8 @@ def login():
         oidc_enabled=oidc_configured,  # Show SSO button if configured (not just enabled)
         tenant_context=tenant_context,
         tenant_name=tenant_name,
-        tenant_id=tenant_context if tenant_context else ("default" if is_single_tenant_mode() else None),
-        single_tenant_mode=is_single_tenant_mode(),
+        tenant_id=tenant_id,
+        single_tenant_mode=single_tenant_mode,
     )
 
 

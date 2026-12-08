@@ -6,7 +6,7 @@ tenants by the rule ``require_gam_config`` refuses by (``list_gam_connected_tena
 
 This runs the cron entry point, ``scripts/ops/aggregate_format_metrics.py``, for a tenant
 whose only credential is a service account. The account's token endpoint is a local
-origin that records the token request and refuses it (as ``T-ADMIN-REFUSAL-060`` does), so
+origin that records the token request and refuses it (as ``T-ADMIN-REFUSAL-066`` does), so
 the job reaches GAM as that account, fails there, and counts the tenant as failed.
 """
 

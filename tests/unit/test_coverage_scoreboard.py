@@ -102,7 +102,7 @@ def test_header_links_the_run(board: dict) -> None:
     assert board["generated_at"] == "2026-01-02T03:04:05Z"
     assert board["commit_url"] == "https://github.com/prebid/salesagent/commit/abc123"
     assert board["run_url"] == "https://github.com/prebid/salesagent/actions/runs/42"
-    assert board["transports"] == ["mcp", "rest", "e2e_rest"]
+    assert board["transports"] == ["e2e_rest", "mcp", "rest"]
     assert "storyboard" not in board
 
 
@@ -240,13 +240,11 @@ def test_runner_score_build_selects_the_newest_run_by_start_time(runs_by_start_t
     ]
 
 
-def test_transport_order_has_no_duplicates_and_preserves_display_priority() -> None:
+def test_transport_order_follows_nodeid_transport_order() -> None:
     assert len(sb._TRANSPORT_ORDER) == len(set(sb._TRANSPORT_ORDER))
-    assert sb.sort_transports(iter(["z_unknown", "default", "mcp", "a_unknown", "e2e_rest", "rest", "a2a"])) == [
-        "a2a",
-        "mcp",
-        "rest",
-        "e2e_rest",
+    assert sb._TRANSPORT_ORDER == (*NODEID_TRANSPORTS, "default")
+    assert sb.sort_transports(["z_unknown", "default", "a_unknown", *NODEID_TRANSPORTS]) == [
+        *NODEID_TRANSPORTS,
         "default",
         "a_unknown",
         "z_unknown",

@@ -4,7 +4,7 @@ The viewer page renders an empty shell and fills it from the JSON route
 ``/tenant/<id>/gam/api/line-item/<id>``, which answers the stored line item and its stored
 order. Only a browser running the page's script shows whether the fetch reaches that route
 and whether each tab reads the keys it answers. The JSON body itself is graded by
-``T-ADMIN-REFUSAL-059``. The page is opened by an admin of the tenant, a member and not a
+``T-ADMIN-REFUSAL-065``. The page is opened by an admin of the tenant, a member and not a
 super admin.
 
 The seller stores no creatives for a line item, so the page has no Creatives tab, and no

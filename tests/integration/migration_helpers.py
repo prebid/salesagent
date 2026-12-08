@@ -112,6 +112,12 @@ def reset_to_revision(
     Returns ``(engine, db_url)``.
     """
     engine, db_url = migration_db
+    # Clear the previous test's rows before changing revisions: a downgrade can
+    # legitimately reject its encrypted tokens under this test's encryption key.
+    # CASCADE removes every tenant child, including tables added after this helper.
+    with engine.begin() as conn:
+        if inspect(conn).has_table("tenants"):
+            conn.execute(text("TRUNCATE TABLE tenants CASCADE"))
     run_alembic_upgrade(db_url, revision)
     run_alembic_downgrade(db_url, revision)
     # virtual_host is NOT NULL from revision 7f31c0ab94d2, which also adds virtual_host_name
@@ -123,11 +129,6 @@ def reset_to_revision(
     with engine.begin() as conn:
         if any(column["name"] == "virtual_host_name" for column in inspect(conn).get_columns("tenants")):
             row["virtual_host_name"] = hostname_of(vhost)
-        # CASCADE, not a DELETE per known child table: every row a previous test seeded
-        # belongs to a tenant (accounts, products, ...), and a DELETE list names only the
-        # children its author knew of -- the placements tests' products outlived it and
-        # every later reset failed on products_tenant_id_fkey.
-        conn.execute(text("TRUNCATE TABLE tenants CASCADE"))
         conn.execute(
             text(
                 f"INSERT INTO tenants ({', '.join(row)}, ad_server, is_active) "

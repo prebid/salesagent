@@ -365,6 +365,28 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     And the JSON response has "success" as false
     And the JSON error is the "SlackWebhookNotConfigured" refusal
 
+  # The Broadstreet client raises a typed error for a key Broadstreet refuses or a host it
+  # cannot reach. The connection test answers with it as its detail: the error's code and the
+  # code table's sentence, never Broadstreet's own text. Broadstreet is a fixed third-party
+  # host, so its stand-in is the egress seam's send, in-process only.
+  @T-ADMIN-REFUSAL-062 @json @connection-test @broadstreet
+  Scenario: A Broadstreet connection test whose key Broadstreet refuses is answered with the error's line
+    Given the Broadstreet API answers every call with HTTP 403
+    When the adapter page tests a Broadstreet connection to network "4242" with the API key "bdd-broadstreet-key"
+    Then the page returns status 502
+    And the JSON response has "success" as false
+    And the JSON error is the "ConnectionTestFailed" refusal
+    And the JSON details are only the "PERMISSION_DENIED" error's line
+
+  @T-ADMIN-REFUSAL-063 @json @connection-test @broadstreet
+  Scenario: A Broadstreet connection test that cannot reach Broadstreet is answered with the error's line
+    Given the Broadstreet API cannot be reached
+    When the adapter page tests a Broadstreet connection to network "4242" with the API key "bdd-broadstreet-key"
+    Then the page returns status 502
+    And the JSON response has "success" as false
+    And the JSON error is the "ConnectionTestFailed" refusal
+    And the JSON details are only the "SERVICE_UNAVAILABLE" error's line
+
   # A GAM call that fails is GAMCallFailed (src/adapters/gam/client.py): its detail is the
   # sentence the fault was logged under, never GAM's own text. The refusal is the one Google
   # gives a service-account key for a network it cannot reach. In-process, GAM is the stand-in
@@ -400,6 +422,43 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     And the JSON error is the "GAMCallFailed" refusal
     And the JSON details are the logged failure "GAM current user lookup failed" with a reference
     And the answer does not carry GAM's fault text
+
+  # A mistyped or revoked refresh token: Google refuses the token exchange (RefreshError).
+  # That is the operator's to fix, so both routes that exchange a token answer with a
+  # refusal. The stand-ins, and the e2e gap, are the ones the scenario above describes.
+  @T-ADMIN-REFUSAL-059 @json @gam-oauth @gam
+  Scenario: Detecting a GAM network with a refresh token Google rejects is refused
+    Given another tenant of this seller
+    And the deployment has a GAM OAuth client
+    And Google rejects the refresh token
+    When the settings page detects that tenant's GAM network with the refresh token "bdd-revoked-refresh-token"
+    Then the page returns status 400
+    And the JSON response has "success" as false
+    And the JSON error is the "InvalidGAMRefreshToken" refusal
+
+  @T-ADMIN-REFUSAL-060 @json @connection-test @gam-oauth @gam
+  Scenario: A GAM connection test with a refresh token Google rejects is refused
+    Given another tenant of this seller
+    And the deployment has a GAM OAuth client
+    And Google rejects the refresh token
+    When the settings page tests that tenant's GAM connection with the refresh token "bdd-revoked-refresh-token"
+    Then the page returns status 400
+    And the JSON response has "success" as false
+    And the JSON error is the "InvalidGAMRefreshToken" refusal
+
+  # Once the connection works, the test builds the GAM adapter to fetch companies and the
+  # current user, which is optional. A network GAM lists with no network code yet makes the
+  # adapter refuse its configuration (AdCPConfigurationError): the test still succeeds, with
+  # a warning that carries the error's code-table message.
+  @T-ADMIN-REFUSAL-064 @json @connection-test @gam-oauth @gam
+  Scenario: A GAM connection test whose optional resource fetch is refused still succeeds, with a warning
+    Given another tenant of this seller
+    And the deployment has a GAM OAuth client
+    And Google Ad Manager lists one network for the refresh token, which has no network code yet
+    When the settings page tests that tenant's GAM connection with the refresh token "bdd-refresh-token"
+    Then the page returns status 200
+    And the JSON response has "success" as true
+    And the JSON warning is "Connected but couldn't fetch all resources." then the "CONFIGURATION_ERROR" error's message
 
   # Neither test deployment sets APPROXIMATED_API_KEY.
   @T-ADMIN-REFUSAL-028 @json @approximated
@@ -619,7 +678,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
 
   # A stored line item is answered from its own columns: the goal from primary_goal_units, the
   # delivery from the stats_* columns.
-  @T-ADMIN-REFUSAL-059 @json @gam-line-item
+  @T-ADMIN-REFUSAL-065 @json @gam-line-item
   Scenario: A GAM line item the orders sync stored is answered with its goal and delivery
     Given the orders sync stored the GAM line item "987654" with:
       | column             | value  |
@@ -640,7 +699,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
   # Every GAM client is built from the tenant's stored connection, so a tenant on a service
   # account asks GAM as that account (GAMClientManager.for_adapter_config). Its token endpoint
   # here records the JWT-bearer request and refuses it, so the GAM call fails right after.
-  @T-ADMIN-REFUSAL-060 @json @gam-service-account
+  @T-ADMIN-REFUSAL-066 @json @gam-service-account
   Scenario Outline: A request for <request> of a tenant on a GAM service account asks GAM as that account
     Given another tenant of this seller, on a GAM service account whose token endpoint refuses its token
     When a page's script asks for <request> of that tenant
@@ -656,7 +715,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
 
   # The orders browser's Sync Orders button runs the same orders sync as the sync API
   # (GAMOrdersService.sync_tenant_orders_as_job): a recorded job, failed when GAM fails.
-  @T-ADMIN-REFUSAL-061 @json @gam-service-account
+  @T-ADMIN-REFUSAL-067 @json @gam-service-account
   Scenario: An orders sync for a tenant on a GAM service account is recorded as failed when GAM refuses the account
     Given another tenant of this seller, on a GAM service account whose token endpoint refuses its token
     When a page's script asks for an orders sync of that tenant

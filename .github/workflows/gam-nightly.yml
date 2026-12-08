@@ -1,6 +1,7 @@
 name: GAM Nightly Regression
 
 # Live GAM API tests (@pytest.mark.requires_gam, ~20) run here — not in per-PR CI.
+# So do the GAM BDD scenarios on the in-network transports (gam-bdd-in-network).
 # Secrets are restricted to the gam-nightly environment on main; fork PRs never receive them.
 # Tracking: #1477 (D13, #1233).
 
@@ -79,3 +80,84 @@ jobs:
           ADCP_TESTING: ""
           DATABASE_URL: postgresql://adcp_user:secure_password_change_me@127.0.0.1:5435/postgres
           GAM_SERVICE_ACCOUNT_JSON: ${{ secrets.GAM_SERVICE_ACCOUNT_JSON }}
+
+  # The GAM BDD scenarios on the in-network transports, against the same suite network:
+  # e2e_rest (the local-gam-* and local-uc006-gam-* features) and e2e_admin
+  # (T-ADMIN-REFUSAL-041). The stack is ci.yml's "BDD In-Network (e2e_rest)" one, brought up
+  # by the same ./run_all_tests.sh bdd_e2e. The GAM_* settings reach the test process: compose
+  # passes them to the `tests` service and tox.ini passes them on to pytest. The live server
+  # reads none of them; each scenario stores the network code and key in its tenant's
+  # adapter_config row (onboard_gam), which is where the server reads them.
+  # T-ADMIN-REFUSAL-044 is left out: no setting carries the OAuth client it needs.
+  gam-bdd-in-network:
+    name: GAM BDD In-Network (e2e_rest, e2e_admin)
+    # After gam-e2e, whatever its result, so the two jobs never book on the network at once.
+    needs: gam-e2e
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    environment: gam-nightly
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read # pull adcp-creative-agent from ghcr.io, as ci.yml's BDD In-Network job does
+    timeout-minutes: 75
+    env:
+      GAM_SUITE_NETWORK_CODE: ${{ vars.GAM_SUITE_NETWORK_CODE }}
+      GAM_SUITE_ADVERTISER_ID: ${{ vars.GAM_SUITE_ADVERTISER_ID }}
+      GAM_SUITE_AD_UNIT_IDS: ${{ vars.GAM_SUITE_AD_UNIT_IDS }}
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Clean up lingering containers
+        run: |
+          docker compose -f docker-compose.e2e.yml down -v 2>/dev/null || true
+          docker container prune -f 2>/dev/null || true
+          docker network prune -f 2>/dev/null || true
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: ./.github/actions/_free-runner-disk
+      # uv on the host: with GAM_* set, run_all_tests.sh runs
+      # scripts/gam_prerequisites_check.py --suite-network before it starts the stack.
+      - uses: ./.github/actions/_setup-env
+      - name: Run the GAM BDD scenarios in-network
+        env:
+          DOCKER_BUILDKIT: 1
+          COMPOSE_DOCKER_CLI_BUILD: 1
+          CREATIVE_AGENT_GHCR_IMAGE: ghcr.io/${{ github.repository }}/adcp-creative-agent
+          RUN_ALL_SKIP_AUDIT: 1
+          GAM_SERVICE_ACCOUNT_JSON: ${{ secrets.GAM_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set -euo pipefail
+          # With no GAM setting every scenario below declares itself unsupported and the job
+          # goes green having graded nothing; the job exists to run them.
+          if [ -z "${GAM_SERVICE_ACCOUNT_JSON}" ]; then
+            echo "::error::GAM_SERVICE_ACCOUNT_JSON is not configured. Add it to the gam-nightly environment (Settings → Environments → gam-nightly → Environment secrets; restrict deployment branches to main)."
+            exit 1
+          fi
+          # The -k replaces bdd_e2e's own: the e2e_rest and e2e_admin items of the GAM
+          # features' modules, and the one @gam admin scenario the configured network serves.
+          ./run_all_tests.sh bdd_e2e -- \
+            -k "(e2e_rest or e2e_admin) and (test_local_gam_ or test_local_uc006_gam_ or T-ADMIN-REFUSAL-041)" \
+            --junitxml=test-results/gam-bdd-in-network-junit.xml
+      # Always uploaded, under a fixed name, for the scoreboard to read: the run's JSON report
+      # (bdd_e2e.json), JUnit XML, liveness sessions, collection manifest, meta.json (with the
+      # GAM network), the preflight log, and on a failed run every container's log.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: gam-bdd-in-network-results
+          path: |
+            test-results/innet_*/
+            test-results/gam-bdd-in-network-junit.xml
+          include-hidden-files: true
+          if-no-files-found: warn
+      - name: Cleanup Docker services
+        if: always()
+        run: docker compose -f docker-compose.e2e.yml down -v 2>/dev/null || true
