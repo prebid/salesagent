@@ -5,7 +5,7 @@
 # These replace reworked behavior tests that patched our database/repositories.
 Feature: Caller-owned adapter inputs preserve media-buy behavior
 
-  @a-session-readback @extension
+  @T-UC-004-local-a-session-future-zero-delivery @a-session-readback @extension
   Scenario: A future Mock booking returns zero delivery before its flight
     Given a valid create_media_buy request with:
       | field      | value                    |
@@ -16,7 +16,7 @@ Feature: Caller-owned adapter inputs preserve media-buy behavior
     When the Buyer Agent requests delivery for the media buy it just created
     Then the created buy's delivery totals are 0 impressions and 0 spend
 
-  @a-session-readback @extension
+  @T-UC-004-local-a-session-simulation-precedence @a-session-readback @extension
   Scenario: Caller-read simulated delivery takes precedence over the future Mock booking
     Given a valid create_media_buy request with:
       | field      | value                    |
@@ -28,7 +28,7 @@ Feature: Caller-owned adapter inputs preserve media-buy behavior
     When the Buyer Agent requests delivery for the media buy it just created
     Then the created buy's delivery totals are 5000 impressions and 50 spend
 
-  @a-session-update @extension
+  @T-UC-003-local-a-session-update-review @a-session-update @extension
   Scenario: A real update requiring seller review returns a submitted task
     Given the existing buy is active and the Mock seller requires review for updates
     When the buyer requests a 6000 budget for the existing package
