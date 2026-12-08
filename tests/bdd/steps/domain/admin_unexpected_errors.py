@@ -244,9 +244,13 @@ def then_json_error_is_unexpected_error(ctx: dict) -> None:
 # ── The audit row of a failed action, as the activity feed shows it ─────────
 
 
-def _failed_create_account_activities(ctx: dict) -> list[dict]:
+def _assert_failed_activity(ctx: dict, action: str, message: str) -> None:
     activities = _require_admin_page(ctx).get_json()["activities"]
-    return [a for a in activities if a["operation"].endswith("create_account") and not a["success"]]
+    failed = [a for a in activities if a["operation"].endswith(action) and not a["success"]]
+    assert len(failed) == 1, f"Expected one failed {action} activity, got {failed!r}"
+    assert failed[0]["full_details"].get("error_details") == message, (
+        f"Expected the audit row to record {message!r}, got {failed[0]['full_details']!r}"
+    )
 
 
 @when("the operator reads the tenant's recent activity")
@@ -258,11 +262,21 @@ def when_read_recent_activity(ctx: dict) -> None:
 def then_feed_shows_failed_action(ctx: dict) -> None:
     from src.admin.utils.audit_decorator import _RAISED_MESSAGE
 
-    failed = _failed_create_account_activities(ctx)
-    assert len(failed) == 1, f"Expected one failed create_account activity, got {failed!r}"
-    assert failed[0]["full_details"].get("error_details") == _RAISED_MESSAGE, (
-        f"Expected the audit row's fixed text {_RAISED_MESSAGE!r}, got {failed[0]['full_details']!r}"
-    )
+    _assert_failed_activity(ctx, "create_account", _RAISED_MESSAGE)
+
+
+@when(parsers.parse('the settings page detects this tenant\'s GAM network with the refresh token "{token}"'))
+def when_detect_own_gam_network(ctx: dict, token: str) -> None:
+    env = _env(ctx)
+    ctx["admin_page"] = env.detect_gam_network(env.tenant_id, token)
+
+
+@then(parsers.parse('the activity feed shows the "{action}" action as failed with the "{refusal}" refusal\'s message'))
+def then_feed_shows_refusal_message(ctx: dict, action: str, refusal: str) -> None:
+    from tests.helpers.operator_refusals import operator_refusal_classes
+
+    message = operator_refusal_classes()[refusal].MESSAGE
+    _assert_failed_activity(ctx, action, message)
 
 
 @then("the activity feed does not carry the database fault's text")
