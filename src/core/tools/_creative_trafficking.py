@@ -5,13 +5,19 @@ is written to. :func:`_validate_creatives_before_adapter_call` is the gate: it f
 creative a buy names, asks each package's product whether it accepts the creative, and reads
 the creative for that package through the one reader (``read_creative_to_traffic``). Its
 answer is the carriers keyed by ``(package_id, creative_id)``, which the adapter's
-pre-booking check, its booking and its upload are all handed. sync_creatives and
-update_media_buy reach it through ``push_creative_to_existing_buy``.
+pre-booking check, its booking and its upload are all handed. For an adapter that uploads
+html5 bundles, :func:`_with_html5_bundles` then puts each bundle's bytes on its carrier, before
+anything is booked. sync_creatives and update_media_buy reach it through
+``push_creative_to_existing_buy``.
 
 Interim, folded into RFC #2529's ``plan(buy)``.
 """
 
+import asyncio
+import io
 import logging
+import zipfile
+import zlib
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -20,6 +26,7 @@ from adcp.types.legacy import LegacyPackageRequest as AdcpPackageRequest
 
 from src.core.creative_to_traffic import TrafficRefusal, read_creative_to_traffic
 from src.core.database.repositories.creative import CreativeRepository
+from src.core.errors.codes import ErrorCode
 from src.core.errors.details import (
     CreativeRefDetails,
     ErrorProblem,
@@ -36,13 +43,14 @@ from src.core.exceptions import (
 from src.core.helpers.creative_helpers import unidentified_url_asset_reason
 from src.core.logging_config import log_safe
 from src.core.schemas import CreativeFormatIdentity, MediaPackage, Package, PackageRequest
-from src.core.security.outbound_http import CounterpartyUrl, UrlProvenance
-from src.core.traffic_carrier import CreativeToTraffic
+from src.core.security.outbound_http import CounterpartyUrl, OutboundDeliveryFailed, UrlProvenance, asend
+from src.core.traffic_carrier import CreativeToTraffic, Html5BundleRepresentation, creative_requires_upload
 from src.core.validation_helpers import PACKAGES_FIELD, package_field_path
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
+    from src.adapters.base import AdServerAdapter
     from src.core.database.models import CreativeAssignment
     from src.core.database.models import MediaPackage as DBMediaPackage
     from src.core.database.repositories.product import ProductRepository
@@ -483,6 +491,10 @@ def _read_for_packages(
     unidentified = unidentified_url_asset_reason(creative.data or {}, format_spec, creative.creative_id)
     if unidentified:
         logger.warning(log_safe(f"[ASSET] {unidentified}"))
+    data = creative.data or {}
+    requires_upload = creative_requires_upload(
+        data.get("ad_server_creative_id"), bool(data.get("ad_server_creative_outdated"))
+    )
     carriers: dict[CarrierKey, CreativeToTraffic] = {}
     for index in range(len(packages)):
         package = packages[index]
@@ -506,7 +518,7 @@ def _read_for_packages(
         )
         if isinstance(read, TrafficRefusal):
             return f"Creative {cid} (format={identity.label}) cannot be trafficked: {read.reason}"
-        carriers[(package.package_id, cid)] = read
+        carriers[(package.package_id, cid)] = read.model_copy(update={"requires_upload": requires_upload})
     return carriers
 
 
@@ -545,21 +557,130 @@ def _one_refusal(refusals: Sequence[tuple[str, AdCPSalesAgentError[Any]]]) -> Ad
 def _adapter_refusal(
     problems: "Sequence[ErrorProblem]", named_packages: Sequence[MediaPackage]
 ) -> AdCPSalesAgentError[Any]:
-    """The error an adapter's pre-booking problems are answered with, pointing at the first creative refused.
+    """The error pre-booking problems are answered with, pointing at the first creative refused.
 
-    The adapter classifies (each problem names its creative and the package it was refused
-    on); core builds the error, through the one selection the gate uses, and points it where
-    the request named the creative.
+    The adapter's check, or core's html5 bundle fetch (:func:`_with_html5_bundles`), classifies
+    (each problem names its creative and the package it was refused on); core builds the error,
+    through the one selection the gate uses, and points it where the request named the creative.
+    "First" is in the request's order, whatever order the problems came in: the carriers they
+    were classified over follow the order the creatives were read in.
     """
     index_of = {package.package_id: index for index, package in enumerate(named_packages)}
-    refused = next(
-        (p for p in problems if p.subject_type == "creative" and p.subject_id and p.package_id in index_of), None
-    )
+    named_at = [
+        (index, _creative_position(named_packages[index], p.subject_id), p.subject_id)
+        for p in problems
+        if p.subject_type == "creative" and p.subject_id and (index := index_of.get(p.package_id or "")) is not None
+    ]
     field = None
-    if refused is not None:
-        assert refused.subject_id is not None and refused.package_id is not None
-        field = _creative_path(named_packages, index_of[refused.package_id], refused.subject_id)
+    if named_at:
+        index, _position, creative_id = min(named_at)
+        field = _creative_path(named_packages, index, creative_id)
     return problems_refusal(problems, field=field)
+
+
+async def _with_html5_bundles(
+    adapter: "AdServerAdapter",
+    carriers: dict[CarrierKey, CreativeToTraffic],
+    named_packages: Sequence[MediaPackage],
+) -> dict[CarrierKey, CreativeToTraffic]:
+    """*carriers*, each html5 bundle carrying its zip's bytes when *adapter* uploads them; or the refusal.
+
+    Current platform creatives need only association: their repository-state snapshot
+    ``requires_upload`` is false, and their original bundle URL is never fetched again.
+    *carriers* also come back as they are when none is an html5 bundle or *adapter* uploads none.
+
+    The create, the approval replay and the retroactive push call this before the ad server is
+    written to, so a bundle the seller cannot fetch or unpack is refused before anything is
+    booked and the upload does no I/O. Each bundle URL is fetched and checked once
+    (:func:`_usable_bundle`), every one before any is refused, so the one refusal names every
+    creative and package whose bundle the seller cannot use: adcp/_schemas/3.2/enums/
+    error-code.json CREATIVE_VALIDATION_FAILED_GENERIC, "The creative failed buyer-correctable
+    validation, but the producer cannot classify the failure with a more specific standard code
+    ... Recovery: correctable". The problem carries no text, so the buyer-facing message names no
+    vendor and no internal id, as the same entry requires. The error points where
+    *named_packages* name the first one (:func:`_adapter_refusal`).
+    """
+    naming: dict[str, list[CarrierKey]] = {}
+    for key, carrier in carriers.items():
+        if isinstance(carrier.representation, Html5BundleRepresentation) and carrier.requires_upload:
+            naming.setdefault(carrier.representation.url, []).append(key)
+    if not naming or not adapter.capabilities.uploads_html5_bundles:
+        return carriers
+    bundles = {url: await _usable_bundle(url) for url in naming}
+    problems = [
+        ErrorProblem(
+            code=ErrorCode.CREATIVE_VALIDATION_FAILED_GENERIC,
+            subject_type="creative",
+            subject_id=creative_id,
+            package_id=package_id,
+        )
+        for url, keys in naming.items()
+        if bundles[url] is None
+        for package_id, creative_id in keys
+    ]
+    if problems:
+        raise _adapter_refusal(problems, named_packages)
+    filled = dict(carriers)
+    for url, keys in naming.items():
+        for key in keys:
+            representation = filled[key].representation
+            filled[key] = filled[key].model_copy(
+                update={"representation": representation.model_copy(update={"bundle": bundles[url]})}
+            )
+    return filled
+
+
+async def _usable_bundle(url: str) -> bytes | None:
+    """The zip archive at the buyer's *url*, or None when the seller cannot use what it answered.
+
+    Fetched through the egress seam, as the buyer's URL; a URL the seam refuses outright raises
+    the seam's own refusal. A body the seam could not deliver, or one that is no zip archive whose
+    every member reads back intact (an empty body, an HTML page, a corrupt archive), is not a
+    bundle: adcp/_schemas/3.2/formats/canonical/html5.json, "Interactive HTML5 banner delivered
+    as a zip archive ... Receivers unpack the zip, validate internal structure, and serve from
+    CDN".
+    """
+    try:
+        content = (await asend(url, method="GET", provenance=CounterpartyUrl())).content
+    except OutboundDeliveryFailed as failure:
+        logger.warning(log_safe(f"[HTML5] Bundle {url} could not be fetched: {failure}"))
+        return None
+    if await asyncio.to_thread(_is_intact_zip, content):
+        return content
+    logger.warning(log_safe(f"[HTML5] Bundle {url} is not an intact zip archive"))
+    return None
+
+
+HTML5_BUNDLE_MAX_EXPANDED_BYTES = 10 * 1024 * 1024
+HTML5_BUNDLE_MAX_MEMBERS = 1024
+
+
+def _is_intact_zip(content: bytes) -> bool:
+    """Intact stored/deflated ZIP within the seller's 10 MiB/1024-member work ceiling.
+
+    Check every directory entry before opening a member. BZIP2/LZMA are refused because
+    their ZIP decompressors do not bound output per read. An unusable archive, including
+    one above these seller limits, takes the existing correctable creative-validation path.
+    CRC work runs off the async event loop in :func:`_usable_bundle`.
+    """
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            members = archive.infolist()
+            if (
+                len(members) > HTML5_BUNDLE_MAX_MEMBERS
+                or sum(member.file_size for member in members) > HTML5_BUNDLE_MAX_EXPANDED_BYTES
+                or any(member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) for member in members)
+            ):
+                return False
+            for member in members:
+                # Open the entry itself: testzip opens by name, so duplicate filenames can
+                # make it inflate the final entry repeatedly instead of honoring this budget.
+                with archive.open(member) as stream:
+                    while stream.read(64 * 1024):
+                        pass
+            return True
+    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError, UnicodeDecodeError):
+        return False
 
 
 def _carriers_by_package_id(

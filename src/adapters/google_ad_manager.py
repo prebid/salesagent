@@ -14,6 +14,7 @@ __all__ = [
 
 import logging
 import uuid
+from collections.abc import Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -49,13 +50,13 @@ from src.adapters.gam.managers.orders import (
     NON_GUARANTEED_LINE_ITEM_TYPES,
 )
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
+from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_exception
 from src.adapters.gam_data_freshness import GAMDataFreshnessValidator
 from src.adapters.gam_implementation_config_schema import CustomTargeting
 from src.core.audit_logger import AuditLogger
 from src.core.errors.codes import AppErrorCode
 from src.core.errors.details import (
     AdapterFailureDetails,
-    BudgetDetails,
     CapabilityRefusalDetails,
     ConfigurationDetails,
     EntityRefDetails,
@@ -65,7 +66,6 @@ from src.core.errors.details import (
 from src.core.exceptions import (
     AdCPActivationWorkflowError,
     AdCPAuthorizationError,
-    AdCPBudgetExceededError,
     AdCPBulkUpdateError,
     AdCPCapabilityNotSupportedError,
     AdCPConfigurationError,
@@ -85,6 +85,7 @@ from src.core.schemas import (
     MediaPackage,
     ReportingPeriod,
 )
+from src.core.stored_package import StoredPackage, stored_package
 from src.core.traffic_carrier import AdapterCreativeAsset, CreativesByPackage
 from src.services.ai.config import SellerAIConfig
 
@@ -100,6 +101,7 @@ class GoogleAdManager(AdServerAdapter):
     capabilities = AdapterCapabilities(
         supports_realtime_reporting=True,  # Snapshots via cached GAM line item stats
         supports_creative_trafficking=True,
+        uploads_html5_bundles=True,  # Html5Creative.html5Asset.assetByteArray
     )
 
     # GAM supports display, olv (online video), and social advertising
@@ -189,18 +191,6 @@ class GoogleAdManager(AdServerAdapter):
         # Legacy client property for backward compatibility
         self.client = self.client_manager.get_client()
 
-        # Auto-detect trafficker_id if not provided
-        if not self.trafficker_id:
-            try:
-                user_service = self.client.GetService("UserService")
-                current_user = user_service.getCurrentUser()
-                self.trafficker_id = str(current_user["id"])
-                logger.info(
-                    f"Auto-detected trafficker_id: {self.trafficker_id} ({current_user.get('name', 'Unknown')})"
-                )
-            except Exception as e:
-                logger.warning(f"Could not auto-detect trafficker_id: {e}")
-
         # Initialize manager components with pre-loaded config
         self.targeting_manager = GAMTargetingManager(
             self.tenant_id, gam_client=self.client, targeting_config=self._targeting_config
@@ -224,6 +214,24 @@ class GoogleAdManager(AdServerAdapter):
             self.client_manager, self.inventory_manager, self.orders_manager, self.tenant_id
         )
         self.workflow_manager = GAMWorkflowManager(self.tenant_id, principal, audit_logger, self.log)
+
+    def _ensure_trafficker_id(self) -> None:
+        """Take the GAM user the adapter signs in as for trafficker_id, when the tenant configured none.
+
+        Asked when an order operation first needs it, not in ``__init__``: the adapter is also
+        built for inventory sync and queries, which need no trafficker. A refused lookup raises
+        the fault's own classification (a quota fault is RATE_LIMITED), never a missing-config
+        error.
+        """
+        if self.trafficker_id:
+            return
+        try:
+            current_user = self.client.GetService("UserService").getCurrentUser()
+        except GAM_CALL_ERRORS as fault:
+            raise map_gam_exception(fault) from fault
+        # A zeep User reads by item; it has no ``.get``.
+        self.trafficker_id = self.orders_manager.trafficker_id = str(current_user["id"])
+        logger.info(f"Auto-detected trafficker_id: {self.trafficker_id} ({current_user['name']})")
 
     # Legacy methods for backward compatibility - delegated to managers
     def _init_client(self):
@@ -443,6 +451,7 @@ class GoogleAdManager(AdServerAdapter):
                 )
 
         # Validate that advertiser_id and trafficker_id are configured
+        self._ensure_trafficker_id()
         if not self.advertiser_id or not self.trafficker_id:
             error_msg = "GAM adapter is not fully configured for order creation. Missing required configuration: "
             missing = []
@@ -819,6 +828,7 @@ class GoogleAdManager(AdServerAdapter):
 
     def archive_order(self, order_id: str) -> bool:
         """Archive a GAM order for cleanup purposes (delegated to orders manager)."""
+        self._ensure_trafficker_id()
         if not self.advertiser_id or not self.trafficker_id:
             self.log(
                 "[red]Error: GAM adapter not configured for order operations (missing advertiser_id or trafficker_id)[/red]"
@@ -1247,8 +1257,14 @@ class GoogleAdManager(AdServerAdapter):
         package_id: str | None,
         budget: int | None,
         today: datetime,
+        *,
+        packages: Sequence[StoredPackage],
     ) -> AdapterUpdateResult:
-        """Update a media buy in GAM."""
+        """Update a media buy in GAM.
+
+        Line item ids, pricing and spend come from *packages*, which the update tool reads
+        inside its unit of work; this opens no session (#2647).
+        """
         # Admin-only actions
         admin_only_actions = ["approve_order"]
 
@@ -1293,11 +1309,6 @@ class GoogleAdManager(AdServerAdapter):
 
         # Handle package budget updates
         if action == "update_package_budget" and package_id and budget is not None:
-            from sqlalchemy.orm import attributes
-
-            from src.core.database.database_session import get_db_session
-            from src.core.database.repositories.media_buy import MediaBuyRepository
-
             # Validate budget is positive (security: prevent negative/zero budgets)
             if budget <= 0:
                 self.log(f"[red]Invalid budget value: {budget} (must be positive)[/red]")
@@ -1308,71 +1319,38 @@ class GoogleAdManager(AdServerAdapter):
 
             self.log(f"[GAM] Updating package {package_id} budget to {budget} (with delivery validation)")
 
-            assert self.tenant_id is not None, "tenant_id required for DB operations"
+            # No below-spend refusal here: it compared against a package_config key nothing
+            # writes, so the spend it read was always 0 and it never fired. A spend rule
+            # belongs in the update tool's budget validation, before any ad-server call.
+            stored = stored_package(packages, media_buy_id, package_id)
 
-            with get_db_session() as session:
-                repo = MediaBuyRepository(session, self.tenant_id)
-                media_package = repo.get_package(media_buy_id, package_id)
-
-                if not media_package:
-                    self.log(f"[red]Package {package_id} not found for media buy {media_buy_id}[/red]")
-                    raise AdCPPackageNotFoundError(
-                        details=EntityRefDetails(package_id=package_id, media_buy_id=media_buy_id)
-                    )
-
-                # Validate budget isn't less than delivery to date
-                delivery_metrics = media_package.package_config.get("delivery_metrics", {})
-                current_spend = float(delivery_metrics.get("spend", 0))
-
-                if budget < current_spend:
-                    self.log(
-                        f"[red]Cannot set budget ${budget} below current spend ${current_spend} "
-                        f"for package {package_id}[/red]"
-                    )
-                    raise AdCPBudgetExceededError(
-                        # "budget" and "requested_budget" were the same value under two
-                        # names; one channel per fact.
-                        details=BudgetDetails(
-                            requested_budget=str(budget),
-                            current_spend=str(current_spend),
-                            package_id=package_id,
-                        ),
-                    )
-
-                # Get platform line item ID from package config
-                platform_line_item_id = media_package.package_config.get("platform_line_item_id")
-                if not platform_line_item_id:
-                    self.log(f"[red]Package {package_id} has no platform_line_item_id - cannot sync to GAM[/red]")
-                    raise AdCPValidationError(
-                        details=ValidationDetails(package_id=package_id),
-                    )
-
-                # Get pricing model from package config for budget calculation
-                pricing_info = media_package.package_config.get("pricing", {})
-                pricing_model = pricing_info.get("model", "cpm").lower()
-                currency = pricing_info.get("currency", "USD")
-
-                # Sync budget change to GAM line item
-                self.log(f"[GAM] Syncing budget change to GAM line item {platform_line_item_id}")
-                success = self.orders_manager.update_line_item_budget(
-                    line_item_id=platform_line_item_id,
-                    new_budget=float(budget),
-                    pricing_model=pricing_model,
-                    currency=currency,
+            platform_line_item_id = stored.platform_line_item_id
+            if not platform_line_item_id:
+                self.log(f"[red]Package {package_id} has no platform_line_item_id - cannot sync to GAM[/red]")
+                raise AdCPValidationError(
+                    details=ValidationDetails(package_id=package_id),
                 )
 
-                if not success:
-                    self.log(f"[red]Failed to update GAM line item {platform_line_item_id} budget[/red]")
-                    raise AdCPGamUpdateError(
-                        details=AdapterFailureDetails(package_id=package_id, line_item_id=platform_line_item_id),
-                    )
+            # Sync budget change to GAM line item
+            self.log(f"[GAM] Syncing budget change to GAM line item {platform_line_item_id}")
+            success = self.orders_manager.update_line_item_budget(
+                line_item_id=platform_line_item_id,
+                new_budget=float(budget),
+                pricing_model=stored.pricing_model,
+                currency=stored.currency,
+            )
 
-                # Update budget in package_config JSON after successful GAM sync
-                media_package.package_config["budget"] = float(budget)
-                # Flag the JSON field as modified so SQLAlchemy persists it
-                attributes.flag_modified(media_package, "package_config")
-                session.commit()
-                self.log(f"✓ Updated package {package_id} budget to ${budget} in both GAM and database")
+            if not success:
+                self.log(f"[red]Failed to update GAM line item {platform_line_item_id} budget[/red]")
+                raise AdCPGamUpdateError(
+                    details=AdapterFailureDetails(package_id=package_id, line_item_id=platform_line_item_id),
+                )
+
+            # The seller's record of the budget is the package's budget column, which the
+            # update tool writes inside its unit of work once this returns. A second copy in
+            # package_config, committed here in a session of its own, survived a refusal of
+            # the same request and disagreed with the column (#2647).
+            self.log(f"✓ Updated package {package_id} budget to ${budget} in GAM")
 
             return AdapterUpdateResult(
                 media_buy_id=media_buy_id,
@@ -1381,11 +1359,6 @@ class GoogleAdManager(AdServerAdapter):
 
         # Handle pause/resume actions
         if action in ["pause_package", "resume_package", "pause_media_buy", "resume_media_buy"]:
-            from src.core.database.database_session import get_db_session
-            from src.core.database.repositories.media_buy import MediaBuyRepository
-
-            assert self.tenant_id is not None, "tenant_id required for DB operations"
-
             # Determine if we're pausing or resuming
             is_pause = action.startswith("pause_")
             new_status = "PAUSED" if is_pause else "READY"
@@ -1399,110 +1372,98 @@ class GoogleAdManager(AdServerAdapter):
                         details=ValidationDetails(rejected_value=action),
                     )
 
-                with get_db_session() as session:
-                    repo = MediaBuyRepository(session, self.tenant_id)
-                    media_package = repo.get_package(media_buy_id, package_id)
+                platform_line_item_id = stored_package(packages, media_buy_id, package_id).platform_line_item_id
+                if not platform_line_item_id:
+                    raise AdCPValidationError(
+                        details=ValidationDetails(package_id=package_id),
+                    )
 
-                    if not media_package:
-                        raise AdCPPackageNotFoundError(details=EntityRefDetails(package_id=package_id))
+                # Update status in GAM
+                self.log(f"[GAM] {action_verb} line item {platform_line_item_id}")
+                if is_pause:
+                    success = self.orders_manager.pause_line_item(platform_line_item_id)
+                else:
+                    success = self.orders_manager.resume_line_item(platform_line_item_id)
 
-                    # Get platform line item ID
-                    platform_line_item_id = media_package.package_config.get("platform_line_item_id")
+                if not success:
+                    raise AdCPGamUpdateError(
+                        details=AdapterFailureDetails(package_id=package_id, line_item_id=platform_line_item_id),
+                    )
+
+                self.log(f"✓ {action_verb} package {package_id} in GAM")
+
+                # Return affected package with paused state
+                affected_package = AffectedPackage(
+                    package_id=package_id,
+                    paused=is_pause,  # True if paused, False if resumed
+                )
+
+                return AdapterUpdateResult(
+                    media_buy_id=media_buy_id,
+                    affected_packages=[affected_package],
+                )
+
+            # Media buy-level actions (pause/resume all packages)
+            elif action in ["pause_media_buy", "resume_media_buy"]:
+                if not packages:
+                    raise AdCPPackageNotFoundError(
+                        details=EntityRefDetails(media_buy_id=media_buy_id),
+                    )
+
+                # Pause/resume each package's line item
+                failed_items = []
+                for pkg in packages:
+                    platform_line_item_id = pkg.platform_line_item_id
                     if not platform_line_item_id:
-                        raise AdCPValidationError(
-                            details=ValidationDetails(package_id=package_id),
-                        )
+                        failed_items.append({"id": pkg.package_id, "reason": "No GAM line item ID"})
+                        continue
 
-                    # Update status in GAM
-                    self.log(f"[GAM] {action_verb} line item {platform_line_item_id}")
+                    self.log(f"[GAM] {action_verb} line item {platform_line_item_id} (package {pkg.package_id})")
                     if is_pause:
                         success = self.orders_manager.pause_line_item(platform_line_item_id)
                     else:
                         success = self.orders_manager.resume_line_item(platform_line_item_id)
 
                     if not success:
-                        raise AdCPGamUpdateError(
-                            details=AdapterFailureDetails(package_id=package_id, line_item_id=platform_line_item_id),
+                        failed_items.append(
+                            {"id": pkg.package_id, "reason": f"GAM line item {platform_line_item_id} update failed"}
                         )
 
-                    self.log(f"✓ {action_verb} package {package_id} in GAM")
+                if failed_items:
+                    # The GAM line-item id the replaced prose named is an internal
+                    # platform id, so it rides internal_detail via the log above
+                    # rather than the buyer's envelope. What the buyer needs is which
+                    # of THEIR packages failed, and that the failure was an ad-server
+                    # update -- both of which the code and subject carry.
+                    raise AdCPBulkUpdateError(
+                        details=AdapterFailureDetails(
+                            media_buy_id=media_buy_id,
+                            problems=[
+                                ErrorProblem(
+                                    code=AppErrorCode.AD_SERVER_UPDATE_FAILED,
+                                    subject_type="package",
+                                    subject_id=str(item["id"]),
+                                )
+                                for item in failed_items
+                            ],
+                        ),
+                    )
 
-                    # Return affected package with paused state
-                    affected_package = AffectedPackage(
-                        package_id=package_id,
+                self.log(f"✓ {action_verb} all {len(packages)} packages in media buy {media_buy_id}")
+
+                # Return all affected packages with paused state
+                affected_packages_list = [
+                    AffectedPackage(
+                        package_id=pkg.package_id,
                         paused=is_pause,  # True if paused, False if resumed
                     )
+                    for pkg in packages
+                ]
 
-                    return AdapterUpdateResult(
-                        media_buy_id=media_buy_id,
-                        affected_packages=[affected_package],
-                    )
-
-            # Media buy-level actions (pause/resume all packages)
-            elif action in ["pause_media_buy", "resume_media_buy"]:
-                with get_db_session() as session:
-                    repo = MediaBuyRepository(session, self.tenant_id)
-                    packages = repo.get_packages(media_buy_id)
-
-                    if not packages:
-                        raise AdCPPackageNotFoundError(
-                            details=EntityRefDetails(media_buy_id=media_buy_id),
-                        )
-
-                    # Pause/resume each package's line item
-                    failed_items = []
-                    for pkg in packages:
-                        platform_line_item_id = pkg.package_config.get("platform_line_item_id")
-                        if not platform_line_item_id:
-                            failed_items.append({"id": pkg.package_id, "reason": "No GAM line item ID"})
-                            continue
-
-                        self.log(f"[GAM] {action_verb} line item {platform_line_item_id} (package {pkg.package_id})")
-                        if is_pause:
-                            success = self.orders_manager.pause_line_item(platform_line_item_id)
-                        else:
-                            success = self.orders_manager.resume_line_item(platform_line_item_id)
-
-                        if not success:
-                            failed_items.append(
-                                {"id": pkg.package_id, "reason": f"GAM line item {platform_line_item_id} update failed"}
-                            )
-
-                    if failed_items:
-                        # The GAM line-item id the replaced prose named is an internal
-                        # platform id, so it rides internal_detail via the log above
-                        # rather than the buyer's envelope. What the buyer needs is which
-                        # of THEIR packages failed, and that the failure was an ad-server
-                        # update -- both of which the code and subject carry.
-                        raise AdCPBulkUpdateError(
-                            details=AdapterFailureDetails(
-                                media_buy_id=media_buy_id,
-                                problems=[
-                                    ErrorProblem(
-                                        code=AppErrorCode.AD_SERVER_UPDATE_FAILED,
-                                        subject_type="package",
-                                        subject_id=str(item["id"]),
-                                    )
-                                    for item in failed_items
-                                ],
-                            ),
-                        )
-
-                    self.log(f"✓ {action_verb} all {len(packages)} packages in media buy {media_buy_id}")
-
-                    # Return all affected packages with paused state
-                    affected_packages_list = [
-                        AffectedPackage(
-                            package_id=pkg.package_id,
-                            paused=is_pause,  # True if paused, False if resumed
-                        )
-                        for pkg in packages
-                    ]
-
-                    return AdapterUpdateResult(
-                        media_buy_id=media_buy_id,
-                        affected_packages=affected_packages_list,
-                    )
+                return AdapterUpdateResult(
+                    media_buy_id=media_buy_id,
+                    affected_packages=affected_packages_list,
+                )
 
             # Should not reach here - both pause/resume branches return above
             return AdapterUpdateResult(

@@ -113,7 +113,7 @@ STATUSES: tuple[tuple[str, str, str], ...] = (
 STATUS_IDS = tuple(s[0] for s in STATUSES)
 
 #: Display order for transports; anything else observed sorts after these.
-_TRANSPORT_ORDER = tuple(dict.fromkeys(("a2a", "mcp", "rest", "e2e_rest", *NODEID_TRANSPORTS, "default")))
+_TRANSPORT_ORDER = tuple(dict.fromkeys((*NODEID_TRANSPORTS, "default")))
 
 _REASON_LIMIT = 400
 NOT_RUN = "not_run"
@@ -157,10 +157,10 @@ def use_case(feature: str) -> str:
 def feature_scenarios(repo: Path) -> list[Scenario]:
     """Every scenario under ``tests/bdd/features`` that carries a tag line.
 
-    Reuses ``storyboard_spec.tagged_scenarios``, matching any tag: its identifier
-    is the scenario's ``@T-*`` tag by ``storyboard_spec.identity_tag`` (the identity
-    ``scenario_liveness`` records), or ``(unnamed)``. A tag line followed by no ``Scenario`` line (a feature's
-    or an ``Examples`` block's tags) has no title and is dropped.
+    Reuses ``storyboard_spec.tagged_scenarios``, matching any tag. Its identifier is
+    the scenario's ``@T-*`` tag used by ``scenario_liveness``, or ``None`` when it has
+    no identity tag. A tag line followed by no ``Scenario`` line (a feature's or an
+    ``Examples`` block's tags) has no title and is dropped.
 
     Raises ``ValueError`` when two scenarios share a ``@T-*`` tag: the liveness record
     is keyed by the tag, so both rows would show the pair's pooled outcome.
@@ -168,7 +168,7 @@ def feature_scenarios(repo: Path) -> list[Scenario]:
     scenarios = [
         Scenario(
             feature=Path(found.feature).stem,
-            tag=storyboard_spec.identity_tag([found.identifier]),
+            tag=found.identifier,
             title=found.title,
             line=found.line,
         )
