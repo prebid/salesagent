@@ -37,6 +37,7 @@ from src.core.http_utils import canonical_publisher_domain
 from tests.harness._base import PUBLISHER_FILES_DIR as PUBLISHER_FILES_DIR
 from tests.harness._base import IntegrationEnv
 from tests.harness.admin_client import NO_BROWSER_HEADERS, AdminClient, AdminOperatorMixin, AdminResponse
+from tests.helpers.admin_session import user_session_payload
 from tests.utils.database_helpers import tenant_rows
 
 if TYPE_CHECKING:
@@ -321,8 +322,8 @@ class PublisherAuthorizationEnv(AdminOperatorMixin, PublisherAdagentsMixin, Inte
         self._sign_in(UserFactory(tenant=tenant, role=role, is_active=is_active))
 
     def _sign_in(self, user: User) -> None:
-        """State the session *user*'s own sign-in writes: their tenant, and no super-admin or setup-mode key."""
-        self._operator_client().authenticate_member(user.tenant_id, user.email)
+        """State the session *user*'s own sign-in writes: their tenant and no super-admin key, so the row decides."""
+        self._operator_client().state_session(user_session_payload(user))
 
     def _operator_client(self) -> AdminClient:
         tenant, _principal = self.setup_default_data()

@@ -8,8 +8,8 @@ not that the caller belonged to it.
 
 Every denial is graded on what was persisted and on whether Google was asked to
 exchange the code — a response-only assertion passes against the vulnerable code.
-No ``ADCP_AUTH_TEST_MODE`` and no ``test_user`` in the session: a pass here proves
-membership was checked, not bypassed.
+The session carries no super-admin key, so the caller's ``User`` row decides: a pass here
+proves membership was checked.
 """
 
 from urllib.parse import urlsplit

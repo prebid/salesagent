@@ -8,9 +8,10 @@ writers REPLACE the session the client held:
   server signs its own (:func:`state_http_session`).
 
 What is stated is a payload: a super admin's (:func:`admin_session_payload`) or an ordinary
-member's (:func:`member_session_payload`). :func:`admin_auth_session` and
-:func:`authenticate_http_session` state the super admin's on their transport, and
-:func:`tenant_user_session` states the member's on the Flask client.
+member's (:func:`member_session_payload`, or :func:`user_session_payload` for a member who
+has a ``User`` row). :func:`admin_auth_session` and :func:`authenticate_http_session` state
+the super admin's on their transport. On the Flask client, :func:`user_session` states a
+member who has a ``User`` row, and :func:`tenant_user_session` one who has none.
 :func:`no_configured_super_admins` is the other half of stating a member: it keeps the
 deployment's own configuration from promoting that member.
 
@@ -295,14 +296,19 @@ def tenant_user_session(
     state_flask_session(client, member_session_payload(email, tenant_id, auth_method=auth_method))
 
 
-def user_session(client: FlaskClient, user: User, *, auth_method: str | None = None) -> None:
-    """Sign a Flask test client in as *user*, at the tenant its ``User`` row belongs to.
+def user_session_payload(user: User, *, auth_method: str | None = None) -> MemberSession:
+    """The session *user*'s own sign-in writes, at the tenant its ``User`` row belongs to.
 
     The row is what ``require_tenant_access`` reads, so the session and the membership it
     is checked against come from one object. *auth_method* ``oidc`` states a sign-in
     through that tenant's SSO.
     """
-    state_flask_session(client, member_session_payload(user.email, user.tenant_id, auth_method=auth_method))
+    return member_session_payload(user.email, user.tenant_id, auth_method=auth_method)
+
+
+def user_session(client: FlaskClient, user: User, *, auth_method: str | None = None) -> None:
+    """Sign a Flask test client in as *user* (:func:`user_session_payload`)."""
+    state_flask_session(client, user_session_payload(user, auth_method=auth_method))
 
 
 def admin_auth_session(client: FlaskClient, tenant_id: str | None = None, *, email: str = "test@example.com") -> None:

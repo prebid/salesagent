@@ -51,7 +51,7 @@ Before you sign in, with either setup, complete the following steps:
    [quickstart step 2](../quickstart.md#2-create-a-google-oauth-client).
 2. In `.env`, set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `SUPER_ADMIN_EMAILS`. The
    `OAUTH_*` variables configure another OIDC provider instead. After a manual setup, also set
-   `ENCRYPTION_KEY`; `make setup` writes it for you.
+   `ENCRYPTION_KEY` and `FLASK_SECRET_KEY`; `make setup` writes both for you.
 3. Run `docker compose up -d --force-recreate` so that the server reads them.
 
 ## Manual Setup

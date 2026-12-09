@@ -133,7 +133,7 @@ def when_caller_sends_asking_for_json(ctx: dict, method: str, route: str) -> Non
 @when("the caller sends HEAD to the tenant creation page, carrying the filled-in form")
 def when_caller_sends_head_with_tenant_form(ctx: dict) -> None:
     """The deployment's tenant creation page: it names no tenant, and only a super admin reaches it."""
-    ctx["admin_page"] = _env(ctx).send_head_with_tenant_creation_form()
+    ctx["admin_page"] = _env(ctx).send_head_with_create_tenant_form()
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -236,7 +236,7 @@ def then_policy_page_has_no_saved_policy(ctx: dict) -> None:
 @then("the deployment holds no tenant the form names")
 def then_form_created_no_tenant(ctx: dict) -> None:
     """Read from the database: a HEAD request that ran the form's POST handler would have stored the tenant."""
-    assert not _env(ctx).tenant_form_created_a_tenant(), "the HEAD request created the tenant its form names"
+    assert not _env(ctx).create_tenant_form_stored_a_tenant(), "the HEAD request created the tenant its form names"
 
 
 def _links_to_reporting(ctx: dict) -> bool:

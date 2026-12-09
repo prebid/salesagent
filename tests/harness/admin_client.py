@@ -20,7 +20,6 @@ from tests.helpers.admin_session import (
     admin_session_payload,
     admin_test_app,
     drop_stated_session_cookie,
-    member_session_payload,
     state_flask_session,
     state_http_session,
 )
@@ -157,13 +156,6 @@ class AdminClient:
     def authenticate(self, tenant_id: str) -> None:
         """State a super-admin session for *tenant_id*."""
         self.state_session(admin_session_payload(tenant_id))
-
-    def authenticate_member(self, tenant_id: str, email: str, *, auth_method: str | None = None) -> None:
-        """State the session of *email*, signed in at *tenant_id*.
-
-        *auth_method* is how the session says they signed in (``oidc`` for that tenant's SSO).
-        """
-        self.state_session(member_session_payload(email, tenant_id, auth_method=auth_method))
 
     def state_session(self, payload: Mapping[str, object]) -> None:
         """State *payload* as the session, replacing whatever the client held, through this transport's writer."""

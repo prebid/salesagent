@@ -45,6 +45,7 @@ from urllib.parse import urlsplit
 
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Account, CreativeAgent, Principal, SignalsAgent, Tenant, UserRole
+from src.core.database.repositories.tenant_lookup import TenantLookupRepository
 from src.services.default_products import get_default_products
 from tests.factories import (
     AccountFactory,
@@ -235,7 +236,7 @@ class AdminTenantScopingEnv(AdminAccountEnv):
         super().__init__(mode=mode, base_url=base_url)
         self._target: TargetTenant | None = None
         self._form_row_ids: dict[str, str] = {}
-        self._tenant_form_names: str | None = None
+        self._form_subdomain: str | None = None
         self._state_before_request: TenantState | None = None
         self._cleanups = ExitStack()
 
@@ -350,7 +351,7 @@ class AdminTenantScopingEnv(AdminAccountEnv):
 
     def login_as_member_of_other_tenant(self) -> None:
         """Active ``User`` row in a fresh home tenant, no row in the target."""
-        self._authenticate_member(self._new_home_tenant(with_member=True))
+        self._sign_in_member(self._new_home_tenant(with_member=True))
 
     def login_with_target_membership(self, *, is_active: bool, role: UserRole = MEMBER_ROLE) -> None:
         """A ``User`` row in the TARGET tenant with ``is_active`` and *role* as given; session held via a fresh home tenant."""
@@ -358,7 +359,7 @@ class AdminTenantScopingEnv(AdminAccountEnv):
         with bound_factory_session() as session:
             target = session.get(Tenant, self.target.tenant_id)
             _seed_member(target, MEMBER_EMAIL, is_active=is_active, role=role)
-        self._authenticate_member(home_tenant_id)
+        self._sign_in_member(home_tenant_id)
 
     def login_as_super_admin_of_other_tenant(self) -> None:
         """A super admin signed in at a fresh home tenant, with no row in the target (#2204, AC4 as amended).
@@ -386,7 +387,7 @@ class AdminTenantScopingEnv(AdminAccountEnv):
             "test_tenant_id": self.target.tenant_id,
         }
         if signed_in_elsewhere:
-            self._authenticate_member(self._new_home_tenant(with_member=True), extra=test_keys)
+            self._sign_in_member(self._new_home_tenant(with_member=True), extra=test_keys)
         else:
             self.client.state_session(test_keys)
 
@@ -398,7 +399,7 @@ class AdminTenantScopingEnv(AdminAccountEnv):
                 _seed_member(home, MEMBER_EMAIL, role=NON_MATCHING_ROW_ROLE)
             return home.tenant_id
 
-    def _authenticate_member(self, login_tenant_id: str, *, extra: Mapping[str, str] | None = None) -> None:
+    def _sign_in_member(self, login_tenant_id: str, *, extra: Mapping[str, str] | None = None) -> None:
         """State a tenant user's session for ``MEMBER_EMAIL`` against ``login_tenant_id`` (never the target).
 
         *extra* is session keys stated beside the sign-in's own.
@@ -426,27 +427,35 @@ class AdminTenantScopingEnv(AdminAccountEnv):
             headers={"Accept": "application/json"} if asks_for_json or path.startswith("/api/") else None,
         )
 
-    def send_head_with_tenant_creation_form(self) -> AdminResponse:
-        """A HEAD request to the tenant creation page that carries the form, filled in as a POST would send it.
+    def send_head_with_create_tenant_form(self) -> AdminResponse:
+        """A HEAD request to the create tenant page that carries the form, filled in as a POST would send it.
 
-        The form names a tenant no other scenario names, so ``tenant_form_created_a_tenant``
-        reads whether this request created one.
+        The form names a subdomain no other scenario names, so ``create_tenant_form_stored_a_tenant``
+        reads whether this request created a tenant.
         """
-        subdomain = mint_id("headform")
-        self._tenant_form_names = f"tenant_{subdomain}"
-        self._cleanups.callback(delete_tenant, self._tenant_form_names)
+        self._form_subdomain = mint_id("headform")
+        self._cleanups.callback(self._delete_create_tenant_form_tenant)
         form = {
             "name": "Tenant from a HEAD request",
-            "subdomain": subdomain,
-            "virtual_host": f"{subdomain}.example.com",
+            "subdomain": self._form_subdomain,
+            "virtual_host": f"{self._form_subdomain}.example.com",
         }
         return self.client.request("HEAD", self.CREATE_TENANT_PAGE, data=form)
 
-    def tenant_form_created_a_tenant(self) -> bool:
-        """Whether the tenant the creation form named is now in the database."""
-        assert self._tenant_form_names is not None, "send_head_with_tenant_creation_form() has not run"
+    def create_tenant_form_stored_a_tenant(self) -> bool:
+        """Whether a tenant holding the subdomain the create tenant form sent is now in the database."""
+        return self._create_tenant_form_tenant_id() is not None
+
+    def _create_tenant_form_tenant_id(self) -> str | None:
+        """The id of the tenant that holds the subdomain the form sent, whatever id the handler gave it."""
+        assert self._form_subdomain is not None, "send_head_with_create_tenant_form() has not run"
         with get_db_session() as session:
-            return session.get(Tenant, self._tenant_form_names) is not None
+            tenant = TenantLookupRepository(session).find_by_subdomain(self._form_subdomain)
+            return tenant.tenant_id if tenant is not None else None
+
+    def _delete_create_tenant_form_tenant(self) -> None:
+        if (tenant_id := self._create_tenant_form_tenant_id()) is not None:
+            delete_tenant(tenant_id)
 
     def path_of(self, route_name: str) -> str:
         """The named route's path for the target tenant, its principal and the rows ``seed_form_rows`` added."""

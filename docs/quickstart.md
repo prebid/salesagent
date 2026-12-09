@@ -70,6 +70,10 @@ SUPER_ADMIN_EMAILS=you@example.com
 # Fernet key for secrets the application stores encrypted (SSO client secrets,
 # GAM credentials). Generate once and keep it: changing it makes stored secrets unreadable.
 ENCRYPTION_KEY=
+
+# Signs the Admin UI session cookie. Generate with: openssl rand -hex 32
+# Unset, each process generates its own key, and every restart signs everybody out.
+FLASK_SECRET_KEY=
 ```
 
 Generate the `ENCRYPTION_KEY` value with either command:

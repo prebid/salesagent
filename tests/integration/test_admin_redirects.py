@@ -34,8 +34,6 @@ def prepare_gam_callback_as_admin(client, tenant, local_origin_tls, monkeypatch)
     from tests.factories import UserFactory
 
     user = UserFactory(tenant=tenant, role="admin")
-    with client.session_transaction() as session:
-        session.clear()
     user_session(client, user)
     allow_local_origin(monkeypatch)
     point_google_token_url_at(local_origin_tls, monkeypatch)
@@ -147,8 +145,6 @@ def test_member_cannot_save_another_tenant(admin_env):
     env, client, tenant = admin_env
     own_tenant = TenantFactory()
     user = UserFactory(tenant=own_tenant, role="admin", email="member@example.com")
-    with client.session_transaction() as session:
-        session.clear()
     user_session(client, user)
     response = client.post(
         f"/tenant/{tenant.tenant_id}/update",

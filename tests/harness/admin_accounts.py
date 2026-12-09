@@ -27,7 +27,7 @@ from src.core.database.database_session import get_db_session
 from src.core.database.models import Account, MediaBuy, Product, Tenant
 from tests.harness._realize import e2e_unsupported, realize_e2e
 from tests.harness.admin_client import AdminClient, AdminResponse
-from tests.helpers.admin_session import admin_session_payload
+from tests.helpers.admin_session import admin_session_payload, member_session_payload
 from tests.utils.database_helpers import bind_factories_to_session, create_tenant_with_timestamps
 
 
@@ -237,7 +237,7 @@ class AdminAccountEnv:
         with self._seeding(tenant_id) as (session, tenant):
             if session.scalars(select(User).filter_by(tenant_id=tenant_id, email=email)).first() is None:
                 UserFactory(tenant=tenant, email=email, role="admin")
-        self.client.authenticate_member(tenant_id, email, auth_method=auth_method)
+        self.client.state_session(member_session_payload(email, tenant_id, auth_method=auth_method))
 
     def authenticate_as_super_admin_checked_at(self, email: str, checked_at: float | None) -> None:
         """State the session a sign-in as *email* left, whose super-admin answer was cached at *checked_at*.

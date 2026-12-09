@@ -12,6 +12,7 @@ from src.admin.app import create_app
 app = create_app()
 from src.core.database.database_session import get_db_session
 from src.core.database.models import PricingOption, Product, Tenant
+from tests.factories import UserFactory
 from tests.helpers.admin_session import user_session
 from tests.integration.conftest import (
     add_required_setup_data,
@@ -109,27 +110,19 @@ def test_tenant(integration_db):
         session.commit()
 
 
+@pytest.fixture
+def tenant_admin(factory_session, test_tenant):
+    """An admin ``User`` row of the test tenant: the caller the page tests sign in as."""
+    return UserFactory(
+        tenant=factory_session.get(Tenant, "test_product_tenant"), email="test@example.com", role="admin"
+    )
+
+
 @pytest.mark.requires_db
-def test_add_product_json_encoding(client, test_tenant, integration_db):
+def test_add_product_json_encoding(client, test_tenant, tenant_admin, integration_db):
     """Test that product creation properly handles JSON fields without double encoding."""
 
-    # Set up user in database for tenant access
-    import uuid
-
-    from src.core.database.models import User
-
-    with get_db_session() as session:
-        user = User(
-            user_id=str(uuid.uuid4()),
-            email="test@example.com",
-            name="Test User",
-            tenant_id="test_product_tenant",
-            role="admin",
-            is_active=True,
-        )
-        session.add(user)
-        session.commit()
-        user_session(client, user)
+    user_session(client, tenant_admin)
 
     # Two countries, so the stored column has to be a JSON array of both.
     product_data = _valid_product_form(
@@ -181,26 +174,10 @@ def test_add_product_json_encoding(client, test_tenant, integration_db):
 
 
 @pytest.mark.requires_db
-def test_add_product_empty_json_fields(client, test_tenant, integration_db):
+def test_add_product_empty_json_fields(client, test_tenant, tenant_admin, integration_db):
     """Test product creation with empty JSON fields."""
 
-    # Set up user in database for tenant access
-    import uuid
-
-    from src.core.database.models import User
-
-    with get_db_session() as session:
-        user = User(
-            user_id=str(uuid.uuid4()),
-            email="test@example.com",
-            name="Test User",
-            tenant_id="test_product_tenant",
-            role="admin",
-            is_active=True,
-        )
-        session.add(user)
-        session.commit()
-        user_session(client, user)
+    user_session(client, tenant_admin)
 
     # Product data with empty JSON fields (no formats or countries selected)
     # The required fields only: no countries and no other optional JSON field is submitted.
@@ -255,29 +232,13 @@ def test_add_product_postgresql_validation(test_tenant):
 
 
 @pytest.mark.requires_db
-def test_list_products_json_parsing(client, test_tenant, integration_db):
+def test_list_products_json_parsing(client, test_tenant, tenant_admin, integration_db):
     """Test that list products endpoint properly handles JSON fields."""
-
-    # Set up user in database for tenant access
-    import uuid
-
-    from src.core.database.models import User
 
     # Use the test_tenant fixture's tenant_id consistently
     tenant_id = test_tenant.tenant_id
 
-    with get_db_session() as session:
-        user = User(
-            user_id=str(uuid.uuid4()),
-            email="test@example.com",
-            name="Test User",
-            tenant_id=tenant_id,
-            role="admin",
-            is_active=True,
-        )
-        session.add(user)
-        session.commit()
-        user_session(client, user)
+    user_session(client, tenant_admin)
 
     # Create a product with JSON fields using new pricing model
     with get_db_session() as session:

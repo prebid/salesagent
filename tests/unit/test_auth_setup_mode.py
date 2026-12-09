@@ -1,9 +1,8 @@
 """Tests for auth setup mode functionality.
 
-Auth setup mode allows test credentials to work per-tenant:
-- New tenants start with auth_setup_mode=True (test credentials work)
-- Admin configures SSO, tests it, then disables setup mode
-- Once disabled, only SSO works
+A tenant starts with ``auth_setup_mode=True`` while its admin configures SSO:
+- The admin configures SSO and tests it, then disables setup mode
+- Disabling setup mode needs a sign-in through that tenant's SSO
 """
 
 # --- Test Source-of-Truth Audit ---
