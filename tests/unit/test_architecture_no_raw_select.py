@@ -88,11 +88,8 @@ ALLOWLIST: dict[tuple[str, str], set[str]] = {
     ("src/admin/blueprints/creative_agents.py", "list_creative_agents"): {"CreativeAgent", "Tenant"},
     ("src/admin/blueprints/creative_agents.py", "test_creative_agent"): {"CreativeAgent"},
     ("src/admin/blueprints/gam.py", "configure_gam"): {"AdapterConfig", "CurrencyLimit", "Tenant"},
-    ("src/admin/blueprints/gam.py", "get_gam_custom_targeting_keys"): {"Tenant"},
-    ("src/admin/blueprints/gam.py", "get_gam_line_item_api"): {"GAMLineItem", "Tenant"},
     ("src/admin/blueprints/gam.py", "get_latest_sync_status"): {"SyncJob"},
     ("src/admin/blueprints/gam.py", "test_gam_connection"): {"AdapterConfig"},
-    ("src/admin/blueprints/gam.py", "view_gam_line_item"): {"GAMLineItem", "GAMOrder", "Tenant"},
     ("src/admin/blueprints/inventory.py", "analyze_ad_server_inventory"): {"Tenant"},
     # check_inventory_sync removed — its count and last sync come from GAMInventoryRepository
     ("src/admin/blueprints/inventory.py", "get_inventory_list"): {"GAMInventory"},
@@ -105,8 +102,7 @@ ALLOWLIST: dict[tuple[str, str], set[str]] = {
     ("src/admin/blueprints/inventory.py", "get_targeting_values"): {"GAMInventory", "Tenant"},
     ("src/admin/blueprints/inventory.py", "inventory_browser"): {"Tenant"},
     ("src/admin/blueprints/inventory.py", "orders_browser"): {"GAMOrder", "Tenant"},
-    ("src/admin/blueprints/inventory.py", "sync_inventory"): {"AdapterConfig", "Tenant"},
-    ("src/admin/blueprints/inventory.py", "sync_orders"): {"Tenant"},
+    ("src/admin/blueprints/inventory.py", "sync_inventory"): {"Tenant"},
     ("src/admin/blueprints/inventory.py", "targeting_browser"): {"Tenant"},
     ("src/admin/blueprints/inventory_profiles.py", "add_inventory_profile"): {"InventoryProfile", "PropertyTag"},
     ("src/admin/blueprints/inventory_profiles.py", "edit_inventory_profile"): {"PropertyTag"},
@@ -230,8 +226,8 @@ ALLOWLIST: dict[tuple[str, str], set[str]] = {
     # fixed — both went through TenantManagementConfigRepository when the operator API key
     # stopped being stored in plaintext (salesagent-3cs7o.18)
     ("src/admin/sync_api.py", "list_tenants"): {"AdapterConfig", "SyncJob", "Tenant"},
-    ("src/admin/sync_api.py", "sync_tenant_orders"): {"AdapterConfig", "Tenant"},
-    ("src/admin/sync_api.py", "trigger_sync"): {"AdapterConfig", "SyncJob", "Tenant"},
+    ("src/admin/sync_api.py", "sync_tenant_orders"): {"Tenant"},
+    ("src/admin/sync_api.py", "trigger_sync"): {"SyncJob", "Tenant"},
     # get_tenant, update_tenant and delete_tenant removed — the tenant comes through
     # TenantLookupRepository.find_by_id and its adapter through AdapterConfigRepository.find_by_tenant
     # is_super_admin and require_tenant_access fixed — the super-admin rows go through
@@ -296,7 +292,6 @@ ALLOWLIST: dict[tuple[str, str], set[str]] = {
     ("src/services/dynamic_pricing_service.py", "_calculate_product_pricing"): {"FormatPerformanceMetrics"},
     ("src/services/dynamic_products.py", "archive_expired_variants"): {"Product"},
     ("src/services/format_metrics_service.py", "_process_and_store_metrics"): {"FormatPerformanceMetrics"},
-    ("src/services/format_metrics_service.py", "aggregate_all_tenants"): {"Tenant"},
     # _update_adapter_config_targeting_keys, _write_inventory_batch, _write_custom_targeting_keys and
     # _upsert_inventory_item deleted — the background sync writes through GAMInventoryRepository.upsert.
     # get_ad_unit_tree and get_all_targeting_data deleted: #2571 dropped the endpoints that called them.
@@ -318,7 +313,6 @@ ALLOWLIST: dict[tuple[str, str], set[str]] = {
     ("src/services/gcp_service_account_service.py", "delete_service_account"): {"AdapterConfig"},
     ("src/services/gcp_service_account_service.py", "get_service_account_email"): {"AdapterConfig"},
     ("src/services/media_buy_status_scheduler.py", "_are_creatives_approved"): {"Creative", "CreativeAssignment"},
-    ("src/services/order_approval_service.py", "_mark_approval_complete"): {"SyncJob"},
     # _run_approval_thread removed — uses AdapterConfigRepository (salesagent-zj9)
     # _send_approval_webhook removed — auth lookup moved to _build_approval_webhook_headers
     # which routes through PushNotificationConfigRepository (C901 ratchet fix)

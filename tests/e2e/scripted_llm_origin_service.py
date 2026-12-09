@@ -43,6 +43,8 @@ A script entry per question is one of:
 * ``{"output": {...}}`` -- answer with a ``final_result`` call carrying exactly these
   arguments, which the agent then validates against its own output model;
 * ``{"fail_status": 503}`` -- answer with that HTTP status in the API's error shape;
+* ``{"delay_seconds": 31, "output": {...}}`` -- wait that long, then answer as the entry
+  otherwise says, as a provider too slow for its caller's timeout does;
 * ``{"drop_connection": true}`` -- close the connection without answering, as an
   unreachable or crashing provider endpoint does;
 * ``{"undecodable_body": true}`` -- answer 200 with a body labelled ``Content-Encoding: gzip``
@@ -66,6 +68,7 @@ import json
 import re
 import socket
 import threading
+import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from typing import NamedTuple
@@ -297,6 +300,8 @@ class _ScriptedLlmHandler(JsonRequestHandler):
             )
             self._write_json(400, shape.error(400, message))
             return
+        if "delay_seconds" in entry:
+            time.sleep(float(entry["delay_seconds"]))
         if entry.get("drop_connection"):
             # No status line at all: the client's read ends with the connection.
             self.close_connection = True

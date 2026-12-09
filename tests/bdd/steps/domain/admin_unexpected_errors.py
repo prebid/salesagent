@@ -134,6 +134,14 @@ def given_ai_provider_answers_with_status(ctx: dict, status: int) -> None:
     ctx["admin_ai_api_key"] = _env(ctx).script_ai_connection_test({"fail_status": status})
 
 
+@given("the AI provider answers the connection test only after the test stops waiting")
+def given_ai_provider_answers_too_late(ctx: dict) -> None:
+    from src.admin.blueprints.settings import AI_CONNECTION_TEST_TIMEOUT_SECONDS
+
+    entry = {"delay_seconds": AI_CONNECTION_TEST_TIMEOUT_SECONDS + 1, "output": {"word": "late"}}
+    ctx["admin_ai_api_key"] = _env(ctx).script_ai_connection_test(entry)
+
+
 @when("the settings page tests the AI connection with that key")
 def when_test_ai_connection_with_scripted_key(ctx: dict) -> None:
     body = {"provider": "gemini", "api_key": ctx["admin_ai_api_key"]}
@@ -188,13 +196,6 @@ def then_sync_job_recorded_failed(ctx: dict) -> None:
     assert job.get("error") == answer["error"], f"The job stores {job.get('error')!r}, not {answer['error']!r}"
 
 
-@given("another tenant of this seller, onboarded to Google Ad Manager with a service account whose key it never stored")
-def given_another_gam_tenant_without_service_account_key(ctx: dict) -> None:
-    env = _env(ctx)
-    ctx["admin_other_tenant_id"] = env.seed_tenant()
-    env.onboard_gam(tenant_id=ctx["admin_other_tenant_id"], gam_auth_method="service_account")
-
-
 @given("that tenant's inventory sync has been running for two hours with no progress")
 def given_other_tenant_sync_stale(ctx: dict) -> None:
     tenant_id = _other_tenant_id(ctx)
@@ -221,13 +222,16 @@ def then_running_sync_recorded_failed(ctx: dict, error: str) -> None:
     )
 
 
-@then(parsers.parse('the sync API reports the started sync as failed with "{error}"'))
-def then_started_sync_recorded_failed(ctx: dict, error: str) -> None:
+@then("the sync API reports the started sync as failed with a reference")
+def then_started_sync_recorded_failed(ctx: dict) -> None:
     sync_id = _require_admin_page(ctx).get_json()["sync_id"]
     assert sync_id != ctx["admin_running_sync_id"], f"The answer names the stale sync {sync_id!r}, not a new one"
     job = _env(ctx).wait_for_sync_to_finish(sync_id)
-    assert (job["status"], job.get("error")) == ("failed", error), (
-        f"Expected the started sync failed with {error!r}, got {job['status']!r} with {job.get('error')!r}"
+    assert job["status"] == "failed", f"Expected the started sync failed, got {job['status']!r}"
+    error = job.get("error")
+    context = f"Inventory sync {sync_id} failed"
+    assert isinstance(error, str) and logged_failure_pattern(context).fullmatch(error), (
+        f"Expected {context!r} with a reference, got {error!r}"
     )
 
 
@@ -244,9 +248,13 @@ def then_json_error_is_unexpected_error(ctx: dict) -> None:
 # ── The audit row of a failed action, as the activity feed shows it ─────────
 
 
-def _failed_create_account_activities(ctx: dict) -> list[dict]:
+def _assert_failed_activity(ctx: dict, action: str, message: str) -> None:
     activities = _require_admin_page(ctx).get_json()["activities"]
-    return [a for a in activities if a["operation"].endswith("create_account") and not a["success"]]
+    failed = [a for a in activities if a["operation"].endswith(action) and not a["success"]]
+    assert len(failed) == 1, f"Expected one failed {action} activity, got {failed!r}"
+    assert failed[0]["full_details"].get("error_details") == message, (
+        f"Expected the audit row to record {message!r}, got {failed[0]['full_details']!r}"
+    )
 
 
 @when("the operator reads the tenant's recent activity")
@@ -258,11 +266,21 @@ def when_read_recent_activity(ctx: dict) -> None:
 def then_feed_shows_failed_action(ctx: dict) -> None:
     from src.admin.utils.audit_decorator import _RAISED_MESSAGE
 
-    failed = _failed_create_account_activities(ctx)
-    assert len(failed) == 1, f"Expected one failed create_account activity, got {failed!r}"
-    assert failed[0]["full_details"].get("error_details") == _RAISED_MESSAGE, (
-        f"Expected the audit row's fixed text {_RAISED_MESSAGE!r}, got {failed[0]['full_details']!r}"
-    )
+    _assert_failed_activity(ctx, "create_account", _RAISED_MESSAGE)
+
+
+@when(parsers.parse('the settings page detects this tenant\'s GAM network with the refresh token "{token}"'))
+def when_detect_own_gam_network(ctx: dict, token: str) -> None:
+    env = _env(ctx)
+    ctx["admin_page"] = env.detect_gam_network(env.tenant_id, token)
+
+
+@then(parsers.parse('the activity feed shows the "{action}" action as failed with the "{refusal}" refusal\'s message'))
+def then_feed_shows_refusal_message(ctx: dict, action: str, refusal: str) -> None:
+    from tests.helpers.operator_refusals import operator_refusal_classes
+
+    message = operator_refusal_classes()[refusal].MESSAGE
+    _assert_failed_activity(ctx, action, message)
 
 
 @then("the activity feed does not carry the database fault's text")
