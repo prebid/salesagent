@@ -7204,6 +7204,12 @@ ENV_ROUTES: list[EnvRoute] = [
         env_builder=_env("tests.harness._base.BareIntegrationEnv"),
     ),
     EnvRoute(
+        tag="uc002-broadstreet-booking",
+        when=_uc("UC-002", lambda m: any(t.startswith("T-UC-002-local-creative-kind-broadstreet-") for t in m)),
+        env_builder=_env("tests.harness.task_review.TaskReviewEnv"),
+        seed=_seed_media_buy_chain_create_dispatch,
+    ),
+    EnvRoute(
         tag="uc002-registered-connection",
         when=_uc("UC-002", lambda markers: "registered-connection" in markers),
         env_builder=_env("tests.harness.media_buy_create.ObservedCampaignCreateEnv"),

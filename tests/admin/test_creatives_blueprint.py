@@ -19,6 +19,7 @@ from src.core.tools.media_buy_create import CreativePushFailure
 from tests.factories import stamp_format_identity
 from tests.factories.principal import plaintext_token_for
 from tests.helpers.media_buy_approval import (
+    SeededBuy,
     login_as,
     seed_pending_buy,
     uploadable_creative,
@@ -302,9 +303,12 @@ def _seed_buy_held_on_one_creative(*, starts_in_days: int) -> _HeldBuy:
     the buy's own package, as every production writer assigns one: the approval reads each
     assigned creative for the package it is assigned to.
     """
+    return _assign_pending_creative(seed_pending_buy(starts_in_days=starts_in_days, status="pending_creatives"))
+
+
+def _assign_pending_creative(buy: SeededBuy) -> _HeldBuy:
     from tests.factories import CreativeAssignmentFactory, CreativeFactory
 
-    buy = seed_pending_buy(starts_in_days=starts_in_days, status="pending_creatives")
     creative = uploadable_creative(
         CreativeFactory,
         tenant=buy.tenant,
@@ -535,38 +539,50 @@ class TestCreativeApprovalUnblocksMediaBuy:
             subject="approving the last pending creative",
         )
 
-    def test_approval_after_the_flight_end_completes_the_buy(self, client, factory_session):
-        """A buy whose creatives are approved AFTER its flight window closed is completed.
+    @pytest.mark.parametrize(
+        ("booked_during_flight", "expected_status"),
+        [(True, "completed"), (False, "failed")],
+        ids=["existing-order", "no-order"],
+    )
+    def test_approval_after_the_flight_end(self, client, factory_session, booked_during_flight, expected_status):
+        """A late creative approval completes a previously booked flight. A new expired order is refused."""
+        from freezegun import freeze_time
 
-        This is the case the route-local copy got wrong. It asked only "is now inside
-        the window", and answered ``scheduled`` when it was not — so a campaign that had
-        already finished was stamped as one that has not started yet, in the column the
-        wire projection reads. A buyer polling get_media_buys would be told their
-        finished campaign was waiting to start.
-
-        The shared rule checks the END of the window first, because a buy past its end
-        is completed whatever else is true of it. Driven through the real approval route
-        rather than by calling the rule, so it grades the route's adoption of it.
-        """
         from src.core.database.repositories import MediaBuyRepository
+        from src.core.tools.media_buy_create import ApprovalOutcome, execute_approved_media_buy
 
-        # A window that opened 60 days ago and closed 30 days ago.
-        seeded = _seed_buy_held_on_one_creative(starts_in_days=-60)
+        buy = seed_pending_buy(starts_in_days=-60)
+        repo = MediaBuyRepository(factory_session, buy.tenant_id)
+        if booked_during_flight:
+            # Exercise the actual booking and ID persistence while this order can still serve.
+            with freeze_time(buy.media_buy.start_time, real_asyncio=True, tick=True):
+                booked = execute_approved_media_buy(buy.media_buy_id, buy.tenant_id)
+            assert booked.outcome == ApprovalOutcome.EXECUTED, booked.error
+        seeded = _assign_pending_creative(buy)
+        held = execute_approved_media_buy(buy.media_buy_id, buy.tenant_id)
+        assert held.outcome == ApprovalOutcome.HELD_PENDING_CREATIVES
+
+        factory_session.expire_all()
+        (package,) = repo.get_packages(buy.media_buy_id)
+        order_before = package.package_config.get("platform_order_id")
+        confirmed_before = repo.get_by_id(buy.media_buy_id).confirmed_at
+        assert bool(order_before) == booked_during_flight
+        assert (confirmed_before is not None) == booked_during_flight
+
         login_as(client, tenant_id=seeded.tenant_id)
-
         response = client.post(
             f"/tenant/{seeded.tenant_id}/creatives/review/{seeded.creative.creative_id}/approve",
-            content_type="application/json",
             json={"approved_by": "test@example.com"},
         )
-
         assert response.status_code == 200, response.data
+        assert response.get_json()["status"] == "approved"
+
         factory_session.expire_all()
-        after = MediaBuyRepository(factory_session, seeded.tenant_id).get_by_id(seeded.media_buy_id)
-        assert after.status == "completed", (
-            f"a buy approved after its flight window closed must be 'completed', got {after.status!r} "
-            f"— 'scheduled' here would report a finished campaign as one that has not started"
-        )
+        after = repo.get_by_id(buy.media_buy_id)
+        assert after.status == expected_status
+        assert after.confirmed_at == confirmed_before
+        (package_after,) = repo.get_packages(buy.media_buy_id)
+        assert package_after.package_config.get("platform_order_id") == order_before
 
 
 class TestCreativeRejection:

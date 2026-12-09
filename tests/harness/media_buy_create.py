@@ -792,45 +792,6 @@ class MediaBuyCreateEnv(
         self._write_adapter_config(adapter_type)
         self.mock["adapter"].side_effect = get_adapter
 
-    def sell_through_broadstreet(self, product: Any, *, advertiser_id: str, zone_id: str, mode: str) -> None:
-        """A non-sandbox buyer, a Broadstreet product and an owned vendor receiver."""
-        from src.core.database.repositories.adapter_config import AdapterConfigRepository
-        from tests.e2e import _webhook_capture
-        from tests.factories import AdapterConfigFactory
-        from tests.helpers.peer_creative_agent import local_capture_origin, local_capture_requests, refuse_public_host
-        from tests.helpers.tls_material import trust_test_ca
-
-        key = f"broadstreet-{uuid.uuid4().hex}"
-        if self.is_e2e:
-            origin = _webhook_capture.CAPTURE_DELIVERY_ORIGIN
-            self.broadstreet_receipts = lambda: _webhook_capture.captures(key)["received"]
-        else:
-            refuse_public_host(self._guard, "api.broadstreetads.com", "use the scenario's Broadstreet receiver")
-            trust_test_ca(self._guard)
-            self.set_egress_hatches(private=True)
-            origin = local_capture_origin()
-            self.broadstreet_receipts = lambda: local_capture_requests(key)
-
-        tenant, principal = self.setup_default_data()
-        account = self.setup_default_account()
-        account.sandbox = False
-        principal.platform_mappings = {"broadstreet": {"advertiser_id": advertiser_id}}
-        account.platform_mappings = principal.platform_mappings.copy()
-        tenant.ad_server = "broadstreet"
-        config = AdapterConfigRepository(self.get_session(), self.tenant_id).find_by_tenant()
-        if config is None:
-            config = AdapterConfigFactory(tenant=tenant, adapter_type="broadstreet")
-        config.adapter_type = "broadstreet"
-        config.config_json = {"network_id": "456", "api_key": "test-token", "base_url": f"{origin}/broadstreet/{key}"}
-        # Existing persisted BroadstreetImplementationConfig, including its explicit booking policy.
-        product.implementation_config = {
-            "targeted_zone_ids": [zone_id],
-            "automation_mode": mode,
-            "allow_html_creatives": True,
-        }
-        self._commit_factory_data()
-        self.sell_through_tenant_adapter()
-
     def get_currency_limit(self, currency: str) -> Any:
         """The tenant's ``CurrencyLimit`` row for ``currency``. Raises when there is none.
 
@@ -975,6 +936,44 @@ class RealMediaBuyCreateEnv(MediaBuyCreateEnv):
     """Reuse row setup and dispatch without replacing production collaborators."""
 
     EXTERNAL_PATCHES: dict[str, str] = {}
+
+    def sell_through_broadstreet(self, product: Any, *, advertiser_id: str, zone_id: str, mode: str) -> None:
+        """A non-sandbox buyer, a Broadstreet product and an owned vendor receiver."""
+        from src.core.database.repositories.adapter_config import AdapterConfigRepository
+        from tests.e2e import _webhook_capture
+        from tests.factories import AdapterConfigFactory
+        from tests.helpers.peer_creative_agent import local_capture_origin, local_capture_requests, refuse_public_host
+        from tests.helpers.tls_material import trust_test_ca
+
+        key = f"broadstreet-{uuid.uuid4().hex}"
+        if self.is_e2e:
+            origin = _webhook_capture.CAPTURE_DELIVERY_ORIGIN
+            self.broadstreet_receipts = lambda: _webhook_capture.captures(key)["received"]
+        else:
+            refuse_public_host(self._guard, "api.broadstreetads.com", "use the scenario's Broadstreet receiver")
+            trust_test_ca(self._guard)
+            self.set_egress_hatches(private=True)
+            origin = local_capture_origin()
+            self.broadstreet_receipts = lambda: local_capture_requests(key)
+
+        tenant, principal = self.setup_default_data()
+        account = self.setup_default_account()
+        account.sandbox = False
+        principal.platform_mappings = {"broadstreet": {"advertiser_id": advertiser_id}}
+        account.platform_mappings = principal.platform_mappings.copy()
+        tenant.ad_server = "broadstreet"
+        config = AdapterConfigRepository(self.get_session(), self.tenant_id).find_by_tenant()
+        if config is None:
+            config = AdapterConfigFactory(tenant=tenant, adapter_type="broadstreet")
+        config.adapter_type = "broadstreet"
+        config.config_json = {"network_id": "456", "api_key": "test-token", "base_url": f"{origin}/broadstreet/{key}"}
+        # Existing persisted BroadstreetImplementationConfig, including its explicit booking policy.
+        product.implementation_config = {
+            "targeted_zone_ids": [zone_id],
+            "automation_mode": mode,
+            "allow_html_creatives": True,
+        }
+        self._commit_factory_data()
 
     def _configure_mocks(self) -> None:
         """All collaborators remain real in this environment."""

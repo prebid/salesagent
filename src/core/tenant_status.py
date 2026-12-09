@@ -29,7 +29,7 @@ def connection_configuration(row: AdapterConfig | None) -> tuple[type[AdServerAd
         readiness = adapter.connection_readiness(config)
     except AdCPConfigurationError:
         return None, ["Ad server is not registered or its stored connection configuration is invalid"]
-    return adapter, [field.replace("_", " ") for field in readiness.missing_fields]
+    return adapter, list(readiness.missing_fields)
 
 
 def is_tenant_ad_server_configured(tenant_id: str) -> bool:
@@ -63,7 +63,7 @@ def get_tenant_status(tenant_id: str) -> dict:
             adapter, missing = connection_configuration(row)
             status["has_adapter"] = bool(row and row.adapter_type)
             status["adapter_type"] = adapter.key if adapter else row.adapter_type if row else None
-            missing_config.extend(missing)
+            missing_config.extend(field.replace("_", " ") for field in missing)
             status["is_configured"] = not missing_config
     except Exception:
         logger.exception("Error getting tenant status for %s", tenant_id)

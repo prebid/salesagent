@@ -8,11 +8,14 @@ two workers' sequence counters would hand out the same key.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 
 import factory
 from factory import LazyAttribute, LazyFunction, SubFactory
 
-from src.core.database.models import Context, WorkflowStep
+from src.core.database.models import Account, Context, WorkflowStep
+from src.core.database.repositories.uow import WorkflowUoW
+from src.core.database.repositories.workflow import ACCOUNT_SCOPE_ACTION
 from tests.factories.mint import mint_id
 from tests.factories.principal import PrincipalFactory
 
@@ -60,3 +63,14 @@ class WorkflowStepFactory(factory.alchemy.SQLAlchemyModelFactory):
     created_at = LazyFunction(lambda: datetime.now(UTC))
     completed_at = None
     comments = LazyFunction(list)
+
+    @classmethod
+    def for_account(cls, account: Account, *, context: Context, **fields: Any) -> WorkflowStep:
+        """Create a buyer task with the same persisted account ownership as a live tool call."""
+        step = cls(context=context, **fields)
+        with WorkflowUoW(account.tenant_id) as uow:
+            assert uow.workflows is not None
+            uow.workflows.add_mapping(
+                step_id=step.step_id, object_type="account", object_id=account.account_id, action=ACCOUNT_SCOPE_ACTION
+            )
+        return step

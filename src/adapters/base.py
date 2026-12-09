@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -697,34 +697,28 @@ class AdServerAdapter[ProductConfigT: ProductConfig](ABC):
             One problem per violation. Empty list means validation passed.
         """
         self._validate_package_targeting(packages)
-        problems: list[ErrorProblem] = []
-        supported = self.get_supported_pricing_models()
+        index_of = {package.package_id: index for index, package in enumerate(packages)}
+        return self.pricing_problems(
+            (index_of.get(package_id, 0), package_id, pricing.get("pricing_model", ""))
+            for package_id, pricing in (package_pricing_info or {}).items()
+        )
 
-        if package_pricing_info:
-            # Position, not just id: package_field_path builds an INDEXED pointer
-            # (packages[0].x), which is the shape the pinned contract grades and the
-            # only one that says WHICH package on a multi-package request.
-            index_of = {pkg.package_id: i for i, pkg in enumerate(packages)}
-            for pkg_id, pricing in package_pricing_info.items():
-                pricing_model = pricing.get("pricing_model", "")
-                if pricing_model and pricing_model.lower() not in supported:
-                    problems.append(
-                        ErrorProblem(
-                            code=ErrorCode.UNSUPPORTED_FEATURE,
-                            subject_type="package",
-                            # The old message discarded this, so a buyer with three
-                            # packages could not tell which one was refused.
-                            subject_id=pkg_id,
-                            field=package_field_path("pricing_option_id", index_of.get(pkg_id, 0)),
-                            rejected_value=pricing_model,
-                            # An ARRAY, which is the pin's canonical accepted_values
-                            # (core/error.json details description). It was a joined
-                            # string, which a machine has to split on ", ".
-                            accepted_values=sorted(m.upper() for m in supported),
-                        )
-                    )
-
-        return problems
+    @classmethod
+    def pricing_problems(cls, packages: Iterable[tuple[int, str, str]]) -> list[ErrorProblem]:
+        """Classify selected prices before either booking or submission for seller review."""
+        supported = cls.get_supported_pricing_models()
+        return [
+            ErrorProblem(
+                code=ErrorCode.UNSUPPORTED_FEATURE,
+                subject_type="package",
+                subject_id=package_id,
+                field=package_field_path("pricing_option_id", index),
+                rejected_value=model,
+                accepted_values=sorted(value.upper() for value in supported),
+            )
+            for index, package_id, model in packages
+            if model and model.lower() not in supported
+        ]
 
     def create_media_buy(
         self,

@@ -3394,16 +3394,14 @@ _TERMINAL_FAILURE_REFUSAL = ("BUDGET_TOO_LOW", "packages[0].budget")
 
 
 def _name_account(ctx: dict, *, sandbox: bool) -> None:
-    """Seed an account with the given sandbox flag and make it the one the update names.
-
-    ``_seed_account_for_principal`` seeds the row and the caller's access to it; the
-    reference is then written in the dict spelling the update bag uses, into the bag when
-    one exists and into ``ctx["account_ref"]`` for a bag built later.
-    """
-    from tests.bdd.steps.generic.given_auth import _seed_account_for_principal
-
-    _seed_account_for_principal(ctx, sandbox=sandbox)
-    ref = {"account_id": ctx["account_ref"].account_id}
+    """Name the Background buy's persisted owner and configure its sandbox mode."""
+    env = ctx["env"]
+    owner = env.setup_default_account()
+    assert owner.account_id == _existing_media_buy(ctx).account_id
+    owner.sandbox = sandbox
+    env._commit_factory_data()
+    ctx["selected_account_id"] = owner.account_id
+    ref = {"account_id": owner.account_id}
     ctx["account_ref"] = ref
     if "update_kwargs" in ctx:
         ctx["update_kwargs"]["account"] = ref
@@ -3411,13 +3409,7 @@ def _name_account(ctx: dict, *, sandbox: bool) -> None:
 
 @given(parsers.parse("the account that owns the existing media buy is {account_context}"))
 def given_owning_account_mode(ctx: dict, account_context: str) -> None:
-    """Set the mode on the stored buy's actual account, which the update will name."""
-    env = ctx["env"]
-    owner = env.setup_default_account()
-    assert owner.account_id == _existing_media_buy(ctx).account_id
-    owner.sandbox = _ACCOUNT_CONTEXTS[account_context]
-    env._commit_factory_data()
-    ctx["account_ref"] = {"account_id": owner.account_id}
+    _name_account(ctx, sandbox=_ACCOUNT_CONTEXTS[account_context])
 
 
 @given("the request's account reference resolves to a sandbox account")

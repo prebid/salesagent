@@ -21,7 +21,7 @@ from pytest_bdd import given, parsers, then, when
 
 from src.core.format_resolver import registry_projects
 from src.core.schemas import FormatId
-from tests.bdd.steps._outcome_helpers import assert_refusal_problems
+from tests.bdd.steps._outcome_helpers import assert_refusal_problems, wire_field
 from tests.bdd.steps.generic._creative_seeding import store_creative, store_package_creative
 from tests.bdd.steps.generic._table import comma_list
 from tests.bdd.steps.generic._table import rows as table_rows
@@ -386,16 +386,16 @@ def given_broadstreet_product(ctx: dict, zone: str, advertiser: str, mode: str =
 
 @when("the operator approves the pending Broadstreet buy")
 def when_approve_broadstreet_buy(ctx: dict) -> None:
-    env = ctx["env"]
-    (buy,) = env.media_buys_awaiting_approval()
-    ctx["operator_approval"] = env.admin_request(
-        env.tenant_id, "POST", f"media-buy/{buy.media_buy_id}/approve", data={"action": "approve"}
-    )
+    task_id = wire_field(ctx, "task_id")
+    assert isinstance(task_id, str) and task_id
+    ctx["operator_approval"] = ctx["env"].approve_task_by_id(task_id)
 
 
 @then("the operator's approval releases the Broadstreet buy")
 def then_broadstreet_buy_released(ctx: dict) -> None:
-    assert ctx["operator_approval"].status_code in (200, 302)
+    response = ctx["operator_approval"]
+    assert response.status_code == 200, response.data
+    assert response.get_json()["success"] is True
     assert ctx["env"].media_buys_awaiting_approval() == []
 
 

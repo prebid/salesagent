@@ -60,6 +60,7 @@ from src.core.exceptions import (
     AdCPTermsRejectedError,
     AdCPValidationError,
     adcp_error_for,
+    problems_refusal,
 )
 from src.core.helpers import enum_value
 from src.core.helpers.brand_key import brand_key_parts
@@ -3192,6 +3193,12 @@ async def _create_media_buy_impl(
             minted_package_ids = [
                 f"pkg_{pkg.product_id}_{secrets.token_hex(4)}_{idx + 1}" for idx, pkg in enumerate(req.packages)
             ]
+            pricing_problems = adapter_class.pricing_problems(
+                (index, minted_package_ids[index], terms["pricing_model"])
+                for index, terms in package_pricing_info_by_index.items()
+            )
+            if pricing_problems:
+                raise problems_refusal(pricing_problems)
             # PRE-VALIDATE: same creative validation the auto path runs, BEFORE any
             # media-buy state is persisted. Missing creative_ids, format-vs-product
             # mismatches, terminal states, and malformed reference creatives fail

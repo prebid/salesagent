@@ -4,7 +4,7 @@ salesagent-mp53.3 (#1291) — the SIGNING half of the RFC 9421 instrument, and t
 ``test_jwks_publication_e2e`` (E2E-0, salesagent-mp53.7) deliberately does not cover.
 
 **PROVES.** A real outbound delivery — fired by driving ``create_media_buy`` over A2A
-against the live stack, delivered asynchronously by the production webhook sender to a
+against the live stack and approving its submitted task, delivered asynchronously by the production webhook sender to a
 real HTTPS receiver on a real socket — the compose ``webhook-capture`` origin behind the
 shared TLS front, whose address production's UNPATCHED SSRF gate accepts on its own
 terms — carries an RFC 9421 signature that verifies, and
@@ -72,6 +72,7 @@ import pytest
 
 from tests.e2e._signing_e2e import (
     a2a_data_part,
+    approve_submitted_buy_via_admin,
     assert_a2a_task_did_not_fail,
     ca_verified_ssl_context,
     declaring_tenant_provisioner,
@@ -146,6 +147,7 @@ def signing_capable_tenant(live_server):
         slug=_SLUG,
         declarations_from_tenant=signing_declarations(_DECLARED_OPERATION),
         buyer_access_token=_BUYER_TOKEN,
+        human_review_required=True,
     ) as provision:
         yield provision
 
@@ -194,7 +196,7 @@ def _adcp_payload(a2a_response: dict[str, Any]) -> dict[str, Any]:
     return a2a_data_part(a2a_response) or {}
 
 
-async def _fire_one_delivery(client: httpx.AsyncClient, callback_url: str) -> None:
+async def _approve_and_capture(client: httpx.AsyncClient, tenant: Any, key: str) -> list[CapturedWebhook]:
     """Drive a real ``create_media_buy`` over A2A so production posts a webhook back.
 
     The registration rides in the AdCP request's own ``push_notification_config``, the
@@ -207,6 +209,8 @@ async def _fire_one_delivery(client: httpx.AsyncClient, callback_url: str) -> No
     here would route the delivery down the legacy Bearer or HMAC arm instead — a green
     that would grade the wrong arm.
     """
+    from tests.harness.client import _artifact_data_from_json
+
     product_id, pricing_option_id = await _discover_product_and_pricing(client)
     start_time, end_time = get_test_date_range(days_from_now=1, duration_days=30)
     parameters = build_adcp_media_buy_request(
@@ -227,11 +231,30 @@ async def _fire_one_delivery(client: httpx.AsyncClient, callback_url: str) -> No
     # ``core/mcp-webhook-payload.json`` /required, which the one envelope builder reads),
     # so the hand-rolled dict never reached a delivery to grade. ``payload()`` still omits
     # ``authentication``, which is what selects the RFC 9421 arm this module is about.
-    parameters["push_notification_config"] = PushNotificationConfigRequestFactory.payload(url=callback_url)
+    registration = PushNotificationConfigRequestFactory.payload(url=delivery_url(key))
+    parameters["push_notification_config"] = registration
     result = await post_a2a(
         client, _a2a_send_message("create_media_buy", parameters), leg="create_media_buy", token=_BUYER_TOKEN
     )
     assert_a2a_task_did_not_fail(result, leg="create_media_buy")
+    status = result["result"]["task"]["status"]
+    assert status["state"] == "TASK_STATE_SUBMITTED", status
+    submitted = _artifact_data_from_json(status["message"])
+    assert submitted["status"] == "submitted", submitted
+    task_id = submitted["task_id"]
+    assert not captured_deliveries(key), "submitted buy emitted a callback before the seller acted"
+
+    approve_submitted_buy_via_admin(str(client.base_url).rstrip("/"), tenant=tenant, task_id=task_id)
+    deliveries = _await_deliveries(key)
+    assert deliveries, f"no completion callback for approved task {task_id}"
+    for delivery in deliveries:
+        payload = delivery.payload
+        assert (payload["task_id"], payload["status"], payload["operation_id"]) == (
+            task_id,
+            "completed",
+            registration["operation_id"],
+        ), payload
+    return deliveries
 
 
 async def _discover_product_and_pricing(client: httpx.AsyncClient) -> tuple[str, str]:
@@ -344,18 +367,8 @@ async def test_an_outbound_webhook_is_signed_and_verifies_against_the_published_
         )
 
         miss_key = f"{_SLUG}-unsigned-{uuid.uuid4().hex}"
-        miss_callback_url = delivery_url(miss_key)
-        await _fire_one_delivery(client, miss_callback_url)
-        unsigned = _await_deliveries(miss_key)
+        unsigned = await _approve_and_capture(client, tenant, miss_key)
 
-    # Two assertions, never one. "No webhook arrived" and "an unsigned webhook arrived"
-    # are different defects, and collapsing them is how a delivery path that silently
-    # stopped firing reads as a signing result.
-    assert unsigned, (
-        f"no webhook reached the receiver at {miss_callback_url!r} within {_DELIVERY_TIMEOUT_SECONDS}s — "
-        "with none there is nothing to grade, and the phase-B assertions below would be vacuous for a "
-        "reason that has nothing to do with signing"
-    )
     assert "signature" not in unsigned[0].headers, (
         "a tenant with no provisioned key must deliver the webhook UNSIGNED: a Signature header here "
         "is one no counterparty can verify against anything we publish. Headers: "
@@ -386,15 +399,9 @@ async def test_an_outbound_webhook_is_signed_and_verifies_against_the_published_
         jwks, published_kid = await _walk_discovery_to_jwks(client, after, declared_identity)
 
         signed_key = f"{_SLUG}-signed-{uuid.uuid4().hex}"
-        signed_callback_url = delivery_url(signed_key)
-        await _fire_one_delivery(client, signed_callback_url)
-        signed = _await_deliveries(signed_key)
+        signed = await _approve_and_capture(client, tenant, signed_key)
 
     # (a) it arrived at all.
-    assert signed, (
-        f"no webhook reached the receiver at {signed_callback_url!r} within {_DELIVERY_TIMEOUT_SECONDS}s "
-        "after the key was provisioned — a missing delivery is a delivery defect, not a signing result"
-    )
     delivery = signed[0]
 
     # (b) the three headers a receiver needs, all present. Every delivery is checked, not

@@ -161,6 +161,7 @@ class SetupTask:
         is_complete: bool,
         action_url: str | None = None,
         details: str | None = None,
+        field: str | None = None,
     ):
         self.key = key
         self.name = name
@@ -168,6 +169,7 @@ class SetupTask:
         self.is_complete = is_complete
         self.action_url = action_url
         self.details = details
+        self.field = field
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for JSON serialization."""
@@ -178,6 +180,7 @@ class SetupTask:
             "is_complete": self.is_complete,
             "action_url": self.action_url,
             "details": self.details,
+            **({"field": self.field} if self.field else {}),
         }
 
 
@@ -635,7 +638,7 @@ class SetupChecklistService:
         config_details = (
             f"{adapter_name} configured - Test connection to verify"
             if ad_server_fully_configured
-            else "; ".join(missing)
+            else "; ".join(missing).replace("_", " ")
         )
 
         tasks.append(
@@ -646,6 +649,7 @@ class SetupChecklistService:
                 is_complete=ad_server_fully_configured,
                 action_url=f"/tenant/{self.tenant_id}/settings#adserver",
                 details=config_details,
+                field=missing[0] if adapter and missing else None,
             )
         )
 
@@ -1085,7 +1089,7 @@ def validate_setup_complete(tenant_id: str, *, sandbox: bool = False) -> None:
     if incomplete:
         # ``key``, not ``name``: ``name`` is admin-UI display text -- two of the critical tasks
         # carry a "⚠️" prefix, and ``inventory_synced`` has three names for the one key.
-        _refuse_incomplete([t["key"] for t in incomplete])
+        _refuse_incomplete([t["key"] for t in incomplete], field=incomplete[0].get("field"))
 
 
 def require_advertising_policy(tenant_id: str, policy: AdvertisingPolicy | None, seller_ai: SellerAIConfig) -> None:
@@ -1106,11 +1110,11 @@ def require_advertising_policy(tenant_id: str, policy: AdvertisingPolicy | None,
         _refuse_incomplete([ADVERTISING_POLICY_TASK])
 
 
-def _refuse_incomplete(missing_tasks: list[str]) -> NoReturn:
+def _refuse_incomplete(missing_tasks: list[str], *, field: str | None = None) -> NoReturn:
     """The refusal for incomplete critical setup tasks, named by ``key``.
 
     No ``setup_checklist_url``. It was an f-string built at the raise site, which is recovery
     guidance authored there, and CODE_TABLE's suggestion already owns that; it also pointed
     at a seller admin path the buyer cannot open.
     """
-    raise AdCPConfigurationError(details=ConfigurationDetails(missing_tasks=missing_tasks))
+    raise AdCPConfigurationError(field=field, details=ConfigurationDetails(missing_tasks=missing_tasks))

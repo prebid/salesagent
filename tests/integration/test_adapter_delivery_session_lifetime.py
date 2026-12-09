@@ -257,7 +257,7 @@ def test_admin_delivery_setup_preserves_its_current_read_transaction(read_env, s
     rendered = []
 
     def observe_config_read(state):
-        # Owner resolution intentionally precedes the route's working read scope.
+        # Owner resolution precedes loading the page's packages.
         # Capture only the later configuration read, after packages are attached.
         mapper = state.bind_mapper
         if (
