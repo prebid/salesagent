@@ -42,8 +42,8 @@ Output, under ``--out``:
                       run_failed, ledgered_failures, ledger_disagrees, gap, divergence,
                       coverage, scenarios, tracking_issues, tracking_coverage, note}]}
                     status comes from THIS run: failing (a failed step), ungradable
-                    (needs comply_test_controller), no_failures, not_run (the run has
-                    no step of it) or not_measured. ledgered_failures is the ledger's
+                    (needs comply_test_controller), no_failures, not_run (the run graded
+                    no step of it: absent, or only skipped) or not_measured. ledgered_failures is the ledger's
                     count. run_failed is the run's failed steps, null unless status is
                     failing or no_failures (an ungradable storyboard's steps are skips);
                     ledger_disagrees is true when the ledger and the run differ on
@@ -163,15 +163,21 @@ def build_areas(steps: Steps) -> list[dict[str, Any]]:
 def run_failures(steps: Steps) -> dict[str, int] | None:
     """storyboard_id -> failed steps in this run, across protocols; None when nothing was measured.
 
-    Every storyboard the run has a step of is a key, so a 0 means "ran, nothing failed"
-    and a missing key means "not run".
+    Every storyboard the run GRADED a step of (passed or failed) is a key, so a 0 means
+    "graded, nothing failed" and a missing key means "not graded". Skips, skip markers and
+    unselected steps make no key: they stay in the area counts, but a storyboard made of
+    nothing else has no failure count to publish.
     """
     if not steps:
         return None
+    graded = (storyboard_run_diff.PASSED, storyboard_run_diff.FAILED)
     failed: dict[str, int] = {}
     for records in steps.values():
         for step in records:
-            failed[step.storyboard_id] = failed.get(step.storyboard_id, 0) + (step.kind == storyboard_run_diff.FAILED)
+            if step.kind in graded:
+                failed[step.storyboard_id] = failed.get(step.storyboard_id, 0) + (
+                    step.kind == storyboard_run_diff.FAILED
+                )
     return failed
 
 

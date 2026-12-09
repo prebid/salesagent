@@ -151,6 +151,8 @@ ROADMAP = {
         _row("universal/claimed.yaml", coverage=storyboard_coverage_map.COVERAGE_CLAIMED),
         _row("universal/unmeasured.yaml", coverage=storyboard_coverage_map.COVERAGE_NOT_MEASURED),
         _row("universal/controller.yaml", controller=True, failures=["force"]),
+        # Ledgered and gradable, but the run only recorded its requirement_unmet skip marker.
+        _row("universal/webhook-emission.yaml", coverage=LIVE, failures=["emit"]),
         # Ledgered, passes in the run.
         _row("universal/capability-discovery.yaml", coverage=LIVE, issues=[1859], failures=["schema"]),
         # Not ledgered, fails in the run.
@@ -301,6 +303,13 @@ def test_status_comes_from_the_run_and_the_ledger_is_published_beside_it(repo: P
         None,
     )
     assert items["universal/untracked.yaml"]["run_failed"] is None  # not run
+    # A skip marker is not a graded step: not run, no count, nothing to disagree with.
+    webhook = items["universal/webhook-emission.yaml"]
+    assert (webhook["status"], webhook["run_failed"], webhook["ledger_disagrees"]) == (
+        board_mod.STATUS_NOT_RUN,
+        None,
+        None,
+    )
     assert board["ledger_disagreements"] == [
         "universal/capability-discovery.yaml",
         "media-buy/invalid-transitions.yaml",
