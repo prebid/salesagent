@@ -17,7 +17,7 @@ from src.adapters.base import (
     _legacy_created_id,
     _legacy_media_assets,
 )
-from src.adapters.connection_config import ConnectionReadiness
+from src.adapters.connection_config import ConnectionReadiness, ManagedConnection, ManagedConnectionField
 from src.adapters.constants import require_supported_update_action
 from src.adapters.utils.pricing import resolve_package_rate
 from src.adapters.vendor_http import VendorHttpClient, require_vendor
@@ -57,6 +57,14 @@ class TritonDigital(LegacyAdServerAdapter[NoProductConfig]):
     key = "triton"
     aliases = ("triton_digital",)
     legacy_review_required_field: ClassVar[str | None] = None
+    managed_connection = ManagedConnection(
+        fields=(
+            ManagedConnectionField("triton_station_id", "station_id"),
+            ManagedConnectionField("triton_api_key", "api_key", presence_key="has_api_key"),
+        ),
+        principal_platform=key,
+        management_advertiser="placeholder",
+    )
     connection_config_class = TritonConnectionConfig
     adapter_name = "triton"
     legacy_requires_line_items = True

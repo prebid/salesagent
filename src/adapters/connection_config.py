@@ -1,12 +1,53 @@
 """Typed connection values and the temporary read-only legacy reader seam."""
 
 from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from src.core.adapter_types import ConnectionConfig
 from src.core.exceptions import AdCPConfigurationError
+
+
+@dataclass(frozen=True)
+class ManagedConnectionField:
+    """One writable legacy column, with its internal name and public read projection."""
+
+    column: str
+    legacy_name: str | None = None
+    presence_key: str | None = None
+    presence_column: str | None = None
+    boolean: bool = False
+
+
+@dataclass(frozen=True)
+class ManagedConnection:
+    """Connection fields and initial advertiser mappings for management and provisioning."""
+
+    fields: tuple[ManagedConnectionField, ...] = ()
+    principal_platform: str = "mock"
+    management_advertiser: str = "default"
+    provisioning_advertiser_template: str | None = None
+
+    def principal_mapping(self, advertiser_id: str | None = None) -> dict[str, dict[str, str]]:
+        value = self.management_advertiser if advertiser_id is None else advertiser_id
+        return {self.principal_platform: {"advertiser_id": value}}
+
+    def provisioning_principal_mapping(self, tenant_id: str) -> dict[str, dict[str, str]]:
+        if self.provisioning_advertiser_template is None:
+            return {}
+        return self.principal_mapping(self.provisioning_advertiser_template.format(tenant_id=tenant_id))
+
+    def supplied_fields(self, data: Mapping[str, Any]) -> dict[str, Any]:
+        return {field.column: data[field.column] for field in self.fields if field.column in data}
+
+
+def managed_connection(adapter_type: str | None) -> ManagedConnection:
+    from src.adapters import ADAPTER_REGISTRY, AdServerAdapter
+
+    adapter = ADAPTER_REGISTRY.get(adapter_type.lower()) if adapter_type else None
+    return adapter.managed_connection if adapter else AdServerAdapter.managed_connection
 
 
 class ConnectionConfigView(Mapping[str, Any]):
