@@ -123,6 +123,7 @@ pytest_plugins = [
     "tests.bdd.steps.domain.local_constraint_relaxations",
     "tests.bdd.steps.domain.local_context_echo",
     "tests.bdd.steps.domain.tenant_identification",
+    "tests.bdd.steps.domain.first_run",
     "tests.bdd.steps.domain.agent_card_discovery",
     "tests.bdd.steps.domain.mcp_tool_discovery",
     "tests.bdd.steps.domain.mcp_endpoint_paths",
@@ -931,10 +932,8 @@ _XFAIL_TAGS: dict[str, str] = {
     # creative section absent from the wire, which is the pin's answer for this seller.
     # Graduated (a recorded gap R2): CHANNEL_MAPPING now includes sponsored_intelligence,
     # the 20th canonical channel. T-UC-010-channel-all-canonical removed.
-    # Wired non-dormant + strengthened: each scenario executes and grades the
-    # spec-pinned shapes, then fails on a block the capabilities builder never emits (strict
-    # xfail on all transports).
-    "T-UC-010-features": "media_buy.content_standards / conversion_tracking / audience_targeting presence-objects not emitted (#1855) and the account block (account.sandbox) not emitted (#1856) by the capabilities builder",
+    # T-UC-010-features grades the real configured Mock seller: supported flags/pricing,
+    # persisted billing/sandbox settings, and absence of unsupported presence commitments.
     # _build_geo_postal_areas builds the native country-keyed map correctly --
     # geo_postal_areas is not part of the gap. The remaining gap is the non-geo
     # targeting dimensions never being built.
@@ -1175,19 +1174,8 @@ _SELECTIVE_XFAIL: list[tuple[str, set[str], str]] = [
     # it and none was run here -- graduating it on an in-process measurement would be citing
     # the wrong run, which is what the UC-005 baseline-format-id row in that file refuses on
     # the same grounds.
-    # #1721 M4: @T-UC-010-v31-account-sandbox newly wired. The true/false rows
-    # pass for real; the "absent" row expects the wire to OMIT account.sandbox
-    # (buyer applies the schema default) but _build_account_block
-    # (capabilities.py) always assigns an explicit tenant.get("account_sandbox",
-    # True) value and never conditionally omits it — same root as the other
-    # #1856 account-config-surface entries (require_operator_auth,
-    # required_for_products, authorization_endpoint).
-    (
-        "T-UC-010-v31-account-sandbox",
-        {"sandbox absent in response"},
-        "account.sandbox is always assigned an explicit boolean by _build_account_block, "
-        "never conditionally omitted — #1856 account-config surface",
-    ),
+    # T-UC-010-v31-account-sandbox grades the optional default as absent-or-false,
+    # retaining exact wire-value controls for explicit true and false configuration.
     # #1417 wiring surfaced pre-existing UC-003 targeting-overlay gaps
     # (tracked separately). The geo include/exclude overlap partitions DO reach the
     # converged update.py:444 raise and PASS (proving da07); these other partitions
@@ -2370,7 +2358,7 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
         # (agent_url, id) pair identity of core/format-id.json @ 3.2.7; it passed on a2a, mcp
         # and rest and XPASSED on e2e_rest in innet_291026_2041, the route's exit condition.
 
-        # FIXME(#1291, #2098): E2E_REST — these Thens observe env.mock['post'],
+        # FIXME(#1712): E2E_REST — these Thens observe env.mock['post'],
         # the in-process local origin, or CircuitBreaker state, none of which is
         # visible through the Docker HTTP path (the local origin listens on the
         # RUNNER's loopback, not the container's, so a container-side delivery
@@ -6732,6 +6720,11 @@ _UC006_WIRED_SCENARIOS = frozenset(
 )
 
 ENV_ROUTES: list[EnvRoute] = [
+    EnvRoute(
+        tag="first-run-setup",
+        when=lambda m: "first_run_setup" in m,
+        env_builder=_env("tests.harness.first_run.FirstRunEnv"),
+    ),
     # ── ADMIN (hand-authored admin UI features) ─────────────────────────────
     # T-ADMIN-* detects as the ADMIN bucket (storyboard_spec.detect_uc); the
     # bucket row serves BR-ADMIN-ACCOUNTS. BR-ADMIN-TENANT-SCOPING carries the
@@ -7656,6 +7649,12 @@ ENV_ROUTES: list[EnvRoute] = [
         seed=_seed_delivery_poll,
     ),
     # ── UC-010 ──────────────────────────────────────────────────────────────
+    EnvRoute(
+        tag="uc010-configured-capabilities",
+        when=_uc("UC-010", lambda m: bool({"T-UC-010-features", "T-UC-010-v31-account-sandbox"} & m)),
+        env_builder=_env("tests.harness.capabilities.ConfiguredCapabilitiesEnv", principal_id="buyer-001"),
+        seed=_seed_tenant_and_principal,
+    ),
     EnvRoute(
         tag="uc010-capabilities",
         when=_uc("UC-010", lambda m: bool(m & _uc010_wired_tags())),

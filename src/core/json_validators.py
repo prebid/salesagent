@@ -5,9 +5,12 @@ This module provides Pydantic models and SQLAlchemy validators
 to ensure JSON fields contain valid, properly structured data.
 """
 
+from __future__ import annotations
+
 import json
+from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy.orm import validates
@@ -15,6 +18,19 @@ from sqlalchemy.orm import validates
 from src.core.http_utils import authorized_domain
 from src.core.media_channels import parse_media_channels
 from src.core.operator_errors import InvalidDomainNameError
+
+if TYPE_CHECKING:
+    from adcp.types.domains.core.product_format_declaration import ProductFormatDeclaration as LibraryFormatDeclaration
+
+
+def format_options_document(options: Sequence[LibraryFormatDeclaration]) -> list[dict[str, Any]]:
+    """Canonical SDK declarations as the product column's JSON document.
+
+    Pending products are inspected before a flush, so their document must already
+    have its stored shape when the repository validates publisher coverage.
+    """
+    return [option.model_dump(mode="json", by_alias=True, exclude_none=True) for option in options]
+
 
 # Pydantic models for JSON field validation
 

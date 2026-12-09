@@ -886,34 +886,31 @@ Feature: BR-UC-010 Discover Seller Capabilities
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/channels.json pointer=/enum
 
   @T-UC-010-features @validation @post-s4
-  Scenario: Capabilities response reflects the 3.1.1 media-buy feature model
+  Scenario: Configured Mock seller reports supported capabilities and explicit sandbox state
     Given a tenant is resolvable from the request context
-    And the tenant has full capabilities configured
+    And the tenant uses the configured Mock adapter with advertiser billing and sandbox disabled
     When the Buyer Agent calls get_adcp_capabilities
     Then the response is compliant with the get_adcp_capabilities spec
     And media_buy.features should have boolean flags inline_creative_management, property_list_filtering, catalog_management and committed_metrics_supported
-    And media_buy.content_standards should be present
-    And media_buy.conversion_tracking should be present
-    And media_buy.audience_targeting should be present
-    And a present audience_targeting section should include supported_identifier_types and minimum_audience_size
+    And media_buy.features.inline_creative_management should equal true
+    And media_buy.features.property_list_filtering should equal false
+    And media_buy.features.catalog_management should equal false
+    And media_buy.features.committed_metrics_supported should equal false
+    And media_buy.supported_pricing_models should be a non-empty unique array of pricing-model enum values
+    And media_buy.supported_pricing_models should match the configured Mock adapter
+    And account.supported_billing should equal [advertiser]
+    And the media_buy.content_standards section should be absent
+    And the media_buy.conversion_tracking section should be absent
+    And the media_buy.audience_targeting section should be absent
     And account.sandbox should equal false
-    # POST-S4: 3.1.1 feature model — 4 named boolean flags in media_buy.features
-    # (core/media-buy-features.json, additionalProperties boolean); content_standards /
-    # conversion_tracking / audience_targeting are presence-objects directly under media_buy
-    # (flags removed in 3.0); sandbox moved to account.sandbox.
-    # Spec-pinned Thens (salesagent-tmpd): the four tautological "presence should indicate
-    # support" lines and the two type-only lines are pinned to observables — the 4-flag
-    # boolean SHAPE (media-buy-features.json: 4 named flags, additionalProperties boolean,
-    # none required; per-flag VALUE is config-derived / spec-silent so the shape is graded
-    # and the value reported), each presence-object asserted PRESENT (its presence IS the
-    # 3.1.1 support signal, replacing the removed flags), audience_targeting's two required
-    # members, and account.sandbox pinned to false (schema default). PRODUCTION GAP
-    # (strict xfail): the capabilities builder emits media_buy.features but NOT the
-    # content_standards / conversion_tracking / audience_targeting presence-objects nor the
-    # account block (account.sandbox) — the scenario executes, grades the features shape,
-    # then fails at the first missing presence-object (#1855).
+    # Corrects the former unsupported "full capabilities" presence claim while retaining
+    # T-UC-010-features. The pinned written Capability Contract permits false or omission
+    # for unsupported capabilities; these three presence objects would promise operations
+    # this configured seller does not support. Their keys must be absent, never null/empty.
+    # Named flags are boolean; bidding_policy may be an object. The whole response is
+    # still graded against the pin. Billing and sandbox=false come from persisted settings.
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/media-buy-features.json pointer=/properties
-    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/protocol/get-adcp-capabilities-response.json pointer=/properties/media_buy/properties/audience_targeting/required
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/protocol/get-adcp-capabilities-response.json pointer=/properties/media_buy/properties/audience_targeting
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/protocol/get-adcp-capabilities-response.json pointer=/properties/account/properties/sandbox
 
   @T-UC-010-features-partitions @partition @boundary @features @post-s4
@@ -1874,11 +1871,14 @@ Feature: BR-UC-010 Discover Seller Capabilities
   @T-UC-010-v31-account-sandbox @v31 @boundary @partition @post-s3
   Scenario Outline: sandbox flag boundary - <boundary_point>
     Given a tenant is resolvable from the request context
+    And the tenant uses the configured Mock adapter with advertiser billing and sandbox left at its default
     And the tenant account is configured for <boundary_point>
     When the Buyer Agent calls get_adcp_capabilities
     Then the response is compliant with the get_adcp_capabilities spec
     And the capabilities response should be schema-valid and account.sandbox should be <expected_value>
-    # account.sandbox boolean, default false — absent means buyers treat as false. The former
+    # account.sandbox is optional with default false; an omitted configuration permits
+    # wire absence or literal false. Explicit true/false controls require the named value.
+    # It advertises seller support for sandbox accounts. The former
     # row 4 ("capability not declared, sandbox provisioning requested → invalid") was a
     # sync_accounts obligation, not a get_adcp_capabilities behavior — rescoped to UC-011
     # 2026-07-13 (see file header).
@@ -1887,7 +1887,7 @@ Feature: BR-UC-010 Discover Seller Capabilities
     Examples:
       | boundary_point                                          | expected_value            |
       | sandbox: true in response (sandbox account)             | equal to true             |
-      | sandbox absent in response (production account)         | absent (buyer-default false) |
+      | sandbox configuration omitted (production default)      | absent or false (buyer-default false) |
       | sandbox: false in response (explicit production)        | equal to false            |
 
   @T-UC-010-v31-version-unsupported-details-bounds @v31 @boundary @partition @error

@@ -194,6 +194,7 @@ def stub_gam_client(
     current_user_id: str = STAND_IN_CURRENT_USER_ID,
     current_user_fault: str | None = None,
     custom_targeting_values: dict[tuple[int, str], int] | None = None,
+    all_networks: tuple[SoapObject, ...] = (),
 ) -> MagicMock:
     """An ``AdManagerClient`` stand-in: one recorded GAM network.
 
@@ -212,6 +213,8 @@ def stub_gam_client(
       reader of the network record fails loudly instead of reading a ``MagicMock``. Given
       ``network_fault``, an ``ApiError`` reason such as ``"QuotaError.EXCEEDED_QUOTA"``, it
       refuses instead, raising ``gam_fault``.
+    * ``NetworkService.getAllNetworks`` answers ``all_networks``, the networks an OAuth
+      user's token reaches.
     * ``UserService.getCurrentUser`` answers a Zeep value (item/attribute access, no ``.get``),
       whose ``id`` is ``current_user_id``. Given ``current_user_fault``, an ``ApiError`` reason, it refuses
       instead, raising ``gam_fault``.
@@ -221,7 +224,7 @@ def stub_gam_client(
       network's is: a caller that edits it changes nothing the network holds.
     * ``LineItemService.updateLineItems`` replaces each sent line item's fields on the one it holds by ``id``
       (an id it does not hold raises ``gam_fault``), except ``status``:
-      ``LineItemSummary.status`` is "readonly" (Ad Manager API v202602).
+      ``LineItemSummary.status`` is "readonly" (Ad Manager API v202608).
     * ``OrderService.performOrderAction`` answers ``numChanges: 1``, so the adapter's
       in-request approval takes its success branch (``approve_order``). An approval action
       (``ApproveOrders``, ``ApproveAndOverbookOrders``) sets ``status`` APPROVED on the order it
@@ -239,8 +242,8 @@ def stub_gam_client(
       ``client.created_objects``, by the ``id`` GAM requires on an update, and answers it. An id
       the network does not hold raises ``gam_fault``. Given a reason in
       ``client.creative_update_fault`` it refuses instead, with ``gam_fault``. Each update stamps
-      the creative's ``lastModifiedDateTime`` (``Creative.lastModifiedDateTime``, "assigned by
-      Google and is readonly"), one second later than the update before it, so two updates
+      the creative's ``lastModifiedDateTime`` (``Creative.lastModifiedDateTime``), one second
+      later than the update before it, so two updates
       never read back the same stamp. Ceiling: nobody has tried this call against real GAM; the
       stand-in does not model which fields GAM lets an update change (``Creative.size`` is
       read-only after creation), and it stamps no creative at creation.
@@ -324,7 +327,8 @@ def stub_gam_client(
             getCurrentNetwork=MagicMock(
                 return_value=SoapObject(timeZone=network_time_zone),
                 side_effect=None if network_fault is None else gam_fault(network_fault),
-            )
+            ),
+            getAllNetworks=MagicMock(return_value=list(all_networks)),
         ),
         "UserService": MagicMock(
             getCurrentUser=MagicMock(

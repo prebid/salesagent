@@ -245,7 +245,7 @@ class PricingCompatibility:
         A share-of-voice type books 100 (percent of impressions); ``select_line_item_type``
         books those types only for flat rate, whose price is fixed. A NONE goal has no units,
         and books -1: GAM stores -1 for a NONE goal whatever it is sent (read back on a real
-        network; Google's v202602 docs say nothing about ``Goal.units`` under NONE). A DAILY
+        v202602 network; the v202608 reference leaves ``Goal.units`` under NONE unspecified). A DAILY
         goal on a count type is the lifetime volume spread over the flight's days. A LIFETIME
         goal is the lifetime volume. It converts a volume it is given; it computes none.
         """

@@ -35,6 +35,7 @@
 #   ./run_all_tests.sh                          # all six suites in-network (default)
 #   ./run_all_tests.sh ci                       # same, explicit
 #   ./run_all_tests.sh unit,integration         # explicit suite list
+#   ./run_all_tests.sh bdd_e2e -- -k expr       # explicit suite list, pytest args after -- (tox {posargs})
 #   ./run_all_tests.sh quick                    # no-Docker unit+integration (delegates to host runner)
 #   ./run_all_tests.sh ci tests/path -k name    # targeted run (delegates to host runner)
 #   ./run_all_tests.sh --skip-gam-preflight ... # any of the above, without the GAM configuration preflight
@@ -187,7 +188,6 @@ case "${1:-ci}" in
     ci) if [ -n "${2:-}" ]; then DELEGATE=1; else SUITES="$ALL_SUITES"; fi ;;
     *) SUITES="$1" ;;
 esac
-
 # Testability seam: resolve the argument contract and exit before any stack is
 # built. The `docker info` memory probe above still runs, so the tests that use
 # this seam put a stub `docker` first on PATH.

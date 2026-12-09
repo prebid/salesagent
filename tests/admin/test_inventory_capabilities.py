@@ -84,34 +84,33 @@ def test_inventory_operations_have_independent_controls(inventory_seller, invent
 
 
 def test_gam_inventory_controls_reach_existing_profile_and_sync_operations(
-    inventory_seller, inventory_page, admin_client, mocker
+    inventory_seller, inventory_page, admin_client
 ):
+    from tests.harness.admin_accounts import AdminAccountEnv
+    from tests.helpers.gam_credentials import service_account_json
+
     tenant = inventory_seller()
     profile = InventoryProfileFactory(tenant=tenant, name="Operator inventory profile")
-    start_sync = mocker.patch(
-        "src.admin.blueprints.inventory.start_inventory_sync_background", return_value="inventory-control-proof"
-    )
+    tenant_id = tenant.tenant_id
+    profile_id = profile.profile_id
+    with AdminAccountEnv(tenant_id=tenant_id) as env:
+        token_endpoint = env.gam_token_endpoint()
+        env.onboard_gam(service_account_json=service_account_json(token_uri=token_endpoint.url))
+        page = inventory_page(tenant_id)
+        assert page.select_one("#profiles-tab") is not None
+        assert page.select_one("#syncBtn") is not None
 
-    page = inventory_page(tenant.tenant_id)
-    assert page.select_one("#profiles-tab") is not None
-    assert page.select_one("#syncBtn") is not None
+        profiles = admin_client.get(f"/tenant/{tenant_id}/inventory-profiles/api/list")
+        assert profiles.status_code == 200
+        assert profiles.json["total"] == 1
+        assert profiles.json["profiles"][0]["profile_id"] == profile_id
+        assert profiles.json["profiles"][0]["name"] == "Operator inventory profile"
 
-    profiles = admin_client.get(f"/tenant/{tenant.tenant_id}/inventory-profiles/api/list")
-    assert profiles.status_code == 200
-    assert profiles.json["total"] == 1
-    assert profiles.json["profiles"][0]["profile_id"] == profile.profile_id
-    assert profiles.json["profiles"][0]["name"] == profile.name
-
-    sync = admin_client.post(f"/api/tenant/{tenant.tenant_id}/inventory/sync", json={})
-    assert sync.status_code == 202
-    assert sync.json["sync_id"] == "inventory-control-proof"
-    start_sync.assert_called_once_with(
-        tenant_id=tenant.tenant_id,
-        sync_mode="incremental",
-        sync_types=None,
-        custom_targeting_limit=None,
-        audience_segment_limit=None,
-    )
+        sync = admin_client.post(f"/api/tenant/{tenant_id}/inventory/sync", json={})
+        assert sync.status_code == 202
+        job = env.wait_for_sync_to_finish(sync.json["sync_id"])
+        assert job["status"] == "failed"
+        assert token_endpoint.request_bodies()
 
 
 def test_inventory_controls_preserve_reverse_proxy_urls(inventory_seller, inventory_page):

@@ -76,6 +76,24 @@ def make_package(media_buy_id: str, package_id: str, **kwargs) -> MediaPackage:
 
 
 @pytest.fixture
+def database_down(monkeypatch):
+    """The settings name a PostgreSQL port nothing listens on, so every connect is refused.
+
+    A real outage with no test database. Request it after anything that reloads the settings
+    (``create_app()`` does), or the reload discards the injected URL.
+    """
+    from src.core.database.database_session import reset_engine, reset_health_state
+    from tests.helpers.settings_injection import inject_database
+
+    inject_database(monkeypatch, database_url="postgresql://probe:probe@127.0.0.1:1/probe", database_connect_timeout=1)
+    reset_engine()
+    yield
+    # Whatever ran marked the database unhealthy, and the engine points at the refused port.
+    reset_engine()
+    reset_health_state()
+
+
+@pytest.fixture
 def local_origin():
     """A programmable HTTP origin on an ephemeral loopback port.
 

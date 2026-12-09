@@ -103,7 +103,14 @@ def test_adapter_reads_preserve_caller_transaction(read_env, set_seed_enabled, k
         row = DeliverySimulationConfigFactory(tenant=tenant, media_buy_id=media_buy_id)
         seeded = AdapterGetMediaBuyDeliveryResponse.model_validate(row.response_payload)
     if kind == "gam-snapshot":
-        GAMLineItemFactory(tenant=tenant, line_item_id=LINE_ITEM_ID)
+        GAMLineItemFactory(
+            tenant=tenant,
+            line_item_id=LINE_ITEM_ID,
+            cost_type="CPM",
+            cost_per_unit=5,
+            stats_impressions=2500,
+            stats_clicks=10,
+        )
         foreign = TenantFactory()
         GAMLineItemFactory(tenant=foreign, line_item_id=LINE_ITEM_ID, stats_impressions=999999)
     adapter = _read_adapter(env, tenant, principal, kind)

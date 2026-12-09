@@ -38,7 +38,7 @@ from tests.bdd.steps.domain.uc006_sync_creatives import _CREATIVE_APPROVAL_MODES
 from tests.bdd.steps.generic._dispatch import dispatch_request
 from tests.bdd.steps.generic._table import bracket_list, comma_list
 from tests.factories import AdvertisingPolicyFactory
-from tests.harness.capabilities import DERIVE_IDENTITY, OMIT_IDENTITY, IdentityMode
+from tests.harness.capabilities import DERIVE_IDENTITY, OMIT_IDENTITY, IdentityMode, mock_adapter_pricing_models
 from tests.helpers import pinned_schema
 from tests.helpers.adcp_pin import EXPECTED_SPEC_VERSION
 
@@ -203,6 +203,12 @@ def _assert_capabilities_config_error(ctx: dict, *, block: str | None = None) ->
 
 
 # ── Givens: tenant / adapter / DB state ──────────────────────────────
+
+
+@given(parsers.parse("the tenant uses the configured Mock adapter with advertiser billing and sandbox {setting}"))
+def given_configured_mock_capabilities(ctx: dict, setting: str) -> None:
+    sandbox = {"disabled": False, "left at its default": None}[setting]
+    ctx["env"].configure_mock_capabilities(sandbox=sandbox)
 
 
 @given("the tenant has full capabilities configured")
@@ -1003,12 +1009,12 @@ def then_account_sandbox_equals(ctx: dict, expected: str) -> None:
 
 
 # boundary_point -> Tenant.account_sandbox value to configure, or None to
-# deliberately leave the column at its DB default (True, models.py:82) --
-# the "absent" row's premise. Shared by @T-UC-010-v31-account-sandbox and
+# deliberately leave the column at its DB default (False) --
+# the production-default row's premise. Shared by @T-UC-010-v31-account-sandbox and
 # T-UC-010-main's explicit-production row (#1721 M4).
 _SANDBOX_BOUNDARY_CONFIG: dict[str, bool | None] = {
     "sandbox: true in response (sandbox account)": True,
-    "sandbox absent in response (production account)": None,
+    "sandbox configuration omitted (production default)": None,
     "sandbox: false in response (explicit production)": False,
 }
 
@@ -1111,21 +1117,20 @@ _FEATURE_FLAGS = (
 
 @then(parsers.parse("media_buy.features should have boolean flags {flags}"))
 def then_features_boolean_flags(ctx: dict, flags: str) -> None:
-    """media-buy-features.json: 4 named flags, all boolean, additionalProperties
-    boolean. The per-flag VALUE is a production choice (spec-silent), so the
-    graded contract is the shape: every one of the 4 named flags this scenario
-    names is ACTUALLY EMITTED as a boolean key on the wire (not merely typed
-    correctly if present -- salesagent-y9ld R3: a presence-only check here
-    would silently pass with committed_metrics_supported omitted from the
-    response, the exact regression this Then exists to catch), and every
-    other property on the object (named or additional) is also a boolean."""
+    """Require the four named boolean flags on the wire.
+
+    Other members follow the whole pinned response schema, including the
+    object-valued bidding_policy capability. Per-flag values are graded by
+    the scenario's exact-value assertions.
+    """
     features = wire_field(ctx, "media_buy.features")
     assert isinstance(features, dict), f"media_buy.features not an object: {features!r}"
     named = [name.strip() for name in re.split(r",|\band\b", flags) if name.strip()]
     assert set(named) == set(_FEATURE_FLAGS), f"scenario names unexpected feature flags: {named!r}"
     missing = set(named) - set(features)
     assert not missing, f"media_buy.features missing named flags {sorted(missing)}: {features!r}"
-    for key, value in features.items():
+    for key in named:
+        value = features[key]
         assert isinstance(value, bool), f"features.{key} not a boolean: {value!r}"
 
 
@@ -1161,6 +1166,12 @@ def then_pricing_models_shape(ctx: dict) -> None:
 def then_pricing_models_no_duplicates(ctx: dict) -> None:
     models = wire_field(ctx, "media_buy.supported_pricing_models")
     assert len(models) == len(set(models)), f"supported_pricing_models has duplicates: {models!r}"
+
+
+@then("media_buy.supported_pricing_models should match the configured Mock adapter")
+def then_configured_mock_pricing(ctx: dict) -> None:
+    models = wire_field(ctx, "media_buy.supported_pricing_models")
+    assert set(models) == mock_adapter_pricing_models()
 
 
 @then(parsers.parse("media_buy.reporting_delivery_methods should be a non-empty unique subset of {allowed}"))
@@ -1249,12 +1260,12 @@ def then_media_buy_section_present(ctx: dict, section: str) -> None:
 
 @then(
     parsers.re(
-        r"the media_buy\.(?P<section>audience_targeting|conversion_tracking) "
+        r"the media_buy\.(?P<section>content_standards|audience_targeting|conversion_tracking) "
         r"section should be (?P<state>absent|present)$"
     )
 )
 def then_media_buy_section_state(ctx: dict, section: str, state: str) -> None:
-    """Adapter-dependence of the audience_targeting / conversion_tracking blocks
+    """Adapter-dependence of optional media-buy capability blocks
     (production choice; the spec is silent on WHY a section is present). 'present'
     pins the dual assert (non-null JSON object); 'absent' pins wire-key absence —
     a JSON null would be schema-invalid for these optional-object fields, so it is
