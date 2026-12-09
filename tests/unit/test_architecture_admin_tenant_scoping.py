@@ -34,13 +34,13 @@ from __future__ import annotations
 
 import ast
 import inspect
-from collections.abc import Callable
+from collections.abc import Callable, Container
 from typing import Any, NamedTuple
 
 import pytest
 from flask import Flask
 
-from scripts.admin_routes import AdminRoute, iter_admin_routes
+from scripts.admin_routes import iter_admin_routes
 from src.admin.auth_helpers import ApiKeyCheck, require_api_key_auth
 from src.admin.utils.helpers import (
     SessionCheck,
@@ -55,6 +55,7 @@ from tests.unit._architecture_helpers import assert_violations_match_allowlist, 
 MEMBERSHIP = "membership"
 API_KEY = "api key"
 SUPER_ADMIN_ONLY = "super admin only"
+SESSION_ONLY = "session only"
 
 
 class LoginEntry(NamedTuple):
@@ -87,9 +88,15 @@ _FIX_HINT = (
 )
 
 
-def _authorized_by(view: Callable[..., Any]) -> str | None:
-    """The mechanism among the view's access checks that authorizes the caller for the tenant, or None."""
-    for check in access_checks(view):
+def _access_class(view: Callable[..., Any]) -> str | None:
+    """The class of *view*, read from the access checks its decorators recorded, or None when it has none.
+
+    The first check that authorizes the caller for a tenant decides, outermost first. A view
+    whose only checks are ``require_auth()`` is session only: a signed-in user, and nothing
+    about a tenant.
+    """
+    checks = access_checks(view)
+    for check in checks:
         match check:
             case TenantAccessCheck():
                 return MEMBERSHIP
@@ -97,34 +104,27 @@ def _authorized_by(view: Callable[..., Any]) -> str | None:
                 return API_KEY
             case SessionCheck(admin_only=True):
                 return SUPER_ADMIN_ONLY
-    return None
+    return SESSION_ONLY if any(isinstance(check, SessionCheck) for check in checks) else None
 
 
-def _tenant_routes(app: Flask) -> list[AdminRoute]:
-    return [route for route in iter_admin_routes(app) if "tenant_id" in route.arguments]
-
-
-def _unguarded(app: Flask) -> set[tuple[str, str]]:
-    """``(endpoint, rule)`` of every ``<tenant_id>`` rule whose own view shows no authorization.
+def _rules(app: Flask, *, names_tenant: bool, classes: Container[str | None]) -> set[tuple[str, str]]:
+    """``(endpoint, rule)`` of every rule whose view's class is in *classes*, among the rules that take
+    ``<tenant_id>`` when *names_tenant*, and among the rest when not.
 
     Each rule is graded by its own view. ``Rule.__eq__`` compares the path alone, so testing
     membership in a list of guarded rules would pass an unguarded view that shares its path
     with a guarded one.
     """
-    return {(route.endpoint, route.path) for route in _tenant_routes(app) if _authorized_by(route.view) is None}
-
-
-def _membership_checks_without_a_tenant(app: Flask) -> set[tuple[str, str]]:
-    """``(endpoint, rule)`` of every rule WITHOUT ``<tenant_id>`` whose view carries ``require_tenant_access``.
-
-    The decorator reads ``tenant_id`` from the URL, so on such a rule every call fails.
-    """
     return {
         (route.endpoint, route.path)
         for route in iter_admin_routes(app)
-        if "tenant_id" not in route.arguments
-        and any(isinstance(check, TenantAccessCheck) for check in access_checks(route.view))
+        if ("tenant_id" in route.arguments) is names_tenant and _access_class(route.view) in classes
     }
+
+
+def _unguarded(app: Flask) -> set[tuple[str, str]]:
+    """``(endpoint, rule)`` of every ``<tenant_id>`` rule whose view does not authorize the caller for that tenant."""
+    return _rules(app, names_tenant=True, classes={None, SESSION_ONLY})
 
 
 @pytest.fixture(scope="module")
@@ -140,13 +140,24 @@ def test_detector_recognises_each_decorator_and_nothing_else() -> None:
 
     api_key = require_api_key_auth(setting="sync_api_key", config_key="sync_api_key", header="X-API-Key")
 
-    assert _authorized_by(require_tenant_access()(view)) == MEMBERSHIP
-    assert _authorized_by(require_auth()(require_tenant_access()(view))) == MEMBERSHIP
-    assert _authorized_by(api_key(view)) == API_KEY
-    assert _authorized_by(require_auth(admin_only=True)(view)) == SUPER_ADMIN_ONLY
+    assert _access_class(require_tenant_access()(view)) == MEMBERSHIP
+    assert _access_class(require_auth()(require_tenant_access()(view))) == MEMBERSHIP
+    assert _access_class(api_key(view)) == API_KEY
+    assert _access_class(require_auth(admin_only=True)(view)) == SUPER_ADMIN_ONLY
     # A logged-in user is not a member, and not a super admin either.
-    assert _authorized_by(require_auth()(view)) is None
-    assert _authorized_by(view) is None
+    assert _access_class(require_auth()(view)) == SESSION_ONLY
+    assert _access_class(view) is None
+
+
+def test_an_undecorated_rule_without_a_tenant_is_reported() -> None:
+    """The shape the guard could not see: no <tenant_id>, no decorator, no tenant key read from the request."""
+    app = Flask(__name__, static_folder=None)
+    app.add_url_rule("/thing", "thing", lambda: "")
+    app.add_url_rule("/session", "session", require_auth()(lambda: ""))
+    app.add_url_rule("/operator", "operator", require_auth(admin_only=True)(lambda: ""))
+
+    assert _rules(app, names_tenant=False, classes={None}) == {("thing", "/thing")}
+    assert _rules(app, names_tenant=False, classes={SESSION_ONLY}) == {("session", "/session")}
 
 
 def test_an_unguarded_view_on_a_guarded_path_is_reported() -> None:
@@ -160,9 +171,9 @@ def test_an_unguarded_view_on_a_guarded_path_is_reported() -> None:
 
 
 def test_every_tenant_rule_is_authorized_or_is_exempt(app: Flask) -> None:
-    seen = {_authorized_by(route.view) for route in _tenant_routes(app)}
-    assert seen >= {MEMBERSHIP, API_KEY, SUPER_ADMIN_ONLY}, (
-        f"non-vacuity: the url_map walk found only {sorted(filter(None, seen))}; a detector that finds no rule "
+    seen = {_access_class(route.view) for route in iter_admin_routes(app)}
+    assert seen >= {MEMBERSHIP, API_KEY, SUPER_ADMIN_ONLY, SESSION_ONLY, None}, (
+        f"non-vacuity: the url_map walk found only {sorted(map(str, seen))}; a detector that finds no rule "
         f"of its kind is not reading the wrapper chain"
     )
 
@@ -182,7 +193,8 @@ def test_every_debt_row_is_cited_at_its_route(app: Flask) -> None:
 
 
 def test_a_membership_check_is_only_on_a_rule_that_names_the_tenant(app: Flask) -> None:
-    assert _membership_checks_without_a_tenant(app) == set()
+    """``require_tenant_access`` reads ``tenant_id`` from the URL, so on a rule without it every call fails."""
+    assert _rules(app, names_tenant=False, classes={MEMBERSHIP}) == set()
 
 
 def test_the_admin_app_serves_no_debug_routes(app: Flask) -> None:
