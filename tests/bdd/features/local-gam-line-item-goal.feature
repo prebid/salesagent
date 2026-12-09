@@ -74,6 +74,7 @@ Feature: A Google Ad Manager seller books each package's own volume, type, prior
       | prod_a     | cpm_usd_premium   | cpm           | 20.00       |             |
       | prod_b     | cpm_usd_standard  | cpm           | 12.00       |             |
     And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    And the seller names GAM line items "slot-{package_index}"
     And the tenant requires manual approval
     And the buyer's packages, over a 14-day flight, are:
       | product_id | pricing_option_id | budget | bid_price |
@@ -81,10 +82,10 @@ Feature: A Google Ad Manager seller books each package's own volume, type, prior
       | prod_b     | cpm_usd_standard  | 420    |           |
     When the Buyer Agent sends the create_media_buy request
     Then the response status should be "submitted"
+    Given the pending buy's package rows are stored in reverse request order
     When the seller approves the media buy
     Then the seller's approval books the media buy
-    # Each row is the line item the package in that position recorded, matched by package id.
-    # The order the approval creates the line items in is not graded here (#2645).
+    And each package's recorded GAM line item is named for its original request position
     And Google Ad Manager holds each package's line item, under the line item id the package recorded:
       | lineItemType | priority | costType | costPerUnitMicros | goalType | unitType    | units |
       | STANDARD     | 8        | CPM      | 20000000          | LIFETIME | IMPRESSIONS | 30000 |
