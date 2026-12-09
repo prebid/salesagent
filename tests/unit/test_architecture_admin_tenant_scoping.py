@@ -43,6 +43,7 @@ from flask import Flask, session
 
 from scripts.admin_routes import iter_admin_routes
 from src.admin.auth_helpers import ApiKeyCheck, require_api_key_auth
+from src.admin.utils.audit_decorator import audit_operations, log_admin_action
 from src.admin.utils.helpers import (
     SessionCheck,
     TenantAccessCheck,
@@ -51,6 +52,7 @@ from src.admin.utils.helpers import (
     require_tenant_access,
     tenant_access_refusal,
 )
+from src.core.database.models import UserRole
 from tests.helpers.admin_session import admin_test_app
 from tests.unit._architecture_helpers import assert_violations_match_allowlist, called_function_names, repo_root
 
@@ -191,6 +193,64 @@ _SESSION_ONLY_FIX_HINT = (
 )
 
 
+class GetWrite(NamedTuple):
+    """A GET-capable rule whose view writes stored state.
+
+    *floor* is the tenant role its ``GET`` runs at, *issue* is the GitHub issue that removes
+    the write or raises the floor, and *writes* says what it stores.
+    """
+
+    floor: UserRole
+    issue: int
+    writes: str
+
+
+#: The issue for the audit row that ``log_admin_action`` writes when a form opens.
+_AUDIT_ON_GET_ISSUE = 2589
+
+_AUDIT_ROW_ON_GET = GetWrite(
+    UserRole.VIEWER, _AUDIT_ON_GET_ISSUE, "an audit_logs row naming the form's operation, when the form opens"
+)
+
+# (endpoint, rule) of every GET-capable rule known to write stored state. A GET runs at the role
+# the route passes to require_tenant_access, and skips the CSRF check. The guard derives the
+# audit-on-GET rows from the mark log_admin_action records, and it cannot see any other write:
+# list_property_tags was read by hand, and #2861 tracks reading the other GET-capable routes.
+# When #2589 stops the decorator writing on a safe method, that change deletes _audited_on_get
+# and its thirteen rows. Only ever shrinks.
+GET_WRITES: dict[tuple[str, str], GetWrite] = {
+    ("accounts.create_account", "/tenant/<tenant_id>/accounts/create"): _AUDIT_ROW_ON_GET,
+    ("accounts.edit_account", "/tenant/<tenant_id>/accounts/<account_id>/edit"): _AUDIT_ROW_ON_GET,
+    ("creative_agents.add_creative_agent", "/tenant/<tenant_id>/creative-agents/add"): _AUDIT_ROW_ON_GET,
+    ("creative_agents.edit_creative_agent", "/tenant/<tenant_id>/creative-agents/<int:agent_id>/edit"): (
+        _AUDIT_ROW_ON_GET
+    ),
+    ("inventory_profiles.add_inventory_profile", "/tenant/<tenant_id>/inventory-profiles/add"): _AUDIT_ROW_ON_GET,
+    ("inventory_profiles.edit_inventory_profile", "/tenant/<tenant_id>/inventory-profiles/<int:profile_id>/edit"): (
+        _AUDIT_ROW_ON_GET
+    ),
+    ("policy.review_task", "/tenant/<tenant_id>/policy/review/<task_id>"): _AUDIT_ROW_ON_GET,
+    ("principals.create_principal", "/tenant/<tenant_id>/principals/create"): _AUDIT_ROW_ON_GET,
+    ("principals.edit_principal", "/tenant/<tenant_id>/principals/<principal_id>/edit"): _AUDIT_ROW_ON_GET,
+    ("products.add_product", "/tenant/<tenant_id>/products/add"): _AUDIT_ROW_ON_GET,
+    ("products.edit_product", "/tenant/<tenant_id>/products/<product_id>/edit"): _AUDIT_ROW_ON_GET,
+    ("signals_agents.add_signals_agent", "/tenant/<tenant_id>/signals-agents/add"): _AUDIT_ROW_ON_GET,
+    ("signals_agents.edit_signals_agent", "/tenant/<tenant_id>/signals-agents/<int:agent_id>/edit"): (
+        _AUDIT_ROW_ON_GET
+    ),
+    ("authorized_properties.list_property_tags", "/tenant/<tenant_id>/property-tags"): GetWrite(
+        UserRole.VIEWER, 2746, "the all_inventory property tag, when it is missing"
+    ),
+}
+
+_GET_WRITE_FIX_HINT = (
+    "log_admin_action writes its audit row on every method, so a view that shows a form on GET and saves it on "
+    "POST records the operation when the form opens (#2589). Give the form and the save separate views, or add "
+    "the rule to GET_WRITES with the floor its GET runs at. GET_WRITES only shrinks: a row whose view no longer "
+    "writes on GET is reported as stale and must be removed."
+)
+
+
 def _access_class(view: Callable[..., Any]) -> str | None:
     """The class of *view*, read from the access checks its decorators recorded, or None when it has none.
 
@@ -286,6 +346,31 @@ def _unproven_body_checks(app: Flask, rows: Mapping[tuple[str, str], object]) ->
         for key, row in rows.items()
         if isinstance(row, BodyCheck) and row.check not in _body_checks(app.view_functions[key[0]])
     }
+
+
+def _audited_on_get(app: Flask) -> set[tuple[str, str]]:
+    """``(endpoint, rule)`` of every GET-capable rule whose view ``log_admin_action`` audits.
+
+    The decorator writes its row on every method, and only when the URL names a tenant.
+    """
+    return {
+        (route.endpoint, route.path)
+        for route in iter_admin_routes(app)
+        if "GET" in route.methods and "tenant_id" in route.arguments and audit_operations(route.view)
+    }
+
+
+def _misstated_get_writes(app: Flask, rows: Mapping[tuple[str, str], GetWrite]) -> set[tuple[str, str]]:
+    """``(endpoint, rule)`` of every row in *rows* that is no GET-capable rule, or whose ``GET`` runs at another floor.
+
+    A ``GET`` runs at the role the route passes to ``require_tenant_access`` (``role_permits``).
+    """
+    recorded = {
+        (route.endpoint, route.path): access_checks(route.view)
+        for route in iter_admin_routes(app)
+        if "GET" in route.methods
+    }
+    return {key for key, row in rows.items() if TenantAccessCheck(role=row.floor) not in recorded.get(key, ())}
 
 
 @pytest.fixture(scope="module")
@@ -407,6 +492,35 @@ def test_every_rule_without_a_tenant_is_authorized_or_is_listed(app: Flask) -> N
         fix_hint=_SESSION_ONLY_FIX_HINT,
     )
     assert _unproven_body_checks(app, PUBLIC | SESSION_ONLY_ROUTES) == set()
+
+
+def test_a_form_view_audited_on_get_is_reported() -> None:
+    app = Flask(__name__, static_folder=None)
+    audited = log_admin_action("edit_thing")
+    app.add_url_rule("/tenant/<tenant_id>/form", "form", audited(lambda tenant_id: ""), methods=["GET", "POST"])
+    app.add_url_rule("/tenant/<tenant_id>/save", "save", audited(lambda tenant_id: ""), methods=["POST"])
+    # log_admin_action writes a row only when the URL names a tenant (core.create_tenant).
+    app.add_url_rule("/form", "operator_form", audited(lambda: ""), methods=["GET", "POST"])
+
+    assert _audited_on_get(app) == {("form", "/tenant/<tenant_id>/form")}
+
+
+def test_a_get_write_row_states_the_floor_its_route_runs_at() -> None:
+    app = Flask(__name__, static_folder=None)
+    tags, save = "/tenant/<tenant_id>/tags", "/tenant/<tenant_id>/save"
+    app.add_url_rule(tags, "tags", require_tenant_access()(lambda tenant_id: ""))
+    app.add_url_rule(save, "save", require_tenant_access()(lambda tenant_id: ""), methods=["POST"])
+
+    assert _misstated_get_writes(app, {("tags", tags): GetWrite(UserRole.VIEWER, 1, "x")}) == set()
+    assert _misstated_get_writes(app, {("tags", tags): GetWrite(UserRole.ADMIN, 1, "x")}) == {("tags", tags)}
+    assert _misstated_get_writes(app, {("save", save): GetWrite(UserRole.VIEWER, 1, "x")}) == {("save", save)}
+    assert _misstated_get_writes(app, {("gone", "/gone"): GetWrite(UserRole.VIEWER, 1, "x")}) == {("gone", "/gone")}
+
+
+def test_every_get_capable_rule_known_to_write_is_listed(app: Flask) -> None:
+    audited = {key for key, row in GET_WRITES.items() if row.issue == _AUDIT_ON_GET_ISSUE}
+    assert_violations_match_allowlist(_audited_on_get(app), audited, fix_hint=_GET_WRITE_FIX_HINT)
+    assert _misstated_get_writes(app, GET_WRITES) == set()
 
 
 def test_the_admin_app_serves_no_debug_routes(app: Flask) -> None:
