@@ -1059,7 +1059,7 @@ _DOCKERFILE_UV_VERSION_RE = re.compile(r"ARG UV_VERSION=([\d.]+)")
 _PYTHON_VERSION_FILE_RE = re.compile(r"^\s*([0-9]+\.[0-9]+)", re.MULTILINE)
 _DOCKERFILE_PYTHON_VERSION_RE = re.compile(_DOCKERFILE_PYTHON_VERSION_PATTERN, re.MULTILINE)
 _DOCKERFILE_UV_IMAGE_DIGEST_RE = re.compile(
-    r"^\s*ARG\s+UV_IMAGE_DIGEST=sha256:[a-f0-9]{64}\s*$",
+    r"^\s*ARG\s+UV_IMAGE_DIGEST=(sha256:[a-f0-9]{64})\s*$",
     re.MULTILINE,
 )
 _DOCKERFILE_PYTHON_BASE_DIGEST_RE = re.compile(
@@ -1076,6 +1076,18 @@ def uv_version_pattern_map() -> dict[str, str]:
         ".uv-version": _UV_VERSION_FILE_RE.pattern,
         "Dockerfile": _DOCKERFILE_UV_VERSION_RE.pattern,
         "Dockerfile.test": _DOCKERFILE_UV_VERSION_RE.pattern,
+    }
+
+
+def uv_image_digest_pattern_map() -> dict[str, str]:
+    """Path-suffix → regex map for ``assert_anchor_consistency`` on the uv image digest.
+
+    ``FROM ghcr.io/astral-sh/uv:${UV_VERSION}@${UV_IMAGE_DIGEST}`` pulls by digest and
+    ignores the tag, so the digest (not ``UV_VERSION``) decides which uv each image runs.
+    """
+    return {
+        "Dockerfile": _DOCKERFILE_UV_IMAGE_DIGEST_RE.pattern,
+        "Dockerfile.test": _DOCKERFILE_UV_IMAGE_DIGEST_RE.pattern,
     }
 
 

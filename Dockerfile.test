@@ -17,7 +17,7 @@
 #
 # Every image is pinned by manifest-list digest, as in the app Dockerfile, and uv
 # comes from the .uv-version release (test_architecture_uv_version_anchor.py keeps
-# UV_VERSION in sync with it).
+# UV_VERSION in sync with it, and UV_IMAGE_DIGEST in sync with the app Dockerfile).
 ARG UV_VERSION=0.13.4
 ARG UV_IMAGE_DIGEST=sha256:9f130421e930bfbdc563c00740466603f8723158e90297d07957c2294640262b
 FROM ghcr.io/astral-sh/uv:${UV_VERSION}@${UV_IMAGE_DIGEST} AS uv

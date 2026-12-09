@@ -26,12 +26,18 @@ from tests.unit._architecture_helpers import (
     python_version_pattern_map,
     rel,
     repo_root,
+    uv_image_digest_pattern_map,
     uv_version_pattern_map,
 )
 
 _KNOWN_BAD_UV_VERSION_SOURCES = [
     (Path(".uv-version"), "0.11.15\n"),
     (Path("Dockerfile"), "ARG UV_VERSION=0.11.14\n"),
+]
+
+_KNOWN_BAD_UV_IMAGE_DIGEST_SOURCES = [
+    (Path("Dockerfile"), "ARG UV_IMAGE_DIGEST=sha256:" + "a" * 64 + "\n"),
+    (Path("Dockerfile.test"), "ARG UV_IMAGE_DIGEST=sha256:" + "b" * 64 + "\n"),
 ]
 
 _KNOWN_BAD_PYTHON_VERSION_SOURCES = [
@@ -104,6 +110,16 @@ def test_uv_version_consistent() -> None:
         uv_version_pattern_map(),
         label="uv version",
     )
+    # Docker pulls ``uv:${UV_VERSION}@${UV_IMAGE_DIGEST}`` by digest and ignores the tag,
+    # so the digest is what actually selects the uv binary: keep both Dockerfiles on one.
+    assert_anchor_consistency(
+        [
+            (repo / "Dockerfile", _read("Dockerfile")),
+            (repo / "Dockerfile.test", _read("Dockerfile.test")),
+        ],
+        uv_image_digest_pattern_map(),
+        label="uv image digest",
+    )
 
 
 @pytest.mark.arch_guard
@@ -139,6 +155,16 @@ def test_uv_version_anchor_detector_catches_known_bad_drift() -> None:
         uv_version_pattern_map(),
         label="uv version",
     ), "Detector must flag drift between .uv-version and Dockerfile ARG UV_VERSION"
+
+
+@pytest.mark.arch_guard
+def test_uv_image_digest_anchor_detector_catches_known_bad_drift() -> None:
+    """Mutation self-test: Dockerfile and Dockerfile.test pinning different uv digests must fail."""
+    assert anchor_consistency_detects_drift(
+        _KNOWN_BAD_UV_IMAGE_DIGEST_SOURCES,
+        uv_image_digest_pattern_map(),
+        label="uv image digest",
+    ), "Detector must flag drift between the Dockerfile and Dockerfile.test ARG UV_IMAGE_DIGEST"
 
 
 @pytest.mark.arch_guard
