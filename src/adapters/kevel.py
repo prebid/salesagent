@@ -81,6 +81,8 @@ class Kevel(LegacyAdServerAdapter[NoProductConfig]):
         principal_platform=key,
         management_advertiser="placeholder",
         provisioning_advertiser_template="",
+        signup_required=("kevel_network_id", "kevel_api_key"),
+        incomplete_signup_message="Kevel configuration incomplete. You can configure it later in settings.",
     )
     connection_config_class = KevelConnectionConfig
     adapter_name = "kevel"

@@ -1,6 +1,6 @@
 """Typed connection values and the temporary read-only legacy reader seam."""
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, MutableMapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -29,6 +29,24 @@ class ManagedConnection:
     principal_platform: str = "mock"
     management_advertiser: str = "default"
     provisioning_advertiser_template: str | None = None
+    settings_review: tuple[str, str] | None = None
+    operator_creation: tuple[str, ...] = ()
+    signup_required: tuple[str, ...] = ()
+    incomplete_signup_message: str | None = None
+
+    def signup_fields(
+        self, form: Mapping[str, str], state: MutableMapping[str, Any]
+    ) -> tuple[dict[str, Any], str | None]:
+        fields = {name: form.get(name, "").strip() for name in self.signup_required}
+        if not all(fields.values()):
+            return {}, self.incomplete_signup_message
+        return fields, None
+
+    def settings_fields(self, data: Mapping[str, Any], *, is_json: bool) -> dict[str, Any]:
+        if self.settings_review is None:
+            return {}
+        key, column = self.settings_review
+        return {column: data.get(key, False) if is_json else data.get(key) == "on"}
 
     def principal_mapping(self, advertiser_id: str | None = None) -> dict[str, dict[str, str]]:
         value = self.management_advertiser if advertiser_id is None else advertiser_id
@@ -39,8 +57,9 @@ class ManagedConnection:
             return {}
         return self.principal_mapping(self.provisioning_advertiser_template.format(tenant_id=tenant_id))
 
-    def supplied_fields(self, data: Mapping[str, Any]) -> dict[str, Any]:
-        return {field.column: data[field.column] for field in self.fields if field.column in data}
+    def supplied_fields(self, data: Mapping[str, Any], *, operator_form: bool = False) -> dict[str, Any]:
+        columns = self.operator_creation if operator_form else (field.column for field in self.fields)
+        return {column: data[column] for column in columns if column in data}
 
 
 def managed_connection(adapter_type: str | None) -> ManagedConnection:
