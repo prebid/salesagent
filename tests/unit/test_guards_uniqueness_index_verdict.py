@@ -54,6 +54,8 @@ from tests.unit._architecture_helpers import (
     iter_constructions,
     iter_imported_calls,
     iter_queries,
+    models_constructed_by,
+    module_function,
     nodes_inside,
     parse_module,
     rel,
@@ -135,9 +137,10 @@ def _prechecked_keys(func: ast.AST, queries: list[Query]) -> dict[str, list[froz
 def _row_builder_calls(tree: ast.Module, path: str) -> dict[int, str]:
     """Calls to an imported ``src`` function that declares and constructs an ORM row, by call.
 
-    A builder is a module-level function whose return annotation names a mapped class it
-    constructs itself (:func:`iter_constructions`), so ``session.add(build_user(setup))`` writes
-    a ``User`` row however the builder was imported or aliased.
+    A builder is a module-level function, ``async`` or not, whose return annotation names a
+    mapped class it constructs (:func:`models_constructed_by`), so
+    ``session.add(build_user(setup))`` writes a ``User`` row however the builder was imported
+    or aliased.
     """
     calls: dict[int, str] = {}
     for imported in iter_imported_calls(tree, path):
@@ -148,16 +151,12 @@ def _row_builder_calls(tree: ast.Module, path: str) -> dict[int, str]:
         if not source.is_file():
             continue
         module_tree = parse_module(source)
-        for function in module_tree.body:
-            if not isinstance(function, ast.FunctionDef) or function.name != name:
-                continue
-            model = function.returns.id if isinstance(function.returns, ast.Name) else None
-            inside = nodes_inside(function)
-            if any(
-                built.model == model and id(built.call) in inside
-                for built in iter_constructions(module_tree, rel(source))
-            ):
-                calls[id(imported.call)] = model
+        function = module_function(module_tree, name)
+        if function is None or not isinstance(function.returns, ast.Name):
+            continue
+        model = function.returns.id
+        if model in models_constructed_by(module_tree, rel(source), name):
+            calls[id(imported.call)] = model
     return calls
 
 

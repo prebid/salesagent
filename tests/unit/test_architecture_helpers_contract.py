@@ -31,6 +31,8 @@ from tests.unit._architecture_helpers import (
     iter_queries,
     iter_scopes,
     mapped,
+    models_constructed_by,
+    module_function,
     orm_references,
     postgres_image_ref,
     postgres_tag_pattern_map,
@@ -455,6 +457,66 @@ def test_iter_constructions_reads_the_mapped_class_a_call_constructs() -> None:
     ]
     assert [ast.unparse(construction.call.func) for construction in built] == ["DBLog", "models.Tenant"]
     assert built[0].holder is tree and built[1].holder.name == "builds"
+
+
+_BUILDERS_SOURCE = """
+from src.core.database import models
+from src.core.database.models import AuditLog, Tenant as TenantRow, User
+
+def builds(setup) -> TenantRow:
+    return TenantRow(tenant_id=setup.tenant_id)
+
+async def builds_async(setup) -> User:
+    return User(email=setup.email)
+
+def delegates(setup):
+    row = builds(setup)
+    def closure():
+        return AuditLog(operation="x")
+    return row, closure(), _helper(setup)
+
+def _helper(setup):
+    return models.Principal(name=setup.name), delegates
+
+def calls_itself(setup):
+    return calls_itself(setup) or User(email=setup.email)
+
+def builds_nothing(User):
+    return User(email="x")
+
+class Holder:
+    def builds(self):
+        return AuditLog(operation="y")
+
+NOT_A_FUNCTION = User
+"""
+
+
+@pytest.mark.arch_guard
+def test_models_constructed_by_follows_the_module_functions_a_named_function_calls() -> None:
+    """Known-bad input for the guards that ask which rows a named function builds: a ``def``
+    and an ``async def`` both answer, a construction in a closure counts for the function
+    around it, and a module-level function it calls is followed, a cycle included. A method
+    of the same name, a parameter of a class's name and a name bound to no function build
+    nothing."""
+
+    def built(function: str) -> frozenset[str]:
+        return models_constructed_by(ast.parse(_BUILDERS_SOURCE), "src/x.py", function)
+
+    assert built("builds") == {"Tenant"}
+    assert built("builds_async") == {"User"}
+    assert built("delegates") == {"Tenant", "AuditLog", "Principal"}
+    assert built("_helper") == {"Principal"}
+    assert built("calls_itself") == {"User"}
+    assert built("builds_nothing") == frozenset()
+    assert built("NOT_A_FUNCTION") == frozenset()
+    assert built("Holder") == frozenset()
+    assert built("no_such_name") == frozenset()
+
+    tree = ast.parse(_BUILDERS_SOURCE)
+    assert isinstance(module_function(tree, "builds"), ast.FunctionDef)
+    assert isinstance(module_function(tree, "builds_async"), ast.AsyncFunctionDef)
+    assert module_function(tree, "closure") is None and module_function(tree, "Holder") is None
 
 
 _RECEIVER_SOURCE = """

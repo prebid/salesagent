@@ -657,9 +657,9 @@ their own answers: the query type safety guard, with a hand-written list of inte
 and a text match for legacy `.query(`, and the workflow tenant isolation guard, with
 regular expressions over a method's text. The resolver answers the questions below. Its
 helpers that read a whole module (`query_bindings()`, `iter_scopes()`, `orm_references()`,
-`iter_constructions()`, `iter_imported_calls()`, `constructed_classes()` and
-`iter_queries()`) take the module as `(tree, relpath)`, the order a `scan_rows()` detector
-receives, and its records of a site (`Scope`, `Construction`, `ImportedCall`, `Query`) name
+`iter_constructions()`, `models_constructed_by()`, `iter_imported_calls()`,
+`constructed_classes()` and `iter_queries()`) take the module as `(tree, relpath)`, the
+order a `scan_rows()` detector receives, and its records of a site (`Scope`, `Construction`, `ImportedCall`, `Query`) name
 the function that holds the site (`function`) and carry that function's `def` (`holder`):
 
 - `orm_classes()` — every mapped class by name, from the live SQLAlchemy registry;
@@ -682,6 +682,10 @@ the function that holds the site (`function`) and carry that function's `def` (`
 - `iter_constructions()` — every call that constructs a mapped class, with the class
   and the function that holds the call: the answer for a guard that asks which model
   a call builds.
+- `models_constructed_by()` — the mapped classes a named module-level function
+  constructs, `async def` included, following the module-level functions it calls:
+  the answer for a guard that asks which rows a function builds.
+  `module_function()` is the `def` an import of that name binds.
 - `iter_imported_calls()` — every call whose callee its own scope binds by import,
   with what the name imports and the function that holds the call.
   `imported_object()` resolves that import to the object.

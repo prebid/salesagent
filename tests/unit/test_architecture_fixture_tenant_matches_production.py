@@ -29,13 +29,12 @@ import ast
 import factory
 
 from tests.unit._architecture_helpers import (
-    called_function_names,
     imported_object,
     iter_constructions,
     iter_imported_calls,
     mapped,
+    models_constructed_by,
     module_name_for,
-    nodes_inside,
     orm_classes,
     parse_module,
     repo_root,
@@ -95,20 +94,7 @@ def _models_built_by_provisioning(names: set[str]) -> set[str]:
     route create every optional catalogue row it can build.
     """
     tree = parse_module(repo_root() / _PROVISIONING_PATH)
-    builders = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
-    constructions = list(iter_constructions(tree, _PROVISIONING_PATH))
-    built: set[str] = set()
-    visited: set[str] = set()
-    pending = set(names)
-    while pending:
-        name = pending.pop()
-        if name in visited or name not in builders:
-            continue
-        visited.add(name)
-        inside = nodes_inside(builders[name])
-        built |= {construction.model for construction in constructions if id(construction.call) in inside}
-        pending |= called_function_names(builders[name]) - visited
-    return built
+    return {model for name in names for model in models_constructed_by(tree, _PROVISIONING_PATH, name)}
 
 
 def _models_constructed_in_tree(tree: ast.Module, relative_path: str) -> set[str]:

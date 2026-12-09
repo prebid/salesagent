@@ -456,14 +456,16 @@ ORM_MODELS_MODULE = module_name_for(rel(MODELS_MODULE))
 # which class any node denotes (``orm_references``), which queries a module builds
 # (``iter_queries``), which entity a ``filter_by`` reads (``filter_by_entity``) and which
 # columns a query filters on (``filtered_columns``). The same holds for a construction:
-# which mapped class a call constructs (``iter_constructions``) and which classes of a
-# package a function constructs (``constructed_classes``, over ``iter_imported_calls``).
+# which mapped class a call constructs (``iter_constructions``), which mapped classes a named
+# function builds (``models_constructed_by``) and which classes of a package a function
+# constructs (``constructed_classes``, over ``iter_imported_calls``).
 # A guard that answers one of them itself is a second answer, and the two drift: one line
 # was a raw-select violation in one guard and unresolved in another.
 #
 # Those that read a whole module (``query_bindings``, ``iter_scopes``, ``orm_references``,
-# ``iter_constructions``, ``iter_imported_calls``, ``constructed_classes``, ``iter_queries``)
-# take it as ``(tree, relpath)``, the order ``iter_module_trees`` yields and a ``scan_rows``
+# ``iter_constructions``, ``models_constructed_by``, ``iter_imported_calls``,
+# ``constructed_classes``, ``iter_queries``) take it as ``(tree, relpath)``, the order
+# ``iter_module_trees`` yields and a ``scan_rows``
 # detector receives. A record of a site (``Scope``, ``Construction``, ``ImportedCall``,
 # ``Query``) names the function that holds the site (``function``) and carries that
 # function's ``def`` (``holder``).
@@ -971,6 +973,45 @@ def iter_constructions(tree: ast.Module, relpath: str) -> Iterator[Construction]
         for node in scope_nodes(scope.node):
             if isinstance(node, ast.Call) and (model := _class_named(node.func, scope.bindings)) is not None:
                 yield Construction(node, model, scope.function, scope.holder)
+
+
+def module_function(tree: ast.Module, name: str) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+    """The module-level ``def`` or ``async def`` that binds *name* in *tree*, else None.
+
+    What ``from module import name`` gives a caller when the name is a function: a method, a
+    nested ``def``, a class and a constant of that name are not it. The last ``def`` of the
+    name wins, as it does when the module runs.
+    """
+    functions = [
+        node for node in tree.body if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name == name
+    ]
+    return functions[-1] if functions else None
+
+
+def models_constructed_by(tree: ast.Module, relpath: str, function: str) -> frozenset[str]:
+    """Every mapped class a call to the module-level function *function* of *tree* constructs.
+
+    The constructions are :func:`iter_constructions`'s, anywhere inside the function
+    (:func:`nodes_inside`), and inside each module-level function of *tree* it calls, followed
+    in turn (:func:`called_function_names`): a builder that delegates to a private helper
+    builds what the helper builds. ``def`` and ``async def`` both count
+    (:func:`module_function`). Empty when *tree* binds *function* to no function, so a caller
+    that follows imports may ask about a class or a constant. A guard that asks which rows a
+    named function builds asks here.
+    """
+    constructions = list(iter_constructions(tree, relpath))
+    built: set[str] = set()
+    visited: set[str] = set()
+    pending = {function}
+    while pending:
+        name = pending.pop()
+        visited.add(name)
+        if (definition := module_function(tree, name)) is None:
+            continue
+        inside = nodes_inside(definition)
+        built |= {construction.model for construction in constructions if id(construction.call) in inside}
+        pending |= called_function_names(definition) - visited
+    return frozenset(built)
 
 
 class ImportedCall(NamedTuple):
