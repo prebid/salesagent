@@ -24,8 +24,6 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-# FIXME(#1388): ListCreativeFormatsRequest has a local subclass; import from src.core.schemas (Pattern #7/#4).
-from adcp import LegacyListCreativeFormatsRequest as ListCreativeFormatsRequest
 from adcp.types import AssetContentType as AssetType
 from pydantic import ValidationError
 
@@ -46,7 +44,7 @@ from src.core.format_cache import load_reference_formats
 from src.core.helpers.adapter_helpers import request_signer_for_tenant
 from src.core.helpers.outbound_error_mapping import raise_mapped_outbound_error
 from src.core.schemas import Error as AdCPResponseError
-from src.core.schemas import Format, FormatId, PeerFormat, canonical_agent_url
+from src.core.schemas import Format, FormatId, ListCreativeFormatsRequest, PeerFormat, canonical_agent_url
 from src.core.security.outbound_http import (
     OutboundError,
     UrlProvenance,

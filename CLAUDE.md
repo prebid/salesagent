@@ -381,7 +381,7 @@ uv run alembic revision -m "description"        # Create migration
 docker compose exec admin-ui python scripts/ops/migrate.py
 ```
 
-**A migration changes the structure in `upgrade()` and reverts it in `downgrade()`.** Do not preserve data across a migration. Never stack a revision to fix one that has not shipped — edit or delete it (`git cat-file -e main:alembic/versions/<file>` checks). If a revision you are editing has children on the branch, re-point the child's `down_revision` in the same change. A migration that has shipped is immutable.
+**A migration changes the structure in `upgrade()` and reverts it in `downgrade()`.** Preserve useful data when feasible. A downgrade need not reconstruct data that an upgrade irreversibly transformed or discarded. Round-trip tests must check supported schema and data behavior rather than require impossible data restoration. Never stack a revision to fix one that has not shipped — edit or delete it (`git cat-file -e main:alembic/versions/<file>` checks). If a revision you are editing has children on the branch, re-point the child's `down_revision` in the same change. A migration that has shipped is immutable.
 
 ### Tenant setup dependencies
 ```
