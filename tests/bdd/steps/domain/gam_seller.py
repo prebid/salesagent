@@ -1575,7 +1575,11 @@ def when_buyer_assigns_creative_with_routing(ctx: dict, creative_id: str, routin
 )
 def then_gam_holds_placement_routing(ctx: dict, targeting_name: str) -> None:
     expected = None if targeting_name == "unrestricted" else targeting_name
-    held = [(str(a["lineItemId"]), a.get("targetingName") or None) for a in _licas_created(ctx)]
+    held = [
+        (str(a["lineItemId"]), a.get("targetingName") or None)
+        for a in _licas_created(ctx)
+        if str(a["lineItemId"]) == ctx["routing_line_item_id"]
+    ]
     assert held == [(ctx["routing_line_item_id"], expected)], f"GAM holds associations {held!r}; expected {expected!r}"
 
 
@@ -1609,3 +1613,16 @@ def then_gam_holds_placeholder_bindings(ctx: dict, targeting_names: str) -> None
     placeholders = _line_item_created(ctx)["creativePlaceholders"]
     held = {placeholder.get("targetingName") or None for placeholder in placeholders}
     assert held == {None, *comma_list(targeting_names)}, f"GAM holds placeholder bindings {held!r}"
+
+
+@then(
+    parsers.parse(
+        'Google Ad Manager holds exactly {count:d} associations and line item "{line_item}" stays unrestricted'
+    )
+)
+def then_gam_held_association_count(ctx: dict, count: int, line_item: str) -> None:
+    held = _licas_created(ctx)
+    assert len(held) == count, f"GAM holds {len(held)} associations instead of {count}: {held!r}"
+    assert len({(str(a["creativeId"]), str(a["lineItemId"])) for a in held}) == count
+    original = [a for a in held if str(a["lineItemId"]) == line_item]
+    assert len(original) == 1 and not original[0].get("targetingName"), original

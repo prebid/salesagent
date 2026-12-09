@@ -561,3 +561,35 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
     Then the placement assignment is accepted
     When the seller approves creative "cr-routed"
     Then Google Ad Manager holds one association on the booked placement line item with routing "unrestricted"
+
+
+  # The stand-in SOAP server returns one held association per page, with the real
+  # total and offset. Live GAM chooses its own page size: this same two-package
+  # operation grades normal reuse/routing without manufacturing 501 live objects.
+  @T-UC-006-local-gam-held-association-pages @extension
+  Scenario: Repeat approval and routing preserve a creative held on several packages across association pages
+    Given the seller has completed SSO setup
+    And the buyer synced a 300x250 image creative "cr-routed" showing "https://example.com/banner.png" assigned to package "pkg-banner-a"
+    And the product's GAM placement targeting is '[{"placement_id":"plc_top","targeting_name":"top_slot","targeting":{"geoTargeting":{"targetedLocations":[{"id":2840}]}}}]'
+    And the product includes purchased placements "plc_top"
+    When the Buyer Agent books the product for placement routing
+    Then the buyer holds the booked placement package
+    And Google Ad Manager holds placeholder bindings "top_slot" and an unrestricted slot
+    Given the tenant has approval_mode "require-human"
+    When the Buyer Agent assigns creative "cr-routed" to the booked placement package with routing '{}'
+    Then the placement assignment is accepted
+    When the seller approves creative "cr-routed"
+    Then Google Ad Manager holds one association on the booked placement line item with routing "unrestricted"
+    And Google Ad Manager holds exactly 2 associations and line item "5000001" stays unrestricted
+    When the seller approves creative "cr-routed"
+    Then Google Ad Manager holds exactly 2 associations and line item "5000001" stays unrestricted
+    When the Buyer Agent assigns creative "cr-routed" to the booked placement package with routing '{"placement_ids":["plc_top"]}'
+    Then the placement assignment is accepted
+    When the seller approves creative "cr-routed"
+    Then Google Ad Manager holds one association on the booked placement line item with routing "top_slot"
+    And Google Ad Manager holds exactly 2 associations and line item "5000001" stays unrestricted
+    When the Buyer Agent assigns creative "cr-routed" to the booked placement package with routing '{}'
+    Then the placement assignment is accepted
+    When the seller approves creative "cr-routed"
+    Then Google Ad Manager holds one association on the booked placement line item with routing "unrestricted"
+    And Google Ad Manager holds exactly 2 associations and line item "5000001" stays unrestricted

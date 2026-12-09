@@ -20,6 +20,7 @@ from src.core.exceptions import (
 from src.core.schemas import AssetStatus
 from src.core.traffic_carrier import AdapterCreativeAsset, PackageAssignmentDict, creative_requires_upload
 
+from ..client import iter_gam_results
 from ..creative_plan import (
     GamCreativePlan,
     GamCreativeRefusal,
@@ -449,19 +450,20 @@ class GAMCreativesManager:
         # A creative GAM held before this call may already be on some of these line items:
         # GAM is asked, and only the missing associations are created. The statement names
         # the creative and the line item is matched here, as strings, because GAM ids arrive
-        # as numbers or strings. Ceiling: one page, the statement builder's default limit
-        # (500). An association past it is not seen, its create is sent again, and the asset
-        # comes back failed; a creative on more line items than that needs paging. An
-        # inactive association counts as held.
+        # as numbers or strings. Read every page before creating or changing any association.
+        # An inactive association counts as held.
         held: dict[tuple[str, str], Any] = {}
         if asset.get("platform_creative_id"):
             statement = (
                 self.client_manager.get_statement_builder()
                 .Where("creativeId = :creativeId")
                 .WithBindVariable("creativeId", int(gam_creative_id))
+                .OrderBy("lineItemId", ascending=True)
             )
-            page = lica_service.getLineItemCreativeAssociationsByStatement(statement.ToStatement())
-            held = {(str(a["creativeId"]), str(a["lineItemId"])): a for a in getattr(page, "results", None) or []}
+            held = {
+                (str(a["creativeId"]), str(a["lineItemId"])): a
+                for a in iter_gam_results(lica_service.getLineItemCreativeAssociationsByStatement, statement)
+            }
 
         for line_item_id, assignment in _assigned_line_items(asset.get("package_assignments", [])):
             weight = assignment.get("weight", 100)

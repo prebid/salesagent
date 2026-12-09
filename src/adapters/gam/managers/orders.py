@@ -16,6 +16,7 @@ from googleads import ad_manager
 from pydantic import ValidationError
 from rich.markup import escape
 
+from src.adapters.gam.client import iter_gam_results
 from src.adapters.gam.creative_plan import placed_sizes, placeholder_sizes
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
 from src.adapters.gam.utils.error_handler import map_gam_exception
@@ -1415,58 +1416,15 @@ class GAMOrdersManager:
             # Enforce max limit per page
             limit = min(limit, 500)
 
-            advertisers = []
-            total_result_set_size = 0
-
-            if fetch_all:
-                # Fetch ALL advertisers with pagination (can be slow for large networks)
-                logger.info("Fetching all advertisers with pagination...")
-                while True:
-                    result = company_service.getCompaniesByStatement(statement_builder.ToStatement())
-
-                    if result and hasattr(result, "results"):
-                        total_result_set_size = int(getattr(result, "totalResultSetSize", 0))
-                        logger.info(
-                            f"Fetched {len(result.results)} advertisers "
-                            f"(offset: {statement_builder.offset}, total: {total_result_set_size})"
-                        )
-
-                        for company in result.results:
-                            advertisers.append(
-                                {
-                                    "id": str(company.id),
-                                    "name": company.name,
-                                    "type": company.type,
-                                }
-                            )
-
-                        statement_builder.offset += len(result.results)
-
-                        # Check if we've fetched all results
-                        if statement_builder.offset >= total_result_set_size:
-                            break
-                    else:
-                        logger.info("No advertisers found")
-                        break
-            else:
-                # Fetch first page only (fast, but may not return all advertisers)
+            if not fetch_all:
+                # Preserve the fast first-page mode and its caller-selected limit.
                 statement_builder.Limit(limit)
-                result = company_service.getCompaniesByStatement(statement_builder.ToStatement())
-
-                if result and hasattr(result, "results"):
-                    total_result_set_size = int(getattr(result, "totalResultSetSize", 0))
-                    logger.info(
-                        f"Fetched {len(result.results)} of {total_result_set_size} total advertisers (limited to {limit})"
-                    )
-
-                    for company in result.results:
-                        advertisers.append(
-                            {
-                                "id": str(company.id),
-                                "name": company.name,
-                                "type": company.type,
-                            }
-                        )
+            advertisers = [
+                {"id": str(company.id), "name": company.name, "type": company.type}
+                for company in iter_gam_results(
+                    company_service.getCompaniesByStatement, statement_builder, fetch_all=fetch_all
+                )
+            ]
 
             logger.info(f"✓ Loaded {len(advertisers)} advertisers from GAM")
             return sorted(advertisers, key=lambda x: x["name"])
