@@ -7,6 +7,7 @@ import pytest
 
 from src.core.database.models import CreativeAssignment as DBAssignment
 from src.core.schemas import UpdateMediaBuyRequest, UpdateMediaBuyResponse, UpdateMediaBuyResult
+from tests.factories.mint import mint_id
 from tests.harness.media_buy_dual import MediaBuyDualEnv
 from tests.helpers.media_buy_write_seam import (
     assert_status_move_carried_bookkeeping,
@@ -58,7 +59,7 @@ def _update_package(env: MediaBuyDualEnv, media_buy_id: str, package_id: str, **
     return env.call_impl(
         req=UpdateMediaBuyRequest(
             account={"account_id": "acct_test"},
-            idempotency_key="test-idem-key-0001",
+            idempotency_key=mint_id("assignment-update"),
             media_buy_id=media_buy_id,
             packages=[{"package_id": package_id, **package_update}],
         )

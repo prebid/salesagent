@@ -17,15 +17,18 @@ from src.core.database.models import Account, Base, Creative, MediaBuy, Principa
 from tests.factories import (
     AccountFactory,
     AgentAccountAccessFactory,
+    ContextFactory,
     CreativeAssignmentFactory,
     CreativeFactory,
     GAMInventoryFactory,
     MediaBuyFactory,
     MediaPackageFactory,
+    ObjectWorkflowMappingFactory,
     PricingOptionFactory,
     PrincipalFactory,
     ProductFactory,
     TenantFactory,
+    WorkflowStepFactory,
 )
 from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
 from tests.factories.media_buy import request_package
@@ -110,6 +113,19 @@ def test_a_parent_named_by_id_is_not_built(world, call):
     before = _rows(world)
     row = call(world)
     assert _rows(world) - before == {_key(row)}
+
+
+def test_a_workflow_mapping_names_its_existing_step_without_building_parents(world):
+    step = WorkflowStepFactory(context=ContextFactory(principal=world.principal))
+    before = _rows(world)
+    mapping = ObjectWorkflowMappingFactory(
+        step_id=step.step_id,
+        object_type="account",
+        object_id=world.account.account_id,
+        action="account_scope",
+    )
+    assert mapping.step_id == step.step_id
+    assert _rows(world) - before == {_key(mapping)}
 
 
 #: Calls the factory refuses before it writes a row, each with its refusal: a parent named by

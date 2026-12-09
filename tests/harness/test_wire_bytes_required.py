@@ -23,9 +23,33 @@ defect to surface rather than a legitimate no-wire branch to fall back through.
 from __future__ import annotations
 
 import pytest
+from pydantic import RootModel
 
 from tests.harness.transport import Transport
-from tests.harness.wire_fixtures import wire_error_result
+from tests.harness.wire_fixtures import wire_error_result, wire_success_result
+
+
+def test_typed_success_uses_the_captured_wire_body() -> None:
+    body = {"status": "completed"}
+    result = wire_success_result(body, payload=RootModel[dict[str, str]](body))
+    assert result.is_success is True
+    assert result.require_wire() is body
+
+
+def test_outcome_union_uses_its_captured_wire_without_a_single_parsed_model() -> None:
+    body = {"status": "submitted", "task_id": "step_returned_on_the_wire"}
+    assert wire_success_result(body).require_wire() is body
+
+
+def test_missing_success_capture_cannot_be_reconstructed_from_an_empty_payload() -> None:
+    with pytest.raises(AssertionError, match="no wire body was stashed"):
+        wire_success_result(None).require_wire()
+
+
+def test_delivery_error_cannot_be_mistaken_for_success() -> None:
+    result = wire_error_result(None, error=RuntimeError("delivery failed"))
+    with pytest.raises(AssertionError, match="expected a success wire body"):
+        result.require_wire()
 
 
 def _two_layer(

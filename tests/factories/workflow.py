@@ -12,7 +12,8 @@ from datetime import UTC, datetime
 import factory
 from factory import LazyAttribute, LazyFunction, SubFactory
 
-from src.core.database.models import Context, WorkflowStep
+from src.core.database.models import Context, ObjectWorkflowMapping, WorkflowStep
+from tests.factories.core import ParentRow, ParentRowsFactory
 from tests.factories.mint import mint_id
 from tests.factories.principal import PrincipalFactory
 
@@ -60,3 +61,19 @@ class WorkflowStepFactory(factory.alchemy.SQLAlchemyModelFactory):
     created_at = LazyFunction(lambda: datetime.now(UTC))
     completed_at = None
     comments = LazyFunction(list)
+
+
+class ObjectWorkflowMappingFactory(ParentRowsFactory):
+    """Link a real step to the actual object the caller supplies.
+
+    A polymorphic mapping has no universal business-object parent: callers
+    name its object_type, object_id and action explicitly.
+    """
+
+    class Meta:
+        model = ObjectWorkflowMapping
+        sqlalchemy_session = None
+        sqlalchemy_session_persistence = "commit"
+        exclude = ("workflow_step",)
+
+    workflow_step = ParentRow(("step_id",), WorkflowStepFactory)

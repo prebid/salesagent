@@ -492,7 +492,7 @@ class TransportResult:
         stashed body means the dispatch bypassed the real pipeline — the silent
         tautology this guard exists to make loud.
         """
-        assert self.is_success, f"expected a success wire body, got error {self.error!r}"
+        assert self.error is None, f"expected a success wire body, got error {self.error!r}"
         assert self.wire_response is not None, (
             "wire_response is None on a successful call — no wire body was stashed, so the "
             "dispatch bypassed the real pipeline and any assertion on it would grade a "

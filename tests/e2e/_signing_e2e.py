@@ -351,7 +351,7 @@ def _token_columns(token: str) -> dict[str, str]:
     return {"token_hash": hash_token(token), "token_prefix": token_prefix(token)}
 
 
-def _seed_buying_surface(env: Any, tenant: Any, *, access_token: str) -> None:
+def _seed_buying_surface(env: Any, tenant: Any, *, access_token: str, pending_task: bool = False) -> None:
     """Everything a live ``create_media_buy`` needs on *tenant*, and nothing more.
 
     Seeded through the seam's OWN ``live_db_env`` session, which is why *env* is a
@@ -371,9 +371,16 @@ def _seed_buying_surface(env: Any, tenant: Any, *, access_token: str) -> None:
     keeps only ``sha256(token)`` (:func:`_token_columns`). The seam's ``yield`` stays a
     2-tuple, so the three call sites that pass nothing are untouched by this seed.
     """
-    from tests.factories import PricingOptionFactory, PrincipalFactory, ProductFactory, PropertyTagFactory
+    from tests.factories import (
+        CreativeFactory,
+        PricingOptionFactory,
+        PrincipalFactory,
+        ProductFactory,
+        PropertyTagFactory,
+    )
     from tests.factories.account import seed_default_account
     from tests.factories.core import set_adapter_test_behavior
+    from tests.factories.creative_asset import named_format_assets
 
     from tests.e2e.adcp_request_builder import CI_TEST_ACCOUNT  # isort: skip  (local, avoids a cycle)
 
@@ -394,10 +401,18 @@ def _seed_buying_surface(env: Any, tenant: Any, *, access_token: str) -> None:
     # not be (#1845).
     product = ProductFactory(tenant=tenant)
     PricingOptionFactory(product=product)
+    if pending_task:
+        CreativeFactory(
+            tenant=tenant,
+            principal=principal,
+            format=product.format_ids[0]["id"],
+            data={"assets": named_format_assets(product.format_ids[0]["id"])},
+            status="approved",
+        )
     # Creates the mock AdapterConfig row and pins approval in one call — e2e shares one
     # database and pytest-randomly reorders, so leftover approval state is not something
     # a delivery-dependent module can trust.
-    set_adapter_test_behavior(env, tenant.tenant_id, manual_approval_required=False)
+    set_adapter_test_behavior(env, tenant.tenant_id, manual_approval_required=pending_task)
 
 
 @contextlib.contextmanager
@@ -411,6 +426,7 @@ def provisioned_trust_root_tenant(
     declarations_from_tenant: Callable[[Any], dict[str, Any]] | None = None,
     buyer_access_token: str | None = None,
     counterparty_principals: Mapping[str, str] | None = None,
+    pending_task: bool = False,
 ) -> Iterator[tuple]:
     """The tenant seam, shared by every signing e2e module.
 
@@ -475,6 +491,7 @@ def provisioned_trust_root_tenant(
                 tenant_id=tenant_id,
                 subdomain=f"seller-{slug}".replace("_", "-"),
                 virtual_host=host,
+                human_review_required=pending_task,
             )
             key = SigningKeyFactory(tenant=tenant, kid=f"adcp-{slug}-key") if mint_key else None
             # The tenant's own host is a publisher: its stored adagents.json authorizes a property
@@ -482,7 +499,7 @@ def provisioned_trust_root_tenant(
             # the port the stack listens on, and the adagents.json lookup drops it.
             authorize_properties(tenant, hostname_of(host), [("own_home", ("premium_news",))])
             if buyer_access_token is not None:
-                _seed_buying_surface(env, tenant, access_token=buyer_access_token)
+                _seed_buying_surface(env, tenant, access_token=buyer_access_token, pending_task=pending_task)
             for access_token, agent_url in (counterparty_principals or {}).items():
                 PrincipalFactory(tenant=tenant, agent_url=agent_url, **_token_columns(access_token))
             if declarations_from_tenant is not None:
@@ -501,6 +518,7 @@ def declaring_tenant_provisioner(
     slug: str,
     declarations_from_tenant: Callable[[Any], dict[str, Any]],
     buyer_access_token: str | None = None,
+    pending_task: bool = False,
 ) -> Iterator[Callable[[str], tuple]]:
     """A per-host ``provision(host)`` factory for a keyless, signing-DECLARING tenant.
 
@@ -528,6 +546,7 @@ def declaring_tenant_provisioner(
                 mint_key=False,
                 declarations_from_tenant=declarations_from_tenant,
                 buyer_access_token=buyer_access_token,
+                pending_task=pending_task,
             )
         )
 
@@ -586,25 +605,12 @@ async def post_a2a(client: httpx.AsyncClient, message: dict[str, Any], *, leg: s
     return response.json()
 
 
-def a2a_data_part(a2a_response: dict[str, Any]) -> dict[str, Any] | None:
-    """The AdCP payload out of an A2A 1.0 JSON-RPC result's first artifact.
+def a2a_data_part(a2a_response: dict[str, Any]) -> dict[str, Any]:
+    """Read a submitted message or completed artifact through the shared wire decoder."""
+    from tests.harness.client import _a2a_success_data_from_json
 
-    This walked ``result.artifacts`` matching ``part["kind"] == "data"`` — the A2A 0.3
-    shape — and so returned ``None`` against every 1.0 response: on 1.0 the Task is
-    WRAPPED (``result.task.artifacts``) and ``json_format.MessageToDict`` emits the part's
-    payload under a bare ``data`` key carrying no ``kind`` at all. A ``None`` here reads
-    downstream as an empty payload, which is how a refused call arrives at a caller as
-    "zero results" rather than as a failure.
-
-    The part read is delegated to ``tests.harness.client._artifact_data_from_json``, the one
-    producer that already owns that decoding, so only the Task unwrap lives here. This is
-    the single home for the read: ``test_webhook_signature_e2e`` carried a private
-    ``_adcp_payload`` copy precisely because this one was stale, and that copy is gone.
-    """
-    from tests.harness.client import _artifact_data_from_json
-
-    artifacts = ((a2a_response.get("result") or {}).get("task") or {}).get("artifacts") or []
-    return _artifact_data_from_json(artifacts[0]) if artifacts else None
+    task = ((a2a_response.get("result") or {}).get("task")) or {}
+    return _a2a_success_data_from_json(task)
 
 
 def assert_a2a_task_did_not_fail(result: dict[str, Any], *, leg: str) -> None:
@@ -727,6 +733,23 @@ def _admin_post_rendered_page(
         )
 
     return str(response.text)
+
+
+def approve_task_via_admin(base_url: str, live_server: dict, *, tenant_id: str, task_id: str) -> None:
+    """Complete an actually submitted creation through the real publisher route."""
+    import json
+
+    from src.core.database.repositories.workflow import WorkflowRepository
+
+    with live_repo_session(live_server) as env:
+        step = WorkflowRepository(env.get_session(), tenant_id).get_step_by_id(task_id)
+        assert step is not None and step.status == "requires_approval"
+        path = f"{_ADMIN_PREFIX}/tenant/{tenant_id}/workflows/{step.context_id}/steps/{task_id}/approve"
+    page = _admin_post_rendered_page(base_url, tenant_id=tenant_id, path=path, data={})
+    assert json.loads(page) == {"success": True}
+    with live_repo_session(live_server) as env:
+        completed = WorkflowRepository(env.get_session(), tenant_id).get_step_by_id(task_id)
+        assert completed is not None and completed.status == "completed"
 
 
 def _admin_post_expecting_flash(

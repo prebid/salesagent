@@ -27,11 +27,11 @@ from __future__ import annotations
 
 import logging
 import warnings
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from contextlib import AbstractContextManager
 from datetime import UTC, datetime
 from types import TracebackType
-from typing import Any, ClassVar, Self
+from typing import Any, ClassVar, Concatenate, Self
 
 from sqlalchemy.orm import Session
 
@@ -57,6 +57,23 @@ from src.core.database.repositories.tenant_provisioning import TenantProvisionin
 from src.core.database.repositories.workflow import WorkflowRepository
 
 logger = logging.getLogger(__name__)
+
+
+def standalone_workflow_operation[**P, T](
+    operation: Callable[Concatenate[Session, P], T], /, *args: P.args, **kwargs: P.kwargs
+) -> T:
+    """Run one legacy workflow operation in a transaction it alone owns.
+
+    ContextManager is process-wide and may be called inside a business unit or
+    from another thread. This session never joins the thread's scoped registry.
+    Flush before detaching so returned rows retain their values when commit
+    expires attached instances; notifications can then run after this scope.
+    """
+    with get_separate_session() as session, session.begin():
+        result = operation(session, *args, **kwargs)
+        session.flush()
+        session.expunge_all()
+    return result
 
 
 class BaseUoW:

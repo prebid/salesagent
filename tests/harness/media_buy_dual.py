@@ -25,6 +25,7 @@ from tests.harness.media_buy_create import (
     OMIT_ACCOUNT,
     OMIT_IDEMPOTENCY_KEY,
     MediaBuyCreateEnv,
+    RealMediaBuyCreateEnv,
     _adapter_operation_receipts,
 )
 from tests.harness.transport import DeliverResult
@@ -90,6 +91,19 @@ class MediaBuyDualEnv(MediaBuyCreateEnv):
     """
 
     _seeded_media_buy_id: str = "NOT_SEEDED"
+
+    def bind_seeded_buy_account(self, media_buy_id: str, account_id: str) -> None:
+        """Finish the factory-only Background before a sandbox-boundary request.
+
+        These cases choose their account in a later Given; no buyer operation
+        has run. Actual cross-account controls never rebind their created buys.
+        """
+        from src.core.database.models import MediaBuy
+
+        buy = self.get_one(MediaBuy, tenant_id=self.tenant_id, media_buy_id=media_buy_id)
+        assert buy.principal_id == self._principal_id
+        buy.account_id = account_id
+        self._commit_factory_data()
 
     # The update patches ride the base's own patch loop rather than a second
     # registry of their own — the sibling precedent is
@@ -240,15 +254,22 @@ class MediaBuyDualEnv(MediaBuyCreateEnv):
     # -- Concrete update transport implementations -----------------------------
 
     def _call_update_impl(self, **kwargs: Any) -> Any:
+        """Direct controller checks use a real resolved account, without inventing wire input.
+
+        Idempotency and original-document behavior belong to call_via. This
+        explicitly non-wire helper supplies only the resolved value an impl takes.
+        """
+        from src.core.resolved_identity import _resolve_identity
         from src.core.tools.media_buy_update import _update_media_buy_impl
 
         self._commit_factory_data()
-        identity = kwargs.pop("identity", self.identity)
+        credential = kwargs.pop("credential", self.credential())
+        if "identity" in kwargs:
+            raise ValueError("present a credential to the shared resolver instead of an identity override")
         req = kwargs.pop("req", None)
         if req is None:
-            from src.core.schemas import UpdateMediaBuyRequest as UMR
-
-            req = UMR(**kwargs)
+            req = UpdateMediaBuyRequest(**kwargs)
+        identity = _resolve_identity(credential, require_valid_token=True, account_ref=req.account)
         return _update_media_buy_impl(req=req, identity=identity)
 
     def _flatten_update_request(self, kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -425,3 +446,7 @@ class MediaBuyDualEnv(MediaBuyCreateEnv):
         from src.core.schemas._base import UpdateMediaBuyResult
 
         return UpdateMediaBuyResult.revive(data)
+
+
+class RealMediaBuyDualEnv(RealMediaBuyCreateEnv, MediaBuyDualEnv):
+    """The existing create/update dispatcher with real production collaborators."""

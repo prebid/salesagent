@@ -7384,12 +7384,42 @@ ENV_ROUTES: list[EnvRoute] = [
     # passes without grading anything is parked in _UC002_UC003_VACUOUS_PARKS. The tag keeps
     # its old name because the census and the docs know the row by it.
     EnvRoute(
+        tag="uc002-task-webhook",
+        when=_uc("UC-002", lambda m: any(t.startswith("T-UC-002-local-task-webhook") for t in m)),
+        env_builder=_env("tests.harness.task_review.TaskReviewWebhookEnv"),
+        seed=_seed_media_buy_chain_create_dispatch,
+    ),
+    EnvRoute(
+        tag="uc002-task-review",
+        when=_uc("UC-002", lambda m: any(t.startswith("T-UC-002-local-task-") for t in m)),
+        env_builder=_env("tests.harness.task_review.TaskReviewEnv"),
+        seed=_seed_media_buy_chain_create_dispatch,
+    ),
+    EnvRoute(
+        tag="uc002-task-query",
+        when=_uc(
+            "UC-002",
+            lambda m: bool(m & {"tasks-sort-field", "sort-direction", "adcp-domain", "task-status", "task-type"}),
+        ),
+        env_builder=_env("tests.harness.task_review.TaskReviewEnv"),
+        seed=_seed_media_buy_chain_create_dispatch,
+    ),
+    EnvRoute(
         tag="uc002-not-wired",
         when=_uc("UC-002", lambda m: True),
         env_builder=_env("tests.harness.media_buy_create.MediaBuyCreateEnv"),
         seed=_seed_media_buy_chain_create_dispatch,
     ),
     # ── UC-003 ──────────────────────────────────────────────────────────────
+    EnvRoute(
+        tag="uc003-account-boundary",
+        when=_uc(
+            "UC-003",
+            lambda m: bool(m & {"T-UC-003-bva-sandbox-response", "T-UC-003-sandbox-update-nonsuccess"}),
+        ),
+        env_builder=_env("tests.harness.media_buy_dual.RealMediaBuyDualEnv"),
+        seed=_seed_update_with_existing_buy,
+    ),
     # The scenarios that read a package's creatives back the way a buyer does (the
     # inline-creatives uploads and the release on cancel): the uc003-ext seed, on the env
     # that also routes get_media_buys.

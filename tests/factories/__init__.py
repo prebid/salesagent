@@ -69,7 +69,7 @@ from tests.factories.targeting import (
 )
 from tests.factories.user import TenantAuthConfigFactory, TenantManagementConfigFactory, UserFactory
 from tests.factories.webhook import PushNotificationConfigFactory, WebhookDeliveryLogFactory, WebhookTaskContextFactory
-from tests.factories.workflow import ContextFactory, WorkflowStepFactory
+from tests.factories.workflow import ContextFactory, ObjectWorkflowMappingFactory, WorkflowStepFactory
 
 # Only SQLAlchemyModelFactory subclasses belong here: the harness rebinds
 # ``_meta.sqlalchemy_session`` across every entry. Plain ``factory.Factory``
@@ -110,6 +110,7 @@ ALL_FACTORIES = [
     SigningKeyFactory,
     ContextFactory,
     WorkflowStepFactory,
+    ObjectWorkflowMappingFactory,
 ]
 
 __all__ = [
@@ -169,4 +170,5 @@ __all__ = [
     "WebhookTaskContextFactory",
     "ContextFactory",
     "WorkflowStepFactory",
+    "ObjectWorkflowMappingFactory",
 ]
