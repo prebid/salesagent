@@ -14,6 +14,7 @@ __all__ = [
 
 import logging
 import uuid
+from contextlib import AbstractContextManager
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -1280,6 +1281,9 @@ class GoogleAdManager(AdServerAdapter):
 
         return result
 
+    def compensate_updates(self) -> AbstractContextManager[None]:
+        return self.orders_manager.compensate_updates()
+
     def update_media_buy(
         self,
         media_buy_id: str,
@@ -1465,13 +1469,6 @@ class GoogleAdManager(AdServerAdapter):
                         )
 
                     self.log(f"✓ {action_verb} package {package_id} in GAM")
-
-                    # The stored flag follows GAM: get_media_buys reads it, and the seller's
-                    # approval pauses the line items of packages whose flag is set.
-                    repo.update_package_config(
-                        media_buy_id, package_id, {**media_package.package_config, "paused": is_pause}
-                    )
-                    session.commit()
 
                     # Return affected package with paused state
                     affected_package = AffectedPackage(

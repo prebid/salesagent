@@ -7,12 +7,15 @@ for Google Ad Manager orders.
 
 import logging
 import math
-from collections.abc import Callable, Iterable, Sequence
+from builtins import ExceptionGroup
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from adcp.types.domains.core.format_id import FormatReferenceStructuredObject as LibraryFormatId
 from googleads import ad_manager
+from googleads.common import ZeepServiceProxy
 
 from src.adapters.gam.creative_plan import placed_sizes, placeholder_sizes
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
@@ -25,6 +28,7 @@ from src.core.exceptions import (
     AdCPCapabilityNotSupportedError,
     AdCPConfigurationError,
     AdCPGoneError,
+    AdCPInternalError,
     AdCPLineItemError,
     AdCPNotFoundError,
     AdCPSalesAgentError,
@@ -387,6 +391,32 @@ class GAMOrdersManager:
         self.client_manager = client_manager
         self.advertiser_id = advertiser_id
         self.trafficker_id = trafficker_id
+        self._update_rollback: ExitStack | None = None
+
+    @contextmanager
+    def compensate_updates(self) -> Iterator[None]:
+        """Reconcile attempted operational changes if the owning update fails."""
+        with ExitStack() as rollback:
+            self._update_rollback = rollback
+            original: Exception | None = None
+            try:
+                yield
+            except Exception as error:
+                original = error
+            else:
+                rollback.pop_all()
+            finally:
+                self._update_rollback = None
+            if original is not None:
+                restoration: Exception | None = None
+                try:
+                    rollback.close()
+                except Exception as error:
+                    restoration = error
+                if restoration is not None:
+                    causes = ExceptionGroup("GAM update compensation failed", [original, restoration])
+                    raise AdCPInternalError(internal_detail=causes) from causes
+                raise original
 
     @timeout(seconds=60)  # 1 minute timeout for order creation
     def create_order(
@@ -1303,24 +1333,15 @@ class GAMOrdersManager:
             statement_builder.WithBindVariable("lineItemId", int(line_item_id))
             statement = statement_builder.ToStatement()
 
-            result = line_item_service.performLineItemAction({"xsi_type": action}, statement)
-            num_changes = result["numChanges"] if result and "numChanges" in result else 0
-            if num_changes > 0:
-                logger.info(f"✓ {action} applied to line item {line_item_id}")
-                return True
-
-            current = line_item_service.getLineItemsByStatement(statement)
-            line_items = current["results"] if current and "results" in current else []
-            if not line_items:
-                logger.error(f"Line item {line_item_id} not found in GAM")
-                return False
-
-            status = line_items[0]["status"]
-            if applied_when(status):
-                logger.info(f"{action} changed nothing: line item {line_item_id} is already {status}")
-                return True
-            logger.error(f"{action} was not applied: line item {line_item_id} is {status}")
-            return False
+            if self._update_rollback is not None:
+                prior = self._action_status(line_item_service, statement)
+                if prior is not None and not applied_when(prior):
+                    # A lost response is not proof of no mutation. Reconcile this
+                    # attempted write too, using actual before/after vendor state.
+                    self._update_rollback.callback(
+                        self._restore_action, line_item_service, statement, line_item_id, prior, applied_when
+                    )
+            return self._apply_action(line_item_service, statement, action, applied_when)
 
         except Exception as e:
             logger.error(f"{action} failed for line item {line_item_id}: {e}")
@@ -1328,6 +1349,58 @@ class GAMOrdersManager:
             if isinstance(classified, AdCPGoneError):
                 raise classified from e
             return False
+
+    @staticmethod
+    def _action_status(line_item_service: ZeepServiceProxy, statement: dict[str, Any]) -> str | None:
+        current = line_item_service.getLineItemsByStatement(statement)
+        line_items = current["results"] if current and "results" in current else []
+        return str(line_items[0]["status"]) if line_items else None
+
+    def _apply_action(
+        self,
+        line_item_service: ZeepServiceProxy,
+        statement: dict[str, Any],
+        action: str,
+        applied_when: Callable[[str], bool],
+    ) -> bool:
+        """The one SOAP writer, shared by normal actions and restoration."""
+        result = line_item_service.performLineItemAction({"xsi_type": action}, statement)
+        if result and "numChanges" in result and result["numChanges"] > 0:
+            return True
+        status = self._action_status(line_item_service, statement)
+        return status is not None and applied_when(status)
+
+    def _restore_action(
+        self,
+        line_item_service: ZeepServiceProxy,
+        statement: dict[str, Any],
+        line_item_id: str,
+        prior: str,
+        written_when: Callable[[str], bool],
+    ) -> None:
+        """Restore pause intent; preserve intervening unrelated vendor state."""
+        prior_states = _PAUSED_STATUSES if prior in _PAUSED_STATUSES else _RUNNING_STATUSES
+        current = self._action_status(line_item_service, statement)
+        if current == prior or (prior in prior_states and current in prior_states):
+            return
+        evidence = f"line item {line_item_id}: prior={prior}, current={current}"
+        if prior not in prior_states or current is None or not written_when(current):
+            raise RuntimeError(f"GAM action restoration cannot overwrite changed state; {evidence}")
+        inverse = "PauseLineItems" if prior in _PAUSED_STATUSES else "ResumeLineItems"
+        write_error: Exception | None = None
+        try:
+            self._apply_action(line_item_service, statement, inverse, prior_states.__contains__)
+        except Exception as error:
+            write_error = error
+        try:
+            restored = self._action_status(line_item_service, statement)
+        except Exception as read_error:
+            if write_error is not None:
+                raise ExceptionGroup(evidence, [write_error, read_error]) from None
+            raise
+        if restored in prior_states:
+            return
+        raise RuntimeError(f"GAM action restoration failed; {evidence}, restored={restored}") from write_error
 
     def get_advertisers(
         self, search_query: str | None = None, limit: int = 500, fetch_all: bool = False

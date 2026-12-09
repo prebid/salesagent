@@ -221,7 +221,7 @@ class ConfiguredGamNetwork:
         return self._scenario_named([self._line_item(scenario_id)])[0]
 
     def prepare_action_state(self, scenario_id: str, *, approved: bool, active_creatives: bool) -> None:
-        """Prepare a newly booked draft order, optionally with its own active image creative.
+        """Prepare a booked order's line item, optionally with its own active image creative.
 
         The pause/resume feature books only 300x250 display items. Reuse its existing
         image-creative fixture; do not infer a format or unapprove an existing order.
@@ -231,7 +231,8 @@ class ConfiguredGamNetwork:
         item = self._line_item(scenario_id)
         order_id = int(item["orderId"])
         (order,) = self._select("OrderService", "getOrdersByStatement", f"id = {order_id}")
-        assert order["status"] == "DRAFT", f"expected a fresh draft order; GAM holds {order['status']}"
+        assert order["status"] in ("DRAFT", "APPROVED"), f"unexpected order state: {order['status']}"
+        assert approved or order["status"] == "DRAFT", "this fixture cannot unapprove an approved order"
         if active_creatives:
             assert _plain(item["creativePlaceholders"][0]["size"]) == {"width": 300, "height": 250}
             creative_id = self.hold_creative(
@@ -240,7 +241,7 @@ class ConfiguredGamNetwork:
             self._service("LineItemCreativeAssociationService").createLineItemCreativeAssociations(
                 [{"lineItemId": item["id"], "creativeId": int(creative_id)}]
             )
-        if approved:
+        if approved and order["status"] == "DRAFT":
             statement = ad_manager.StatementBuilder().Where("id = :orderId").WithBindVariable("orderId", order_id)
             self._service("OrderService").performOrderAction(
                 {"xsi_type": "ApproveAndOverbookOrders"}, statement.ToStatement()

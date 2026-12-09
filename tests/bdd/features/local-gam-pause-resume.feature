@@ -74,6 +74,77 @@ Feature: A Google Ad Manager seller pauses and resumes the buyer's line item (lo
       | package "pkg-live" of the buy   |
       | the buy                        |
 
+  @T-UC-003-local-gam-buy-compensation @extension
+  Scenario Outline: A later buy action refusal restores only changed earlier packages
+    Given the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    And the buyer holds a buy booked in Google Ad Manager as order "6000011" in status "active" whose package "pkg-first" is line item "5000011" accepting 300x250 and package "pkg-second" is line item "5000012" accepting 300x250
+    And the two GAM packages start as <first> and <second>, and <action> on the second fails with "<reason>"
+    When the Buyer Agent <verb> the buy
+    Then the error code should be "INVALID_STATE"
+    And the error recovery should be "correctable"
+    And the rejected action leaves the seller's buy, package flags and revision unchanged
+    And Google Ad Manager holds line item "5000011" as <first>
+    And Google Ad Manager holds line item "5000012" as <second>
+    And Google Ad Manager received the action sequence "<sequence>"
+
+    Examples:
+      | first  | second | action          | verb    | reason                                      | sequence                                                                     |
+      | READY  | READY  | PauseLineItems  | pauses  | LineItemOperationError.NOT_APPLICABLE        | PauseLineItems:5000011,PauseLineItems:5000012,ResumeLineItems:5000011             |
+      | PAUSED | PAUSED | ResumeLineItems | resumes | LineItemOperationError.HAS_NO_ACTIVE_CREATIVES | ResumeLineItems:5000011,ResumeLineItems:5000012,PauseLineItems:5000011           |
+      | PAUSED | READY  | PauseLineItems  | pauses  | LineItemOperationError.NOT_APPLICABLE        | PauseLineItems:5000011,PauseLineItems:5000012                                    |
+      | READY  | PAUSED | ResumeLineItems | resumes | LineItemOperationError.HAS_NO_ACTIVE_CREATIVES | ResumeLineItems:5000011,ResumeLineItems:5000012                                  |
+
+  @T-UC-003-local-gam-buy-undo-failure @extension
+  Scenario: A failed undo reports internal failure and preserves both vendor causes
+    Given the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    And the buyer holds a buy booked in Google Ad Manager as order "6000011" in status "active" whose package "pkg-first" is line item "5000011" accepting 300x250 and package "pkg-second" is line item "5000012" accepting 300x250
+    And the two GAM packages start as READY and READY, and PauseLineItems on the second fails with "LineItemOperationError.NOT_APPLICABLE"
+    And Google Ad Manager refuses restoration of the first package with "PermissionError.PERMISSION_DENIED"
+    When the Buyer Agent pauses the buy
+    Then the error code should be "INTERNAL_ERROR"
+    And the error recovery should be "transient"
+    And the rejected action leaves the seller's buy, package flags and revision unchanged
+    And Google Ad Manager holds line item "5000011" as PAUSED
+    And Google Ad Manager holds line item "5000012" as READY
+    And the operator log retains both the original GAM refusal and failed restoration
+
+  @T-UC-003-local-gam-buy-compensation-live @extension
+  Scenario: A resume refusal on the second package restores the first package on the network
+    Given the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    And the buyer holds a buy booked in Google Ad Manager as order "6000011" in status "active" whose package "pkg-first" is line item "5000011" accepting 300x250 and package "pkg-second" is line item "5000012" accepting 300x250
+    And Google Ad Manager's order is approved and line item "5000011" has active creatives
+    And Google Ad Manager's order is approved and line item "5000012" has no active creatives
+    When the Buyer Agent pauses the buy
+    Then the response should succeed
+    And Google Ad Manager holds line item "5000011" as PAUSED
+    And Google Ad Manager holds line item "5000012" as PAUSED
+    Given the seller's booked buy and packages are recorded before the next action
+    When the Buyer Agent resumes the buy
+    Then the error code should be "INVALID_STATE"
+    And the error recovery should be "correctable"
+    And the rejected action leaves the seller's buy, package flags and revision unchanged
+    And Google Ad Manager holds line item "5000011" as PAUSED
+    And Google Ad Manager holds line item "5000012" as PAUSED
+
+  @T-UC-003-local-gam-request-compensation @extension
+  Scenario: A later buy refusal also restores an earlier package action
+    Given the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    And the buyer holds a buy booked in Google Ad Manager as order "6000011" in status "active" whose package "pkg-first" is line item "5000011" accepting 300x250 and package "pkg-second" is line item "5000012" accepting 300x250
+    And Google Ad Manager's order is approved and line item "5000011" has active creatives
+    And Google Ad Manager's order is approved and line item "5000012" has no active creatives
+    When the Buyer Agent pauses package "pkg-first" of the buy
+    Then the response should succeed
+    When the Buyer Agent pauses the buy
+    Then the response should succeed
+    And Google Ad Manager holds line item "5000011" as PAUSED
+    And Google Ad Manager holds line item "5000012" as PAUSED
+    Given the seller's booked buy and packages are recorded before the next action
+    When the Buyer Agent resumes the first package and the buy in one request
+    Then the error code should be "INVALID_STATE"
+    And the error recovery should be "correctable"
+    And Google Ad Manager holds line item "5000011" as PAUSED
+    And Google Ad Manager holds line item "5000012" as PAUSED
+    And the rejected action leaves the seller's buy, package flags and revision unchanged
   @T-UC-003-local-gam-pause-unapproved @extension
   Scenario Outline: An action on an unapproved order is a correctable state refusal
     Given the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"

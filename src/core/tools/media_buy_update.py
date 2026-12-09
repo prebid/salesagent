@@ -10,6 +10,7 @@ Handles media buy updates including:
 
 import logging
 import uuid
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -952,7 +953,14 @@ def _update_media_buy_impl(
 
     with ctx_manager.audit_workflow_step_failure_ctx(lambda: step):
         # Single UoW for entire update operation — one session, one transaction
-        with MediaBuyUoW(tenant.tenant_id) as uow:
+        with (
+            ExitStack() as adapter_updates,
+            MediaBuyUoW(tenant.tenant_id) as uow,
+            ExitStack() as while_locked,
+        ):
+            # Undo vendor mutations before releasing the request's revision lock;
+            # the outer stack also covers a failed seller commit (#2682).
+            while_locked.push(adapter_updates)
             assert uow.media_buys is not None
             # FIXME(#2128): raw session usages below should migrate to repository methods
             assert uow.session is not None
@@ -1058,6 +1066,8 @@ def _update_media_buy_impl(
             principal = identity.principal
 
             adapter = get_adapter(identity)
+            adapter_updates.enter_context(adapter.compensate_updates())
+            uow.media_buys.after_commit(adapter_updates.close, label="accept_adapter_updates")
             today = date.today()
 
             # spec (core/product.json `property_targeting_allowed`): reject property_list targeting
@@ -1652,6 +1662,15 @@ def _update_media_buy_impl(
                             today=utc_flight_start(today),
                         )
 
+                        # The seller flag belongs to this request's transaction,
+                        # so a later refused buy action rolls it back too (#2811).
+                        media_package = uow.media_buys.get_package_or_raise(req.media_buy_id, pkg_update.package_id)
+                        uow.media_buys.update_package_config(
+                            req.media_buy_id,
+                            pkg_update.package_id,
+                            {**media_package.package_config, "paused": pkg_update.paused},
+                        )
+
                         # This branch modified a package, so the response says which one
                         # and in what state. It used to apply the pause through the adapter
                         # and record NOTHING, which is the one shape the pin's
@@ -1888,6 +1907,7 @@ def _update_media_buy_impl(
             # Persist success with response data, then return
             # Use mode="json" to ensure enums are serialized as strings for JSONB storage
             ctx_manager.audit_workflow_step_result(step.step_id, final_response)
+            while_locked.pop_all()
 
         # No status assignment: UpdateMediaBuySuccess IS the completed branch of
         # update-media-buy-response.json's oneOf, so its ``status`` is the const

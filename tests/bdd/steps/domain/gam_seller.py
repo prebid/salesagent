@@ -33,6 +33,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
+from pytest import LogCaptureFixture
 from pytest_bdd import given, parsers, then, when
 
 from tests.bdd.steps._outcome_helpers import (
@@ -820,6 +821,17 @@ def when_buyer_pauses_or_resumes(ctx: dict, verb: str, package_id: str | None) -
     dispatch_request(ctx, **apply_required_update_fields(ctx, request))
 
 
+@when("the Buyer Agent resumes the first package and the buy in one request")
+def when_buyer_resumes_package_and_buy(ctx: dict) -> None:
+    """Both accepted pause fields belong to the same atomic update."""
+    request = {
+        "media_buy_id": ctx["live_media_buy"].media_buy_id,
+        "packages": [{"package_id": "pkg-first", "paused": False}],
+        "paused": False,
+    }
+    dispatch_request(ctx, **apply_required_update_fields(ctx, request))
+
+
 @when("Google Ad Manager takes creative updates again")
 def when_gam_takes_creative_updates(ctx: dict) -> None:
     """The fault has cleared."""
@@ -1249,6 +1261,78 @@ def then_gam_line_item_status(ctx: dict, line_item: str, status: str) -> None:
     """GAM holds the line item in this ``LineItem.status``, read back from the network."""
     held = ctx["env"].gam_line_item(line_item).get("status")
     assert held == status, f"expected GAM to hold line item {line_item} as {status}; it holds it as {held}"
+
+
+@given(
+    parsers.parse(
+        'the two GAM packages start as {first_status} and {second_status}, and {action} on the second fails with "{reason}"'
+    )
+)
+def given_gam_later_action_failure(ctx: dict, first_status: str, second_status: str, action: str, reason: str) -> None:
+    """State and an external SOAP refusal, not an adapter injection."""
+    ctx["env"].prepare_gam_action_compensation(
+        first_status=first_status, second_status=second_status, action=action, reason=reason
+    )
+    given_gam_seller_state_before_action(ctx)
+
+
+@given("the seller's booked buy and packages are recorded before the next action")
+def given_gam_seller_state_before_action(ctx: dict) -> None:
+    """Snapshot seller-owned fields, also usable when the real network supplies its own refusal."""
+    from copy import deepcopy
+
+    media_buy_id = ctx["live_media_buy"].media_buy_id
+    buy = _stored_buy(ctx, media_buy_id)
+    ctx["gam_compensation_seller_before"] = (
+        buy.is_paused,
+        buy.revision,
+        [deepcopy(stored_package_config(ctx, media_buy_id, package)) for package in ("pkg-first", "pkg-second")],
+    )
+
+
+@given(parsers.parse('Google Ad Manager refuses restoration of the first package with "{reason}"'))
+def given_gam_undo_failure(ctx: dict, reason: str) -> None:
+    """The external undo action fails as well as the original later action."""
+    ctx["env"].prepare_gam_action_compensation(
+        first_status="READY",
+        second_status="READY",
+        action="PauseLineItems",
+        reason="LineItemOperationError.NOT_APPLICABLE",
+        undo_reason=reason,
+    )
+
+
+@then("the rejected action leaves the seller's buy, package flags and revision unchanged")
+def then_gam_compensation_seller_unchanged(ctx: dict) -> None:
+    """Fresh DB state independently of the ad server's state and the wire error."""
+    media_buy_id = ctx["live_media_buy"].media_buy_id
+    buy = _stored_buy(ctx, media_buy_id)
+    actual = (
+        buy.is_paused,
+        buy.revision,
+        [stored_package_config(ctx, media_buy_id, package) for package in ("pkg-first", "pkg-second")],
+    )
+    assert actual == ctx["gam_compensation_seller_before"]
+
+
+@then(parsers.parse('Google Ad Manager received the action sequence "{sequence}"'))
+def then_gam_compensation_actions(ctx: dict, sequence: str) -> None:
+    """Already-target packages must not receive the inverse action during undo."""
+    actual = [
+        f"{action['xsi_type']}:{binding['value']['value']}"
+        for action, statement in ctx["env"].gam_actions_performed("LineItemService", "performLineItemAction")
+        for binding in statement["values"]
+        if binding["key"] == "lineItemId"
+    ]
+    assert actual == sequence.split(","), actual
+
+
+@then("the operator log retains both the original GAM refusal and failed restoration")
+def then_gam_compensation_causes(caplog: LogCaptureFixture) -> None:
+    """Normal boundary logging must keep both actual causes, not only the original."""
+    assert "LineItemOperationError.NOT_APPLICABLE" in caplog.text
+    assert "PermissionError.PERMISSION_DENIED" in caplog.text
+    assert "5000011" in caplog.text
 
 
 @then(parsers.parse('Google Ad Manager was asked to pause line item "{line_item}", then to resume it'))
