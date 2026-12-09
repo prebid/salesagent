@@ -1,26 +1,13 @@
-"""Integration regression: admin reject of a media buy must still fire the buyer webhook.
+"""Precise durable revision bookkeeping for trusted Admin approval and rejection.
 
-Bug found in PR #1567 review (adcp 6.6 / spec 3.1.1).
-src/admin/blueprints/operations.py approve_media_buy() used to construct the RAW
-library adcp.types.CreateMediaBuySuccessResponse in the reject webhook branch. Under
-adcp 6.6 that raw type requires ``confirmed_at`` AND ``revision``; constructing it with
-only media_buy_id/packages/context raises a pydantic ValidationError. The handler's
-outer try/except swallows that error (flash "Error processing approval", 302), so the
-buyer webhook SILENTLY never fired. The fix routes construction through our defaulted
-subclass src.core.schemas.CreateMediaBuySuccess (status/confirmed_at/revision defaulted).
-
-Behavioral guard: drive the admin reject route and assert the webhook service's
-send_notification was awaited exactly once. Pre-fix the raw construction raises BEFORE
-send, so send_notification is never called — that is what this test detects.
+Buyer-visible task notifications and root context echo are graded by real
+four-leg scenarios in local-uc002-task-review-status.feature. The two retained
+contracts assert the exact revision/confirmation result of these status writes.
 """
-
-from unittest.mock import ANY, AsyncMock, patch
 
 import pytest
 
 from src.core.context_manager import ContextManager
-from src.core.webhooks.delivery import WebhookTaskContext
-from src.services.protocol_webhook_service import ProtocolWebhookService
 from tests.helpers.media_buy_write_seam import (
     MediaBuyState,
     assert_status_move_carried_bookkeeping,
@@ -163,43 +150,6 @@ def pending_reject_media_buy(make_pending_media_buy):
     return make_pending_media_buy()
 
 
-@pytest.fixture
-def webhook_capture():
-    """Patch the protocol webhook service; yield a dict capturing the outbound call.
-
-    Single shared capture (hoisted from per-test copies — PR #1567 round-3 nit):
-    ``captured["payload"]``/``["task"]`` are set atomically by the side_effect
-    (no split assert_called_once() + call_args inspection); ``captured["service"]``
-    exposes the mock for call-signature assertions.
-
-    ``task`` is a typed ``WebhookTaskContext``, not the loose ``metadata`` dict this
-    used to capture. That dict was flattened from the context and rebuilt downstream
-    from the PAYLOAD, which reset ``sequence_number`` and ``notification_type`` on
-    the way to ``webhook_delivery_log``; the context now travels whole.
-    """
-    captured: dict = {}
-
-    async def _capture(*, push_notification_config=None, payload=None, task=None):
-        captured["push_notification_config"] = push_notification_config
-        captured["payload"] = payload
-        captured["task"] = task
-
-    # A REAL service with only the wire call stubbed. The route dispatches through
-    # notify() now (salesagent-pldmk.39), and notify() on a MagicMock returns a
-    # MagicMock that asyncio.run refuses -- the route would swallow that as a failed
-    # send and this guard would assert against an empty capture. With the real
-    # object, notify() builds the payload for real and _capture still sees exactly
-    # what reaches the wire.
-    mock_service = ProtocolWebhookService()
-    mock_service.send_notification = AsyncMock(side_effect=_capture)  # type: ignore[method-assign]
-    captured["service"] = mock_service
-    with patch(
-        "src.admin.blueprints.operations.get_protocol_webhook_service",
-        return_value=mock_service,
-    ):
-        yield captured
-
-
 def _post_approval_action(admin_session, ids: dict, data: dict):
     """Drive the real admin approve/reject route and assert the 302 redirect."""
     resp = admin_session.post(
@@ -209,195 +159,10 @@ def _post_approval_action(admin_session, ids: dict, data: dict):
     assert resp.status_code == 302, f"expected redirect, got {resp.status_code}"
 
 
-def _parse_instant(value: str):
-    """Parse a wire ISO-8601 timestamp into an aware datetime.
-
-    Both sides of the confirmed_at comparison go through a parse: the wire carries a
-    string (with a trailing "Z" that fromisoformat wants spelled "+00:00"), the column
-    carries a datetime, and comparing the two textually would grade formatting rather
-    than the instant.
-    """
-    from datetime import datetime
-
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
-
-
-def _webhook_body(captured: dict) -> dict:
-    """The outbound webhook body as a plain dict (model_dump when a model)."""
-    assert "payload" in captured, "route did not send a webhook payload"
-    payload = captured["payload"]
-    return payload.model_dump(mode="json") if hasattr(payload, "model_dump") else payload
-
-
 class TestAdminMediaBuyRejectWebhook:
     """Rejecting a pending media buy from the admin UI must fire the buyer webhook."""
 
-    def test_reject_fires_buyer_webhook(self, authenticated_admin_session, pending_reject_media_buy, webhook_capture):
-        """POST reject -> 302 and the webhook service's send_notification is awaited once.
-
-        Regression (PR #1567): before the fix, the raw CreateMediaBuySuccessResponse
-        construction ValidationErrors before send_notification is reached, and the swallowing
-        try/except hides it — so send_notification is never called.
-        """
-        tenant_id = pending_reject_media_buy["tenant_id"]
-        media_buy_id = pending_reject_media_buy["media_buy_id"]
-
-        _post_approval_action(
-            authenticated_admin_session, pending_reject_media_buy, {"action": "reject", "reason": "test"}
-        )
-        # The real guard: the webhook actually fired with the rejected media buy's envelope.
-        # Pre-fix, the raw-type construction raises before this call, so it is never made.
-        # metadata.task_type echoes the workflow step's tool_name ("create_media_buy").
-        webhook_capture["service"].send_notification.assert_called_once_with(
-            push_notification_config=ANY,
-            payload=ANY,
-            # The typed context carries the audit identifiers the webhook service
-            # logs. Asserted as a whole value rather than field-by-field: it is a
-            # frozen dataclass, so equality IS the field-by-field check, and a field
-            # added to it without a value here fails rather than passing silently.
-            task=WebhookTaskContext(
-                task_id=pending_reject_media_buy["step_id"],
-                task_type="create_media_buy",
-                tenant_id=tenant_id,
-                principal_id="reject_wh_principal",
-                media_buy_id=media_buy_id,
-                sequence_number=1,
-                notification_type=None,
-            ),
-        )
-
-    def test_reject_webhook_does_not_embed_completed_success(
-        self, authenticated_admin_session, pending_reject_media_buy, webhook_capture
-    ):
-        """The rejected media buy webhook body must not embed a completed success result.
-
-        Regression (PR #1567, adcp 6.6 / spec 3.1.1): the reject branch built the
-        embedded ``result`` as CreateMediaBuySuccess, which now defaults status="completed",
-        confirmed_at=now, revision=1. So the outbound body had a correct OUTER status="rejected"
-        but an embedded result asserting the buy COMPLETED — a Success envelope cannot represent
-        a rejection. Assert the embedded result does not claim completion.
-        """
-        _post_approval_action(
-            authenticated_admin_session, pending_reject_media_buy, {"action": "reject", "reason": "test"}
-        )
-        body = _webhook_body(webhook_capture)
-
-        # Outer envelope correctly reports the rejection.
-        assert body["status"] == "rejected", f"outer status should be rejected, got {body.get('status')!r}"
-
-        # The embedded result must NOT assert completion inside a rejection payload.
-        embedded = body.get("result") or {}
-        assert embedded.get("status") != "completed", (
-            f"rejected webhook embeds a result claiming status={embedded.get('status')!r}; "
-            "a rejection must not carry a completed-success envelope"
-        )
-        assert not embedded.get("confirmed_at"), (
-            "rejected webhook embeds confirmed_at — the buy was rejected, not confirmed/completed"
-        )
-
-    def test_reject_webhook_embeds_wire_code_not_internal_code(
-        self, authenticated_admin_session, pending_reject_media_buy, webhook_capture
-    ):
-        """The rejected webhook body carries the WIRE error code POLICY_VIOLATION.
-
-        Regression for PR #1567 round-2 blocker 1: the reject
-        branch hand-picked the INTERNAL code MEDIA_BUY_REJECTED for the embedded
-        Error. src/core/exceptions.py maps MEDIA_BUY_REJECTED -> POLICY_VIOLATION
-        and lists it in INTERNAL_CODES ("Seller declined the buy; wire emits
-        POLICY_VIOLATION"); the tool path emits POLICY_VIOLATION for this same
-        event (AdCPMediaBuyRejectedError). The webhook must not leak the internal
-        token to the buyer agent — both paths carry the identical wire code.
-        """
-        _post_approval_action(
-            authenticated_admin_session, pending_reject_media_buy, {"action": "reject", "reason": "Budget too low"}
-        )
-        body = _webhook_body(webhook_capture)
-
-        embedded = body.get("result") or {}
-        errors = embedded.get("errors") or []
-        assert errors, f"rejected webhook must embed an errors array, got result={embedded!r}"
-        assert errors[0]["code"] == "MEDIA_BUY_REJECTED", (
-            f"rejected webhook emitted {errors[0]['code']!r}; a seller rejection must reach the buyer "
-            "as the code the raise site declared. AdCP 3.1.1 core/error.json makes the vocabulary "
-            "OPEN — error.code is a wire-typed string, the published enum is documentary, and a "
-            "receiver decodes an unknown code via error.recovery — so collapsing this onto "
-            "POLICY_VIOLATION discarded information the spec asks senders to keep."
-        )
-        assert errors[0]["recovery"] == "terminal", (
-            f"recovery={errors[0].get('recovery')!r}; MEDIA_BUY_REJECTED is terminal in CODE_TABLE, "
-            "and recovery is the mandated decode path for a code outside the published enum — a "
-            "correctable hint here would tell the buyer to retry a decision the seller has made."
-        )
-        assert (errors[0].get("details") or {}).get("rejection_reason") == "Budget too low", (
-            "the seller's typed rejection reason must reach the buyer — it is operator data, so "
-            "it travels in details, not in the CODE_TABLE-derived message"
-        )
-
-    def test_approve_webhook_embeds_confirmed_success_via_factory(
-        self, authenticated_admin_session, pending_reject_media_buy, webhook_capture
-    ):
-        """The APPROVED media buy webhook embeds a confirmed completed Success.
-
-        Pin for PR #1567 round-2 cleanup (approve site routed through the sync_success()
-        factory): the buy IS committed at approval time, so the embedded result
-        must keep asserting completion — status="completed", the media_buy_id, NO
-        leaked internal fields, and confirmed_at/revision AGREEING WITH THE PERSISTED
-        ROW (they no longer come from subclass defaults; the repository owns both). Guards the factory switch against any wire drift and
-        pins that approve stays a Success (never the Submitted variant the
-        pending-approval CREATE path now emits — PR #1567 round-2 item 2).
-        """
-        tenant_id = pending_reject_media_buy["tenant_id"]
-        media_buy_id = pending_reject_media_buy["media_buy_id"]
-
-        _post_approval_action(authenticated_admin_session, pending_reject_media_buy, {"action": "approve"})
-        body = _webhook_body(webhook_capture)
-
-        assert body["status"] == "completed", f"outer status should be completed, got {body.get('status')!r}"
-        embedded = body.get("result") or {}
-        assert embedded.get("media_buy_id") == media_buy_id
-        assert embedded.get("status") == "completed", (
-            f"approved webhook must embed a completed Success, got status={embedded.get('status')!r}"
-        )
-        # Both are read off the PERSISTED row, not asserted as constants. They used to
-        # be pinned at the schema defaults (a truthy confirmed_at and revision == 1),
-        # which is precisely what made the response a second producer: the row here is
-        # several bumps past 1 by the time approval completes, and the old assertion
-        # passed only because the envelope was reporting a fabricated value.
-        persisted = read_media_buy_state(tenant_id, media_buy_id)
-        assert embedded.get("confirmed_at"), "approved (committed) buy must carry confirmed_at"
-        assert _parse_instant(embedded["confirmed_at"]) == persisted.confirmed_at, (
-            f"embedded confirmed_at {embedded['confirmed_at']!r} disagrees with the persisted "
-            f"column {persisted.confirmed_at!r} — one producer per field"
-        )
-        assert embedded.get("revision") == persisted.revision, (
-            f"embedded revision {embedded.get('revision')!r} disagrees with the persisted column "
-            f"{persisted.revision!r}; get_media_buys publishes the column, so a buyer taking the "
-            f"token from this webhook would hand back a stale one"
-        )
-        assert "workflow_step_id" not in embedded, "internal workflow_step_id must not leak onto the wire"
-        # Absent-context branch pin (PR #1567 round-3): with no "context" key in
-        # the workflow step's request_data, the echo path stays dormant and the
-        # embedded result must not invent one (exclude_none omits the None field).
-        assert embedded.get("context") is None, (
-            f"approve webhook with no stored request context must not embed one, got {embedded.get('context')!r}"
-        )
-        # The typed context carries the audit identifiers the webhook service logs.
-        # Compared as a whole frozen value: equality IS the field-by-field check,
-        # and a field added to the type without a value here fails rather than
-        # passing silently.
-        assert webhook_capture["task"] == WebhookTaskContext(
-            task_id=pending_reject_media_buy["step_id"],
-            task_type="create_media_buy",
-            tenant_id=tenant_id,
-            principal_id="reject_wh_principal",
-            media_buy_id=media_buy_id,
-            sequence_number=1,
-            notification_type=None,
-        )
-
-    def test_reject_bumps_revision_without_confirming(
-        self, authenticated_admin_session, pending_reject_media_buy, webhook_capture
-    ):
+    def test_reject_bumps_revision_without_confirming(self, authenticated_admin_session, pending_reject_media_buy):
         """Rejecting the buy is a mutation of the buy: revision moves, confirmation does not.
 
         approve_media_buy's reject branch assigns media_buy.status = "rejected" directly, so the
@@ -430,9 +195,7 @@ class TestAdminMediaBuyRejectWebhook:
             subject="rejecting the media buy",
         )
 
-    def test_approve_bumps_revision_for_every_status_move(
-        self, authenticated_admin_session, pending_reject_media_buy, webhook_capture
-    ):
+    def test_approve_bumps_revision_for_every_status_move(self, authenticated_admin_session, pending_reject_media_buy):
         """An admin approval is ONE status move, so revision must move exactly once.
 
         THE CONTRACT CHANGED, and this test previously graded the old one: ``bumps=2``
@@ -470,29 +233,4 @@ class TestAdminMediaBuyRejectWebhook:
             expected_status="scheduled",
             confirms=True,
             subject="admin approval (pending_approval -> scheduled)",
-        )
-
-    def test_approve_webhook_echoes_buyer_request_context(
-        self, authenticated_admin_session, make_pending_media_buy, webhook_capture
-    ):
-        """The approve webhook echoes the buyer's create_media_buy request context.
-
-        Oracle for PR #1567 round-3 (ChrisHuie review): 4f60cbf4c resolved the
-        context TODO by echoing request_data["context"], but no fixture carried a
-        context, so the non-None echo path never executed — reverting the echo to
-        context={} (or dropping it) kept every test green. This drives the real
-        admin approve route with a stored buyer context and asserts the outbound
-        webhook body's embedded result echoes it verbatim (ContextObject is an
-        extra=allow passthrough — arbitrary buyer keys survive).
-        """
-        buyer_context = {"correlation_id": "corr-approve-echo-1", "buyer_ref": "buyer-ref-42"}
-        ids = make_pending_media_buy(request_data_context=buyer_context)
-
-        _post_approval_action(authenticated_admin_session, ids, {"action": "approve"})
-        body = _webhook_body(webhook_capture)
-
-        embedded = body.get("result") or {}
-        assert embedded.get("context") == buyer_context, (
-            f"approve webhook must echo the buyer's request context verbatim, "
-            f"got {embedded.get('context')!r} (expected {buyer_context!r})"
         )

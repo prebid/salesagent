@@ -2042,12 +2042,6 @@ _UC002_UC003_LEDGER: tuple[_CatchallXfail, ...] = (
         transports=("e2e_rest",),
     ),
     _X(
-        "T-UC-002-storyboard-async-submitted-envelope-task-id-roundtrip",
-        _dormant(
-            'given a comply_test_controller directive registered force_create_media_buy_arm with branch "<>" and task_id "<>"'
-        ),
-    ),
-    _X(
         "T-UC-002-storyboard-governance-approved",
         _dormant('given the buyer\'s governance agent has returned decision "<>" for the proposed buy'),
     ),
@@ -7200,7 +7194,13 @@ ENV_ROUTES: list[EnvRoute] = [
         when=_uc(
             "UC-002",
             lambda m: bool(
-                {"T-UC-002-sandbox-key-absent", "T-UC-002-sandbox-natural-key", "T-UC-002-sandbox-validation"} & m
+                {
+                    "T-UC-002-sandbox-key-absent",
+                    "T-UC-002-sandbox-natural-key",
+                    "T-UC-002-sandbox-task-reconciliation",
+                    "T-UC-002-sandbox-validation",
+                }
+                & m
             ),
         ),
         env_builder=_env("tests.harness.media_buy_create.AccountCreateEnv"),
@@ -7349,6 +7349,18 @@ ENV_ROUTES: list[EnvRoute] = [
     # _UC002_UC003_LEDGER, one entry per measured cause (measure_innet_291026_1202), and what
     # passes without grading anything is parked in _UC002_UC003_VACUOUS_PARKS. The tag keeps
     # its old name because the census and the docs know the row by it.
+    EnvRoute(
+        tag="uc002-task-webhook",
+        when=_uc("UC-002", lambda m: any(t.startswith("T-UC-002-local-task-webhook") for t in m)),
+        env_builder=_env("tests.harness.task_review.TaskReviewWebhookEnv"),
+        seed=_seed_media_buy_chain_create_dispatch,
+    ),
+    EnvRoute(
+        tag="uc002-task-review",
+        when=_uc("UC-002", lambda m: any(t.startswith("T-UC-002-local-task-") for t in m)),
+        env_builder=_env("tests.harness.task_review.TaskReviewEnv"),
+        seed=_seed_media_buy_chain_create_dispatch,
+    ),
     EnvRoute(
         tag="uc002-not-wired",
         when=_uc("UC-002", lambda m: True),

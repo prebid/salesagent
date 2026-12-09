@@ -35,14 +35,19 @@ class PrincipalFactory(ParentRowsFactory):
         sqlalchemy_session = None
         sqlalchemy_session_persistence = "commit"
 
+    class Params:
+        # A caller may present a distinct real token for the same principal ID in
+        # another tenant. Hash and display prefix still have this single owner.
+        token = LazyAttribute(lambda o: plaintext_token_for(o.principal_id))
+
     tenant = ParentRow(("tenant_id",), TenantFactory)
     principal_id = Sequence(lambda n: f"principal_{n:04d}")
     name = LazyAttribute(lambda o: f"Test Advertiser {o.principal_id}")
     # The row stores only the hash. The plaintext a test PRESENTS is derived from the
     # principal id by ``plaintext_token_for`` -- the harness computes the same value, so a
     # credential never has to be read back out of a table that does not hold it.
-    token_hash = LazyAttribute(lambda o: hash_token(plaintext_token_for(o.principal_id)))
-    token_prefix = LazyAttribute(lambda o: token_prefix(plaintext_token_for(o.principal_id)))
+    token_hash = LazyAttribute(lambda o: hash_token(o.token))
+    token_prefix = LazyAttribute(lambda o: token_prefix(o.token))
     platform_mappings = factory.LazyFunction(lambda: {"mock": {"advertiser_id": "test_adv"}})
     # The column default, stated: a BUILT row (unit mode) is never flushed, so the
     # server default never fills it and ``SchemaPrincipal.from_row`` would read None.

@@ -931,6 +931,19 @@ class MediaBuyCreateEnv(
         return cast("CreateMediaBuyResult", CreateMediaBuyResult.revive(data))
 
 
+class RealMediaBuyCreateEnv(MediaBuyCreateEnv):
+    """Reuse row setup and dispatch without replacing production collaborators."""
+
+    EXTERNAL_PATCHES: dict[str, str] = {}
+
+    def _configure_mocks(self) -> None:
+        """All collaborators remain real in this environment."""
+
+    def adapter_mocks(self) -> list[MagicMock]:
+        """Configuration is persisted; there are no adapter doubles."""
+        return []
+
+
 class RealFormatResolverMediaBuyCreateEnv(MediaBuyCreateEnv):
     """``MediaBuyCreateEnv`` with the format-spec fetch left UNPATCHED.
 
@@ -963,10 +976,13 @@ class RealFormatResolverMediaBuyCreateEnv(MediaBuyCreateEnv):
             del self.mock["format_spec"]
 
 
-class AccountCreateEnv(MediaBuyCreateEnv):
+class AccountCreateEnv(RealMediaBuyCreateEnv):
     """Resolve the buyer's real account and book through the seller's stored connection."""
 
-    EXTERNAL_PATCHES = {}
+    def approval_context_id(self, task_id: str, principal_id: str, account_id: str) -> str:
+        from src.core.database.repositories.uow import WorkflowUoW
 
-    def _configure_mocks(self) -> None:
-        """All scenario state comes from the seller database."""
+        with WorkflowUoW(self.tenant_id) as uow:
+            assert uow.workflows is not None
+            task = uow.workflows.get_by_step_id_or_raise(task_id, principal_id=principal_id, account_id=account_id)
+            return task.context_id

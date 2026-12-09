@@ -63,7 +63,7 @@ from src.core.database.models import (
 )
 from src.core.database.repositories import MediaBuyRepository, MediaBuyUoW
 from src.core.database.repositories.media_buy import stored_package_of
-from src.core.database.repositories.uow import CreativeUoW
+from src.core.database.repositories.uow import CreativeUoW, WorkflowUoW
 from src.core.errors.details import (
     AdapterFailureDetails,
     CapabilityRefusalDetails,
@@ -75,7 +75,7 @@ from src.core.errors.details import (
     ValidationDetails,
 )
 from src.core.helpers.adapter_helpers import build_adapter
-from src.core.resolved_identity import AccountIdentity, ResolvedIdentity
+from src.core.resolved_identity import AccountIdentity
 from src.core.schemas import (
     AdCPPackageUpdate,
     AffectedPackage,
@@ -808,40 +808,39 @@ def _validated_package_budget(uow: "MediaBuyUoW", req: UpdateMediaBuyRequest, pk
 
 def _verify_principal(
     media_buy_id: str,
-    identity: "ResolvedIdentity",
+    identity: "AccountIdentity",
     repo: MediaBuyRepository,
 ) -> None:
-    """Verify that the principal from identity owns the media buy.
+    """Verify the buy belongs to the selected account and authenticated principal.
 
     OWNERSHIP ONLY. It does not check whether there IS a principal, and must not: the
-    parameter is a ``ResolvedIdentity``, whose ``principal`` is a required field, so the
-    resolver has already refused a missing or rejected credential before this can be
-    called. ``identity.principal.principal_id`` is read directly for that reason.
+    ``AccountIdentity`` already carries the authenticated principal and resolved
+    selected account. This function only checks their ownership of the buy.
 
     Uses the provided repository for database access (no own session).
 
     Args:
         media_buy_id: Media buy ID to verify
-        identity: ResolvedIdentity with principal info
+        identity: AccountIdentity with principal and selected-account facts
         repo: Tenant-scoped MediaBuyRepository for DB lookups
 
     Raises:
-        AdCPMediaBuyNotFoundError: Media buy not found, or owned by another principal
+        AdCPMediaBuyNotFoundError: Buy absent or outside this account/principal pair
     """
     principal_id = identity.principal.principal_id
     tenant = identity.tenant
 
-    # Fetch the media buy (raises AdCPMediaBuyNotFoundError if absent)
-    media_buy = repo.get_by_id_or_raise(media_buy_id)
-
-    if media_buy.principal_id != principal_id:
+    owned_buys = repo.get_by_principal(
+        principal_id, media_buy_ids=[media_buy_id], account_id=identity.account.account_id
+    )
+    if not owned_buys:
         # Log security violation
         security_logger = get_audit_logger("AdCP", tenant.tenant_id)
         security_logger.log_security_violation(
             operation="access_media_buy",
             principal_id=principal_id,
             resource_id=media_buy_id,
-            reason=f"Principal does not own media buy (owner: {media_buy.principal_id})",
+            reason="Media buy is absent or not owned by the selected account and principal",
         )
         # The buyer gets the absent-buy answer, byte for byte: L1/security.mdx (3.2.7)
         # "the body MUST NOT distinguish 'unauthorized' from 'not found'", and
@@ -988,6 +987,7 @@ def _update_media_buy_impl(
             status="in_progress",
             tool_name="update_media_buy",
             request_data=req,
+            resolved_account_id=identity.account.account_id,
         )
         # Only a package's inline creatives read it (the joined sync_creatives below).
         inline_creative_catalogue = (
@@ -996,6 +996,8 @@ def _update_media_buy_impl(
 
         # Single UoW for entire update operation — one session, one transaction
         with MediaBuyUoW(tenant.tenant_id) as uow:
+            workflows = uow.join(WorkflowUoW).workflows
+            assert workflows is not None
             assert uow.media_buys is not None
             # FIXME(#2128): raw session usages below should migrate to repository methods
             assert uow.session is not None
@@ -1138,10 +1140,11 @@ def _update_media_buy_impl(
                     message=f"Media buy update submitted for approval (task {step.step_id}).",
                     errors=property_list_unsupported_advisories(req.packages, adapter),
                 )
-                ctx_manager.audit_workflow_step_result(
+                workflows.record_result(
                     step.step_id,
                     approval_response,
                     status="requires_approval",
+                    initial_response=True,
                     request_obj=req,
                     add_comment={
                         "user": "system",
@@ -1895,9 +1898,8 @@ def _update_media_buy_impl(
                 },
             )
 
-            # Persist success with response data, then return
-            # Use mode="json" to ensure enums are serialized as strings for JSONB storage
-            ctx_manager.audit_workflow_step_result(step.step_id, final_response)
+            # The initial result commits or rolls back with every seller-state write.
+            workflows.record_result(step.step_id, final_response, initial_response=True)
 
         # No status assignment: UpdateMediaBuySuccess IS the completed branch of
         # update-media-buy-response.json's oneOf, so its ``status`` is the const
