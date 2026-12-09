@@ -381,20 +381,16 @@ class GoogleAdManager(AdServerAdapter):
         planned = [package for package in packages if creatives_by_package.get(package.package_id)]
         if not planned:
             return problems
-        from src.core.database.repositories.uow import ProductUoW
-
-        # Read and closed before the placeholders are computed: the computation opens a
-        # session of its own, which would close one still open here.
-        with ProductUoW(self.tenant_id) as uow:
-            assert uow.products is not None
-            impl_configs = {}
-            for package in planned:
-                product = uow.products.get_by_id(package.product_id) if package.product_id else None
-                impl_configs[package.package_id] = dict((product.implementation_config if product else None) or {})
         for package in planned:
             creatives = creatives_by_package[package.package_id]
+            # The config ``create_media_buy`` books this package from, so the check and the
+            # booking plan against the same value.
             placeholders = self.orders_manager.line_item_placeholders(
-                package, impl_configs[package.package_id], creatives, tenant_id=self.tenant_id, log=self.log
+                package,
+                dict(package.implementation_config or {}),
+                creatives,
+                tenant_id=self.tenant_id,
+                log=self.log,
             )
             plans = [plan_or_refuse(creative, placeholders, package.package_id) for creative in creatives]
             problems.extend(plan for plan in plans if isinstance(plan, ErrorProblem))

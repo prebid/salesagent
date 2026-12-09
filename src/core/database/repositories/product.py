@@ -223,6 +223,15 @@ class ProductRepository(Repository):
         )
         return [(mapping, inventory) for mapping, inventory in self._session.execute(stmt).all()]
 
+    def line_item_config(self, product: Product) -> dict[str, Any]:
+        """The implementation config a GAM line item for *product* is booked with.
+
+        ``Product.line_item_config`` over the product's own ``inventory_mappings``: the one
+        entry point both booking paths (the create gate and the approval replay) resolve
+        through, so both read the same inputs.
+        """
+        return product.line_item_config(self.inventory_mappings(product.product_id))
+
     # ------------------------------------------------------------------
     # Writes
     # ------------------------------------------------------------------

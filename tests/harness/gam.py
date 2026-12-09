@@ -17,7 +17,7 @@ be made into declares that, with its own reason.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from googleads.ad_manager import AdManagerClient as _AD_MANAGER_CLIENT
 
@@ -46,6 +46,9 @@ GAM_CLIENT_PATCH: dict[str, str] = {
 #: The trafficker and ad unit a GAM seller has when the scenario does not name them.
 DEFAULT_GAM_TRAFFICKER_ID = "2000001"
 DEFAULT_GAM_AD_UNIT_ID = "4000001"
+
+#: The two kinds of GAM inventory a line item targets, spelled as ``ProductInventoryMapping.inventory_type``.
+GamInventoryKind = Literal["ad_unit", "placement"]
 
 
 def _live_server_builds_its_own_adapter(self: Any) -> None:
@@ -93,7 +96,8 @@ def _sell_through_the_configured_network(
 
     The scenario's trafficker, ad unit and advertiser name the configured network's: the
     service account's own user (the trafficker the adapter resolves when none is stored),
-    the first configured ad unit, the configured advertiser. Read back, each is reported
+    the configured ad unit ``ConfiguredGamNetwork.ad_unit`` allots the scenario's ad unit,
+    the configured advertiser. Read back, each is reported
     under the scenario's id. The key is written encrypted through the factory; a server
     holding another ``ENCRYPTION_KEY`` refuses the row with the typed decrypt error
     (``AdapterConfig.gam_service_account_json``), never with a GAM refusal.
@@ -120,10 +124,9 @@ def _sell_through_the_configured_network(
     scenario_user_id = current_user_id or trafficker_id
     if scenario_user_id is not None:
         gam.name(gam.trafficker_id, scenario_user_id)
-    gam.name(network.ad_unit_ids[0], ad_unit_id)
     self._become_gam_seller(
         advertiser_id=network.advertiser_id,
-        ad_unit_id=network.ad_unit_ids[0],
+        ad_unit_id=gam.ad_unit(ad_unit_id),
         products=products,
         implementation_config=implementation_config,
         product_formats=product_formats,
@@ -479,21 +482,36 @@ class GamSellerMixin:
         """The id of the GAM ad unit the scenario names *ad_unit_id*: in process, that id; any id is an ad unit there."""
         return ad_unit_id
 
-    def sell_inventory_from_profile(self, product: Any, ad_unit_id: str) -> None:
-        """*product* takes its inventory from a new inventory profile of one GAM ad unit, with its descendants.
+    @realize_e2e(
+        e2e_unsupported(
+            "the configured network lists ad units (GAM_SUITE_AD_UNIT_IDS) and no placement, so a "
+            "scenario's placement has no counterpart on it"
+        )
+    )
+    def gam_placement(self, placement_id: str) -> str:
+        """The id of the GAM placement the scenario names *placement_id*: in process, that id."""
+        return placement_id
 
-        The profile sells what the product sells (its formats, the default publisher), so only
-        where its line items run changes. Call after :meth:`sell_through_gam`, which writes the
-        product's own GAM configuration.
+    def gam_inventory(self, kind: GamInventoryKind, inventory_id: str) -> str:
+        """The id of the GAM ad unit or placement (*kind*) the scenario names *inventory_id*."""
+        return self.gam_ad_unit(inventory_id) if kind == "ad_unit" else self.gam_placement(inventory_id)
+
+    def sell_inventory_from_profile(self, product: Any, kind: GamInventoryKind, inventory_id: str) -> None:
+        """*product* takes its inventory from a new inventory profile of one GAM ad unit or placement (*kind*).
+
+        An ad unit is targeted with its descendants. The profile sells what the product sells
+        (its formats, the default publisher), so only where its line items run changes. Call
+        after :meth:`sell_through_gam`, which writes the product's own GAM configuration.
         """
         from tests.factories import InventoryProfileFactory
         from tests.factories.product import default_publisher_properties
 
+        network_id = self.gam_inventory(kind, inventory_id)
         profile = InventoryProfileFactory(
             tenant=product.tenant,
             inventory_config={
-                "ad_units": [self.gam_ad_unit(ad_unit_id)],
-                "placements": [],
+                "ad_units": [network_id] if kind == "ad_unit" else [],
+                "placements": [network_id] if kind == "placement" else [],
                 "include_descendants": True,
             },
             format_ids=product.format_ids,
@@ -502,13 +520,13 @@ class GamSellerMixin:
         product.inventory_profile_id = profile.id
         self._commit_factory_data()
 
-    def map_product_to_gam_ad_unit(self, product: Any, ad_unit_id: str) -> None:
-        """*product* has a ``ProductInventoryMapping`` row for GAM ad unit *ad_unit_id*, which the seller has synced."""
+    def map_product_to_gam_inventory(self, product: Any, kind: GamInventoryKind, inventory_id: str) -> None:
+        """*product* has a ``ProductInventoryMapping`` row for a GAM ad unit or placement (*kind*) the seller has synced."""
         from tests.factories import GAMInventoryFactory, ProductInventoryMappingFactory
 
-        network_id = self.gam_ad_unit(ad_unit_id)
-        GAMInventoryFactory(tenant_id=product.tenant_id, inventory_type="ad_unit", inventory_id=network_id)
-        ProductInventoryMappingFactory(product=product, inventory_type="ad_unit", inventory_id=network_id)
+        network_id = self.gam_inventory(kind, inventory_id)
+        GAMInventoryFactory(tenant_id=product.tenant_id, inventory_type=kind, inventory_id=network_id)
+        ProductInventoryMappingFactory(product=product, inventory_type=kind, inventory_id=network_id)
         self._commit_factory_data()
 
     @realize_e2e(_book_on_the_configured_network)

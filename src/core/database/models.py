@@ -648,13 +648,13 @@ class Product(Base, JSONValidatorMixin):
     def line_item_config(
         self,
         inventory_mappings: Iterable[tuple["ProductInventoryMapping", "GAMInventory | None"]],
-        config: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """The implementation config a GAM line item for this product is booked with.
 
-        *inventory_mappings* is ``ProductRepository.inventory_mappings`` for this product.
-        *config* is the config before mapping rows apply; it defaults to
-        ``effective_implementation_config``.
+        *inventory_mappings* is ``ProductRepository.inventory_mappings`` for this product. A
+        booking path calls ``ProductRepository.line_item_config``, which pairs the two. The
+        config before mapping rows apply is ``effective_implementation_config``, so the
+        profile's inventory is overlaid here and by no caller.
 
         Precedence for the inventory keys (``targeted_ad_unit_ids`` /
         ``targeted_placement_ids``), stated here and nowhere else:
@@ -667,7 +667,7 @@ class Product(Base, JSONValidatorMixin):
            resolves.
         3. The product's own ``implementation_config``.
         """
-        resolved = dict(self.effective_implementation_config if config is None else config)
+        resolved = dict(self.effective_implementation_config)
         if self.inventory_comes_from_profile:
             return resolved
         mapped: dict[str, list[str]] = {"ad_unit": [], "placement": []}
