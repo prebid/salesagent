@@ -168,6 +168,33 @@ def gam_fault(reason: str) -> GoogleAdsServerFault:
     return GoogleAdsServerFault(None, message=f"[{reason} @ ]")
 
 
+#: The GAM listing that answers each inventory type a sync discovers: (service, method).
+GAM_INVENTORY_LISTINGS: dict[str, tuple[str, str]] = {
+    "ad_unit": ("InventoryService", "getAdUnitsByStatement"),
+    "placement": ("PlacementService", "getPlacementsByStatement"),
+    "label": ("LabelService", "getLabelsByStatement"),
+    "custom_targeting_key": ("CustomTargetingService", "getCustomTargetingKeysByStatement"),
+    "audience_segment": ("AudienceSegmentService", "getAudienceSegmentsByStatement"),
+}
+
+
+def first_page(results: Sequence[SoapObject]) -> Callable[[Mapping[str, Any]], SoapObject]:
+    """A ``get*ByStatement`` stand-in answering *results* on the first page and none after it."""
+    return lambda statement: SoapObject(results=list(results) if statement["query"].endswith("OFFSET 0") else [])
+
+
+def serve_gam_inventory(client: MagicMock, inventory: Mapping[str, Sequence[SoapObject]]) -> None:
+    """Have the stand-in *client* answer each inventory listing with what *inventory* holds of its type.
+
+    *inventory* is keyed by the types of :data:`GAM_INVENTORY_LISTINGS`; a type it does not
+    name keeps the answer the client already gives. Ceiling: a listing answers every item
+    of its type on the first page, and evaluates no PQL.
+    """
+    for kind, items in inventory.items():
+        service, method = GAM_INVENTORY_LISTINGS[kind]
+        getattr(client.GetService(service), method).side_effect = first_page(items)
+
+
 def stub_gam_client(
     *,
     line_items: tuple[SoapObject, ...] | list[SoapObject] = (),
@@ -177,6 +204,7 @@ def stub_gam_client(
     current_user_fault: str | None = None,
     custom_targeting_values: dict[tuple[int, str], int] | None = None,
     all_networks: tuple[SoapObject, ...] = (),
+    inventory: Mapping[str, Sequence[SoapObject]] | None = None,
 ) -> MagicMock:
     """An ``AdManagerClient`` stand-in: one recorded GAM network.
 
@@ -190,6 +218,9 @@ def stub_gam_client(
       not create values: a name it does not hold fails the create call instead of being
       given an id, so a test states every value its targeting resolves.
 
+    * The inventory listings a sync discovers from (:data:`GAM_INVENTORY_LISTINGS`) answer
+      what ``inventory`` holds of each type, through :func:`serve_gam_inventory`. Given none,
+      a listing is an unconfigured ``MagicMock``, as any other call nobody configured.
     * ``NetworkService.getCurrentNetwork`` answers a network whose ``timeZone`` is
       ``network_time_zone``. Any other network field raises ``AttributeError``, so a new
       reader of the network record fails loudly instead of reading a ``MagicMock``. Given
@@ -375,6 +406,8 @@ def stub_gam_client(
 
     client.GetService.side_effect = lambda name, *_args, **_kwargs: services.setdefault(name, MagicMock())
     client.created_objects = created
+    if inventory is not None:
+        serve_gam_inventory(client, inventory)
     return client
 
 

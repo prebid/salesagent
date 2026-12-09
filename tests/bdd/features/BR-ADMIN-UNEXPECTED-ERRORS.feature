@@ -233,3 +233,20 @@ Feature: BR-ADMIN-UNEXPECTED-ERRORS Unexpected failures in the admin app
     Then the page returns status 202
     And the sync API reports the started sync as failed with a reference
     And the service account's token endpoint was asked for a token as that service account
+
+  # A background sync that GAM answers writes what GAM holds, one type at a time, and ends its
+  # job completed (src/services/background_sync_service.py _run_sync_thread). The tenant has no
+  # completed sync yet, so the run is a full one. In-process, GAM is the stand-in network
+  # (tests/helpers/gam_client.py), whose listings answer the inventory the Given names. On e2e
+  # the Given declares itself unsupported: the live server builds Google's own client, and a
+  # configured network (ToolingSettings.gam_suite_network) holds whatever it holds.
+  @T-ADMIN-FAULT-017 @json @inventory-sync @gam
+  Scenario: A background sync that GAM answers ends completed and stores what GAM holds
+    Given another tenant of this seller, onboarded to Google Ad Manager with a service account key
+    And Google Ad Manager holds two ad units, one placement, an active and an inactive label, one custom targeting key and one audience segment
+    When a script starts that tenant's inventory sync with no body, sending Accept "*/*"
+    Then the page returns status 202
+    And the sync API reports the started sync as completed, with a full sync's summary of that inventory
+    When the inventory page reads that tenant's inventory stats
+    Then the page returns status 200
+    And the inventory stats count that inventory by type and status

@@ -10,9 +10,10 @@ incremental run with no completed sync to start from runs as a full one. A run r
 progress on its job as it goes, and one that fails ends its job ``failed`` and keeps what it
 wrote before the failure. The only stand-in
 is Google's SOAP client (``stub_gam_client``), the one patch target ``tests/CLAUDE.md``
-allows here: the discovery, the repository and the database are production's. BDD cannot
-reach this: the background sync runs on a thread the admin route starts and answers with
-nothing but a sync id, and no wire carries what a sync writes.
+allows here: the discovery, the repository and the database are production's. The run that
+GAM answers in full is also a scenario, started through the admin route and read back through
+the sync API and the inventory stats (``@T-ADMIN-FAULT-017``); the cases here are the ones
+no route states: a row rewritten in place, a partial failure, an incremental run.
 """
 
 import json
@@ -30,7 +31,9 @@ from tests.harness.gam import GAM_CLIENT_PATCH
 from tests.helpers.gam_client import (
     SoapObject,
     build_gam_adapter,
+    first_page,
     gam_fault,
+    serve_gam_inventory,
     stub_gam_client,
     stub_gam_client_manager,
 )
@@ -62,28 +65,8 @@ _GAM = {
     ],
 }
 
-#: The GAM listing that answers each inventory type: (service, method).
-_LISTINGS = {
-    "ad_unit": ("InventoryService", "getAdUnitsByStatement"),
-    "placement": ("PlacementService", "getPlacementsByStatement"),
-    "label": ("LabelService", "getLabelsByStatement"),
-    "custom_targeting_key": ("CustomTargetingService", "getCustomTargetingKeysByStatement"),
-    "audience_segment": ("AudienceSegmentService", "getAudienceSegmentsByStatement"),
-}
-
 #: What a sync of ``_GAM`` leaves the tenant holding: inventory type -> name -> GAM id.
 _SYNCED = {kind: {item["name"]: str(item["id"]) for item in items} for kind, items in _GAM.items()}
-
-
-def _first_page(results: list[SoapObject]):
-    """A ``get*ByStatement`` stand-in answering *results* on the first page and none after it."""
-    return lambda statement: SoapObject(results=results if statement["query"].endswith("OFFSET 0") else [])
-
-
-def _serve_gam(client: MagicMock) -> None:
-    """Have the GAM stand-in answer every listing with what ``_GAM`` holds of its type."""
-    for kind, (service, method) in _LISTINGS.items():
-        getattr(client.GetService(service), method).side_effect = _first_page(_GAM[kind])
 
 
 def _hold_one_of_each(tenant: Tenant) -> dict[str, GAMInventory]:
@@ -129,9 +112,7 @@ def _completed_a_day_ago(tenant: Tenant) -> SyncJob:
 
 def _gam_client() -> MagicMock:
     """A GAM stand-in that answers every listing with what ``_GAM`` holds of its type."""
-    client = stub_gam_client()
-    _serve_gam(client)
-    return client
+    return stub_gam_client(inventory=_GAM)
 
 
 def _run_job(session, tenant: Tenant, mode: str, client: MagicMock) -> SyncJob:
@@ -294,7 +275,7 @@ def test_sync_whose_targeting_key_map_update_fails_ends_failed_and_writes_no_lat
         while removed_while_gam_is_read:
             factory_session.delete(removed_while_gam_is_read.pop())
             factory_session.commit()
-        return _first_page(_GAM["custom_targeting_key"])(statement)
+        return first_page(_GAM["custom_targeting_key"])(statement)
 
     client.GetService("CustomTargetingService").getCustomTargetingKeysByStatement.side_effect = list_keys
 
@@ -319,13 +300,13 @@ def test_full_sync_writes_every_kind_with_its_targeting_values_and_marks_what_ga
     )  # another tenant's
     client_manager = stub_gam_client_manager()
     client = client_manager.get_client()
-    _serve_gam(client)
+    serve_gam_inventory(client, _GAM)
     genre_values = [
         SoapObject(id=61, customTargetingKeyId=11, name="rock", displayName="Rock", matchType="EXACT", status="ACTIVE"),
         SoapObject(id=62, customTargetingKeyId=11, name="pop", displayName="Pop", matchType="EXACT", status="ACTIVE"),
     ]
     client.GetService("CustomTargetingService").getCustomTargetingValuesByStatement.side_effect = lambda statement: (
-        _first_page(genre_values if statement["values"][0]["value"]["value"] == 11 else [])(statement)
+        first_page(genre_values if statement["values"][0]["value"]["value"] == 11 else [])(statement)
     )
     sync_manager = build_gam_adapter(client_manager, tenant_id=tenant.tenant_id).sync_manager
 

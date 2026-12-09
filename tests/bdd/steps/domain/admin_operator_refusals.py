@@ -400,6 +400,15 @@ def given_gam_refuses_current_lookup(ctx: dict, lookup: str, reason: str) -> Non
     _env(ctx).serve_gam_network(**{_GAM_LOOKUP_FAULTS[lookup]: reason})
 
 
+@given(
+    "Google Ad Manager holds two ad units, one placement, an active and an inactive label, "
+    "one custom targeting key and one audience segment"
+)
+def given_gam_holds_inventory(ctx: dict) -> None:
+    """``GAM_DISCOVERY`` on the stand-in network: what every inventory listing answers a sync."""
+    _env(ctx).serve_gam_inventory()
+
+
 @given("the deployment has a GAM OAuth client")
 def given_gam_oauth_client(ctx: dict) -> None:
     _env(ctx).serve_gam_oauth_client()
