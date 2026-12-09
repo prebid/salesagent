@@ -75,8 +75,7 @@ def read_product_settings(
 class GamCreativePlaceholder(TypedDict):
     """One GAM ``CreativePlaceholder`` as this seller sends it (Ad Manager API v202602).
 
-    A dict, because Google's SOAP client takes one. A placeholder that states no
-    ``creativeSizeType`` is one a format placed with a creative template of its own.
+    A dict, because Google's SOAP client takes one.
     """
 
     size: dict[str, Any]
@@ -185,6 +184,7 @@ def _legacy_format_placeholder(
         return {
             "expectedCreativeCount": 1,
             "size": {"width": 1, "height": 1, "isAspectRatio": False},
+            "creativeSizeType": "NATIVE",
             "creativeTemplateId": placeholder_cfg["creative_template_id"],
         }
 
