@@ -16,7 +16,8 @@ from unittest.mock import MagicMock, Mock, patch
 import pytest
 
 from src.adapters.base import AdapterCreateRequest
-from src.core.schemas import CreateMediaBuyRequest, FormatId, MediaPackage, PackageRequest
+from src.core.schemas import CreateMediaBuyRequest, PackageRequest
+from tests.helpers.adapter_packages import sample_adapter_packages
 from tests.helpers.gam_client import build_gam_adapter
 
 
@@ -81,26 +82,7 @@ _CONFIGURED = {"targeted_ad_unit_ids": ["123456"]}
 @pytest.fixture
 def sample_packages():
     """Sample packages list."""
-    return [
-        MediaPackage(
-            package_id="pkg_001",
-            name="Package 1",
-            delivery_type="guaranteed",
-            impressions=10000,
-            cpm=5.0,
-            format_ids=[FormatId(agent_url="https://test.com", id="display_300x250")],
-            implementation_config=_CONFIGURED,
-        ),
-        MediaPackage(
-            package_id="pkg_002",
-            name="Package 2",
-            delivery_type="guaranteed",
-            impressions=20000,
-            cpm=7.5,
-            format_ids=[FormatId(agent_url="https://test.com", id="display_728x90")],
-            implementation_config=_CONFIGURED,
-        ),
-    ]
+    return [pkg.model_copy(update={"implementation_config": _CONFIGURED}) for pkg in sample_adapter_packages()]
 
 
 class TestGAMManualApprovalPath:
