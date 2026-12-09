@@ -504,9 +504,6 @@ def analyze_ad_server_inventory(tenant_id):
 
     # TODO: Get adapter instance and call actual discovery methods
     # For now, return mock analysis data
-    # from src.adapters import get_adapter
-    # adapter = get_adapter(adapter_type, config, principal)
-
     # Mock analysis (real adapters would implement actual discovery)
     analysis = {
         "audiences": [

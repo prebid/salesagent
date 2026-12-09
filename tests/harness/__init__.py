@@ -12,11 +12,6 @@ Usage (integration — preferred)::
     from tests.harness._base import IntegrationEnv
 
     class MyDomainEnv(IntegrationEnv):
-        EXTERNAL_PATCHES = {"adapter": "src.adapters.get_adapter"}
-
-        def _configure_mocks(self):
-            self.mock["adapter"].return_value = MagicMock()
-
         def call_impl(self, **kwargs):
             req = MyRequest(**kwargs)
             return _my_impl(req, self.identity)

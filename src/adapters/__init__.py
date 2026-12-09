@@ -4,11 +4,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from src.core.adapter_types import ConnectionConfig
-    from src.core.resolved_identity import ResolvedIdentity
 
 from src.core.exceptions import AdCPConfigurationError
 
@@ -63,25 +58,6 @@ def get_adapter_schemas(adapter_type: str) -> AdapterSchemas | None:
             adapter_class.capabilities, supported_pricing_models=sorted(adapter_class.get_supported_pricing_models())
         ),
     )
-
-
-def get_adapter(adapter_type: str, config: dict, principal):
-    """Factory function to get the appropriate adapter instance."""
-    adapter_class = ADAPTER_REGISTRY.get(adapter_type.lower())
-    if not adapter_class:
-        raise AdCPConfigurationError()
-    return adapter_class(config, principal)
-
-
-def _adapter_from_connection_config(
-    adapter_key: str,
-    config: ConnectionConfig,
-    *,
-    identity: ResolvedIdentity,
-    advertiser_id: str | None = None,
-) -> AdServerAdapter:
-    """Normally construct the selected class with only core's supplied binding."""
-    return get_adapter_class(adapter_key).from_connection_config(config, identity=identity, advertiser_id=advertiser_id)
 
 
 def get_adapter_class(adapter_type: str) -> type[AdServerAdapter]:

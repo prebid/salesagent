@@ -14,7 +14,7 @@ from importlib import import_module
 
 import pytest
 
-from src.adapters import ADAPTER_REGISTRY, _adapter_from_connection_config, get_adapter_class, get_adapter_schemas
+from src.adapters import ADAPTER_REGISTRY, get_adapter_class, get_adapter_schemas
 from src.adapters.base import AdServerAdapter
 from src.adapters.broadstreet import BroadstreetAdapter, BroadstreetConnectionConfig
 from src.adapters.connection_config import decode_connection_config
@@ -202,12 +202,12 @@ _CONSTRUCTIONS = [(*case, False) for case in _ADAPTERS] + [(*case, True) for cas
 
 
 @pytest.mark.parametrize(
-    ("key", "adapter_class", "schema", "values", "concrete_bindings", "via_registry_helper"), _CONSTRUCTIONS
+    ("key", "adapter_class", "schema", "values", "concrete_bindings", "via_registry"), _CONSTRUCTIONS
 )
 @pytest.mark.parametrize("sandbox", (False, True))
 @pytest.mark.parametrize("binding", ("omitted", None, "987654"))
 def test_registered_constructor_preserves_selected_binding_and_identity(
-    env, key, adapter_class, schema, values, concrete_bindings, via_registry_helper, sandbox, binding
+    env, key, adapter_class, schema, values, concrete_bindings, via_registry, sandbox, binding
 ):
     tenant, stored = _stored_connection(env, key, values)
     _, config = _decode(stored)
@@ -219,11 +219,8 @@ def test_registered_constructor_preserves_selected_binding_and_identity(
     expected = None if binding == "omitted" else binding
     selected = {} if binding == "omitted" else {"advertiser_id": binding}
     with _base_return_observations() as observations:
-        adapter = (
-            _adapter_from_connection_config(key, config, identity=identity, **selected)
-            if via_registry_helper
-            else adapter_class.from_connection_config(config, identity=identity, **selected)
-        )
+        selected_class = get_adapter_class(key) if via_registry else adapter_class
+        adapter = selected_class.from_connection_config(config, identity=identity, **selected)
     assert sys.getprofile() is None
     assert type(adapter) is adapter_class
     assert type(config) is schema
@@ -237,15 +234,22 @@ def test_registered_constructor_preserves_selected_binding_and_identity(
 
 
 @pytest.mark.parametrize("key", ("unregistered", "creative_engine"))
-def test_private_provider_refuses_unregistered_keys(env, key):
+def test_registry_refuses_unregistered_keys_before_construction(env, key):
+    _, stored = _stored_connection(env, key)
+    with _base_return_observations() as observations, pytest.raises(AdCPConfigurationError):
+        get_adapter_class(stored.adapter_type)
+    assert observations == []
+
+
+@pytest.mark.parametrize(("key", "adapter_class"), (("gam", GoogleAdManager), ("triton_digital", TritonDigital)))
+def test_alias_constructor_preserves_explicit_advertiser(env, key, adapter_class):
     tenant, stored = _stored_connection(env, key)
-    _, mock_stored = _stored_connection(env, "mock")
-    _, config = _decode(mock_stored)
-    identity, _ = _stored_identity(tenant, vendor_mappings=False)
-    with pytest.raises(AdCPConfigurationError):
-        with _base_return_observations():
-            _adapter_from_connection_config(stored.adapter_type, config, identity=identity, advertiser_id="987654")
-    assert sys.getprofile() is None
+    _, config = _decode(stored)
+    identity, _ = _stored_identity(tenant)
+    adapter = get_adapter_class(key).from_connection_config(config, identity=identity, advertiser_id="987654")
+    assert type(adapter) is adapter_class
+    assert adapter.adapter_principal_id == "987654"
+    assert adapter.advertiser_id == "987654"
 
 
 @pytest.mark.parametrize("adapter_key", ("google_ad_manager", "gam", "mock", "unregistered", "creative_engine"))
