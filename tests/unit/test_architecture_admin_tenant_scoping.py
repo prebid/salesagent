@@ -1,33 +1,54 @@
-"""Guard: every admin route parameterised by ``<tenant_id>`` proves the caller may act on that tenant.
-
-A rule that takes ``<tenant_id>`` from the URL must prove the caller belongs to that
-tenant, and exactly one component does that for a user session:
-``require_tenant_access`` (``src/admin/utils/helpers.py``). ``require_auth`` only checks
-that a user is logged in, which is how the four routes of #2203 leaked one tenant's revenue
-and catalogue to any logged-in user of another.
+"""Guard: every admin route is authorized by a check its decorator records, or is listed by name.
 
 Scanning approach: walk the LIVE ``url_map`` (``iter_admin_routes``) rather than the source,
 so a route is graded by whatever actually serves it — blueprint prefix, conditional
-registration, module-local decorator spellings included. The guard reads what authorizes a
-rule from the access checks the decorators on its view recorded (``access_checks``): the one
-``require_tenant_access`` records, the one ``require_api_key_auth`` records (a machine
-caller, no user session to scope), or ``require_auth(admin_only=True)``'s (a super-admin
-action where the tenant is the subject, not the caller's scope). Each decorator records the
-check it enforces on the wrapper it returns, so a route that loses its decorator is reported
-on the next run.
+registration, module-local decorator spellings included. Each access decorator records the
+check it enforces on the wrapper it returns (``access_checks``), so a route that loses its
+decorator is reported on the next run.
 
-``EXEMPT`` holds only the rules whose chain shows none of them: a login entry point, or a
-route that should prove membership and does not yet. The second kind names the issue that
-removes it, and the same number has to stand in a ``# FIXME(#n)`` above the route. A new
-rule fails immediately; a row that becomes guarded, or disappears, fails as stale. The set
-may only shrink.
+Every view has one of five classes (``_access_class``):
 
-Two more ways a view names a tenant are graded here too. ``require_tenant_access`` on a rule
-WITHOUT ``<tenant_id>`` fails every call, so it is refused there. And a view that reads the
-tenant from the query string or the body (``request.args.get("tenant_id")``) has no URL
-argument to scope, so the source is scanned for those reads: each such view calls
-``tenant_access_refusal`` (directly or through a helper in its module), or sits in
-``REQUEST_TENANT_EXEMPT`` with the reason it checks some other way. That set only shrinks too.
+- membership: ``require_tenant_access`` proves that the caller belongs to the tenant in the URL.
+- API key: ``require_api_key_auth`` admits a machine caller, which has no user session to scope.
+- super admin only: ``require_auth(admin_only=True)``, where the tenant is the subject of the
+  action and not the caller's scope.
+- session only: ``require_auth()`` proves a signed-in user and nothing about a tenant. That is
+  how the four routes of #2203 leaked one tenant's revenue and catalogue to any logged-in
+  user of another.
+- none: the view carries no access decorator.
+
+A rule that takes ``<tenant_id>`` needs one of the first three. ``EXEMPT`` holds the rules that
+show none of them: a login entry point, or a route that should prove membership and does not
+yet. The second kind names the issue that removes it, and the same number has to stand in a
+``# FIXME(#n)`` above the route.
+
+A rule without ``<tenant_id>`` passes with an API key or as super admin only. Membership is
+refused there: ``require_tenant_access`` reads the tenant from the URL, so every call fails
+without it. The two remaining classes need a row:
+
+- ``PUBLIC`` names each rule whose view carries no access decorator. A ``Public`` row says what
+  the route serves to a caller with no session. A ``BodyCheck`` row names the check that the
+  view makes in its own body.
+- ``SESSION_ONLY_ROUTES`` names each session-only rule. A ``SessionOnly`` row says why the route
+  names no tenant. A ``BodyCheck`` row names the function that checks the tenant the view reads
+  from the request.
+
+The guard parses the view of each ``BodyCheck`` row and fails when the named call, or the
+session test in an ``if``, is gone. That proves the view makes the check. It does not prove
+that the branch refuses the caller.
+
+``GET_WRITES`` names each GET-capable rule known to write stored state, with the role floor its
+``GET`` runs at and the issue that removes the write or raises the floor. The guard derives the
+rows that ``log_admin_action`` audits on ``GET``, and it cannot see any other write.
+
+In every list a new rule fails immediately, and a row that no longer matches fails as stale.
+Each list may only shrink.
+
+A view can also take the tenant from the query string or the body
+(``request.args.get("tenant_id")``), where no URL argument scopes it. The source is scanned for
+those reads: each such view calls ``tenant_access_refusal`` (directly or through a helper in
+its module), or sits in ``REQUEST_TENANT_EXEMPT`` with the reason it checks some other way.
+That set only shrinks too.
 """
 
 from __future__ import annotations
@@ -326,7 +347,7 @@ def _definition(view: Callable[..., Any]) -> ast.AST | None:
 # does not prove that the branch refuses the caller. #2736 replaces these rows with a category
 # the view declares and one hook enforces.
 def _body_checks(view: Callable[..., Any]) -> set[str]:
-    """The checks *view*'s own body makes: every function it calls, and ``SESSION_TEST`` when an ``if`` tests the session."""
+    """What *view*'s own body checks: each function it calls, and ``SESSION_TEST`` for an ``if`` on the session."""
     definition = _definition(view)
     if definition is None:
         return set()
