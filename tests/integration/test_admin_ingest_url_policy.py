@@ -268,29 +268,28 @@ def test_signals_agent_test_connection_refuses_a_stored_url_without_connecting(
 
 
 @pytest.mark.parametrize(
-    "url, seam_record_matches, logged_url",
+    "url, seam_record_matches",
     [
         # The metadata reason comes from the SDK's resolver, so only the address is pinned.
-        (METADATA_URL, lambda message: "169.254.169.254" in message, "https://169.254.169.254/..."),
+        (METADATA_URL, lambda message: "169.254.169.254" in message),
         # Fixed text, matched exactly: proves the unparsable input is not echoed (GH #2706).
         (
             MALFORMED_URL,
             lambda message: message == "Outbound request refused: URL is malformed",
-            "<unparseable-url>",
         ),
     ],
     ids=["metadata", "malformed"],
 )
 def test_signals_agent_add_refusal_reason_reaches_the_logs(
-    url, seam_record_matches, logged_url, authenticated_admin_client, seeded_tenant, monkeypatch, caplog
+    url, seam_record_matches, authenticated_admin_client, seeded_tenant, monkeypatch, caplog
 ):
     """The reason withheld from the operator's screen is present in the operator's logs.
 
     Behaviour change (a): the flash no longer interpolates the reason, so the
     logs are now the only place it exists. Two records are required together —
     ``outbound_http`` knows why the address was refused but not which field it
-    came from, and ``url_policy`` knows the field and the URL but not the
-    reason. Either alone leaves an operator unable to act.
+    came from, and ``url_policy`` names the field while omitting the URL and reason. Either alone
+    leaves an operator unable to act.
     """
     set_flags(monkeypatch)
     caplog.set_level(logging.WARNING)
@@ -305,25 +304,21 @@ def test_signals_agent_add_refusal_reason_reaches_the_logs(
         f"the seam did not log the real refusal reason; got {[r.getMessage() for r in caplog.records]}"
     )
     admin_records = [r.getMessage() for r in caplog.records if r.name == "src.admin.utils.url_policy"]
-    assert admin_records == [f"[SECURITY] Rejected Agent URL at ingest: {logged_url}"]
+    assert admin_records == ["[SECURITY] Rejected Agent URL at ingest: refused by outbound egress policy"]
 
 
-def test_a_refused_url_is_logged_with_its_scheme_and_host_only(
-    authenticated_admin_client, seeded_tenant, monkeypatch, caplog
-):
-    """The operator's log names a refused URL by scheme and host, never its credentials.
-
-    A URL carries a credential in its userinfo, its query, or (a Slack webhook) its path.
-    """
+def test_a_refused_url_log_omits_the_url(authenticated_admin_client, seeded_tenant, monkeypatch, caplog):
+    """A refused URL with credentials logs only its field and the policy refusal."""
     set_flags(monkeypatch)
     caplog.set_level(logging.WARNING)
 
-    post_signals_agent(
-        authenticated_admin_client, "https://user:s3cret@169.254.169.254/services/T000/B000/s3cret?token=s3cret"
-    )
+    url = "https://user:s3cret@169.254.169.254/services/T000/B000/s3cret?token=s3cret#frag"
+    post_signals_agent(authenticated_admin_client, url)
 
     admin_records = [r.getMessage() for r in caplog.records if r.name == "src.admin.utils.url_policy"]
-    assert admin_records == ["[SECURITY] Rejected Agent URL at ingest: https://169.254.169.254/..."]
+    assert admin_records == ["[SECURITY] Rejected Agent URL at ingest: refused by outbound egress policy"]
+    for secret in ("user", "s3cret", "169.254.169.254", "services", "T000", "B000", "token", "frag"):
+        assert secret not in admin_records[0]
 
 
 # ---------------------------------------------------------------------------
@@ -367,7 +362,7 @@ def test_create_tenant_refuses_blocked_webhook_url(field, label, management_api_
     assert response.status_code == 400
     assert response.get_json() == refused(label)
     assert [r.getMessage() for r in caplog.records if r.name == "src.admin.utils.url_policy"] == [
-        f"[SECURITY] Rejected {label} at ingest: https://169.254.169.254/..."
+        f"[SECURITY] Rejected {label} at ingest: refused by outbound egress policy"
     ]
 
 
