@@ -3,8 +3,10 @@
 from pathlib import Path
 
 import pytest
+from googleads.errors import GoogleAdsServerFault
 
-from tests.helpers.gam_contract import CASES, LICA, GamContract
+from tests.helpers.gam_client import gam_fault
+from tests.helpers.gam_contract import CASES, LICA, UNRESOLVED_CLICK_URLS, GamContract
 
 
 @pytest.mark.parametrize(
@@ -79,6 +81,29 @@ def test_shared_case_detects_missing_vendor_rule(case_id: str, tmp_path: Path) -
     case = next(case for case in CASES if case.id == selected)
     try:
         with pytest.raises(AssertionError):
+            case.execute(network)
+    finally:
+        network.close(tmp_path / "defect.json")
+
+
+@pytest.mark.parametrize("url", UNRESOLVED_CLICK_URLS)
+def test_reserved_url_case_detects_refusal_of_an_accepted_host(url: str, tmp_path: Path) -> None:
+    network = GamContract(live=False)
+    assert network.client is not None
+    create = network.client.GetService("CreativeService").createCreatives
+    original = create.side_effect
+
+    def reject_host(supplied):
+        if supplied[0]["destinationUrl"] == url:
+            raise gam_fault(
+                "InvalidUrlError.INVALID_FORMAT", service="CreativeService", field_path="[0].destinationUrl"
+            )
+        return original(supplied)
+
+    create.side_effect = reject_host
+    case = next(case for case in CASES if case.id == "reserved-urls")
+    try:
+        with pytest.raises(GoogleAdsServerFault, match="InvalidUrlError.INVALID_FORMAT"):
             case.execute(network)
     finally:
         network.close(tmp_path / "defect.json")

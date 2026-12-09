@@ -88,8 +88,9 @@ replay, concurrency or compensation behavior, or serving-active child archival.
 The six seed rules originate in historical issue #2621; issue #2636 specifically
 supplies the older pause/resume probes. New observations must name their actual
 runtime and source. An old observation does not become a new-version fact merely
-by changing its citation. The reserved-URL rule covers its finite observed inputs;
-it is not a DNS or URL-validation algorithm for the application.
+by changing its citation. The reserved-URL case checks five refusals and three
+accepted URLs. In run `b5a0c309`, GAM accepted both the prebid.org subdomain
+and independent .com hostname even though neither resolved on the fleet.
 
 `priority-storage` isolates default, explicit create and update candidates. A
 network's documented-range refusal is retained under the subtype/reason actually

@@ -36,6 +36,11 @@ from tests.helpers.gam_client import STAND_IN_NETWORK_CODE, SoapObject, _bound, 
 from tests.helpers.gam_wsdl import selected_version
 
 LICA = "LineItemCreativeAssociationService"
+# v202608 accepted both hosts without DNS records (Cassini b5a0c309).
+UNRESOLVED_CLICK_URLS = (
+    "https://sa-contract-2b9b553790fe4b0d8c93.prebid.org/",
+    "https://sa-contract-015645fe7700443d955e29a9b98607f7.com/",
+)
 
 
 def plain(value: object) -> object:
@@ -378,6 +383,10 @@ class GamContract:
 
 def seed_urls(network: GamContract) -> None:
     network.image("control")
+    for index, url in enumerate(UNRESOLVED_CLICK_URLS):
+        payload = {**network.image_payload(f"unresolved-{index}"), "destinationUrl": url}
+        creative = network.create("CreativeService", "createCreatives", payload)
+        assert creative["destinationUrl"] == url
     for index, url in enumerate(
         (
             "https://example.com/",
