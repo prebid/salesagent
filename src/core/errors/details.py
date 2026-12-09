@@ -39,6 +39,8 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from adcp.types import MacroResolutionFailedDetails as LibraryMacroResolutionFailedDetails
+from adcp.types.domains.core.macro_resolution_result import MacroResolutionResult as LibraryMacroResolutionResult
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.core.config import get_pydantic_extra_mode
@@ -51,6 +53,7 @@ __all__ = [
     "PricingValidationDetails",
     "ConfigurationDetails",
     "CreativeManifestDetails",
+    "MacroResolutionFailedDetails",
     "CreativeRefDetails",
     "CreativeValueNotAllowedDetails",
     "CreativeRejectionDetails",
@@ -148,6 +151,9 @@ class ErrorProblem(BaseModel):
     # creative states ARE the list, and a joined string is one a machine has to split.
     rejected_value: str | list[str] | None = None
     accepted_values: list[str] | None = None
+    macro_resolution_results: list[LibraryMacroResolutionResult] | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
     package_id: str | None = Field(default=None, exclude=True)
 
 
@@ -644,6 +650,12 @@ class CreativeManifestDetails(EntityRefDetails, ValueRejectionDetails, ProblemsD
     No new field: the entity ids, the pin's canonical rejection-set keys and the problem list
     are all inherited, so nothing here can carry an authored sentence.
     """
+
+
+class MacroResolutionFailedDetails(LibraryMacroResolutionFailedDetails, CreativeManifestDetails):
+    """Pinned mandatory occurrence results plus the existing whole-buy attribution."""
+
+    model_config = ConfigDict(extra=get_pydantic_extra_mode())
 
 
 class CreativeValueNotAllowedDetails(CreativeManifestDetails):

@@ -110,6 +110,50 @@ def _size_range(min_width: str, max_width: str, min_height: str, max_height: str
 
 # ── Givens ─────────────────────────────────────────────────────────────
 
+
+@given("the product supports these declared macro contracts:")
+@given(parsers.parse("the product supports these declared macro contracts for {delivery_type}:"))
+def given_product_macro_contracts(ctx: dict, datatable: list[list[str]], delivery_type: str = "inline_markup") -> None:
+    """Publish the scenario's exact source and downstream contracts on its selected option."""
+    option = _display_tag_option(delivery_type)
+    option["macro_resolution_capabilities"] = [json.loads(row["capability"]) for row in table_rows(datatable)]
+    _publish_on_default_product(ctx, option)
+
+
+@given(
+    parsers.parse("the package references an approved {delivery_type} display tag creative with macro facts '{facts}'")
+)
+def given_declared_macro_tag(ctx: dict, delivery_type: str, facts: str) -> None:
+    """Use the serving-asset and URL factories; the fields are authored input facts."""
+    manifest = json.loads(facts)
+    assets = [display_tag_spec(delivery_type, **manifest["tag_fields"])]
+    assets.extend(_declared_url_specs(manifest))
+    store_package_creative(ctx, manifest["creative_id"], build_assets(*assets), kind="display_tag")
+
+
+def _declared_url_specs(manifest: dict[str, Any]) -> list[AssetSpec]:
+    """URL facts keep their own slot identity even when their values are identical."""
+    return [
+        url_spec(slot, url=source["url"], url_type=mechanism).with_fields(
+            macro_declarations=source["macro_declarations"]
+        )
+        for slot, mechanism in (("landing_page_url", "clickthrough"), ("impression_tracker", "tracker_pixel"))
+        if (source := manifest.get(slot))
+    ]
+
+
+@given(parsers.parse("the package references an approved image creative with macro facts '{facts}'"))
+def given_declared_macro_image(ctx: dict, facts: str) -> None:
+    """A canonical image with separately authored click and tracker declarations."""
+    manifest = json.loads(facts)
+    store_package_creative(
+        ctx,
+        manifest["creative_id"],
+        _image_assets(manifest["width"], manifest["height"], manifest["url"], *_declared_url_specs(manifest)),
+        kind="image",
+    )
+
+
 #: An optional clause on a creative Given: the row was synced while sync still copied the
 #: creative agent's preview onto it, so its root ``url`` is the preview page and its root size
 #: the preview's.
@@ -850,3 +894,43 @@ def when_buyer_creates_another_buy(ctx: dict) -> None:
     key = uuid4().hex
     ctx["request_kwargs"]["idempotency_key"] = mint(f"html5-reuse-{key}")
     when_send_create_media_buy(ctx)
+
+
+@given(parsers.parse("the buyer prepares a public sync of a 300x250 display tag creative with macro facts '{facts}'"))
+def given_public_declared_macro_sync(ctx: dict, facts: str) -> None:
+    """Publish a real named-format declaration; only public sync stores this creative."""
+    from adcp.types import CanonicalProjectionReference as LibraryCanonicalProjectionReference
+
+    from tests.factories.format import FormatFactory, FormatIdFactory, make_asset, make_renders
+    from tests.factories.request import SyncCreativesRequestFactory
+
+    manifest = json.loads(facts)
+    env = ctx["env"]
+    fmt = FormatFactory(
+        format_id=FormatIdFactory(id="declared_inline_markup_300x250"),
+        canonical=LibraryCanonicalProjectionReference(kind="display_tag", slots_override=[_SERVING_TAG_SLOT]),
+        assets=[make_asset("display_tag", DISPLAY_TAG_SLOT)],
+        renders=[make_renders(width=300, height=250)],
+    )
+    agent_url = env.seed_own_creative_agent([fmt], rehome=True)
+    request = _ensure_request_defaults(ctx)
+    request["packages"][0]["creative_ids"] = [manifest["creative_id"]]
+    ctx["public_macro_sync_request"] = SyncCreativesRequestFactory.payload(
+        account=request["account"],
+        creatives=[
+            CreativeAssetRequestFactory.payload(
+                creative_id=manifest["creative_id"],
+                format_id={"agent_url": agent_url, "id": fmt.format_id.id},
+                format_option_ref={"scope": "product", "format_option_id": "display_tag_inline_markup"},
+                assets=build_assets(display_tag_spec("inline_markup", **manifest["tag_fields"])),
+            )
+        ],
+    )
+
+
+@when("the Buyer Agent publicly syncs the prepared declared tag")
+def when_public_declared_macro_sync(ctx: dict) -> None:
+    """Use the existing tool-generic public client on the scenario's transport."""
+    from tests.bdd.steps.generic._dispatch import dispatch_via_client
+
+    dispatch_via_client(ctx, "sync_creatives", ctx["public_macro_sync_request"])
