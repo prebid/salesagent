@@ -79,6 +79,7 @@ pytest_plugins = [
     "tests.bdd.steps.domain.uc002_nfr",
     "tests.bdd.steps.domain.uc002_task_query",
     "tests.bdd.steps.domain.uc002_v31_request",
+    "tests.bdd.steps.domain.uc002_registered_connection",
     "tests.bdd.steps.domain.uc002_v31_proposal_targeting",
     "tests.bdd.steps.domain.uc002_invariants",
     "tests.bdd.steps.domain.uc002_creative_kind",
@@ -7191,6 +7192,12 @@ ENV_ROUTES: list[EnvRoute] = [
         tag="uc001-sandbox-discovery",
         when=_uc("UC-001", lambda markers: "sandbox" in markers),
         env_builder=_env("tests.harness._base.BareIntegrationEnv"),
+    ),
+    EnvRoute(
+        tag="uc002-registered-connection",
+        when=_uc("UC-002", lambda markers: "registered-connection" in markers),
+        env_builder=_env("tests.harness.media_buy_create.ObservedCampaignCreateEnv"),
+        seed=_seed_media_buy_chain,
     ),
     EnvRoute(
         tag="uc002-sandbox-account",

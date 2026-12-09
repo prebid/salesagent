@@ -28,6 +28,7 @@ from src.core.schemas import CreateMediaBuyRequest, Principal
 from src.core.schemas._base import CreateMediaBuyResult
 from tests.factories.mint import mint, mint_id
 from tests.harness._base import IntegrationEnv, json_safe
+from tests.harness._mixins import LocalOriginMixin
 from tests.harness._realize import realize_e2e
 from tests.harness.admin_client import AdminOperatorMixin
 from tests.harness.gam import GAM_CLIENT_PATCH, GamSellerMixin
@@ -970,3 +971,30 @@ class AccountCreateEnv(MediaBuyCreateEnv):
 
     def _configure_mocks(self) -> None:
         """All scenario state comes from the seller database."""
+
+
+class ObservedCampaignCreateEnv(LocalOriginMixin, AccountCreateEnv):
+    """The real buyer path and the configured campaign receiver's per-test receipts."""
+
+    def select_booking_connection(self, key: str) -> None:
+        tenant, _ = self.setup_default_data()
+        tenant.adapter_config.adapter_type = key
+        self._commit_factory_data()
+
+    def calibrate_campaign_receiver(self) -> dict[str, str]:
+        from src.adapters.vendor_http import VendorHttpClient
+
+        tenant, _ = self.setup_default_data()
+        # The receiver keys the path; the query carries the resource appended by the vendor client.
+        base_url = self.webhook_url + "?resource="
+        tenant.adapter_config.config_json = {"base_url": base_url, "auth_token": "receiver-control"}
+        self._commit_factory_data()
+        control = {"control": tenant.tenant_id}
+        VendorHttpClient(base_url, headers={}).call("POST", "/campaigns", json=control)
+        return control
+
+    def persisted_booking(self, buy_id: str) -> tuple[str | None, list[str]]:
+        from src.core.database.repositories.media_buy import MediaBuyRepository
+
+        repo = MediaBuyRepository(self.get_session(), self._tenant_id)
+        return repo.get_by_id_or_raise(buy_id).account_id, [package.package_id for package in repo.get_packages(buy_id)]
