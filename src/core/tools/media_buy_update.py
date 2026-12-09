@@ -19,7 +19,6 @@ from adcp.server.helpers import MEDIA_BUY_STATE_MACHINE, is_terminal_status
 from adcp.types import CreativeAssignment as LibraryCreativeAssignment
 from adcp.types import GeneratedTaskStatus as AdcpTaskStatus
 from adcp.types import MediaBuyStatus
-from adcp.types.domains.core.placement_ref import PlacementReference as LibraryPlacementReference
 
 from src.core.tools._media_buy_status import UNSUPPORTED_ACTIONS, seller_valid_actions
 from src.core.tools._media_buy_transitions import advance_past_pending_creatives
@@ -31,12 +30,12 @@ if TYPE_CHECKING:
     from src.core.format_resolver import FormatContract
 
 
+from src.core.creative_assignment_inputs import assignment_placement_ids
 from src.core.exceptions import (
     AdCPAdapterError,
     AdCPBudgetExceededError,
     AdCPBudgetTooLowError,
     AdCPCapabilityNotSupportedError,
-    AdCPConfigurationError,
     AdCPConflictError,
     AdCPContextNotFoundError,
     AdCPCreativeNotFoundError,
@@ -588,48 +587,13 @@ def _package_product(
 def _assignment_placement_ids(
     assignment: LibraryCreativeAssignment, package: MediaPackage, *, field: str
 ) -> list[str] | None:
-    """Resolve product-context routing against the purchase, never current discovery.
-
-    Pinned core/creative-assignment.json gives refs precedence and requires one
-    unambiguous committed match. The existing assignment column stores IDs, so a
-    publisher-scoped collision cannot be represented and is refused, not flattened.
-    A historical row without the purchase facts cannot be repaired by guessing from
-    today's Product (compliance-error-codes.mdx, CONFIGURATION_ERROR).
-    """
-    refs = assignment.placement_refs
-    if refs is None:
-        if assignment.placement_ids is None:
-            return None
-        refs = [LibraryPlacementReference(placement_id=pid) for pid in assignment.placement_ids]
-    placements = (package.package_config or {}).get("booked_placements")
-    if placements is None:
-        raise AdCPConfigurationError(field=field)
-    if not placements:
-        raise AdCPCapabilityNotSupportedError(
-            details=CapabilityRefusalDetails(capability="placement_refs", package_id=package.package_id), field=field
-        )
-    return [_committed_placement_id(ref, placements, assignment.creative_id, field) for ref in refs]
-
-
-def _committed_placement_id(
-    ref: LibraryPlacementReference, placements: list[dict[str, Any]], creative_id: str, field: str
-) -> str:
-    """One unique purchased identity that the ID-only assignment column can retain."""
-    matches = [placement for placement in placements if placement.get("placement_id") == ref.placement_id]
-    scoped = [
-        placement
-        for placement in matches
-        if ref.publisher_domain is None or placement.get("publisher_domain") == ref.publisher_domain
-    ]
-    if len(scoped) != 1:
-        raise AdCPValidationError(
-            details=ValidationDetails(creative_id=creative_id, rejected_value=ref.placement_id), field=field
-        )
-    if len(matches) != 1:
-        raise AdCPCapabilityNotSupportedError(
-            details=CapabilityRefusalDetails(capability="publisher-scoped placement routing"), field=field
-        )
-    return ref.placement_id
+    """Legacy update storage requires an unambiguous ID-only route."""
+    return assignment_placement_ids(
+        assignment,
+        (package.package_config or {}).get("booked_placements"),
+        field=field.rsplit(".", 1)[0],
+        id_only=True,
+    )
 
 
 def _creative_assignment_routes(

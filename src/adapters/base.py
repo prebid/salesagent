@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from src.core.schemas import Snapshot, Targeting
 
 from adcp.types import BrandReference
+from adcp.types import CreativeAssignment as LibraryCreativeAssignment
 
 # ``LegacyPackage`` from the module that contains only the legacy arm, not the unprefixed
 # ``adcp.types.aliases.Package`` this used to read. The two names differ by the word
@@ -24,8 +25,8 @@ from rich.console import Console
 from src.core.audit_logger import get_audit_logger
 from src.core.enum_helpers import enum_value
 from src.core.errors.codes import ErrorCode
-from src.core.errors.details import ErrorProblem
-from src.core.exceptions import AdCPConfigurationError
+from src.core.errors.details import CapabilityRefusalDetails, ErrorProblem
+from src.core.exceptions import AdCPCapabilityNotSupportedError, AdCPConfigurationError
 from src.core.schemas import (
     AdapterGetMediaBuyDeliveryResponse,
     AffectedPackage,
@@ -618,6 +619,25 @@ class AdServerAdapter(ABC):
             AdCPSalesAgentError subclasses, never returned.
         """
         pass
+
+    def validate_creative_assignment(
+        self,
+        assignment: LibraryCreativeAssignment,
+        product_config: Mapping[str, Any] | None,
+        *,
+        field: str,
+        placement_targeting: Mapping[str, str] | None = None,
+        booked_placements: Sequence[Mapping[str, Any]] | None = None,
+    ) -> None:
+        """Refuse until a concrete executor implements the core creative carrier.
+
+        The remaining legacy uploaders read retired asset keys (#2416). Booking
+        first would leave an order without its requested assignments. Mock and GAM
+        declare their supported terms by overriding this pre-effect seam.
+        """
+        raise AdCPCapabilityNotSupportedError(
+            details=CapabilityRefusalDetails(capability="creative_assignments"), field=field
+        )
 
     def validate_creative_routing(
         self,

@@ -207,6 +207,8 @@ def _validate_creatives_before_adapter_call(
     session: "Session",
     *,
     stored: "Mapping[str, DBMediaPackage] | None",
+    require_coverage: bool = True,
+    assignment_routes: Sequence[Mapping[str, list[str] | None]] | None = None,
 ) -> dict[CarrierKey, CreativeToTraffic]:
     """Validate all creatives have required fields BEFORE calling adapter.
 
@@ -396,9 +398,15 @@ def _validate_creatives_before_adapter_call(
     # no placement_ids, so each is "eligible for all placements" (sync-creatives-request.json).
     from src.core.format_satisfaction import require_covered
 
-    for index, product, contract, creatives in package_creatives:
+    for index, product, contract, creatives in package_creatives if require_coverage else []:
         require_covered(
-            [(creative, None) for creative in creatives],
+            [
+                (
+                    creative,
+                    assignment_routes[index].get(creative.creative_id) if assignment_routes is not None else None,
+                )
+                for creative in creatives
+            ],
             product,
             contract=contract,
             field=PACKAGES_FIELD,
@@ -699,6 +707,9 @@ def _pre_validate_package_creatives(
     principal_id: str,
     ctx_manager: Any,
     step: Any,
+    *,
+    require_coverage: bool = True,
+    assignment_routes: Sequence[Mapping[str, list[str] | None]] | None = None,
 ) -> dict[CarrierKey, CreativeToTraffic]:
     """Run pre-adapter creative validation inside its own UoW, and return the creatives it read.
 
@@ -717,7 +728,13 @@ def _pre_validate_package_creatives(
             assert pre_validate_uow.session is not None
             # On create the buy is being booked now: its products' contracts are the booked ones.
             return _validate_creatives_before_adapter_call(
-                packages, tenant_id, principal_id, session=pre_validate_uow.session, stored=None
+                packages,
+                tenant_id,
+                principal_id,
+                session=pre_validate_uow.session,
+                stored=None,
+                require_coverage=require_coverage,
+                assignment_routes=assignment_routes,
             )
     except AdCPSalesAgentError:
         # Validation failed - creative validation errors already logged

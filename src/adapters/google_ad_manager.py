@@ -18,9 +18,13 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, cast
 
+from pydantic import ValidationError
+
 if TYPE_CHECKING:
     from src.core.schemas import Snapshot
 
+
+from adcp.types import CreativeAssignment as LibraryCreativeAssignment
 
 from src.adapters.base import (
     AdapterCapabilities,
@@ -53,8 +57,13 @@ from src.adapters.gam.managers.orders import (
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
 from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_exception
 from src.adapters.gam_data_freshness import GAMDataFreshnessValidator
-from src.adapters.gam_implementation_config_schema import CustomTargeting
+from src.adapters.gam_implementation_config_schema import (
+    CustomTargeting,
+    GamBookingSettings,
+    placement_targeting_bindings,
+)
 from src.core.audit_logger import AuditLogger
+from src.core.creative_assignment_inputs import assignment_placement_ids
 from src.core.errors.codes import AppErrorCode
 from src.core.errors.details import (
     AdapterFailureDetails,
@@ -347,6 +356,36 @@ class GoogleAdManager(AdServerAdapter):
     def SUPPORTED_MEDIA_TYPES(self):
         return self.targeting_manager.SUPPORTED_MEDIA_TYPES
 
+    def validate_creative_assignment(
+        self,
+        assignment: LibraryCreativeAssignment,
+        product_config: Mapping[str, Any] | None,
+        *,
+        field: str,
+        placement_targeting: Mapping[str, str] | None = None,
+        booked_placements: Sequence[Mapping[str, Any]] | None = None,
+    ) -> None:
+        """This executor carries GAM double weights and unambiguous placement bindings.
+
+        No rounding or publisher-scope flattening. Zero-weight pausing is not
+        implemented by this executor and must be refused before booking. Omitted weights stay
+        omitted on LICAs; GAM's equal default handles the unweighted creatives.
+        """
+        if assignment.weight == 0:
+            raise AdCPCapabilityNotSupportedError(
+                details=CapabilityRefusalDetails(capability="weight"), field=f"{field}.weight"
+            )
+        ids = assignment_placement_ids(assignment, booked_placements, field=field, id_only=True)
+        if ids is not None:
+            bindings = placement_targeting
+            if bindings is None and product_config is not None:
+                try:
+                    settings = GamBookingSettings.model_validate(product_config)
+                except ValidationError as error:
+                    raise AdCPConfigurationError(field="placement_targeting", internal_detail=error) from error
+                bindings = placement_targeting_bindings(settings)
+            self.validate_creative_routing(ids, bindings, field=f"{field}.placement_refs")
+
     def validate_creative_routing(
         self,
         placement_ids: Sequence[str] | None,
@@ -612,9 +651,7 @@ class GoogleAdManager(AdServerAdapter):
             # (``line_item_placeholders``), so a value GAM cannot take was refused there.
             settings = read_product_settings(product_impl_config, package, self.log)
             product_custom_targeting[package.package_id] = settings.custom_targeting_keys
-            bindings = {rule.placement_id: rule.targeting_name for rule in settings.placement_targeting}
-            if len(bindings) != len(settings.placement_targeting):
-                raise AdCPConfigurationError(field="placement_targeting")
+            bindings = placement_targeting_bindings(settings)
             platform_placement_targeting[package.package_id] = bindings
 
         # Validate targeting from MediaPackage objects (targeting_overlay is populated from request)

@@ -23,6 +23,7 @@ The representation is the asset the buyer sent, named in the spec's own words (A
 from collections.abc import Mapping, Sequence
 from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
+from adcp.types import CreativeAssignment as LibraryCreativeAssignment
 from adcp.types.domains.core.assets.asset_union import MarkupType as LibraryMarkupType
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -159,7 +160,8 @@ class PackageAssignmentDict(TypedDict):
     """One package a creative is assigned to, as an adapter is handed it."""
 
     package_id: str
-    weight: int
+    weight: float | None
+    assignment: NotRequired[LibraryCreativeAssignment]
     # The package's line item in the ad server (package_config["platform_line_item_id"]),
     # None for a package that has none.
     platform_line_item_id: str | None

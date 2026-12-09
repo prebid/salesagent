@@ -31,12 +31,26 @@ from ..utils.error_handler import map_gam_exception
 logger = logging.getLogger(__name__)
 
 
-def _line_item_weights(package_assignments: Sequence[PackageAssignmentDict]) -> list[tuple[str, int]]:
+def _line_item_weights(package_assignments: Sequence[PackageAssignmentDict]) -> list[tuple[str, float | None]]:
     """(GAM line item id, weight) for each of an asset's package assignments that has a line item."""
     return [
         (line_item_id, assignment.get("weight", 100))
         for line_item_id, assignment in _assigned_line_items(package_assignments)
     ]
+
+
+def _manual_weight(assignment: PackageAssignmentDict) -> float | None:
+    """Keep a canonical explicit 100 distinct from the legacy default marker."""
+    term = assignment.get("assignment")
+    if term is not None:
+        return term.weight
+    weight = assignment.get("weight", 100)
+    return None if weight == 100 else weight
+
+
+# GAM v202608 LICA.manualCreativeRotationWeight defaults to 10 (xsd:double).
+# This is vendor request policy only; omitted SDK weights stay NULL in storage.
+_DEFAULT_MANUAL_WEIGHT = 10.0
 
 
 def _assigned_line_items(
@@ -159,7 +173,7 @@ class GAMCreativesManager:
 
         # Check if any creatives have non-default weights
         # If so, update affected line items to use MANUAL rotation
-        self._update_line_items_for_weighted_creatives(assets, line_item_service)
+        rotation_by_line_item = self._update_line_items_for_weighted_creatives(assets, line_item_service)
 
         for asset in assets:
             try:
@@ -201,6 +215,7 @@ class GAMCreativesManager:
                     placement_targeting_map,
                     # A creative GAM held before this push may have been created at another
                     # package's size, so every association states its own.
+                    rotation_by_line_item=rotation_by_line_item,
                     lica_sizes=self._lica_sizes_by_line_item(
                         plans, None if asset.get("platform_creative_id") else plan.creative["size"]
                     ),
@@ -309,6 +324,17 @@ class GAMCreativesManager:
             by_line_item[line_item_id] = [] if sizes == [creative_size] else sizes
         return by_line_item
 
+    @staticmethod
+    def _update_held_association(existing, lica_service, *, targeting_name: str | None, weight: float | None) -> None:
+        """Change supported terms without changing a held association's serving state."""
+        updates: dict[str, object] = {"targetingName": targeting_name}
+        if weight is not None:
+            updates["manualCreativeRotationWeight"] = weight
+        if any(getattr(existing, field, None) != value for field, value in updates.items()):
+            for field, value in updates.items():
+                existing[field] = value
+            lica_service.updateLineItemCreativeAssociations([existing])
+
     def set_creative_serving(self, gam_creative_id: str, *, serving: bool) -> None:
         """Activate or deactivate every line item creative association of a GAM creative.
 
@@ -352,72 +378,48 @@ class GAMCreativesManager:
 
     def _update_line_items_for_weighted_creatives(
         self, assets: Sequence[AdapterCreativeAsset], line_item_service
-    ) -> None:
-        """Update line items to use MANUAL rotation if creatives have non-default weights.
+    ) -> dict[str, str]:
+        """Apply the declared SDK rotation, retaining the legacy default-only path.
 
-        The spec supports creative rotation weights. When weights differ from the default (100),
-        GAM requires MANUAL rotation type on the line item to respect the weights.
-
-        Args:
-            assets: List of creative assets with package_assignments containing weights
-            line_item_service: GAM LineItemService
+        Canonical omitted weights mean equal serving, never OPTIMIZED. Any
+        explicit SDK weight, including 100, requires MANUAL. Legacy callers
+        that supplied only their historical 100 marker retain their policy.
         """
-        # Collect all weights per line item to determine if MANUAL rotation is needed
-        line_item_weights: dict[str, list[int]] = {}
-
+        assignments_by_line_item: dict[str, list[PackageAssignmentDict]] = {}
         for asset in assets:
-            for line_item_id, weight in _line_item_weights(asset.get("package_assignments", [])):
-                line_item_weights.setdefault(line_item_id, []).append(weight)
+            for line_item_id, assignment in _assigned_line_items(asset.get("package_assignments", [])):
+                assignments_by_line_item.setdefault(line_item_id, []).append(assignment)
 
-        # Determine which line items need MANUAL rotation
-        # MANUAL is required when any creative has a non-default weight (not 100)
-        # This covers both cases: varying weights AND uniform non-default weights
-        line_items_needing_manual = []
-        for line_item_id, weights in line_item_weights.items():
-            if any(w != 100 for w in weights):
-                line_items_needing_manual.append(line_item_id)
-                logger.info(f"Line item {line_item_id} has non-default weights {weights} - will use MANUAL rotation")
-
-        if not line_items_needing_manual:
-            logger.info("All creatives have default weights - keeping EVEN rotation")
-            return
-
-        if not line_item_service:
-            logger.warning("No line item service available - cannot update rotation type")
-            return
-
-        # Fetch and update line items
-        for line_item_id in line_items_needing_manual:
+        rotations = {}
+        for line_item_id, assignments in assignments_by_line_item.items():
+            if any(_manual_weight(assignment) is not None for assignment in assignments):
+                rotations[line_item_id] = "MANUAL"
+            elif any(assignment.get("assignment") is not None for assignment in assignments):
+                rotations[line_item_id] = "EVEN"
+        if rotations and line_item_service is None:
+            raise AdCPConfigurationError(field="LineItemService")
+        for line_item_id, rotation in rotations.items():
             try:
-                # Get the line item
                 statement = (
                     self.client_manager.get_statement_builder()
                     .Where("id = :id")
                     .WithBindVariable("id", int(line_item_id))
                 )
-                response = line_item_service.getLineItemsByStatement(statement.ToStatement())
-                line_items = getattr(response, "results", [])
-
+                page = line_item_service.getLineItemsByStatement(statement.ToStatement())
+                line_items = getattr(page, "results", [])
                 if not line_items:
-                    logger.warning(f"Line item {line_item_id} not found for rotation update")
-                    continue
-
+                    raise AdCPConfigurationError(field="line_item_id")
                 line_item = line_items[0]
-                # GAM Zeep objects support dict-style access for both read and write
-                current_rotation = line_item["creativeRotationType"] if "creativeRotationType" in line_item else "EVEN"
-
-                if current_rotation != "MANUAL":
-                    # Update to MANUAL rotation
-                    line_item["creativeRotationType"] = "MANUAL"
+                current = line_item["creativeRotationType"] if "creativeRotationType" in line_item else "EVEN"
+                if current != rotation:
+                    line_item["creativeRotationType"] = rotation
                     line_item_service.updateLineItems([line_item])
-                    logger.info(f"Updated line item {line_item_id} from {current_rotation} to MANUAL rotation")
-                else:
-                    logger.info(f"Line item {line_item_id} already uses MANUAL rotation")
-
-            except Exception as e:
-                # Log full traceback for debugging, but don't fail the whole operation
-                # Weights will still be set on LICAs even if rotation type update fails
-                logger.error(f"Failed to update rotation type for line item {line_item_id}: {e}", exc_info=True)
+            except AdCPSalesAgentError:
+                raise
+            except Exception as fault:
+                # A failed rotation is a failed instruction, not a successful upload.
+                raise map_gam_exception(fault) from fault
+        return rotations
 
     def _associate_creative_with_line_items(
         self,
@@ -426,6 +428,7 @@ class GAMCreativesManager:
         lica_service,
         placement_targeting_map: dict[str, str] | None = None,
         lica_sizes: dict[str, list[dict[str, int]]] | None = None,
+        rotation_by_line_item: Mapping[str, str] | None = None,
     ) -> None:
         """Associate creative with those of its assigned line items it is not on yet.
 
@@ -464,20 +467,16 @@ class GAMCreativesManager:
             held = {(str(a["creativeId"]), str(a["lineItemId"])): a for a in getattr(page, "results", None) or []}
 
         for line_item_id, assignment in _assigned_line_items(asset.get("package_assignments", [])):
-            weight = assignment.get("weight", 100)
+            weight = _manual_weight(assignment)
+            rotation = (rotation_by_line_item or {}).get(line_item_id)
+            if rotation == "MANUAL" and weight is None:
+                weight = _DEFAULT_MANUAL_WEIGHT
             targeting_name, routed_placements = _placement_targeting_name(
                 assignment.get("placement_ids"), assignment.get("platform_placement_targeting", placement_targeting_map)
             )
             existing = held.get((str(gam_creative_id), line_item_id))
             if existing is not None:
-                # Read/modify/write the actual association, preserving its other
-                # writable fields and serving state. None removes a prior route.
-                if (getattr(existing, "targetingName", None) or None) != targeting_name:
-                    existing["targetingName"] = targeting_name
-                    lica_service.updateLineItemCreativeAssociations([existing])
-                    logger.info(f"Updated routing for creative {gam_creative_id} on line item {line_item_id}")
-                else:
-                    logger.info(f"Creative {gam_creative_id} is already on line item {line_item_id}")
+                self._update_held_association(existing, lica_service, targeting_name=targeting_name, weight=weight)
                 continue
 
             # Create Line Item Creative Association (weight support + adcp#208 placement targeting)
@@ -490,7 +489,7 @@ class GAMCreativesManager:
 
             # Add weight for manual rotation if not default
             # GAM uses manualCreativeRotationWeight for MANUAL rotation type
-            if weight != 100:
+            if weight is not None:
                 association["manualCreativeRotationWeight"] = weight
                 logger.info(f"Setting creative weight to {weight} for LICA")
 
@@ -502,7 +501,7 @@ class GAMCreativesManager:
 
             try:
                 lica_service.createLineItemCreativeAssociations([association])
-                weight_info = f" (weight: {weight})" if weight != 100 else ""
+                weight_info = f" (weight: {weight})" if weight is not None else ""
                 targeting_info = f" (targetingName: {targeting_name})" if targeting_name else ""
                 logger.info(
                     f"✓ Associated creative {gam_creative_id} with line item {line_item_id}{weight_info}{targeting_info}"

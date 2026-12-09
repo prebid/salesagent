@@ -82,6 +82,7 @@ pytest_plugins = [
     "tests.bdd.steps.domain.uc002_v31_proposal_targeting",
     "tests.bdd.steps.domain.uc002_invariants",
     "tests.bdd.steps.domain.uc002_creative_kind",
+    "tests.bdd.steps.domain.create_library_assignments",
     "tests.bdd.steps.domain.gam_seller",
     "tests.bdd.steps.domain.uc003_update_media_buy",
     "tests.bdd.steps.domain.uc003_ext_error_scenarios",
@@ -6835,6 +6836,16 @@ ENV_ROUTES: list[EnvRoute] = [
         when=lambda m: "ctxecho-packages" in m,
         env_builder=_build_media_buy_create_list_env,
         seed=_seed_media_buy_chain,
+    ),
+    EnvRoute(
+        tag="create-library-assignments-gam",
+        when=lambda m: "create_library_assignments_gam" in m,
+        env_builder=_env("tests.harness.create_assignments.GamCreateAssignmentsEnv"),
+    ),
+    EnvRoute(
+        tag="create-library-assignments",
+        when=lambda m: "create_library_assignments" in m,
+        env_builder=_env("tests.harness.create_assignments.CreateAssignmentsEnv"),
     ),
     # A real create through the scenario's transport, then a read of that buy on the same
     # env and identity: the initial status (get_media_buys) and a GAM buy's packages

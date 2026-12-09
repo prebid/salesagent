@@ -17,7 +17,6 @@ from src.core.database.models import Context, Principal, Tenant, WorkflowStep
 from tests.factories.principal import plaintext_token_for
 from tests.helpers.media_buy_approval import (
     ADAPTER_BOUNDARY,
-    adapter_success,
     login_as,
     seed_pending_buy,
 )
@@ -300,12 +299,11 @@ class TestWorkflowApprovalMovesMediaBuy:
         before = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)
         assert before.confirmed_at is None, "fixture must start with an unstamped confirmation instant"
 
-        with patch(ADAPTER_BOUNDARY, side_effect=adapter_success):
-            response = client.post(
-                f"/tenant/{seeded.tenant_id}/workflows/{seeded.context_id}/steps/{seeded.step_id}/approve",
-                content_type="application/json",
-                json={},
-            )
+        response = client.post(
+            f"/tenant/{seeded.tenant_id}/workflows/{seeded.context_id}/steps/{seeded.step_id}/approve",
+            content_type="application/json",
+            json={},
+        )
         assert response.status_code == 200, response.data
 
         after = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)
@@ -337,12 +335,11 @@ class TestWorkflowApprovalMovesMediaBuy:
 
         before = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)
 
-        with patch(ADAPTER_BOUNDARY, side_effect=adapter_success):
-            response = client.post(
-                f"/tenant/{seeded.tenant_id}/workflows/{seeded.context_id}/steps/{seeded.step_id}/approve",
-                content_type="application/json",
-                json={},
-            )
+        response = client.post(
+            f"/tenant/{seeded.tenant_id}/workflows/{seeded.context_id}/steps/{seeded.step_id}/approve",
+            content_type="application/json",
+            json={},
+        )
         assert response.status_code == 200, response.data
 
         after = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)
@@ -376,12 +373,11 @@ class TestWorkflowApprovalMovesMediaBuy:
         login_as(client, tenant_id="some_other_tenant", email="outsider@example.com", super_admin=False)
 
         before = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)
-        with patch(ADAPTER_BOUNDARY, side_effect=adapter_success):
-            client.post(
-                f"/tenant/{seeded.tenant_id}/workflows/{seeded.context_id}/steps/{seeded.step_id}/approve",
-                content_type="application/json",
-                json={},
-            )
+        client.post(
+            f"/tenant/{seeded.tenant_id}/workflows/{seeded.context_id}/steps/{seeded.step_id}/approve",
+            content_type="application/json",
+            json={},
+        )
 
         after = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)
         assert after.status == before.status, (

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from adcp.types import BrandReference
+from adcp.types import PlacementReference as LibraryPlacementReference
 from adcp.types.domains.core.account import (
     CreditLimit,
     GovernanceAgent,
@@ -1161,9 +1162,13 @@ class CreativeAssignment(Base):
     principal_id: Mapped[str] = mapped_column(String(100), nullable=False)
     media_buy_id: Mapped[str] = mapped_column(String(100), nullable=False)
     package_id: Mapped[str] = mapped_column(String(100), nullable=False)
-    weight: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
+    # Omission is unweighted; a default would silently replace explicit None with 100.
+    weight: Mapped[float | None] = mapped_column(Float, nullable=True)
     # adcp#208: placement-specific targeting within package
     placement_ids: Mapped[list[str] | None] = mapped_column(JSONType, nullable=True)
+    placement_refs: Mapped[list[LibraryPlacementReference] | None] = mapped_column(
+        JSONType(model=LibraryPlacementReference, is_list=True), nullable=True
+    )
     # Whether the assignment came in through a package's inline ``creatives``. The two
     # package arrays replace different sets (update_media_buy.mdx): ``creatives`` "Replace
     # assigned inline creative bodies", ``creative_assignments`` "Replace assigned library
@@ -1190,6 +1195,14 @@ class CreativeAssignment(Base):
         Index("idx_creative_assignments_creative", "creative_id"),
         Index("idx_creative_assignments_media_buy", "media_buy_id"),
         UniqueConstraint("tenant_id", "creative_id", "media_buy_id", "package_id", name="uq_creative_assignment"),
+        CheckConstraint(
+            "placement_refs IS NULL OR placement_ids IS NULL",
+            name="ck_creative_assignments_one_route",
+        ),
+        CheckConstraint(
+            "placement_refs IS NULL OR jsonb_array_length(placement_refs) >= 1",
+            name="ck_creative_assignments_refs_nonempty",
+        ),
     )
 
 

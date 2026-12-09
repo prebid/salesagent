@@ -7,7 +7,7 @@ from typing import Any
 from adcp.types import CreativeAssignment as LibraryCreativeAssignment
 
 from src.core.database.models import CreativeAssignment, PersistedMediaBuyStatus
-from src.core.database.repositories.creative import CLEARED_TO_SERVE, CreativeAssignmentRepository
+from src.core.database.repositories.creative import CLEARED_TO_SERVE, CreativeAssignmentRepository, assignment_terms_of
 from src.core.database.repositories.media_buy import stored_line_item_id
 from src.core.database.repositories.uow import CreativeUoW
 from src.core.errors.details import CreativeRefDetails, EntityRefDetails, ValidationDetails
@@ -133,9 +133,7 @@ def assignments_by_package(rows: Iterable[CreativeAssignment]) -> dict[str, list
     """
     by_package: dict[str, list[LibraryCreativeAssignment]] = {}
     for row in rows:
-        by_package.setdefault(row.package_id, []).append(
-            LibraryCreativeAssignment(creative_id=row.creative_id, weight=row.weight, placement_ids=row.placement_ids)
-        )
+        by_package.setdefault(row.package_id, []).append(assignment_terms_of(row))
     return by_package
 
 

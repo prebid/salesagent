@@ -443,3 +443,13 @@ EXAMPLE_VIDEO_CONFIG = {
     "companion_delivery_option": "OPTIONAL",
     "include_descendants": True,
 }
+
+
+def placement_targeting_bindings(settings: GamBookingSettings) -> dict[str, str]:
+    """One binding per placement; conflicting configuration never picks a last row."""
+    from src.core.exceptions import AdCPConfigurationError
+
+    bindings = {rule.placement_id: rule.targeting_name for rule in settings.placement_targeting}
+    if len(bindings) != len(settings.placement_targeting):
+        raise AdCPConfigurationError(field="placement_targeting")
+    return bindings

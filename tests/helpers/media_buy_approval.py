@@ -3,9 +3,9 @@
 An admin approval route calls ``execute_approved_media_buy``, which is the sole
 post-adapter writer of the media-buy row. A test that patches that callee has
 removed the only writer, so it can no longer assert anything about what the
-approval persisted. The one thing worth patching is the AD-SERVER boundary
-(``ADAPTER_BOUNDARY``), which leaves the callee, both units of work, and every
-commit running for real.
+approval persisted. Healthy approvals use the configured Mock adapter so the returned order exists
+when creatives are attached. ``ADAPTER_BOUNDARY`` remains for existing tests
+that deliberately inject a booking failure.
 
 Getting a buy through that callee needs more than a ``MediaBuyFactory`` row — see
 ``seed_pending_buy`` — and getting a creative through the asset gate needs more
@@ -25,20 +25,6 @@ from typing import Any
 # on the defining module because ``execute_approved_media_buy`` resolves it as a
 # module global.
 ADAPTER_BOUNDARY = "src.core.tools.media_buy_create._execute_adapter_media_buy_creation"
-
-
-def adapter_success(*_args: Any, **_kwargs: Any) -> Any:
-    """What a healthy adapter hands back: an order id and no packages to map.
-
-    This stands in for ``_execute_adapter_media_buy_creation``, whose return type
-    IS the adapter contract, so it returns ``AdapterCreateResult`` and not a wire
-    model. The carrier declares only what the tool reads off an adapter, and its
-    ``extra="forbid"`` refuses anything else, so this cannot claim a
-    ``confirmed_at`` or a ``revision`` that only the persisted row owns.
-    """
-    from src.adapters.base import AdapterCreateResult
-
-    return AdapterCreateResult(media_buy_id=f"gam_order_{uuid.uuid4().hex[:8]}", packages=[])
 
 
 def adapter_failure(*_args: Any, **_kwargs: Any) -> Any:
