@@ -26,7 +26,6 @@ deployment has one fewer password path.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
@@ -41,9 +40,9 @@ if TYPE_CHECKING:
 
 #: The secret the test stacks sign session cookies with. A deployment generates a random
 #: one per process (``RuntimeSettings.flask_secret_key``), which is right for a deployment
-#: and useless to a test on the other side of HTTP -- so the test stacks PIN it, in their
-#: compose files, and this reads the same value. Not a credential: it signs sessions for a
-#: throwaway stack, and a real deployment that sets it is choosing its own.
+#: and useless to a test on the other side of HTTP -- so the test stacks PIN it, as a literal
+#: in ``docker-compose.e2e.yml``, and this is the same value. Not a credential: it signs
+#: sessions for a throwaway stack, and a real deployment that sets it is choosing its own.
 TEST_FLASK_SECRET_KEY = "adcp-test-stack-session-signing-key"
 
 
@@ -149,8 +148,9 @@ def admin_session_cookie(tenant_id: str, *, secret_key: str | None = None) -> st
     rather than a hand-rolled copy of it: if Flask changes how it serializes a session,
     this changes with it and the tests keep working.
 
-    *secret_key* defaults to ``FLASK_SECRET_KEY`` from the environment, then to
-    :data:`TEST_FLASK_SECRET_KEY` — the value the test compose stacks set.
+    *secret_key* defaults to :data:`TEST_FLASK_SECRET_KEY`, the value the test compose
+    stacks set. The environment is not read: a key in the developer's ``.env`` is the
+    developer's stack's, and the test stack does not take it either.
     """
     return sign_session(admin_session_payload(tenant_id), secret_key=secret_key)
 
@@ -161,7 +161,7 @@ def sign_session(payload: Mapping[str, object], *, secret_key: str | None = None
     from flask.sessions import SecureCookieSessionInterface
 
     app = Flask(__name__)
-    app.secret_key = secret_key or os.environ.get("FLASK_SECRET_KEY") or TEST_FLASK_SECRET_KEY
+    app.secret_key = secret_key or TEST_FLASK_SECRET_KEY
     serializer = SecureCookieSessionInterface().get_signing_serializer(app)
     assert serializer is not None, "Flask refused to build a session serializer without a secret key"
     return serializer.dumps(dict(payload))

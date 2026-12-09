@@ -7,15 +7,17 @@ each process generates its own (``RuntimeSettings.flask_secret_key``); an operat
 sessions to survive a restart sets the variable in ``.env``, which the services read through
 ``env_file``.
 
-The e2e stacks are the exception, and the only one: a test on the other side of HTTP states
-its session by signing a cookie (``tests/helpers/admin_session.py``), so those stacks pin the
-key the helpers sign with. ``PINS`` names each service that does, with the exact value, and
-the tree is compared with it by equality: a key an operator's file gains, a key the e2e stack
-loses, and a pinned value that drifts from the helpers' constant each fail the same test.
+The e2e stack is the exception, and the only one: a test on the other side of HTTP states
+its session by signing a cookie (``tests/helpers/admin_session.py``), so that stack's servers
+pin the key the helpers sign with, as a literal the environment cannot replace. ``PINS`` names
+each service that does, with the exact value, and the tree is compared with it by equality:
+a key an operator's file gains, a key the e2e stack loses, and a pinned value that differs
+from the helpers' constant each fail the same test.
 
-Every compose file is read: the ones at the repository root and the deployment ones under
-``deploy/``. The YAML is read in-process, as ``test_architecture_healthcheck_start_period.py`` reads it,
-so the guard runs where the docker CLI is absent.
+Every tracked ``*.yml`` or ``*.yaml`` file whose name contains ``compose`` is read, wherever
+it is in the repository. The YAML is read in-process, as
+``test_architecture_healthcheck_start_period.py`` reads it, so the guard runs where the docker
+CLI is absent.
 """
 
 from __future__ import annotations
@@ -25,27 +27,34 @@ from pathlib import Path
 import pytest
 
 from tests.helpers.admin_session import TEST_FLASK_SECRET_KEY
-from tests.unit._architecture_helpers import compose_service_environment, load_yaml, rel, repo_root
+from tests.unit._architecture_helpers import (
+    compose_service_environment,
+    iter_git_tracked_files,
+    load_yaml,
+    rel,
+    repo_root,
+)
 
 pytestmark = pytest.mark.arch_guard
 
 SIGNING_KEY = "FLASK_SECRET_KEY"
 
-#: What an e2e service sets: the helpers' constant, as a default the environment may override.
-E2E_PIN = f"${{{SIGNING_KEY}:-{TEST_FLASK_SECRET_KEY}}}"
-
 #: Every (compose file, service) that sets the key, with the value it sets. Nothing else may.
+#: The value is the helpers' constant itself, with no interpolation: the server and the suite
+#: read different environments, so a default either could override would let the two differ.
 PINS = {
-    ("docker-compose.e2e.yml", "adcp-server"): E2E_PIN,
-    ("docker-compose.e2e.yml", "adcp-server-storyboard"): E2E_PIN,
-    ("docker-compose.e2e.yml", "tests"): E2E_PIN,
+    ("docker-compose.e2e.yml", "adcp-server"): TEST_FLASK_SECRET_KEY,
+    ("docker-compose.e2e.yml", "adcp-server-storyboard"): TEST_FLASK_SECRET_KEY,
 }
 
 
 def _compose_files() -> list[Path]:
-    """Every compose file in the repository: the ones at its root, and the deployment ones under ``deploy/``."""
-    root = repo_root()
-    return sorted([*root.glob("docker-compose*.yml"), *root.glob("deploy/**/compose*.yml")])
+    """Every tracked YAML file in the repository whose name contains ``compose``."""
+    return sorted(
+        path
+        for path in iter_git_tracked_files(repo_root())
+        if path.suffix in {".yml", ".yaml"} and "compose" in path.name
+    )
 
 
 def signing_key_pins(compose: dict) -> dict[str, str]:

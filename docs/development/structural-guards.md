@@ -518,10 +518,10 @@ the guard was written for.
 
 **File:** `tests/unit/test_architecture_compose_signing_key.py`
 
-**What it enforces:** No compose file an operator starts from (the
-`docker-compose*.yml` files at the repository root and the compose files under
-`deploy/`) sets `FLASK_SECRET_KEY` in a service's `environment`, in either
-compose spelling.
+**What it enforces:** No compose file an operator starts from sets
+`FLASK_SECRET_KEY` in a service's `environment`, in either compose spelling.
+The guard reads every tracked `*.yml` or `*.yaml` file whose name contains
+`compose`, wherever it is in the repository.
 
 **Why it matters:** The key signs the Admin UI's session cookie, and
 `is_super_admin` trusts what a signed session says. A key written into a
@@ -534,20 +534,27 @@ services read through `env_file`.
 #### The e2e stack is the exception
 
 A test on the other side of HTTP states its session by signing a cookie
-(`tests/helpers/admin_session.py`), so the services of `docker-compose.e2e.yml`
-pin the key the helpers sign with. `PINS` in the guard names each
-(file, service) that sets the key and the exact value it sets. The tree is
-compared with `PINS` by equality, so one test fails when an operator's file
-gains the key, when an e2e service loses it, and when a pinned value drifts
-from the helpers' constant.
+(`tests/helpers/admin_session.py`), so the two servers of
+`docker-compose.e2e.yml` pin the key the helpers sign with. The pin is a
+literal, with no `${...}` around it: the server and the suite read different
+environments, so a default that either could override would let the two keys
+differ. `PINS` in the guard names each (file, service) that sets the key and
+the exact value it sets. The tree is compared with `PINS` by equality, so one
+test fails when an operator's file gains the key, when an e2e server loses it,
+and when a pinned value differs from the helpers' constant.
 
 #### Tests
 
 | Test | What it checks |
 |------|---------------|
 | `test_compose_files_are_found` | The scan opens the operator files, the e2e files and the deployment compose file |
-| `test_a_service_that_sets_the_key_is_reported` | The detector reports the key in the mapping spelling and in the `KEY=value` list spelling, and nothing else |
 | `test_the_key_is_set_only_where_pinned` | The (file, service) pairs that set the key, with their values, equal `PINS` |
+
+The detector has no test of its own. `PINS` is not empty, so a detector that
+reads nothing fails the equality. It reads a service's environment through
+`compose_service_environment`, and
+`tests/unit/test_architecture_e2e_counterparty_origin_wiring.py` tests that
+helper in the mapping spelling and in the `KEY=value` list spelling.
 
 #### No allowlist
 
