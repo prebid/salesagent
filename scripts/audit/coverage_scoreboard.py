@@ -91,7 +91,7 @@ import sys
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_REPO_ROOT))
@@ -166,20 +166,40 @@ def use_case(feature: str) -> str:
     return "-".join(upper) if upper else parts[0]
 
 
+class Offering(TypedDict):
+    offered: bool
+    missing_tools: list[str]
+
+
 def use_case_tools(repo: Path) -> dict[str, list[str]]:
-    """use case -> the AdCP tools it exercises, from ``USE_CASE_TOOLS`` (empty if absent)."""
+    """use case -> the AdCP tools it exercises, from ``USE_CASE_TOOLS``.
+
+    The map is REQUIRED and every entry must be a non-empty list of tool names. A
+    missing file would otherwise publish every feature as offered, and a malformed
+    entry would publish an empty or letter-by-letter ``missing_tools``.
+    """
     path = repo / USE_CASE_TOOLS
     if not path.is_file():
-        return {}
-    return (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("use_cases") or {}
+        raise FileNotFoundError(f"{USE_CASE_TOOLS.as_posix()} is missing under {repo}")
+    loaded = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("use_cases") or {}
+    for uc, tools in loaded.items():
+        if not (isinstance(tools, list) and tools and all(isinstance(t, str) and t for t in tools)):
+            raise ValueError(f"{USE_CASE_TOOLS.as_posix()}: {uc} must list at least one tool name, got {tools!r}")
+    return loaded
 
 
-def offering(tools: list[str] | None) -> dict[str, Any]:
-    """``offered`` and ``missing_tools`` for a use case exercising *tools* (None: cross-cutting)."""
-    if not tools:
-        return {"offered": True, "missing_tools": []}
-    missing = sorted(set(tools) - storyboard_coverage_map.ADVERTISED_TOOLS)
-    return {"offered": len(missing) < len(set(tools)), "missing_tools": missing}
+def offering(tools: list[str] | None) -> Offering:
+    """``offered`` and ``missing_tools`` for a use case exercising *tools* (None: cross-cutting).
+
+    ``offered`` is the storyboard ``required_tools`` rule
+    (``storyboard_coverage_map.advertises_required_tools``), not a copy of it.
+    """
+    required = set(tools or ())
+    advertised = storyboard_coverage_map.ADVERTISED_TOOLS
+    return {
+        "offered": storyboard_coverage_map.advertises_required_tools(required, advertised),
+        "missing_tools": sorted(required - advertised),
+    }
 
 
 def feature_scenarios(repo: Path) -> list[Scenario]:

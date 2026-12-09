@@ -7,11 +7,12 @@
 # shipped is therefore DERIVED; this file records only which tools a use case is
 # about, which is a fact about the AdCP task, not about this agent.
 #
-# Keys are coverage_scoreboard.use_case() ids. Every BR-UC-<number> use case must
-# appear (tests/unit/test_coverage_scoreboard.py fails otherwise), so a new use case
-# is triaged here rather than defaulting to "offered". Use cases not listed (admin,
-# BR-CODES, BR-PROTOCOL, BR-SECURITY, local, and the BR-UC-GET-PRODUCTS /
-# BR-UC-FORMAT-SATISFACTION feature groups) are cross-cutting and count as offered.
+# Keys are coverage_scoreboard.use_case() ids. Every BR-UC-* use case must appear,
+# each with a non-empty list of tools that are AdCP tasks at the pinned spec (each
+# resolves to a <tool>-request.json schema); tests/unit/test_coverage_scoreboard.py
+# fails otherwise, so a new use case is triaged here rather than defaulting to
+# "offered". Use cases not listed (admin, BR-CODES, BR-PROTOCOL, BR-SECURITY, local)
+# are cross-cutting and count as offered.
 use_cases:
   BR-UC-001: [get_products]
   BR-UC-002: [create_media_buy]
@@ -22,7 +23,7 @@ use_cases:
   BR-UC-008: [get_signals, activate_signal]
   BR-UC-010: [get_adcp_capabilities]
   BR-UC-011: [sync_accounts, list_accounts]
-  BR-UC-012: [create_content_standards, get_content_standards, list_content_standards, update_content_standards, delete_content_standards]
+  BR-UC-012: [create_content_standards, get_content_standards, list_content_standards, update_content_standards]
   BR-UC-013: [create_property_list, get_property_list, list_property_lists, update_property_list, delete_property_list]
   BR-UC-014: [si_get_offering, si_initiate_session, si_send_message, si_terminate_session]
   BR-UC-015: [sync_event_sources, log_event]
@@ -41,3 +42,5 @@ use_cases:
   BR-UC-028: [create_collection_list, get_collection_list, list_collection_lists, update_collection_list, delete_collection_list]
   BR-UC-030: [sync_governance, check_governance]
   BR-UC-032: [comply_test_controller]
+  BR-UC-FORMAT-SATISFACTION: [list_creative_formats]
+  BR-UC-GET-PRODUCTS: [get_products]
