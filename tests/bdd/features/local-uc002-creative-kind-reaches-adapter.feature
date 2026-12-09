@@ -21,9 +21,8 @@
 # The ad server receives each creative as one typed value under the asset's `creative` key:
 # its canonical kind, the representation the buyer sent, and the sizes its format option
 # declares (#2547). The seller hands it over on three paths, and each is graded here: the
-# synchronous create (adapter.add_creative_assets), the seller's approval of a held buy, and
-# the retroactive push of a creative approved after its buy went live (both
-# adapter.creatives_manager.add_creative_assets).
+# synchronous create, the seller's approval of a held buy, and the retroactive push of a
+# creative approved after its buy went live. All three use adapter.add_creative_assets.
 #
 # The retroactive push withholds a misfit creative and pushes the others. The pin permits a
 # per-creative failure inside a successful sync: creative/sync-creatives-response.json, "Items
@@ -41,8 +40,8 @@
 # Ungraded by the storyboard runner: the ad server's input is not observable on the buyer's
 # wire. Transports: a2a, mcp, rest and e2e_rest. In process the ad server is the env's
 # adapter stand-in; on e2e_rest the create path's upload is read off the receipt the live
-# server's Mock adapter writes to its audit trail, and the two operator paths run in the test
-# process with the stand-in on every transport (MediaBuyCreateEnv.creative_manager_assets).
+# server's Mock adapter writes to its audit trail. The Mock order regression reads those
+# receipts for seller approval and retroactive push on every transport.
 #
 # @source repo=adcp ref=v3.2.7 path=docs/creative/channels/display.mdx
 # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/core/assets/display-tag-asset.json
