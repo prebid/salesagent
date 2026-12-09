@@ -175,6 +175,7 @@ from tests.helpers.signing_vectors import (
     HarnessState,
     Outcome,
     VectorPlan,
+    kit_private_key,
     load_signing_keys,
     load_signing_vectors,
     recomputed_digest,
@@ -314,33 +315,13 @@ _REPLAY_PAIR_VECTOR = next(
 # ---------------------------------------------------------------------------
 
 
-def _b64url(raw: str) -> bytes:
-    return base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
-
-
-def _private_key(kid: str) -> Any:
-    """Build a private key from ``keys.json``'s ``_private_d_for_test_only``.
-
-    Public spec data by the vector README's own statement. It exists for exactly this
-    (re-signing a transplanted URL) and must never reach this agent's own signing
-    provider (``settings.signing`` / :mod:`src.core.signing.provider`).
-    """
-    from cryptography.hazmat.primitives.asymmetric import ec, ed25519
-
-    jwk = next(key for key in load_signing_keys()["keys"] if key["kid"] == kid)
-    secret = _b64url(jwk["_private_d_for_test_only"])
-    if jwk["kty"] == "OKP":
-        return ed25519.Ed25519PrivateKey.from_private_bytes(secret)
-    return ec.derive_private_key(int.from_bytes(secret, "big"), ec.SECP256R1())
-
-
 def _sign_base(kid: str, base: str) -> str:
     """The RFC 9421 ``Signature`` value for *base*, as ``sig1=:<b64>:``."""
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
-    key = _private_key(kid)
+    key = kit_private_key(kid)
     message = base.encode()
     if isinstance(key, ec.EllipticCurvePrivateKey):
         der = key.sign(message, ec.ECDSA(hashes.SHA256()))
