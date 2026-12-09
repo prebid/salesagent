@@ -676,7 +676,7 @@ jobs:
                 printf '\n</details>\n'
               } >> "$GITHUB_STEP_SUMMARY"
             else
-              printf '\n**%s** (%s KB) does not fit in the job summary: download `%s.md` from the `storyboard-reports` artifact of this run.\n' \
+              printf "\n**%s** (%s KB) does not fit in the job summary: download \`%s.md\` from the \`storyboard-reports\` artifact of this run.\n" \
                 "$2" "$((size / 1024))" "$1" >> "$GITHUB_STEP_SUMMARY"
               echo "::notice::$2 ($size bytes) is in the storyboard-reports artifact, not the job summary"
             fi
