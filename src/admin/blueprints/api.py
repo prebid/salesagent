@@ -5,13 +5,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, TypedDict
 
 from flask import Blueprint, Response, jsonify, request
-from sqlalchemy import text
 
 from src.admin.gam_utils import GAMOAuthNotConfigured
 from src.admin.utils import require_auth, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
 from src.core.config import get_settings
-from src.core.database.database_session import get_db_session
+from src.core.database.database_session import check_database_health, get_db_session
 from src.core.database.repositories.uow import ProductUoW
 
 logger = logging.getLogger(__name__)
@@ -27,10 +26,11 @@ api_bp = Blueprint("api", __name__)
 
 @api_bp.route("/health", methods=["GET"])
 def api_health():
-    """API health check endpoint."""
-    with get_db_session() as db_session:
-        db_session.execute(text("SELECT 1"))
-        return jsonify({"status": "healthy"})
+    """API health check endpoint: a fixed answer, and a log line without a traceback when the database is down."""
+    healthy, _ = check_database_health(force=True)
+    if not healthy:
+        return jsonify({"status": "unhealthy"}), 500
+    return jsonify({"status": "healthy"})
 
 
 @api_bp.route("/tenant/<tenant_id>/revenue-chart")
