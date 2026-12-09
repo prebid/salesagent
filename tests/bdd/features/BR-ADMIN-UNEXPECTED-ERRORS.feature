@@ -130,6 +130,18 @@ Feature: BR-ADMIN-UNEXPECTED-ERRORS Unexpected failures in the admin app
       | field | text                       |
       | body  | body must be a JSON object |
 
+  # A provider that is not a string is refused by the AI configuration model; the issue names
+  # where it is, never the value (src/admin/blueprints/settings.py test_ai_connection).
+  @T-ADMIN-FAULT-015 @json @ai-test
+  Scenario: An AI connection test whose provider is not a string is refused for the provider
+    When the settings page tests the AI connection with the JSON body "{"provider": 123, "api_key": "bdd-ai-key"}"
+    Then the page returns status 400
+    And the JSON response has "success" as false
+    And the JSON error is the "InvalidFormInput" refusal
+    And the JSON issues are:
+      | field | text                                         |
+      | body  | body.provider: This field is the wrong type. |
+
   # The answer's format is decided from the caller, never the route
   # (src/admin/utils/helpers.py caller_reads_json): only a browser asking for a page gets
   # HTML, so a script that sends curl's "Accept: */*", or no Accept at all, gets JSON.
