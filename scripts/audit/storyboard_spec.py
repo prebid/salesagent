@@ -361,6 +361,22 @@ def skip_reasons(dist: Path) -> dict[str, str]:
     }
 
 
+def _gate_block(pattern: re.Pattern[str], text: str, name: str) -> Any:
+    """One top-level gate block of a storyboard, parsed; None when the storyboard has none.
+
+    *pattern* captures the flow form as ``inline`` and the block form as ``body``. Only
+    the block goes to the YAML parser, for the reason the module docstring gives.
+    """
+    match = pattern.search(text)
+    if not match:
+        return None
+    fragment = match.group("inline") or textwrap.dedent(match.group("body"))
+    try:
+        return yaml.safe_load(fragment)
+    except yaml.YAMLError as exc:  # a malformed gate must not read as "no gate"
+        raise StoryboardAuditError(f"{name} block is not parseable YAML: {exc}") from exc
+
+
 #: The storyboard-level ``requires:`` runtime gates, block list or flow list.
 _REQUIRES_BLOCK_RE = re.compile(r"^requires:[ \t]*(?P<inline>\[.*\])?[ \t]*\n(?P<body>(?:(?:[ \t]+.*)?\n)*)", re.M)
 
@@ -373,14 +389,9 @@ def runtime_requires(text: str) -> set[str]:
     gate that decides whether ``comply_test_controller`` is required; ``required_tools``
     is an any-of list, so the tool appearing there does not make it required.
     """
-    match = _REQUIRES_BLOCK_RE.search(text)
-    if not match:
+    gates = _gate_block(_REQUIRES_BLOCK_RE, text, "requires")
+    if gates is None:
         return set()
-    fragment = match.group("inline") or textwrap.dedent(match.group("body"))
-    try:
-        gates = yaml.safe_load(fragment)
-    except yaml.YAMLError as exc:  # a malformed gate must not read as "no gate"
-        raise StoryboardAuditError(f"requires block is not parseable YAML: {exc}") from exc
     if not isinstance(gates, list):
         raise StoryboardAuditError(f"requires must be a list, got {gates!r}")
     return {str(g) for g in gates}
@@ -405,14 +416,9 @@ def requires_capability(text: str) -> tuple[str, str, str] | None:
     phase-level gate is deliberately not returned: the schema scopes it to its
     phase, so it is not a property of the storyboard.
     """
-    match = _CAPABILITY_BLOCK_RE.search(text)
-    if not match:
+    gate = _gate_block(_CAPABILITY_BLOCK_RE, text, "requires_capability")
+    if gate is None:
         return None
-    fragment = match.group("inline") or textwrap.dedent(match.group("body"))
-    try:
-        gate = yaml.safe_load(fragment)
-    except yaml.YAMLError as exc:  # a malformed gate must not read as "no gate"
-        raise StoryboardAuditError(f"requires_capability block is not parseable YAML: {exc}") from exc
     if not isinstance(gate, dict) or "path" not in gate:
         raise StoryboardAuditError(f"requires_capability declares no `path`: {gate!r}")
     declared = [m for m in _CAPABILITY_MATCHERS if m in gate]
