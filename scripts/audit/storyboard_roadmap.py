@@ -84,21 +84,31 @@ _COMPLY_TEST_CONTROLLER_DIVERGENCE: dict[str, str] = {
 }
 
 
-#: The two gap lists render() publishes: graded storyboards no BDD scenario claims,
-#: split by whether an issue already tracks them.
+#: The gap kinds. The first two are the lists render() publishes: graded storyboards no
+#: BDD scenario claims, split by whether an issue already tracks them. The other two are
+#: storyboards a scenario claims that no live scenario grades: the run showed the claim
+#: is not live (``CLAIMED-ONLY``), or no BDD run was joined (``NOT-MEASURED``).
 GAP_UNTRACKED = "untested_untracked"
 GAP_TRACKED = "untested_tracked"
+GAP_NOT_LIVE = "claimed_not_live"
+GAP_NOT_MEASURED = "claim_not_measured"
 
 
 def gap(row: dict[str, Any]) -> str | None:
-    """Which of the two gap lists *row* belongs to, or None when a scenario claims it.
+    """Which gap kind *row* belongs to, or None when a LIVE scenario grades it.
 
-    One owner for the rule, shared by render() and the published storyboard scoreboard
-    (scripts/audit/storyboard_scoreboard.py), so the docs page and this document cannot
-    list different storyboards under the same heading.
+    A tag claim alone is not coverage: a storyboard whose only scenario never executes is
+    still a gap. One owner for the rule, shared by render() and the published storyboard
+    scoreboard (scripts/audit/storyboard_scoreboard.py), so the docs page and this
+    document cannot list different storyboards under the same heading.
     """
-    if row["scenarios"]:
+    coverage = row["coverage"]
+    if coverage == storyboard_coverage_map.COVERAGE_LIVE:
         return None
+    if coverage == storyboard_coverage_map.COVERAGE_CLAIMED:
+        return GAP_NOT_LIVE
+    if coverage == storyboard_coverage_map.COVERAGE_NOT_MEASURED:
+        return GAP_NOT_MEASURED
     return GAP_TRACKED if row["tracking_issues"] else GAP_UNTRACKED
 
 
@@ -140,14 +150,15 @@ STATUS_UNGRADABLE = "ungradable"
 STATUS_NO_FAILURES = "no_failures"
 
 
-def status(row: dict[str, Any]) -> str:
+def status(row: dict[str, Any], *, failed: int | None = None) -> str:
     """One storyboard's measured state: failing, ungradable, or no failures.
 
     The rule behind the Status column (see ``_status_cell``), shared with the published
-    storyboard scoreboard so the two cannot classify a storyboard differently. Ledgered
-    failures outrank ungradability.
+    storyboard scoreboard so the two cannot classify a storyboard differently. Failures
+    outrank ungradability. They are the ledgered ones by default; the scoreboard passes
+    ``failed``, the failed steps its own run measured for the storyboard.
     """
-    if row["ledgered_failures"]:
+    if (len(row["ledgered_failures"]) if failed is None else failed) > 0:
         return STATUS_FAILING
     if row["requires_controller"]:
         return STATUS_UNGRADABLE
@@ -213,8 +224,9 @@ def _ledgered_failures(repo: Path) -> dict[str, list[str]]:
     return failures
 
 
-def build(repo: Path, adcp: Path) -> dict[str, Any]:
-    coverage = storyboard_coverage_map.build(repo, adcp)
+def build(repo: Path, adcp: Path, *, liveness: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """The roadmap rows; ``liveness`` is passed through to ``storyboard_coverage_map.build``."""
+    coverage = storyboard_coverage_map.build(repo, adcp, liveness=liveness)
     dist = storyboard_spec.dist_root(adcp, coverage["pinned_version"])
     issue_map = ledger.load_issue_map(repo)
     ledgered = _ledgered_failures(repo)

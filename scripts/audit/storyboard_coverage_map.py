@@ -348,7 +348,8 @@ def coverage_totals(rows: list[dict[str, Any]], *, liveness_measured: bool) -> d
     }
 
 
-def build(repo: Path, adcp: Path) -> dict[str, Any]:
+def build(repo: Path, adcp: Path, *, liveness: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """The coverage map; ``liveness`` is a merged liveness map to join in place of the artifact file."""
     version = storyboard_spec.pinned_version(repo)
     dist = storyboard_spec.dist_root(adcp, version)
     if not dist.is_dir():
@@ -363,14 +364,14 @@ def build(repo: Path, adcp: Path) -> dict[str, Any]:
     # reads as coverage. `covered_by` is presence of a `@storyboard-v3.1` tag plus a
     # `@source` footer and nothing more — a tagged scenario with zero bound steps has
     # counted as coverage since this map was written.
-    liveness = scenario_liveness_join.build_index({s for ids in claims.values() for s in ids})
-    liveness_measured = any(f.measured_this_run for f in liveness.values())
+    joined = scenario_liveness_join.build_index({s for ids in claims.values() for s in ids}, records=liveness)
+    liveness_measured = any(f.measured_this_run for f in joined.values())
 
     rows: list[dict[str, Any]] = []
     for sb in storyboard_spec.storyboards(dist):
         status, reason = classify(sb.rel, sb.text, decl, ADVERTISED_TOOLS, required_by)
         covered_by = sorted(set(claims.get(sb.stem, [])))
-        live = sorted(s for s in covered_by if liveness[s].graded_by_live_scenario)
+        live = sorted(s for s in covered_by if joined[s].graded_by_live_scenario)
         rows.append(
             {
                 "storyboard": sb.rel,

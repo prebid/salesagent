@@ -144,11 +144,14 @@ jobs:
           uv run python scripts/audit/coverage_scoreboard.py --artifacts "$ARTIFACTS" --out "$RUNNER_TEMP/scoreboard" \
             --commit "$SHA" --run-id "$RUN_ID" --repository "$REPO" --markdown | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # The storyboard board. Every step below is continue-on-error, so a run that
-      # uploaded no storyboard-run artifact, or a bundle download that fails, leaves
-      # storyboard.json out of the push and the BDD scoreboard still publishes. The
-      # artifact holds innet_<run>/{meta.json,storyboard/}, and lands under
-      # test-results/, where storyboard_runner_score.py looks for it.
+      # The storyboard board. Its roadmap joins the BDD artifacts downloaded above as
+      # liveness (the same sessions scoreboard.json folds), so a storyboard counts as
+      # covered only when a scenario that claims it ran live in this run. Every step
+      # below is continue-on-error, so a run that uploaded no storyboard-run artifact,
+      # or a bundle download that fails, leaves storyboard.json out of the push and the
+      # BDD scoreboard still publishes. The artifact holds
+      # innet_<run>/{meta.json,storyboard/}, and lands under test-results/, where
+      # storyboard_runner_score.py looks for it.
       - id: storyboard-run
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -173,6 +176,7 @@ jobs:
         run: |
           set -euo pipefail
           uv run python scripts/audit/storyboard_scoreboard.py --repo . --adcp "$ADCP_BUNDLE" \
+            --bdd-artifacts "$RUNNER_TEMP/bdd-artifacts" \
             --out "$RUNNER_TEMP/scoreboard" --commit "$SHA" --run-id "$RUN_ID" --repository "$REPO" \
             --markdown | tee -a "$GITHUB_STEP_SUMMARY"
 
