@@ -54,7 +54,6 @@ const FORMAT_TEMPLATES = {
             { width: 320, height: 100, name: "Large Mobile Banner" },
             { width: 970, height: 90, name: "Large Leaderboard" }
         ],
-        gamSupported: true
     },
     // Unified video template - expands to video_standard, video_vast
     video: {
@@ -71,7 +70,6 @@ const FORMAT_TEMPLATES = {
             { ms: 30000, name: "30s (Standard)" },
             { ms: 60000, name: "60s (Long)" }
         ],
-        gamSupported: true
     },
     native_standard: {
         id: "native_standard",
@@ -79,7 +77,6 @@ const FORMAT_TEMPLATES = {
         description: "Native content ads that match the look of the site",
         type: "native",
         parameterType: "none",  // No dimension parameters
-        gamSupported: true
     }
 };
 
@@ -96,7 +93,6 @@ const DEFAULT_CREATIVE_AGENT_URL = "https://creative.adcontextprotocol.org";
  *       containerId: 'format-picker-container',
  *       hiddenInputId: 'formats-data',
  *       tenantId: 'tenant_123',
- *       adapterType: 'gam',  // or 'mock'
  *       initialFormats: [],  // Existing format_ids for edit mode
  *       onSelectionChange: (formats) => console.log('Selected:', formats)
  *   });
@@ -106,7 +102,6 @@ class FormatTemplatePicker {
         this.containerId = options.containerId;
         this.hiddenInputId = options.hiddenInputId;
         this.tenantId = options.tenantId;
-        this.adapterType = options.adapterType || 'mock';
         this.onSelectionChange = options.onSelectionChange || (() => {});
 
         // State
@@ -456,13 +451,6 @@ class FormatTemplatePicker {
      * Render the picker UI.
      */
     render() {
-        const isGAM = this.adapterType === 'gam';
-
-        // Filter templates for GAM (no audio)
-        const availableTemplates = Object.values(FORMAT_TEMPLATES).filter(t =>
-            !isGAM || t.gamSupported
-        );
-
         let pickerHtml = `
             <div class="format-template-picker">
                 <!-- Standard Format Templates -->
@@ -474,7 +462,7 @@ class FormatTemplatePicker {
         `;
 
         // Render template cards
-        for (const template of availableTemplates) {
+        for (const template of Object.values(FORMAT_TEMPLATES)) {
             const isSelected = this.selectedTemplates.has(template.id);
             const selectedParams = this.selectedTemplates.get(template.id) || new Set();
             const sizeCount = [...selectedParams].filter(p => !p.startsWith('d:')).length;

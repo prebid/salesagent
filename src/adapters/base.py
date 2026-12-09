@@ -194,6 +194,9 @@ class AdapterCapabilities:
     supports_custom_targeting: bool = False  # Supports custom key-value targeting
     supports_geo_targeting: bool = True  # Supports geographic targeting
 
+    # Templates offered in product authoring. None permits every template family.
+    supported_template_types: tuple[str, ...] | None = None
+
     # Product configuration
     supports_dynamic_products: bool = False  # Supports AI-driven product configuration
 

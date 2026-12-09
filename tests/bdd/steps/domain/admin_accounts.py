@@ -87,12 +87,29 @@ def when_save_only_naming(ctx: dict) -> None:
 
 @then("the tenant and GAM connection both require review")
 def then_review_required(ctx: dict) -> None:
-    assert _env(ctx).saved_gam_review_settings() == (True, True)
+    assert _env(ctx).saved_review_settings("gam_manual_approval_required") == (True, True)
 
 
 @then("the tenant and GAM connection both allow automatic approval")
 def then_review_disabled(ctx: dict) -> None:
-    assert _env(ctx).saved_gam_review_settings() == (False, False)
+    assert _env(ctx).saved_review_settings("gam_manual_approval_required") == (False, False)
+
+
+@when("the operator saves the delivery simulation settings")
+def when_save_simulation_settings(ctx: dict) -> None:
+    ctx["admin_page"] = _env(ctx).post_adapter_config(
+        {"adapter_type": "mock", "config": {"delivery_simulation": {"profile": "steady"}}}
+    )
+
+
+@then("the tenant and Mock connection both require review")
+def then_mock_review_required(ctx: dict) -> None:
+    assert _env(ctx).saved_review_settings("mock_manual_approval_required") == (True, True)
+
+
+@then("the saved connection uses the requested delivery profile")
+def then_saved_delivery_settings(ctx: dict) -> None:
+    assert _env(ctx).saved_simulation_settings() == {"profile": "steady"}
 
 
 @given("this tenant has a configured Broadstreet connection despite its legacy GAM choice")
@@ -628,3 +645,15 @@ def then_control_is_not_editable(ctx: dict, field: str) -> None:
         "It is a natural-key component — the repository refuses to write it, so offering it as "
         "editable means an operator's change is silently discarded."
     )
+
+
+@when(parsers.parse('the operator requests creative format templates for "{adapter}"'))
+def when_format_templates_requested(ctx: dict, adapter: str) -> None:
+    ctx["admin_page"] = _env(ctx).fetch("get", f"/api/formats/templates?adapter_type={adapter}")
+
+
+@then(parsers.parse('the available creative format templates are exactly "{templates}"'))
+def then_available_format_templates(ctx: dict, templates: str) -> None:
+    response = _require_admin_page(ctx)
+    assert response.status_code == 200
+    assert set(response.get_json()["templates"]) == set(templates.split(","))

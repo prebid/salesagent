@@ -1022,9 +1022,13 @@ class AdminAccountEnv:
             tenant.human_review_required = False
             AdapterConfigFactory(tenant=tenant, adapter_type=key, gam_manual_approval_required=False)
 
-    def saved_gam_review_settings(self) -> tuple[bool, bool]:
+    def saved_review_settings(self, review_column: str) -> tuple[bool, bool]:
         with self._seeding() as (_, tenant):
-            return tenant.human_review_required, tenant.adapter_config.gam_manual_approval_required
+            return tenant.human_review_required, getattr(tenant.adapter_config, review_column)
+
+    def saved_simulation_settings(self) -> dict[str, Any]:
+        with self._seeding() as (_, tenant):
+            return tenant.adapter_config.config_json["delivery_simulation"]
 
     def post_business_rules_by_fetch(self, form_data: dict[str, str]) -> AdminResponse:
         """POST the business-rules form as the settings page's script does: its FormData through ``fetch()``."""

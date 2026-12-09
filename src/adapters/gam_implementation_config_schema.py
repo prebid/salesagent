@@ -421,6 +421,10 @@ EXAMPLE_VIDEO_CONFIG = {
 }
 
 
+GAMFormatType = Literal["display", "video", "native"]
+GAM_TEMPLATE_FORMAT_TYPES: tuple[GAMFormatType, ...] = ("display", "video", "native")
+
+
 class GAMProductConfig(_GAMProductTemplate, ProductConfig):
     """The native GAM product template; connection and pricing facts have other owners."""
 
@@ -430,7 +434,7 @@ class GAMProductConfig(_GAMProductTemplate, ProductConfig):
 
         return frozenset(PricingCompatibility.COMPATIBILITY_MATRIX)
 
-    supported_format_types: tuple[Literal["display", "video", "native"], ...] = ("display", "video", "native")
+    supported_format_types: tuple[GAMFormatType, ...] = GAM_TEMPLATE_FORMAT_TYPES
 
     @field_validator(
         "targeted_ad_unit_ids", "excluded_ad_unit_ids", "targeted_placement_ids", "competitive_exclusion_labels"

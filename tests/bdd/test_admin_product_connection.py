@@ -3,3 +3,4 @@
 from pytest_bdd import scenarios
 
 scenarios("features/BR-ADMIN-PRODUCT-CONNECTION.feature")
+scenarios("features/BR-ADMIN-FORMAT-TEMPLATES.feature")

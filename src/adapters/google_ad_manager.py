@@ -60,7 +60,7 @@ from src.adapters.gam.managers.targeting import refuse_unsupported_targeting
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
 from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_exception
 from src.adapters.gam_data_freshness import GAMDataFreshnessValidator
-from src.adapters.gam_implementation_config_schema import CustomTargeting, GAMProductConfig
+from src.adapters.gam_implementation_config_schema import GAM_TEMPLATE_FORMAT_TYPES, CustomTargeting, GAMProductConfig
 from src.core.adapter_delivery import CachedLineItemStats, MediaBuyDeliveryInputs
 from src.core.adapter_types import Activate, BuyToPlace, Placement, Plan, PlanRefusal
 from src.core.audit_logger import AuditLogger
@@ -142,6 +142,7 @@ class GoogleAdManager(LegacyAdServerAdapter[GAMProductConfig]):
         self.creatives_manager.set_creative_serving(platform_creative_id, serving=serving)
 
     capabilities = AdapterCapabilities(
+        supported_template_types=GAM_TEMPLATE_FORMAT_TYPES,
         supports_inventory_sync=True,
         supports_inventory_profiles=True,
         supports_realtime_reporting=True,  # Snapshots via cached GAM line item stats

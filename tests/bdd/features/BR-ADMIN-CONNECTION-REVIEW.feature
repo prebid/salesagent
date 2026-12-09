@@ -24,3 +24,16 @@ Feature: Approval settings follow the seller's stored connection
       | key               |
       | google_ad_manager |
       | gam               |
+
+  @T-ADMIN-CONNECTION-REVIEW-002
+  Scenario: Saving the connection document preserves the seller's approval requirement
+    Given this tenant has a configured Mock adapter
+    When the settings page posts the business rules form by fetch with:
+      | field                 | value |
+      | human_review_required | on    |
+    Then the page returns status 200
+    And the tenant and Mock connection both require review
+    When the operator saves the delivery simulation settings
+    Then the page returns status 200
+    And the tenant and Mock connection both require review
+    And the saved connection uses the requested delivery profile
