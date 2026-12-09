@@ -61,6 +61,7 @@ def list_signals_agents(tenant_id):
         )
 
 
+# FIXME(#2589): log_admin_action writes the audit row when this form opens, on GET.
 @signals_agents_bp.route("/add", methods=["GET", "POST"])
 @log_admin_action("add_signals_agent")
 @require_tenant_access()
@@ -129,6 +130,7 @@ def add_signals_agent(tenant_id):
         return redirect(url_for("signals_agents.list_signals_agents", tenant_id=tenant_id))
 
 
+# FIXME(#2589): log_admin_action writes the audit row when this form opens, on GET.
 @signals_agents_bp.route("/<int:agent_id>/edit", methods=["GET", "POST"])
 @log_admin_action("edit_signals_agent")
 @require_tenant_access()

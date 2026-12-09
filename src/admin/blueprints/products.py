@@ -867,6 +867,7 @@ def _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_d
             )
 
 
+# FIXME(#2589): log_admin_action writes the audit row when this form opens, on GET.
 @products_bp.route("/add", methods=["GET", "POST"])
 @log_admin_action("add_product")
 @require_tenant_access()
@@ -1311,6 +1312,7 @@ def add_product(tenant_id):
     return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data=None)
 
 
+# FIXME(#2589): log_admin_action writes the audit row when this form opens, on GET.
 @products_bp.route("/<product_id>/edit", methods=["GET", "POST"])
 @log_admin_action("edit_product")
 @require_tenant_access()

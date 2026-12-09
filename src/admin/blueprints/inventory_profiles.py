@@ -249,6 +249,7 @@ def list_inventory_profiles(tenant_id: str):
     )
 
 
+# FIXME(#2589): log_admin_action writes the audit row when this form opens, on GET.
 @inventory_profiles_bp.route("/add", methods=["GET", "POST"])
 @require_tenant_access()
 @log_admin_action("create_inventory_profile")
@@ -357,6 +358,7 @@ def add_inventory_profile(tenant_id: str):
     )
 
 
+# FIXME(#2589): log_admin_action writes the audit row when this form opens, on GET.
 @inventory_profiles_bp.route("/<int:profile_id>/edit", methods=["GET", "POST"])
 @require_tenant_access()
 @log_admin_action("update_inventory_profile")
