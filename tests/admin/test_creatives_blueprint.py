@@ -5,11 +5,12 @@ Requires PostgreSQL (integration_db fixture).
 """
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import NamedTuple
 from unittest.mock import patch
 
 import pytest
+from freezegun import freeze_time
 from sqlalchemy import delete, select
 
 from src.admin.app import create_app
@@ -20,6 +21,7 @@ from tests.factories import stamp_format_identity
 from tests.factories.principal import plaintext_token_for
 from tests.helpers.media_buy_approval import (
     login_as,
+    run_approval,
     seed_pending_buy,
     uploadable_creative,
 )
@@ -292,7 +294,7 @@ class _HeldBuy(NamedTuple):
         return self.buy.media_buy_id
 
 
-def _seed_buy_held_on_one_creative(*, starts_in_days: int) -> _HeldBuy:
+def _seed_buy_held_on_one_creative(*, starts_in_days: int, already_booked: bool = False) -> _HeldBuy:
     """A ``pending_creatives`` buy whose only creative is still awaiting review.
 
     Approving that creative is what unblocks the buy, and the unblocking runs the REAL
@@ -305,6 +307,9 @@ def _seed_buy_held_on_one_creative(*, starts_in_days: int) -> _HeldBuy:
     from tests.factories import CreativeAssignmentFactory, CreativeFactory
 
     buy = seed_pending_buy(starts_in_days=starts_in_days, status="pending_creatives")
+    if already_booked:
+        # The ad server accepted this order while its flight was still bookable.
+        assert run_approval(buy.media_buy_id, buy.tenant_id).ok
     creative = uploadable_creative(
         CreativeFactory,
         tenant=buy.tenant,
@@ -313,6 +318,8 @@ def _seed_buy_held_on_one_creative(*, starts_in_days: int) -> _HeldBuy:
     )
     (package,) = buy.media_buy.packages
     CreativeAssignmentFactory(creative=creative, media_buy=buy.media_buy, package_id=package.package_id)
+    if already_booked:
+        assert run_approval(buy.media_buy_id, buy.tenant_id).outcome.value == "held_pending_creatives"
     return _HeldBuy(buy, creative)
 
 
@@ -547,15 +554,14 @@ class TestCreativeApprovalUnblocksMediaBuy:
         """
         from src.core.database.repositories import MediaBuyRepository
 
-        # A window that opened 60 days ago and closed 30 days ago.
-        seeded = _seed_buy_held_on_one_creative(starts_in_days=-60)
-        login_as(client, tenant_id=seeded.tenant_id)
-
-        response = client.post(
-            f"/tenant/{seeded.tenant_id}/creatives/review/{seeded.creative.creative_id}/approve",
-            content_type="application/json",
-            json={"approved_by": "test@example.com"},
-        )
+        seeded = _seed_buy_held_on_one_creative(starts_in_days=-1, already_booked=True)
+        with freeze_time(seeded.buy.media_buy.end_time + timedelta(days=1)):
+            login_as(client, tenant_id=seeded.tenant_id)
+            response = client.post(
+                f"/tenant/{seeded.tenant_id}/creatives/review/{seeded.creative.creative_id}/approve",
+                content_type="application/json",
+                json={"approved_by": "test@example.com"},
+            )
 
         assert response.status_code == 200, response.data
         factory_session.expire_all()
