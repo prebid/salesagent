@@ -646,6 +646,7 @@ class GamSellerMixin:
         from src.core.database.models import AdapterConfig
 
         config = self.get_one(AdapterConfig, tenant_id=self._tenant_id)
+        assert config is not None, f"no adapter config for tenant {self._tenant_id!r}"
         config.gam_line_item_name_template = template
         self._commit_factory_data()
 
