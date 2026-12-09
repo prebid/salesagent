@@ -86,7 +86,7 @@ def _seed_live_buy_with_assigned_creative():
 def _adapter_reporting(creative_id: str) -> MagicMock:
     """An adapter whose creatives_manager accepts the asset and reports enrichment back."""
     adapter = MagicMock()
-    adapter.creatives_manager.add_creative_assets.return_value = [
+    adapter.add_creative_assets.return_value = [
         AssetStatus(
             creative_id=creative_id,
             platform_creative_id=PLATFORM_CREATIVE_ID,

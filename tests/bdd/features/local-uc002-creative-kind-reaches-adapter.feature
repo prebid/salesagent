@@ -294,6 +294,23 @@ Feature: The ad server receives each creative as its canonical kind and the repr
     And the ad server's creative manager receives creative "cr-held-canonical" of kind "display_tag" as the ad tag "https://ads.example-adserver.com/tag?slot=13"
     And the ad server's creative manager receives creative "cr-held-canonical" sized "300x250, 728x90"
 
+  # #2580: the Mock ad server's persisted upload receipts are read for all four transports.
+  @T-UC-002-local-mock-approved-uploads @extension @creative
+  Scenario: The seller uploads both the held buy's creative and a later approved creative to its booked Mock order
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the product publishes a display_tag format option for tag_url delivery accepting sizes "300x250, 728x90"
+    And the package references the buyer's approved display_tag creative "cr-held-buy" carrying the tag URL "https://ads.example-adserver.com/tag?slot=11"
+    And the package selects that format option by its format_option_ref
+    And the tenant requires manual approval
+    When the Buyer Agent sends the create_media_buy request
+    Then the response status should be "submitted"
+    When the seller approves the media buy
+    Then the seller's approval books the media buy
+    Given the buyer's creative "cr-late", under review, a display_tag carrying the tag URL "https://ads.example-adserver.com/tag?slot=12", is assigned to the newly approved buy
+    When the seller approves creative "cr-late"
+    Then the Mock ad server's upload receipts for that order contain "cr-held-buy, cr-late" in sequence
+
   @T-UC-002-local-creative-kind-retroactive-push @extension @creative
   Scenario: A creative the seller approves after its buy went live reaches the ad server as its kind, representation and declared sizes
     Given the product publishes a display_tag format option for tag_url delivery accepting sizes "300x250, 728x90"

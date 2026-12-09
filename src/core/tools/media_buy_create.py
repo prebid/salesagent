@@ -119,7 +119,7 @@ from enum import StrEnum
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from src.adapters.base import AdapterCreateRequest, AdapterCreateResult
+from src.adapters.base import AdapterCreateRequest, AdapterCreateResult, AdServerAdapter
 from src.core.audit_logger import get_audit_logger
 from src.core.context_manager import get_context_manager
 from src.core.database.models import AdapterConfig, CurrencyLimit, MediaBuy, PersistedMediaBuyStatus, Tenant
@@ -1442,42 +1442,39 @@ def execute_approved_media_buy(
 
                     assets.append(_build_adapter_asset_from_creative(creative, package_assignment_list))
 
-                if assets:
+                if assets and order_id:
                     logger.info(f"[APPROVAL] Uploading {len(assets)} creatives to adapter")
 
                     # Call adapter's add_creative_assets method
                     # For GAM, the media_buy_id is the GAM order ID
                     try:
-                        if hasattr(adapter, "creatives_manager") and adapter.creatives_manager and order_id:
-                            asset_statuses = adapter.creatives_manager.add_creative_assets(
-                                order_id, assets, datetime.now(UTC)
-                            )
-                            logger.info(f"[APPROVAL] Creative upload completed: {len(asset_statuses)} assets processed")
+                        asset_statuses = adapter.add_creative_assets(
+                            order_id, assets, datetime.now(UTC), already_approved=True
+                        )
+                        logger.info(f"[APPROVAL] Creative upload completed: {len(asset_statuses)} assets processed")
 
-                            # Enrich creatives (concept + platform id) on success; log failures.
-                            # This is the manual-approval push path — the third of three GAM push
-                            # sites, wired here so admin-approved buys enrich like the other two
-                            # (#1506). uow2 commits the writeback on block exit.
-                            creatives_repo = CreativeRepository(session, tenant_id)
-                            for status in asset_statuses:
-                                if status.status == "failed":
-                                    # FIXME(#1566): logged only; the order is still approved and the buy goes active.
-                                    logger.error(
-                                        log_safe(
-                                            f"[APPROVAL] Failed to upload creative {status.creative_id}: {status.message}"
-                                        )
+                        # Enrich creatives (concept + platform id) on success; log failures.
+                        # This is the manual-approval push path — the third of three GAM push
+                        # sites, wired here so admin-approved buys enrich like the other two
+                        # (#1506). uow2 commits the writeback on block exit.
+                        creatives_repo = CreativeRepository(session, tenant_id)
+                        for status in asset_statuses:
+                            if status.status == "failed":
+                                # FIXME(#1566): logged only; the order is still approved and the buy goes active.
+                                logger.error(
+                                    log_safe(
+                                        f"[APPROVAL] Failed to upload creative {status.creative_id}: {status.message}"
                                     )
-                                    continue
-                                if not status.creative_id:
-                                    continue
-                                creative = creative_map.get(status.creative_id)
-                                if creative is None:
-                                    continue
-                                merged = _apply_creative_enrichment(creative, status)
-                                if merged is not None:
-                                    creatives_repo.update_data(creative, merged)
-                        else:
-                            logger.warning("[APPROVAL] Adapter does not support creative upload, skipping")
+                                )
+                                continue
+                            if not status.creative_id:
+                                continue
+                            creative = creative_map.get(status.creative_id)
+                            if creative is None:
+                                continue
+                            merged = _apply_creative_enrichment(creative, status)
+                            if merged is not None:
+                                creatives_repo.update_data(creative, merged)
                     except Exception as creative_error:
                         # Creative upload failed - this is critical for GAM orders
                         logger.error(
@@ -1677,10 +1674,6 @@ def push_creative_to_existing_buy(
             if not matching:
                 return CreativePushFailure(f"No assignment of creative {creative_id} to media buy {media_buy_id}")
 
-            # Resolved above, outside every unit. See the comment at the top of the try.
-            if not (hasattr(adapter, "creatives_manager") and adapter.creatives_manager):
-                return CreativePushFailure("Adapter does not support creative upload")
-
             packages = uow.media_buys.get_packages(media_buy_id)
             platform_order_id = _stored_order_id(packages)
             if not platform_order_id:
@@ -1709,7 +1702,7 @@ def push_creative_to_existing_buy(
         except AdCPSalesAgentError as refusal:
             return CreativePushFailure(f"Creative {creative_id} is not trafficked: {refusal}", refusal)
         return _upload_to_live_order(
-            adapter.creatives_manager.add_creative_assets,
+            adapter,
             tenant_id=tenant_id,
             principal_id=buy_principal_id,
             creative_id=creative_id,
@@ -1731,7 +1724,7 @@ def push_creative_to_existing_buy(
 
 
 def _upload_to_live_order(
-    upload: Callable[[str, list[AdapterCreativeAsset], datetime], list[AssetStatus]],
+    adapter: AdServerAdapter,
     *,
     tenant_id: str,
     principal_id: str,
@@ -1751,7 +1744,7 @@ def _upload_to_live_order(
     task-reference/sync_creatives.mdx (v3.2.7), Creative revisions: "A revised creative under
     re-review is ineligible for delivery like any other pending_review creative until it
     re-reaches approved". Otherwise it uploads the creative on *package_assignments* through
-    *upload* (the adapter's ``add_creative_assets``) and persists the adapter's enrichment.
+    the adapter and persists the adapter's enrichment.
 
     The lock is held through the upload and the enrichment write, so a resync of the creative
     waits for this unit instead of being overwritten by it. The unit writes no other row, so it
@@ -1771,7 +1764,9 @@ def _upload_to_live_order(
         asset = _build_adapter_asset_from_creative(creative, package_assignments)
 
         try:
-            asset_statuses = upload(platform_order_id, [asset], datetime.now(UTC))
+            asset_statuses = adapter.add_creative_assets(
+                platform_order_id, [asset], datetime.now(UTC), already_approved=True
+            )
         except Exception as e:
             logger.error(
                 log_safe(f"[GATE-PUSH] Adapter raised pushing creative {creative_id} to buy {media_buy_id}: {e}"),

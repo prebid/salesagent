@@ -617,9 +617,9 @@ class AdServerAdapter(ABC):
 
     @abstractmethod
     def add_creative_assets(
-        self, media_buy_id: str, assets: list[AdapterCreativeAsset], today: datetime
+        self, media_buy_id: str, assets: list[AdapterCreativeAsset], today: datetime, *, already_approved: bool = False
     ) -> list[AssetStatus]:
-        """Adds creative assets to an existing media buy."""
+        """Upload to the booked order, skipping a second approval for seller-cleared assets."""
         pass
 
     @abstractmethod
