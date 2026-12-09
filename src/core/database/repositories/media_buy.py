@@ -15,12 +15,12 @@ import datetime
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session, joinedload
 
-from src.core.adapter_delivery import CachedLineItemStats, MediaBuyDeliveryInputs
+from src.core.adapter_delivery import CachedLineItemStats, MediaBuyDeliveryInputs, StoredSimulationBuy
 from src.core.database.models import (
     CreativeAssignment,
     GAMLineItem,
@@ -143,14 +143,27 @@ class MediaBuyRepository(SessionEffectsMixin):
             row = DeliverySimulationConfigRepository(self._session, self._tenant_id).get(buy.media_buy_id)
             if row is not None:
                 simulated = AdapterGetMediaBuyDeliveryResponse.model_validate(row.response_payload)
+        stored_packages = tuple(stored_package_of(package) for package in packages)
         return MediaBuyDeliveryInputs(
             currency=str(buy.currency or "USD"),
             package_line_item_ids=tuple(
                 (package.package_id, line_item_id)
-                for package in packages
-                if (line_item_id := stored_line_item_id(package))
+                for package in stored_packages
+                if (line_item_id := package.platform_line_item_id)
             ),
             simulated_response=simulated,
+            stored_simulation=StoredSimulationBuy(
+                tenant_id=buy.tenant_id,
+                principal_id=buy.principal_id,
+                account_id=buy.account_id,
+                media_buy_id=buy.media_buy_id,
+                budget=buy.budget,
+                start=buy.start_time
+                or datetime.datetime.combine(cast(datetime.date, buy.start_date), datetime.time.min, datetime.UTC),
+                end=buy.end_time
+                or datetime.datetime.combine(cast(datetime.date, buy.end_date), datetime.time.max, datetime.UTC),
+                packages=stored_packages,
+            ),
         )
 
     def snapshot_stats(self, line_item_ids: Sequence[str]) -> tuple[CachedLineItemStats, ...]:

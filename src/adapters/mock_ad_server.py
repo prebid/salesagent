@@ -1,7 +1,9 @@
 import logging
 import random
 from collections.abc import Sequence
+from copy import deepcopy
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any, ClassVar, Literal, Self
 from uuid import uuid4
 
@@ -24,7 +26,18 @@ from src.adapters.connection_config import ManagedConnection
 from src.adapters.constants import REQUIRED_UPDATE_ACTIONS
 from src.adapters.utils.pricing import resolve_package_rate
 from src.core.adapter_delivery import CachedLineItemStats, MediaBuyDeliveryInputs
-from src.core.adapter_types import ConnectionConfig, NoProductConfig
+from src.core.adapter_types import (
+    AssignmentToTraffic,
+    BuyToPlace,
+    ConnectionConfig,
+    CreativeTrafficSuccess,
+    NoProductConfig,
+    PackageToPlace,
+    Placement,
+    PlatformCreative,
+    ProductConfig,
+    TraffickedCreative,
+)
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import (
     CapabilityRefusalDetails,
@@ -37,6 +50,7 @@ from src.core.errors.details import (
 from src.core.exceptions import (
     AdCPAdapterError,
     AdCPCapabilityNotSupportedError,
+    AdCPConfigurationError,
     AdCPCreativeRejectedError,
     AdCPMediaBuyNotFoundError,
     AdCPMediaBuyRejectedError,
@@ -57,7 +71,7 @@ from src.core.schemas import (
 )
 from src.core.security.webhook_egress import deliver_webhook
 from src.core.stored_package import StoredPackage, stored_package
-from src.core.traffic_carrier import AdapterCreativeAsset, CreativesByPackage
+from src.core.traffic_carrier import AdapterCreativeAsset, CreativesByPackage, TrafficSize
 from src.core.validation_helpers import package_field_path
 from src.services.ai.config import SellerAIConfig
 
@@ -418,11 +432,7 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
         pin classifies terminal". ``error_details``/``error_message`` from test
         behavior are server-side diagnostics and ride ``internal_detail``.
         """
-        from src.core.exceptions import (
-            AdCPAdapterError,
-            AdCPConfigurationError,
-            AdCPRateLimitError,
-        )
+        from src.core.exceptions import AdCPRateLimitError
 
         test_behavior = self._test_behavior
         fires = bool(test_behavior.get(flag))
@@ -965,17 +975,16 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
         self.log(f"Budget: ${total_budget:,.2f}")
         self.log(f"Flight dates: {start_time.date()} to {end_time.date()}")
 
-        self._media_buys[media_buy_id] = {
-            "id": media_buy_id,
-            "name": order_name,
-            "po_number": request.po_number,
-            "packages": packages,
-            "total_budget": total_budget,
-            "start_time": start_time,
-            "end_time": end_time,
-            "creatives": [],
-            "test_scenario": scenario.__dict__ if scenario else None,
-        }
+        self._record_media_buy(
+            media_buy_id=media_buy_id,
+            order_name=order_name,
+            po_number=request.po_number,
+            packages=packages,
+            total_budget=total_budget,
+            start_time=start_time,
+            end_time=end_time,
+            scenario=scenario.__dict__ if scenario else None,
+        )
         self.log("✓ Media buy created successfully")
         self.log(f"  Campaign ID: {media_buy_id}")
         self.log(f"  Campaign Name: {order_name}")
@@ -993,6 +1002,152 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
 
         self.log(f"[DEBUG] MockAdapter: Returning {len(packages)} packages in response")
         return self._build_create_success(media_buy_id, packages)
+
+    def _record_media_buy[P: ProductConfig](
+        self,
+        *,
+        media_buy_id: str,
+        order_name: str,
+        po_number: str | None,
+        packages: list[MediaPackage] | tuple[PackageToPlace[P], ...],
+        total_budget: float | Decimal,
+        start_time: datetime,
+        end_time: datetime,
+        scenario: dict[str, Any] | None = None,
+        buy: BuyToPlace[P] | None = None,
+        placement: Placement | None = None,
+    ) -> None:
+        """The shared recording step; callers own validation and external effects."""
+        record: dict[str, Any] = {
+            "id": media_buy_id,
+            "name": order_name,
+            "owner": self._simulation_owner,
+            "po_number": po_number,
+            "packages": packages,
+            "total_budget": total_budget,
+            "start_time": start_time,
+            "end_time": end_time,
+            "creatives": [],
+            "test_scenario": scenario,
+        }
+        if buy is not None:
+            record["buy"] = buy
+            record["scope"] = (self.tenant_id, buy.advertiser_id, buy.connection_id)
+            record["placement"] = deepcopy(placement)
+        self._media_buys[media_buy_id] = record
+
+    def execute_validated_simulation[P: ProductConfig](
+        self,
+        buy: BuyToPlace[P],
+        *,
+        planned_line_sizes: tuple[tuple[str, tuple[TrafficSize, ...]], ...] | None = None,
+    ) -> Placement:
+        """Record an accepted real plan without revalidating it against Mock rules.
+
+        Only binding and execution-time expiry are checked here. Core retains
+        ownership of approval, audit, scheduling and notifications. Typed records
+        stay in the existing simulator store for scoped follow-up operations.
+        """
+        self._legacy_require_identity(buy.advertiser_id)
+        self._require_unexpired_flight(buy.end_time)
+        snapshot = deepcopy(buy)
+        order_id = f"SIM_ORDER_{uuid4().hex}"
+        # None leaves topology/slots unknown; an explicit empty projection
+        # records zero lines. Preserve each supplied line's own slots and order.
+        lines = (
+            tuple((package.package_id, ()) for package in snapshot.packages)
+            if planned_line_sizes is None
+            else planned_line_sizes
+        )
+        line_ids: dict[str, list[str]] = {package.package_id: [] for package in snapshot.packages}
+        sizes: dict[str, tuple[TrafficSize, ...]] | None = None if planned_line_sizes is None else {}
+        for package_id, slots in lines:
+            if package_id not in line_ids:
+                raise AdCPConfigurationError(field="package_id")
+            line_id = f"SIM_LINE_{uuid4().hex}"
+            line_ids[package_id].append(line_id)
+            if sizes is not None:
+                sizes[line_id] = slots
+        line_items = {package_id: tuple(ids) for package_id, ids in line_ids.items()}
+        placed = Placement(
+            connection_id=snapshot.connection_id,
+            media_buy_id=snapshot.media_buy_id,
+            advertiser_id=snapshot.advertiser_id,
+            order_id=order_id,
+            line_items=line_items,
+            line_item_creative_sizes=sizes,
+        )
+        self._record_media_buy(
+            media_buy_id=order_id,
+            order_name=snapshot.po_number or snapshot.media_buy_id,
+            po_number=snapshot.po_number,
+            packages=snapshot.packages,
+            total_budget=snapshot.total_budget,
+            start_time=datetime.now(UTC) if snapshot.start_time == "asap" else snapshot.start_time,
+            end_time=snapshot.end_time,
+            buy=snapshot,
+            placement=placed,
+        )
+        return placed
+
+    @staticmethod
+    def _record_creatives[T](buy: dict[str, Any], assets: Sequence[T]) -> list[T]:
+        """Record exact received assets beneath public workflow/validation."""
+        recorded = deepcopy(list(assets))
+        buy["creatives"].extend(recorded)
+        return recorded
+
+    @property
+    def _simulation_owner(self) -> tuple[str | None, str, str | None]:
+        return self.tenant_id, self.principal_id, self.adapter_principal_id
+
+    def known_simulation_buy(self, placed: Placement) -> dict[str, Any] | None:
+        self._legacy_require_identity(placed.advertiser_id)
+        buy = self._media_buys.get(placed.order_id)
+        if buy is None:
+            return None
+        if (
+            buy.get("owner") != self._simulation_owner
+            or buy.get("scope") != (self.tenant_id, placed.advertiser_id, placed.connection_id)
+            or buy.get("placement") != placed
+        ):
+            raise AdCPMediaBuyNotFoundError(details=EntityRefDetails(media_buy_id=placed.media_buy_id))
+        return buy
+
+    def require_simulation_buy(self, placed: Placement) -> dict[str, Any]:
+        buy = self.known_simulation_buy(placed)
+        if buy is None:
+            raise AdCPMediaBuyNotFoundError(details=EntityRefDetails(media_buy_id=placed.media_buy_id))
+        return buy
+
+    def execute_validated_simulation_update(self, placed: Placement) -> Placement:
+        """Acknowledge accepted changes; core owns the transactional state write."""
+        self.require_simulation_buy(placed)
+        return placed
+
+    def execute_validated_simulation_creatives(
+        self, placed: Placement, assignments: Sequence[AssignmentToTraffic]
+    ) -> tuple[TraffickedCreative, ...]:
+        """Record accepted uploads/reuse/holds without another content validator."""
+        buy = self.require_simulation_buy(placed)
+        results: list[TraffickedCreative] = []
+        for assignment in assignments:
+            references = assignment.platform_creatives
+            if assignment.serving and assignment.creative.requires_upload:
+                self._record_creatives(buy, (assignment.creative,))
+                references = (
+                    tuple(value.model_copy(update={"outdated": False}) for value in assignment.platform_creatives)
+                    if assignment.platform_creatives
+                    else (PlatformCreative(platform_creative_id=f"SIM_CREATIVE_{uuid4().hex}"),)
+                )
+            results.append(
+                TraffickedCreative(
+                    package_id=assignment.package_id,
+                    creative_id=assignment.creative.creative_id,
+                    outcome=CreativeTrafficSuccess(platform_creatives=references),
+                )
+            )
+        return tuple(results)
 
     def add_creative_assets(
         self, media_buy_id: str, assets: list[AdapterCreativeAsset], today: datetime
@@ -1165,8 +1320,7 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
         if media_buy_id not in self._media_buys:
             raise AdCPMediaBuyNotFoundError(details=EntityRefDetails(media_buy_id=media_buy_id))
 
-        recorded_assets = [asset.copy() for asset in assets]
-        self._media_buys[media_buy_id]["creatives"].extend(recorded_assets)
+        recorded_assets = self._record_creatives(self._media_buys[media_buy_id], assets)
         self.log(f"✓ Successfully uploaded {len(assets)} creatives")
 
         # Process each creative individually with keyword-based test scenarios
@@ -1232,6 +1386,48 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
 
         return CheckMediaBuyStatusResponse(media_buy_id=media_buy_id, status=status)
 
+    def report_simulation(
+        self, placed: Placement, period: ReportingPeriod, delivery_inputs: MediaBuyDeliveryInputs | None
+    ) -> AdapterGetMediaBuyDeliveryResponse:
+        buy = self.known_simulation_buy(placed)
+        pacing = self._simulation_report_buy(placed.media_buy_id, delivery_inputs, buy)
+        return self._measure_delivery(placed.order_id, period, datetime.now(UTC), delivery_inputs, pacing)
+
+    def report_stored_simulation(
+        self,
+        media_buy_id: str,
+        period: ReportingPeriod,
+        today: datetime,
+        delivery_inputs: MediaBuyDeliveryInputs | None,
+    ) -> AdapterGetMediaBuyDeliveryResponse:
+        buy = self._media_buys.get(media_buy_id)
+        if buy is not None and buy.get("owner") != self._simulation_owner:
+            buy = None
+        pacing = self._simulation_report_buy(media_buy_id, delivery_inputs, buy)
+        return self._measure_delivery(media_buy_id, period, today, delivery_inputs, pacing)
+
+    def _simulation_report_buy(
+        self, media_buy_id: str, delivery_inputs: MediaBuyDeliveryInputs | None, buy: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        if delivery_inputs is None:
+            raise AdCPConfigurationError(field="delivery_inputs")
+        stored = delivery_inputs.stored_simulation
+        if stored is not None and (
+            (stored.tenant_id, stored.principal_id, stored.account_id) != self._simulation_owner
+            or stored.media_buy_id != media_buy_id
+        ):
+            raise AdCPMediaBuyNotFoundError(details=EntityRefDetails(media_buy_id=media_buy_id))
+        if buy is not None:
+            return buy
+        if stored is None:
+            raise AdCPMediaBuyNotFoundError(details=EntityRefDetails(media_buy_id=media_buy_id))
+        budget = stored.budget
+        if budget is None and stored.packages and all(package.budget is not None for package in stored.packages):
+            budget = sum((Decimal(str(package.budget)) for package in stored.packages), Decimal(0))
+        if delivery_inputs.simulated_response is None and budget is None:
+            raise AdCPConfigurationError(field="budget")
+        return {"total_budget": budget, "start_time": stored.start, "end_time": stored.end, "packages": stored.packages}
+
     def get_media_buy_delivery(
         self,
         media_buy_id: str,
@@ -1240,7 +1436,19 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
         *,
         delivery_inputs: MediaBuyDeliveryInputs | None,
     ) -> AdapterGetMediaBuyDeliveryResponse:
-        """Simulates getting delivery data for a media buy with testing hooks support."""
+        return self._measure_delivery(
+            media_buy_id, date_range, today, delivery_inputs, self._media_buys.get(media_buy_id)
+        )
+
+    def _measure_delivery(
+        self,
+        media_buy_id: str,
+        date_range: ReportingPeriod,
+        today: datetime,
+        delivery_inputs: MediaBuyDeliveryInputs | None,
+        buy: dict[str, Any] | None,
+    ) -> AdapterGetMediaBuyDeliveryResponse:
+        """Measure the caller's saved flight or the simulator's booked order without mutating either."""
         self.log(
             f"[bold]MockAdServer.get_media_buy_delivery[/bold] for principal '{self.principal.name}' and media buy '{media_buy_id}'",
         )
@@ -1257,9 +1465,8 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
         self.log(f"Retrieving delivery data for campaign {media_buy_id}")
 
         # Get the media buy details
-        if media_buy_id in self._media_buys:
-            buy = self._media_buys[media_buy_id]
-            total_budget = buy["total_budget"]
+        if buy is not None:
+            total_budget = float(buy["total_budget"])
             start_time = buy["start_time"]
             end_time = buy["end_time"]
 
@@ -1340,8 +1547,7 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
         from src.core.schemas import AdapterPackageDelivery
 
         by_package = []
-        if media_buy_id in self._media_buys:
-            buy = self._media_buys[media_buy_id]
+        if buy is not None:
             packages = buy.get("packages", [])
 
             if packages:
@@ -1384,7 +1590,7 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
                 impressions=impressions, spend=spend, clicks=100, ctr=0.0, completed_views=5000, completion_rate=0.0
             ),
             by_package=by_package,
-            currency="USD",
+            currency=delivery_inputs.currency if delivery_inputs is not None else "USD",
         )
 
     def get_packages_snapshot(

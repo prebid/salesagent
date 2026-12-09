@@ -932,12 +932,24 @@ def _legacy_creative_inputs(creatives: Sequence[CreativeToTraffic]) -> tuple[tup
     )
 
 
+def buy_creative_execution_inputs[P: ProductConfig](
+    buy: BuyToPlace[P],
+) -> tuple[tuple[str, tuple[tuple[str, bool, str | None], ...]], ...]:
+    return tuple((package.package_id, _legacy_creative_inputs(package.creatives)) for package in buy.packages)
+
+
+def assignment_creative_execution_inputs(
+    assignments: Sequence[AssignmentToTraffic],
+) -> tuple[tuple[str, tuple[tuple[str, bool, str | None], ...]], ...]:
+    return tuple((assignment.package_id, _legacy_creative_inputs((assignment.creative,))) for assignment in assignments)
+
+
 class LegacyPlan[P: ProductConfig](Plan):
     buy: BuyToPlace[P]
 
     @computed_field
     def creative_execution_inputs(self) -> tuple[tuple[str, tuple[tuple[str, bool, str | None], ...]], ...]:
-        return tuple((package.package_id, _legacy_creative_inputs(package.creatives)) for package in self.buy.packages)
+        return buy_creative_execution_inputs(self.buy)
 
 
 class LegacyPlacement(Placement):
@@ -961,9 +973,7 @@ class LegacyCreativePlan(CreativePlan):
 
     @computed_field
     def creative_execution_inputs(self) -> tuple[tuple[str, tuple[tuple[str, bool, str | None], ...]], ...]:
-        return tuple(
-            (assignment.package_id, _legacy_creative_inputs((assignment.creative,))) for assignment in self.assignments
-        )
+        return assignment_creative_execution_inputs(self.assignments)
 
 
 def _legacy_refusal(error: AdCPSalesAgentError[Any]) -> PlanRefusal:

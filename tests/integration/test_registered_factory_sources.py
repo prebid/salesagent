@@ -146,15 +146,39 @@ def test_registered_constructor_keeps_persisted_typed_values(env, key, module, n
 
 
 @pytest.mark.parametrize("key", tuple(ADAPTER_REGISTRY))
-def test_sandbox_factory_uses_persisted_mock_review_source(env, key):
-    from src.core.helpers.adapter_helpers import build_adapter
+def test_sandbox_factory_selects_registered_planner_and_persisted_review_source(env, key):
+    from src.adapters.sandbox import SandboxAdapter
+    from src.core.helpers.adapter_helpers import get_adapter
 
     tenant, stored = _stored_connection(env, key, mock_manual_approval_required=True)
     identity, _ = _stored_identity(tenant, sandbox=True, vendor_mappings=False)
-    adapter = build_adapter(identity, stored)
-    assert type(adapter) is MockAdServer
+    adapter = get_adapter(identity)
+    assert type(adapter) is SandboxAdapter
+    assert type(adapter.planner) is get_adapter_class(key)
+    assert adapter.planner.principal is identity.principal
+    assert type(adapter.simulator) is MockAdServer
+    assert adapter.simulator.manual_approval_required is True
     assert adapter.legacy_review_required_field == "mock_manual_approval_required"
     assert getattr(stored, adapter.legacy_review_required_field) is True
+
+
+@pytest.mark.parametrize("vendor_mapping", [None, "production-advertiser"])
+def test_public_sandbox_executes_for_the_selected_account(integration_db, vendor_mapping):
+    from src.core.helpers.adapter_helpers import get_adapter
+    from tests.factories.adapter import BuyToPlaceFactory
+    from tests.harness.sandbox_buy import SandboxBuyEnv
+
+    with SandboxBuyEnv() as env:
+        tenant, stored = _stored_connection(env, "mock")
+        mappings = {"mock": {"advertiser_id": vendor_mapping}} if vendor_mapping else {"kevel": {"advertiser_id": "42"}}
+        identity, _ = _stored_identity(tenant, sandbox=True, platform_mappings=mappings)
+        assert identity.principal.get_adapter_id("mock") == vendor_mapping
+        buy = BuyToPlaceFactory.build(connection_id=stored.tenant_id, advertiser_id=identity.account.account_id)
+        adapter = get_adapter(identity)
+        placement = adapter.execute(adapter.plan(buy))
+        record = env.recorded_buy(adapter.simulator, placement)
+        assert placement.advertiser_id == identity.account.account_id
+        assert record["buy"] == buy
 
 
 @pytest.mark.parametrize("key", ("unregistered", "creative_engine"))

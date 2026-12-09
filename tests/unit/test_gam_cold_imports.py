@@ -17,8 +17,10 @@ import pytest
         "from src.core.helpers import get_adapter; "
         "from src.core.helpers.adapter_helpers import get_adapter as implementation; "
         "assert get_adapter is implementation",
+        "from tests.factories.adapter import GAMBuyToPlaceFactory; from src.adapters.sandbox import SandboxAdapter",
+        "from src.adapters.sandbox import SandboxAdapter; from tests.factories.adapter import GAMBuyToPlaceFactory",
     ],
-    ids=["config-first", "adapter-first", "legacy-factory-export"],
+    ids=["config-first", "adapter-first", "legacy-factory-export", "factory-before-sandbox", "sandbox-before-factory"],
 )
 def test_gam_public_imports_work_in_a_cold_process(imports):
     result = subprocess.run(

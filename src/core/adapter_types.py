@@ -7,7 +7,7 @@ values before handing them to the adapter contract.
 
 from collections.abc import Mapping
 from decimal import Decimal
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
 from adcp.types import BrandReference as LibraryBrandReference
 from adcp.types.domains.core.format_id import FormatReferenceStructuredObject as LibraryFormatId
@@ -15,7 +15,7 @@ from adcp.types.domains.core.package_format_snapshot import PackageFormatSnapsho
 from adcp.types.domains.core.placement_ref import PlacementReference as LibraryPlacementReference
 from adcp.types.domains.enums.delivery_type import DeliveryType as LibraryDeliveryType
 from adcp.types.domains.enums.pacing import Pacing as LibraryPacing
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, InstanceOf, SerializeAsAny
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, InstanceOf, SerializeAsAny, model_validator
 
 from src.core.errors.details import ErrorProblem
 from src.core.exceptions import AdCPSalesAgentError
@@ -124,13 +124,24 @@ class PlanRefusal(_AdapterValue):
 
 
 class Placement(_AdapterValue):
-    """The vendor identifiers owned by one connection's booking of a seller buy."""
+    """One connection's booked identifiers and actual creative slot facts."""
 
     connection_id: str
     media_buy_id: str
     advertiser_id: str
     order_id: str
     line_items: Mapping[str, tuple[str, ...]]
+    # Actual booked slots, not admitted creative options. None/missing key is unknown;
+    # an empty tuple records a known empty slot set, which a planner may refuse.
+    line_item_creative_sizes: Mapping[str, tuple[TrafficSize, ...]] | None = None
+
+    @model_validator(mode="after")
+    def _sizes_belong_to_placement(self) -> Self:
+        if self.line_item_creative_sizes is not None:
+            owned_ids = {line_item_id for ids in self.line_items.values() for line_item_id in ids}
+            if self.line_item_creative_sizes.keys() - owned_ids:
+                raise ValueError("Booked creative sizes must belong to this placement's line items")
+        return self
 
 
 class Pause(_AdapterValue):

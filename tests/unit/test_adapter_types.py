@@ -1,11 +1,14 @@
 """The shared adapter values retain executable content across approval hashing."""
 
+from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
-from src.core.adapter_types import AdServerConnection, ConnectionConfig, Plan
+from src.core.adapter_types import AdServerConnection, ConnectionConfig, Placement, Plan
+from src.core.traffic_carrier import TrafficSize
 
 
 class _NetworkConfig(ConnectionConfig):
@@ -77,3 +80,60 @@ def test_approval_hash_tracks_mutated_nested_payload_instead_of_stale_cached_has
     approved = plan.content_hash
     plan.payload["context"]["placement"] = "slot-b"
     assert plan.content_hash != approved
+
+
+def _placement(**facts: Any) -> Placement:
+    return Placement(
+        connection_id="connection-a",
+        media_buy_id="seller-buy",
+        advertiser_id="opaque-account",
+        order_id="opaque-order",
+        line_items={"package-a": ("opaque-line:7",), "package-b": ("external-X",)},
+        **facts,
+    )
+
+
+def test_existing_id_only_placement_has_unknown_booked_sizes() -> None:
+    assert _placement().line_item_creative_sizes is None
+
+
+@pytest.mark.parametrize(
+    "sizes",
+    [
+        None,
+        {},
+        {"opaque-line:7": ()},
+        {"opaque-line:7": (TrafficSize(width=300, height=250),)},
+        {
+            "external-X": (TrafficSize(width=728, height=90),),
+            "opaque-line:7": (TrafficSize(width=300, height=250),),
+        },
+    ],
+)
+def test_placement_retains_scoped_actual_sizes_and_unknown_or_empty_facts(
+    sizes: Mapping[str, tuple[TrafficSize, ...]] | None,
+) -> None:
+    placed = _placement(line_item_creative_sizes=sizes)
+    assert placed.line_item_creative_sizes == sizes
+    if sizes is not None and "external-X" not in sizes:
+        assert "external-X" not in placed.line_item_creative_sizes
+    assert placed.line_items["package-a"] == ("opaque-line:7",)
+    assert placed.line_items["package-b"] == ("external-X",)
+
+
+def test_placement_rejects_booked_sizes_for_another_placement() -> None:
+    with pytest.raises(ValidationError) as error:
+        _placement(line_item_creative_sizes={"foreign-line": (TrafficSize(width=300, height=250),)})
+    assert [(item["loc"], item["type"]) for item in error.value.errors()] == [((), "value_error")]
+
+
+class _PlacedPlan(Plan):
+    placement: Placement
+
+
+def test_approval_hash_distinguishes_unknown_empty_and_actual_booked_sizes() -> None:
+    plans = [
+        _PlacedPlan(placement=_placement(line_item_creative_sizes=sizes))
+        for sizes in (None, {"opaque-line:7": ()}, {"opaque-line:7": (TrafficSize(width=300, height=250),)})
+    ]
+    assert len({plan.content_hash for plan in plans}) == 3

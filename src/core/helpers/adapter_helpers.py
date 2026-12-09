@@ -11,7 +11,7 @@ if TYPE_CHECKING:
     from src.core.database.models import AdapterConfig as DBAdapterConfig
     from src.core.database.models import Tenant as DBTenant
     from src.core.resolved_identity import ResolvedIdentity
-    from src.core.schemas import Format, Principal
+    from src.core.schemas import Format
     from src.core.tenant_context import TenantContext
     from src.core.utils.mcp_client import SignMcpAttempt
 
@@ -24,7 +24,6 @@ if TYPE_CHECKING:
     TenantLike = DBTenant | IdentityTenant
 
 
-from src.adapters.mock_ad_server import MockAdServer as MockAdServerAdapter
 from src.core.exceptions import AdCPConfigurationError
 
 logger = logging.getLogger(__name__)
@@ -303,52 +302,6 @@ def adapter_served_creative_formats(tenant_id: str) -> list[Format]:
     return get_adapter_class(adapter_type).creative_formats(tenant_id)
 
 
-def _simulating_adapter_config(config_row: DBAdapterConfig) -> dict[str, object]:
-    """The configuration the SIMULATING adapter runs under.
-
-    Two callers want this, so it has one spelling: the ``mock`` branch of
-    :func:`get_adapter`, where the tenant configured the simulating adapter
-    deliberately, and the sandbox short-circuit, where the account's flag
-    chose it. A second copy would be the duplication the DRY invariant
-    forbids, and the two copies would be free to disagree about the approval
-    default — which is the one decision in here.
-
-    THE ROW IS REQUIRED, and the two defaults that used to stand here are both gone.
-
-    ``mock_manual_approval_required`` IS NEVER UNSET ON A ROW: the column is ``NOT NULL`` with
-    ``server_default false`` (migration ``e38f2f6f395a`` adds it nullable, backfills ``false``,
-    then alters it) and ``models.py`` types it ``Mapped[bool]``. An ``is not None`` test on the
-    column stood here and was DEAD — worse than redundant, because it ADVERTISED a NULL state
-    the schema forbids, and two readers then reasoned at length about what that NULL would
-    mean. There is no such state to have a meaning (salesagent-6d07f).
-
-    AND A MISSING ROW IS NO LONGER GIVEN A DEFAULT EITHER. It used to answer ``True``, which
-    fabricated an approval posture for a tenant that no production path can produce: signup
-    (``admin/blueprints/public.py``), the tenant management API, ``scripts/setup/setup_tenant.py``
-    and ``scripts/setup/init_database.py`` all write the row, and the only
-    ``delete(AdapterConfig)`` drops the tenant in the same transaction. The one thing that
-    reached the default was a TEST fixture seeding a tenant without one, and it reached it
-    asymmetrically — a sandbox account was parked for approval where a non-sandbox account on
-    the same tenant completed, which surfaced as two ``e2e_rest``-only failures
-    (salesagent-8mynh). Inventing a value for impossible state is the defensive-default the
-    repo's no-quiet-failures rule refuses, so the parameter is now non-optional and an absent
-    row is a type error at the call site rather than a silent posture.
-
-    MEASURED BEFORE REMOVING IT, not assumed: with the fixture fixed, this branch raised on
-    zero of 11,979 collected integration and BDD items — the probe's message appears nowhere
-    in the run's JSON report, so nothing reached it and no raise was swallowed into an error
-    response.
-    """
-    return {
-        "enabled": True,
-        "manual_approval_required": config_row.mock_manual_approval_required,
-        # The fault injection the simulating adapter raises (docs/adapters/mock/README.md),
-        # carried from the row the caller read so the adapter never reads it again: a read
-        # of its own inside the caller's open unit of work would close that unit's session.
-        "test_behavior": (config_row.config_json or {}).get("test_behavior", {}),
-    }
-
-
 def get_adapter(identity: ResolvedIdentity) -> AdServerAdapter:
     """The ad-server adapter that acts for *identity*.
 
@@ -410,10 +363,19 @@ def build_adapter(identity: ResolvedIdentity, config_row: DBAdapterConfig | None
         raise AdCPConfigurationError(field="tenant_id")
 
     key, config = AdapterConfigRepository.decode_connection(config_row)
-    if identity.in_sandbox:
-        return _mock_adapter(_simulating_adapter_config(config_row), identity.principal, identity.tenant)
-
     adapter_class = get_adapter_class(key)
+    if identity.in_sandbox:
+        from src.adapters.sandbox import SandboxAdapter
+
+        planner = adapter_class.from_connection_config(config, identity=identity)
+        return SandboxAdapter.for_connection(
+            planner,
+            identity,
+            connection_id=config_row.tenant_id,
+            document=config_row.config_json or {},
+            review_required=config_row.mock_manual_approval_required,
+        )
+
     missing = adapter_class.connection_readiness(config).missing_fields
     if missing:
         raise AdCPConfigurationError(field=missing[0])
@@ -425,16 +387,3 @@ def build_adapter(identity: ResolvedIdentity, config_row: DBAdapterConfig | None
     if review_field := adapter_class.legacy_review_required_field:
         adapter.manual_approval_required = getattr(config_row, review_field)
     return adapter
-
-
-def _mock_adapter(
-    adapter_config: dict[str, object], principal: Principal, tenant: TenantContext
-) -> MockAdServerAdapter:
-    """The mock adapter for ``tenant``, with the tenant's order-name template and AI configuration."""
-    return MockAdServerAdapter(
-        adapter_config,
-        principal,
-        tenant_id=tenant.tenant_id,
-        order_name_template=tenant.order_name_template,
-        tenant_ai_config=tenant.ai_config,
-    )
