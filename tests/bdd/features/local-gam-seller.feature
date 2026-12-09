@@ -157,8 +157,8 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     When the Buyer Agent sends the create_media_buy request
     Then the response should succeed
     And Google Ad Manager received one line item, whose creative placeholders are:
-      | size | creativeTemplateId |
-      | 1x1  | 12345678           |
+      | size | creativeSizeType | creativeTemplateId |
+      | 1x1  | NATIVE           | 12345678           |
 
   # A creative template id is an integer (CreativePlaceholder.creativeTemplateId is xsd:long,
   # Ad Manager API v202602), so a native_style_id that is not one is the seller's
