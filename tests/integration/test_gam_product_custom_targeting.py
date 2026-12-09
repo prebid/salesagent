@@ -25,6 +25,7 @@ from tests.helpers.gam_client import (
     build_gam_adapter,
     gam_criteria_set,
     gam_criterion,
+    gam_fault,
     stub_gam_client_manager,
 )
 
@@ -141,13 +142,17 @@ def test_buyer_and_product_targeting_are_both_required(bound_factory_session):
 
 
 def test_targeting_gam_refuses_leaves_no_order_behind(bound_factory_session):
-    """Package targeting is built before the order, so a refused value creates no empty order."""
+    """An explicitly injected vendor create refusal happens before any seller order."""
     client_manager = stub_gam_client_manager(custom_targeting_values=GAM_VALUES)
+    client_manager.get_service("CustomTargetingService").createCustomTargetingValues.side_effect = gam_fault(
+        "PermissionError.PERMISSION_DENIED", service="CustomTargetingService"
+    )
 
     with pytest.raises(AdCPAdapterError):
         _create_media_buy(client_manager, {"11001": "a value GAM does not hold"})
 
     assert client_manager.get_service("OrderService").createOrders.call_args_list == []
+    assert client_manager.get_client().created_objects.get(("OrderService", "createOrders"), []) == []
 
 
 def test_a_buyer_key_that_is_not_a_gam_key_id_is_the_buyers_to_correct(bound_factory_session):

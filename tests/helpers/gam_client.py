@@ -27,11 +27,14 @@ import csv
 import gzip
 import io
 import itertools
+import re
 from collections.abc import Callable, Mapping, Sequence
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+from googleads import ad_manager
 from googleads.errors import GoogleAdsServerFault
 from zeep import xsd
 
@@ -40,6 +43,13 @@ from src.adapters.google_ad_manager import GoogleAdManager
 from src.core.schemas import Principal
 from src.core.security.egress.response import OutboundResult
 from src.core.traffic_carrier import AdapterCreativeAsset, CreativeToTraffic, TagUrlRepresentation, TrafficSize
+from tests.helpers.gam_wsdl import (
+    MODELED_OPERATIONS,
+    selected_version,
+    validated_fault,
+    validated_order_name_conflict,
+    validated_service,
+)
 
 
 class SoapObject(dict):
@@ -57,31 +67,160 @@ def _bound(statement: Mapping[str, Any]) -> dict[str, str]:
     return {v["key"]: str(v["value"]["value"]) for v in statement.get("values") or []}
 
 
-def _update_held(held: list[SoapObject], objects: list[Any], *, readonly: tuple[str, ...] = ()) -> list[SoapObject]:
-    """GAM's ``update*``: each sent object replaces the one *held* under its ``id``, except its *readonly* fields.
+_PQL_FIELDS = {
+    "order": frozenset({"id", "name", "advertiserId", "status"}),
+    "line": frozenset({"id", "name", "orderId", "externalId", "status"}),
+    "creative": frozenset({"id", "name", "advertiserId"}),
+    "association": frozenset({"lineItemId", "creativeId", "status"}),
+    "createCustomTargetingKeys": frozenset({"id", "name", "status"}),
+    "createCustomTargetingValues": frozenset({"id", "name", "customTargetingKeyId", "status"}),
+}
 
-    A *readonly* field keeps the value the network holds, or stays absent, whatever was sent.
 
-    An id the network does not hold raises ``gam_fault``. Each answer is a copy.
+def _query_parts(statement: Mapping[str, object]) -> tuple[str, re.Match[str]]:
+    query = str(statement.get("query") or "").strip()
+    start = re.search(r"(?:^|\s)(?:ORDER\s+BY|LIMIT|OFFSET)\b", query, re.I)
+    predicate = query[: start.start()] if start else query
+    tail = query[start.start() :] if start else ""
+    suffix = re.fullmatch(
+        r"(?:\s+ORDER\s+BY\s+(?P<field>\w+)(?:\s+(?P<direction>ASC|DESC))?)?"
+        r"(?:\s+LIMIT\s+(?P<limit>\d+))?(?:\s+OFFSET\s+(?P<offset>\d+))?\s*",
+        " " + tail.strip(),
+        re.I,
+    )
+    if suffix is None:
+        raise NotImplementedError(f"unsupported GAM stand-in PQL suffix: {tail}")
+    return re.sub(r"^WHERE\s+", "", predicate.strip(), flags=re.I), suffix
+
+
+def _query_field(name: str, fields: frozenset[str]) -> str:
+    field = next((field for field in fields if field.casefold() == name.casefold()), None)
+    if field is None:
+        raise NotImplementedError(f"unsupported GAM stand-in PQL field: {name}")
+    return field
+
+
+def _matching(
+    held: Sequence[SoapObject], statement: Mapping[str, object], *, fields: frozenset[str]
+) -> list[SoapObject]:
+    """The case-backed PQL subset: AND of =/IN/LIKE, binds, ordering and pages.
+
+    This is not a general PQL engine: an unsupported predicate is explicit rather
+    than silently returning every held object. Only predicates used by cases and
+    current harness callers belong here.
     """
-    by_id = {str(item["id"]): item for item in held}
+    bound = _bound(statement)
+    predicate, suffix = _query_parts(statement)
+    selected = list(held)
+    token = r"(?:'(?:\\.|[^'\\])*'|:[A-Za-z]\w*|-?\d+)"
+    pattern = re.compile(r"(\w+)\s*(=|IN|LIKE)\s*(\([^)]*\)|" + token + r")", re.I)
+    consumed = 0
+    for match in pattern.finditer(predicate):
+        separator = predicate[consumed : match.start()].strip()
+        if separator.upper() != ("AND" if consumed else ""):
+            raise NotImplementedError(f"unsupported GAM stand-in PQL predicate: {predicate}")
+        field, operation, value = match.groups()
+        field = _query_field(field, fields)
+
+        def resolved(text: str) -> str:
+            text = text.strip()
+            if text.startswith(":"):
+                return bound[text[1:]]
+            if text.startswith("'"):
+                return re.sub(r"\\(.)", r"\1", text[1:-1])
+            return text
+
+        if operation.upper() == "IN":
+            contents = value[1:-1].strip() if value.startswith("(") and value.endswith(")") else ""
+            if re.fullmatch(token + r"(?:\s*,\s*" + token + r")*", contents) is None:
+                raise NotImplementedError(f"unsupported GAM stand-in PQL IN list: {value}")
+            expected = [resolved(item) for item in re.findall(token, contents)]
+        else:
+            if re.fullmatch(token, value) is None:
+                raise NotImplementedError(f"unsupported GAM stand-in PQL value: {value}")
+            expected = [resolved(value)]
+        if operation.upper() == "LIKE":
+            regex = re.escape(expected[0]).replace("%", ".*").replace("_", ".")
+            selected = [item for item in selected if re.fullmatch(regex, str(item.get(field, "")))]
+        else:
+            selected = [item for item in selected if str(item.get(field)) in expected]
+        consumed = match.end()
+    if predicate[consumed:].strip():
+        raise NotImplementedError(f"unsupported GAM stand-in PQL predicate: {predicate}")
+    if suffix.group("field"):
+        field = _query_field(suffix.group("field"), fields)
+
+        def sort_key(item: SoapObject) -> tuple[int, int | str]:
+            value = str(item.get(field, ""))
+            return (0, int(value)) if value.isdigit() else (1, value)
+
+        selected.sort(key=sort_key, reverse=(suffix.group("direction") or "ASC").upper() == "DESC")
+    return selected
+
+
+def _page(held: Sequence[SoapObject], statement: Mapping[str, object], *, fields: frozenset[str]) -> SoapObject:
+    selected = _matching(held, statement, fields=fields)
+    _, suffix = _query_parts(statement)
+    start = int(suffix.group("offset") or 0)
+    stop = start + int(suffix.group("limit")) if suffix.group("limit") is not None else len(selected)
+    return SoapObject(results=deepcopy(selected[start:stop]), totalResultSetSize=len(selected), startIndex=start)
+
+
+def _size_signature(size: Mapping[str, object]) -> tuple[object, object, object]:
+    """The three Size fields, including its schema default for isAspectRatio."""
+    return size.get("width"), size.get("height"), size.get("isAspectRatio", False)
+
+
+def _entity_key(value: Mapping[str, object], fields: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(str(value[field]) for field in fields)
+
+
+def _update_held(
+    held: list[SoapObject],
+    objects: list[Any],
+    *,
+    readonly: tuple[str, ...] = (),
+    immutable: tuple[str, ...] = (),
+    service: str = "LineItemService",
+    key_fields: tuple[str, ...] = ("id",),
+) -> list[SoapObject]:
+    """Validate the entire batch before replacing any held value; preserve readonly fields."""
+    by_id = {_entity_key(item, key_fields): item for item in held}
+    for index, obj in enumerate(objects):
+        item = by_id.get(_entity_key(obj, key_fields))
+        prefix = "lineItem" if service == "LineItemService" else ""
+        if item is None:
+            if key_fields != ("id",):
+                raise NotImplementedError("no observed rule for updating an unknown association pair")
+            raise gam_fault("CommonError.NOT_FOUND", service=service, field_path=f"{prefix}[{index}].id")
+        for key in immutable:
+            if key in obj and key in item:
+                before = item[key]
+                after = obj[key]
+                if key == "size":
+                    # Size.isAspectRatio defaults false; absence does not change size.
+                    before = _size_signature(before)
+                    after = _size_signature(after)
+                if before != after:
+                    raise gam_fault("CommonError.CANNOT_UPDATE", service=service, field_path=f"{prefix}[{index}].{key}")
     answered = []
     for obj in objects:
-        item = by_id.get(str(obj["id"]))
-        if item is None:
-            raise gam_fault("CommonError.NOT_FOUND")
-        kept = {key: item[key] for key in readonly if key in item}
+        item = by_id[_entity_key(obj, key_fields)]
+        kept = {key: item[key] for key in (*readonly, *immutable) if key in item}
         item.clear()
-        item.update({key: value for key, value in obj.items() if key not in readonly}, **kept)
-        answered.append(SoapObject(item))
+        item.update(deepcopy({key: value for key, value in obj.items() if key not in (*readonly, *immutable)}), **kept)
+        answered.append(SoapObject(deepcopy(item)))
     return answered
 
 
-def gam_line_item(name: str, *, item_id: str = "1001", sizes: tuple[tuple[int, int], ...] = ((728, 90),)) -> SoapObject:
+def gam_line_item(
+    name: str, *, item_id: str = "1001", sizes: tuple[tuple[int, int], ...] = ((728, 90),), order_id: str | None = None
+) -> SoapObject:
     """One line item in a GAM order, carrying the creative sizes it accepts."""
     return SoapObject(
         name=name,
         id=item_id,
+        **({"orderId": order_id} if order_id is not None else {}),
         creativePlaceholders=[
             SoapObject(size=SoapObject(width=width, height=height), creativeSizeType="PIXEL") for width, height in sizes
         ],
@@ -115,23 +254,6 @@ def gam_tag_asset(
     )
 
 
-def _custom_targeting_values(values: dict[tuple[int, str], int]) -> Callable[[dict[str, str]], SoapObject]:
-    """``getCustomTargetingValuesByStatement`` answering the key id and name it is filtered on.
-
-    Production looks a value up by ``customTargetingKeyId = <id> AND name = '<name>'`` and
-    reads ``results[0].id``. An unknown pair answers no results.
-    """
-
-    def lookup(statement: dict[str, str]) -> SoapObject:
-        query = statement["query"]
-        key_id = int(query.split("customTargetingKeyId = ", 1)[1].split(" ", 1)[0])
-        name = query.split("name = '", 1)[1].rstrip("'")
-        found = [SoapObject(id=values[(key_id, name)])] if (key_id, name) in values else []
-        return SoapObject(results=found)
-
-    return lookup
-
-
 def gam_criterion(key_id: int, value_ids: list[int], operator: str = "IS") -> dict[str, Any]:
     """One ``CustomCriteria`` as the targeting manager builds it for GAM."""
     return {"xsi_type": "CustomCriteria", "keyId": key_id, "operator": operator, "valueIds": value_ids}
@@ -158,14 +280,15 @@ GAM_CREATE_METHODS: frozenset[tuple[str, str]] = frozenset(
 #: so a test that does not state a zone cannot pass by matching a hard-coded label or an
 #: unconverted UTC wall clock.
 STAND_IN_NETWORK_TIME_ZONE = "America/Los_Angeles"
+STAND_IN_NETWORK_CODE = "123456"
 
 #: The GAM user the stand-in client signs in as when a test states none.
 STAND_IN_CURRENT_USER_ID = "2000009"
 
 
-def gam_fault(reason: str) -> GoogleAdsServerFault:
-    """What googleads raises for a SOAP fault: GAM's ``[<reason> @ ]`` text, for an ``ApiError`` reason."""
-    return GoogleAdsServerFault(None, message=f"[{reason} @ ]")
+def gam_fault(reason: str, *, service: str = "NetworkService", field_path: str = "") -> GoogleAdsServerFault:
+    """Explicitly inject a typed SDK fault validated against the selected service WSDL."""
+    return validated_fault(service, reason, field_path=field_path)
 
 
 def stub_gam_client(
@@ -177,21 +300,23 @@ def stub_gam_client(
     current_user_fault: str | None = None,
     custom_targeting_values: dict[tuple[int, str], int] | None = None,
     all_networks: tuple[SoapObject, ...] = (),
+    price_priority_refusals: tuple[int, ...] = (),
+    refuse_duplicate_orders: bool = False,
 ) -> MagicMock:
     """An ``AdManagerClient`` stand-in: one recorded GAM network.
 
-    ``GetService(name)`` returns the same stand-in for a name for the life of the client,
-    so a call on a service nobody configured is still recorded on it and readable
-    afterwards. Configured answers:
+    ``GetService(name)`` returns the same stand-in for a supported name for the life of
+    the client. Calls are packed by the selected SDK and validated against its local
+    WSDL before any answer or state mutation. Unsupported services/operations and
+    explicit version mismatches fail loudly. Configured answers:
 
-    * ``CustomTargetingService.getCustomTargetingValuesByStatement`` answers from
-      ``custom_targeting_values``, which maps ``(key_id, value_name)`` to the id GAM holds
-      for that value, for the targeting paths that resolve value names. The stand-in does
-      not create values: a name it does not hold fails the create call instead of being
-      given an id, so a test states every value its targeting resolves.
+    * Custom targeting uses held keys/values plus explicitly seeded values. The shared
+      query seam accepts named bindings; the naturally rejected backslash-quoted form
+      raises its observed typed syntax error. Owned key/value create/read/delete behavior
+      is exercised by the paired lifecycle case.
 
     * ``NetworkService.getCurrentNetwork`` answers a network whose ``timeZone`` is
-      ``network_time_zone``. Any other network field raises ``AttributeError``, so a new
+      ``network_time_zone``, fixture currency USD and fixture network code. An unknown field raises ``AttributeError``, so a new
       reader of the network record fails loudly instead of reading a ``MagicMock``. Given
       ``network_fault``, an ``ApiError`` reason such as ``"QuotaError.EXCEEDED_QUOTA"``, it
       refuses instead, raising ``gam_fault``.
@@ -207,40 +332,28 @@ def stub_gam_client(
     * ``LineItemService.updateLineItems`` replaces each sent line item's fields on the one it holds by ``id``
       (an id it does not hold raises ``gam_fault``), except ``status``:
       ``LineItemSummary.status`` is "readonly" (Ad Manager API v202608).
-    * ``OrderService.performOrderAction`` answers ``numChanges: 1``, so the adapter's
-      in-request approval takes its success branch (``approve_order``). An approval action
-      (``ApproveOrders``, ``ApproveAndOverbookOrders``) sets ``status`` APPROVED on the order it
-      created whose ``id`` the statement binds (``orderId``).
-    * The ``create*`` methods in ``GAM_CREATE_METHODS`` answer each sent object with a copy
-      carrying a fresh NUMERIC id, and keep that answer in ``client.created_objects``, keyed
-      by ``(service, method)``: what the network holds after the scenario. The ids are
-      numeric because production reads them back and converts: ``create_order`` does
-      ``str(created[0]["id"])`` and the approval path then does ``int(order_id)``. The sent
-      objects are not mutated. GAM keys a line item creative association by its line item
-      and creative and gives it no id; the id this stand-in adds to one is its own, and
-      nothing should read it. A line item in ``client.refused_line_items`` (line item id ->
-      ``ApiError`` reason; a test adds them) refuses its association with ``gam_fault``.
-    * ``CreativeService.updateCreatives`` replaces each sent creative in
-      ``client.created_objects``, by the ``id`` GAM requires on an update, and answers it. An id
-      the network does not hold raises ``gam_fault``. Given a reason in
-      ``client.creative_update_fault`` it refuses instead, with ``gam_fault``. Each update stamps
-      the creative's ``lastModifiedDateTime`` (``Creative.lastModifiedDateTime``), one second
-      later than the update before it, so two updates
-      never read back the same stamp. Ceiling: nobody has tried this call against real GAM; the
-      stand-in does not model which fields GAM lets an update change (``Creative.size`` is
-      read-only after creation), and it stamps no creative at creation.
-    * ``LineItemCreativeAssociationService.performLineItemCreativeAssociationAction`` sets
-      ``status`` (ACTIVE for ActivateLineItemCreativeAssociations, INACTIVE for
-      DeactivateLineItemCreativeAssociations) on the associations it created for the statement's
-      ``creativeId``; an association it has not acted on carries no status, which GAM reads as
-      ACTIVE at creation. Ceiling: it reads the one bind variable and no other PQL.
-    * ``LineItemCreativeAssociationService.getLineItemCreativeAssociationsByStatement``
-      answers the associations the network created, read at call time.
+    * Order and line-item action counts reflect matched held objects. Approval/pause/resume
+      behavior is grounded in the paired selected-version cases; unsupported actions fail explicitly.
+    * ``price_priority_refusals`` is an explicit finite network profile, not a global
+      priority range or permission rule. Its requested PRICE_PRIORITY values refuse on
+      create/update as observed; an empty profile imposes no such restriction.
+    * ``refuse_duplicate_orders`` opts into the selected-version b9a59d93 singleton
+      observation for a repeated (name, advertiserId). It raises the WSDL-valid
+      reasonless UniqueError, preserving errorString/fieldPath/trigger. The default
+      is off; this does not assert uniqueness across advertisers or within a batch.
+    * Creates retain deep snapshots; ordinary entities have numeric IDs, while associations
+      are keyed by (lineItemId, creativeId), with ACTIVE as their observed initial status.
+      ``client.refused_line_items`` explicitly injects validated association faults.
+    * Creative updates validate the whole batch before writing and preserve immutable
+      size, with the selected-version case's typed refusal on a size change. Modification
+      stamps use an ordinal fixture clock: its +1s step is test determinism, not a vendor
+      timing law. Explicit update faults are validated before use.
+    * Association actions and reads use the same case-backed PQL subset as other held
+      objects: AND of equality/IN/LIKE predicates, bind variables, ordering and pages.
+      Unrecognized predicates fail explicitly. Reads return deep snapshots.
 
     Ceilings:
 
-    * ``getLineItemsByStatement`` and ``getLineItemCreativeAssociationsByStatement`` answer
-      every line item and every association the network holds; they do not evaluate PQL.
     * A test must not drive the adapter's background approval path
       (``google_ad_manager.py`` starts it when the in-request approval fails): its daemon
       thread polls for minutes and can construct a client after the test has released the
@@ -250,60 +363,170 @@ def stub_gam_client(
     ids = itertools.count(9000001)
     created: dict[tuple[str, str], list[SoapObject]] = {}
     client = MagicMock()
-    client.line_items = list(line_items)
+    client.line_items = deepcopy(list(line_items))
+    client.orders = []
     client.refused_line_items = {}
     client.creative_update_fault = None
 
+    def _validate_line_priorities(objects: Sequence[Mapping[str, object]]) -> None:
+        for index, obj in enumerate(objects):
+            if obj.get("lineItemType") == "PRICE_PRIORITY" and obj.get("priority") in price_priority_refusals:
+                raise gam_fault(
+                    "LineItemError.INVALID_PRIORITY_FOR_LINE_ITEM_TYPE",
+                    service="LineItemService",
+                    field_path=f"lineItem[{index}].priority",
+                )
+
     def _creates(service: str, method: str) -> Callable[..., list[SoapObject]]:
         def _answer(objects: list[Any], *_args: Any, **_kwargs: Any) -> list[SoapObject]:
-            answered = [SoapObject(obj, id=next(ids)) for obj in objects]
+            if service == "OrderService" and refuse_duplicate_orders:
+                if len(objects) != 1:
+                    raise NotImplementedError("the observed duplicate-order profile covers singleton creates only")
+                obj = objects[0]
+                if any(
+                    str(item.get("name")) == str(obj.get("name"))
+                    and str(item.get("advertiserId")) == str(obj.get("advertiserId"))
+                    for item in _held_orders()
+                ):
+                    raise validated_order_name_conflict(field_path="[0].name", trigger=str(obj["name"]))
+            if service == "LineItemService":
+                _validate_line_priorities(objects)
+            for index, obj in enumerate(objects):
+                if service == "LineItemService":
+                    for slot in obj.get("creativePlaceholders", []):
+                        has_template = slot.get("creativeTemplateId") is not None
+                        if has_template and slot.get("creativeSizeType") in (None, "PIXEL"):
+                            size = slot["size"]
+                            raise validated_fault(
+                                service,
+                                "LineItemError.CANNOT_HAVE_CREATIVE_TEMPLATE",
+                                field_path=f"lineItem[{index}].creativePlaceholders",
+                                trigger=f"({slot.get('expectedCreativeCount', 1)}){size['width']}x{size['height']}",
+                            )
+                if service == "CreativeService" and obj.get("xsi_type") == "ImageRedirectCreative":
+                    if obj.get("destinationUrlType") == "NONE":
+                        raise gam_fault(
+                            "CreativeError.DESTINATION_URL_TYPE_NOT_SUPPORTED",
+                            service=service,
+                            field_path=f"[{index}].destinationUrlType",
+                        )
+                    if not obj.get("destinationUrl"):
+                        raise gam_fault(
+                            "RequiredError.REQUIRED", service=service, field_path=f"[{index}].destinationUrl"
+                        )
+                    # Finite v202608 observations, not a purported DNS/URL validation algorithm.
+                    if obj["destinationUrl"] in {
+                        "https://example.com/",
+                        "https://www.example.com/",
+                        "https://example.org/",
+                        "https://click.example.com/redirect?id=42",
+                        "https://landing.test/",
+                    }:
+                        raise gam_fault(
+                            "InvalidUrlError.INVALID_FORMAT", service=service, field_path=f"[{index}].destinationUrl"
+                        )
+            answered = []
+            for obj in objects:
+                answer = SoapObject(deepcopy(obj))
+                if service == "LineItemCreativeAssociationService":
+                    answer.setdefault("status", "ACTIVE")
+                else:
+                    answer["id"] = next(ids)
+                if service in ("OrderService", "LineItemService"):
+                    answer.setdefault("status", "DRAFT")
+                if service == "CustomTargetingService":
+                    answer.setdefault("status", "ACTIVE")
+                if service == "LineItemService":
+                    if answer.get("lineItemType") == "PRICE_PRIORITY" and any(
+                        str(order["id"]) == str(answer.get("orderId")) and order.get("status") == "APPROVED"
+                        for order in _held_orders()
+                    ):
+                        # Actual 0037 PRICE_PRIORITY control under APPROVED returns INACTIVE.
+                        answer["status"] = "INACTIVE"
+                    answer.setdefault("priority", 12)
+                    goal = answer.get("primaryGoal")
+                    if goal and goal.get("goalType") == "NONE":
+                        goal["units"] = -1
+                        goal.setdefault("unitType", "IMPRESSIONS")
+                answered.append(answer)
             created.setdefault((service, method), []).extend(answered)
-            return answered
+            return deepcopy(answered)
 
         return _answer
+
+    def _held_orders() -> list[SoapObject]:
+        return [*client.orders, *created.get(("OrderService", "createOrders"), [])]
 
     def _held_line_items() -> list[SoapObject]:
         return [*client.line_items, *created.get(("LineItemService", "createLineItems"), [])]
 
     def _update_line_items(objects: list[Any], *_args: Any, **_kwargs: Any) -> list[SoapObject]:
+        _validate_line_priorities(objects)
         return _update_held(_held_line_items(), objects, readonly=("status",))
 
     def _order_action(action: Mapping[str, Any], statement: Mapping[str, Any], *_a: Any, **_k: Any) -> SoapObject:
-        if action["xsi_type"] in ("ApproveOrders", "ApproveAndOverbookOrders"):
-            bound = _bound(statement)
-            for order in created.get(("OrderService", "createOrders"), []):
-                if str(order["id"]) == bound.get("orderId"):
-                    order["status"] = "APPROVED"
-        return SoapObject(numChanges=1)
+        held = _matching(_held_orders(), statement, fields=_PQL_FIELDS["order"])
+        statuses = {"ApproveOrders": "APPROVED", "ApproveAndOverbookOrders": "APPROVED", "ArchiveOrders": None}
+        status = statuses.get(action["xsi_type"])
+        if action["xsi_type"] not in statuses:
+            raise NotImplementedError(f"unmodeled GAM order action {action['xsi_type']}")
+        for order in held:
+            if status is None:
+                order["isArchived"] = True
+            else:
+                order["status"] = status
+                for item in _held_line_items():
+                    if str(item.get("orderId")) == str(order["id"]) and item.get("status") == "DRAFT":
+                        item["status"] = "INACTIVE"
+        return SoapObject(numChanges=len(held))
 
-    def _read_back(line_item: SoapObject) -> SoapObject:
-        """A created line item as GAM answers for it: its placeholders in another order than written.
-
-        One observed sample, not a known GAM sort rule: R9's e2e run 025d613f wrote a line item's
-        placeholders [300x600, 728x90] and read its association back [728x90, 300x600]. Reversed
-        here, so nothing graded may depend on which order comes back.
-        """
-        placeholders = line_item.get("creativePlaceholders")
-        if not placeholders:
-            return SoapObject(line_item)
-        return SoapObject(line_item, creativePlaceholders=list(reversed(placeholders)))
+    def _line_item_action(action: Mapping[str, object], statement: Mapping[str, object]) -> SoapObject:
+        held = _matching(_held_line_items(), statement, fields=_PQL_FIELDS["line"])
+        operation = action["xsi_type"]
+        assert isinstance(operation, str)
+        orders = {str(order["id"]): order for order in _held_orders()}
+        for item in held:
+            if operation in ("PauseLineItems", "ResumeLineItems"):
+                order = orders.get(str(item.get("orderId")))
+                if order is None or order.get("status") != "APPROVED":
+                    raise gam_fault("LineItemOperationError.NOT_APPLICABLE", service="LineItemService", field_path="id")
+                associations = created.get(
+                    ("LineItemCreativeAssociationService", "createLineItemCreativeAssociations"), []
+                )
+                if operation == "ResumeLineItems" and not any(
+                    str(a["lineItemId"]) == str(item["id"]) and a.get("status") == "ACTIVE" for a in associations
+                ):
+                    raise gam_fault(
+                        "LineItemOperationError.HAS_NO_ACTIVE_CREATIVES", service="LineItemService", field_path="id"
+                    )
+        statuses = {"PauseLineItems": "PAUSED", "ResumeLineItems": "READY", "ArchiveLineItems": "PAUSED"}
+        if operation not in statuses:
+            raise NotImplementedError(f"unmodeled GAM line-item action {operation}")
+        for item in held:
+            item["status"] = statuses[operation]
+            if operation == "ArchiveLineItems":
+                item["isArchived"] = True
+        return SoapObject(numChanges=len(held))
 
     services: dict[str, MagicMock] = {
         "LineItemService": MagicMock(
             getLineItemsByStatement=MagicMock(
-                side_effect=lambda *_args: SoapObject(
-                    results=[
-                        *(SoapObject(item) for item in client.line_items),
-                        *(_read_back(item) for item in created.get(("LineItemService", "createLineItems"), [])),
-                    ]
-                )
+                side_effect=lambda statement: _page(_held_line_items(), statement, fields=_PQL_FIELDS["line"])
             ),
+            performLineItemAction=MagicMock(side_effect=_line_item_action),
             updateLineItems=MagicMock(side_effect=_update_line_items),
         ),
-        "OrderService": MagicMock(performOrderAction=MagicMock(side_effect=_order_action)),
+        "OrderService": MagicMock(
+            performOrderAction=MagicMock(side_effect=_order_action),
+            getOrdersByStatement=MagicMock(
+                side_effect=lambda statement: _page(_held_orders(), statement, fields=_PQL_FIELDS["order"])
+            ),
+        ),
         "NetworkService": MagicMock(
             getCurrentNetwork=MagicMock(
-                return_value=SoapObject(timeZone=network_time_zone),
+                return_value=SoapObject(
+                    timeZone=network_time_zone, currencyCode="USD", networkCode=STAND_IN_NETWORK_CODE
+                ),
                 side_effect=None if network_fault is None else gam_fault(network_fault),
             ),
             getAllNetworks=MagicMock(return_value=list(all_networks)),
@@ -313,67 +536,145 @@ def stub_gam_client(
                 return_value=xsd.ComplexType(
                     xsd.Sequence([xsd.Element("id", xsd.Long()), xsd.Element("name", xsd.String())])
                 )(id=int(current_user_id), name="Stand-in trafficker"),
-                side_effect=None if current_user_fault is None else gam_fault(current_user_fault),
+                side_effect=None
+                if current_user_fault is None
+                else gam_fault(current_user_fault, service="UserService"),
             )
         ),
-        "CustomTargetingService": MagicMock(
-            getCustomTargetingValuesByStatement=MagicMock(
-                side_effect=_custom_targeting_values(custom_targeting_values or {})
-            ),
-            createCustomTargetingValues=MagicMock(
-                side_effect=RuntimeError("the GAM stand-in creates no custom targeting values")
-            ),
-        ),
+        "CustomTargetingService": MagicMock(),
     }
     for service, method in GAM_CREATE_METHODS:
         setattr(services.setdefault(service, MagicMock()), method, MagicMock(side_effect=_creates(service, method)))
+
+    custom = "CustomTargetingService"
+    seeded_values = [
+        SoapObject(id=value_id, customTargetingKeyId=key_id, name=name)
+        for (key_id, name), value_id in (custom_targeting_values or {}).items()
+    ]
+
+    def custom_read(method: str, statement: Mapping[str, object]) -> SoapObject:
+        query = str(statement.get("query") or "")
+        if "\\'" in query:
+            # Actual production literal failed on selectedv202608 (0a6422aa).
+            raise gam_fault("PublisherQueryLanguageSyntaxError.UNPARSABLE", service=custom)
+        held = created.get((custom, method), [])
+        if method == "createCustomTargetingValues":
+            held = [*seeded_values, *held]
+        return _page(held, statement, fields=_PQL_FIELDS[method])
+
+    def custom_action(
+        method: str, expected_action: str, action: Mapping[str, object], statement: Mapping[str, object]
+    ) -> SoapObject:
+        if action["xsi_type"] != expected_action:
+            raise NotImplementedError(f"unmodeled custom-targeting action {action['xsi_type']}")
+        held = _matching(created.get((custom, method), []), statement, fields=_PQL_FIELDS[method])
+        for item in held:
+            item["status"] = "INACTIVE"
+        return SoapObject(numChanges=len(held))
+
+    for subject in ("Keys", "Values"):
+        create = "createCustomTargeting" + subject
+        setattr(services[custom], create, MagicMock(side_effect=_creates(custom, create)))
+        # Bind the loop value, never a later iteration's method name.
+        setattr(
+            services[custom],
+            "getCustomTargeting" + subject + "ByStatement",
+            MagicMock(side_effect=lambda statement, method=create: custom_read(method, statement)),
+        )
+        setattr(
+            services[custom],
+            "performCustomTargeting" + ("Key" if subject == "Keys" else "Value") + "Action",
+            MagicMock(
+                side_effect=lambda action, statement, method=create, kind="DeleteCustomTargeting" + subject: (
+                    custom_action(method, kind, action, statement)
+                )
+            ),
+        )
 
     updates = itertools.count(1)
     first_update = datetime.now(UTC)
 
     def _update_creatives(objects: list[Any], *_args: Any, **_kwargs: Any) -> list[SoapObject]:
         if client.creative_update_fault is not None:
-            raise gam_fault(client.creative_update_fault)
+            raise gam_fault(client.creative_update_fault, service="CreativeService")
         stamp = format_datetime_for_gam(first_update + timedelta(seconds=next(updates)), network_time_zone)
         return _update_held(
             created.setdefault(("CreativeService", "createCreatives"), []),
             [{**obj, "lastModifiedDateTime": stamp} for obj in objects],
+            immutable=("size",),
+            service="CreativeService",
         )
 
     services["CreativeService"].updateCreatives = MagicMock(side_effect=_update_creatives)
+    services["CreativeService"].getCreativesByStatement = MagicMock(
+        side_effect=lambda statement: _page(
+            created.get(("CreativeService", "createCreatives"), []), statement, fields=_PQL_FIELDS["creative"]
+        )
+    )
     lica = "LineItemCreativeAssociationService"
     _associate = _creates(lica, "createLineItemCreativeAssociations")
 
     def _associate_unless_refused(objects: list[Any], *args: Any, **kwargs: Any) -> list[SoapObject]:
-        for obj in objects:
+        keys = ("lineItemId", "creativeId")
+        held = {_entity_key(item, keys) for item in created.get((lica, "createLineItemCreativeAssociations"), [])}
+        sent: set[tuple[str, ...]] = set()
+        for index, obj in enumerate(objects):
             reason = client.refused_line_items.get(str(obj["lineItemId"]))
             if reason is not None:
-                raise gam_fault(reason)
+                raise gam_fault(reason, service=lica)
+            key = _entity_key(obj, keys)
+            if key in held:
+                raise gam_fault("CommonError.ALREADY_EXISTS", service=lica, field_path=f"[{index}].creativeId")
+            if key in sent:
+                raise NotImplementedError("no observed rule for duplicate pairs within one create batch")
+            sent.add(key)
         return _associate(objects, *args, **kwargs)
 
     services[lica].createLineItemCreativeAssociations = MagicMock(side_effect=_associate_unless_refused)
 
+    def _update_associations(objects: list[Mapping[str, object]]) -> list[SoapObject]:
+        return _update_held(
+            created.get((lica, "createLineItemCreativeAssociations"), []),
+            objects,
+            readonly=("status", "stats"),
+            service=lica,
+            key_fields=("lineItemId", "creativeId"),
+        )
+
+    services[lica].updateLineItemCreativeAssociations = MagicMock(side_effect=_update_associations)
+
     _serving = {"ActivateLineItemCreativeAssociations": "ACTIVE", "DeactivateLineItemCreativeAssociations": "INACTIVE"}
 
     def _association_action(action: Mapping[str, Any], statement: Mapping[str, Any], *_a: Any, **_k: Any) -> SoapObject:
-        creative_id = _bound(statement)["creativeId"]
-        held = [
-            a
-            for a in created.get((lica, "createLineItemCreativeAssociations"), [])
-            if str(a["creativeId"]) == creative_id
-        ]
+        if action["xsi_type"] not in _serving:
+            raise NotImplementedError(f"unmodeled GAM association action {action['xsi_type']}")
+        held = _matching(
+            created.get((lica, "createLineItemCreativeAssociations"), []), statement, fields=_PQL_FIELDS["association"]
+        )
         for association in held:
             association["status"] = _serving[action["xsi_type"]]
         return SoapObject(numChanges=len(held))
 
     services[lica].performLineItemCreativeAssociationAction = MagicMock(side_effect=_association_action)
     services[lica].getLineItemCreativeAssociationsByStatement = MagicMock(
-        side_effect=lambda *_args: SoapObject(
-            results=list(created.get((lica, "createLineItemCreativeAssociations"), []))
+        side_effect=lambda statement: _page(
+            created.get((lica, "createLineItemCreativeAssociations"), []), statement, fields=_PQL_FIELDS["association"]
         )
     )
 
-    client.GetService.side_effect = lambda name, *_args, **_kwargs: services.setdefault(name, MagicMock())
+    services["ReportService"] = MagicMock()
+    services = {name: validated_service(name, mock) for name, mock in services.items()}
+
+    def get_service(name: str, version: str = selected_version(), server: str | None = None) -> MagicMock:
+        if version != selected_version():
+            raise ValueError(f"GAM version {version} differs from selected version {selected_version()}")
+        if name not in MODELED_OPERATIONS:
+            raise NotImplementedError(f"GAM stand-in does not support service {name}")
+        if server not in (None, ad_manager.DEFAULT_ENDPOINT):
+            raise NotImplementedError(f"GAM stand-in does not support server {server}")
+        return services[name]
+
+    client.GetService.side_effect = get_service
     client.created_objects = created
     return client
 
@@ -393,6 +694,7 @@ def stub_gam_client_manager(
     client_manager = MagicMock()
     client_manager.get_client.return_value = client
     client_manager.get_service.side_effect = client.GetService
+    client_manager.get_statement_builder.side_effect = ad_manager.StatementBuilder
     return client_manager
 
 
@@ -464,9 +766,29 @@ def serve_gam_report(
     whatever dimensions, dates and filter the seller sent.
     """
     report_service = client.GetService("ReportService")
-    report_service.runReportJob.return_value = SoapObject(id=8000001)
-    report_service.getReportJobStatus.return_value = job_status
-    report_service.getReportDownloadURL.return_value = download_url
+    jobs: dict[str, SoapObject] = {}
+    job_ids = itertools.count(8000001)
+
+    def run(job: dict[str, object]) -> SoapObject:
+        response = SoapObject(id=next(job_ids), reportQuery=deepcopy(job["reportQuery"]))
+        jobs[str(response["id"])] = response
+        return deepcopy(response)
+
+    def status(job_id: object) -> str:
+        if str(job_id) not in jobs:
+            raise NotImplementedError("report job has no configured stand-in answer")
+        return job_status
+
+    def download(job_id: object, export_format: str) -> str:
+        status(job_id)
+        if export_format != "CSV_DUMP":
+            raise NotImplementedError(f"stand-in report body is CSV_DUMP, not {export_format}")
+        return download_url
+
+    report_service.runReportJob.side_effect = run
+    report_service.getReportJobStatus.side_effect = status
+    report_service.getReportDownloadURL.side_effect = download
+    client.report_jobs = jobs
     return OutboundResult(
         http_status=200, headers={}, content=gam_report_csv_dump(rows), attempts=1, duration_seconds=0.0
     )
@@ -482,7 +804,7 @@ def build_gam_adapter(
     """The real GAM adapter, built over ``client_manager`` in place of the GAM client.
 
     By default the principal is mapped to GAM advertiser 123 and the config names network
-    123456 and trafficker ``trafficker_123``; a test passes only what it needs to differ.
+    123456 and numeric trafficker ``123``; a test passes only what it needs to differ.
     The advertiser is the principal's ``google_ad_manager`` mapping, as production reads it.
     """
     principal = principal or Principal(
@@ -493,7 +815,7 @@ def build_gam_adapter(
     config = config or {
         "network_code": "123456",
         "service_account_key_file": "/path/to/key.json",
-        "trafficker_id": "trafficker_123",
+        "trafficker_id": "123",
     }
     with patch("src.adapters.google_ad_manager.GAMClientManager", return_value=client_manager):
         return GoogleAdManager(

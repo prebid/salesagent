@@ -113,6 +113,42 @@ def scenario_named(objects: Sequence[Any], scenario_ids: Mapping[str, str | int]
     return [{**renamed(_plain(obj)), "xsi_type": obj._xsd_type.name} for obj in objects]
 
 
+def line_item_payload(
+    *,
+    name: str,
+    order_id: str | int,
+    ad_unit_id: str,
+    currency: str,
+    time_zone: str,
+    end: datetime,
+    width: int = 300,
+    height: int = 250,
+) -> dict[str, object]:
+    """The valid booked line-item control, shared by setup and paired vendor cases."""
+    return {
+        "name": name,
+        "orderId": order_id,
+        "targeting": {
+            "inventoryTargeting": {"targetedAdUnits": [{"adUnitId": ad_unit_id, "includeDescendants": True}]}
+        },
+        "creativePlaceholders": [{"size": {"width": width, "height": height, "isAspectRatio": False}}],
+        "lineItemType": "PRICE_PRIORITY",
+        "priority": 12,
+        "costType": "CPM",
+        "costPerUnit": {"currencyCode": currency, "microAmount": 1_000_000},
+        "primaryGoal": {"goalType": "NONE"},
+        "creativeRotationType": "EVEN",
+        "startDateTimeType": "IMMEDIATELY",
+        "endDateTime": {
+            "date": {"year": end.year, "month": end.month, "day": end.day},
+            "hour": 23,
+            "minute": 59,
+            "second": 0,
+            "timeZoneId": time_zone,
+        },
+    }
+
+
 class ConfiguredGamNetwork:
     """The configured GAM network the suite books against, for one scenario: its client, its name prefix, its ids."""
 
@@ -245,30 +281,16 @@ class ConfiguredGamNetwork:
         end = datetime.now(ZoneInfo(self._time_zone)) + timedelta(days=30)
         created = self._service("LineItemService").createLineItems(
             [
-                {
-                    "name": f"{self.prefix} booked {line_item_id}",
-                    "orderId": order["id"],
-                    "targeting": {
-                        "inventoryTargeting": {
-                            "targetedAdUnits": [{"adUnitId": self.network.ad_unit_ids[0], "includeDescendants": True}]
-                        }
-                    },
-                    "creativePlaceholders": [{"size": {"width": width, "height": height, "isAspectRatio": False}}],
-                    "lineItemType": "PRICE_PRIORITY",
-                    "priority": 12,
-                    "costType": "CPM",
-                    "costPerUnit": {"currencyCode": self._currency, "microAmount": 1_000_000},
-                    "primaryGoal": {"goalType": "NONE"},
-                    "creativeRotationType": "EVEN",
-                    "startDateTimeType": "IMMEDIATELY",
-                    "endDateTime": {
-                        "date": {"year": end.year, "month": end.month, "day": end.day},
-                        "hour": 23,
-                        "minute": 59,
-                        "second": 0,
-                        "timeZoneId": self._time_zone,
-                    },
-                }
+                line_item_payload(
+                    name=f"{self.prefix} booked {line_item_id}",
+                    order_id=order["id"],
+                    ad_unit_id=self.network.ad_unit_ids[0],
+                    currency=self._currency,
+                    time_zone=self._time_zone,
+                    end=end,
+                    width=width,
+                    height=height,
+                )
                 for line_item_id, (width, height) in line_items
             ]
         )

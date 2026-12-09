@@ -117,6 +117,11 @@ def _locations(location_ids: dict[str, str], codes: set[str]) -> list[dict[str, 
     return [{"id": location_ids[code]} for code in sorted(codes)]
 
 
+def placement_targeting(placement_ids: list[str]) -> dict[str, list[int]]:
+    """The selected GAM InventoryTargeting field: targetedPlacementIds is xsd:long[]."""
+    return {"targetedPlacementIds": [int(placement_id) for placement_id in placement_ids]}
+
+
 class GAMTargetingManager:
     """Manages targeting operations for Google Ad Manager."""
 
@@ -355,12 +360,18 @@ class GAMTargetingManager:
             raise AdCPConfigurationError()
 
         try:
+            from googleads import ad_manager
+
             custom_targeting_service = self.gam_client.GetService("CustomTargetingService")
 
             # First, try to find existing value
-            # SECURITY: Escape single quotes to prevent SQL-style injection in SOAP query
-            escaped_value_name = value_name.replace("'", "\\'")
-            statement = {"query": f"WHERE customTargetingKeyId = {key_id} AND name = '{escaped_value_name}'"}
+            statement = (
+                ad_manager.StatementBuilder()
+                .Where("customTargetingKeyId = :keyId AND name = :name")
+                .WithBindVariable("keyId", int(key_id))
+                .WithBindVariable("name", value_name)
+                .ToStatement()
+            )
             response = custom_targeting_service.getCustomTargetingValuesByStatement(statement)
 
             if hasattr(response, "results") and response.results:
@@ -725,7 +736,7 @@ class GAMTargetingManager:
         Returns:
             Updated targeting configuration with inventory targeting
         """
-        inventory_targeting = {}
+        inventory_targeting: dict[str, list[int] | list[dict[str, object]]] = {}
 
         if targeted_ad_unit_ids:
             inventory_targeting["targetedAdUnits"] = [
@@ -734,9 +745,7 @@ class GAMTargetingManager:
             ]
 
         if targeted_placement_ids:
-            inventory_targeting["targetedPlacements"] = [
-                {"placementId": placement_id} for placement_id in targeted_placement_ids
-            ]
+            inventory_targeting.update(placement_targeting(targeted_placement_ids))
 
         if inventory_targeting:
             targeting["inventoryTargeting"] = inventory_targeting

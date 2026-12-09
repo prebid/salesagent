@@ -38,7 +38,7 @@ class TestGAMValidationIntegration:
         tagged with ``concept_source`` so it stays distinguishable from a future
         buyer-supplied concept.
         """
-        adapter = _build_adapter(line_items=[_line_item("test_package", sizes=((970, 250),))])
+        adapter = _build_adapter(line_items=[_line_item("test_package", sizes=((970, 250),), order_id="789")])
 
         result = adapter.add_creative_assets("789", [gam_tag_asset("cr-concept", size=(970, 250))], datetime.now())
 
@@ -51,7 +51,7 @@ class TestGAMValidationIntegration:
 
     def test_failed_creative_carries_no_concept_enrichment(self):
         """A creative GAM is not handed (its size fits no placeholder) is never pushed, so it gets no concept (#1506)."""
-        adapter = _build_adapter(line_items=[_line_item("test_package", sizes=((728, 90),))])
+        adapter = _build_adapter(line_items=[_line_item("test_package", sizes=((728, 90),), order_id="789")])
 
         result = adapter.add_creative_assets("789", [gam_tag_asset("cr-misfit", size=(970, 250))], datetime.now())
 
