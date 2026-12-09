@@ -13,16 +13,6 @@ The example files are in [`deploy/vm/`](../../deploy/vm/):
 | `make-env.sh` | Writes `.env` once, generating every secret |
 | `backup.sh` | Dumps the database into `backups/` |
 
-> **Fixes this guide needs until they merge.** Build the image from a ref that includes them (step 4):
->
-> - #2310: nginx starts as the image's non-root user, and the cron job runs the right script. Without it
->   nothing answers on port 8000 while the container reports healthy.
-> - #2313: `GET /tls/ask`, mounted when `TLS_ASK_ENABLED=true`. Without it Caddy issues no certificate.
-> - #2315: a creative agent configured by its base URL answers in under a second instead of
->   hanging or retrying.
-> - #2305: pins the reference creative agent to AdCP v3.1.25.
-> - #2311 fixes the sample format ids.
-
 ## Contents
 
 - [Topology](#topology)
@@ -112,13 +102,13 @@ Log out and back in so the `docker` group applies, then check: `docker compose v
 
 ## Step 4: Build the image
 
-Build from source, and pin the commit you deploy. `ghcr.io/prebid/salesagent:latest` lags `main`
-and does not include the fixes listed at the top.
+Build from source, and pin the commit you deploy. Use a release tag, or `main` for unreleased
+changes. `ghcr.io/prebid/salesagent:latest` can lag `main`.
 
 ```bash
 cd /opt/salesagent
 REPO=https://github.com/prebid/salesagent.git
-REF=main                                    # a release tag, or a branch carrying the fixes above
+REF=main                                    # or a release tag, for example v3.1.0
 git clone "$REPO" src
 git -C src checkout "$REF"
 T=$(git -C src rev-parse --short=12 HEAD)
@@ -129,7 +119,7 @@ docker tag "salesagent:$T" salesagent:current
 Compose runs `salesagent:current`. Keeping the commit-named tag is what makes a rollback one
 `docker tag` (see [Upgrades and rollback](#upgrades-and-rollback)).
 
-Once a release includes the fixes, you can pull it instead:
+To skip the build, pull a release image instead:
 `docker pull ghcr.io/prebid/salesagent:<version> && docker tag ghcr.io/prebid/salesagent:<version> salesagent:current`.
 You still need the clone for the example files and the creative agent script.
 
@@ -419,12 +409,12 @@ schema in a way the old version cannot read; check `docker compose logs app` fir
 | Symptom | Cause and fix |
 |---|---|
 | TLS handshake fails (`tlsv1 alert internal error`) for a host | Caddy asked `/tls/ask` and got 403: the host is not an active tenant's host. The refusal is in the app's log, not Caddy's: `docker compose logs app \| grep tls/ask`. Ask it yourself: `docker compose exec app curl -s -o /dev/null -w '%{http_code}\n' 'http://localhost:8000/tls/ask?domain=<host>'` must print 200. A 404 for every host means the route is not mounted: the `app` service is missing `TLS_ASK_ENABLED=true` (`docker compose exec app printenv TLS_ASK_ENABLED`). If it prints 200 and the handshake still fails, the host's DNS does not point at the VM yet, so Let's Encrypt cannot validate it (`docker compose logs caddy`). |
-| `app` is healthy but every request returns 502 | The image's nginx did not start. You built an image without #2310; rebuild from a ref that has it. |
+| `app` is healthy but every request returns 502 | The image's nginx did not start. Images built from commits before v3.0.0 start nginx as the wrong user; rebuild from a release or current `main`. |
 | `list_creative_formats` returns no formats | The app cannot read the creative agent's catalog. With `CREATIVE_AGENT_URL` unset it asks the public agent, and the response's `errors` name the cause: `AGENT_UNREACHABLE` when the agent did not answer, `AGENT_FORMATS_DISCARDED` when its formats do not validate against the pinned AdCP version. Run the reference agent (step 6). With it set, check `curl https://<apex>/api/creative-agent/health` from the VM, which also proves the VM reaches its own public address. |
 | Admin login fails at the provider or after it redirects back | The redirect URI registered with the provider differs from `GOOGLE_OAUTH_REDIRECT_URI` in `.env`, or the ID token has no `email`. |
 | A request answers `TENANT_UNDEFINED` (HTTP 421, "No seller is served at the address this request named") | The request's `Host` is not a tenant's host, and the request sends no `x-adcp-tenant` header that names a tenant. A signed request is routed by its `Host` alone, whatever the header says. Check the tenant's **Custom Domain** in the Admin UI. |
 | A publisher authorizes nothing although its file names the tenant | Open the publisher under **Inventory → Publishers**: its last fetch status says whether the file was not found, unreachable or invalid. A file is fetched at `https://<publisher>/.well-known/adagents.json`, and its entry `url` must name the tenant's agent URL. Fix the file, then **Sync All**. |
-| Seeded sample products show formats no buyer can build | Fixed by #2311 (the seed scripts used format ids the creative agent does not publish). |
+| Seeded sample products show formats no buyer can build | The sample data was seeded by a version before v3.0.0, whose seed scripts used format ids the creative agent does not publish. Edit the products' formats in the Admin UI, or start from a fresh database. |
 
 See also the [environment variables reference](environment-variables.md), the
 [multi-tenant guide](multi-tenant.md) and the [signing key runbook](../operations/signing-key-runbook.md).
