@@ -6,8 +6,8 @@ flow and comes back with the state it was issued" is written once. Since #2205 t
 callback denies anything else before it exchanges the code, so every test that
 wants to reach the exchange has to arrive this way.
 
-``log_in`` sets only ``session["user"]``, with none of the super-admin keys. A request
-that passes did so on membership.
+The caller signs in with ``user_session`` (``tests/helpers/admin_session.py``): a member's
+session with none of the super-admin keys, so a request that passes did so on membership.
 """
 
 from __future__ import annotations
@@ -15,14 +15,8 @@ from __future__ import annotations
 from urllib.parse import parse_qs, urlsplit
 
 from tests.harness.admin_client import BROWSER_PAGE_HEADERS
-from tests.helpers.admin_session import tenant_user_session
 
 AUTH_CODE = "4/single-use-authorization-code"
-
-
-def log_in(client, user) -> None:
-    """Authenticate *client* as *user* with a plain member session."""
-    tenant_user_session(client, user.email)
 
 
 def authorize(client, tenant_id: str, *, script_root: str = ""):

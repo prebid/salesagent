@@ -4,15 +4,8 @@ import pytest
 
 from tests.harness._base import BareIntegrationEnv
 from tests.harness.admin_client import BROWSER_PAGE_HEADERS
-from tests.helpers.admin_session import admin_auth_session
-from tests.integration.gam_oauth_helpers import (
-    authorize,
-    callback,
-    log_in,
-    persisted,
-    point_google_token_url_at,
-    start_flow,
-)
+from tests.helpers.admin_session import admin_auth_session, user_session
+from tests.integration.gam_oauth_helpers import authorize, callback, persisted, point_google_token_url_at, start_flow
 from tests.integration.property_list_helpers import allow_local_origin
 
 BEFORE = ("Before", "before")
@@ -43,7 +36,7 @@ def prepare_gam_callback_as_admin(client, tenant, local_origin_tls, monkeypatch)
     user = UserFactory(tenant=tenant, role="admin")
     with client.session_transaction() as session:
         session.clear()
-    log_in(client, user)
+    user_session(client, user)
     allow_local_origin(monkeypatch)
     point_google_token_url_at(local_origin_tls, monkeypatch)
 
@@ -156,7 +149,7 @@ def test_member_cannot_save_another_tenant(admin_env):
     user = UserFactory(tenant=own_tenant, role="admin", email="member@example.com")
     with client.session_transaction() as session:
         session.clear()
-    log_in(client, user)
+    user_session(client, user)
     response = client.post(
         f"/tenant/{tenant.tenant_id}/update",
         data={"name": AFTER[0], "subdomain": AFTER[1]},
@@ -301,7 +294,7 @@ def start_tenant_sso(client, tenant, local_origin_tls, script_root: str, *, is_t
     with client.session_transaction() as session:
         session.clear()
     if is_test:
-        log_in(client, UserFactory(tenant=tenant, role="admin"))
+        user_session(client, UserFactory(tenant=tenant, role="admin"))
         started = client.post(f"/auth/oidc/test/{tenant.tenant_id}", environ_overrides={"SCRIPT_NAME": script_root})
     else:
         started = client.get(f"/auth/oidc/login/{tenant.tenant_id}", environ_overrides={"SCRIPT_NAME": script_root})

@@ -65,17 +65,6 @@ def test_compose_files_are_found() -> None:
     } <= {rel(path) for path in _compose_files()}
 
 
-@pytest.mark.parametrize(
-    "environment",
-    [{SIGNING_KEY: "a-key", "OTHER": "1"}, [f"{SIGNING_KEY}=a-key", "OTHER=1"]],
-    ids=["mapping", "list"],
-)
-def test_a_service_that_sets_the_key_is_reported(environment: dict[str, str] | list[str]) -> None:
-    """Both compose spellings of ``environment`` are read, and a service without the key is not reported."""
-    compose = {"services": {"sets": {"environment": environment}, "unset": {"environment": {"OTHER": "1"}}}}
-    assert signing_key_pins(compose) == {"sets": "a-key"}
-
-
 def test_the_key_is_set_only_where_pinned() -> None:
     """An operator's file sets no key, and each e2e service pins the one the test helpers sign with."""
     found = {

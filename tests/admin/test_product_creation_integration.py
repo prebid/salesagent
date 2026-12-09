@@ -12,7 +12,7 @@ from src.admin.app import create_app
 app = create_app()
 from src.core.database.database_session import get_db_session
 from src.core.database.models import PricingOption, Product, Tenant
-from tests.helpers.admin_session import tenant_user_session
+from tests.helpers.admin_session import user_session
 from tests.integration.conftest import (
     add_required_setup_data,
     create_test_product_with_pricing,
@@ -129,19 +129,7 @@ def test_add_product_json_encoding(client, test_tenant, integration_db):
         )
         session.add(user)
         session.commit()
-
-    # Mock the session to be a tenant admin
-    with client.session_transaction() as sess:
-        sess["authenticated"] = True
-        sess["user"] = {
-            "email": "test@example.com",
-            "is_super_admin": False,
-            "tenant_id": "test_product_tenant",
-            "role": "admin",
-        }
-        sess["email"] = "test@example.com"
-        sess["tenant_id"] = "test_product_tenant"
-        sess["role"] = "tenant_admin"
+        user_session(client, user)
 
     # Two countries, so the stored column has to be a JSON array of both.
     product_data = _valid_product_form(
@@ -202,21 +190,17 @@ def test_add_product_empty_json_fields(client, test_tenant, integration_db):
     from src.core.database.models import User
 
     with get_db_session() as session:
-        # Check if user already exists
-        existing = session.scalars(select(User).filter_by(email="test@example.com")).first()
-        if not existing:
-            user = User(
-                user_id=str(uuid.uuid4()),
-                email="test@example.com",
-                name="Test User",
-                tenant_id="test_product_tenant",
-                role="admin",
-                is_active=True,
-            )
-            session.add(user)
-            session.commit()
-
-    tenant_user_session(client, "test@example.com", tenant_id="test_product_tenant")
+        user = User(
+            user_id=str(uuid.uuid4()),
+            email="test@example.com",
+            name="Test User",
+            tenant_id="test_product_tenant",
+            role="admin",
+            is_active=True,
+        )
+        session.add(user)
+        session.commit()
+        user_session(client, user)
 
     # Product data with empty JSON fields (no formats or countries selected)
     # The required fields only: no countries and no other optional JSON field is submitted.
@@ -244,20 +228,8 @@ def test_add_product_empty_json_fields(client, test_tenant, integration_db):
 
 
 @pytest.mark.requires_db
-def test_add_product_postgresql_validation(client, test_tenant):
+def test_add_product_postgresql_validation(test_tenant):
     """Test that PostgreSQL validation constraints work correctly."""
-    with client.session_transaction() as sess:
-        sess["authenticated"] = True
-        sess["user"] = {
-            "email": "test@example.com",
-            "is_super_admin": False,
-            "tenant_id": "test_product_tenant",
-            "role": "admin",
-        }
-        sess["email"] = "test@example.com"
-        sess["tenant_id"] = "test_product_tenant"
-        sess["role"] = "tenant_admin"
-
     # Try to create a product with invalid JSON (double-encoded)
     # This simulates what would happen if we still had the bug
     with get_db_session() as session:
@@ -295,19 +267,17 @@ def test_list_products_json_parsing(client, test_tenant, integration_db):
     tenant_id = test_tenant.tenant_id
 
     with get_db_session() as session:
-        # Check if user already exists
-        existing = session.scalars(select(User).filter_by(email="test@example.com", tenant_id=tenant_id)).first()
-        if not existing:
-            user = User(
-                user_id=str(uuid.uuid4()),
-                email="test@example.com",
-                name="Test User",
-                tenant_id=tenant_id,
-                role="admin",
-                is_active=True,
-            )
-            session.add(user)
-            session.commit()
+        user = User(
+            user_id=str(uuid.uuid4()),
+            email="test@example.com",
+            name="Test User",
+            tenant_id=tenant_id,
+            role="admin",
+            is_active=True,
+        )
+        session.add(user)
+        session.commit()
+        user_session(client, user)
 
     # Create a product with JSON fields using new pricing model
     with get_db_session() as session:
@@ -329,8 +299,6 @@ def test_list_products_json_parsing(client, test_tenant, integration_db):
             targeting_template={"geo_countries": ["US", "CA"]},
         )
         session.commit()
-
-    tenant_user_session(client, "test@example.com", tenant_id=tenant_id)
 
     # Get products list using consistent tenant_id
     response = client.get(f"/tenant/{tenant_id}/products/")
