@@ -58,6 +58,20 @@ def seeded(integration_db):
         yield env
 
 
+def test_create_context_releases_its_connection_between_requests(seeded):
+    from src.core.context_manager import ContextManager
+    from src.core.database.models import Context
+
+    manager = ContextManager()
+    history = [{"role": "user", "content": "First request"}]
+    created = manager.create_context(_TENANT_ID, _PRINCIPAL_ID, initial_conversation=history)
+
+    assert not manager.session.in_transaction(), "Creating a context left a database transaction open"
+    stored = seeded.get_one(Context, context_id=created.context_id)
+    assert (stored.principal_id, stored.conversation_history) == (_PRINCIPAL_ID, history)
+    assert created.last_activity_at == stored.last_activity_at
+
+
 class TestConversationHistoryConcurrentAppend:
     def test_rival_message_survives_concurrent_append(self, seeded):
         from src.core.context_manager import ContextManager

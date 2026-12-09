@@ -224,9 +224,8 @@ def build_context(
 ) -> DBContext:
     """Construct a :class:`Context` row and add it to ``session``.
 
-    The single construction site for a context row. Does NOT commit — the
-    caller (a repository delegate, or ``ContextManager`` which keeps its own
-    commit/refresh/expunge behaviour) owns the transaction boundary.
+    Both standalone context creation and the workflow unit of work use this
+    constructor. The caller owns the transaction.
 
     issue: #2002
     """

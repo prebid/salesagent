@@ -121,33 +121,14 @@ class ContextManager(DatabaseManager):
         Returns:
             The created Context object
         """
-        # Row construction lives in the repository layer so this manager and
-        # WorkflowRepository cannot drift apart (#2002). The
-        # commit/refresh/expunge behaviour below is unchanged for the callers
-        # that still hold a ContextManager.
-        context = build_context(
-            self.session,
+        context = standalone_workflow_operation(
+            build_context,
             tenant_id=tenant_id,
             principal_id=principal_id,
             initial_conversation=initial_conversation,
         )
-        context_id = context.context_id
-
-        try:
-            self.session.commit()
-            console.print(f"[green]Created context {context_id} for principal {principal_id}[/green]")
-            # Refresh to get any database-generated values
-            self.session.refresh(context)
-            # Detach from session
-            self.session.expunge(context)
-            return context
-        except Exception as e:
-            self.session.rollback()
-            console.print(f"[red]Failed to create context: {e}[/red]")
-            raise
-        finally:
-            # DatabaseManager handles session cleanup differently
-            pass
+        console.print(f"[green]Created context {context.context_id} for principal {principal_id}[/green]")
+        return context
 
     def get_context(self, context_id: str) -> Context | None:
         """Get a context by ID.
