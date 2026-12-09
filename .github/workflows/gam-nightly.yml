@@ -1,14 +1,29 @@
-name: GAM Nightly Regression
+name: GAM Regression
 
 # Live GAM API tests (@pytest.mark.requires_gam, ~20) run here — not in per-PR CI.
 # So do the GAM BDD scenarios on the in-network transports (gam-bdd-in-network).
 # Secrets are restricted to the gam-nightly environment on main; fork PRs never receive them.
 # Tracking: #1477 (D13, #1233).
+#
+# Weekly, and on every release: release-please.yml calls this workflow on the release commit
+# and publishes the image only when it passes. Each run books real orders, line items and
+# creatives on the suite network, and a GAM network counts archived objects against its
+# object limits, so the run is not daily.
+#
+# A release calls the suite once: on a re-run of the release workflow (run_attempt > 1) both
+# jobs skip and call nothing, so re-running a failed GAM job is a maintainer's override that
+# lets the image publish, and never books the suite on the network a second time.
 
 on:
   schedule:
-    - cron: '0 7 * * *'  # 07:00 UTC daily
+    - cron: '0 7 * * 1'  # 07:00 UTC Mondays
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release:
+        description: Called for a release; a re-run of the caller skips the suite.
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -26,7 +41,7 @@ env:
 jobs:
   gam-e2e:
     name: GAM E2E (requires_gam)
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && !(inputs.release && github.run_attempt > 1)
     environment: gam-nightly
     runs-on: ubuntu-latest
     permissions:
@@ -66,7 +81,7 @@ jobs:
           GAM_SERVICE_ACCOUNT_JSON: ${{ secrets.GAM_SERVICE_ACCOUNT_JSON }}
         run: |
           set -euo pipefail
-          # With no GAM setting the preflight passes and the GAM tests xfail; the nightly exists to run them.
+          # With no GAM setting the preflight passes and the GAM tests xfail; this workflow exists to run them.
           if [ -z "${GAM_SERVICE_ACCOUNT_JSON}" ]; then
             echo "::error::GAM_SERVICE_ACCOUNT_JSON is not configured. Add it to the gam-nightly environment (Settings → Environments → gam-nightly → Environment secrets; restrict deployment branches to main)."
             exit 1
@@ -93,7 +108,7 @@ jobs:
     name: GAM BDD In-Network (e2e_rest, e2e_admin)
     # After gam-e2e, whatever its result, so the two jobs never book on the network at once.
     needs: gam-e2e
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && !(inputs.release && github.run_attempt > 1) }}
     environment: gam-nightly
     runs-on: ubuntu-latest
     permissions:
