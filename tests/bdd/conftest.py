@@ -73,6 +73,7 @@ pytest_plugins = [
     "tests.bdd.steps.generic.then_error",
     "tests.bdd.steps.generic.then_payload",
     "tests.bdd.steps.generic.then_schema",
+    "tests.bdd.steps.generic.then_media_buy_readback",
     "tests.bdd.steps.domain.uc004_delivery",
     "tests.bdd.steps.domain.uc002_create_media_buy",
     "tests.bdd.steps.domain.uc002_nfr",
@@ -108,6 +109,7 @@ pytest_plugins = [
     "tests.bdd.steps.domain.admin_tenant_scoping",
     "tests.bdd.steps.domain.admin_workflow_step_review",
     "tests.bdd.steps.domain.admin_inventory_profiles",
+    "tests.bdd.steps.domain.admin_media_buy_page",
     "tests.bdd.steps.domain.admin_signing_keys",
     "tests.bdd.steps.domain.uc_get_products_inventory",
     "tests.bdd.steps.domain.uc_get_products_pricing",
@@ -2379,7 +2381,7 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
         # (agent_url, id) pair identity of core/format-id.json @ 3.2.7; it passed on a2a, mcp
         # and rest and XPASSED on e2e_rest in innet_291026_2041, the route's exit condition.
 
-        # FIXME(#1291, #2098): E2E_REST — these Thens observe env.mock['post'],
+        # FIXME(#1712): E2E_REST — these Thens observe env.mock['post'],
         # the in-process local origin, or CircuitBreaker state, none of which is
         # visible through the Docker HTTP path (the local origin listens on the
         # RUNNER's loopback, not the container's, so a container-side delivery
@@ -5056,8 +5058,8 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             # updated (salesagent-mx7a8). catalogs is now applied: 3.2
             # media-buy/package-update.json defines it as "Replace the catalogs this
             # package promotes. Uses replacement semantics — the provided array replaces
-            # the current list", and update_media_buy writes that whole document through
-            # MediaBuyRepository.update_package_config, which the one affected_packages
+            # the current list", and update_media_buy writes that key through
+            # MediaBuyRepository.set_package_config_keys, which the one affected_packages
             # snapshot then reads back. Measured in one serial run over this module's
             # 63 immutable/replacement rows: 29 passed / 8 failed / 22 xfailed / 4 xpassed
             # -> 37 passed / 0 failed / 18 xfailed / 8 xpassed, the four new xpasses being
@@ -6553,6 +6555,11 @@ _UC003_INLINE_CREATIVES_READBACK_TAGS = frozenset(
         "T-UC-003-alt-creatives-inline",
         "T-UC-003-storyboard-creative-fate-after-cancellation",
         "T-UC-003-media-buy-name",
+        # #2647: they read the stored budgets, pause and revision back with get_media_buys.
+        "T-UC-003-local-atomic-two-package-budgets",
+        "T-UC-003-local-atomic-budget-and-campaign-pause",
+        "T-UC-003-local-atomic-refused-midway",
+        "T-UC-003-local-atomic-assignments-and-inline-creatives",
         "T-UC-003-media-buy-name-absent",
     }
 )

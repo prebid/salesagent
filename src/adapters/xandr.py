@@ -5,13 +5,20 @@ Implements the AdServerAdapter interface for Microsoft's Xandr platform.
 """
 
 import logging
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from dateutil import parser as dateutil_parser
 from pydantic import JsonValue
 
-from src.adapters.base import AdapterCreateRequest, AdapterCreateResult, AdapterUpdateResult, AdServerAdapter
+from src.adapters.base import (
+    AdapterCreateRequest,
+    AdapterCreateResult,
+    AdapterUpdateResult,
+    AdServerAdapter,
+    StoredPackage,
+)
 from src.adapters.utils.pricing import resolve_package_rate
 from src.adapters.vendor_http import VendorHttpClient, require_vendor
 from src.core.exceptions import AdCPAdapterError, AdCPConfigurationError, AdCPInternalError
@@ -353,15 +360,14 @@ class XandrAdapter(AdServerAdapter):
         """Get available products (placement groups in Xandr)."""
         try:
             # Use V3 consolidated pricing types
-            # FIXME(#1388): DeliveryMeasurement has a local subclass; import from src.core.schemas (Pattern #7/#4).
-            from adcp.types import DeliveryMeasurement, DeliveryType
+            from adcp.types import DeliveryType
             from adcp.types import PriceGuidance as AdCPPriceGuidance
             from adcp.types.domains.core.publisher_property_selector import (
                 PublisherPropertySelector1,
             )  # TODO: no stable alias in adcp.types
 
             from src.core.product_conversion import default_reporting_capabilities
-            from src.core.schemas import CpmPricingOption, FormatId
+            from src.core.schemas import CpmPricingOption, DeliveryMeasurement, FormatId
 
             # In Xandr, products map to placement groups or custom deals
             # For now, return standard IAB formats as products
@@ -644,6 +650,8 @@ class XandrAdapter(AdServerAdapter):
         package_id: str | None,
         budget: int | None,
         today: datetime,
+        *,
+        packages: Sequence[StoredPackage],
     ) -> AdapterUpdateResult:
         """Update insertion order in Xandr."""
         # NOTE: This is a stub implementation - needs full refactor to match current API
