@@ -17,6 +17,7 @@ be made into declares that, with its own reason.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from typing import TYPE_CHECKING, Any
 
 from googleads.ad_manager import AdManagerClient as _AD_MANAGER_CLIENT
@@ -160,9 +161,10 @@ def _sell_through_the_configured_network(
     network = ToolingSettings().gam_suite_network()
     if network is None:
         raise E2EUnsupportedSetup(NO_GAM_NETWORK)
-    gam = ConfiguredGamNetwork(network)
-    self._gam_network = gam
-    self._guard("gam network: archive the scenario's orders", gam.archive)
+    with (self.on_configured_gam or nullcontext)():
+        gam = ConfiguredGamNetwork(network)
+        self._gam_network = gam
+        self._guard("gam network: archive the scenario's orders", gam.archive)
     gam.name(network.advertiser_id, advertiser_id)
     scenario_user_id = current_user_id or trafficker_id
     if scenario_user_id is not None:
@@ -333,6 +335,7 @@ class GamSellerMixin:
     _gam_ad_unit_id: str | None = None
     #: On e2e, the configured network :meth:`sell_through_gam` made the tenant a seller on.
     _gam_network: ConfiguredGamNetwork | None = None
+    on_configured_gam: Callable[[], AbstractContextManager[None]] | None = None
 
     if TYPE_CHECKING:
         # Declared, not implemented: this mixin is only ever composed with IntegrationEnv,
@@ -834,7 +837,7 @@ class GamSellerMixin:
     @realize_e2e(_a_network_asset_is_held)
     def gam_asset_is_the_bundle(self, asset: Mapping[str, Any], bundle: bytes) -> bool:
         """Whether GAM's *asset* of a creative is *bundle*: the stand-in holds the bytes the seller sent."""
-        return asset.get("assetByteArray") == bundle
+        return self.mock["gam_client"].return_value.uploaded_assets.get(asset.get("assetId")) == bundle
 
     @realize_e2e(_read_back_what_the_network_holds)
     def gam_objects_sent(self, service: str, method: str) -> list[Any]:
@@ -874,11 +877,8 @@ class GamSellerMixin:
         )
     )
     def gam_flights(self, service: str, method: str, keys: Sequence[str]) -> list[dict[str, Any]]:
-        """For each object the stand-in GAM network created through ``service.method``, the flight *keys* the seller sent."""
-        return [
-            {key: created[key] for key in keys if key in created}
-            for created in self.gam_objects_created(service, method)
-        ]
+        """Read the flight keys the seller actually sent, before GAM adds its calculated fields."""
+        return [{key: sent[key] for key in keys if key in sent} for sent in self.gam_objects_sent(service, method)]
 
     @realize_e2e(_read_a_line_item_on_the_configured_network)
     def gam_line_item(self, line_item_id: str) -> Mapping[str, Any]:

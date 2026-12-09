@@ -28,7 +28,14 @@ def test_injected_fault_has_generated_sdk_errors() -> None:
 
 def test_creative_request_and_reply_cannot_mutate_held_state() -> None:
     client = stub_gam_client()
-    supplied = [{"xsi_type": "ThirdPartyCreative", "name": "held", "size": {"width": 300, "height": 250}}]
+    supplied = [
+        {
+            "xsi_type": "ThirdPartyCreative",
+            "name": "held",
+            "size": {"width": 300, "height": 250, "isAspectRatio": False},
+            "snippet": "<b>held</b>",
+        }
+    ]
     before = deepcopy(supplied)
     answer = client.GetService("CreativeService").createCreatives(supplied)
     supplied[0]["size"]["width"] = 999

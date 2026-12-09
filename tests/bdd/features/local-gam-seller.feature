@@ -262,3 +262,26 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     And the wire error UNSUPPORTED_FEATURE details accepted_values should be ["video"]
     And no media buy is persisted for the tenant
     And Google Ad Manager received no order and no line item
+
+
+  @T-UC-002-local-gam-approved-with-current-trafficker @extension
+  Scenario: A seller with no configured trafficker approves the order booked in the name of its current GAM user
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager with no trafficker set on ad unit "4000001", and the buyer is its advertiser "3000001", on a network where it signs in as GAM user "2000002"
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    And the buyer holds a media buy booked in Google Ad Manager as one order, for advertiser "3000001", trafficked by "2000002"
+    And Google Ad Manager holds the order it created as approved
+
+  @T-UC-002-local-gam-refused-combined-geo @extension @error
+  Scenario: A buy restricted to a supported region cannot book an unknown excluded DMA
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    And the package targeting_overlay is {"geo_regions": ["US-NY"], "geo_metros_exclude": [{"system": "nielsen_dma", "values": ["999"]}]}
+    When the Buyer Agent submits the buy with both geographic restrictions
+    Then the response contains error code UNSUPPORTED_FEATURE
+    And the wire error details should include capability "geo_metros_exclude"
+    And the wire error details should include rejected_value "999"
+    And Google Ad Manager received no order and no line item

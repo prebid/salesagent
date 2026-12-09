@@ -63,7 +63,9 @@ def test_fork_job_declares_every_configured_vendor_case_unsupported(unconfigured
     )
     assert result.returncode == 0, result.stdout + result.stderr
     rows = ET.parse(junit).findall(".//testcase")
-    assert {row.attrib["name"] for row in rows} == {f"test_configured_vendor_contract[{case.id}]" for case in CASES}
+    expected = {f"test_configured_vendor_contract[{case.id}]" for case in CASES}
+    expected.update(f"test_reference_profile_is_independently_readable[{entity}]" for entity in ("user", "network"))
+    assert {row.attrib["name"] for row in rows} == expected
     for row in rows:
         disposition = row.find("skipped")
         assert disposition is not None, row.attrib["name"]

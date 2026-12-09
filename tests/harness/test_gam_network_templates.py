@@ -34,7 +34,7 @@ class _TemplateService:
 
     def getCreativeTemplatesByStatement(self, statement: dict[str, Any]) -> dict[str, Any]:  # noqa: N802 - GAM's SOAP operation name
         self.queries.append(statement["query"])
-        return {"results": self._templates}
+        return {"totalResultSetSize": len(self._templates), "startIndex": 0, "results": self._templates}
 
 
 def _network_holding(templates: list[dict[str, Any]]) -> tuple[ConfiguredGamNetwork, _TemplateService]:

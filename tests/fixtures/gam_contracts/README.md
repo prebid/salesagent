@@ -23,16 +23,16 @@ finite checks, not a claim to implement every behavior exposed by a WSDL.
 | H02 | `identity-fields`, `snapshot-create` |
 | H03 | `snapshot-create`, nested request/reply isolation guard |
 | H04 | Typed fault and invalid factory-fault guards in `test_gam_contract.py` |
-| G01 | `snapshot-create`, `creative-kinds-batch`, `priority-storage` |
+| G01 | `snapshot-create`, `creative-kinds-batch`, `priority-storage`, `calculated-booking-fields`, `booked-display-line-defaults`, `booked-standard-lines`, `booking-clock-and-flight` |
 | G02 | `query-pages` |
 | G03 | `placeholder-readback`, `native-template-placeholder` |
 | G04 | `line-update-atomicity`, `priority-storage` |
-| G05 | `order-actions`, `pause-resume` |
+| G05 | `order-actions`, `pause-resume`, `booked-standard-lines`, `booking-clock-and-flight` |
 | G06 | `identity-fields`, `network-discovery` |
 | G07 | `custom-targeting` |
 | G08 | `creative-updates` |
-| G09 | `association-keys-actions` |
-| G10 | `association-keys-actions` |
+| G09 | `association-keys-actions`, `unassociated-creative-actions` |
+| G10 | `association-keys-actions`, `unassociated-creative-actions` |
 | G11 | `report-lifecycle` |
 | S01 | `reserved-urls` |
 | S02 | `none-goal` |
@@ -67,6 +67,12 @@ cannot overwrite the earlier identity. The paired backend explicitly selects a
 finite observed network profile for PRICE_PRIORITY refusals at 11 and 14; the
 generic fixture leaves that profile disabled. This models the configured
 network's observed validity, not a global range or permission policy.
+
+The display-line defaults fixture records fields returned by both the line
+create and the post-approval read in live run `ab3c47b5`. The real network's
+empty `webPropertyCode` is checked separately. Zeep represents that present
+empty string as `None` on read, and the SOAP parity comparison retains its
+element. The stand-in authors its defaults independently of this fixture.
 
 The paired backend also opts into the singleton-order duplicate profile observed
 in selected-version run `b9a59d93`: the same name and advertiser raises the generated
@@ -113,8 +119,11 @@ cleanup, and primary and cleanup failures are both preserved. Signed report
 URLs are not retained; reports compare parsed content for newly owned orders
 with no previous-day delivery. Synthetic report metrics and externally injected
 quota/auth/update/association faults remain explicit stand-in controls, not
-natural serving evidence. The stand-in's ordinal clock is a determinism control,
-not a claim that the vendor advances timestamps by exactly one second.
+natural serving evidence. The booking clock returns network-local GAM DateTime fields at whole-second precision.
+The paired clock case checks the actual write intervals, the empty order flight,
+and the order and line after approval. Replay tries the whole seconds inside the
+native POST intervals and compares every reply and the owned census for the
+same clock assignment.
 
 The earlier live `snapshot-create` receipt mutated a defensive view, so it did
 not grade native creative-reply aliasing. The strengthened shared case and its
@@ -127,3 +136,46 @@ invoke the actual common seed cases and require them to detect the defect.
 Unsupported operations and requests without a configured answer fail explicitly.
 Quota-caused failed tests remain failed and leave affected behavior unobserved;
 no quota exception fabricates a successful contract observation.
+
+Configured GAM BDD scenarios enroll when their network is constructed. The
+application and the pytest worker each seal their own SDK traffic, including
+fixture bookings and seller approval. A complete matching scenario writes
+`gam-parity/<scenario-hash>/result.json` beside the suite report. Its operations
+and independent before/after ownership reads remain available for diagnosis.
+
+The fixture's immediate line start resolves at the second whole minute after
+the write minute. Location metadata in `line-location-metadata.json` records
+the served GEO rows from the configured targeting scenarios. GAM may permute
+unique dimensions in the line placeholders and the association serving sizes.
+Replay pairs each dimension and grades every field of that member. Duplicate
+dimensions keep their recorded order.
+
+For image and tag creatives the serving preview uses the creative's size. An
+HTML5 upload uses its served asset's size. The paired HTML5 case covers the
+factory's specific 201-byte bundle and its 2,922-byte processed asset. The SDK
+returns its file name, size, issued asset ID and asset URL and omits the upload
+bytes. Repeated reads must refer to the same asset. The preview URL's issued
+`gct` can rotate; its scheme, host, path, network, size and other query
+components are compared.
+
+A configured scenario whose initial GAM connection, directory lookup, or first
+owned census fails records a `setup` receipt. The original pytest error is
+retained, with zero observed buyer operations. A `replay` receipt records
+the operations observed after setup and the outcome of grading them.
+
+A new draft line sets its parent's flight and modification time. Its create
+reply omits delivery stats. Its first read supplies zero delivery counts.
+The paired daily impressions case covers a CPM booking over 12 calendar dates.
+Associating a creative with an approved future line makes that line ready and
+updates the line and order timestamps. The creative keeps its own timestamp.
+For the 300×250 HTML5 creative backed by the 1×1 served asset, the create
+reply has `overrideSize=false` and the subsequent creative read has `true`.
+
+The served HTML5 URL names the network's numeric directory ID and the
+creative's advertiser, followed by an issued upload path. Replay resolves
+both owners independently and checks that later reads keep the issued URL.
+
+An unassociated creative returns a complete empty association page. Its two
+counts are zero, with no repeated result elements. Activating and deactivating
+its associations each reports zero changes. Replay retains both counts and
+grades the empty page as well as pages with rows.

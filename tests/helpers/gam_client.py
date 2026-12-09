@@ -25,26 +25,38 @@ from __future__ import annotations
 
 import csv
 import gzip
+import hashlib
 import io
 import itertools
+import json
 import re
+import secrets
+from calendar import monthrange
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import cache
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
+from zoneinfo import ZoneInfo
 
 from googleads import ad_manager
 from googleads.errors import GoogleAdsServerFault
-from zeep import xsd
+from pydantic import TypeAdapter
+from typing_extensions import TypedDict
+from zeep.xsd.valueobjects import CompoundValue
 
 from src.adapters.gam.utils.formatters import format_datetime_for_gam
+from src.adapters.gam_orders_discovery import safe_parse_gam_datetime
 from src.adapters.google_ad_manager import GoogleAdManager
 from src.core.schemas import Principal
 from src.core.security.egress.response import OutboundResult
 from src.core.traffic_carrier import AdapterCreativeAsset, CreativeToTraffic, TagUrlRepresentation, TrafficSize
 from tests.helpers.gam_wsdl import (
     MODELED_OPERATIONS,
+    _service_schema,
     selected_version,
     validated_fault,
     validated_order_name_conflict,
@@ -60,6 +72,52 @@ class SoapObject(dict):
             return self[name]
         except KeyError as exc:
             raise AttributeError(name) from exc
+
+
+class _UserMetadata(TypedDict):
+    name: str
+    email: str
+    roleId: int
+    roleName: str
+    isActive: bool
+    isServiceAccount: bool
+
+
+class _NetworkMetadata(TypedDict):
+    displayName: str
+    networkCode: str
+    propertyCode: str
+    timeZone: str
+    currencyCode: str
+    effectiveRootAdUnitId: str
+    isTest: bool
+
+
+@dataclass(frozen=True)
+class GamReferenceProfile:
+    """Static directory fields shared by the two fixtures. Each allocates its own IDs."""
+
+    user: _UserMetadata
+    network: _NetworkMetadata
+
+    @classmethod
+    def from_directory(cls, *, user: Mapping[str, object], network: Mapping[str, object]) -> GamReferenceProfile:
+        return cls(
+            TypeAdapter(_UserMetadata).validate_python(user, strict=True),
+            TypeAdapter(_NetworkMetadata).validate_python(network, strict=True),
+        )
+
+
+def _current_user(identifier: str, metadata: _UserMetadata) -> CompoundValue:
+    proxy, _ = _service_schema("UserService", selected_version())
+    user_type = proxy.zeep_client.get_type(f"{{{proxy._GetBindingNamespace()}}}User")
+    fields = {"id": int(identifier), **metadata}
+    user = user_type(**fields)
+    # Zeep populates defaults for all optional fields. This stand-in answered only
+    # the fields above, and the response comparison grades field presence.
+    for absent in set(user) - fields.keys():
+        del user[absent]
+    return user
 
 
 def _bound(statement: Mapping[str, Any]) -> dict[str, str]:
@@ -169,6 +227,11 @@ def _page(held: Sequence[SoapObject], statement: Mapping[str, object], *, fields
 def _size_signature(size: Mapping[str, object]) -> tuple[object, object, object]:
     """The three Size fields, including its schema default for isAspectRatio."""
     return size.get("width"), size.get("height"), size.get("isAspectRatio", False)
+
+
+def _image_content(creative: Mapping[str, object]) -> dict[str, object]:
+    """The creative-updates case observes a stable write time on an unchanged image resend."""
+    return {key: value for key, value in creative.items() if key not in {"id", "previewUrl", "lastModifiedDateTime"}}
 
 
 def _entity_key(value: Mapping[str, object], fields: tuple[str, ...]) -> tuple[str, ...]:
@@ -286,6 +349,96 @@ STAND_IN_NETWORK_CODE = "123456"
 STAND_IN_CURRENT_USER_ID = "2000009"
 
 
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _empty_order_flight(now: datetime, zone: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    # booking-clock-and-flight: the next whole hour on the network's clock.
+    start = now.astimezone(ZoneInfo(zone)).replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+    year = start.year + 1
+    end = start.replace(year=year, day=min(start.day, monthrange(year, start.month)[1]))
+    return format_datetime_for_gam(start, zone), format_datetime_for_gam(end, zone)
+
+
+def _booked_line_budget(line: SoapObject) -> int | None:
+    """Budgets observed for PRICE_PRIORITY and guaranteed CPM lifetime impressions."""
+    goal = line.get("primaryGoal") or {}
+    daily = line.get("lineItemType") == "PRICE_PRIORITY" and goal.get("goalType") == "DAILY"
+    if line.get("lineItemType") == "PRICE_PRIORITY" and not daily:
+        return 0
+    if not daily and (line.get("lineItemType") != "STANDARD" or goal.get("goalType") != "LIFETIME"):
+        return None
+    if line.get("costType") != "CPM" or goal.get("unitType") != "IMPRESSIONS":
+        return None
+    units = goal.get("units")
+    rate = (line.get("costPerUnit") or {}).get("microAmount")
+    if not isinstance(units, int) or not isinstance(rate, int):
+        return None
+    if daily:
+        start = safe_parse_gam_datetime(line.get("startDateTime"))
+        end = safe_parse_gam_datetime(line.get("endDateTime"))
+        if start is None or end is None:
+            return None
+        units *= (end.date() - start.date()).days + 1
+    micros, remainder = divmod(units * rate, 1000)
+    # booked-standard-lines covers whole micros. Fractional-micro rounding is unobserved.
+    return micros if remainder == 0 else None
+
+
+@cache
+def _observed_locations() -> dict[str, dict[str, Any]]:
+    path = Path(__file__).parents[1] / "fixtures/gam_contracts/line-location-metadata.json"
+    return json.loads(path.read_text())
+
+
+def _display_line_defaults(line: SoapObject) -> None:
+    """Browser defaults observed by the booked-display and booked-standard cases."""
+    if line.get("environmentType", "BROWSER") != "BROWSER":
+        return
+    defaults = {
+        "unlimitedEndDateTime": False,
+        "deliveryRateType": "FRONTLOADED",
+        "deliveryForecastSource": "HISTORICAL",
+        "roadblockingType": "ONE_OR_MORE",
+        "skippableAdType": "DISABLED",
+        "discountType": "PERCENTAGE",
+        "discount": 0.0,
+        "contractedUnitsBought": 0,
+        "environmentType": "BROWSER",
+        "companionDeliveryOption": "UNKNOWN",
+        "allowOverbook": False,
+        "skipInventoryCheck": False,
+        "skipCrossSellingRuleWarningChecks": False,
+        "reserveAtCreation": False,
+        "webPropertyCode": "",
+        "disableSameAdvertiserCompetitiveExclusion": False,
+        "competitiveConstraintScope": "POD",
+        "isMissingCreatives": False,
+        "youtubeKidsRestricted": False,
+        "videoMaxDuration": 0,
+        "childContentEligibility": "DISALLOWED",
+        "repeatedCreativeServingEnabled": False,
+    }
+    for key, default in defaults.items():
+        line.setdefault(key, default)
+    if "startDateTime" in line:
+        line.setdefault("startDateTimeType", "USE_START_DATE_TIME")
+    for placeholder in line.get("creativePlaceholders", []):
+        if "size" in placeholder:
+            placeholder["size"].setdefault("isAspectRatio", False)
+        placeholder.setdefault("expectedCreativeCount", 1)
+        placeholder.setdefault("creativeSizeType", "PIXEL")
+        placeholder.setdefault("isAmpOnly", False)
+    if "targeting" in line:
+        # The approved-order SOAP body carries this empty element on create and read.
+        line["targeting"].setdefault("requestPlatformTargeting", {})
+        geo = line["targeting"].get("geoTargeting", {})
+        for field in ("targetedLocations", "excludedLocations"):
+            for location in geo.get(field, []):
+                location.update(_observed_locations().get(str(location["id"]), {}))
+
+
 def gam_fault(reason: str, *, service: str = "NetworkService", field_path: str = "") -> GoogleAdsServerFault:
     """Explicitly inject a typed SDK fault validated against the selected service WSDL."""
     return validated_fault(service, reason, field_path=field_path)
@@ -296,6 +449,8 @@ def stub_gam_client(
     line_items: tuple[SoapObject, ...] | list[SoapObject] = (),
     network_time_zone: str = STAND_IN_NETWORK_TIME_ZONE,
     network_fault: str | None = None,
+    reference_profile: GamReferenceProfile | None = None,
+    clock: Callable[[], datetime] = _utc_now,
     current_user_id: str = STAND_IN_CURRENT_USER_ID,
     current_user_fault: str | None = None,
     custom_targeting_values: dict[tuple[int, str], int] | None = None,
@@ -361,8 +516,31 @@ def stub_gam_client(
       branch, so the thread is not started.
     """
     ids = itertools.count(9000001)
+    profile = reference_profile or GamReferenceProfile(
+        user={
+            "name": "Stand-in trafficker",
+            "email": "trafficker@example.invalid",
+            "roleId": 3100009,
+            "roleName": "Administrator",
+            "isActive": True,
+            "isServiceAccount": False,
+        },
+        network={
+            "displayName": "Stand-in network",
+            "networkCode": STAND_IN_NETWORK_CODE,
+            "propertyCode": "ca-pub-0000000000000001",
+            "timeZone": network_time_zone,
+            "currencyCode": "USD",
+            "effectiveRootAdUnitId": "2190000",
+            "isTest": True,
+        },
+    )
+    network_currency = profile.network["currencyCode"]
+    network_time_zone = profile.network["timeZone"]
+    current_network = SoapObject(id=120001, **profile.network)
     created: dict[tuple[str, str], list[SoapObject]] = {}
     client = MagicMock()
+    client.uploaded_assets = {}
     client.line_items = deepcopy(list(line_items))
     client.orders = []
     client.refused_line_items = {}
@@ -376,6 +554,57 @@ def stub_gam_client(
                     service="LineItemService",
                     field_path=f"lineItem[{index}].priority",
                 )
+
+    def _creative_fields(creative: SoapObject) -> None:
+        kind = creative["xsi_type"]
+        size = creative["size"]
+        size.setdefault("isAspectRatio", False)
+        creative.setdefault("adBadgingEnabled", kind == "Html5Creative")
+        creative.setdefault("selfDeclaredEuropeanUnionPoliticalContent", False)
+        creative["lastModifiedDateTime"] = format_datetime_for_gam(clock(), network_time_zone)
+        if kind == "ImageRedirectCreative":
+            creative.setdefault("destinationUrlType", "CLICK_TO_WEB")
+            creative.setdefault("altText", "")
+        else:
+            creative.setdefault("sslScanResult", "UNSCANNED")
+            creative.setdefault("sslManualOverride", "NO_OVERRIDE")
+            creative.setdefault("lockedOrientation", "FREE_ORIENTATION")
+            creative.setdefault("isSafeFrameCompatible", True)
+            if kind == "ThirdPartyCreative":
+                creative["expandedSnippet"] = creative["snippet"]
+            else:
+                creative.setdefault("overrideSize", False)
+                asset = creative["html5Asset"]
+                upload = asset.pop("assetByteArray", None)
+                if upload is not None:
+                    # Only this observed bundle has a paired transformed fileSize. GAM serves
+                    # an expanded file, and never returns the bytes to the SDK.
+                    if (
+                        hashlib.sha256(upload).hexdigest()
+                        != "85ac3b335df33e426309f0c5885d00d6533f30ebd551dfac51142293cd2f8286"
+                    ):
+                        raise NotImplementedError("unobserved GAM HTML5 upload")
+                    asset["assetId"] = next(ids)
+                    client.uploaded_assets[asset["assetId"]] = upload
+                    asset_path = f"{current_network['id']}/{creative['advertiserId']}/{1000000000000 + next(ids)}"
+                    asset.update(
+                        fileSize=2922,
+                        assetUrl=f"//s0.2mdn.net/dfp/{asset_path}/index.html",
+                        size={"width": 1, "height": 1, "isAspectRatio": False},
+                        imageDensity="ONE_TO_ONE",
+                    )
+                size = asset["size"]
+        creative["previewUrl"] = (
+            f"https://partner.googleadservices.com/gampad/ads?gct={secrets.token_urlsafe(96)}"
+            f"&iu={profile.network['networkCode']}&gdfp_req=1&height={size['height']}&width={size['width']}"
+            "&impl=ifr&sfv=1-0-46"
+        )
+
+    def _association_fields(association: SoapObject) -> None:
+        for size in association.get("sizes", []):
+            size.setdefault("isAspectRatio", False)
+        association.setdefault("startDateTimeType", "USE_START_DATE_TIME")
+        association["lastModifiedDateTime"] = format_datetime_for_gam(clock(), network_time_zone)
 
     def _creates(service: str, method: str) -> Callable[..., list[SoapObject]]:
         def _answer(objects: list[Any], *_args: Any, **_kwargs: Any) -> list[SoapObject]:
@@ -430,19 +659,65 @@ def stub_gam_client(
                 answer = SoapObject(deepcopy(obj))
                 if service == "LineItemCreativeAssociationService":
                     answer.setdefault("status", "ACTIVE")
+                    _association_fields(answer)
                 else:
                     answer["id"] = next(ids)
                 if service in ("OrderService", "LineItemService"):
                     answer.setdefault("status", "DRAFT")
+                if service == "OrderService":
+                    now = clock()
+                    start, end = _empty_order_flight(now, network_time_zone)
+                    answer.setdefault("startDateTime", start)
+                    answer.setdefault("endDateTime", end)
+                    answer.setdefault("unlimitedEndDateTime", False)
+                    answer["lastModifiedDateTime"] = format_datetime_for_gam(now, network_time_zone)
+                    answer["lastModifiedByApp"] = "Prebid S"
+                    # calculated-booking-fields: a new order has no delivered units or line budget.
+                    answer.update(
+                        creatorId=int(current_user_id),
+                        totalBudget={"currencyCode": network_currency, "microAmount": 0},
+                        totalClicksDelivered=0,
+                        totalImpressionsDelivered=0,
+                    )
+                    answer.setdefault("currencyCode", network_currency)
+                    answer.setdefault("externalOrderId", 0)
+                    answer.setdefault("isProgrammatic", False)
+                    answer.setdefault("isArchived", False)
+                if (
+                    service == "CreativeService"
+                    and answer.get("xsi_type") in {"ImageRedirectCreative", "ThirdPartyCreative", "Html5Creative"}
+                    and "size" in answer
+                ):
+                    _creative_fields(answer)
                 if service == "CustomTargetingService":
                     answer.setdefault("status", "ACTIVE")
                 if service == "LineItemService":
-                    if answer.get("lineItemType") == "PRICE_PRIORITY" and any(
-                        str(order["id"]) == str(answer.get("orderId")) and order.get("status") == "APPROVED"
-                        for order in _held_orders()
-                    ):
-                        # Actual 0037 PRICE_PRIORITY control under APPROVED returns INACTIVE.
-                        answer["status"] = "INACTIVE"
+                    now = clock()
+                    if answer.get("startDateTimeType") == "IMMEDIATELY":
+                        answer["startDateTimeType"] = "USE_START_DATE_TIME"
+                        start = now.replace(second=0, microsecond=0) + timedelta(minutes=2)
+                        answer["startDateTime"] = format_datetime_for_gam(start, network_time_zone)
+                    budget = _booked_line_budget(answer)
+                    if budget is not None:
+                        _display_line_defaults(answer)
+                        stamp = format_datetime_for_gam(now, network_time_zone)
+                        answer["creationDateTime"] = stamp
+                        answer["lastModifiedDateTime"] = deepcopy(stamp)
+                        answer["lastModifiedByApp"] = "Prebid S"
+                        parent = next(
+                            (order for order in _held_orders() if str(order["id"]) == str(answer.get("orderId"))), None
+                        )
+                        if parent is not None:
+                            if "name" in parent:
+                                answer["orderName"] = parent["name"]
+                            # Paired draft and approved order controls exercise these two states.
+                            if parent.get("status") in {"DRAFT", "APPROVED"}:
+                                answer["status"] = "DRAFT" if parent["status"] == "DRAFT" else "INACTIVE"
+                        answer["budget"] = {"currencyCode": network_currency, "microAmount": budget}
+                        answer.setdefault("valueCostPerUnit", {"currencyCode": network_currency, "microAmount": 0})
+                        answer.setdefault("isArchived", False)
+                        answer.setdefault("autoExtensionDays", 0)
+                        answer.setdefault("reservationStatus", "UNRESERVED")
                     answer.setdefault("priority", 12)
                     goal = answer.get("primaryGoal")
                     if goal and goal.get("goalType") == "NONE":
@@ -450,6 +725,12 @@ def stub_gam_client(
                         goal.setdefault("unitType", "IMPRESSIONS")
                 answered.append(answer)
             created.setdefault((service, method), []).extend(answered)
+            if service == "LineItemService":
+                for line in answered:
+                    _touch_line_parent(line, update_flight=True)
+            elif service == "LineItemCreativeAssociationService":
+                for association in answered:
+                    _touch_associated_line(association)
             return deepcopy(answered)
 
         return _answer
@@ -459,6 +740,51 @@ def stub_gam_client(
 
     def _held_line_items() -> list[SoapObject]:
         return [*client.line_items, *created.get(("LineItemService", "createLineItems"), [])]
+
+    def _touch_line_parent(line: SoapObject, *, update_flight: bool = False) -> SoapObject | None:
+        order_id = str(line.get("orderId"))
+        order = next((item for item in _held_orders() if str(item["id"]) == order_id), None)
+        stamp = line.get("lastModifiedDateTime")
+        if order is None or stamp is None:
+            return None
+        order["lastModifiedDateTime"] = deepcopy(stamp)
+        if update_flight:
+            lines = [obj for obj in _held_line_items() if str(obj.get("orderId")) == order_id]
+            for field, outer in (("startDateTime", min), ("endDateTime", max)):
+                dates = [(safe_parse_gam_datetime(obj.get(field)), obj.get(field)) for obj in lines]
+                complete = [(date, value) for date, value in dates if date is not None]
+                if complete:
+                    order[field] = deepcopy(outer(complete, key=lambda pair: pair[0])[1])
+        return order
+
+    def _touch_associated_line(association: SoapObject) -> None:
+        for line in _held_line_items():
+            if str(line["id"]) != str(association["lineItemId"]):
+                continue
+            line["lastModifiedDateTime"] = deepcopy(association["lastModifiedDateTime"])
+            order = _touch_line_parent(line)
+            if order is None or order["status"] != "APPROVED" or line.get("status") != "INACTIVE":
+                continue
+            start = safe_parse_gam_datetime(line.get("startDateTime"))
+            written = safe_parse_gam_datetime(association["lastModifiedDateTime"])
+            if association["status"] == "ACTIVE" and start is not None and written is not None and start > written:
+                line["status"] = "READY"
+
+    def _read_lines(statement: Mapping[str, object]) -> SoapObject:
+        page = _page(_held_line_items(), statement, fields=_PQL_FIELDS["line"])
+        for line in page["results"]:
+            if line.get("environmentType") == "BROWSER" and "creationDateTime" in line:
+                line.setdefault(
+                    "stats",
+                    {
+                        "impressionsDelivered": 0,
+                        "clicksDelivered": 0,
+                        "videoCompletionsDelivered": 0,
+                        "videoStartsDelivered": 0,
+                        "viewableImpressionsDelivered": 0,
+                    },
+                )
+        return page
 
     def _update_line_items(objects: list[Any], *_args: Any, **_kwargs: Any) -> list[SoapObject]:
         _validate_line_priorities(objects)
@@ -473,11 +799,18 @@ def stub_gam_client(
         for order in held:
             if status is None:
                 order["isArchived"] = True
-            else:
+            elif order.get("status") != status:
                 order["status"] = status
-                for item in _held_line_items():
-                    if str(item.get("orderId")) == str(order["id"]) and item.get("status") == "DRAFT":
+                stamp = format_datetime_for_gam(clock(), network_time_zone)
+                order["lastModifiedDateTime"] = stamp
+                lines = [item for item in _held_line_items() if str(item.get("orderId")) == str(order["id"])]
+                for item in lines:
+                    if item.get("status") == "DRAFT":
                         item["status"] = "INACTIVE"
+                        if item.get("environmentType") == "BROWSER" and _booked_line_budget(item) is not None:
+                            if item.get("lineItemType") == "STANDARD":
+                                item["reservationStatus"] = "RESERVED"
+                            item["lastModifiedDateTime"] = deepcopy(stamp)
         return SoapObject(numChanges=len(held))
 
     def _line_item_action(action: Mapping[str, object], statement: Mapping[str, object]) -> SoapObject:
@@ -510,9 +843,7 @@ def stub_gam_client(
 
     services: dict[str, MagicMock] = {
         "LineItemService": MagicMock(
-            getLineItemsByStatement=MagicMock(
-                side_effect=lambda statement: _page(_held_line_items(), statement, fields=_PQL_FIELDS["line"])
-            ),
+            getLineItemsByStatement=MagicMock(side_effect=_read_lines),
             performLineItemAction=MagicMock(side_effect=_line_item_action),
             updateLineItems=MagicMock(side_effect=_update_line_items),
         ),
@@ -524,18 +855,16 @@ def stub_gam_client(
         ),
         "NetworkService": MagicMock(
             getCurrentNetwork=MagicMock(
-                return_value=SoapObject(
-                    timeZone=network_time_zone, currencyCode="USD", networkCode=STAND_IN_NETWORK_CODE
-                ),
+                return_value=current_network,
                 side_effect=None if network_fault is None else gam_fault(network_fault),
             ),
-            getAllNetworks=MagicMock(return_value=list(all_networks)),
+            getAllNetworks=MagicMock(
+                return_value=[deepcopy(current_network)] if reference_profile else list(all_networks)
+            ),
         ),
         "UserService": MagicMock(
             getCurrentUser=MagicMock(
-                return_value=xsd.ComplexType(
-                    xsd.Sequence([xsd.Element("id", xsd.Long()), xsd.Element("name", xsd.String())])
-                )(id=int(current_user_id), name="Stand-in trafficker"),
+                return_value=_current_user(current_user_id, profile.user),
                 side_effect=None
                 if current_user_fault is None
                 else gam_fault(current_user_fault, service="UserService"),
@@ -591,26 +920,45 @@ def stub_gam_client(
             ),
         )
 
-    updates = itertools.count(1)
-    first_update = datetime.now(UTC)
-
     def _update_creatives(objects: list[Any], *_args: Any, **_kwargs: Any) -> list[SoapObject]:
         if client.creative_update_fault is not None:
             raise gam_fault(client.creative_update_fault, service="CreativeService")
-        stamp = format_datetime_for_gam(first_update + timedelta(seconds=next(updates)), network_time_zone)
+        held = created.setdefault(("CreativeService", "createCreatives"), [])
+        by_id = {str(item["id"]): item for item in held}
+        replacements = [SoapObject(deepcopy(obj)) for obj in objects]
+        for image in replacements:
+            if (
+                image.get("xsi_type") in {"ImageRedirectCreative", "ThirdPartyCreative", "Html5Creative"}
+                and "size" in image
+            ):
+                _creative_fields(image)
+                previous = by_id.get(str(image["id"]))
+                if (
+                    image["xsi_type"] == "ImageRedirectCreative"
+                    and previous is not None
+                    and _image_content(previous) == _image_content(image)
+                ):
+                    image["lastModifiedDateTime"] = previous["lastModifiedDateTime"]
+            else:
+                image["lastModifiedDateTime"] = format_datetime_for_gam(clock(), network_time_zone)
         return _update_held(
-            created.setdefault(("CreativeService", "createCreatives"), []),
-            [{**obj, "lastModifiedDateTime": stamp} for obj in objects],
+            held,
+            replacements,
             immutable=("size",),
             service="CreativeService",
         )
 
     services["CreativeService"].updateCreatives = MagicMock(side_effect=_update_creatives)
-    services["CreativeService"].getCreativesByStatement = MagicMock(
-        side_effect=lambda statement: _page(
-            created.get(("CreativeService", "createCreatives"), []), statement, fields=_PQL_FIELDS["creative"]
-        )
-    )
+
+    def _read_creatives(statement: Mapping[str, object]) -> SoapObject:
+        page = _page(created.get(("CreativeService", "createCreatives"), []), statement, fields=_PQL_FIELDS["creative"])
+        for creative in page["results"]:
+            if creative.get("xsi_type") == "Html5Creative" and creative.get("html5Asset", {}).get("size"):
+                asset_size = creative["html5Asset"]["size"]
+                creative["overrideSize"] = _size_signature(creative["size"]) != _size_signature(asset_size)
+        return page
+
+    services["CreativeService"].getCreativesByStatement = MagicMock(side_effect=_read_creatives)
     lica = "LineItemCreativeAssociationService"
     _associate = _creates(lica, "createLineItemCreativeAssociations")
 
@@ -633,9 +981,12 @@ def stub_gam_client(
     services[lica].createLineItemCreativeAssociations = MagicMock(side_effect=_associate_unless_refused)
 
     def _update_associations(objects: list[Mapping[str, object]]) -> list[SoapObject]:
+        replacements = [SoapObject(deepcopy(obj)) for obj in objects]
+        for association in replacements:
+            _association_fields(association)
         return _update_held(
             created.get((lica, "createLineItemCreativeAssociations"), []),
-            objects,
+            replacements,
             readonly=("status", "stats"),
             service=lica,
             key_fields=("lineItemId", "creativeId"),
@@ -652,7 +1003,9 @@ def stub_gam_client(
             created.get((lica, "createLineItemCreativeAssociations"), []), statement, fields=_PQL_FIELDS["association"]
         )
         for association in held:
-            association["status"] = _serving[action["xsi_type"]]
+            if association["status"] != _serving[action["xsi_type"]]:
+                association["status"] = _serving[action["xsi_type"]]
+                _association_fields(association)
         return SoapObject(numChanges=len(held))
 
     services[lica].performLineItemCreativeAssociationAction = MagicMock(side_effect=_association_action)
