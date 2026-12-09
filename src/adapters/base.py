@@ -23,7 +23,7 @@ from adcp.types.legacy import LegacyPackage as ResponsePackage
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SerializeAsAny, computed_field
 from rich.console import Console
 
-from src.adapters.connection_config import ConnectionConfigView, ConnectionReadiness
+from src.adapters.connection_config import ConnectionConfigView, ConnectionReadiness, ManagedConnection
 from src.core.adapter_types import (
     Activate,
     AssignmentToTraffic,
@@ -404,6 +404,7 @@ class AdServerAdapter[ProductConfigT: ProductConfig](ABC):
 
     key: ClassVar[str] = ""
     aliases: ClassVar[tuple[str, ...]] = ()
+    managed_connection: ClassVar[ManagedConnection] = ManagedConnection()
     # Temporary persisted source for core review policy; retire with the legacy columns.
     legacy_review_required_field: ClassVar[str | None] = None
 

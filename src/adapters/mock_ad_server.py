@@ -20,6 +20,7 @@ from src.adapters.base import (
     LegacyAdServerAdapter,
     TargetingCapabilities,
 )
+from src.adapters.connection_config import ManagedConnection
 from src.adapters.constants import REQUIRED_UPDATE_ACTIONS
 from src.adapters.utils.pricing import resolve_package_rate
 from src.core.adapter_delivery import CachedLineItemStats, MediaBuyDeliveryInputs
@@ -139,6 +140,7 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
     """
 
     key = "mock"
+    managed_connection = ManagedConnection(provisioning_advertiser_template="mock_{tenant_id}")
     legacy_review_required_field: ClassVar[str | None] = "mock_manual_approval_required"
     adapter_name = "mock"
     legacy_core_only_changes = True

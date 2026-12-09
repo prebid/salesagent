@@ -647,3 +647,120 @@ class TestSyncApiAuth:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+@pytest.fixture
+def management_tenants(client, mock_api_key_auth):
+    """Create configured tenants through the operator's authenticated management endpoint."""
+    headers = {"X-Tenant-Management-API-Key": mock_api_key_auth}
+    route = "/api/v1/tenant-management/tenants"
+
+    def create(adapter, name, fields):
+        response = client.post(
+            route,
+            headers=headers,
+            json={
+                "name": name,
+                "subdomain": name,
+                "virtual_host": f"{name}.adcp.test",
+                "ad_server": adapter,
+                "creator_email": "ops@example.com",
+                **fields,
+            },
+        )
+        assert response.status_code == 201, response.json
+        return response.json["tenant_id"]
+
+    return create, headers, route
+
+
+@pytest.mark.parametrize(
+    ("adapter", "platform", "identifier", "config_key", "secret", "presence"),
+    [
+        (
+            "google_ad_manager",
+            "google_ad_manager",
+            "gam_network_code",
+            "network_code",
+            "gam_refresh_token",
+            "has_refresh_token",
+        ),
+        ("gam", "google_ad_manager", "gam_network_code", "network_code", "gam_refresh_token", "has_refresh_token"),
+        ("kevel", "kevel", "kevel_network_id", "network_id", "kevel_api_key", "has_api_key"),
+        ("triton", "triton", "triton_station_id", "station_id", "triton_api_key", "has_api_key"),
+        ("triton_digital", "triton", "triton_station_id", "station_id", "triton_api_key", "has_api_key"),
+    ],
+)
+def test_managed_connection_roundtrip(
+    management_tenants, client, adapter, platform, identifier, config_key, secret, presence
+):
+    """Create/update/read use the selected connection and preserve absent fields and tenant isolation."""
+    from src.admin.utils.helpers import get_tenant_config_from_db
+    from src.core.database.repositories.uow import PrincipalUoW
+
+    create, headers, route = management_tenants
+    fields = {identifier: "3100", secret: "first-secret"}
+    review = {
+        "kevel": "kevel_manual_approval_required",
+        "google_ad_manager": "gam_manual_approval_required",
+    }.get(platform)
+    if review:
+        fields[review] = True
+    if platform == "google_ad_manager":
+        fields["gam_trafficker_id"] = "900"
+    first = create(adapter, "field-roundtrip", fields)
+    other = create(adapter, "field-neighbor", {identifier: "4200"})
+
+    def read(tenant_id):
+        response = client.get(f"{route}/{tenant_id}", headers=headers)
+        assert response.status_code == 200
+        config = response.json["adapter_config"]
+        assert config.pop("created_at")
+        return config
+
+    expected = {"adapter_type": adapter, **fields, presence: True}
+    del expected[secret]
+    assert read(first) == expected
+    # The internal settings projection has its historic, unprefixed field names.
+    legacy = {"enabled": True, config_key: "3100"}
+    if review:
+        legacy["manual_approval_required"] = True
+    if platform == "google_ad_manager":
+        legacy["trafficker_id"] = "900"
+    else:
+        legacy["api_key"] = "first-secret"
+    assert get_tenant_config_from_db(first)["adapters"] == {adapter: legacy}
+    with PrincipalUoW(first) as uow:
+        (principal,) = uow.principals.list_all()
+        assert principal.platform_mappings[platform] == {"advertiser_id": "placeholder"}
+
+    neighbor = read(other)
+    assert neighbor[identifier] == "4200" and neighbor[presence] is False
+    if review:
+        assert neighbor[review] is False
+    changed = client.put(f"{route}/{first}", headers=headers, json={"adapter_config": {identifier: "3101"}})
+    assert changed.status_code == 200
+    assert read(first) == {**expected, identifier: "3101"}
+    cleared = client.put(f"{route}/{first}", headers=headers, json={"adapter_config": {secret: None}})
+    assert cleared.status_code == 200
+    assert read(first) == {**expected, identifier: "3101", presence: False}
+    assert read(other) == neighbor
+
+
+@pytest.mark.parametrize("adapter", ["mock", "broadstreet"])
+def test_managed_connection_without_operator_fields(management_tenants, client, adapter):
+    from src.admin.utils.helpers import get_tenant_config_from_db
+    from src.core.database.repositories.uow import PrincipalUoW
+
+    create, headers, route = management_tenants
+    tenant_id = create(adapter, "fieldless", {"kevel_api_key": "unrelated"})
+    resource = f"{route}/{tenant_id}"
+    updated = client.put(resource, headers=headers, json={"adapter_config": {"gam_network_code": "other"}})
+    assert updated.status_code == 200
+    configuration = client.get(resource, headers=headers).json["adapter_config"]
+    assert configuration.pop("created_at")
+    assert configuration == {"adapter_type": adapter}
+    assert get_tenant_config_from_db(tenant_id)["adapters"] == {adapter: {"enabled": True}}
+    with PrincipalUoW(tenant_id) as uow:
+        (principal,) = uow.principals.list_all()
+        assert principal.platform_mappings["mock"] == {"advertiser_id": "default"}

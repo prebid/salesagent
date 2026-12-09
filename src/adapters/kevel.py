@@ -19,7 +19,7 @@ from src.adapters.base import (
     _legacy_created_id,
     _legacy_media_assets,
 )
-from src.adapters.connection_config import ConnectionReadiness
+from src.adapters.connection_config import ConnectionReadiness, ManagedConnection, ManagedConnectionField
 from src.adapters.constants import require_supported_update_action
 from src.adapters.utils.pricing import resolve_package_rate
 from src.adapters.vendor_http import VendorHttpClient, require_vendor
@@ -71,7 +71,17 @@ class Kevel(LegacyAdServerAdapter[NoProductConfig]):
 
     key = "kevel"
     aliases = ()
-    legacy_review_required_field: ClassVar[str | None] = "kevel_manual_approval_required"
+    legacy_review_required_field: ClassVar[str] = "kevel_manual_approval_required"
+    managed_connection = ManagedConnection(
+        fields=(
+            ManagedConnectionField("kevel_network_id", "network_id"),
+            ManagedConnectionField("kevel_api_key", "api_key", presence_key="has_api_key"),
+            ManagedConnectionField(legacy_review_required_field, "manual_approval_required", boolean=True),
+        ),
+        principal_platform=key,
+        management_advertiser="placeholder",
+        provisioning_advertiser_template="",
+    )
     connection_config_class = KevelConnectionConfig
     adapter_name = "kevel"
     legacy_requires_line_items = True

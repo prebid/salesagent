@@ -7,8 +7,10 @@ from datetime import UTC, datetime
 from flask import Blueprint, jsonify, request
 from sqlalchemy import delete, func, select
 
+from src.adapters.connection_config import managed_connection
 from src.admin.auth_helpers import require_api_key_auth
 from src.admin.form_validation import json_object_body, validated_form_document
+from src.admin.utils.helpers import public_connection_fields
 from src.admin.utils.url_policy import require_allowed_url
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
@@ -193,7 +195,7 @@ def create_tenant():
                     400,
                 )
 
-        # Create tenant
+        connection = managed_connection(data["ad_server"])
         tenant_setup = TenantSetup(
             tenant_id=tenant_id,
             name=data["name"],
@@ -213,15 +215,7 @@ def create_tenant():
             measurement_providers={"providers": ["Publisher Ad Server"], "default": "Publisher Ad Server"},
             adapter=data["ad_server"],
             advertising_policy=advertising_policy,
-            gam_network_code=data.get("gam_network_code"),
-            gam_refresh_token=data.get("gam_refresh_token"),
-            gam_trafficker_id=data.get("gam_trafficker_id"),
-            gam_manual_approval_required=data.get("gam_manual_approval_required", False),
-            kevel_network_id=data.get("kevel_network_id"),
-            kevel_api_key=data.get("kevel_api_key"),
-            kevel_manual_approval_required=data.get("kevel_manual_approval_required", False),
-            triton_station_id=data.get("triton_station_id"),
-            triton_api_key=data.get("triton_api_key"),
+            **connection.supplied_fields(data),
         )
         new_tenant = build_tenant(tenant_setup, now=datetime.now(UTC))
 
@@ -254,9 +248,6 @@ def create_tenant():
         if conflict is not None:
             return conflict
 
-        # Create adapter config
-        adapter_type = data["ad_server"]
-
         new_adapter = build_adapter_config(tenant_setup)
 
         db_session.add(new_adapter)
@@ -266,18 +257,7 @@ def create_tenant():
         if data.get("create_default_principal", True):
             principal_id = f"principal_{uuid.uuid4().hex[:8]}"
 
-            # Add a default platform mapping based on the adapter type
-            default_mappings = {}
-            if adapter_type == "google_ad_manager":
-                # For GAM, add a placeholder advertiser ID
-                default_mappings = {"google_ad_manager": {"advertiser_id": "placeholder"}}
-            elif adapter_type == "kevel":
-                default_mappings = {"kevel": {"advertiser_id": "placeholder"}}
-            elif adapter_type == "triton":
-                default_mappings = {"triton": {"advertiser_id": "placeholder"}}
-            else:
-                # For mock and others
-                default_mappings = {"mock": {"advertiser_id": "default"}}
+            default_mappings = connection.principal_mapping()
 
             # The token is returned once, in the result; the row keeps its hash.
             new_principal, principal_token = PrincipalRepository(db_session, tenant_id).issue(
@@ -355,28 +335,7 @@ def get_tenant(tenant_id):
                 "created_at": adapter.created_at.isoformat() if adapter.created_at else None,
             }
 
-            if adapter.adapter_type == "google_ad_manager":
-                adapter_data.update(
-                    {
-                        "gam_network_code": adapter.gam_network_code,
-                        "has_refresh_token": bool(adapter._gam_refresh_token),
-                        "gam_trafficker_id": adapter.gam_trafficker_id,
-                        "gam_manual_approval_required": bool(adapter.gam_manual_approval_required),
-                    }
-                )
-                # NOTE: gam_company_id removed - advertiser_id is per-principal in platform_mappings
-            elif adapter.adapter_type == "kevel":
-                adapter_data.update(
-                    {
-                        "kevel_network_id": adapter.kevel_network_id,
-                        "has_api_key": bool(adapter.kevel_api_key),
-                        "kevel_manual_approval_required": bool(adapter.kevel_manual_approval_required),
-                    }
-                )
-            elif adapter.adapter_type == "triton":
-                adapter_data.update(
-                    {"triton_station_id": adapter.triton_station_id, "has_api_key": bool(adapter.triton_api_key)}
-                )
+            adapter_data.update(public_connection_fields(adapter))
             result["adapter_config"] = adapter_data
 
         # Get principals count
@@ -446,33 +405,8 @@ def update_tenant(tenant_id):
             adapter = db_session.scalars(stmt).first()
 
             if adapter:
-                if adapter.adapter_type == "google_ad_manager":
-                    if "gam_network_code" in adapter_data:
-                        adapter.gam_network_code = adapter_data["gam_network_code"]
-                    if "gam_refresh_token" in adapter_data:
-                        adapter.gam_refresh_token = adapter_data["gam_refresh_token"]
-                    # NOTE: gam_company_id removed - advertiser_id is per-principal in platform_mappings
-                    if "gam_trafficker_id" in adapter_data:
-                        adapter.gam_trafficker_id = adapter_data["gam_trafficker_id"]
-                    if "gam_manual_approval_required" in adapter_data:
-                        adapter.gam_manual_approval_required = adapter_data["gam_manual_approval_required"]
-
-                elif adapter.adapter_type == "kevel":
-                    if "kevel_network_id" in adapter_data:
-                        adapter.kevel_network_id = adapter_data["kevel_network_id"]
-                    if "kevel_api_key" in adapter_data:
-                        adapter.kevel_api_key = adapter_data["kevel_api_key"]
-                    if "kevel_manual_approval_required" in adapter_data:
-                        adapter.kevel_manual_approval_required = adapter_data["kevel_manual_approval_required"]
-
-                elif adapter.adapter_type == "triton":
-                    if "triton_station_id" in adapter_data:
-                        adapter.triton_station_id = adapter_data["triton_station_id"]
-                    if "triton_api_key" in adapter_data:
-                        adapter.triton_api_key = adapter_data["triton_api_key"]
-
-                # The mock adapter has no connection fields this API can set.
-
+                for column, value in managed_connection(adapter.adapter_type).supplied_fields(adapter_data).items():
+                    setattr(adapter, column, value)
                 adapter.updated_at = datetime.now(UTC)
 
         db_session.commit()
