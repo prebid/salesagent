@@ -19,13 +19,8 @@ from datetime import UTC, datetime
 from functools import cached_property, partial
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, cast
 
-from src.adapters.connection_config import (
-    ConnectionConfigView,
-    ConnectionReadiness,
-    ManagedConnection,
-    ManagedConnectionField,
-)
-from src.adapters.gam.connection_config import GAMConnectionConfig
+from src.adapters.connection_config import ConnectionConfigView, ConnectionReadiness, ManagedConnectionField
+from src.adapters.gam.connection_config import GAMConnectionConfig, GAMManagedConnection
 from src.core.adapter_types import ConnectionConfig
 from src.core.resolved_identity import ResolvedIdentity
 
@@ -116,7 +111,7 @@ class GoogleAdManager(LegacyAdServerAdapter[GAMProductConfig]):
     key = "google_ad_manager"
     aliases = ("gam",)
     legacy_review_required_field: ClassVar[str] = "gam_manual_approval_required"
-    managed_connection = ManagedConnection(
+    managed_connection = GAMManagedConnection(
         fields=(
             ManagedConnectionField("gam_network_code", "network_code"),
             ManagedConnectionField("gam_trafficker_id", "trafficker_id"),
@@ -128,6 +123,8 @@ class GoogleAdManager(LegacyAdServerAdapter[GAMProductConfig]):
         principal_platform=key,
         management_advertiser="placeholder",
         provisioning_advertiser_template="",
+        settings_review=("gam_manual_approval", legacy_review_required_field),
+        operator_creation=("gam_network_code", "gam_refresh_token"),
     )
     connection_config_class = GAMConnectionConfig
     adapter_name = "google_ad_manager"

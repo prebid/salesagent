@@ -16,6 +16,7 @@ from flask import (
 )
 from sqlalchemy import select
 
+from src.adapters.connection_config import managed_connection
 from src.admin.utils import is_super_admin, require_auth
 from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.helpers import session_caller_email
@@ -25,7 +26,7 @@ from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant
 from src.core.database.repositories import TenantLookupRepository
 from src.core.http_utils import requested_host
-from src.services.tenant_provisioning import TenantSetup, build_tenant
+from src.services.tenant_provisioning import TenantSetup, build_adapter_config, build_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -437,6 +438,7 @@ def create_tenant():
             is_active=True,
             measurement_providers={"providers": ["Publisher Ad Server"], "default": "Publisher Ad Server"},
             adapter=ad_server,
+            **managed_connection(ad_server).supplied_fields(request.form, operator_form=True),
             authorized_emails=email_list or None,
             authorized_domains=domains,
             auto_approve_format_ids=None,
@@ -445,11 +447,8 @@ def create_tenant():
         )
         new_tenant = build_tenant(tenant_setup, now=datetime.now(UTC))
 
-        # Set default configuration based on ad server
-        if ad_server == "google_ad_manager":
-            # GAM requires additional configuration
-            new_tenant.gam_network_code = request.form.get("gam_network_code", "")
-            new_tenant.gam_refresh_token = request.form.get("gam_refresh_token", "")
+        if ad_server:
+            new_tenant.adapter_config = build_adapter_config(tenant_setup)
 
         # Set feature flags
         new_tenant.max_daily_budget = float(request.form.get("max_daily_budget", "10000"))

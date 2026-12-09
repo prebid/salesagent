@@ -7,6 +7,7 @@ from decimal import Decimal
 from flask import Blueprint, flash, redirect, render_template, request, session, url_for
 from sqlalchemy import select
 
+from src.adapters.connection_config import managed_connection
 from src.admin.blueprints.core import get_tenant_from_hostname
 from src.admin.utils import tenant_access_refusal
 from src.admin.utils.helpers import clear_session_identity, session_is_tenant_scoped
@@ -205,20 +206,9 @@ def provision_tenant():
     with get_db_session() as db_session:
         now = datetime.now(UTC)
 
-        gam_refresh_token = None
-        gam_network_code = None
-        kevel_network_id = None
-        kevel_api_key = None
-        if adapter_type == "google_ad_manager" and session.get("gam_oauth_completed"):
-            gam_refresh_token = session.pop("gam_refresh_token")
-            gam_network_code = session.pop("gam_network_code", None)
-            session.pop("gam_oauth_completed", None)
-        elif adapter_type == "kevel":
-            kevel_network_id = request.form.get("kevel_network_id", "").strip()
-            kevel_api_key = request.form.get("kevel_api_key", "").strip()
-            if not (kevel_network_id and kevel_api_key):
-                kevel_network_id = kevel_api_key = None
-                flash("Kevel configuration incomplete. You can configure it later in settings.", "warning")
+        connection_fields, warning = managed_connection(adapter_type).signup_fields(request.form, session)
+        if warning:
+            flash(warning, "warning")
 
         # Create tenant record
         tenant_setup = TenantSetup(
@@ -234,10 +224,7 @@ def provision_tenant():
             authorized_emails=[user_email.lower()],
             authorized_domains=[email_domain] if email_domain else None,
             adapter=adapter_type,
-            gam_refresh_token=gam_refresh_token,
-            gam_network_code=gam_network_code,
-            kevel_network_id=kevel_network_id,
-            kevel_api_key=kevel_api_key,
+            **connection_fields,
             admin_email=user_email,
             admin_name=user_name,
             admin_last_login=now,
