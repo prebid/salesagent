@@ -21,6 +21,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, field_validator
 from src.adapters.gam.connection_config import GAMConnectionConfig
 from src.adapters.gam.creative_plan import plan_or_refuse
 from src.adapters.gam.managers.orders import (
+    GamCreativePlaceholder,
     GAMFrequencyCap,
     GAMOrdersManager,
     GAMProductSettings,
@@ -77,7 +78,7 @@ class GAMLineItemPayload(GAMProductSettings):
     name: str
     externalId: str
     targeting: dict[str, Any]
-    creativePlaceholders: list[dict[str, Any]]
+    creativePlaceholders: list[GamCreativePlaceholder]
     lineItemType: LineItemType
     priority: int
     deliveryRateType: str
@@ -304,7 +305,7 @@ def _targeting(
         return {}, [_from_error(error, "targeting_overlay")]
 
 
-def _placeholders(package: PackageToPlace[GAMProductConfig]) -> list[dict[str, Any]]:
+def _placeholders(package: PackageToPlace[GAMProductConfig]) -> list[GamCreativePlaceholder]:
     config = package.product_config
     GAMOrdersManager._refuse_unsupported_declared_families(
         package, {"supported_format_types": list(config.supported_format_types)}, lambda message: None
