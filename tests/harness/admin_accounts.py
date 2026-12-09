@@ -255,6 +255,11 @@ class AdminAccountEnv:
     def _url(self, path: str = "") -> str:
         return f"/tenant/{self._tenant_id}/accounts/{path}"
 
+    @property
+    def create_page_path(self) -> str:
+        """The create-account form's path, which is also where the form posts."""
+        return self._url("create")
+
     def get_list_page(self, status_filter: str | None = None) -> AdminResponse:
         """GET the accounts list page."""
         url = self._url()
@@ -264,11 +269,11 @@ class AdminAccountEnv:
 
     def get_create_page(self) -> AdminResponse:
         """GET the create account form."""
-        return self.client.request("get", self._url("create"))
+        return self.client.request("get", self.create_page_path)
 
     def post_create(self, form_data: dict[str, str]) -> AdminResponse:
         """POST the create account form, recording any row it created for cleanup."""
-        return self._recording_new_accounts(lambda: self.client.request("post", self._url("create"), data=form_data))
+        return self._recording_new_accounts(lambda: self.client.request("post", self.create_page_path, data=form_data))
 
     def _recording_new_accounts(self, send: Callable[[], AdminResponse]) -> AdminResponse:
         """*send* a request, and record every account it created in this tenant for cleanup."""
@@ -315,7 +320,7 @@ class AdminAccountEnv:
 
     def submit_create_account(self, form_data: dict[str, str], *, from_create_page: bool) -> AdminResponse:
         """POST the create-account form as a browser does, recording any row it created for cleanup."""
-        path = self._url("create")
+        path = self.create_page_path
         return self._recording_new_accounts(
             lambda: self.client.submit(path, form_data, from_page=path if from_create_page else None)
         )
