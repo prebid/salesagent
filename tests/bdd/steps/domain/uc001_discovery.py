@@ -58,6 +58,10 @@ _RANKING_PROMPT = "Prefer video inventory"
 _REQUEST_BRAND = "uc001_request_brand"
 
 
+#: The seeded columns the Thens compute expected values from, recorded per product.
+_RECORDED_COLUMNS: tuple[str, ...] = ("delivery_type", "countries", "enforced_policies")
+
+
 def _add_catalog_product(
     ctx: dict,
     product_id: str,
@@ -72,10 +76,21 @@ def _add_catalog_product(
         f"{product_id!r} does not sort after {catalog[-1]!r}; ProductRepository.list_all orders by "
         "product_id, so a product added 'after it in catalog order' must sort after it"
     )
-    priced_product(ctx["tenant"], product_id=product_id, name=name, pricing_options=pricing_options, **columns)
+    product, _ = priced_product(
+        ctx["tenant"], product_id=product_id, name=name, pricing_options=pricing_options, **columns
+    )
     catalog.append(product_id)
-    # The columns a Then's EXPECTED value is computed from; the actual value is always the wire.
-    ctx.setdefault("catalog_columns", {})[product_id] = columns
+    # The stored values a Then's EXPECTED value is computed from, read off the row the factory
+    # wrote (defaults included); the actual value is always the wire.
+    ctx.setdefault("catalog_columns", {})[product_id] = {
+        column: getattr(product, column) for column in _RECORDED_COLUMNS
+    }
+
+
+def _rewrite_catalog_product(ctx: dict, product_id: str, **columns: Any) -> None:
+    """Rewrite columns of a seeded product, in the row and in the record the Thens read."""
+    ctx["env"].set_product_columns(product_id, **columns)
+    ctx["catalog_columns"][product_id].update(columns)
 
 
 # ── The seller's own AI configuration ───────────────────────────────
@@ -417,8 +432,7 @@ def given_every_candidate_filtered_out(ctx: dict) -> None:
     A request filtering on guaranteed US inventory then loses each candidate to one filter.
     """
     (background,) = ctx["catalog"]
-    ctx["env"].set_product_columns(background, countries=["GB"])
-    ctx["catalog_columns"][background] = {"countries": ["GB"]}
+    _rewrite_catalog_product(ctx, background, countries=["GB"])
     _add_delivery_and_country_product(ctx, "prod_f_us_auction")
 
 
@@ -639,7 +653,7 @@ def then_wire_array_empty(ctx: dict, field: str) -> None:
 def then_products_match_delivery_type(ctx: dict, delivery_type: str) -> None:
     """Every product the buyer received has the requested delivery_type, and one of another type existed."""
     seeded = ctx["catalog_columns"]
-    assert any(columns.get("delivery_type", "guaranteed") != delivery_type for columns in seeded.values()), (
+    assert any(columns["delivery_type"] != delivery_type for columns in seeded.values()), (
         f"the catalog holds no product other than {delivery_type!r}, so the filter excludes nothing"
     )
     actual = {product["product_id"]: product["delivery_type"] for product in _wire_products(ctx)}
@@ -658,7 +672,7 @@ def then_products_cover_countries(ctx: dict, countries: str) -> None:
     outside = [
         product_id
         for product_id in wire_product_ids(ctx)
-        if seeded[product_id].get("countries") and not requested & set(seeded[product_id]["countries"])
+        if seeded[product_id]["countries"] and not requested & set(seeded[product_id]["countries"])
     ]
     assert _wire_products(ctx) and not outside, f"products {outside} are not sold in {sorted(requested)}"
 
@@ -670,7 +684,7 @@ def then_other_delivery_types_kept(ctx: dict) -> None:
     others = [
         product_id
         for product_id, columns in ctx["catalog_columns"].items()
-        if columns.get("delivery_type", "guaranteed") not in preferred
+        if columns["delivery_type"] not in preferred
     ]
     assert others != [], f"the catalog holds only {sorted(preferred)} products, so nothing could be excluded"
     actual = wire_product_ids(ctx)
@@ -684,7 +698,7 @@ def then_products_enforce_required_policies(ctx: dict) -> None:
     expected = sorted(
         product_id
         for product_id, columns in ctx["catalog_columns"].items()
-        if required <= set(columns.get("enforced_policies") or ())
+        if required <= set(columns["enforced_policies"] or ())
     )
     actual = {product["product_id"]: set(product.get("enforced_policies") or ()) for product in _wire_products(ctx)}
     assert sorted(actual) == expected, f"Expected products {expected}, got {sorted(actual)}"
