@@ -6,8 +6,9 @@ and ``POST /auth/oidc/test/<tenant_id>`` (#2203), the six GAM reporting routes o
 ``src/admin/blueprints/gam_reporting_api.py`` (#2204), ``GET /tenant/<tenant_id>/media-buys``,
 which names products from the tenant's own catalogue, the Policy page with the admin-only
 ``POST /tenant/<tenant_id>/policy/update`` that saves it (#2692), and, for #2293, the tenant's form
-pages over ``HEAD``, the deployment's tenant creation page, and the two pages that render the
-dashboard with the GAM reporting page their Reports link opens, on the two admin transports ``AdminAccountEnv``
+pages over ``HEAD``, the deployment's create tenant page, the two pages that render the
+dashboard with the GAM reporting page their Reports link opens, and the creative review page
+with the media buy page its campaign links open, on the two admin transports ``AdminAccountEnv``
 already provides — Flask ``test_client`` (integration) and ``requests.Session`` against the
 Docker stack (e2e) — and seeds the tenants, memberships, catalogue and media buys the
 scenarios grade.
@@ -44,13 +45,15 @@ from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 from src.core.database.database_session import get_db_session
-from src.core.database.models import Account, CreativeAgent, Principal, SignalsAgent, Tenant, UserRole
+from src.core.database.models import Account, CreativeAgent, MediaBuy, Principal, SignalsAgent, Tenant, UserRole
 from src.core.database.repositories.tenant_lookup import TenantLookupRepository
 from src.services.default_products import get_default_products
 from tests.factories import (
     AccountFactory,
     AdapterConfigFactory,
     CreativeAgentFactory,
+    CreativeAssignmentFactory,
+    CreativeFactory,
     MediaBuyFactory,
     ProductFactory,
     SignalsAgentFactory,
@@ -137,17 +140,20 @@ ROUTES: dict[str, TenantScopedRoute] = {
     "dashboard": TenantScopedRoute(_TENANT, ("GET",)),
     "advertisers page": TenantScopedRoute(f"{_TENANT}/principals", ("GET",)),
     "GAM reporting page": TenantScopedRoute(f"{_TENANT}/reporting", ("GET",)),
+    # The page that lists each creative's campaigns, and the page a campaign link opens.
+    "creative review page": TenantScopedRoute(f"{_TENANT}/creatives/review", ("GET",)),
+    "media buy page": TenantScopedRoute(f"{_TENANT}/media-buy/{{media_buy_id}}", ("GET",)),
     # The tenant's form pages (#2293). The edit forms open a row ``seed_form_rows`` adds.
-    "account creation form": TenantScopedRoute(f"{_TENANT}/accounts/create", _FORM_METHODS),
-    "account edit form": TenantScopedRoute(f"{_TENANT}/accounts/{{account_id}}/edit", _FORM_METHODS),
-    "advertiser creation form": TenantScopedRoute(f"{_TENANT}/principals/create", _FORM_METHODS),
-    "advertiser edit form": TenantScopedRoute(f"{_TENANT}/principals/{{principal_id}}/edit", _FORM_METHODS),
-    "creative agent creation form": TenantScopedRoute(f"{_TENANT}/creative-agents/add", _FORM_METHODS),
-    "creative agent edit form": TenantScopedRoute(
+    "create account form": TenantScopedRoute(f"{_TENANT}/accounts/create", _FORM_METHODS),
+    "edit account form": TenantScopedRoute(f"{_TENANT}/accounts/{{account_id}}/edit", _FORM_METHODS),
+    "create advertiser form": TenantScopedRoute(f"{_TENANT}/principals/create", _FORM_METHODS),
+    "edit advertiser form": TenantScopedRoute(f"{_TENANT}/principals/{{principal_id}}/edit", _FORM_METHODS),
+    "create creative agent form": TenantScopedRoute(f"{_TENANT}/creative-agents/add", _FORM_METHODS),
+    "edit creative agent form": TenantScopedRoute(
         f"{_TENANT}/creative-agents/{{creative_agent_id}}/edit", _FORM_METHODS
     ),
-    "signals agent creation form": TenantScopedRoute(f"{_TENANT}/signals-agents/add", _FORM_METHODS),
-    "signals agent edit form": TenantScopedRoute(f"{_TENANT}/signals-agents/{{signals_agent_id}}/edit", _FORM_METHODS),
+    "create signals agent form": TenantScopedRoute(f"{_TENANT}/signals-agents/add", _FORM_METHODS),
+    "edit signals agent form": TenantScopedRoute(f"{_TENANT}/signals-agents/{{signals_agent_id}}/edit", _FORM_METHODS),
 }
 
 #: The tables the form pages write: every column of the tenant's rows in them is part of its state.
@@ -320,6 +326,14 @@ class AdminTenantScopingEnv(AdminAccountEnv):
                 "signals_agent_id": str(SignalsAgentFactory(tenant=tenant).id),
             }
 
+    def assign_creative_to_media_buy(self) -> None:
+        """A creative assigned to the target tenant's media buy, so the creative review page links that campaign."""
+        with bound_factory_session() as session:
+            buy = session.get(MediaBuy, self.target.media_buy_id)
+            assert buy is not None
+            creative = CreativeFactory(tenant=buy.tenant, principal=buy.principal, creative_id=mint_id("creative"))
+            CreativeAssignmentFactory(creative=creative, media_buy=buy)
+
     def put_target_on_gam(self, *, named_by: str) -> None:
         """Make the target a Google Ad Manager tenant, named by its ``ad server`` column or its ``adapter config`` alone.
 
@@ -462,6 +476,7 @@ class AdminTenantScopingEnv(AdminAccountEnv):
         return ROUTES[route_name].path.format(
             tenant_id=self.target.tenant_id,
             principal_id=self.target.principal_id,
+            media_buy_id=self.target.media_buy_id,
             advertiser_id=GAM_ADVERTISER_ID,
             **self._form_row_ids,
         )

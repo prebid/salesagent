@@ -17,7 +17,6 @@ from src.admin.utils.helpers import (
     require_auth,
     require_tenant_access,
     tenant_access_refusal,
-    tenant_uses_gam,
     translate_custom_targeting,
     validate_gam_network_response,
     validate_gam_user_response,
@@ -37,7 +36,6 @@ __all__ = [
     "tenant_access_refusal",
     # Utility functions
     "get_tenant_config_from_db",
-    "tenant_uses_gam",
     "validate_gam_network_response",
     "validate_gam_user_response",
     "get_custom_targeting_mappings",

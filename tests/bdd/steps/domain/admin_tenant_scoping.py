@@ -1,4 +1,8 @@
-"""BDD step definitions for BR-ADMIN-TENANT-SCOPING: tenant-scoped admin routes (#2203, #2204).
+"""BDD step definitions for the features that drive one target tenant through ``AdminTenantScopingEnv``.
+
+BR-ADMIN-TENANT-SCOPING (tenant-scoped admin routes, #2203, #2204), BR-ADMIN-FORM-PAGES (the
+method a form page submits on, #2293) and BR-ADMIN-REPORTING-LINKS (links to reporting and
+campaign pages, #2293) share the Background, the callers and the request step below.
 
 Steps for the routes that take ``<tenant_id>`` from the URL. The harness
 (``AdminTenantScopingEnv``) is provided by the ``_harness_env`` fixture in
@@ -11,6 +15,7 @@ tests/bdd/steps/domain/admin_accounts.py and read the same ``ctx["admin_page"]``
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
 from pytest_bdd import given, parsers, then, when
@@ -107,6 +112,12 @@ def given_target_form_rows(ctx: dict) -> None:
     _env(ctx).seed_form_rows()
 
 
+@given("the target tenant's media buy has a creative assigned")
+def given_creative_on_media_buy(ctx: dict) -> None:
+    """The creative review page then lists the media buy among that creative's campaigns."""
+    _env(ctx).assign_creative_to_media_buy()
+
+
 @given(parsers.parse("the target tenant is on Google Ad Manager, named by its {setting}"))
 def given_target_on_gam(ctx: dict, setting: str) -> None:
     """The tenant's ``ad server`` column, or its ``adapter config`` alone, names Google Ad Manager."""
@@ -130,9 +141,9 @@ def when_caller_sends_asking_for_json(ctx: dict, method: str, route: str) -> Non
     ctx["admin_page"] = _env(ctx).send(method, route, asks_for_json=True)
 
 
-@when("the caller sends HEAD to the tenant creation page, carrying the filled-in form")
-def when_caller_sends_head_with_tenant_form(ctx: dict) -> None:
-    """The deployment's tenant creation page: it names no tenant, and only a super admin reaches it."""
+@when("the caller sends HEAD to the create tenant page, carrying the filled-in form")
+def when_caller_sends_head_with_create_tenant_form(ctx: dict) -> None:
+    """The deployment's create tenant page: it names no tenant, and only a super admin reaches it."""
     ctx["admin_page"] = _env(ctx).send_head_with_create_tenant_form()
 
 
@@ -227,26 +238,24 @@ def then_form_created_no_tenant(ctx: dict) -> None:
     assert not _env(ctx).create_tenant_form_stored_a_tenant(), "the HEAD request created the tenant its form names"
 
 
-def _links_to_reporting(ctx: dict) -> bool:
-    """Whether the page the When loaded has a link to the target tenant's GAM reporting page."""
-    hrefs = {
-        link["href"] for link in BeautifulSoup(_require_admin_page(ctx).data, "html.parser").find_all("a", href=True)
-    }
-    return _env(ctx).path_of("GAM reporting page") in hrefs
+def _links_to(ctx: dict, page: str) -> bool:
+    """Whether the page the When loaded has a link whose path is the named page of the target tenant."""
+    links = BeautifulSoup(_require_admin_page(ctx).data, "html.parser").find_all("a", href=True)
+    return _env(ctx).path_of(page) in {urlsplit(link["href"]).path for link in links}
 
 
-@then("the page links to the GAM reporting page of the target tenant")
-def then_page_links_to_reporting(ctx: dict) -> None:
-    assert _links_to_reporting(ctx), "the page has no link to the target tenant's GAM reporting page"
+@then(parsers.parse("the page links to the {page} of the target tenant"))
+def then_page_links_to(ctx: dict, page: str) -> None:
+    assert _links_to(ctx, page), f"the page has no link to the {page} of the target tenant"
 
 
-@then("the page has no link to the GAM reporting page of the target tenant")
-def then_page_has_no_reporting_link(ctx: dict) -> None:
-    assert not _links_to_reporting(ctx), "the page links to the GAM reporting page of a tenant it refuses"
+@then(parsers.parse("the page has no link to the {page} of the target tenant"))
+def then_page_has_no_link_to(ctx: dict, page: str) -> None:
+    assert not _links_to(ctx, page), f"the page links to the {page} of the target tenant"
 
 
-@then(parsers.parse("the GAM reporting page of the target tenant answers the caller with status {code:d}"))
-def then_reporting_page_answers(ctx: dict, code: int) -> None:
-    """The page the Reports link opens, loaded by the same caller: the link and the page agree."""
-    response = _env(ctx).load_page("GAM reporting page")
-    assert response.status_code == code, f"Expected the GAM reporting page to answer {code}, got {response.status_code}"
+@then(parsers.parse("the {page} of the target tenant answers the caller with status {code:d}"))
+def then_linked_page_answers(ctx: dict, page: str, code: int) -> None:
+    """The page a link opens, loaded by the same caller: the link and the page agree."""
+    response = _env(ctx).load_page(page)
+    assert response.status_code == code, f"Expected the {page} to answer {code}, got {response.status_code}"

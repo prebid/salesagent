@@ -7293,6 +7293,36 @@ mappings:
       upstream_refs: []
       business_rules: []
       status: new
+    - adcp_scenario_id: "T-ADMIN-FORM-001"
+      adcp_feature: "BR-ADMIN-FORM-PAGES.feature"
+      obligation_id: null
+      upstream_refs: []
+      business_rules: []
+      status: new
+    - adcp_scenario_id: "T-ADMIN-FORM-002"
+      adcp_feature: "BR-ADMIN-FORM-PAGES.feature"
+      obligation_id: null
+      upstream_refs: []
+      business_rules: []
+      status: new
+    - adcp_scenario_id: "T-ADMIN-REPORTLINK-001"
+      adcp_feature: "BR-ADMIN-REPORTING-LINKS.feature"
+      obligation_id: null
+      upstream_refs: []
+      business_rules: []
+      status: new
+    - adcp_scenario_id: "T-ADMIN-REPORTLINK-002"
+      adcp_feature: "BR-ADMIN-REPORTING-LINKS.feature"
+      obligation_id: null
+      upstream_refs: []
+      business_rules: []
+      status: new
+    - adcp_scenario_id: "T-ADMIN-REPORTLINK-003"
+      adcp_feature: "BR-ADMIN-REPORTING-LINKS.feature"
+      obligation_id: null
+      upstream_refs: []
+      business_rules: []
+      status: new
     - adcp_scenario_id: "T-ADMIN-SCOPE-001"
       adcp_feature: "BR-ADMIN-TENANT-SCOPING.feature"
       obligation_id: null
@@ -7384,30 +7414,6 @@ mappings:
       business_rules: []
       status: new
     - adcp_scenario_id: "T-ADMIN-SCOPE-020"
-      adcp_feature: "BR-ADMIN-TENANT-SCOPING.feature"
-      obligation_id: null
-      upstream_refs: []
-      business_rules: []
-      status: new
-    - adcp_scenario_id: "T-ADMIN-SCOPE-021"
-      adcp_feature: "BR-ADMIN-TENANT-SCOPING.feature"
-      obligation_id: null
-      upstream_refs: []
-      business_rules: []
-      status: new
-    - adcp_scenario_id: "T-ADMIN-SCOPE-022"
-      adcp_feature: "BR-ADMIN-TENANT-SCOPING.feature"
-      obligation_id: null
-      upstream_refs: []
-      business_rules: []
-      status: new
-    - adcp_scenario_id: "T-ADMIN-SCOPE-023"
-      adcp_feature: "BR-ADMIN-TENANT-SCOPING.feature"
-      obligation_id: null
-      upstream_refs: []
-      business_rules: []
-      status: new
-    - adcp_scenario_id: "T-ADMIN-SCOPE-024"
       adcp_feature: "BR-ADMIN-TENANT-SCOPING.feature"
       obligation_id: null
       upstream_refs: []
