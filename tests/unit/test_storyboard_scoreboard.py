@@ -98,6 +98,11 @@ def _record() -> dict[str, Any]:
                         "scenario": "media_buy_seller/create",
                         "steps": [step("create", True), step("seed", True, "missing_test_controller")],
                     },
+                    # An ungradable storyboard the run reached: its steps are skips.
+                    {
+                        "scenario": "controller/seed",
+                        "steps": [step("force", True, "missing_test_controller")],
+                    },
                     # A namespaced declared id: its own row, not merged into media_buy_seller.
                     # Not ledgered, and it fails in this run.
                     {
@@ -145,7 +150,7 @@ ROADMAP = {
         _row("universal/tracked.yaml", issues=[1512]),
         _row("universal/claimed.yaml", coverage=storyboard_coverage_map.COVERAGE_CLAIMED),
         _row("universal/unmeasured.yaml", coverage=storyboard_coverage_map.COVERAGE_NOT_MEASURED),
-        _row("universal/controller.yaml", controller=True),
+        _row("universal/controller.yaml", controller=True, failures=["force"]),
         # Ledgered, passes in the run.
         _row("universal/capability-discovery.yaml", coverage=LIVE, issues=[1859], failures=["schema"]),
         # Not ledgered, fails in the run.
@@ -287,7 +292,15 @@ def test_status_comes_from_the_run_and_the_ledger_is_published_beside_it(repo: P
         board_mod.STATUS_NOT_RUN,
         None,
     )
-    assert items["universal/controller.yaml"]["status"] == storyboard_roadmap.STATUS_UNGRADABLE
+    # Ungradable, and the run only skipped it: no count, so nothing reads as "0 failed",
+    # and nothing to disagree with although the ledger has an entry.
+    controller = items["universal/controller.yaml"]
+    assert (controller["status"], controller["run_failed"], controller["ledger_disagrees"]) == (
+        storyboard_roadmap.STATUS_UNGRADABLE,
+        None,
+        None,
+    )
+    assert items["universal/untracked.yaml"]["run_failed"] is None  # not run
     assert board["ledger_disagreements"] == [
         "universal/capability-discovery.yaml",
         "media-buy/invalid-transitions.yaml",

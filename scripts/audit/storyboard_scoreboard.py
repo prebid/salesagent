@@ -44,8 +44,10 @@ Output, under ``--out``:
                     status comes from THIS run: failing (a failed step), ungradable
                     (needs comply_test_controller), no_failures, not_run (the run has
                     no step of it) or not_measured. ledgered_failures is the ledger's
-                    count; ledger_disagrees is true when the ledger and the run differ
-                    on whether the storyboard fails, null when the run did not grade it.
+                    count. run_failed is the run's failed steps, null unless status is
+                    failing or no_failures (an ungradable storyboard's steps are skips);
+                    ledger_disagrees is true when the ledger and the run differ on
+                    whether the storyboard fails, null whenever run_failed is null.
                     totals are the roadmap's, except failing, which counts this run's
                     failing items (null when unmeasured); the roadmap's ledger count is
                     ledgered_failing
@@ -199,14 +201,20 @@ def _status(row: dict[str, Any], failures: dict[str, int] | None) -> str:
     return storyboard_roadmap.status(row, failed=failures[row["storyboard_id"]])
 
 
+#: The statuses this run graded. Only these carry a ``run_failed`` count: an ungradable
+#: storyboard's steps are skips, so a 0 there would read as "graded, nothing failed".
+_GRADED = (storyboard_roadmap.STATUS_FAILING, storyboard_roadmap.STATUS_NO_FAILURES)
+
+
 def _item(row: dict[str, Any], failures: dict[str, int] | None) -> dict[str, Any]:
-    run_failed = None if failures is None else failures.get(row["storyboard_id"])
+    status = _status(row, failures)
+    run_failed = failures[row["storyboard_id"]] if failures is not None and status in _GRADED else None
     ledgered = len(row["ledgered_failures"])
     return {
         "storyboard": row["storyboard"],
         "storyboard_id": row["storyboard_id"],
         "checks": sum(row["checks"].values()),
-        "status": _status(row, failures),
+        "status": status,
         "run_failed": run_failed,
         "ledgered_failures": ledgered,
         "ledger_disagrees": None if run_failed is None else bool(ledgered) != bool(run_failed),
