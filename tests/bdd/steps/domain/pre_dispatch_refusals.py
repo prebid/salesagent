@@ -20,10 +20,11 @@ import json
 
 from pytest_bdd import given, parsers, then, when
 
-from tests.bdd.steps._outcome_helpers import error_envelope_or_none
-from tests.bdd.steps.generic._dispatch import dispatch_raw_document
+from tests.bdd.steps._outcome_helpers import error_envelope_or_none, wire_absent, wire_field
+from tests.bdd.steps.domain.agent_card_discovery import CARD_PATH
+from tests.bdd.steps.generic._dispatch import _as_transport, dispatch_raw_document, dispatch_via_client
 from tests.harness.raw_wire import RawDocument
-from tests.harness.transport import DERIVED_STATUS_TRANSPORT_FAULT
+from tests.harness.transport import DERIVED_STATUS_TRANSPORT_FAULT, Transport
 
 #: The ctx slot holding the document to send. Named so nothing else writes it.
 _DOCUMENT = "predispatch_document"
@@ -129,3 +130,51 @@ def then_no_adcp_response(ctx: dict) -> None:
     assert ctx["result"].wire_response is None, (
         f"a transport-level refusal must carry no AdCP success body, got {ctx['result'].wire_response!r}"
     )
+
+
+@when("the buyer discovers the production seller and probes the controller and an unknown tool")
+def when_discover_controller_surface(ctx: dict) -> None:
+    env = ctx["env"]
+    ctx["controller_card"] = env.fetch_agent_card(path=CARD_PATH, host=ctx["tenant"].virtual_host)
+    if _as_transport(ctx, "when_discover_controller_surface") is Transport.MCP:
+        ctx["controller_tool_list"] = env.list_mcp_tools()
+    scope = {key: ctx[key] for key in ("env", "client", "transport")}
+    discovery = scope.copy()
+    dispatch_via_client(discovery, "get_adcp_capabilities", {})
+    ctx["controller_capabilities"] = discovery
+    probes = []
+    for name in ("comply_test_controller", _UNKNOWN_TOOL):
+        probe = scope.copy()
+        dispatch_raw_document(probe, RawDocument(tool=name, body={}))
+        probes.append(probe)
+    ctx["controller_probes"] = probes
+
+
+@then("the seller advertises its buying tools and omits the compliance controller")
+def then_production_discovery_omits_controller(ctx: dict) -> None:
+    discovery = ctx["controller_capabilities"]
+    assert "media_buy" in wire_field(discovery, "supported_protocols")
+    wire_absent(discovery, "compliance_testing")
+    card = ctx["controller_card"]
+    assert card.status_code == 200
+    skills = {skill["id"] for skill in card.json()["skills"]}
+    assert "create_media_buy" in skills
+    assert "comply_test_controller" not in skills
+    if _as_transport(ctx, "then_production_discovery_omits_controller") is Transport.MCP:
+        tools = ctx["controller_tool_list"]
+        assert "create_media_buy" in tools
+        assert "comply_test_controller" not in tools
+
+
+@then("the controller and the unknown tool receive the same transport refusal")
+def then_production_controller_is_unknown(ctx: dict) -> None:
+    transport = _as_transport(ctx, "then_production_controller_is_unknown")
+    for probe in ctx["controller_probes"]:
+        if transport is Transport.A2A:
+            then_jsonrpc_refusal(probe, -32601)
+        elif transport is Transport.MCP:
+            then_mcp_tool_unknown(probe)
+        else:
+            assert transport in (Transport.REST, Transport.E2E_REST)
+            then_route_not_found(probe)
+        then_no_adcp_response(probe)

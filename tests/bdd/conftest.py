@@ -493,9 +493,6 @@ _XFAIL_TAGS: dict[str, str] = {
     # plumbing, and MCP was the transport that stopped threading the hash -- so replay was
     # dead there alone.
     # No sibling entry in e2e_rest_known_failures.txt.
-    # FIXME: UC-003 main/alt-timing — production doesn't populate these fields
-    # Steps have hard assertions now; xfail at scenario level until production catches up.
-    "T-UC-003-main": "implementation_date, budget, sandbox not populated in update response — spec-production gap",
     # FIXME: UC-003 pause — sandbox flag not populated in update response
     "T-UC-003-alt-pause": "sandbox not populated in pause response — spec-production gap",
     # FIXME: UC-003 optimization_goals — affected_packages empty in response
@@ -6883,6 +6880,12 @@ ENV_ROUTES: list[EnvRoute] = [
     # T-PREDISPATCH-* identity tags, so an UNSCOPED `when` row like the two above.
     # Every routable document addresses get_products, and a tenant plus its
     # principal is all a refusal made before any tool runs can need.
+    EnvRoute(
+        tag="production-controller-surface",
+        when=lambda m: "T-UC-010-controller-absent-production" in m,
+        env_builder=_env("tests.harness._base.BareIntegrationEnv"),
+        seed=_seed_tenant_and_principal,
+    ),
     EnvRoute(
         tag="predispatch",
         when=lambda m: "predispatch" in m,

@@ -1361,41 +1361,6 @@ def then_affected_package_budget(ctx: dict, budget: int) -> None:
     )
 
 
-@then("the response envelope should include a sandbox flag")
-def then_response_has_sandbox(ctx: dict) -> None:
-    """Assert response includes sandbox information.
-
-    Step text: "the response envelope should include a sandbox flag"
-    Contract: sandbox MUST be present as a boolean on the response envelope.
-    If production doesn't include it, that's a SPEC-PRODUCTION GAP (xfail).
-    """
-    from pydantic import BaseModel
-
-    resp = require_payload(ctx)
-    # Guard: this step only makes sense on a success response, not an error
-    assert "error" not in ctx, f"Update errored ({ctx.get('error')}) — cannot check sandbox flag on an error response"
-    # Guard: response must be a Pydantic model (not a raw dict/string) — the
-    # transport dispatch always yields a typed response on success.
-    assert isinstance(resp, BaseModel), (
-        f"Response is not a Pydantic model (type: {type(resp).__name__}) — cannot inspect for sandbox flag"
-    )
-    # sandbox may live on the response directly or on a wrapper envelope
-    sandbox = getattr(resp, "sandbox", None)
-    if sandbox is None:
-        dumped = resp.model_dump()
-        sandbox = dumped.get("sandbox")
-    # Step text claims "should include a sandbox flag" unconditionally — hard assert.
-    # If production doesn't include sandbox, the SCENARIO should be xfailed in conftest.py.
-    #
-    assert sandbox is not None, (
-        f"sandbox flag not present on response (type: {type(resp).__name__}) — "
-        "step text claims envelope 'should include' it unconditionally"
-    )
-    # sandbox is not None — verify it's a boolean (not just any truthy/falsy value)
-    # Step text claims "should include a sandbox flag" — presence + type, not a specific value.
-    assert isinstance(sandbox, bool), f"Expected sandbox to be bool, got {type(sandbox).__name__}: {sandbox!r}"
-
-
 # Step 'the response should contain an "errors" array' is owned by
 # tests/bdd/steps/generic/then_media_buy.py, which grades the WIRE rejection
 # (``ctx["result"].assert_wire_error_is_schema_conformant()`` against pinned
@@ -3442,6 +3407,17 @@ def _name_account(ctx: dict, *, sandbox: bool) -> None:
     ctx["account_ref"] = ref
     if "update_kwargs" in ctx:
         ctx["update_kwargs"]["account"] = ref
+
+
+@given(parsers.parse("the account that owns the existing media buy is {account_context}"))
+def given_owning_account_mode(ctx: dict, account_context: str) -> None:
+    """Set the mode on the stored buy's actual account, which the update will name."""
+    env = ctx["env"]
+    owner = env.setup_default_account()
+    assert owner.account_id == _existing_media_buy(ctx).account_id
+    owner.sandbox = _ACCOUNT_CONTEXTS[account_context]
+    env._commit_factory_data()
+    ctx["account_ref"] = {"account_id": owner.account_id}
 
 
 @given("the request's account reference resolves to a sandbox account")

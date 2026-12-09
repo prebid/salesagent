@@ -82,6 +82,13 @@ def test_real_planner_refuses_existing_unsupported_targeting(
     assert isinstance(result, PlanRefusal)
     assert {problem.code for problem in result.problems} == {"UNSUPPORTED_FEATURE"}
 
+    if adapter_class is MockAdServer:
+        (problem,) = result.problems
+        ((capability, requested),) = targeting.items()
+        assert problem.capability == capability
+        # Mock refuses Android's derived mobile and tablet form factors under its original capability name.
+        assert problem.rejected_value == (["mobile", "tablet"] if capability == "device_platform" else requested)
+
 
 @pytest.mark.parametrize(
     ("adapter_class", "config", "targeting"),

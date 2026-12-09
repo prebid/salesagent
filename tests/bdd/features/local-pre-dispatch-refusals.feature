@@ -127,3 +127,11 @@ Feature: A request that cannot reach a tool is refused where it fails (local)
     When the Buyer Agent sends the document as written
     Then the MCP server reports the tool unknown
     And no AdCP response was produced
+
+  # L3/comply-test-controller.mdx and protocol/get_adcp_capabilities.mdx, v3.2.7:
+  # a production deployment omits the optional controller and refuses it as an unknown tool.
+  @T-UC-010-controller-absent-production
+  Scenario: Production discovery and dispatch agree that the optional compliance controller is absent
+    When the buyer discovers the production seller and probes the controller and an unknown tool
+    Then the seller advertises its buying tools and omits the compliance controller
+    And the controller and the unknown tool receive the same transport refusal
