@@ -4,11 +4,12 @@ This module binds scenarios individually. A scenario present only in the feature
 collected; coverage requires both a binding and verified execution of its steps.
 
 The bindings cover BR-RULE-001 brand access policies, anonymous discovery, BR-RULE-002
-advertising-policy checks (including admin Policy page saves), BR-RULE-005 AI ranking on
-the seller's own configuration, the no-saved-policy refusal and channels filter partitions.
-Steps: ``tests/bdd/steps/domain/uc001_discovery.py``. At the pinned AdCP 3.2.7, brand
-access policy, advertising-policy checks and ranking are implementation-only and ungraded
-by upstream storyboards. Anonymous discovery is specified by get_products.mdx's
+advertising-policy checks (including admin Policy page saves), BR-RULE-003
+allowed_principal_ids visibility, BR-RULE-005 AI ranking on the seller's own
+configuration, the no-saved-policy refusal and channels filter partitions. Steps:
+``tests/bdd/steps/domain/uc001_discovery.py``. At the pinned AdCP 3.2.7, brand access
+policy, advertising-policy checks, allowed_principal_ids and ranking are
+implementation-only and ungraded by upstream storyboards. Anonymous discovery is specified by get_products.mdx's
 "Authentication Behavior" section; ``filters.channels`` is graded by the upstream
 ``media_buy_seller/product_filter_behavior`` storyboard.
 """
@@ -53,6 +54,36 @@ def test_brand_policy_public_anonymous() -> None:
 @scenario(FEATURE, "Anonymous discovery - pricing suppressed")
 def test_anonymous_discovery_pricing_suppressed() -> None:
     """An anonymous caller sees public products without pricing or restricted products."""
+
+
+# BR-RULE-003: a product with allowed_principal_ids is silently left out of products[] for a
+# caller outside the list, and for an anonymous caller (get_products.mdx "Authentication
+# Behavior": anonymous discovery shows public inventory only). No schema field at 3.2.7.
+
+
+@scenario(FEATURE, "BR-RULE-003 INV-2 violated - principal NOT in allowed list")
+def test_principal_outside_allow_list_sees_no_restricted_product() -> None:
+    """A product restricted to another principal is left out, with no error."""
+
+
+@scenario(FEATURE, "BR-RULE-003 INV-3 holds - no allowed_principal_ids restriction")
+def test_unrestricted_product_visible() -> None:
+    """A product with no allowed_principal_ids is returned."""
+
+
+@scenario(FEATURE, "BR-RULE-003 INV-4 violated - anonymous request with restricted product")
+def test_anonymous_sees_no_restricted_product() -> None:
+    """An anonymous caller does not see a restricted product."""
+
+
+@scenario(FEATURE, "allowed_principal_ids partition validation - <partition>")
+def test_principal_restriction_partitions() -> None:
+    """Null, empty, in-list, not-in-list and anonymous restrictions, graded on products[]."""
+
+
+@scenario(FEATURE, "allowed_principal_ids boundary validation - <boundary_point>")
+def test_principal_restriction_boundaries() -> None:
+    """The allowed_principal_ids boundaries, graded on products[]."""
 
 
 @scenario(FEATURE, "BR-RULE-002 INV-1 violated - policy enabled and brief BLOCKED")
