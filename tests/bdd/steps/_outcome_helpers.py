@@ -646,6 +646,34 @@ def assert_wire_rejection(ctx: dict, code: str, *, recovery: str, field: str) ->
     _require(ctx, "result", hint="no dispatch was recorded").assert_wire_error(code, recovery=recovery, field=field)
 
 
+#: The ``ErrorProblem`` keys (``src/core/errors/details.py``) a problems table may name as columns.
+_PROBLEM_COLUMNS = ("subject_type", "subject_id", "field", "code")
+
+
+def assert_refusal_problems(ctx: dict, code: str, expected: list[dict[str, str]]) -> None:
+    """Assert ``details.problems[]`` of the *code* refusal is exactly *expected*, on the keys its rows name.
+
+    One implementation for every "the refusal's problems are exactly" Then step, so a change
+    to the problem shape is made here. A row names ``code`` and any of ``subject_type |
+    subject_id | field``; an empty cell is a problem that states no such key. A key
+    ``ErrorProblem`` does not have fails the assertion, so a mistyped column is not read as
+    one the scenario left out, and a key no row names is not compared. The whole list is
+    compared, sorted, so a missing, extra or repeated problem fails it and their order does
+    not.
+
+    The details are read through ``TransportResult.wire_error_details``, which first asserts
+    that the envelope carries *code* with the recovery the pinned code table gives it.
+    """
+    columns = list(expected[0])
+    unknown = [column for column in columns if column not in _PROBLEM_COLUMNS]
+    assert not unknown, f"the problems table names {unknown}, which are none of {list(_PROBLEM_COLUMNS)}"
+    assert "code" in columns, f"the problems table names {columns} and no 'code', which every problem has"
+    problems = _require(ctx, "result", hint="no dispatch was recorded").wire_error_details(code).get("problems") or []
+    held = sorted(tuple(str(problem.get(column) or "") for column in columns) for problem in problems)
+    wanted = sorted(tuple(row[column] for column in columns) for row in expected)
+    assert held == wanted, f"the {code} refusal's problems are {held} as {columns}, not {wanted}: {problems}"
+
+
 def _require(ctx: dict, key: str, *, hint: str | None = None) -> object:
     """Return ``ctx[key]``, failing with a diagnostic if it is absent.
 
