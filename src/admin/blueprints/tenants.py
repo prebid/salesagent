@@ -15,6 +15,7 @@ from babel import numbers as babel_numbers
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, session, url_for
 from sqlalchemy import func, select
 
+from src.adapters import ADAPTER_REGISTRY
 from src.admin.form_validation import sanitize_form_data, validate_form_data
 from src.admin.services import DashboardService
 from src.admin.utils import get_tenant_config_from_db, require_tenant_access
@@ -158,17 +159,8 @@ def tenant_settings(tenant_id, section=None):
         # Get adapter config
         adapter_config_obj = tenant.adapter_config
 
-        # Get active adapter - this was missing!
-        active_adapter = None
-        if tenant.ad_server:
-            active_adapter = tenant.ad_server
-        elif adapter_config_obj and adapter_config_obj.adapter_type:
-            active_adapter = adapter_config_obj.adapter_type
-
-        # Get OAuth status for GAM
-        oauth_configured = False
-        if adapter_config_obj and adapter_config_obj.adapter_type == "google_ad_manager":
-            oauth_configured = bool(adapter_config_obj._gam_refresh_token)
+        adapter = ADAPTER_REGISTRY.get((tenant.selected_adapter_key or "").lower()) if adapter_config_obj else None
+        active_adapter = adapter.key if adapter else None
 
         # Check if GAM OAuth credentials are configured
         gam_oauth_configured = get_settings().auth.gam_oauth_configured
@@ -184,7 +176,8 @@ def tenant_settings(tenant_id, section=None):
         from src.core.database.models import SyncJob
 
         running_sync = None
-        if active_adapter == "google_ad_manager":
+        last_sync_time = None
+        if adapter and adapter.capabilities.requires_inventory_cache:
             stmt = (
                 select(SyncJob)
                 .filter_by(tenant_id=tenant_id, status="running", sync_type="inventory")
@@ -192,10 +185,6 @@ def tenant_settings(tenant_id, section=None):
             )
             running_sync = db_session.scalars(stmt).first()
 
-        # Get last sync time from most recently updated inventory item
-        last_sync_time = None
-        print(f"DEBUG: Checking last sync time - active_adapter: {active_adapter}")
-        if active_adapter == "google_ad_manager":
             stmt = (
                 select(GAMInventory.updated_at)
                 .filter_by(tenant_id=tenant_id)
@@ -203,7 +192,6 @@ def tenant_settings(tenant_id, section=None):
                 .limit(1)
             )
             last_updated = db_session.scalar(stmt)
-            print(f"DEBUG: Last inventory update for tenant {tenant_id}: {last_updated}")
             if last_updated:
                 from datetime import datetime
 
@@ -322,7 +310,6 @@ def tenant_settings(tenant_id, section=None):
             section=section or "general",
             active_adapter=active_adapter,
             adapter_config=adapter_config_dict,  # Use dict format
-            oauth_configured=oauth_configured,
             gam_oauth_configured=gam_oauth_configured,  # Environment check for GAM OAuth
             last_sync_time=last_sync_time,
             running_sync=running_sync,  # Pass running sync info

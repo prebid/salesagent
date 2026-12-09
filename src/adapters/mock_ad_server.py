@@ -1,6 +1,6 @@
 import logging
 import random
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -26,6 +26,7 @@ from src.adapters.connection_config import ManagedConnection
 from src.adapters.constants import REQUIRED_UPDATE_ACTIONS
 from src.adapters.utils.pricing import resolve_package_rate
 from src.core.adapter_delivery import CachedLineItemStats, MediaBuyDeliveryInputs
+from src.core.adapter_product import LegacyProductInputs
 from src.core.adapter_types import (
     AssignmentToTraffic,
     BuyToPlace,
@@ -206,6 +207,7 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
         supports_dynamic_products=False,
         supports_webhooks=False,
         supports_realtime_reporting=True,
+        supports_delivery_simulation=True,
     )
 
     # Supported targeting dimensions (mock supports everything)
@@ -288,6 +290,7 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
         package_pricing_info: dict[str, dict] | None = None,
         *,
         creatives_by_package: CreativesByPackage,
+        product_inputs: Mapping[str, LegacyProductInputs] | None = None,
     ) -> list[ErrorProblem]:
         """Validate media buy request with GAM-like validation rules.
 
@@ -720,6 +723,7 @@ class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
         package_pricing_info: dict[str, dict] | None = None,
         *,
         creatives_by_package: CreativesByPackage | None = None,
+        product_inputs: Mapping[str, LegacyProductInputs] | None = None,
     ) -> AdapterCreateResult:
         """Simulates the creation of a media buy using GAM-like templates.
 

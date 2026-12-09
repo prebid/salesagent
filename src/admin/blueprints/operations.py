@@ -74,18 +74,18 @@ def reporting(tenant_id):
         tenant = {
             "tenant_id": tenant_obj.tenant_id,
             "name": tenant_obj.name,
-            "ad_server": tenant_obj.ad_server,
+            "ad_server": tenant_obj.selected_adapter_key,
             "subdomain": tenant_obj.subdomain,
             "is_active": tenant_obj.is_active,
         }
 
-        # Check if tenant is using Google Ad Manager
-        if tenant_obj.ad_server != "google_ad_manager":
+        capabilities = tenant_obj.adapter_capabilities
+        if not (capabilities and capabilities.supports_gam_reporting):
             return (
                 render_template(
                     "error.html",
                     error_title="GAM Reporting Not Available",
-                    error_message=f"This tenant is currently using {tenant_obj.ad_server or 'no ad server'}. GAM Reporting is only available for tenants using Google Ad Manager.",
+                    error_message=f"This tenant is currently using {tenant['ad_server'] or 'no ad server'}. GAM Reporting is only available for tenants using Google Ad Manager.",
                     back_url=f"{request.script_root}/tenant/{tenant_id}",
                 ),
                 400,
@@ -108,27 +108,33 @@ def media_buy_detail(tenant_id, media_buy_id):
         Product,
         WorkflowStep,
     )
+    from src.core.exceptions import AdCPConfigurationError
+    from src.core.resolved_identity import identity_of
+
+    # Resolve the owner before opening the transaction that supplies the page.
+    # Identity resolution opens its own thread-scoped sessions.
+    with get_db_session() as owner_session:
+        buy = MediaBuyRepository(owner_session, tenant_id).get_by_id(media_buy_id)
+        if buy is None:
+            return "Media buy not found", 404
+        principal_id = buy.principal_id
+
+    owner = None
+    if principal_id:
+        try:
+            owner = identity_of(tenant_id, principal_id)
+        except AdCPConfigurationError:
+            pass
+    principal = owner.principal if owner else None
+
+    # The lifecycle reader also owns and closes its thread-scoped session.
+    workflow_steps = ContextManager().get_object_lifecycle("media_buy", media_buy_id, tenant_id=tenant_id)
 
     with get_db_session() as db_session:
         repo = MediaBuyRepository(db_session, tenant_id)
         media_buy = repo.get_by_id(media_buy_id)
-
-        if not media_buy:
+        if media_buy is None:
             return "Media buy not found", 404
-
-        # The buy's owner, loaded ONCE: the same stored-ids resolution the approval
-        # path uses, so the template's principal and the adapter's identity are one
-        # load. A buy whose owner row is gone renders without one.
-        from src.core.exceptions import AdCPConfigurationError
-        from src.core.resolved_identity import identity_of
-
-        owner = None
-        if media_buy.principal_id:
-            try:
-                owner = identity_of(tenant_id, media_buy.principal_id)
-            except AdCPConfigurationError:
-                owner = None
-        principal = owner.principal if owner else None
 
         # Get packages for this media buy from MediaPackage table
         media_packages = repo.get_packages(media_buy_id)
@@ -179,10 +185,6 @@ def media_buy_detail(tenant_id, media_buy_id):
                 }
             )
 
-        # Get workflow steps associated with this media buy (tenant-scoped)
-        ctx_manager = ContextManager()
-        workflow_steps = ctx_manager.get_object_lifecycle("media_buy", media_buy_id, tenant_id=tenant_id)
-
         # Find if there's a pending approval step
         pending_approval_step = None
         for step in workflow_steps:
@@ -226,13 +228,12 @@ def media_buy_detail(tenant_id, media_buy_id):
                 from datetime import UTC, datetime, timedelta
 
                 from src.core.config import get_settings
-                from src.core.database.repositories.adapter_config import AdapterConfigRepository
                 from src.core.helpers.adapter_helpers import build_adapter
                 from src.core.schemas import ReportingPeriod
 
                 if owner:
                     # The operator view acts as the buy's owner, resolved above.
-                    adapter = build_adapter(owner, AdapterConfigRepository(db_session, tenant_id).find_by_tenant())
+                    adapter = build_adapter(owner, media_buy.tenant.adapter_config)
 
                     # Calculate date range (last 7 days or campaign duration) - always use UTC
                     end_date = datetime.now(UTC)

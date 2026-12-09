@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, Never, Self, TypeVar
 
 if TYPE_CHECKING:
     from src.core.adapter_delivery import CachedLineItemStats, MediaBuyDeliveryInputs
+    from src.core.adapter_product import LegacyProductInputs
     from src.core.schemas import AnyTargeting, Snapshot, Targeting
 
 from adcp.types import BrandReference
@@ -187,6 +188,7 @@ class AdapterCapabilities:
 
     # Inventory management
     supports_inventory_sync: bool = False  # Can sync inventory from ad server
+    requires_inventory_cache: bool = False  # Readiness requires persisted inventory, independently of discovery.
     supports_inventory_profiles: bool = False  # Supports inventory profile configuration
     inventory_entity_label: str = "Items"  # UI label for inventory entities (e.g., "Zones", "Ad Units")
 
@@ -198,6 +200,7 @@ class AdapterCapabilities:
     supported_template_types: tuple[str, ...] | None = None
 
     # Product configuration
+    gam_inventory_product_template: str | None = None  # Form that reads and writes GAM inventory mappings.
     supports_dynamic_products: bool = False  # Supports AI-driven product configuration
 
     # Pricing (None means all pricing models supported)
@@ -205,6 +208,11 @@ class AdapterCapabilities:
 
     # Reporting and webhooks
     supports_webhooks: bool = False  # Supports webhook notifications
+    supports_gam_advertiser_picker: bool = False
+    requires_measurement_provider: bool = True
+    uses_synced_gam_orders: bool = False  # Order and line-item status are stored by the GAM order sync.
+    supports_gam_reporting: bool = False  # Exposes Google Ad Manager reports in the admin API.
+    supports_delivery_simulation: bool = False
     supports_realtime_reporting: bool = False  # Supports real-time delivery reporting
 
     # Creatives: sync_creatives pushes an approved creative assigned to a booked package
@@ -425,6 +433,11 @@ class AdServerAdapter[ProductConfigT: ProductConfig](ABC):
         cls._check_connection_config(config)
         return ConnectionReadiness()
 
+    @classmethod
+    def product_requires_human_review(cls, source: LegacyProductInputs) -> bool:
+        """Whether the selected seller product requires approval before booking."""
+        return False
+
     # Default advertising channels supported by this adapter
     # Subclasses should override with their supported channels
     default_channels: list[str] = []
@@ -642,6 +655,9 @@ class AdServerAdapter[ProductConfigT: ProductConfig](ABC):
         if unsupported:
             raise AdCPCapabilityNotSupportedError(details=CapabilityRefusalDetails(rejected_value=unsupported))
 
+    def prepare_booking_products(self, products: Sequence[Product], save_defaults: Callable[[Product], None]) -> None:
+        """Prepare the selected products before booking. Most adapters use their stored configuration."""
+
     def validate_media_buy_request(
         self,
         request: AdapterCreateRequest,
@@ -651,6 +667,7 @@ class AdServerAdapter[ProductConfigT: ProductConfig](ABC):
         package_pricing_info: dict[str, dict] | None = None,
         *,
         creatives_by_package: CreativesByPackage,
+        product_inputs: Mapping[str, LegacyProductInputs] | None = None,
     ) -> list[ErrorProblem]:
         """Pre-validate a media buy request without creating anything: the one pre-booking seam.
 
@@ -718,6 +735,7 @@ class AdServerAdapter[ProductConfigT: ProductConfig](ABC):
         package_pricing_info: dict[str, dict] | None = None,
         *,
         creatives_by_package: CreativesByPackage | None = None,
+        product_inputs: Mapping[str, LegacyProductInputs] | None = None,
     ) -> AdapterCreateResult:
         """Creates a new media buy on the ad server from selected packages.
 

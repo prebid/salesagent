@@ -24,6 +24,7 @@ from src.adapters.constants import require_supported_update_action
 from src.adapters.utils.pricing import resolve_package_rate
 from src.adapters.vendor_http import VendorHttpClient, require_vendor
 from src.core.adapter_delivery import MediaBuyDeliveryInputs
+from src.core.adapter_product import LegacyProductInputs
 from src.core.adapter_types import ConnectionConfig, NoProductConfig
 from src.core.adapter_types import Placement as AdapterPlacement
 from src.core.errors.details import EntityRefDetails
@@ -275,6 +276,7 @@ class Kevel(LegacyAdServerAdapter[NoProductConfig]):
         package_pricing_info: dict[str, dict[str, Any]] | None = None,
         *,
         creatives_by_package: CreativesByPackage | None = None,
+        product_inputs: Mapping[str, LegacyProductInputs] | None = None,
     ) -> AdapterCreateResult:
         """Creates a new Campaign and associated Flights in Kevel."""
         self._validate_package_targeting(packages)

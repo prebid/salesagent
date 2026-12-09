@@ -5,7 +5,7 @@ Implements the AdServerAdapter interface for Microsoft's Xandr platform.
 """
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -22,6 +22,7 @@ from src.adapters.base import (
 from src.adapters.utils.pricing import resolve_package_rate
 from src.adapters.vendor_http import VendorHttpClient, require_vendor
 from src.core.adapter_delivery import MediaBuyDeliveryInputs
+from src.core.adapter_product import LegacyProductInputs
 from src.core.adapter_types import NoProductConfig
 from src.core.exceptions import AdCPAdapterError, AdCPConfigurationError, AdCPInternalError
 from src.core.helpers.brand_key import brand_key_parts
@@ -509,6 +510,7 @@ class XandrAdapter(LegacyAdServerAdapter[NoProductConfig]):
         package_pricing_info: dict[str, dict] | None = None,
         *,
         creatives_by_package: CreativesByPackage | None = None,
+        product_inputs: Mapping[str, LegacyProductInputs] | None = None,
     ) -> AdapterCreateResult:
         """Create insertion order and line items in Xandr."""
         if self._requires_manual_approval("create_media_buy"):

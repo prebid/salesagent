@@ -44,7 +44,7 @@
             <small>The advertiser's company name as it will appear in reports.</small>
         </div>
 
-        {% if has_gam %}
+        {% if show_gam_advertiser_picker %}
         <div class="form-group">
             <label for="gam_advertiser_id">GAM Advertiser <span style="color: red;">*</span></label>
             <select id="gam_advertiser_id" name="gam_advertiser_id" required
@@ -68,7 +68,7 @@
             <ol style="margin: 0.5rem 0; padding-left: 1.5rem;">
                 <li>A secure API token will be generated for this advertiser</li>
                 <li>Share the API token with the advertiser to enable programmatic campaign access</li>
-                {% if has_gam %}
+                {% if show_gam_advertiser_picker %}
                 <li>When they create campaigns via the API, orders and line items will be created in GAM</li>
                 {% else %}
                 <li>Campaigns will use the Mock adapter (no real ad server API calls)</li>
@@ -89,7 +89,7 @@ input:invalid {
 }
 </style>
 
-{% if has_gam %}
+{% if show_gam_advertiser_picker %}
 <!-- Select2 CSS -->
 <link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet" />
 <!-- Select2 JS (requires jQuery) -->

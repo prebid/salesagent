@@ -56,7 +56,14 @@ REGISTERED_CONNECTION_DOCUMENTS = (
         {"network_id": 123, "api_key": "stored-kevel-key", "userdb_enabled": True, "frequency_capping_enabled": True},
     ),
     ("triton", {"base_url": "https://tap.example.test/v1", "auth_token": "stored-triton-key"}),
-    ("broadstreet", {"network_id": "network-123", "api_key": "stored-broadstreet-token"}),
+    (
+        "broadstreet",
+        {
+            "network_id": "network-123",
+            "api_key": "stored-broadstreet-token",
+            "base_url": "https://broadstreet-seller.example.test/api/0",
+        },
+    ),
 )
 
 

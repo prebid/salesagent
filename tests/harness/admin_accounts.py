@@ -1015,6 +1015,19 @@ class AdminAccountEnv:
             },
         )
 
+    def seed_measurement_provider(self, legacy: str, selected: str) -> None:
+        from tests.factories import AdapterConfigFactory
+
+        with self._seeding() as (_, tenant):
+            tenant.ad_server = legacy
+            tenant.measurement_providers = {"providers": ["Independent meter"], "default": "Independent meter"}
+            AdapterConfigFactory(tenant=tenant, adapter_type=selected)
+
+    def saved_measurement_providers(self) -> list[str]:
+        with self._seeding() as (_, tenant):
+            assert tenant.measurement_providers is not None
+            return tenant.measurement_providers["providers"]
+
     def seed_gam_review_connection(self, key: str) -> None:
         from tests.factories import AdapterConfigFactory
 

@@ -93,7 +93,7 @@ def render_super_admin_index():
 
     from src.core.database.models import MediaBuy
     from src.core.database.repositories.tenant_counts import count_by_tenant
-    from src.core.tenant_status import is_tenant_ad_server_configured
+    from src.core.tenant_status import connection_configuration
     from src.services.setup_checklist_service import SetupChecklistService
 
     with get_db_session() as db_session:
@@ -161,7 +161,9 @@ def render_super_admin_index():
         tenant_list = []
         for tenant in tenants:
             # Check if configured
-            is_configured = is_tenant_ad_server_configured(tenant.tenant_id)
+            row = tenant.adapter_config
+            adapter, missing = connection_configuration(row)
+            is_configured = not missing
 
             # Get counts from bulk queries (default to 0 if tenant has no buys)
             total_buys_count = total_buys_counts.get(tenant.tenant_id, 0)
@@ -178,7 +180,7 @@ def render_super_admin_index():
                     "virtual_host": tenant.virtual_host,
                     "is_active": tenant.is_active,
                     "created_at": tenant.created_at,
-                    "ad_server": tenant.ad_server,
+                    "ad_server": adapter.key if adapter else row.adapter_type if row else None,
                     "is_configured": is_configured,
                     "recent_buys_count": recent_buys_count,
                     "total_buys_count": total_buys_count,

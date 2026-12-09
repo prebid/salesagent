@@ -296,7 +296,7 @@ def adapter_served_creative_formats(tenant_id: str) -> list[Format]:
     return get_adapter_class(adapter_type).creative_formats(tenant_id)
 
 
-def get_adapter(identity: ResolvedIdentity) -> AdServerAdapter:
+def get_adapter(identity: ResolvedIdentity, *, config_row: DBAdapterConfig | None = None) -> AdServerAdapter:
     """The ad-server adapter that acts for *identity*.
 
     The tenant decides which ad server answers and with what configuration; the
@@ -332,14 +332,14 @@ def get_adapter(identity: ResolvedIdentity) -> AdServerAdapter:
     answers. That is the only honest reading — a sandbox account is a thing the
     request named, and a request that named none made no such claim.
 
-    Reads the tenant's ``adapter_config`` row in a session of its own. A caller holding a
-    unit of work open reads the row through it and calls :func:`build_adapter` instead:
-    the first ``get_db_session()`` opened inside an open unit closes that unit's session
-    (#1644, #2647).
+    A caller holding a unit of work supplies its selected config row so policy and
+    construction use the same connection. Otherwise the factory reads the row itself.
     """
     from src.core.database.repositories.adapter_config import read_adapter_config
 
-    return build_adapter(identity, read_adapter_config(identity.tenant_id))
+    if config_row is None:
+        config_row = read_adapter_config(identity.tenant_id)
+    return build_adapter(identity, config_row)
 
 
 def build_adapter(identity: ResolvedIdentity, config_row: DBAdapterConfig | None) -> AdServerAdapter:

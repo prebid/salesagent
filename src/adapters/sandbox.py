@@ -1,6 +1,6 @@
 """Real planner decisions with scoped typed simulation execution."""
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import datetime
 from typing import Any, ClassVar, Literal, Self
 
@@ -17,6 +17,7 @@ from src.adapters.base import (
 )
 from src.adapters.mock_ad_server import MockAdServer, MockConnectionConfig
 from src.core.adapter_delivery import CachedLineItemStats, MediaBuyDeliveryInputs
+from src.core.adapter_product import LegacyProductInputs
 from src.core.adapter_types import (
     AssignmentToTraffic,
     BuyToPlace,
@@ -187,6 +188,10 @@ class SandboxAdapter[P: ProductConfig](AdServerAdapter[P]):
         if connection_id != self.connection_id:
             raise AdCPConfigurationError(field="connection_id")
 
+    def prepare_booking_products(self, products: Sequence[Product], save_defaults: Callable[[Product], None]) -> None:
+        # The real planner prepares the request's products. Live catalog rows belong to the seller.
+        self.planner.prepare_booking_products(products, lambda product: None)
+
     def validate_media_buy_request(
         self,
         request: AdapterCreateRequest,
@@ -196,9 +201,16 @@ class SandboxAdapter[P: ProductConfig](AdServerAdapter[P]):
         package_pricing_info: dict[str, dict] | None = None,
         *,
         creatives_by_package: CreativesByPackage,
+        product_inputs: Mapping[str, LegacyProductInputs] | None = None,
     ) -> list[ErrorProblem]:
         return self.planner.validate_media_buy_request(
-            request, packages, start_time, end_time, package_pricing_info, creatives_by_package=creatives_by_package
+            request,
+            packages,
+            start_time,
+            end_time,
+            package_pricing_info,
+            creatives_by_package=creatives_by_package,
+            product_inputs=product_inputs,
         )
 
     def create_media_buy(
@@ -210,9 +222,16 @@ class SandboxAdapter[P: ProductConfig](AdServerAdapter[P]):
         package_pricing_info: dict[str, dict] | None = None,
         *,
         creatives_by_package: CreativesByPackage | None = None,
+        product_inputs: Mapping[str, LegacyProductInputs] | None = None,
     ) -> AdapterCreateResult:
         return self.simulator.create_media_buy(
-            request, packages, start_time, end_time, package_pricing_info, creatives_by_package=creatives_by_package
+            request,
+            packages,
+            start_time,
+            end_time,
+            package_pricing_info,
+            creatives_by_package=creatives_by_package,
+            product_inputs=product_inputs,
         )
 
     def add_creative_assets(

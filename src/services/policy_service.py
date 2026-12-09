@@ -194,12 +194,12 @@ class PolicyService:
             raise ValidationError(errors)
 
     @staticmethod
-    def validate_measurement_providers(providers_data: dict[str, Any], is_gam_tenant: bool = False) -> None:
+    def validate_measurement_providers(providers_data: dict[str, Any], requires_provider: bool = True) -> None:
         """Validate measurement provider configuration.
 
         Args:
             providers_data: Dict with 'providers' list and optional 'default'
-            is_gam_tenant: Whether this is a GAM tenant (has different requirements)
+            requires_provider: Whether the connection requires an external measurement provider
 
         Raises:
             ValidationError: If provider configuration is invalid
@@ -207,8 +207,7 @@ class PolicyService:
         providers = providers_data.get("providers", [])
         default = providers_data.get("default")
 
-        # Non-GAM tenants must have at least one provider
-        if not is_gam_tenant and not providers:
+        if requires_provider and not providers:
             raise ValidationError(
                 {"measurement_providers": "At least one measurement provider is required. Please add a provider name."}
             )
@@ -330,8 +329,10 @@ class PolicyService:
             # Validate measurement providers
             if "measurement_providers" in updates:
                 try:
+                    capabilities = tenant.adapter_capabilities
                     PolicyService.validate_measurement_providers(
-                        updates["measurement_providers"], is_gam_tenant=tenant.is_gam_tenant
+                        updates["measurement_providers"],
+                        requires_provider=capabilities is None or capabilities.requires_measurement_provider,
                     )
                 except ValidationError as e:
                     validation_errors.update(e.errors)

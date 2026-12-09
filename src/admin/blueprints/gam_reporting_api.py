@@ -57,12 +57,13 @@ def validate_timezone(tz_str: str) -> bool:
 _DEFAULT_NETWORK_TIMEZONE = "America/New_York"
 
 
-def _tenant_uses_gam(tenant_id: str) -> bool:
-    """Whether the tenant exists and its ad server is Google Ad Manager."""
+def _supports_gam_reporting(tenant_id: str) -> bool:
+    """Whether the selected connection supports this reporting API."""
     with TenantConfigUoW(tenant_id) as uow:
         assert uow.tenant_config is not None
         tenant = uow.tenant_config.get_tenant()
-        return tenant is not None and tenant.is_gam_tenant
+        capabilities = tenant.adapter_capabilities if tenant else None
+        return bool(capabilities and capabilities.supports_gam_reporting)
 
 
 def _principal_gam_advertiser_id(tenant_id: str, principal_id: str) -> tuple[bool, str | None]:
@@ -92,7 +93,7 @@ def get_gam_reporting(tenant_id: str):
     if not validate_tenant_id(tenant_id):
         return jsonify({"error": "Invalid tenant ID format"}), 400
 
-    if not _tenant_uses_gam(tenant_id):
+    if not _supports_gam_reporting(tenant_id):
         return jsonify({"error": "GAM reporting is only available for tenants using Google Ad Manager"}), 400
 
     # Get query parameters
@@ -179,7 +180,7 @@ def get_advertiser_summary(tenant_id: str, advertiser_id: str):
     if not validate_numeric_id(advertiser_id):
         return jsonify({"error": "Invalid advertiser ID format"}), 400
 
-    if not _tenant_uses_gam(tenant_id):
+    if not _supports_gam_reporting(tenant_id):
         return jsonify({"error": "GAM reporting is only available for tenants using Google Ad Manager"}), 400
 
     # Get query parameters
@@ -317,7 +318,7 @@ def get_country_breakdown(tenant_id: str):
     if not validate_tenant_id(tenant_id):
         return jsonify({"error": "Invalid tenant ID format"}), 400
 
-    if not _tenant_uses_gam(tenant_id):
+    if not _supports_gam_reporting(tenant_id):
         return jsonify({"error": "GAM reporting is only available for tenants using Google Ad Manager"}), 400
 
     # Get query parameters
@@ -386,7 +387,7 @@ def get_ad_unit_breakdown(tenant_id: str):
     if not validate_tenant_id(tenant_id):
         return jsonify({"error": "Invalid tenant ID format"}), 400
 
-    if not _tenant_uses_gam(tenant_id):
+    if not _supports_gam_reporting(tenant_id):
         return jsonify({"error": "GAM reporting is only available for tenants using Google Ad Manager"}), 400
 
     # Get query parameters

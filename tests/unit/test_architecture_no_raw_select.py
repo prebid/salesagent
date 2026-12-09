@@ -223,8 +223,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/core/database/queries.py", "get_creatives_needing_human_review"),
     ("src/core/database/queries.py", "get_recent_reviews"),
     # adapter_helpers.py removed — now uses AdapterConfigRepository
-    ("src/core/tenant_status.py", "get_tenant_status"),
-    ("src/core/tenant_status.py", "is_tenant_ad_server_configured"),
     # ── Core tools ──
     ("src/core/tools/media_buy_create.py", "_create_media_buy_impl"),
     ("src/core/tools/media_buy_create.py", "execute_approved_media_buy"),
@@ -278,7 +276,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/services/policy_service.py", "update_policies"),
     # _check_critical_tasks, _check_optional_tasks and get_bulk_setup_status removed — the
     # tenant, its auth config and its verified partners come through the repositories
-    ("src/services/setup_checklist_service.py", "get_setup_status"),
 }
 
 EXPECTED_VIOLATION_COUNT = len(ALLOWLIST)

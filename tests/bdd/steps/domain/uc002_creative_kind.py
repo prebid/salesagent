@@ -374,6 +374,50 @@ def given_html_only_creative(ctx: dict, format_id: str, creative_id: str, conten
     accept_on_default_product(ctx, format_id)
 
 
+@given(parsers.parse('the Broadstreet seller books this product in zone "{zone}" for advertiser "{advertiser}"'))
+@given(
+    parsers.parse(
+        'the Broadstreet seller books this product in zone "{zone}" for advertiser "{advertiser}" with "{mode}" review'
+    )
+)
+def given_broadstreet_product(ctx: dict, zone: str, advertiser: str, mode: str = "automatic") -> None:
+    ctx["env"].sell_through_broadstreet(ctx["default_product"], advertiser_id=advertiser, zone_id=zone, mode=mode)
+
+
+@when("the operator approves the pending Broadstreet buy")
+def when_approve_broadstreet_buy(ctx: dict) -> None:
+    env = ctx["env"]
+    (buy,) = env.media_buys_awaiting_approval()
+    ctx["operator_approval"] = env.admin_request(
+        env.tenant_id, "POST", f"media-buy/{buy.media_buy_id}/approve", data={"action": "approve"}
+    )
+
+
+@then("the operator's approval releases the Broadstreet buy")
+def then_broadstreet_buy_released(ctx: dict) -> None:
+    assert ctx["operator_approval"].status_code in (200, 302)
+    assert ctx["env"].media_buys_awaiting_approval() == []
+
+
+@then("Broadstreet has received no booking requests")
+def then_no_broadstreet_booking(ctx: dict) -> None:
+    assert ctx["env"].broadstreet_receipts() == []
+
+
+@then(parsers.parse('Broadstreet receives the HTML advertisement "{markup}" and places it in zone "{zone}"'))
+def then_broadstreet_books_html(ctx: dict, markup: str, zone: str) -> None:
+    receipts = ctx["env"].broadstreet_receipts()
+    operations = [row["operation"] for row in receipts]
+    assert operations == ["campaigns", "advertisements", "campaigns/501/placements"]
+    assert receipts[1]["body"] == {
+        "name": "Test Creative cr-html",
+        "type": "html",
+        "active": 1,
+        "html": markup,
+    }
+    assert receipts[2]["body"] == {"zone_id": zone, "advertisement_id": "601"}
+
+
 @given(
     parsers.re(
         r"the package references the buyer's approved generative creative \"(?P<creative_id>[^\"]+)\" in "

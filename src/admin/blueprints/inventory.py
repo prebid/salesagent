@@ -552,9 +552,9 @@ def sync_inventory(tenant_id):
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 
-        # Check adapter type - inventory sync is only for GAM
-        adapter_type = tenant.ad_server or "mock"
-        if adapter_type != "google_ad_manager":
+        capabilities = tenant.adapter_capabilities
+        if not (capabilities and capabilities.supports_inventory_sync):
+            adapter_type = tenant.selected_adapter_key or "unconfigured"
             return (
                 jsonify(
                     {

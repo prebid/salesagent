@@ -12,7 +12,11 @@ from scripts.setup.seed_products import whole_publisher_selections
 from src.core.database.database_session import get_db_session
 from src.core.database.models import MediaBuy, Principal, PushNotificationConfig, Tenant
 from src.services.delivery_simulator import delivery_simulator
+from tests.factories.core import AdapterConfigFactory, TenantFactory
+from tests.factories.media_buy import MediaBuyFactory
 from tests.factories.principal import plaintext_token_for
+from tests.factories.product import ProductFactory
+from tests.factories.webhook import PushNotificationConfigFactory
 
 pytestmark = [pytest.mark.integration]
 
@@ -290,3 +294,26 @@ class TestDeliverySimulatorRestart:
                     if media_buy:
                         session.delete(media_buy)
                 session.commit()
+
+
+@pytest.mark.parametrize(("selected", "legacy", "should_restart"), [("mock", "gam", True), ("gam", "mock", False)])
+def test_restart_uses_selected_connection(factory_session, selected, legacy, should_restart):
+    tenant = TenantFactory(ad_server=legacy)
+    AdapterConfigFactory(tenant=tenant, adapter_type=selected)
+    product = ProductFactory(tenant=tenant)
+    webhook = PushNotificationConfigFactory(tenant=tenant)
+    now = datetime.now(UTC)
+    buy = MediaBuyFactory(
+        tenant=tenant,
+        principal=webhook.principal,
+        status="active",
+        start_time=now,
+        end_time=now + timedelta(days=7),
+        raw_request={"packages": [{"product_id": product.product_id}]},
+    )
+
+    try:
+        delivery_simulator.restart_active_simulations()
+        assert delivery_simulator._active_simulations.contains(buy.media_buy_id) is should_restart
+    finally:
+        delivery_simulator.stop_simulation(buy.media_buy_id)

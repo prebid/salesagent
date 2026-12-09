@@ -25,6 +25,11 @@ class BroadstreetConnectionConfig(BaseConnectionConfig):
         description="Broadstreet network ID",
         json_schema_extra={"ui_order": 1},
     )
+    base_url: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("base_url", AliasPath("config_document", "base_url")),
+        description="Broadstreet API base URL",
+    )
     api_key: str | None = Field(
         default=None,
         repr=False,

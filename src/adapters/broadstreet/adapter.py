@@ -14,8 +14,8 @@ Entity Mapping:
 """
 
 import logging
-from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime
 from functools import cached_property
 from typing import Any, ClassVar
 
@@ -28,6 +28,7 @@ from adcp.types import (
     VideoFormatAsset,
 )
 from adcp.types.domains.core.canonical_projection_ref import CanonicalProjectionReference
+from pydantic import ValidationError
 
 from src.adapters.base import (
     AdapterCapabilities,
@@ -51,6 +52,7 @@ from src.adapters.broadstreet.schemas import BroadstreetConnectionConfig, Broads
 from src.adapters.connection_config import ConnectionReadiness
 from src.adapters.constants import require_supported_update_action
 from src.core.adapter_delivery import MediaBuyDeliveryInputs
+from src.core.adapter_product import LegacyProductInputs
 from src.core.adapter_types import ConnectionConfig, NoProductConfig
 from src.core.errors.codes import AppErrorCode
 from src.core.errors.details import (
@@ -76,6 +78,7 @@ from src.core.schemas import (
     FormatId,
     MediaPackage,
     Principal,
+    Product,
     ReportingPeriod,
 )
 from src.core.stored_package import StoredPackage, stored_package
@@ -202,13 +205,25 @@ class BroadstreetAdapter(LegacyAdServerAdapter[NoProductConfig]):
             missing_fields=tuple(name for name in cls._live_connection_fields if not getattr(config, name))
         )
 
+    @classmethod
+    def product_requires_human_review(cls, source: LegacyProductInputs) -> bool:
+        try:
+            config = parse_implementation_config(source.implementation_config)
+        except ValidationError as error:
+            raise AdCPConfigurationError(
+                details=ConfigurationDetails(product_id=source.product_id),
+                field="implementation_config",
+                internal_detail=error,
+            ) from error
+        return config.automation_mode != "automatic"
+
     @cached_property
     def client(self) -> BroadstreetClient:
         self._require_config(self.advertiser_id, field="advertiser_id")
         network_id, api_key = (
             self._require_config(getattr(self, name), field=name) for name in self._live_connection_fields
         )
-        return BroadstreetClient(access_token=api_key, network_id=network_id)
+        return BroadstreetClient(access_token=api_key, network_id=network_id, base_url=self.config.get("base_url"))
 
     def _vendor_manager[
         ManagerT: (BroadstreetCampaignManager, BroadstreetPlacementManager, BroadstreetAdvertisementManager)
@@ -357,6 +372,12 @@ class BroadstreetAdapter(LegacyAdServerAdapter[NoProductConfig]):
             au_postcode=False,
         )
 
+    def prepare_booking_products(self, products: Sequence[Product], save_defaults: Callable[[Product], None]) -> None:
+        for product in products:
+            valid, _ = self.validate_product_config(product.implementation_config or {})
+            if not valid:
+                raise AdCPValidationError(details=ValidationDetails(product_id=product.product_id))
+
     def validate_product_config(self, config: dict[str, Any]) -> tuple[bool, str | None]:
         """Validate product implementation config.
 
@@ -386,6 +407,7 @@ class BroadstreetAdapter(LegacyAdServerAdapter[NoProductConfig]):
         package_pricing_info: dict[str, dict] | None = None,
         *,
         creatives_by_package: CreativesByPackage | None = None,
+        product_inputs: Mapping[str, LegacyProductInputs] | None = None,
     ) -> AdapterCreateResult:
         """Create a new media buy (campaign) in Broadstreet.
 
@@ -417,51 +439,26 @@ class BroadstreetAdapter(LegacyAdServerAdapter[NoProductConfig]):
             f"(Broadstreet advertiser ID: {self.advertiser_id})",
         )
 
-        # Build products map from packages
-        products_map: dict[str, dict[str, Any]] = {}
+        configs = {}
+        zone_ids: set[str] = set()
         for package in packages:
-            if package.product_id:
-                products_map[package.product_id] = {
-                    "product_id": package.product_id,
-                    "name": package.name,
-                    "implementation_config": getattr(package, "implementation_config", None) or {},
-                }
-
-        # Validate zones are configured
-        all_zone_ids: set[str] = set()
-        for product_id, product_info in products_map.items():
-            impl_config = parse_implementation_config(product_info.get("implementation_config"))
-            zone_ids = impl_config.get_zone_ids()
-            if not zone_ids:
-                raise AdCPValidationError(
-                    details=ValidationDetails(product_id=product_id),
+            product_id = package.product_id
+            source = product_inputs.get(product_id) if product_inputs is not None and product_id else None
+            if source is None:
+                raise AdCPValidationError(details=ValidationDetails(product_id=product_id))
+            config = parse_implementation_config(source.implementation_config)
+            if config.automation_mode != "automatic" and not request.already_approved:
+                raise AdCPConfigurationError(
+                    details=ConfigurationDetails(product_id=source.product_id), field="automation_mode"
                 )
-            all_zone_ids.update(zone_ids)
+            if not config.get_zone_ids():
+                raise AdCPValidationError(details=ValidationDetails(product_id=product_id))
+            configs[package.package_id] = source.implementation_config
+            zone_ids.update(config.get_zone_ids())
 
-        self.log(f"Targeting zones: {sorted(all_zone_ids)}")
-
-        # Determine automation mode from first product's config
-        first_impl_config = parse_implementation_config(
-            next(iter(products_map.values()), {}).get("implementation_config")
-        )
-        automation_mode = first_impl_config.automation_mode.lower()
-        self.log(f"Automation mode: {automation_mode}")
-
-        # Generate media buy ID
-        media_buy_id = f"bs_{request.po_number or int(datetime.now(UTC).timestamp())}"
-
-        # Handle manual mode - create workflow step instead of campaign
-        if automation_mode == "manual":
-            self.log("Manual mode - creating workflow step for human intervention")
-
-            self.workflow_manager.create_manual_campaign_workflow_step(
-                request=request, packages=packages, start_time=start_time, end_time=end_time, media_buy_id=media_buy_id
-            )
-
-            return self._build_create_success(media_buy_id, packages, paused=True)
-
+        self.log(f"Targeting zones: {sorted(zone_ids)}")
         # Build campaign name
-        first_product_name = next(iter(products_map.values()), {}).get("name", "Campaign")
+        first_product_name = packages[0].name if packages else "Campaign"
         campaign_name = self.campaign_manager.build_campaign_name(
             template="AdCP-{po_number}-{product_name}",
             po_number=request.po_number,
@@ -475,7 +472,8 @@ class BroadstreetAdapter(LegacyAdServerAdapter[NoProductConfig]):
         )
 
         # Update media_buy_id with actual campaign ID
-        media_buy_id = f"bs_{campaign_data.get('id', media_buy_id)}"
+        campaign_id = self._require_config(campaign_data.get("id"), field="campaign_id")
+        media_buy_id = f"bs_{campaign_id}"
 
         # Register packages with placement manager for tracking
         # Full placement creation happens when creatives are added
@@ -484,21 +482,15 @@ class BroadstreetAdapter(LegacyAdServerAdapter[NoProductConfig]):
                 media_buy_id=media_buy_id,
                 package_id=pkg.package_id,
                 product_id=pkg.product_id,
-                impl_config=products_map.get(pkg.product_id or "", {}).get("implementation_config"),
+                impl_config=configs[pkg.package_id],
             )
-
-        # Handle confirmation_required mode - create campaign but require activation approval
-        if automation_mode == "confirmation_required":
-            self.log("Confirmation required mode - creating activation workflow step")
-            self.workflow_manager.create_activation_workflow_step(media_buy_id=media_buy_id, packages=packages)
 
         # Persist campaign ID so update_media_buy can reconstruct state from DB
         # Core layer (media_buy_create.py) stores this as package_config["platform_line_item_id"]
-        campaign_id = self._extract_campaign_id(media_buy_id)
         return self._build_create_success(
             media_buy_id,
             packages,
-            platform_line_item_ids={pkg.package_id: campaign_id for pkg in packages},
+            platform_line_item_ids={pkg.package_id: str(campaign_id) for pkg in packages},
         )
 
     def add_creative_assets(

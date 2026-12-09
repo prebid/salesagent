@@ -34,13 +34,6 @@ if TYPE_CHECKING:
     from src.core.adapter_types import ConnectionConfig
 
 
-def _canonical_adapter_key(config: AdapterConfig) -> str | None:
-    from src.adapters import ADAPTER_REGISTRY
-
-    adapter_class = ADAPTER_REGISTRY.get(config.adapter_type.lower())
-    return adapter_class.key if adapter_class else None
-
-
 class TenantNotConfiguredError(AdCPConfigurationError):
     """A tenant exists but has no AdapterConfig row.
 
@@ -154,9 +147,9 @@ class AdapterConfigRepository:
         credential is stored, never decrypts one: a key this deployment cannot decrypt fails
         where the client is built, for that tenant alone.
         """
-        if _canonical_adapter_key(config) != "google_ad_manager":
-            return False
-        return bool(config._gam_refresh_token or config._gam_service_account_json)
+        from src.adapters.gam import has_stored_credentials
+
+        return has_stored_credentials(config)
 
     @staticmethod
     def get_gam_config(config: AdapterConfig) -> dict[str, Any]:
@@ -168,14 +161,11 @@ class AdapterConfigRepository:
         Pure logic — no DB access. Caller must pass a pre-loaded AdapterConfig.
 
         Raises:
-            ValueError: If the config is not a GAM adapter.
+            AdCPConfigurationError: If the connection belongs to another adapter.
         """
-        if _canonical_adapter_key(config) != "google_ad_manager":
-            raise ValueError(f"Tenant {config.tenant_id!r} is not a GAM adapter (adapter_type={config.adapter_type!r})")
+        from src.adapters.gam import client_config_for_connection
 
-        from src.adapters.gam import build_gam_config_from_adapter
-
-        return build_gam_config_from_adapter(config)
+        return client_config_for_connection(config)
 
     @staticmethod
     def get_gam_targeting_config(config: AdapterConfig) -> dict[str, Any]:
@@ -230,7 +220,7 @@ def list_gam_connected_tenants(session: Session) -> list[tuple[Tenant, AdapterCo
     stmt = (
         select(Tenant, AdapterConfig)
         .join(AdapterConfig, Tenant.tenant_id == AdapterConfig.tenant_id)
-        .where(Tenant.is_active, AdapterConfig.adapter_type == "google_ad_manager")
+        .where(Tenant.is_active, AdapterConfig.gam_network_code.is_not(None))
     )
     return [
         (tenant, config)

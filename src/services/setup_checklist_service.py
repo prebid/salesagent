@@ -31,30 +31,11 @@ from src.core.database.repositories.tenant_counts import count_by_tenant
 from src.core.database.repositories.tenant_lookup import TenantLookupRepository
 from src.core.schemas.advertising_policy import AdvertisingPolicy
 from src.core.signing.posture import KeyBacking, signing_key_backed
+from src.core.tenant_status import connection_configuration
 from src.services.ai.config import SellerAIConfig, TenantAIConfig
 from src.services.ai.factory import seller_ai_enabled, tenant_ai_enabled
 
 logger = logging.getLogger(__name__)
-
-
-def _mock_adapter_config_state() -> tuple[bool, str]:
-    """Whether the mock adapter counts as configured, and the operator-facing reason.
-
-    The mock adapter is not production-ready, so it only counts as configured in a
-    testing deployment. Extracted because this decision was byte-duplicated at two
-    call sites, the environment read and both message strings included — the kind of
-    copy that lets one site's wording drift from the other's silently
-    (salesagent-og9k.10).
-
-    The read goes through ``Settings.mock_adapter_counts_as_configured`` rather than
-    ``os.environ``: ``src/core/config.py`` is the one env reader (``ruff-environment.toml``).
-    That named property is also what keeps this honest — it gates ad-server
-    CONFIGURATION state, not egress, and shares only the underlying ``ADCP_TESTING``
-    flag with the other testing hatches, never their policy.
-    """
-    if get_settings().mock_adapter_counts_as_configured:
-        return True, "Mock adapter configured (test mode)"
-    return False, "Mock adapter - Configure a real ad server for production"
 
 
 def _is_multi_tenant_mode() -> bool:
@@ -310,8 +291,7 @@ class SetupChecklistService:
         """
         with get_db_session() as session:
             # Get tenant
-            stmt = select(Tenant).filter_by(tenant_id=self.tenant_id)
-            tenant = session.scalars(stmt).first()
+            tenant = TenantLookupRepository(session).find_by_id(self.tenant_id)
             if not tenant:
                 raise ValueError(f"Tenant {self.tenant_id} not found")
 
@@ -399,185 +379,14 @@ class SetupChecklistService:
 
     def _check_critical_tasks(self, session, tenant: Tenant) -> list[SetupTask]:
         """Check critical tasks required before first order."""
-        tasks = []
-
-        # 1. Ad Server FULLY CONFIGURED - CRITICAL BLOCKER
-        # This is the most important task - nothing else can be done until ad server works
-        ad_server_selected = tenant.ad_server is not None and tenant.ad_server != ""
-
-        # For GAM, check that it's fully configured with OAuth credentials
-        ad_server_fully_configured = False
-        config_details = "No ad server configured"
-
-        if ad_server_selected:
-            if tenant.is_gam_tenant:
-                # Check if GAM has OAuth tokens (indicates successful authentication)
-                # GAM config is stored in the adapter_config table, not directly on tenant
-                # For now, just check if adapter is selected
-                has_credentials = True  # Assume configured if GAM is selected
-                ad_server_fully_configured = has_credentials
-
-                if has_credentials:
-                    config_details = "GAM configured - Test connection to verify"
-                else:
-                    config_details = "GAM selected but not authenticated - Complete OAuth flow and test connection"
-            elif tenant.ad_server == "mock":
-                ad_server_fully_configured, config_details = _mock_adapter_config_state()
-            elif tenant.ad_server in ["kevel", "triton"]:
-                # Other adapters (Kevel, Triton) - assume configured once selected
-                ad_server_fully_configured = True
-                config_details = f"{tenant.ad_server} adapter configured"
-            else:
-                # Unknown adapter type - show warning but don't block
-                ad_server_fully_configured = True
-                config_details = f"{tenant.ad_server} adapter - verify configuration"
-
-        tasks.append(
-            SetupTask(
-                key="ad_server_connected",
-                name="⚠️ Ad Server Configuration",
-                description="BLOCKER: Configure and test ad server connection before proceeding with other setup",
-                is_complete=ad_server_fully_configured,
-                action_url=f"/tenant/{self.tenant_id}/settings#adserver",
-                details=config_details,
-            )
+        return self._build_critical_tasks(
+            tenant,
+            count_by_tenant(session, CurrencyLimit.tenant_id, [self.tenant_id]).get(self.tenant_id, 0),
+            PublisherRepository(session, self.tenant_id).count_authorized(datetime.now(UTC)),
+            count_by_tenant(session, GAMInventory.tenant_id, [self.tenant_id]).get(self.tenant_id, 0),
+            count_by_tenant(session, Product.tenant_id, [self.tenant_id]).get(self.tenant_id, 0),
+            count_principals_by_tenant(session, [self.tenant_id]).get(self.tenant_id, 0),
         )
-
-        # 2. SSO Configuration - Critical for single-tenant deployments, optional for multi-tenant
-        # In multi-tenant mode, the platform manages authentication centrally
-        if not _is_multi_tenant_mode():
-            auth_config = tenant.auth_config
-            sso_enabled = bool(auth_config and auth_config.oidc_enabled)
-            setup_mode_disabled = bool(not tenant.auth_setup_mode) if hasattr(tenant, "auth_setup_mode") else False
-
-            sso_details = (
-                "SSO enabled and setup mode disabled"
-                if sso_enabled and setup_mode_disabled
-                else ("SSO enabled but setup mode still active" if sso_enabled else "SSO not configured")
-            )
-
-            tasks.append(
-                SetupTask(
-                    key="sso_configuration",
-                    name="⚠️ Single Sign-On (SSO)",
-                    description="CRITICAL: Configure SSO and disable setup mode for production security",
-                    is_complete=sso_enabled and setup_mode_disabled,
-                    action_url=f"/tenant/{self.tenant_id}/users",
-                    details=sso_details,
-                )
-            )
-
-        # 3. Currency Limits - Only show after ad server is configured (GAM auto-configures currency)
-        # Skip this task if no real ad server is configured yet
-        if ad_server_fully_configured:
-            stmt = select(func.count()).select_from(CurrencyLimit).where(CurrencyLimit.tenant_id == self.tenant_id)
-            currency_count = session.scalar(stmt) or 0
-            tasks.append(
-                SetupTask(
-                    key="currency_limits",
-                    name="Currency Configuration",
-                    description="At least one currency must be configured for media buys",
-                    is_complete=currency_count > 0,
-                    action_url=f"/tenant/{self.tenant_id}/settings#business-rules",
-                    details=(
-                        f"{currency_count} currencies configured" if currency_count > 0 else "No currencies configured"
-                    ),
-                )
-            )
-
-        # 4. Authorized Properties: what the publishers' stored adagents.json files authorize now
-        tasks.append(
-            self._authorized_properties_task(
-                PublisherRepository(session, self.tenant_id).count_authorized(datetime.now(UTC))
-            )
-        )
-
-        # 4. Inventory Synced - Only show after ad server is configured
-        if ad_server_fully_configured:
-            if tenant.is_gam_tenant:
-                # GAM requires syncing inventory from Google Ad Manager
-                stmt = select(func.count()).select_from(GAMInventory).where(GAMInventory.tenant_id == self.tenant_id)
-                inventory_count = session.scalar(stmt) or 0
-
-                inventory_synced = inventory_count > 0
-                inventory_details = (
-                    f"{inventory_count:,} inventory items synced"
-                    if inventory_synced
-                    else "No inventory synced from ad server"
-                )
-                tasks.append(
-                    SetupTask(
-                        key="inventory_synced",
-                        name="Inventory Sync",
-                        description="Sync ad units and placements from ad server",
-                        is_complete=inventory_synced,
-                        action_url=f"/tenant/{self.tenant_id}/settings#inventory",
-                        details=inventory_details,
-                    )
-                )
-            elif tenant.ad_server in ["kevel", "triton"]:
-                # Kevel and Triton adapters - mark as complete (inventory configured per product)
-                tasks.append(
-                    SetupTask(
-                        key="inventory_synced",
-                        name="Inventory Configuration",
-                        description=f"{tenant.ad_server.title()} adapter - inventory configured per product",
-                        is_complete=True,
-                        action_url=None,
-                        details=f"{tenant.ad_server.title()} adapter configures inventory targeting at product level",
-                    )
-                )
-            else:
-                # Other adapters - show as complete but with note to verify
-                tasks.append(
-                    SetupTask(
-                        key="inventory_synced",
-                        name="Inventory Configuration",
-                        description="Inventory configuration - check adapter documentation",
-                        is_complete=True,
-                        action_url=None,
-                        details=f"{tenant.ad_server} adapter - verify inventory configuration requirements",
-                    )
-                )
-
-        # 5. Products Created - Only show after ad server is configured
-        if ad_server_fully_configured:
-            stmt = select(func.count()).select_from(Product).where(Product.tenant_id == self.tenant_id)
-            product_count = session.scalar(stmt) or 0
-            tasks.append(
-                SetupTask(
-                    key="products_created",
-                    name="Products",
-                    description="Create at least one advertising product",
-                    is_complete=product_count > 0,
-                    action_url=f"/tenant/{self.tenant_id}/products",
-                    details=f"{product_count} products created" if product_count > 0 else "No products created",
-                )
-            )
-
-        # 6. Principals Created
-        from src.core.database.repositories.principal import PrincipalRepository
-
-        principal_count = PrincipalRepository(session, self.tenant_id).count()
-        tasks.append(
-            SetupTask(
-                key="principals_created",
-                name="Advertisers (Principals)",
-                description="Create principals for advertisers who will buy inventory",
-                is_complete=principal_count > 0,
-                action_url=f"/tenant/{self.tenant_id}/settings#advertisers",
-                details=(
-                    f"{principal_count} advertisers configured" if principal_count > 0 else "No advertisers configured"
-                ),
-            )
-        )
-
-        # 7. Advertising Policy
-        tasks.append(
-            _advertising_policy_task(self.tenant_id, tenant.advertising_policy, TenantAIConfig.from_tenant(tenant))
-        )
-
-        return tasks
 
     def _check_recommended_tasks(self, session, tenant: Tenant) -> list[SetupTask]:
         """Check recommended tasks for better experience."""
@@ -819,23 +628,15 @@ class SetupChecklistService:
         """Build critical tasks from pre-fetched data (no session queries)."""
         tasks = []
 
-        # 1. Ad Server Configuration
-        ad_server_selected = tenant.ad_server is not None and tenant.ad_server != ""
-        ad_server_fully_configured = False
-        config_details = "No ad server configured"
-
-        if ad_server_selected:
-            if tenant.is_gam_tenant:
-                ad_server_fully_configured = True
-                config_details = "GAM configured - Test connection to verify"
-            elif tenant.ad_server == "mock":
-                ad_server_fully_configured, config_details = _mock_adapter_config_state()
-            elif tenant.ad_server in ["kevel", "triton"]:
-                ad_server_fully_configured = True
-                config_details = f"{tenant.ad_server} adapter configured"
-            else:
-                ad_server_fully_configured = True
-                config_details = f"{tenant.ad_server} adapter - verify configuration"
+        # The persisted connection and its class own readiness on both enumeration paths.
+        adapter, missing = connection_configuration(tenant.adapter_config)
+        ad_server_fully_configured = not missing
+        adapter_name = adapter.key.replace("_", " ").title() if adapter else "Ad server"
+        config_details = (
+            f"{adapter_name} configured - Test connection to verify"
+            if ad_server_fully_configured
+            else "; ".join(missing)
+        )
 
         tasks.append(
             SetupTask(
@@ -892,7 +693,7 @@ class SetupChecklistService:
 
         # 4. Inventory Synced - Only show after ad server is configured
         if ad_server_fully_configured:
-            if tenant.is_gam_tenant:
+            if adapter is not None and adapter.capabilities.requires_inventory_cache:
                 inventory_synced = gam_inventory_count > 0
                 tasks.append(
                     SetupTask(
@@ -908,26 +709,15 @@ class SetupChecklistService:
                         ),
                     )
                 )
-            elif tenant.ad_server in ["kevel", "triton"]:
-                tasks.append(
-                    SetupTask(
-                        key="inventory_synced",
-                        name="Inventory Configuration",
-                        description=f"{tenant.ad_server.title()} adapter - inventory configured per product",
-                        is_complete=True,
-                        action_url=None,
-                        details=f"{tenant.ad_server.title()} adapter configures inventory targeting at product level",
-                    )
-                )
             else:
                 tasks.append(
                     SetupTask(
                         key="inventory_synced",
                         name="Inventory Configuration",
-                        description=f"{tenant.ad_server} adapter - inventory configured per product",
+                        description=f"{adapter_name} adapter - inventory configured per product",
                         is_complete=True,
                         action_url=None,
-                        details=f"{tenant.ad_server} adapter configures inventory targeting at product level",
+                        details=f"{adapter_name} adapter configures inventory targeting at product level",
                     )
                 )
 

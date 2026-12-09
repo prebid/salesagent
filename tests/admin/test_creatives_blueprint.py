@@ -19,8 +19,6 @@ from src.core.tools.media_buy_create import CreativePushFailure
 from tests.factories import stamp_format_identity
 from tests.factories.principal import plaintext_token_for
 from tests.helpers.media_buy_approval import (
-    ADAPTER_BOUNDARY,
-    adapter_success,
     login_as,
     seed_pending_buy,
     uploadable_creative,
@@ -516,15 +514,11 @@ class TestCreativeApprovalUnblocksMediaBuy:
         # execute_approved_media_buy is the SOLE writer of the status below, so mocking
         # it would remove the only writer and leave nothing for these assertions to
         # grade. The ad-server boundary is the one seam stubbed.
-        with (
-            patch(_SIDE_EFFECTS_PATCH),
-            patch(ADAPTER_BOUNDARY, side_effect=adapter_success),
-        ):
-            response = client.post(
-                f"/tenant/{seeded.tenant_id}/creatives/review/{creative_id}/approve",
-                content_type="application/json",
-                json={"approved_by": "test@example.com"},
-            )
+        response = client.post(
+            f"/tenant/{seeded.tenant_id}/creatives/review/{creative_id}/approve",
+            content_type="application/json",
+            json={"approved_by": "test@example.com"},
+        )
 
         assert response.status_code == 200, response.data
 
@@ -560,15 +554,11 @@ class TestCreativeApprovalUnblocksMediaBuy:
         seeded = _seed_buy_held_on_one_creative(starts_in_days=-60)
         login_as(client, tenant_id=seeded.tenant_id)
 
-        with (
-            patch(_SIDE_EFFECTS_PATCH),
-            patch(ADAPTER_BOUNDARY, side_effect=adapter_success),
-        ):
-            response = client.post(
-                f"/tenant/{seeded.tenant_id}/creatives/review/{seeded.creative.creative_id}/approve",
-                content_type="application/json",
-                json={"approved_by": "test@example.com"},
-            )
+        response = client.post(
+            f"/tenant/{seeded.tenant_id}/creatives/review/{seeded.creative.creative_id}/approve",
+            content_type="application/json",
+            json={"approved_by": "test@example.com"},
+        )
 
         assert response.status_code == 200, response.data
         factory_session.expire_all()

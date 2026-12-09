@@ -72,6 +72,18 @@ def _json_error(ctx: dict) -> object:
     return _require_admin_page(ctx).get_json().get("error")
 
 
+@given(
+    parsers.parse('the tenant used "{legacy}" and now has a "{selected}" connection with a named measurement provider')
+)
+def given_selected_provider_connection(ctx: dict, legacy: str, selected: str) -> None:
+    _env(ctx).seed_measurement_provider(legacy, selected)
+
+
+@then(parsers.parse("the tenant has {count:d} named measurement providers"))
+def then_saved_provider_count(ctx: dict, count: int) -> None:
+    assert _env(ctx).saved_measurement_providers() == ["Independent meter"] * count
+
+
 @given(parsers.parse('the seller with the "{key}" connection has its approval requirement switched off'))
 def given_seller_review_connection(ctx: dict, key: str) -> None:
     _env(ctx).seed_gam_review_connection(key)

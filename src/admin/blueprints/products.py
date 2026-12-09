@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from sqlalchemy import func, inspect, select
 from sqlalchemy.orm import Session, joinedload
 
-from src.adapters import get_adapter_class
+from src.adapters import AdServerAdapter, get_adapter_class
 from src.adapters.gam_implementation_config_schema import CustomTargeting
 from src.admin.form_validation import (
     FORMAT_OPTIONS,
@@ -75,12 +75,12 @@ logger = logging.getLogger(__name__)
 products_bp = Blueprint("products", __name__)
 
 
-def _product_adapter_type(session: Session, tenant_id: str) -> str:
+def _product_adapter(session: Session, tenant_id: str) -> type[AdServerAdapter]:
     """The selected registration, shared by a product form and its save path."""
     config = AdapterConfigRepository(session, tenant_id).find_by_tenant()
     if config is None:
         raise NoAdapterConfigured(f"Product authoring for tenant {tenant_id} has no adapter configuration")
-    return get_adapter_class(config.adapter_type).key
+    return get_adapter_class(config.adapter_type)
 
 
 def _stored_custom_targeting(custom_targeting_keys: object) -> CustomTargeting | None:
@@ -794,13 +794,13 @@ def _selectors_from_product_form(
     return selectors_or_refusal(field, id_selection(choices, authorized))
 
 
-def _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data=None):
+def _render_add_product_form(tenant_id, tenant, adapter, currencies, form_data=None):
     """Helper to render add product form with optional preserved form data.
 
     Args:
         tenant_id: Tenant ID
         tenant: Tenant object
-        adapter_type: Adapter type (e.g., "google_ad_manager")
+        adapter: Registered adapter class for the selected connection
         currencies: List of currency codes
         form_data: Optional dict of form data to preserve on validation errors
 
@@ -828,7 +828,7 @@ def _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_d
         principals = PrincipalRepository(db_session, tenant_id).list_all()
         principals_list = [{"principal_id": p.principal_id, "name": p.name} for p in principals]
 
-        if adapter_type == "google_ad_manager":
+        if adapter.capabilities.gam_inventory_product_template:
             # Check if inventory has been synced
             inventory_count = db_session.scalar(
                 select(func.count()).select_from(GAMInventory).filter_by(tenant_id=tenant_id)
@@ -844,7 +844,7 @@ def _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_d
             ).all()
 
             return render_template(
-                "add_product_gam.html",
+                adapter.capabilities.gam_inventory_product_template,
                 tenant_id=tenant_id,
                 tenant_name=tenant.name,
                 tenant=tenant,
@@ -866,7 +866,7 @@ def _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_d
                 "add_product.html",
                 tenant_id=tenant_id,
                 tenant=tenant,
-                adapter_type=adapter_type,
+                adapter_type=adapter.key,
                 formats=formats,
                 authorized_properties=properties_list,
                 publisher_format_options=list(catalog.options.values()),
@@ -889,7 +889,7 @@ def add_product(tenant_id):
             flash("Tenant not found", "error")
             return redirect(url_for("products.list_products", tenant_id=tenant_id))
 
-        adapter_type = _product_adapter_type(db_session, tenant_id)
+        adapter = _product_adapter(db_session, tenant_id)
 
         # Get tenant's supported currencies from currency_limits
         from src.core.database.models import CurrencyLimit
@@ -907,7 +907,7 @@ def add_product(tenant_id):
         # Validate required fields
         if not form_data.get("name"):
             flash("Product name is required", "error")
-            return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+            return _render_add_product_form(tenant_id, tenant, adapter, currencies, form_data)
 
         try:
             with get_db_session() as db_session:
@@ -937,7 +937,7 @@ def add_product(tenant_id):
                             "Invalid inventory profile - profile not found or does not belong to this tenant",
                             "error",
                         )
-                        return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+                        return _render_add_product_form(tenant_id, tenant, adapter, currencies, form_data)
 
                 # Parse the CANONICAL arm the pin tells new products to author, and refuse
                 # only the state the anyOf actually refuses: neither arm -- read off the
@@ -973,7 +973,7 @@ def add_product(tenant_id):
                 # CRITICAL: Products MUST have at least one pricing option
                 if not pricing_options_data or len(pricing_options_data) == 0:
                     flash("Product must have at least one pricing option", "error")
-                    return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+                    return _render_add_product_form(tenant_id, tenant, adapter, currencies, form_data)
 
                 # Derive delivery_type from first pricing option for implementation_config
                 delivery_type = "guaranteed"  # Default
@@ -988,7 +988,7 @@ def add_product(tenant_id):
 
                 # Build implementation config based on adapter type
                 implementation_config = {}
-                if adapter_type == "google_ad_manager":
+                if adapter.capabilities.gam_inventory_product_template:
                     # Parse GAM-specific fields from unified form
                     gam_config_service = GAMProductConfigService()
                     # ``None`` for the legacy arm: a product created here has none. The
@@ -1016,7 +1016,7 @@ def add_product(tenant_id):
                                 "error",
                             )
                             # Redirect to form instead of re-rendering to avoid missing context
-                            return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+                            return _render_add_product_form(tenant_id, tenant, adapter, currencies, form_data)
 
                         # Validate ad unit IDs exist in inventory
                         from src.core.database.models import GAMInventory
@@ -1104,10 +1104,10 @@ def add_product(tenant_id):
                 custom_targeting = CustomTargeting()
                 if targeting_template.get("key_value_pairs"):
                     implementation_config["custom_targeting_keys"] = targeting_template["key_value_pairs"]
-                    if adapter_type == "google_ad_manager":
+                    if adapter.capabilities.gam_inventory_product_template:
                         read = _read_gam_custom_targeting(implementation_config["custom_targeting_keys"])
                         if read is None:
-                            return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+                            return _render_add_product_form(tenant_id, tenant, adapter, currencies, form_data)
                         custom_targeting = read
                         implementation_config["custom_targeting_keys"] = custom_targeting.to_stored()
 
@@ -1211,7 +1211,7 @@ def add_product(tenant_id):
                         else:
                             # User selected "specific" but didn't choose any agents - error
                             flash("Please select at least one signals agent", "error")
-                            return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+                            return _render_add_product_form(tenant_id, tenant, adapter, currencies, form_data)
                     else:
                         # "all" selected - set signals_agent_ids to None or empty list to indicate "use all"
                         product_kwargs["signals_agent_ids"] = None
@@ -1265,7 +1265,7 @@ def add_product(tenant_id):
                         db_session.add(pricing_option)
 
                 # Create inventory mappings for GAM ad units and placements
-                if adapter_type == "google_ad_manager":
+                if adapter.capabilities.gam_inventory_product_template:
                     # Save ad unit mappings
                     if validated_ad_unit_ids:
                         logger.info(
@@ -1315,10 +1315,10 @@ def add_product(tenant_id):
             # GAM form shows it); the error handler would go back to an empty form. The
             # session closed without a commit, so nothing the refused form built is stored.
             flash_refusal(refusal)
-            return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+            return _render_add_product_form(tenant_id, tenant, adapter, currencies, form_data)
 
     # GET request - show adapter-specific form (use helper with no form_data)
-    return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data=None)
+    return _render_add_product_form(tenant_id, tenant, adapter, currencies, form_data=None)
 
 
 @products_bp.route("/<product_id>/edit", methods=["GET", "POST"])
@@ -1335,7 +1335,7 @@ def edit_product(tenant_id, product_id):
             flash("Tenant not found", "error")
             return redirect(url_for("products.list_products", tenant_id=tenant_id))
 
-        adapter_type = _product_adapter_type(db_session, tenant_id)
+        adapter = _product_adapter(db_session, tenant_id)
 
         # Get tenant's supported currencies from currency_limits
         from src.core.database.models import CurrencyLimit
@@ -1495,7 +1495,7 @@ def edit_product(tenant_id, product_id):
             # pricing options it replaces below, and an edit that changes the product's
             # format declarations leaves the seeded ``creative_placeholders`` stale. A
             # reseed must key on the declarations having changed, never on a GAM form field.
-            if adapter_type == "google_ad_manager":
+            if adapter.capabilities.gam_inventory_product_template:
                 # Start with existing config to preserve fields not in the form
                 base_config = product.implementation_config.copy() if product.implementation_config else {}
 
@@ -1792,7 +1792,7 @@ def edit_product(tenant_id, product_id):
 
         # The widget edits only the groups format, written by the model, so it never decides
         # for itself whether a stored value is an ID or a name
-        if adapter_type == "google_ad_manager" and targeting_template.get("key_value_pairs"):
+        if adapter.capabilities.gam_inventory_product_template and targeting_template.get("key_value_pairs"):
             shown = _read_gam_custom_targeting(targeting_template["key_value_pairs"])
             if shown is None:
                 flash(
@@ -1863,7 +1863,7 @@ def edit_product(tenant_id, product_id):
         }
 
         # Show adapter-specific form
-        if adapter_type == "google_ad_manager":
+        if adapter.capabilities.gam_inventory_product_template:
             from src.core.database.models import GAMInventory
 
             inventory_count = db_session.scalar(
@@ -1907,7 +1907,7 @@ def edit_product(tenant_id, product_id):
             inventory_profiles = db_session.scalars(stmt_profiles).all()
 
             return render_template(
-                "add_product_gam.html",
+                adapter.capabilities.gam_inventory_product_template,
                 tenant_id=tenant_id,
                 product=product_dict,
                 inventory_synced=inventory_synced,
@@ -1929,7 +1929,7 @@ def edit_product(tenant_id, product_id):
                 "edit_product.html",
                 tenant_id=tenant_id,
                 tenant=tenant,
-                adapter_type=adapter_type,
+                adapter_type=adapter.key,
                 product=product_dict,
                 currencies=currencies,
                 principals=principals_list,

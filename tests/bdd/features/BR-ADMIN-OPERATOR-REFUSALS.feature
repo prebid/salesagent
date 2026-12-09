@@ -457,10 +457,8 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     And the JSON response has "success" as false
     And the JSON error is the "InvalidGAMRefreshToken" refusal
 
-  # Once the connection works, the test builds the GAM adapter to fetch companies and the
-  # current user, which is optional. A network GAM lists with no network code yet makes the
-  # adapter refuse its configuration (AdCPConfigurationError): the test still succeeds, with
-  # a warning that carries the error's code-table message.
+  # The connection worked, but a listed network without a code cannot supply
+  # its companies or current user. The response keeps success and names that missing configuration.
   @T-ADMIN-REFUSAL-064 @json @connection-test @gam-oauth @gam
   Scenario: A GAM connection test whose optional resource fetch is refused still succeeds, with a warning
     Given another tenant of this seller

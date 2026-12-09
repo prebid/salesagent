@@ -9,13 +9,15 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Collection, Iterable
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
-from src.core.database.models import InventoryProfile, Product, Publisher, Tenant
+from src.core.adapter_product import LegacyProductInputs
+from src.core.database.models import GAMInventory, InventoryProfile, Product, ProductInventoryMapping, Publisher, Tenant
 from src.core.database.repositories.base import Repository
 from src.core.format_satisfaction import FormatOptionsOutsideCommonIntersection, refuse_outside_common_intersection
 from src.core.operator_errors import ProductNotFound
@@ -198,6 +200,43 @@ class ProductRepository(Repository):
             )
         )
         return list(self._session.execute(stmt).unique().scalars().all())
+
+    def legacy_booking_inputs(self, product_ids: Collection[str]) -> dict[str, LegacyProductInputs]:
+        """Copy products and their resolved GAM inventory on this caller's transaction.
+
+        Nonempty mapped inventory takes precedence over the stored targeting list.
+        A dangling or foreign-tenant inventory reference contributes nothing, leaving
+        that list intact. Both inventory kinds follow the same scoped join.
+        """
+        products = self.list_by_ids(list(product_ids))
+        if not products:
+            return {}
+        target_keys = {"ad_unit": "targeted_ad_unit_ids", "placement": "targeted_placement_ids"}
+        mapped: dict[str, dict[str, list[str]]] = {}
+        rows = self._session.execute(
+            select(ProductInventoryMapping.product_id, GAMInventory.inventory_type, GAMInventory.inventory_id)
+            .join(
+                GAMInventory,
+                (GAMInventory.tenant_id == ProductInventoryMapping.tenant_id)
+                & (GAMInventory.inventory_type == ProductInventoryMapping.inventory_type)
+                & (GAMInventory.inventory_id == ProductInventoryMapping.inventory_id),
+            )
+            .where(
+                ProductInventoryMapping.tenant_id == self._tenant_id,
+                ProductInventoryMapping.product_id.in_([product.product_id for product in products]),
+                GAMInventory.tenant_id == self._tenant_id,
+                GAMInventory.inventory_type.in_(target_keys),
+            )
+            .order_by(ProductInventoryMapping.id)
+        )
+        for product_id, kind, inventory_id in rows:
+            mapped.setdefault(product_id, {}).setdefault(target_keys[kind], []).append(str(inventory_id))
+        inputs = {}
+        for product in products:
+            config = deepcopy(product.implementation_config or {})
+            config.update(mapped.get(product.product_id, {}))
+            inputs[product.product_id] = LegacyProductInputs(product.product_id, product.delivery_type, config)
+        return inputs
 
     # ------------------------------------------------------------------
     # Writes

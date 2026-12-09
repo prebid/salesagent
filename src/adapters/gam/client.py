@@ -6,7 +6,7 @@ Provides centralized access to GAM API services with health checking.
 """
 
 import logging
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -105,6 +105,39 @@ class GAMUser(Protocol):
     id: int
     name: str
     email: str
+
+
+def network_advertisers(
+    get_service: Callable[[str], Any], search_query: str | None = None, limit: int = 500, fetch_all: bool = False
+) -> list[dict[str, Any]]:
+    """Read advertisers from the authenticated GAM network, optionally paging past the first response."""
+    try:
+        service = get_service("CompanyService")
+        statement = ad_manager.StatementBuilder()
+        search = (search_query or "").strip()[:100]
+        where = "type = :type"
+        if search:
+            where += " AND name LIKE :search"
+            statement.WithBindVariable("search", f"%{search}%")
+        statement.Where(where).WithBindVariable("type", "ADVERTISER")
+        if not fetch_all:
+            statement.Limit(min(limit, 500))
+        advertisers: list[dict[str, Any]] = []
+        while True:
+            page = service.getCompaniesByStatement(statement.ToStatement())
+            companies = getattr(page, "results", None)
+            if not companies:
+                break
+            advertisers.extend(
+                {"id": str(company.id), "name": company.name, "type": company.type} for company in companies
+            )
+            statement.offset += len(companies)
+            if not fetch_all or statement.offset >= int(getattr(page, "totalResultSetSize", 0)):
+                break
+        return sorted(advertisers, key=lambda company: company["name"])
+    except Exception:
+        logger.exception("Error loading advertisers")
+        return []
 
 
 def current_network_user(client: ad_manager.AdManagerClient) -> GAMUser:

@@ -79,8 +79,10 @@ pytest_plugins = [
     "tests.bdd.steps.domain.uc002_nfr",
     "tests.bdd.steps.domain.uc002_task_query",
     "tests.bdd.steps.domain.uc002_v31_request",
+    "tests.bdd.steps.domain.uc002_registered_connection",
     "tests.bdd.steps.domain.uc002_v31_proposal_targeting",
     "tests.bdd.steps.domain.uc002_invariants",
+    "tests.bdd.steps.domain.uc002_product_review",
     "tests.bdd.steps.domain.uc002_creative_kind",
     "tests.bdd.steps.domain.gam_seller",
     "tests.bdd.steps.domain.uc003_update_media_buy",
@@ -111,6 +113,7 @@ pytest_plugins = [
     "tests.bdd.steps.domain.admin_inventory_profiles",
     "tests.bdd.steps.domain.admin_media_buy_page",
     "tests.bdd.steps.domain.admin_signing_keys",
+    "tests.bdd.steps.domain.admin_connection_readiness",
     "tests.bdd.steps.domain.uc_get_products_inventory",
     "tests.bdd.steps.domain.uc_get_products_pricing",
     "tests.bdd.steps.domain.uc_get_products_publisher_domain",
@@ -6038,6 +6041,12 @@ def _build_admin_signing_keys_env(e2e_config: object | None) -> AbstractContextM
     return AdminSigningKeysEnv(e2e_config=e2e_config)
 
 
+def _build_admin_connection_readiness_env(e2e_config: object | None) -> AbstractContextManager:
+    from tests.harness.admin_connection_readiness import AdminConnectionReadinessEnv
+
+    return AdminConnectionReadinessEnv(e2e_config=e2e_config)
+
+
 def _build_capabilities_env(e2e_config: object | None) -> AbstractContextManager:
     """UC-010 get_adcp_capabilities. Named rather than ``_env(...)``-generated so
     the parked/wired/not-wired rows below — and ``_uc010_dormancy_rows()`` above —
@@ -7015,6 +7024,11 @@ ENV_ROUTES: list[EnvRoute] = [
         env_builder=_build_admin_signing_keys_env,
     ),
     EnvRoute(
+        tag="admin-connection-readiness",
+        when=lambda m: "admin_connection_readiness" in m,
+        env_builder=_build_admin_connection_readiness_env,
+    ),
+    EnvRoute(
         tag="get-products-format-options",
         # BR-UC-GET-PRODUCTS format-option announcement: stores real products.format_options
         # documents and reads them back off get_products, so it takes the UC-GET-PRODUCTS
@@ -7190,6 +7204,12 @@ ENV_ROUTES: list[EnvRoute] = [
         env_builder=_env("tests.harness._base.BareIntegrationEnv"),
     ),
     EnvRoute(
+        tag="uc002-registered-connection",
+        when=_uc("UC-002", lambda markers: "registered-connection" in markers),
+        env_builder=_env("tests.harness.media_buy_create.ObservedCampaignCreateEnv"),
+        seed=_seed_media_buy_chain,
+    ),
+    EnvRoute(
         tag="uc002-sandbox-account",
         when=_uc(
             "UC-002",
@@ -7349,6 +7369,12 @@ ENV_ROUTES: list[EnvRoute] = [
     # _UC002_UC003_LEDGER, one entry per measured cause (measure_innet_291026_1202), and what
     # passes without grading anything is parked in _UC002_UC003_VACUOUS_PARKS. The tag keeps
     # its old name because the census and the docs know the row by it.
+    EnvRoute(
+        tag="uc002-product-review",
+        when=_uc("UC-002", lambda m: "T-UC-002-local-product-review" in m),
+        env_builder=_env("tests.harness.product_review.ProductReviewEnv"),
+        seed=_seed_media_buy_chain_create_dispatch,
+    ),
     EnvRoute(
         tag="uc002-task-webhook",
         when=_uc("UC-002", lambda m: any(t.startswith("T-UC-002-local-task-webhook") for t in m)),

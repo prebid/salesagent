@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from scripts.setup.seed_products import seed_verified_website
 from src.core.database.models import (
@@ -26,7 +27,7 @@ from src.services.setup_checklist_service import (
     get_incomplete_critical_tasks,
     validate_setup_complete,
 )
-from tests.factories import AdvertisingPolicyFactory, TenantFactory
+from tests.factories import AdapterConfigFactory, AdvertisingPolicyFactory, TenantFactory
 from tests.factories.principal import plaintext_token_for
 from tests.harness._base import BareIntegrationEnv
 from tests.helpers.adcp_factories import create_test_db_product
@@ -34,8 +35,15 @@ from tests.helpers.environ import isolated_environ
 from tests.helpers.settings_injection import ADMIN_UI_AI_CONFIG, KEYLESS_AI_CONFIG, PlatformAICredential
 from tests.helpers.setup_checklist import checklist_on_both_paths, checklist_task_on_both_paths
 from tests.helpers.signing import deployment_kek
+from tests.utils.database_helpers import bind_factories_to_session
 
 pytestmark = pytest.mark.requires_db
+
+
+def _seed_checklist_connection(session: Session, tenant: Tenant, **overrides: object) -> None:
+    """Use a real row in the fixture's transaction, with the shared factory binding."""
+    with bind_factories_to_session(session):
+        AdapterConfigFactory(tenant=tenant, **overrides)
 
 
 @pytest.fixture
@@ -132,6 +140,14 @@ def setup_complete_tenant(integration_db, test_tenant_id):
         db_session.flush()  # Ensure tenant is created before adding auth config
 
         # Add SSO configuration (required for complete setup)
+        _seed_checklist_connection(
+            db_session,
+            tenant,
+            adapter_type="google_ad_manager",
+            gam_network_code="123456",
+            _gam_refresh_token="opaque-stored-oauth",
+        )
+
         auth_config = TenantAuthConfig(
             tenant_id=test_tenant_id,
             oidc_enabled=True,
@@ -245,6 +261,7 @@ class TestSetupChecklistService:
         assert not critical["ad_server_connected"]["is_complete"]
         assert not critical["sso_configuration"]["is_complete"]  # SSO is critical in single-tenant mode
         assert not critical["authorized_properties"]["is_complete"]
+        assert "sso_configuration" not in {task["key"] for task in status["optional"]}
 
     def test_complete_tenant_ready_for_orders(self, integration_db, setup_complete_tenant, test_tenant_id):
         """Test that fully configured tenant shows all critical tasks complete."""
@@ -731,6 +748,14 @@ class TestTaskDetails:
             )
             db_session.add(tenant)
 
+            _seed_checklist_connection(
+                db_session,
+                tenant,
+                adapter_type="google_ad_manager",
+                gam_network_code="123456",
+                _gam_refresh_token="opaque-stored-oauth",
+            )
+
             # Add 2 currencies
             for currency_code in ["USD", "EUR"]:
                 currency = CurrencyLimit(
@@ -813,6 +838,8 @@ class TestTaskDetails:
             db_session.add(tenant)
             db_session.flush()
 
+            _seed_checklist_connection(db_session, tenant, adapter_type="mock")
+
             # Add required items to complete critical tasks (SSO is NOT required in multi-tenant mode)
             currency = CurrencyLimit(
                 tenant_id=test_tenant_id,
@@ -845,8 +872,8 @@ class TestTaskDetails:
 
             db_session.commit()
 
-        # In multi-tenant mode with ADCP_TESTING, mock adapter is accepted and SSO is optional
-        with patch.dict(os.environ, {"ADCP_TESTING": "true", "ADCP_MULTI_TENANT": "true"}):
+        # The configured Mock connection needs no vendor credentials; SSO is optional here.
+        with patch.dict(os.environ, {"ADCP_MULTI_TENANT": "true"}):
             service = SetupChecklistService(test_tenant_id)
             status = service.get_setup_status()
 

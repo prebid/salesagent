@@ -133,25 +133,25 @@ class TestMeasurementProviderValidation:
         """Valid provider configuration for non-GAM tenant should pass."""
         providers_data = {"providers": ["Publisher Ad Server"], "default": "Publisher Ad Server"}
         # Should not raise
-        PolicyService.validate_measurement_providers(providers_data, is_gam_tenant=False)
+        PolicyService.validate_measurement_providers(providers_data, requires_provider=True)
 
     def test_validate_empty_providers_gam_tenant(self):
         """Empty providers for GAM tenant should pass (GAM is default)."""
         providers_data = {"providers": []}
         # Should not raise for GAM tenant
-        PolicyService.validate_measurement_providers(providers_data, is_gam_tenant=True)
+        PolicyService.validate_measurement_providers(providers_data, requires_provider=False)
 
     def test_validate_empty_providers_non_gam_tenant(self):
         """Empty providers for non-GAM tenant should raise ValidationError."""
         providers_data = {"providers": []}
         with pytest.raises(ValidationError) as exc_info:
-            PolicyService.validate_measurement_providers(providers_data, is_gam_tenant=False)
+            PolicyService.validate_measurement_providers(providers_data, requires_provider=True)
 
     def test_validate_default_not_in_list(self):
         """Default provider not in list should raise ValidationError."""
         providers_data = {"providers": ["Publisher Ad Server"], "default": "Google Ad Manager"}  # Not in list
         with pytest.raises(ValidationError) as exc_info:
-            PolicyService.validate_measurement_providers(providers_data, is_gam_tenant=False)
+            PolicyService.validate_measurement_providers(providers_data, requires_provider=True)
 
 
 class TestNamingTemplateValidation:

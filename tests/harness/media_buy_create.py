@@ -28,6 +28,7 @@ from src.core.schemas import CreateMediaBuyRequest, Principal
 from src.core.schemas._base import CreateMediaBuyResult
 from tests.factories.mint import mint, mint_id
 from tests.harness._base import IntegrationEnv, json_safe
+from tests.harness._mixins import LocalOriginMixin
 from tests.harness._realize import realize_e2e
 from tests.harness.admin_client import AdminOperatorMixin
 from tests.harness.gam import GAM_CLIENT_PATCH, GamSellerMixin
@@ -791,6 +792,45 @@ class MediaBuyCreateEnv(
         self._write_adapter_config(adapter_type)
         self.mock["adapter"].side_effect = get_adapter
 
+    def sell_through_broadstreet(self, product: Any, *, advertiser_id: str, zone_id: str, mode: str) -> None:
+        """A non-sandbox buyer, a Broadstreet product and an owned vendor receiver."""
+        from src.core.database.repositories.adapter_config import AdapterConfigRepository
+        from tests.e2e import _webhook_capture
+        from tests.factories import AdapterConfigFactory
+        from tests.helpers.peer_creative_agent import local_capture_origin, local_capture_requests, refuse_public_host
+        from tests.helpers.tls_material import trust_test_ca
+
+        key = f"broadstreet-{uuid.uuid4().hex}"
+        if self.is_e2e:
+            origin = _webhook_capture.CAPTURE_DELIVERY_ORIGIN
+            self.broadstreet_receipts = lambda: _webhook_capture.captures(key)["received"]
+        else:
+            refuse_public_host(self._guard, "api.broadstreetads.com", "use the scenario's Broadstreet receiver")
+            trust_test_ca(self._guard)
+            self.set_egress_hatches(private=True)
+            origin = local_capture_origin()
+            self.broadstreet_receipts = lambda: local_capture_requests(key)
+
+        tenant, principal = self.setup_default_data()
+        account = self.setup_default_account()
+        account.sandbox = False
+        principal.platform_mappings = {"broadstreet": {"advertiser_id": advertiser_id}}
+        account.platform_mappings = principal.platform_mappings.copy()
+        tenant.ad_server = "broadstreet"
+        config = AdapterConfigRepository(self.get_session(), self.tenant_id).find_by_tenant()
+        if config is None:
+            config = AdapterConfigFactory(tenant=tenant, adapter_type="broadstreet")
+        config.adapter_type = "broadstreet"
+        config.config_json = {"network_id": "456", "api_key": "test-token", "base_url": f"{origin}/broadstreet/{key}"}
+        # Existing persisted BroadstreetImplementationConfig, including its explicit booking policy.
+        product.implementation_config = {
+            "targeted_zone_ids": [zone_id],
+            "automation_mode": mode,
+            "allow_html_creatives": True,
+        }
+        self._commit_factory_data()
+        self.sell_through_tenant_adapter()
+
     def get_currency_limit(self, currency: str) -> Any:
         """The tenant's ``CurrencyLimit`` row for ``currency``. Raises when there is none.
 
@@ -986,3 +1026,30 @@ class AccountCreateEnv(RealMediaBuyCreateEnv):
             assert uow.workflows is not None
             task = uow.workflows.get_by_step_id_or_raise(task_id, principal_id=principal_id, account_id=account_id)
             return task.context_id
+
+
+class ObservedCampaignCreateEnv(LocalOriginMixin, AccountCreateEnv):
+    """The real buyer path and the configured campaign receiver's per-test receipts."""
+
+    def select_booking_connection(self, key: str) -> None:
+        tenant, _ = self.setup_default_data()
+        tenant.adapter_config.adapter_type = key
+        self._commit_factory_data()
+
+    def calibrate_campaign_receiver(self) -> dict[str, str]:
+        from src.adapters.vendor_http import VendorHttpClient
+
+        tenant, _ = self.setup_default_data()
+        # The receiver keys the path; the query carries the resource appended by the vendor client.
+        base_url = self.webhook_url + "?resource="
+        tenant.adapter_config.config_json = {"base_url": base_url, "auth_token": "receiver-control"}
+        self._commit_factory_data()
+        control = {"control": tenant.tenant_id}
+        VendorHttpClient(base_url, headers={}).call("POST", "/campaigns", json=control)
+        return control
+
+    def persisted_booking(self, buy_id: str) -> tuple[str | None, list[str]]:
+        from src.core.database.repositories.media_buy import MediaBuyRepository
+
+        repo = MediaBuyRepository(self.get_session(), self._tenant_id)
+        return repo.get_by_id_or_raise(buy_id).account_id, [package.package_id for package in repo.get_packages(buy_id)]

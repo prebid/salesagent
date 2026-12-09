@@ -38,7 +38,7 @@ from src.core.schemas import (
     SyncCreativesResponse,
 )
 from src.core.schemas.creative import ListCreativesRequest
-from tests.factories import PricingOptionFactory, stamp_format_identity
+from tests.factories import AdapterConfigFactory, PricingOptionFactory, stamp_format_identity
 from tests.factories.creative import DEFAULT_CREATIVE_AGENT_URL
 from tests.factories.creative_asset import build_assets, format_manifest, image_spec
 from tests.factories.principal import plaintext_token_for
@@ -336,6 +336,7 @@ class TestCreativeLifecycleMCP:
 
         # ``account`` is in sync-creatives-request.json /required, so every sync call in
         # this file needs one the calling principal can reach. Factories, per CLAUDE.md.
+        AdapterConfigFactory(tenant=bound_factory_session.merge(tenant), adapter_type="mock", config_json={})
         _seed_account("creative_test", ("test_advertiser",))
 
     @pytest.fixture

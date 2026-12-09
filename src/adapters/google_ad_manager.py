@@ -14,7 +14,7 @@ __all__ = [
 
 import logging
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from functools import cached_property, partial
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, cast
@@ -62,6 +62,7 @@ from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_except
 from src.adapters.gam_data_freshness import GAMDataFreshnessValidator
 from src.adapters.gam_implementation_config_schema import GAM_TEMPLATE_FORMAT_TYPES, CustomTargeting, GAMProductConfig
 from src.core.adapter_delivery import CachedLineItemStats, MediaBuyDeliveryInputs
+from src.core.adapter_product import LegacyProductInputs
 from src.core.adapter_types import Activate, BuyToPlace, Placement, Plan, PlanRefusal
 from src.core.audit_logger import AuditLogger
 from src.core.errors.codes import AppErrorCode
@@ -97,6 +98,7 @@ from src.core.schemas import (
     ReportingPeriod,
     Snapshot,
 )
+from src.core.schemas import Product as CatalogProduct
 from src.core.stored_package import StoredPackage, stored_package
 from src.core.traffic_carrier import AdapterCreativeAsset, CreativesByPackage
 from src.services.ai.config import SellerAIConfig
@@ -157,9 +159,15 @@ class GoogleAdManager(LegacyAdServerAdapter[GAMProductConfig]):
         self.creatives_manager.set_creative_serving(platform_creative_id, serving=serving)
 
     capabilities = AdapterCapabilities(
+        gam_inventory_product_template="add_product_gam.html",
         supported_template_types=GAM_TEMPLATE_FORMAT_TYPES,
         supports_inventory_sync=True,
+        requires_inventory_cache=True,
         supports_inventory_profiles=True,
+        supports_gam_advertiser_picker=True,
+        requires_measurement_provider=False,
+        uses_synced_gam_orders=True,
+        supports_gam_reporting=True,
         supports_realtime_reporting=True,  # Snapshots via cached GAM line item stats
         supports_creative_trafficking=True,
         uploads_html5_bundles=True,  # Html5Creative.html5Asset.assetByteArray
@@ -318,7 +326,7 @@ class GoogleAdManager(LegacyAdServerAdapter[GAMProductConfig]):
 
     @cached_property
     def sync_manager(self):
-        return GAMSyncManager(self.client_manager, self.inventory_manager, self.orders_manager, self.tenant_id)
+        return GAMSyncManager(self.inventory_manager)
 
     def _ensure_trafficker_id(self) -> None:
         """Take the GAM user the adapter signs in as for trafficker_id, when the tenant configured none.
@@ -472,6 +480,29 @@ class GoogleAdManager(LegacyAdServerAdapter[GAMProductConfig]):
             if package.targeting_overlay:
                 refuse_unsupported_targeting(package.targeting_overlay)
 
+    def prepare_booking_products(
+        self, products: Sequence[CatalogProduct], save_defaults: Callable[[CatalogProduct], None]
+    ) -> None:
+        from src.core.helpers import enum_value
+        from src.services.gam_product_config_service import GAMProductConfigService
+
+        errors = []
+        for product in products:
+            if not product.implementation_config:
+                product.implementation_config = GAMProductConfigService.generate_default_config(
+                    delivery_type=enum_value(product.delivery_type) or "non_guaranteed",
+                    formats=product.format_ids,
+                    format_options=product.format_options,
+                )
+                save_defaults(product)
+            valid, reason = GAMProductConfigService.validate_config(product.implementation_config)
+            if not valid:
+                errors.append(
+                    f"Product '{product.name}' ({product.product_id}) has invalid GAM configuration: {reason}"
+                )
+        if errors:
+            raise AdCPValidationError(details=ValidationDetails(reasons=errors))
+
     def validate_media_buy_request(
         self,
         request: AdapterCreateRequest,
@@ -481,6 +512,7 @@ class GoogleAdManager(LegacyAdServerAdapter[GAMProductConfig]):
         package_pricing_info: dict[str, dict] | None = None,
         *,
         creatives_by_package: CreativesByPackage,
+        product_inputs: Mapping[str, LegacyProductInputs] | None = None,
     ) -> list[ErrorProblem]:
         """The base checks, plus each creative GAM has no creative for on its package's line item.
 
@@ -545,6 +577,7 @@ class GoogleAdManager(LegacyAdServerAdapter[GAMProductConfig]):
         package_pricing_info: dict[str, dict] | None = None,
         *,
         creatives_by_package: CreativesByPackage | None = None,
+        product_inputs: Mapping[str, LegacyProductInputs] | None = None,
     ) -> AdapterCreateResult:
         """Create a new media buy (order) in GAM - main orchestration method.
 
