@@ -38,10 +38,12 @@ from pytest_bdd import given, parsers, then, when
 from tests.bdd.steps._outcome_helpers import (
     assert_by_package_exactly,
     capture_created_media_buy,
+    stored_package_config,
     wire_entry,
     wire_entry_errors,
     wire_field,
 )
+from tests.bdd.steps.domain.uc002_invariants import _stored_buy
 from tests.bdd.steps.domain.uc003_update_media_buy import apply_required_update_fields
 from tests.bdd.steps.domain.uc006_sync_creatives import _ask_assignment_terms, when_sync_creative_with_assignments
 from tests.bdd.steps.generic._account_resolution import ensure_tenant_principal
@@ -1201,6 +1203,45 @@ def then_gam_line_item_manual_rotation(ctx: dict, line_item: str) -> None:
     """GAM holds the line item on MANUAL rotation (``LineItem.creativeRotationType``), which it needs to honour weights."""
     rotation = ctx["env"].gam_line_item(line_item).get("creativeRotationType")
     assert rotation == "MANUAL", f"expected GAM to hold line item {line_item} on MANUAL rotation; it holds {rotation}"
+
+
+@given(
+    parsers.parse(
+        'Google Ad Manager\'s order is {approval} and line item "{line_item}" has {creatives} creatives',
+    ),
+)
+def given_gam_action_state(ctx: dict, approval: str, line_item: str, creatives: str) -> None:
+    """A fresh booked order's approval and active creative state, before the buyer acts."""
+    assert approval in ("approved", "unapproved")
+    assert creatives in ("active", "no active")
+    ctx["env"].prepare_gam_action_state(
+        line_item,
+        approved=approval == "approved",
+        active_creatives=creatives == "active",
+    )
+    ctx.setdefault("gam_action_initial_status", {})[line_item] = ctx["env"].gam_line_item(line_item).get("status")
+
+
+def _assert_gam_buy_and_package_unpaused(ctx: dict, package: str) -> None:
+    """Fresh seller records, so an echoed response cannot satisfy the pause-state claim."""
+    media_buy_id = ctx["live_media_buy"].media_buy_id
+    assert _stored_buy(ctx, media_buy_id).is_paused is False
+    config = stored_package_config(ctx, media_buy_id, package)
+    assert config.get("paused", False) is False
+
+
+@then(parsers.parse('the seller holds package "{package}" and the buy unpaused'))
+def then_gam_seller_unpaused(ctx: dict, package: str) -> None:
+    """The seller recorded the successful resume, not just its response."""
+    _assert_gam_buy_and_package_unpaused(ctx, package)
+
+
+@then(parsers.parse('the refused action leaves package "{package}" and GAM line item "{line_item}" unchanged'))
+def then_gam_refused_action_unchanged(ctx: dict, package: str, line_item: str) -> None:
+    """Fresh seller records and actual held vendor state, after the refused request."""
+    _assert_gam_buy_and_package_unpaused(ctx, package)
+    held = ctx["env"].gam_line_item(line_item).get("status")
+    assert held == ctx["gam_action_initial_status"][line_item], f"refused action changed GAM status to {held!r}"
 
 
 @then(parsers.parse('Google Ad Manager holds line item "{line_item}" as {status}'))

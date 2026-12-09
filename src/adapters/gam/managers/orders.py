@@ -24,6 +24,7 @@ from src.core.exceptions import (
     AdCPAdapterError,
     AdCPCapabilityNotSupportedError,
     AdCPConfigurationError,
+    AdCPGoneError,
     AdCPLineItemError,
     AdCPNotFoundError,
     AdCPSalesAgentError,
@@ -1229,7 +1230,17 @@ class GAMOrdersManager:
         is the first moment a pause can be applied. Safe to repeat: a line item that is
         already paused counts as paused.
         """
-        return [line_item_id for line_item_id in line_item_ids if not self.pause_line_item(line_item_id)]
+        not_paused = []
+        for line_item_id in line_item_ids:
+            try:
+                paused = self.pause_line_item(line_item_id)
+            except AdCPGoneError:
+                # Approval may still be racing another path. Preserve this job's
+                # failed-ID contract so its bounded retry and archive still run.
+                paused = False
+            if not paused:
+                not_paused.append(line_item_id)
+        return not_paused
 
     def pause_created_paused_or_archive(self, order_id: str, line_item_ids: Iterable[str]) -> str | None:
         """Pause the line items of packages created paused in an approved order; return why it failed, or None.
@@ -1281,7 +1292,8 @@ class GAMOrdersManager:
         GAM holds afterwards, so an action that changed nothing is a success only when the
         line item is already in the wanted state. An action GAM refuses raises instead
         (observed: ``ResumeLineItems`` on a line item with no active creative raises
-        ``HAS_NO_ACTIVE_CREATIVES``), and that is reported as a failure too.
+        ``HAS_NO_ACTIVE_CREATIVES``). Known state refusals raise INVALID_STATE;
+        other failures keep the existing False contract for transient updates.
         """
         try:
             line_item_service = self.client_manager.get_service("LineItemService")
@@ -1312,6 +1324,9 @@ class GAMOrdersManager:
 
         except Exception as e:
             logger.error(f"{action} failed for line item {line_item_id}: {e}")
+            classified = map_gam_exception(e)
+            if isinstance(classified, AdCPGoneError):
+                raise classified from e
             return False
 
     def get_advertisers(

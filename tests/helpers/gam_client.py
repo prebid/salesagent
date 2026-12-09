@@ -217,7 +217,9 @@ def stub_gam_client(
       (observed 2026-12-03). A seeded line item names no order and takes the action.
       Ceiling: it reads only ``lineItemId``, knows only these two actions (another raises
       ``KeyError``), and does not model the other refusals a real network makes, such as
-      ``ResumeLineItems`` on a line item with no active creative.
+      ``ResumeLineItems`` on a line item with no active creative. A scenario can state a
+      refusal in ``client.line_item_action_faults``, keyed by (action type, line item id);
+      the external SOAP call then raises that reason through ``gam_fault``.
     * ``OrderService.performOrderAction`` answers ``numChanges: 1``, so the adapter's
       in-request approval takes its success branch (``approve_order``). An approval action
       (``ApproveOrders``, ``ApproveAndOverbookOrders``) sets ``status`` APPROVED on the order it
@@ -263,6 +265,7 @@ def stub_gam_client(
     client = MagicMock()
     client.line_items = list(line_items)
     client.refused_line_items = {}
+    client.line_item_action_faults = {}
     client.creative_update_fault = None
 
     def _creates(service: str, method: str) -> Callable[..., list[SoapObject]]:
@@ -288,6 +291,9 @@ def stub_gam_client(
     def _line_item_action(action: Mapping[str, Any], statement: Mapping[str, Any], *_a: Any, **_k: Any) -> SoapObject:
         wanted = _LINE_ITEM_ACTION_STATUS[action["xsi_type"]]
         line_item_id = _bound(statement)["lineItemId"]
+        fault = client.line_item_action_faults.get((action["xsi_type"], line_item_id))
+        if fault is not None:
+            raise gam_fault(fault)
         named = [item for item in _held_line_items() if str(item["id"]) == line_item_id]
         if any(_in_an_unapproved_order(item) for item in named):
             raise gam_fault("LineItemOperationError.NOT_APPLICABLE")
