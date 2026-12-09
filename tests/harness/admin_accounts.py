@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any, NamedTuple
+from urllib.parse import urlencode
 
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
@@ -84,6 +85,70 @@ _NO_BROADSTREET_STAND_IN_ON_E2E = e2e_unsupported(
 #: What Google answers the network lookup of a service-account key for a network that key
 #: cannot reach, as the stand-in network's keywords (``stub_gam_client``).
 _CONFIGURED_GAM_REFUSAL = {"network_fault": "AuthenticationError.NETWORK_NOT_FOUND"}
+
+#: What the stand-in GAM network holds for a scenario that syncs it
+#: (:meth:`AdminAccountEnv.serve_gam_inventory`), by inventory type: each item as GAM's
+#: listing of its type answers it. One label is inactive, so a status is not all one value.
+GAM_DISCOVERY: dict[str, tuple[dict[str, Any], ...]] = {
+    "ad_unit": (
+        {"id": 21, "name": "Homepage", "adUnitCode": "homepage"},
+        {"id": 22, "name": "Sports", "adUnitCode": "sports"},
+    ),
+    "placement": ({"id": 31, "name": "Top", "placementCode": "top", "status": "ACTIVE"},),
+    "label": (
+        {"id": 41, "name": "Brand", "isActive": True, "types": ["COMPETITIVE_EXCLUSION"]},
+        {"id": 42, "name": "Alcohol", "isActive": False, "types": ["COMPETITIVE_EXCLUSION"]},
+    ),
+    "custom_targeting_key": (
+        {"id": 11, "name": "genre", "displayName": "Genre", "type": "PREDEFINED", "status": "ACTIVE"},
+    ),
+    "audience_segment": (
+        {"id": 51, "name": "Readers", "type": "FIRST_PARTY", "status": "ACTIVE", "segmentType": "RULE_BASED"},
+    ),
+}
+
+#: The two entries of a sync job's summary that the run measures, so no scenario can state them.
+_MEASURED_SUMMARY_KEYS = frozenset({"sync_time", "duration_seconds"})
+
+
+def expected_full_sync_summary(tenant_id: str) -> dict[str, Any]:
+    """Today's summary of a full background sync of ``GAM_DISCOVERY``, less the two times the run measures."""
+    return {
+        "tenant_id": tenant_id,
+        "mode": "full",
+        "ad_units": {"total": 2},
+        "placements": {"total": 1},
+        "labels": {"total": 2},
+        "custom_targeting": {"total_keys": 1, "note": "Values lazy loaded on demand"},
+        "audience_segments": {"total": 1},
+        "streaming": True,
+        "memory_optimized": True,
+    }
+
+
+def stated_summary(job: dict[str, Any]) -> dict[str, Any]:
+    """The summary the sync API answers for *job*, less the two times the run measures, which it must carry."""
+    summary = job.get("summary") or {}
+    assert _MEASURED_SUMMARY_KEYS <= summary.keys(), f"The summary lacks its measured times: {summary!r}"
+    return {key: value for key, value in summary.items() if key not in _MEASURED_SUMMARY_KEYS}
+
+
+def expected_synced_stats_body(tenant_id: str) -> dict[str, Any]:
+    """Today's body of ``GET .../inventory-stats`` for a tenant whose only inventory is a sync of ``GAM_DISCOVERY``.
+
+    Every item is ACTIVE but the label GAM holds as inactive. A sync writes no custom
+    targeting values: they are loaded when a key is opened.
+    """
+    return {
+        "tenant_id": tenant_id,
+        "stats": {
+            "ad_unit": {"ACTIVE": 2},
+            "placement": {"ACTIVE": 1},
+            "label": {"ACTIVE": 1, "INACTIVE": 1},
+            "custom_targeting_key": {"ACTIVE": 1},
+            "audience_segment": {"ACTIVE": 1},
+        },
+    }
 
 
 class PendingApproval(NamedTuple):
@@ -435,11 +500,33 @@ class AdminAccountEnv:
 
     def post_management_api_tenant(self, body: dict[str, str]) -> AdminResponse:
         """POST *body* to the tenant management API's create route, with a key it accepts."""
+        return self._tenant_management_api("post", "tenants", json=body)
+
+    def list_management_api_tenants(self) -> AdminResponse:
+        """GET the tenant management API's list of every tenant, with a key it accepts."""
+        return self._tenant_management_api("get", "tenants")
+
+    def get_management_api_tenant(self, tenant_id: str) -> AdminResponse:
+        """GET the tenant management API's detail of the tenant *tenant_id*, with a key it accepts."""
+        return self._tenant_management_api("get", f"tenants/{tenant_id}")
+
+    def _tenant_management_api(
+        self,
+        method: str,
+        path: str,
+        *,
+        json: dict[str, str] | None = None,
+        headers: dict[str, str | None] | None = None,
+    ) -> AdminResponse:
+        """Send *method* to the tenant management API's *path*, with a key it accepts and *headers* besides."""
         return self.client.request(
-            "post",
-            "/api/v1/tenant-management/tenants",
-            json=body,
-            headers={"X-Tenant-Management-API-Key": self._stored_api_key("tenant_management_api_key")},
+            method,
+            f"/api/v1/tenant-management/{path}",
+            json=json,
+            headers={
+                **(headers or {}),
+                "X-Tenant-Management-API-Key": self._stored_api_key("tenant_management_api_key"),
+            },
         )
 
     def _stored_api_key(self, config_key: str) -> str:
@@ -954,14 +1041,7 @@ class AdminAccountEnv:
 
     def delete_tenant_by_management_api(self, tenant_id: str) -> AdminResponse:
         """DELETE *tenant_id* through the tenant management API as curl does: no body and ``Accept: */*``."""
-        return self.client.request(
-            "delete",
-            f"/api/v1/tenant-management/tenants/{tenant_id}",
-            headers={
-                "Accept": "*/*",
-                "X-Tenant-Management-API-Key": self._stored_api_key("tenant_management_api_key"),
-            },
-        )
+        return self._tenant_management_api("delete", f"tenants/{tenant_id}", headers={"Accept": "*/*"})
 
     def post_business_rules_by_fetch(self, form_data: dict[str, str]) -> AdminResponse:
         """POST the business-rules form as the settings page's script does: its FormData through ``fetch()``."""
@@ -1113,9 +1193,9 @@ class AdminAccountEnv:
             assert media_buy is not None, f"no media buy {media_buy_id!r}"
             return str(media_buy.status)
 
-    def open_admin_home(self) -> AdminResponse:
-        """GET ``/admin/``, the page a sign-in lands on."""
-        return self.client.request("get", "/admin/")
+    def open_admin_home(self, query: dict[str, str] | None = None) -> AdminResponse:
+        """GET ``/admin/``, the page a sign-in lands on, with *query* as its query string (the index's filters)."""
+        return self.client.request("get", f"/admin/?{urlencode(query)}" if query else "/admin/")
 
     def submit_tenant_form(self, tenant_id: str, path: str, form_data: dict[str, str]) -> AdminResponse:
         """POST *form_data* to *tenant_id*'s ``/tenant/<id>/<path>`` as a browser's form post from no page."""
@@ -1197,6 +1277,21 @@ class AdminAccountEnv:
 
         client = stub_gam_client(**network_answers)
         self._in_process_cleanups.enter_context(patch(GAM_CLIENT_PATCH["gam_client"], return_value=client))
+
+    def serve_gam_inventory(self) -> None:
+        """The stand-in GAM network holds ``GAM_DISCOVERY``, until ``__exit__`` (:meth:`serve_gam_network`).
+
+        On e2e the setup is unsupported: the live server builds Google's own client, and the
+        configured network holds whatever it holds.
+        """
+        from tests.helpers.gam_client import SoapObject
+
+        inventory = {kind: [SoapObject(item) for item in items] for kind, items in GAM_DISCOVERY.items()}
+        self.serve_gam_network(inventory=inventory)
+
+    def read_inventory_stats(self, tenant_id: str) -> AdminResponse:
+        """GET *tenant_id*'s inventory stats, as the inventory page's script does with fetch()."""
+        return self.fetch("get", f"/api/tenant/{tenant_id}/inventory-stats")
 
     # FIXME(#2800): realize the Broadstreet failure on e2e through a stand-in Broadstreet origin.
     @realize_e2e(_NO_BROADSTREET_STAND_IN_ON_E2E)

@@ -4,7 +4,7 @@ from unittest.mock import MagicMock
 
 from sqlalchemy import select
 
-from src.admin.utils.helpers import LimitedResult, execute_limited
+from src.core.database.queries import LimitedResult, execute_limited
 
 
 class TestExecuteLimited:

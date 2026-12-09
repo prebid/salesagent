@@ -2,19 +2,24 @@
 
 import json
 import logging
+from collections.abc import Sequence
+from datetime import datetime
+from typing import Any, TypedDict, get_args
 
-from flask import Blueprint, jsonify, render_template, request
-from sqlalchemy import String, func, or_, select
+from flask import Blueprint, Response, jsonify, render_template, request
+from sqlalchemy import func, select
 
 from src.admin.form_validation import json_object_body
-from src.admin.utils import execute_limited, get_tenant_config_from_db, require_tenant_access
+from src.admin.utils import get_tenant_config_from_db, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
 from src.core.database.database_session import get_db_session
 from src.core.database.models import GAMInventory, GAMOrder, MediaBuy, Tenant
 from src.core.database.repositories.adapter_config import AdapterConfigRepository
+from src.core.database.repositories.gam_inventory import DiscoveredInventoryType, InventoryCounts
 from src.core.database.repositories.gam_order import GAMOrderRepository
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
+from src.core.database.repositories.uow import GAMInventoryUoW
 from src.services.background_sync_service import start_inventory_sync_background
 
 logger = logging.getLogger(__name__)
@@ -58,46 +63,59 @@ def targeting_browser(tenant_id):
     )
 
 
+class TargetingKeyEntry(TypedDict):
+    """One custom targeting key in the body of ``get_targeting_data``."""
+
+    id: str
+    name: str
+    display_name: str
+    status: str
+    type: str
+
+
+class TargetingAudienceEntry(TypedDict):
+    """One audience segment in the body of ``get_targeting_data``."""
+
+    id: str
+    name: str
+    description: str | None
+    status: str
+    size: int | None
+    type: str
+
+
+class TargetingLabelEntry(TypedDict):
+    """One label in the body of ``get_targeting_data``."""
+
+    id: str
+    name: str
+    description: str | None
+    is_active: bool
+
+
+class TargetingDataPayload(TypedDict):
+    """The body of ``get_targeting_data``: the synced targeting keys, audience segments and labels, and the last sync."""
+
+    customKeys: list[TargetingKeyEntry]
+    audiences: list[TargetingAudienceEntry]
+    labels: list[TargetingLabelEntry]
+    last_sync: str | None
+
+
 @inventory_bp.route("/api/tenant/<tenant_id>/targeting/all", methods=["GET"])
 @require_tenant_access()
-def get_targeting_data(tenant_id):
+def get_targeting_data(tenant_id: str) -> Response:
     """Get all targeting data (custom targeting keys, audience segments, labels) from database."""
     logger.info(f"Targeting data request for tenant: {tenant_id}")
-    with get_db_session() as db_session:
-        from src.core.database.models import GAMInventory
-
-        # Query custom targeting keys
-        custom_keys_stmt = select(GAMInventory).where(
-            GAMInventory.tenant_id == tenant_id,
-            GAMInventory.inventory_type == "custom_targeting_key",
-        )
-        custom_keys_rows = db_session.scalars(custom_keys_stmt).all()
-
-        # Query audience segments
-        audience_segments_stmt = select(GAMInventory).where(
-            GAMInventory.tenant_id == tenant_id,
-            GAMInventory.inventory_type == "audience_segment",
-        )
-        audience_segments_rows = db_session.scalars(audience_segments_stmt).all()
-
-        # Query labels
-        labels_stmt = select(GAMInventory).where(
-            GAMInventory.tenant_id == tenant_id,
-            GAMInventory.inventory_type == "label",
-        )
-        labels_rows = db_session.scalars(labels_stmt).all()
-
-        # Get last sync time from most recent inventory item
-        last_sync_stmt = (
-            select(GAMInventory.last_synced)
-            .where(GAMInventory.tenant_id == tenant_id)
-            .order_by(GAMInventory.last_synced.desc())
-            .limit(1)
-        )
-        last_sync = db_session.scalar(last_sync_stmt)
+    with GAMInventoryUoW(tenant_id) as uow:
+        assert uow.inventory is not None
+        last_sync = uow.inventory.last_synced_at()
+        custom_keys_rows = uow.inventory.rows("custom_targeting_key")
+        audience_segments_rows = uow.inventory.rows("audience_segment")
+        labels_rows = uow.inventory.rows("label")
 
         # Transform to frontend format
-        custom_keys = []
+        custom_keys: list[TargetingKeyEntry] = []
         for row in custom_keys_rows:
             metadata = row.inventory_metadata or {}
             # Ensure metadata is a dict (handle both None and non-dict cases)
@@ -115,7 +133,7 @@ def get_targeting_data(tenant_id):
                 }
             )
 
-        audiences = []
+        audiences: list[TargetingAudienceEntry] = []
         for row in audience_segments_rows:
             metadata = row.inventory_metadata or {}
             # Ensure metadata is a dict
@@ -134,7 +152,7 @@ def get_targeting_data(tenant_id):
                 }
             )
 
-        labels = []
+        labels: list[TargetingLabelEntry] = []
         for row in labels_rows:
             metadata = row.inventory_metadata or {}
             # Ensure metadata is a dict
@@ -151,14 +169,13 @@ def get_targeting_data(tenant_id):
                 }
             )
 
-        return jsonify(
-            {
-                "customKeys": custom_keys,
-                "audiences": audiences,
-                "labels": labels,
-                "last_sync": last_sync.isoformat() if last_sync else None,
-            }
-        )
+        payload: TargetingDataPayload = {
+            "customKeys": custom_keys,
+            "audiences": audiences,
+            "labels": labels,
+            "last_sync": last_sync.isoformat() if last_sync else None,
+        }
+        return jsonify(payload)
 
 
 @inventory_bp.route("/api/tenant/<tenant_id>/targeting/values/<key_id>", methods=["GET"])
@@ -404,37 +421,32 @@ def get_order_details(tenant_id, order_id):
         )
 
 
+class InventorySyncCheckPayload(TypedDict):
+    """The body of ``check_inventory_sync``: whether the tenant holds synced inventory, and when it was synced."""
+
+    has_inventory: bool
+    inventory_count: int
+    last_sync: str | None
+
+
 @inventory_bp.route("/tenant/<tenant_id>/check-inventory-sync")
 @require_tenant_access()
-def check_inventory_sync(tenant_id):
+def check_inventory_sync(tenant_id: str) -> Response:
     """Check if GAM inventory has been synced for this tenant."""
-    with get_db_session() as db_session:
+    with GAMInventoryUoW(tenant_id) as uow:
+        assert uow.inventory is not None
         # Count inventory items
-        inventory_count = db_session.scalar(
-            select(func.count()).select_from(GAMInventory).filter_by(tenant_id=tenant_id)
-        )
-
-        has_inventory = inventory_count > 0
+        inventory_count = uow.inventory.counts().total()
 
         # Get last sync time if available
-        last_sync = None
-        if has_inventory:
-            stmt = (
-                select(GAMInventory)
-                .filter(GAMInventory.tenant_id == tenant_id)
-                .order_by(GAMInventory.created_at.desc())
-            )
-            latest = db_session.scalars(stmt).first()
-            if latest and latest.created_at:
-                last_sync = latest.created_at.isoformat()
+        last_sync = uow.inventory.last_synced_at()
 
-        return jsonify(
-            {
-                "has_inventory": has_inventory,
-                "inventory_count": inventory_count,
-                "last_sync": last_sync,
-            }
-        )
+    payload: InventorySyncCheckPayload = {
+        "has_inventory": inventory_count > 0,
+        "inventory_count": inventory_count,
+        "last_sync": last_sync.isoformat() if last_sync else None,
+    }
+    return jsonify(payload)
 
 
 @inventory_bp.route("/tenant/<tenant_id>/analyze-ad-server")
@@ -601,98 +613,101 @@ def sync_inventory(tenant_id):
     )
 
 
+class InventoryStatsPayload(TypedDict):
+    """The body of ``get_inventory_stats``: the tenant's synced items, counted per type and status."""
+
+    tenant_id: str
+    stats: dict[str, dict[str, int]]
+
+
 @inventory_bp.route("/api/tenant/<tenant_id>/inventory-stats", methods=["GET"])
 @require_tenant_access()
-def get_inventory_stats(tenant_id):
+def get_inventory_stats(tenant_id: str) -> Response:
     """Get inventory statistics by type and status for debugging.
 
     Returns:
         JSON with counts grouped by inventory_type and status
     """
-    with get_db_session() as db_session:
-        # Get counts by inventory_type and status
-        stmt = (
-            select(GAMInventory.inventory_type, GAMInventory.status, func.count())
-            .filter(GAMInventory.tenant_id == tenant_id)
-            .group_by(GAMInventory.inventory_type, GAMInventory.status)
-        )
-        results = db_session.execute(stmt).all()
+    with GAMInventoryUoW(tenant_id) as uow:
+        assert uow.inventory is not None
+        counts = uow.inventory.counts()
 
-        # Format results
-        stats = {}
-        for inv_type, status, count in results:
-            if inv_type not in stats:
-                stats[inv_type] = {}
-            stats[inv_type][status] = count
+    payload: InventoryStatsPayload = {"tenant_id": tenant_id, "stats": counts.by_type_and_status}
+    return jsonify(payload)
 
-        return jsonify({"tenant_id": tenant_id, "stats": stats})
+
+class InventoryTypeSyncStatus(TypedDict):
+    """One inventory type's entry in the body of ``get_sync_status``."""
+
+    total_count: int
+    status_counts: dict[str, int]
+    last_synced: str | None
+    last_job_status: str | None
+    last_job_time: str | None
+    last_job_error: str | None
+
+
+class InventorySyncStatusPayload(TypedDict):
+    """The body of ``get_sync_status``: the sync status of each inventory type the page tracks."""
+
+    tenant_id: str
+    sync_status: dict[str, InventoryTypeSyncStatus]
 
 
 @inventory_bp.route("/api/tenant/<tenant_id>/sync-status", methods=["GET"])
 @require_tenant_access()
-def get_sync_status(tenant_id):
+def get_sync_status(tenant_id: str) -> Response:
     """Get detailed sync status for each inventory type.
 
     Returns:
         JSON with per-type sync status including last sync time, counts, and errors
     """
-    with get_db_session() as db_session:
-        # Define inventory types we track
-        inventory_types = ["ad_unit", "placement", "label", "custom_targeting_key", "audience_segment"]
+    with GAMInventoryUoW(tenant_id) as uow:
+        assert uow.inventory is not None and uow.sync_jobs is not None
+        # Every type a sync discovers on its own
+        inventory_types: tuple[DiscoveredInventoryType, ...] = get_args(DiscoveredInventoryType)
 
-        sync_status = {}
+        inventory = uow.inventory
+        counts = inventory.counts()
+
+        # Get most recent sync job for this tenant (one per tenant, shown on every type)
+        last_job = uow.sync_jobs.latest("inventory")
+
+        sync_status: dict[str, InventoryTypeSyncStatus] = {}
 
         for inv_type in inventory_types:
-            # Get total count for this type
-            count_stmt = (
-                select(func.count())
-                .select_from(GAMInventory)
-                .where(GAMInventory.tenant_id == tenant_id, GAMInventory.inventory_type == inv_type)
-            )
-            total_count = db_session.scalar(count_stmt) or 0
-
-            # Get count by status
-            status_stmt = (
-                select(GAMInventory.status, func.count())
-                .filter(GAMInventory.tenant_id == tenant_id, GAMInventory.inventory_type == inv_type)
-                .group_by(GAMInventory.status)
-            )
-            status_results = db_session.execute(status_stmt).all()
-            status_counts = dict(status_results)
-
-            # Get last sync time for this type
-            last_sync_stmt = (
-                select(GAMInventory.last_synced)
-                .filter(GAMInventory.tenant_id == tenant_id, GAMInventory.inventory_type == inv_type)
-                .order_by(GAMInventory.last_synced.desc())
-                .limit(1)
-            )
-            last_synced = db_session.scalar(last_sync_stmt)
-
-            # Get most recent sync job for this tenant
-            from src.core.database.models import SyncJob
-
-            last_job_stmt = (
-                select(SyncJob)
-                .filter(SyncJob.tenant_id == tenant_id, SyncJob.sync_type == "inventory")
-                .order_by(SyncJob.started_at.desc())
-                .limit(1)
-            )
-            last_job = db_session.scalars(last_job_stmt).first()
+            last_synced = inventory.last_synced_at(inv_type)
 
             sync_status[inv_type] = {
-                "total_count": total_count,
-                "status_counts": status_counts,
+                "total_count": counts.total(inv_type),
+                # Count by status, every status included
+                "status_counts": counts.by_type_and_status.get(inv_type, {}),
                 "last_synced": last_synced.isoformat() if last_synced else None,
                 "last_job_status": last_job.status if last_job else None,
                 "last_job_time": last_job.started_at.isoformat() if last_job and last_job.started_at else None,
                 "last_job_error": last_job.error_message if last_job and last_job.error_message else None,
             }
 
-        return jsonify({"tenant_id": tenant_id, "sync_status": sync_status})
+    payload: InventorySyncStatusPayload = {"tenant_id": tenant_id, "sync_status": sync_status}
+    return jsonify(payload)
 
 
-def _unit_to_dict(unit, *, matched_search=False):
+class InventoryTreeUnit(TypedDict):
+    """One ad unit in the body of ``get_inventory_tree``, with the units nested under it."""
+
+    id: str
+    name: str
+    status: str
+    code: str
+    path: list[str]
+    parent_id: str | None
+    has_children: bool
+    matched_search: bool
+    sizes: list[dict[str, int]]
+    children: list["InventoryTreeUnit"]
+
+
+def _unit_to_dict(unit: GAMInventory, *, matched_search: bool = False) -> InventoryTreeUnit:
     """Convert a GAMInventory ORM object to a response dict."""
     metadata = unit.inventory_metadata or {}
     if not isinstance(metadata, dict):
@@ -711,97 +726,72 @@ def _unit_to_dict(unit, *, matched_search=False):
     }
 
 
-def _get_inventory_stats(db_session, tenant_id):
-    """Get counts for non-ad-unit inventory types and last sync time."""
-    stats = {}
-    for inv_type, key in [
-        ("placement", "placements"),
-        ("label", "labels"),
-        ("custom_targeting_key", "custom_targeting_keys"),
-        ("audience_segment", "audience_segments"),
-    ]:
-        stats[key] = (
-            db_session.scalar(
-                select(func.count())
-                .select_from(GAMInventory)
-                .where(
-                    GAMInventory.tenant_id == tenant_id,
-                    GAMInventory.inventory_type == inv_type,
-                    GAMInventory.status == "ACTIVE",
-                )
-            )
-            or 0
-        )
+class InventoryTreeStats(TypedDict):
+    """What the root inventory tree reports beside its units: the other types' ACTIVE counts, and the last sync."""
 
-    last_sync = db_session.scalar(
-        select(GAMInventory.last_synced)
-        .where(GAMInventory.tenant_id == tenant_id)
-        .order_by(GAMInventory.last_synced.desc())
-        .limit(1)
-    )
-    stats["last_sync"] = last_sync.isoformat() if last_sync else None
-    return stats
+    placements: int
+    labels: int
+    custom_targeting_keys: int
+    audience_segments: int
+    last_sync: str | None
 
 
-def _get_parent_id(unit):
-    """Extract parent_id from a GAMInventory unit's metadata."""
-    metadata = unit.inventory_metadata or {}
-    if isinstance(metadata, dict):
-        return metadata.get("parent_id")
-    return None
+class InventoryTreeChildrenPayload(TypedDict):
+    """The body of ``get_inventory_tree`` for one parent: its direct children, and whether the list was cut."""
+
+    units: list[InventoryTreeUnit]
+    truncated: bool
 
 
-def _batch_fetch_ancestors(db_session, tenant_id, matching_units):
-    """Fetch all ancestor nodes using batch IN() queries (not N+1).
+class InventoryTreeSearchPayload(TypedDict):
+    """The body of ``get_inventory_tree`` for a search: the matching ad units nested under their ancestors."""
 
-    Walks up the tree level by level: collect parent_ids from matching units,
-    fetch those parents, collect their parent_ids, repeat until no new parents.
-    """
-    ancestor_ids = set()
-    for unit in matching_units:
-        pid = _get_parent_id(unit)
-        if pid:
-            ancestor_ids.add(pid)
-
-    seen_ids = {unit.inventory_id for unit in matching_units}
-    ids_to_fetch = ancestor_ids - seen_ids
-    all_ancestor_units = []
-
-    while ids_to_fetch:
-        fetched = db_session.scalars(
-            select(GAMInventory).where(
-                GAMInventory.tenant_id == tenant_id,
-                GAMInventory.inventory_id.in_(ids_to_fetch),
-            )
-        ).all()
-        all_ancestor_units.extend(fetched)
-        seen_ids.update(ids_to_fetch)
-
-        next_ids = set()
-        for unit in fetched:
-            pid = _get_parent_id(unit)
-            if pid and pid not in seen_ids:
-                next_ids.add(pid)
-        ids_to_fetch = next_ids
-
-    return all_ancestor_units
+    root_units: list[InventoryTreeUnit]
+    total_units: int
+    truncated: bool
+    search_active: bool
+    matching_count: int
 
 
-def _build_tree(all_units, matching_ids):
+class InventoryTreeRootsPayload(InventoryTreeStats):
+    """The body of ``get_inventory_tree`` with no search and no parent: the root ad units, how
+    many ad units are active, and the stats the page shows beside the tree."""
+
+    root_units: list[InventoryTreeUnit]
+    total_units: int
+    total_active_count: int
+    truncated: bool
+    root_count: int
+    search_active: bool
+    matching_count: int
+
+
+def _get_inventory_stats(counts: InventoryCounts, last_sync: datetime | None) -> InventoryTreeStats:
+    """Get counts of ACTIVE items for the non-ad-unit inventory types, and the last sync time."""
+    return {
+        "placements": counts.total("placement", status="ACTIVE"),
+        "labels": counts.total("label", status="ACTIVE"),
+        "custom_targeting_keys": counts.total("custom_targeting_key", status="ACTIVE"),
+        "audience_segments": counts.total("audience_segment", status="ACTIVE"),
+        "last_sync": last_sync.isoformat() if last_sync else None,
+    }
+
+
+def _build_tree(all_units: Sequence[GAMInventory], matching_ids: set[str]) -> list[InventoryTreeUnit]:
     """Build hierarchical tree from a flat list of unit dicts.
 
     Two-pass algorithm:
     1. Create dict objects keyed by inventory_id
     2. Wire parent→child relationships; orphans become roots
     """
-    units_by_id = {}
+    units_by_id: dict[str, InventoryTreeUnit] = {}
     for unit in all_units:
         is_match = unit.inventory_id in matching_ids
         units_by_id[unit.inventory_id] = _unit_to_dict(unit, matched_search=is_match)
 
-    root_units = []
+    root_units: list[InventoryTreeUnit] = []
     for unit_obj in units_by_id.values():
-        parent_id = unit_obj.get("parent_id")
+        parent_id = unit_obj["parent_id"]
         if parent_id and parent_id in units_by_id:
             units_by_id[parent_id]["children"].append(unit_obj)
         else:
@@ -810,16 +800,24 @@ def _build_tree(all_units, matching_ids):
     return root_units
 
 
-# Safety limits to prevent OOM on large GAM networks (GitHub #1154)
-# All list-returning inventory queries must use execute_limited() with one of these.
+# Safety limits to prevent OOM on large GAM networks (GitHub #1154): what the tree and the
+# inventory list pass to the repository reads that take a limit.
 _TREE_LIMIT = 10_000
 _SEARCH_LIMIT = 1_000
 _LIST_LIMIT = 500
 
 
+def _synced_since(tenant_id: str, timestamp: float) -> bool:
+    """Whether an inventory sync of the tenant has completed since *timestamp* (seconds since the epoch)."""
+    with GAMInventoryUoW(tenant_id) as uow:
+        assert uow.sync_jobs is not None
+        last_sync = uow.sync_jobs.latest_completed("inventory")
+        return bool(last_sync and last_sync.completed_at and last_sync.completed_at.timestamp() > timestamp)
+
+
 @inventory_bp.route("/api/tenant/<tenant_id>/inventory/tree", methods=["GET"])
 @require_tenant_access()
-def get_inventory_tree(tenant_id):
+def get_inventory_tree(tenant_id: str) -> Response:
     """Get ad unit hierarchy tree structure with lazy-loading support.
 
     Query Parameters:
@@ -839,21 +837,13 @@ def get_inventory_tree(tenant_id):
     # --- Mode 2: Children of a specific parent (lightweight) ---
     if parent_id_param:
         logger.info(f"Fetching children of {parent_id_param} for tenant: {tenant_id}")
-        with get_db_session() as db_session:
-            stmt = (
-                select(GAMInventory)
-                .where(
-                    GAMInventory.tenant_id == tenant_id,
-                    GAMInventory.inventory_type == "ad_unit",
-                    GAMInventory.status == "ACTIVE",
-                    GAMInventory.inventory_metadata["parent_id"].as_string() == parent_id_param,
-                )
-                .order_by(GAMInventory.name)
-            )
-            children, truncated = execute_limited(db_session, stmt, _TREE_LIMIT)
+        with GAMInventoryUoW(tenant_id) as uow:
+            assert uow.inventory is not None
+            children, truncated = uow.inventory.child_ad_units(parent_id_param, _TREE_LIMIT)
             units = [_unit_to_dict(u) for u in children]
-            logger.info(f"Found {len(units)} children of {parent_id_param} (truncated: {truncated})")
-            return jsonify({"units": units, "truncated": truncated})
+        logger.info(f"Found {len(units)} children of {parent_id_param} (truncated: {truncated})")
+        children_payload: InventoryTreeChildrenPayload = {"units": units, "truncated": truncated}
+        return jsonify(children_payload)
 
     # --- Cache (root mode only, no search, no parent_id) ---
     cache_key = f"inventory_tree:v3:{tenant_id}"
@@ -864,134 +854,119 @@ def get_inventory_tree(tenant_id):
         cached_result = cache.get(cache_key)
         cached_time = cache.get(cache_time_key)
         if cached_result and cached_time:
-            from sqlalchemy import desc
-
-            from src.core.database.models import SyncJob
-
-            with get_db_session() as db_session:
-                last_sync = db_session.scalars(
-                    select(SyncJob)
-                    .where(
-                        SyncJob.tenant_id == tenant_id,
-                        SyncJob.sync_type == "inventory",
-                        SyncJob.status == "completed",
-                    )
-                    .order_by(desc(SyncJob.completed_at))
-                ).first()
-                if last_sync and last_sync.completed_at:
-                    if last_sync.completed_at.timestamp() > cached_time:
-                        logger.info(f"Invalidating stale cache for tenant {tenant_id}")
-                        cache.delete(cache_key)
-                        cache.delete(cache_time_key)
-                    else:
-                        logger.info(f"Returning cached inventory tree for tenant: {tenant_id}")
-                        return cached_result
-                else:
-                    logger.info(f"Returning cached inventory tree for tenant: {tenant_id}")
-                    return cached_result
+            if not _synced_since(tenant_id, cached_time):
+                logger.info(f"Returning cached inventory tree for tenant: {tenant_id}")
+                return cached_result
+            logger.info(f"Invalidating stale cache for tenant {tenant_id}")
+            cache.delete(cache_key)
+            cache.delete(cache_time_key)
 
     logger.info(f"Building inventory tree for tenant: {tenant_id}, search: '{search}'")
-    with get_db_session() as db_session:
-        # Base filter: active ad units for this tenant
-        base_where = [
-            GAMInventory.tenant_id == tenant_id,
-            GAMInventory.inventory_type == "ad_unit",
-            GAMInventory.status == "ACTIVE",
-        ]
-
-        # Count total active ad units (for truncation warning)
-        total_active_count = db_session.scalar(select(func.count()).select_from(GAMInventory).where(*base_where)) or 0
+    with GAMInventoryUoW(tenant_id) as uow:
+        assert uow.inventory is not None
+        inventory = uow.inventory
 
         if search:
             # --- Mode 3: Search with ancestors ---
-            search_stmt = (
-                select(GAMInventory)
-                .where(
-                    *base_where,
-                    or_(
-                        GAMInventory.name.ilike(f"%{search}%"),
-                        func.cast(GAMInventory.path, String).ilike(f"%{search}%"),
-                    ),
-                )
-                .order_by(GAMInventory.name)
-            )
-            matching_units, truncated = execute_limited(db_session, search_stmt, _SEARCH_LIMIT)
-
+            matching_units, truncated = inventory.search_ad_units(search, _SEARCH_LIMIT)
             logger.info(f"Search found {len(matching_units)} matches (truncated: {truncated})")
 
             matching_ids = {u.inventory_id for u in matching_units}
+            ancestors = inventory.ancestors_of(matching_units)
+            if ancestors:
+                logger.info(f"Added {len(ancestors)} ancestor nodes")
+            all_units = [*matching_units, *ancestors]
 
-            if matching_units:
-                ancestors = _batch_fetch_ancestors(db_session, tenant_id, matching_units)
-                all_units = list(matching_units) + ancestors
-                if ancestors:
-                    logger.info(f"Added {len(ancestors)} ancestor nodes")
-            else:
-                all_units = []
+            search_payload: InventoryTreeSearchPayload = {
+                "root_units": _build_tree(all_units, matching_ids),
+                "total_units": len(all_units),
+                "truncated": truncated,
+                "search_active": True,
+                "matching_count": len(matching_ids),
+            }
+            return jsonify(search_payload)
 
-            root_units = _build_tree(all_units, matching_ids) if all_units else []
+        # --- Mode 1: Root nodes only (lazy loading), with the counts and last sync the page shows beside them ---
+        roots, truncated = inventory.root_ad_units(_TREE_LIMIT)
+        root_units = [_unit_to_dict(u) for u in roots]
+        counts = inventory.counts()
+        last_synced = inventory.last_synced_at()
 
-            return jsonify(
-                {
-                    "root_units": root_units,
-                    "total_units": len(all_units),
-                    "truncated": truncated,
-                    "search_active": True,
-                    "matching_count": len(matching_ids),
-                }
-            )
+    # Count total active ad units (for truncation warning)
+    total_active_count = counts.total("ad_unit", status="ACTIVE")
+    logger.info(f"Returning {len(root_units)} root units (total active: {total_active_count}, truncated: {truncated})")
 
-        else:
-            # --- Mode 1: Root nodes only (lazy loading) ---
-            # Roots: parent_id is null or missing in JSONB metadata.
-            # PostgreSQL ->> returns NULL for both cases (null value and missing key).
-            root_stmt = (
-                select(GAMInventory)
-                .where(
-                    *base_where,
-                    GAMInventory.inventory_metadata["parent_id"].as_string().is_(None),
-                )
-                .order_by(GAMInventory.name)
-            )
-            roots, truncated = execute_limited(db_session, root_stmt, _TREE_LIMIT)
+    payload: InventoryTreeRootsPayload = {
+        "root_units": root_units,
+        "total_units": len(root_units),
+        "total_active_count": total_active_count,
+        "truncated": truncated,
+        "root_count": len(root_units),
+        "search_active": False,
+        "matching_count": 0,
+        **_get_inventory_stats(counts, last_synced),
+    }
+    result = jsonify(payload)
 
-            root_units = [_unit_to_dict(u) for u in roots]
-            logger.info(
-                f"Returning {len(root_units)} root units (total active: {total_active_count}, truncated: {truncated})"
-            )
+    if cache:
+        import time
 
-            stats = _get_inventory_stats(db_session, tenant_id)
+        cache.set(cache_key, result, timeout=300)
+        cache.set(cache_time_key, time.time(), timeout=300)
 
-            result = jsonify(
-                {
-                    "root_units": root_units,
-                    "total_units": len(root_units),
-                    "total_active_count": total_active_count,
-                    "truncated": truncated,
-                    "root_count": len(root_units),
-                    "search_active": False,
-                    "matching_count": 0,
-                    **stats,
-                }
-            )
+    return result
 
-            if cache:
-                import time
 
-                cache.set(cache_key, result, timeout=300)
-                cache.set(cache_time_key, time.time(), timeout=300)
+class InventoryListItem(TypedDict):
+    """One item in the body of ``get_inventory_list``."""
 
-            return result
+    id: str
+    name: str
+    type: str
+    path: list[str]
+    status: str
+    metadata: dict[str, Any]
+
+
+class InventoryListPayload(TypedDict):
+    """The body of ``get_inventory_list``: the items that match, and whether the list was cut."""
+
+    items: list[InventoryListItem]
+    count: int
+    has_more: bool
+
+
+class InventoryListByIdsPayload(TypedDict):
+    """The body of ``get_inventory_list`` for a request that names the items by id."""
+
+    items: list[InventoryListItem]
+    total: int
+
+
+#: The types the inventory picker lists when the request names none.
+_PICKER_TYPES = ("ad_unit", "placement")
+
+
+def _list_item(item: GAMInventory, *, pathless: list[str]) -> InventoryListItem:
+    """*item* as ``get_inventory_list`` answers it; *pathless* is the path of an item that has none."""
+    return {
+        "id": item.inventory_id,
+        "name": item.name,
+        "type": item.inventory_type,
+        "path": item.path or pathless,
+        "status": item.status,
+        "metadata": item.inventory_metadata or {},
+    }
 
 
 @inventory_bp.route("/api/tenant/<tenant_id>/inventory-list", methods=["GET"])
 @require_tenant_access()
-def get_inventory_list(tenant_id):
+def get_inventory_list(tenant_id: str) -> Response:
     """Get list of ad units and placements for picker UI.
 
     Query Parameters:
         type: Filter by inventory_type ('ad_unit' or 'placement', defaults to both)
-        search: Filter by name (case-insensitive partial match)
+        search: Filter by name or path (case-insensitive partial match)
         status: Filter by status (default: 'ACTIVE', use 'ALL' for all statuses)
         ids: Comma-separated list of inventory_ids to fetch (bypasses 500 limit)
 
@@ -1003,12 +978,13 @@ def get_inventory_list(tenant_id):
     inventory_type = request.args.get("type")  # 'ad_unit' or 'placement' or None for both
     search = request.args.get("search", "").strip()
     status = request.args.get("status", "ACTIVE")
-    ids_param = request.args.get("ids", "").strip()  # Comma-separated IDs
+    ids_list = [inventory_id.strip() for inventory_id in request.args.get("ids", "").split(",") if inventory_id.strip()]
+    named_types = (inventory_type,) if inventory_type else ()
 
     # Use cache if available and no search term (5 minute TTL)
     cache = getattr(current_app, "cache", None)
+    cache_key = f"inventory_list:{tenant_id}:{inventory_type or 'all'}:{status}"
     if cache and not search:
-        cache_key = f"inventory_list:{tenant_id}:{inventory_type or 'all'}:{status}"
         cached_result = cache.get(cache_key)
         if cached_result:
             logger.info(f"Returning cached inventory list for tenant: {tenant_id}")
@@ -1019,109 +995,39 @@ def get_inventory_list(tenant_id):
         f"search='{search}', status={status}"
     )
 
-    with get_db_session() as db_session:
-        # First, get total counts before filtering (for diagnostics)
-        total_stmt = select(func.count()).select_from(GAMInventory).filter(GAMInventory.tenant_id == tenant_id)
-        total_count = db_session.scalar(total_stmt) or 0
+    # Specific ids bypass the search, the status filter and the limit; a named type still applies.
+    if ids_list:
+        with GAMInventoryUoW(tenant_id) as uow:
+            assert uow.inventory is not None
+            named, _ = uow.inventory.picker_items(named_types, inventory_ids=ids_list)
+            named_items = [_list_item(item, pathless=[]) for item in named]
+        logger.info(f"Returned {len(named_items)} items for specific IDs (requested {len(ids_list)})")
+        by_ids_payload: InventoryListByIdsPayload = {"items": named_items, "total": len(named_items)}
+        return jsonify(by_ids_payload)
 
-        # Get counts by type before filtering
-        type_counts_stmt = (
-            select(GAMInventory.inventory_type, func.count())
-            .filter(GAMInventory.tenant_id == tenant_id)
-            .group_by(GAMInventory.inventory_type)
+    with GAMInventoryUoW(tenant_id) as uow:
+        assert uow.inventory is not None
+        listed, truncated = uow.inventory.picker_items(
+            named_types or _PICKER_TYPES,
+            # 'ALL' (or an empty status) lists every status
+            status=status if status and status.upper() != "ALL" else None,
+            term=search,
+            limit=_LIST_LIMIT,
         )
-        type_counts = dict(db_session.execute(type_counts_stmt).all())
+        items = [_list_item(item, pathless=[item.name]) for item in listed]
 
-        logger.info(f"Total inventory in DB: {total_count}, by type: {type_counts}")
+    logger.info(
+        f"Returning {len(items)} inventory items to UI "
+        f"(filters: type={inventory_type or 'all'}, status={status}, search='{search}')"
+    )
+    payload: InventoryListPayload = {"items": items, "count": len(items), "has_more": truncated}
+    response = jsonify(payload)
 
-        # Build query
-        stmt = select(GAMInventory).filter(GAMInventory.tenant_id == tenant_id)
+    # Cache the result for 5 minutes (only if no search term)
+    if cache and not search:
+        cache.set(cache_key, response, timeout=300)
 
-        # Filter by specific IDs if provided (bypass search, status, and limit filters)
-        if ids_param:
-            ids_list = [id.strip() for id in ids_param.split(",") if id.strip()]
-            if ids_list:
-                logger.info(f"Filtering by specific IDs: {ids_list}")
-                stmt = stmt.filter(GAMInventory.inventory_id.in_(ids_list))
-
-                # Still apply type filter if specified
-                if inventory_type:
-                    logger.info(f"Applying type filter: {inventory_type}")
-                    stmt = stmt.filter(GAMInventory.inventory_type == inventory_type)
-
-                items = db_session.scalars(stmt).all()
-
-                # Format response
-                result = []
-                for item in items:
-                    result.append(
-                        {
-                            "id": item.inventory_id,
-                            "name": item.name,
-                            "type": item.inventory_type,
-                            "path": item.path or [],
-                            "status": item.status,
-                            "metadata": item.inventory_metadata or {},
-                        }
-                    )
-
-                logger.info(
-                    f"Returned {len(result)} items for specific IDs (requested {len(ids_list)}, found {len(result)})"
-                )
-                return jsonify({"items": result, "total": len(result)})
-
-        # Filter by type if specified
-        if inventory_type:
-            stmt = stmt.filter(GAMInventory.inventory_type == inventory_type)
-        else:
-            # Default to ad_unit and placement only
-            stmt = stmt.filter(GAMInventory.inventory_type.in_(["ad_unit", "placement"]))
-
-        # Filter by status (allow 'ALL' to skip status filter)
-        if status and status.upper() != "ALL":
-            stmt = stmt.filter(GAMInventory.status == status)
-
-        # Filter by search term
-        if search:
-            stmt = stmt.filter(
-                or_(
-                    GAMInventory.name.ilike(f"%{search}%"),
-                    func.cast(GAMInventory.path, String).ilike(f"%{search}%"),
-                )
-            )
-
-        # Order by path/name for better organization
-        stmt = stmt.order_by(GAMInventory.inventory_type, GAMInventory.name)
-
-        items, truncated = execute_limited(db_session, stmt, _LIST_LIMIT)
-
-        logger.info(
-            f"Query returned {len(items)} items after filtering "
-            f"(filters: type={inventory_type or 'all'}, status={status}, search='{search}')"
-        )
-
-        # Format response
-        result = []
-        for item in items:
-            result.append(
-                {
-                    "id": item.inventory_id,
-                    "name": item.name,
-                    "type": item.inventory_type,
-                    "path": item.path if item.path else [item.name],
-                    "status": item.status,
-                    "metadata": item.inventory_metadata or {},
-                }
-            )
-
-        logger.info(f"Returning {len(result)} formatted inventory items to UI")
-        response = jsonify({"items": result, "count": len(result), "has_more": truncated})
-
-        # Cache the result for 5 minutes (only if no search term)
-        if cache and not search:
-            cache.set(cache_key, response, timeout=300)
-
-        return response
+    return response
 
 
 @inventory_bp.route("/api/tenant/<tenant_id>/inventory/sizes", methods=["GET"])

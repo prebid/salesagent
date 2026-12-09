@@ -179,6 +179,16 @@ Feature: BR-ADMIN-TENANT-SCOPING Tenant-scoped admin routes prove membership
     Then the page returns status 200
     And the suggestions list the default catalogue
 
+  # A default product the tenant already holds is marked as created, matched on its whole
+  # product id. The route used to compare the first character of each stored id.
+  @T-ADMIN-SCOPE-019 @auth @main-flow
+  Scenario: The product suggestions mark the default product the tenant already holds
+    Given the caller is an active member of the target tenant
+    And the target tenant holds a product under the default product id "run_of_site_display"
+    When the caller sends GET to the product suggestions API of the target tenant
+    Then the page returns status 200
+    And the suggestions list the default catalogue with only "run_of_site_display" marked as already created
+
   @T-ADMIN-SCOPE-010 @auth @main-flow
   Scenario Outline: An active member is redirected from the policy rules page to the policy page
     Given the caller is an active member of the target tenant
@@ -296,3 +306,143 @@ Feature: BR-ADMIN-TENANT-SCOPING Tenant-scoped admin routes prove membership
     When the caller sends GET to the policy page of the target tenant
     Then the page returns status 200
     And the policy page says the tenant has saved no policy, with policy checks off
+
+  # The five inventory views read the tenant's synced copy of its GAM inventory, and the sync
+  # status reads its sync jobs too. The seeded inventory holds every type the views count in
+  # three statuses, ACTIVE, INACTIVE and STALE, so a count of ACTIVE items differs from a count
+  # of every item. Its newest item was created, and last synced, the day before the tenant's
+  # latest sync, which a re-sync recorded on the items it found without creating any: the
+  # newest item's creation time is not when the tenant last synced. The tenant's newest
+  # inventory sync job failed, after the one that synced its items, and an orders sync started
+  # after both. Another tenant holds an ACTIVE ad unit and a STALE label synced, and an
+  # inventory sync started, after every one of the target tenant's. Each Then compares the
+  # whole body with the one tests/harness/admin_tenant_scoping.py pins beside the seeded rows.
+  @T-ADMIN-SCOPE-020 @auth @main-flow
+  Scenario: The inventory sync check reports when the tenant last synced, not when its newest item was created
+    Given the caller is an active member of the target tenant
+    And the target tenant holds synced GAM inventory and sync jobs, and another tenant synced after it
+    When the caller sends GET to the inventory sync check of the target tenant
+    Then the page returns status 200
+    And the inventory sync check counts every item of the target tenant and reports its latest sync
+
+  @T-ADMIN-SCOPE-021 @auth @main-flow
+  Scenario: The sync status counts each inventory type in every status and shows the newest inventory sync job
+    Given the caller is an active member of the target tenant
+    And the target tenant holds synced GAM inventory and sync jobs, and another tenant synced after it
+    When the caller sends GET to the sync status API of the target tenant
+    Then the page returns status 200
+    And the sync status counts each inventory type of the target tenant in every status, with the type's latest sync and the tenant's newest inventory sync job
+
+  @T-ADMIN-SCOPE-022 @auth @main-flow
+  Scenario: The targeting data lists the tenant's keys, audience segments and labels with its latest sync
+    Given the caller is an active member of the target tenant
+    And the target tenant holds synced GAM inventory and sync jobs, and another tenant synced after it
+    When the caller sends GET to the targeting data API of the target tenant
+    Then the page returns status 200
+    And the targeting data lists the target tenant's keys, audience segments and labels, with its latest sync
+
+  @T-ADMIN-SCOPE-023 @auth @main-flow
+  Scenario: The inventory tree lists the tenant's active root ad units and counts only its active items
+    Given the caller is an active member of the target tenant
+    And the target tenant holds synced GAM inventory and sync jobs, and another tenant synced after it
+    When the caller sends GET to the inventory tree API of the target tenant
+    Then the page returns status 200
+    And the inventory tree lists the target tenant's active root ad units, counts its active items and reports its latest sync
+
+  @T-ADMIN-SCOPE-024 @auth @main-flow
+  Scenario: The inventory stats count the tenant's items of each type in each status
+    Given the caller is an active member of the target tenant
+    And the target tenant holds synced GAM inventory and sync jobs, and another tenant synced after it
+    When the caller sends GET to the inventory stats API of the target tenant
+    Then the page returns status 200
+    And the inventory stats count the target tenant's items of each type in each status
+
+  # The tree opens a node by asking for the children of its GAM id, and a search lists each
+  # match under its ancestors, which it reads by the GAM id a match names as its parent. Another
+  # tenant holds an ACTIVE ad unit under the GAM id of the target tenant's Homepage, with an
+  # ACTIVE child whose name contains the term searched below. Each request answers the target
+  # tenant's own ad units and nothing of the other tenant's.
+  @T-ADMIN-SCOPE-027 @auth @main-flow
+  Scenario: The inventory tree lists the tenant's own active ad units under a parent
+    Given the caller is an active member of the target tenant
+    And the target tenant holds synced GAM inventory and sync jobs, and another tenant synced after it
+    When the caller sends GET to the inventory tree API of the target tenant with the query "parent_id=au_homepage"
+    Then the page returns status 200
+    And the inventory tree lists Top Banner, the target tenant's one active ad unit under Homepage
+
+  @T-ADMIN-SCOPE-028 @auth @main-flow
+  Scenario: An inventory tree search nests the tenant's match under the tenant's own ancestor
+    Given the caller is an active member of the target tenant
+    And the target tenant holds synced GAM inventory and sync jobs, and another tenant synced after it
+    When the caller sends GET to the inventory tree API of the target tenant with the query "search=top"
+    Then the page returns status 200
+    And the inventory tree nests Top Banner, the target tenant's one match, under the target tenant's Homepage
+
+  # The inventory picker lists ad units and placements by type and then name: the ACTIVE ones
+  # unless the request names a status, where ALL is every status. A type narrows the list to
+  # that type, and a search term to the items whose name or path contains it, whatever its case.
+  # "au_homepage_top" is Top Banner, under Homepage: the term "homepage" is in its path alone.
+  @T-ADMIN-SCOPE-029 @auth @main-flow
+  Scenario: The inventory list defaults to the tenant's active ad units and placements
+    Given the caller is an active member of the target tenant
+    And the target tenant holds synced GAM inventory and sync jobs, and another tenant synced after it
+    When the caller sends GET to the inventory list API of the target tenant
+    Then the page returns status 200
+    And the inventory list holds the target tenant's items "au_homepage, au_homepage_top, pl_sports", in that order
+
+  @T-ADMIN-SCOPE-030 @auth @main-flow
+  Scenario Outline: The inventory list holds the tenant's own items that match the type, status and search term
+    Given the caller is an active member of the target tenant
+    And the target tenant holds synced GAM inventory and sync jobs, and another tenant synced after it
+    When the caller sends GET to the inventory list API of the target tenant with the query "<query>"
+    Then the page returns status 200
+    And the inventory list holds the target tenant's items "<items>", in that order
+
+    Examples:
+      | query                                    | items                                                                                      |
+      | status=ALL                               | au_archive, au_homepage, au_microsite, au_homepage_top, pl_retired, pl_seasonal, pl_sports |
+      | type=label&status=STALE                  | lb_legacy                                                                                  |
+      | search=homepage                          | au_homepage, au_homepage_top                                                               |
+      | type=placement&status=ALL&search=PACKAGE | pl_retired, pl_seasonal, pl_sports                                                         |
+
+  # A request that names items by GAM id is answered with those the tenant holds, whatever
+  # their status and beyond the list's limit. Of the ids below the other tenant holds
+  # "au_homepage" too, under another name, and "lb_other" is the other tenant's alone.
+  @T-ADMIN-SCOPE-031 @auth @main-flow
+  Scenario: The inventory list names the tenant's own items for the GAM ids a request gives
+    Given the caller is an active member of the target tenant
+    And the target tenant holds synced GAM inventory and sync jobs, and another tenant synced after it
+    When the caller sends GET to the inventory list API of the target tenant with the query "ids=au_homepage,pl_retired,au_archive,lb_other"
+    Then the page returns status 200
+    And the inventory list names the target tenant's items "au_archive, au_homepage, pl_retired", in that order, with their total
+
+  # The admin keeps a built inventory tree for five minutes. An inventory sync of the tenant
+  # that completes after the tree was built makes the next request build it again, so the tree
+  # shows what that sync brought in. Without that, the request below would answer the tree built
+  # before the sync: one root, two active ad units, and the earlier latest sync.
+  @T-ADMIN-SCOPE-026 @auth @main-flow
+  Scenario: The inventory tree is built again once an inventory sync has completed since it was built
+    Given the caller is an active member of the target tenant
+    And the target tenant holds synced GAM inventory and sync jobs, and another tenant synced after it
+    And the caller has loaded the inventory tree of the target tenant
+    And an inventory sync has since completed, bringing a new root ad unit into the target tenant, and a later one is still running
+    When the caller sends GET to the inventory tree API of the target tenant
+    Then the page returns status 200
+    And the inventory tree lists the new root ad unit too, with the counts and the latest sync that sync left
+
+  # Before its first sync the tenant holds no inventory and no sync job, so every count is
+  # zero and every sync time is null.
+  @T-ADMIN-SCOPE-025 @auth @main-flow
+  Scenario Outline: Before its first sync the tenant's inventory views report no inventory
+    Given the caller is an active member of the target tenant
+    When the caller sends GET to the <route> of the target tenant
+    Then the page returns status 200
+    And the <route> reports that the target tenant has synced no inventory
+
+    Examples:
+      | route                |
+      | inventory sync check |
+      | sync status API      |
+      | targeting data API   |
+      | inventory tree API   |
+      | inventory stats API  |

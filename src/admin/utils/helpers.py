@@ -14,8 +14,6 @@ from urllib.parse import unquote
 
 from flask import abort, g, has_request_context, jsonify, make_response, redirect, request, session, url_for
 from sqlalchemy import select
-from sqlalchemy.orm import Session
-from sqlalchemy.sql import Select
 from werkzeug.exceptions import Forbidden
 
 from src.admin.csrf import SAFE_METHODS
@@ -780,28 +778,6 @@ def translate_custom_targeting(custom_targeting_node):
         return None
 
     return translate_node(custom_targeting_node)
-
-
-# ---------------------------------------------------------------------------
-# Query limiting
-# ---------------------------------------------------------------------------
-
-
-class LimitedResult(NamedTuple):
-    """Result of a limited query — rows plus a truncation flag."""
-
-    rows: list
-    truncated: bool
-
-
-def execute_limited(db_session: Session, stmt: Select, limit: int) -> LimitedResult:
-    """Execute *stmt* with a row limit and report whether the result was truncated.
-
-    Returns ``LimitedResult(rows, truncated)`` where *truncated* is ``True``
-    when the database returned exactly *limit* rows (meaning more may exist).
-    """
-    rows = list(db_session.scalars(stmt.limit(limit)).all())
-    return LimitedResult(rows=rows, truncated=len(rows) >= limit)
 
 
 def approve_media_buy_through_writer(media_buy_id: str, tenant_id: str, *, approved_by: str) -> ApprovalResult:
