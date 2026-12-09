@@ -153,7 +153,7 @@ def then_redirect_to_tenant_page(ctx: dict, page: str) -> None:
 
 @then("the target tenant's stored data is unchanged")
 def then_target_unchanged(ctx: dict) -> None:
-    """A rejected request leaves the tenant's stored data as the request found it.
+    """A request that must write nothing leaves the tenant's stored data as the request found it.
 
     The env says what that data is (``target_state``): here the tenant's row counts and every
     column of the rows its forms write; for the publisher routes (``PublisherAuthorizationEnv``) every column
@@ -162,18 +162,6 @@ def then_target_unchanged(ctx: dict) -> None:
     env = _env(ctx)
     before, after = env.state_before_request, env.target_state()
     assert after == before, f"The request changed the target tenant: {before!r} became {after!r}"
-
-
-@then("the target tenant, its accounts, advertisers and agents are unchanged")
-def then_target_form_rows_unchanged(ctx: dict) -> None:
-    """A request the route admitted wrote nothing a form writes: every column of those rows is as it was.
-
-    The audit log is left out, where a refusal's Then counts it: ``log_admin_action`` records
-    a page load of a form route as it records a submit, so an admitted request adds a row there.
-    """
-    env = _env(ctx)
-    before, after = env.state_before_request.form_rows, env.target_state().form_rows
-    assert after == before, f"The request changed the rows the forms write: {before!r} became {after!r}"
 
 
 @then(parsers.parse('the media buys page lists the target tenant\'s media buy with no product named "{name}"'))

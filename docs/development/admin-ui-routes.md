@@ -40,9 +40,11 @@ Each table has the following columns:
 |---|---|---|---|---|
 | `/tenant/<tenant_id>/accounts/` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `accounts.list_accounts` |
 | `/tenant/<tenant_id>/accounts/<account_id>` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `accounts.account_detail` |
-| `/tenant/<tenant_id>/accounts/<account_id>/edit` | GET, POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `edit_account` | `accounts.edit_account` |
+| `/tenant/<tenant_id>/accounts/<account_id>/edit` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `accounts.edit_account_form` |
+| `/tenant/<tenant_id>/accounts/<account_id>/edit` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `edit_account` | `accounts.edit_account` |
 | `/tenant/<tenant_id>/accounts/<account_id>/status` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `change_account_status` | `accounts.change_status` |
-| `/tenant/<tenant_id>/accounts/create` | GET, POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `create_account` | `accounts.create_account` |
+| `/tenant/<tenant_id>/accounts/create` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `accounts.create_account_form` |
+| `/tenant/<tenant_id>/accounts/create` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `create_account` | `accounts.create_account` |
 
 ## `src/admin/blueprints/activity_stream.py`
 
@@ -103,7 +105,8 @@ Each table has the following columns:
 | `/admin` | GET | none | - | `core.admin_index` |
 | `/admin/` | GET | none | - | `core.admin_index` |
 | `/admin/tenant/<tenant_id>/reactivate` | POST | `src.admin.utils.helpers.require_auth(admin_only=True)` | `reactivate_tenant` | `core.reactivate_tenant` |
-| `/create_tenant` | GET, POST | `src.admin.utils.helpers.require_auth(admin_only=True)` | `create_tenant` | `core.create_tenant` |
+| `/create_tenant` | GET | `src.admin.utils.helpers.require_auth(admin_only=True)` | - | `core.create_tenant_form` |
+| `/create_tenant` | POST | `src.admin.utils.helpers.require_auth(admin_only=True)` | `create_tenant` | `core.create_tenant` |
 | `/health` | GET | none | - | `core.health` |
 | `/health/config` | GET | none | - | `core.health_config` |
 | `/metrics` | GET | none | - | `core.metrics` |
@@ -114,9 +117,11 @@ Each table has the following columns:
 |---|---|---|---|---|
 | `/tenant/<tenant_id>/creative-agents/` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `creative_agents.list_creative_agents` |
 | `/tenant/<tenant_id>/creative-agents/<int:agent_id>/delete` | DELETE | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `creative_agents.delete_creative_agent` |
-| `/tenant/<tenant_id>/creative-agents/<int:agent_id>/edit` | GET, POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `edit_creative_agent` | `creative_agents.edit_creative_agent` |
+| `/tenant/<tenant_id>/creative-agents/<int:agent_id>/edit` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `creative_agents.edit_creative_agent_form` |
+| `/tenant/<tenant_id>/creative-agents/<int:agent_id>/edit` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `edit_creative_agent` | `creative_agents.edit_creative_agent` |
 | `/tenant/<tenant_id>/creative-agents/<int:agent_id>/test` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `test_creative_agent` | `creative_agents.test_creative_agent` |
-| `/tenant/<tenant_id>/creative-agents/add` | GET, POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `add_creative_agent` | `creative_agents.add_creative_agent` |
+| `/tenant/<tenant_id>/creative-agents/add` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `creative_agents.add_creative_agent_form` |
+| `/tenant/<tenant_id>/creative-agents/add` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `add_creative_agent` | `creative_agents.add_creative_agent` |
 | `/tenant/<tenant_id>/creative-agents/default-agent` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `update_default_creative_agent` | `creative_agents.update_default_creative_agent` |
 
 ## `src/admin/blueprints/creatives.py`
@@ -243,12 +248,14 @@ Each table has the following columns:
 | `/tenant/<tenant_id>/principal/<principal_id>/update_mappings` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `update_mappings` | `principals.update_mappings` |
 | `/tenant/<tenant_id>/principals` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `principals.list_principals` |
 | `/tenant/<tenant_id>/principals/<principal_id>/delete` | DELETE, POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `delete_principal` | `principals.delete_principal` |
-| `/tenant/<tenant_id>/principals/<principal_id>/edit` | GET, POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `edit_principal` | `principals.edit_principal` |
+| `/tenant/<tenant_id>/principals/<principal_id>/edit` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `principals.edit_principal_form` |
+| `/tenant/<tenant_id>/principals/<principal_id>/edit` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `edit_principal` | `principals.edit_principal` |
 | `/tenant/<tenant_id>/principals/<principal_id>/webhooks` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `principals.manage_webhooks` |
 | `/tenant/<tenant_id>/principals/<principal_id>/webhooks/<config_id>/delete` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `delete_webhook` | `principals.delete_webhook` |
 | `/tenant/<tenant_id>/principals/<principal_id>/webhooks/<config_id>/toggle` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `toggle_webhook` | `principals.toggle_webhook` |
 | `/tenant/<tenant_id>/principals/<principal_id>/webhooks/register` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.ADMIN)` | `register_webhook` | `principals.register_webhook` |
-| `/tenant/<tenant_id>/principals/create` | GET, POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `create_principal` | `principals.create_principal` |
+| `/tenant/<tenant_id>/principals/create` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `principals.create_principal_form` |
+| `/tenant/<tenant_id>/principals/create` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `create_principal` | `principals.create_principal` |
 
 ## `src/admin/blueprints/products.py`
 
@@ -322,9 +329,11 @@ Each table has the following columns:
 |---|---|---|---|---|
 | `/tenant/<tenant_id>/signals-agents/` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `signals_agents.list_signals_agents` |
 | `/tenant/<tenant_id>/signals-agents/<int:agent_id>/delete` | DELETE | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `signals_agents.delete_signals_agent` |
-| `/tenant/<tenant_id>/signals-agents/<int:agent_id>/edit` | GET, POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `edit_signals_agent` | `signals_agents.edit_signals_agent` |
+| `/tenant/<tenant_id>/signals-agents/<int:agent_id>/edit` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `signals_agents.edit_signals_agent_form` |
+| `/tenant/<tenant_id>/signals-agents/<int:agent_id>/edit` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `edit_signals_agent` | `signals_agents.edit_signals_agent` |
 | `/tenant/<tenant_id>/signals-agents/<int:agent_id>/test` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `test_signals_agent` | `signals_agents.test_signals_agent` |
-| `/tenant/<tenant_id>/signals-agents/add` | GET, POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `add_signals_agent` | `signals_agents.add_signals_agent` |
+| `/tenant/<tenant_id>/signals-agents/add` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `signals_agents.add_signals_agent_form` |
+| `/tenant/<tenant_id>/signals-agents/add` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `add_signals_agent` | `signals_agents.add_signals_agent` |
 
 ## `src/admin/blueprints/signing_keys.py`
 

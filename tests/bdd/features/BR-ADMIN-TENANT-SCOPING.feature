@@ -319,15 +319,13 @@ Feature: BR-ADMIN-TENANT-SCOPING Tenant-scoped admin routes prove membership
   # Flask routes HEAD to a GET route, and HEAD is a safe method: it passes the role check a
   # viewer passes and carries no CSRF token. A link checker sends it to every link on a page.
   # The edit forms open rows the first Given adds; the advertiser is the media buy's.
-  # An admitted page load adds an audit row (log_admin_action records every method), so the
-  # last step compares every column of the rows the forms write and leaves the audit log out.
   @T-ADMIN-SCOPE-021 @edge-case
   Scenario Outline: A HEAD request to a form page of the target tenant submits nothing
     Given the target tenant holds an account, a creative agent and a signals agent
     And the caller is an active member of the target tenant
     When the caller sends HEAD to the <route> of the target tenant
     Then the page returns status 200
-    And the target tenant, its accounts, advertisers and agents are unchanged
+    And the target tenant's stored data is unchanged
 
     Examples:
       | route                        |

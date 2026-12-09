@@ -57,20 +57,23 @@ def list_accounts(tenant_id):
         )
 
 
-@accounts_bp.route("/create", methods=["GET", "POST"])
+@accounts_bp.route("/create", methods=["GET"])
+@require_tenant_access()
+def create_account_form(tenant_id):
+    """Show the create account form."""
+    return render_template(
+        "create_account.html",
+        tenant_id=tenant_id,
+        edit_mode=False,
+        billing_options=BILLING_PARTY_VALUES,
+    )
+
+
+@accounts_bp.route("/create", methods=["POST"])
 @require_tenant_access()
 @log_admin_action("create_account")
 def create_account(tenant_id):
     """Create a new account."""
-    if request.method != "POST":
-        return render_template(
-            "create_account.html",
-            tenant_id=tenant_id,
-            edit_mode=False,
-            billing_options=BILLING_PARTY_VALUES,
-        )
-
-    # POST — process form
     name = request.form.get("name", "").strip()
     brand_domain = request.form.get("brand_domain", "").strip()
     operator = request.form.get("operator", "").strip()
@@ -129,8 +132,7 @@ def account_detail(tenant_id, account_id):
     with AccountUoW(tenant_id) as uow:
         account = uow.accounts.get_by_id(account_id)
         if account is None:
-            flash("Account not found.", "error")
-            return redirect(url_for("accounts.list_accounts", tenant_id=tenant_id))
+            return _account_not_found(tenant_id)
 
         # Get allowed transitions for current status
         allowed_transitions = _STATUS_TRANSITIONS.get(account.status, set())
@@ -144,28 +146,40 @@ def account_detail(tenant_id, account_id):
         )
 
 
-@accounts_bp.route("/<account_id>/edit", methods=["GET", "POST"])
+def _account_not_found(tenant_id):
+    """What every account page answers for an account id the tenant does not hold."""
+    flash("Account not found.", "error")
+    return redirect(url_for("accounts.list_accounts", tenant_id=tenant_id))
+
+
+@accounts_bp.route("/<account_id>/edit", methods=["GET"])
 @require_tenant_access()
-@log_admin_action("edit_account")
-def edit_account(tenant_id, account_id):
-    """Edit an existing account."""
+def edit_account_form(tenant_id, account_id):
+    """Show the edit account form."""
     with AccountUoW(tenant_id) as uow:
         account = uow.accounts.get_by_id(account_id)
         if account is None:
-            flash("Account not found.", "error")
-            return redirect(url_for("accounts.list_accounts", tenant_id=tenant_id))
+            return _account_not_found(tenant_id)
 
-        if request.method != "POST":
-            return render_template(
-                "create_account.html",
-                tenant_id=tenant_id,
-                account=account,
-                edit_mode=True,
-                billing_options=BILLING_PARTY_VALUES,
-            )
+        # Render inside session context to avoid DetachedInstanceError
+        return render_template(
+            "create_account.html",
+            tenant_id=tenant_id,
+            account=account,
+            edit_mode=True,
+            billing_options=BILLING_PARTY_VALUES,
+        )
 
-        # POST — update mutable fields.
-        #
+
+@accounts_bp.route("/<account_id>/edit", methods=["POST"])
+@require_tenant_access()
+@log_admin_action("edit_account")
+def edit_account(tenant_id, account_id):
+    """Update an account's mutable fields."""
+    with AccountUoW(tenant_id) as uow:
+        if uow.accounts.get_by_id(account_id) is None:
+            return _account_not_found(tenant_id)
+
         # `operator` and `sandbox` are deliberately ABSENT: they are natural-key
         # components (AccountRepository.get_by_natural_key), so editing them
         # re-keys the account and the buyer's next sync_accounts call provisions a

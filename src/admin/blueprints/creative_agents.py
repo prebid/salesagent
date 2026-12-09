@@ -11,6 +11,8 @@ from src.admin.utils.secret_fields import KEEP, submitted_secret
 from src.admin.utils.url_policy import require_allowed_url
 from src.core.database.database_session import get_db_session
 from src.core.database.models import CreativeAgent, Tenant
+from src.core.database.repositories.agent import CreativeAgentRepository
+from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.database.repositories.uow import TenantConfigUoW
 from src.core.operator_errors import ConnectionTestFailed
 
@@ -85,28 +87,31 @@ def update_default_creative_agent(tenant_id):
     return redirect(url_for("creative_agents.list_creative_agents", tenant_id=tenant_id))
 
 
-@creative_agents_bp.route("/add", methods=["GET", "POST"])
+@creative_agents_bp.route("/add", methods=["GET"])
+@require_tenant_access()
+def add_creative_agent_form(tenant_id):
+    """Show the add creative agent form."""
+    with get_db_session() as session:
+        tenant = TenantConfigRepository(session, tenant_id).get_tenant()
+        if not tenant:
+            flash("Tenant not found", "error")
+            return redirect(url_for("core.index"))
+
+        return render_template(
+            "creative_agent_form.html",
+            tenant=tenant,
+            tenant_id=tenant_id,
+            tenant_name=tenant.name,
+            agent=None,
+            script_name=request.environ.get("SCRIPT_NAME", ""),
+        )
+
+
+@creative_agents_bp.route("/add", methods=["POST"])
 @log_admin_action("add_creative_agent")
 @require_tenant_access()
 def add_creative_agent(tenant_id):
     """Add a new creative agent."""
-    if request.method != "POST":
-        with get_db_session() as session:
-            tenant = session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
-            if not tenant:
-                flash("Tenant not found", "error")
-                return redirect(url_for("core.index"))
-
-            return render_template(
-                "creative_agent_form.html",
-                tenant=tenant,
-                tenant_id=tenant_id,
-                tenant_name=tenant.name,
-                agent=None,
-                script_name=request.environ.get("SCRIPT_NAME", ""),
-            )
-
-    # POST - Create new creative agent
     with get_db_session() as session:
         tenant = session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
         if not tenant:
@@ -150,44 +155,46 @@ def add_creative_agent(tenant_id):
         return redirect(url_for("creative_agents.list_creative_agents", tenant_id=tenant_id))
 
 
-@creative_agents_bp.route("/<int:agent_id>/edit", methods=["GET", "POST"])
+@creative_agents_bp.route("/<int:agent_id>/edit", methods=["GET"])
+@require_tenant_access()
+def edit_creative_agent_form(tenant_id, agent_id):
+    """Show the edit creative agent form."""
+    with get_db_session() as session:
+        tenant = TenantConfigRepository(session, tenant_id).get_tenant()
+        if not tenant:
+            flash("Tenant not found", "error")
+            return redirect(url_for("core.index"))
+
+        agent = CreativeAgentRepository(session, tenant_id).get(agent_id)
+        if not agent:
+            flash("Creative agent not found", "error")
+            return redirect(url_for("creative_agents.list_creative_agents", tenant_id=tenant_id))
+
+        agent_dict = {
+            "id": agent.id,
+            "agent_url": agent.agent_url,
+            "name": agent.name,
+            "enabled": agent.enabled,
+            "priority": agent.priority,
+            "auth_type": agent.auth_type,
+            "has_auth": bool(agent.auth_credentials),
+        }
+
+        return render_template(
+            "creative_agent_form.html",
+            tenant=tenant,
+            tenant_id=tenant_id,
+            tenant_name=tenant.name,
+            agent=agent_dict,
+            script_name=request.environ.get("SCRIPT_NAME", ""),
+        )
+
+
+@creative_agents_bp.route("/<int:agent_id>/edit", methods=["POST"])
 @log_admin_action("edit_creative_agent")
 @require_tenant_access()
 def edit_creative_agent(tenant_id, agent_id):
     """Edit an existing creative agent."""
-    if request.method != "POST":
-        with get_db_session() as session:
-            tenant = session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
-            if not tenant:
-                flash("Tenant not found", "error")
-                return redirect(url_for("core.index"))
-
-            stmt = select(CreativeAgent).filter_by(id=agent_id, tenant_id=tenant_id)
-            agent = session.scalars(stmt).first()
-            if not agent:
-                flash("Creative agent not found", "error")
-                return redirect(url_for("creative_agents.list_creative_agents", tenant_id=tenant_id))
-
-            agent_dict = {
-                "id": agent.id,
-                "agent_url": agent.agent_url,
-                "name": agent.name,
-                "enabled": agent.enabled,
-                "priority": agent.priority,
-                "auth_type": agent.auth_type,
-                "has_auth": bool(agent.auth_credentials),
-            }
-
-            return render_template(
-                "creative_agent_form.html",
-                tenant=tenant,
-                tenant_id=tenant_id,
-                tenant_name=tenant.name,
-                agent=agent_dict,
-                script_name=request.environ.get("SCRIPT_NAME", ""),
-            )
-
-    # POST - Update creative agent
     with get_db_session() as session:
         stmt = select(CreativeAgent).filter_by(id=agent_id, tenant_id=tenant_id)
         agent = session.scalars(stmt).first()
