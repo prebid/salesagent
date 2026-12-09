@@ -17,7 +17,7 @@ from sqlalchemy import func, select
 
 from src.admin.form_validation import sanitize_form_data, validate_form_data
 from src.admin.services import DashboardService
-from src.admin.utils import get_tenant_config_from_db, require_tenant_access
+from src.admin.utils import get_tenant_config_from_db, require_tenant_access, tenant_uses_gam
 from src.admin.utils.audit_decorator import log_admin_action
 from src.core.config import get_settings
 from src.core.config_loader import is_single_tenant_mode
@@ -110,6 +110,7 @@ def dashboard(tenant_id):
         metrics=metrics,
         # Setup checklist
         setup_status=setup_status,
+        reporting_available=tenant_uses_gam(tenant_id),
     )
 
 

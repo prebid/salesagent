@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 
 from src.admin.form_validation import form_number, json_object_body
 from src.admin.services import DashboardService
-from src.admin.utils import require_tenant_access
+from src.admin.utils import require_tenant_access, tenant_uses_gam
 from src.admin.utils.audit_decorator import log_admin_action, record_admin_action_failure
 from src.core.database.database_session import get_db_session
 from src.core.database.models import MediaBuy, PushNotificationConfig, Tenant, UserRole
@@ -112,6 +112,7 @@ def list_principals(tenant_id):
             # Metrics object
             metrics=metrics,
             show_advertisers_tab=True,
+            reporting_available=tenant_uses_gam(tenant_id),
         )
 
 

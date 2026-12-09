@@ -690,8 +690,8 @@
                     </div>
                 </a>
 
-                {# GAM reporting answers only for a tenant on Google Ad Manager (operations.reporting). #}
-                {% if tenant.ad_server == 'google_ad_manager' %}
+                {# Set by both dashboard views from Tenant.is_gam_tenant, the property operations.reporting refuses on. #}
+                {% if reporting_available %}
                 <a href="{{ script_name }}/tenant/{{ tenant.tenant_id }}/reporting" class="action-button">
                     <div class="action-icon reports">📈</div>
                     <div>

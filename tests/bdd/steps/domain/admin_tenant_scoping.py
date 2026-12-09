@@ -101,6 +101,18 @@ def given_caller_member_elsewhere_with_test_credential_keys(ctx: dict) -> None:
     _env(ctx).state_test_credential_session(signed_in_elsewhere=True)
 
 
+@given("the target tenant holds an account, a creative agent and a signals agent")
+def given_target_form_rows(ctx: dict) -> None:
+    """The rows the edit forms open, beside the advertiser the Background's media buy belongs to."""
+    _env(ctx).seed_form_rows()
+
+
+@given(parsers.parse("the target tenant is on Google Ad Manager, named by its {setting}"))
+def given_target_on_gam(ctx: dict, setting: str) -> None:
+    """The tenant's ``ad server`` column, or its ``adapter config`` alone, names Google Ad Manager."""
+    _env(ctx).put_target_on_gam(named_by=setting)
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # WHEN steps
 # ═══════════════════════════════════════════════════════════════════════════
@@ -116,6 +128,12 @@ def when_caller_sends(ctx: dict, method: str, route: str) -> None:
 def when_caller_sends_asking_for_json(ctx: dict, method: str, route: str) -> None:
     """The same request from a caller that asks for a JSON answer, so a refusal states its reason."""
     ctx["admin_page"] = _env(ctx).send(method, route, asks_for_json=True)
+
+
+@when("the caller sends HEAD to the tenant creation page, carrying the filled-in form")
+def when_caller_sends_head_with_tenant_form(ctx: dict) -> None:
+    """The deployment's tenant creation page: it names no tenant, and only a super admin reaches it."""
+    ctx["admin_page"] = _env(ctx).send_head_with_tenant_creation_form()
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -137,13 +155,25 @@ def then_redirect_to_tenant_page(ctx: dict, page: str) -> None:
 def then_target_unchanged(ctx: dict) -> None:
     """A rejected request leaves the tenant's stored data as the request found it.
 
-    The env says what that data is (``target_state``): here the tenant's row counts and
-    advertising policy; for the publisher routes (``PublisherAuthorizationEnv``) every column
+    The env says what that data is (``target_state``): here the tenant's row counts and every
+    column of the rows its forms write; for the publisher routes (``PublisherAuthorizationEnv``) every column
     of its publisher rows and of what was derived from them.
     """
     env = _env(ctx)
     before, after = env.state_before_request, env.target_state()
     assert after == before, f"The request changed the target tenant: {before!r} became {after!r}"
+
+
+@then("the target tenant, its accounts, advertisers and agents are unchanged")
+def then_target_form_rows_unchanged(ctx: dict) -> None:
+    """A request the route admitted wrote nothing a form writes: every column of those rows is as it was.
+
+    The audit log is left out, where a refusal's Then counts it: ``log_admin_action`` records
+    a page load of a form route as it records a submit, so an admitted request adds a row there.
+    """
+    env = _env(ctx)
+    before, after = env.state_before_request.form_rows, env.target_state().form_rows
+    assert after == before, f"The request changed the rows the forms write: {before!r} became {after!r}"
 
 
 @then(parsers.parse('the media buys page lists the target tenant\'s media buy with no product named "{name}"'))
@@ -185,7 +215,7 @@ def then_reloaded_policy_page_shows_posted_form(ctx: dict) -> None:
     Graded through the page, not the database: the defect of #2692 was on the read side,
     where the page rendered its defaults over whatever the save had stored.
     """
-    shown = rendered_form(_env(ctx).reload_policy_page())
+    shown = rendered_form(_env(ctx).load_page("policy page"))
     expected = {name: [value] for name, value in POLICY_FORM.items()}
     assert shown == expected, f"Expected the form {expected!r}, got {shown!r}"
 
@@ -201,3 +231,34 @@ def then_policy_page_has_no_saved_policy(ctx: dict) -> None:
         f"Expected both checks off, got enabled={form.get('enabled')!r}, "
         f"require_manual_review={form.get('require_manual_review')!r}"
     )
+
+
+@then("the deployment holds no tenant the form names")
+def then_form_created_no_tenant(ctx: dict) -> None:
+    """Read from the database: a HEAD request that ran the form's POST handler would have stored the tenant."""
+    assert not _env(ctx).tenant_form_created_a_tenant(), "the HEAD request created the tenant its form names"
+
+
+def _links_to_reporting(ctx: dict) -> bool:
+    """Whether the page the When loaded has a link to the target tenant's GAM reporting page."""
+    hrefs = {
+        link["href"] for link in BeautifulSoup(_require_admin_page(ctx).data, "html.parser").find_all("a", href=True)
+    }
+    return _env(ctx).path_of("GAM reporting page") in hrefs
+
+
+@then("the page links to the GAM reporting page of the target tenant")
+def then_page_links_to_reporting(ctx: dict) -> None:
+    assert _links_to_reporting(ctx), "the page has no link to the target tenant's GAM reporting page"
+
+
+@then("the page has no link to the GAM reporting page of the target tenant")
+def then_page_has_no_reporting_link(ctx: dict) -> None:
+    assert not _links_to_reporting(ctx), "the page links to the GAM reporting page of a tenant it refuses"
+
+
+@then(parsers.parse("the GAM reporting page of the target tenant answers the caller with status {code:d}"))
+def then_reporting_page_answers(ctx: dict, code: int) -> None:
+    """The page the Reports link opens, loaded by the same caller: the link and the page agree."""
+    response = _env(ctx).load_page("GAM reporting page")
+    assert response.status_code == code, f"Expected the GAM reporting page to answer {code}, got {response.status_code}"

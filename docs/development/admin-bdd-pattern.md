@@ -69,8 +69,8 @@ live-stack env at `e2e_config.base_url` for `e2e_admin`.
 `tests/unit/test_bdd_admin_transport_parametrization.py` takes each row's builder from
 `ENV_ROUTES` and checks it on both transports. The env enters `no_configured_super_admins()`
 (`tests/helpers/admin_session.py`) for the scenario, so the member it logs in as is never an
-ambient super admin; T-ADMIN-SCOPE-014 states one explicitly, with the two session keys
-`is_super_admin()` caches. The caller's active row in the target tenant holds the `manager`
+ambient super admin; T-ADMIN-SCOPE-014 states one explicitly, with the super-admin session
+`admin_session_payload` builds. The caller's active row in the target tenant holds the `manager`
 role, the least role that may send a write, unless the scenario names another.
 T-ADMIN-SCOPE-011 and T-ADMIN-SCOPE-012 name one, because the OIDC test route asks for
 `admin`. The three rows the membership lookup must not match (the target tenant's other

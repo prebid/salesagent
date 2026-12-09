@@ -1,5 +1,5 @@
 # Hand-authored feature — not compiled from adcp-req
-# Admin UI BDD scenarios for tenant scoping of admin routes (prebid/salesagent#2203, #2204, #2692)
+# Admin UI BDD scenarios for tenant scoping of admin routes (prebid/salesagent#2203, #2204, #2692, #2293)
 
 Feature: BR-ADMIN-TENANT-SCOPING Tenant-scoped admin routes prove membership
   As a publisher operating one tenant
@@ -314,3 +314,72 @@ Feature: BR-ADMIN-TENANT-SCOPING Tenant-scoped admin routes prove membership
     Then the page returns status 403
     And the JSON response has "error" as "Access denied"
     And the target tenant's stored data is unchanged
+
+  # A form page renders its form for every method but POST, and POST alone submits it (#2293).
+  # Flask routes HEAD to a GET route, and HEAD is a safe method: it passes the role check a
+  # viewer passes and carries no CSRF token. A link checker sends it to every link on a page.
+  # The edit forms open rows the first Given adds; the advertiser is the media buy's.
+  # An admitted page load adds an audit row (log_admin_action records every method), so the
+  # last step compares every column of the rows the forms write and leaves the audit log out.
+  @T-ADMIN-SCOPE-021 @edge-case
+  Scenario Outline: A HEAD request to a form page of the target tenant submits nothing
+    Given the target tenant holds an account, a creative agent and a signals agent
+    And the caller is an active member of the target tenant
+    When the caller sends HEAD to the <route> of the target tenant
+    Then the page returns status 200
+    And the target tenant, its accounts, advertisers and agents are unchanged
+
+    Examples:
+      | route                        |
+      | account creation form        |
+      | account edit form            |
+      | advertiser creation form     |
+      | advertiser edit form         |
+      | creative agent creation form |
+      | creative agent edit form     |
+      | signals agent creation form  |
+      | signals agent edit form      |
+
+  # The tenant creation page names no tenant and admits a super admin alone. With no form the
+  # page answers 200 whichever handler ran, so this request carries the filled-in form: the
+  # stored tenant is what separates a rendered form from a submitted one.
+  @T-ADMIN-SCOPE-022 @edge-case
+  Scenario: A HEAD request that carries the tenant creation form creates no tenant
+    Given the caller is a super admin of a different tenant with no membership in the target tenant
+    When the caller sends HEAD to the tenant creation page, carrying the filled-in form
+    Then the page returns status 200
+    And the deployment holds no tenant the form names
+
+  # GAM reporting answers only for a tenant on Google Ad Manager, and Tenant.is_gam_tenant
+  # says which tenant that is: its ad server column, or the adapter its adapter config names.
+  # Both pages that render the dashboard show the Reports link on that property, and the
+  # reporting page refuses on it, so the link is shown exactly when the page answers.
+  @T-ADMIN-SCOPE-023 @main-flow
+  Scenario Outline: A tenant on Google Ad Manager is offered GAM reporting, and the page answers
+    Given the target tenant is on Google Ad Manager, named by its <setting>
+    And the caller is an active member of the target tenant
+    When the caller sends GET to the <page> of the target tenant
+    Then the page returns status 200
+    And the page links to the GAM reporting page of the target tenant
+    And the GAM reporting page of the target tenant answers the caller with status 200
+
+    Examples:
+      | setting        | page             |
+      | ad server      | dashboard        |
+      | adapter config | dashboard        |
+      | ad server      | advertisers page |
+      | adapter config | advertisers page |
+
+  # The Background's tenant runs the mock adapter.
+  @T-ADMIN-SCOPE-024 @edge-case
+  Scenario Outline: A tenant on another ad server is not offered GAM reporting, and the page refuses
+    Given the caller is an active member of the target tenant
+    When the caller sends GET to the <page> of the target tenant
+    Then the page returns status 200
+    And the page has no link to the GAM reporting page of the target tenant
+    And the GAM reporting page of the target tenant answers the caller with status 400
+
+    Examples:
+      | page             |
+      | dashboard        |
+      | advertisers page |

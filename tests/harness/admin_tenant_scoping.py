@@ -4,8 +4,10 @@ Drives ``GET /api/tenant/<tenant_id>/revenue-chart``, ``GET /api/tenant/<tenant_
 ``GET /api/tenant/<tenant_id>/products/suggestions``, ``GET,POST /tenant/<tenant_id>/policy/rules``
 and ``POST /auth/oidc/test/<tenant_id>`` (#2203), the six GAM reporting routes of
 ``src/admin/blueprints/gam_reporting_api.py`` (#2204), ``GET /tenant/<tenant_id>/media-buys``,
-which names products from the tenant's own catalogue, and the Policy page with the admin-only
-``POST /tenant/<tenant_id>/policy/update`` that saves it (#2692), on the two admin transports ``AdminAccountEnv``
+which names products from the tenant's own catalogue, the Policy page with the admin-only
+``POST /tenant/<tenant_id>/policy/update`` that saves it (#2692), and, for #2293, the tenant's form
+pages over ``HEAD``, the deployment's tenant creation page, and the two pages that render the
+dashboard with the GAM reporting page their Reports link opens, on the two admin transports ``AdminAccountEnv``
 already provides — Flask ``test_client`` (integration) and ``requests.Session`` against the
 Docker stack (e2e) — and seeds the tenants, memberships, catalogue and media buys the
 scenarios grade.
@@ -42,15 +44,23 @@ from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 from src.core.database.database_session import get_db_session
-from src.core.database.models import Tenant, UserRole
-from src.core.schemas.advertising_policy import AdvertisingPolicy
+from src.core.database.models import Account, CreativeAgent, Principal, SignalsAgent, Tenant, UserRole
 from src.services.default_products import get_default_products
-from tests.factories import MediaBuyFactory, ProductFactory, TenantFactory, UserFactory
+from tests.factories import (
+    AccountFactory,
+    AdapterConfigFactory,
+    CreativeAgentFactory,
+    MediaBuyFactory,
+    ProductFactory,
+    SignalsAgentFactory,
+    TenantFactory,
+    UserFactory,
+)
 from tests.factories.mint import mint_id
 from tests.harness.admin_accounts import AdminAccountEnv
 from tests.harness.admin_client import AdminResponse
-from tests.helpers.admin_session import cached_super_admin, member_session_payload, no_configured_super_admins
-from tests.utils.database_helpers import bound_factory_session, delete_tenant, tenant_row_counts
+from tests.helpers.admin_session import admin_session_payload, member_session_payload, no_configured_super_admins
+from tests.utils.database_helpers import bound_factory_session, delete_tenant, tenant_row_counts, tenant_rows
 
 #: The identity the scenarios log in as: a tenant user, never a super admin. Both transports
 #: use the same address so they grade identical ``User`` rows.
@@ -98,8 +108,11 @@ POLICY_FORM: dict[str, str] = {
 
 
 _GAM_API = "/api/tenant/{tenant_id}"
+_TENANT = "/tenant/{tenant_id}"
+#: What a form page serves: GET renders the form, POST submits it, and Flask answers HEAD as GET.
+_FORM_METHODS = ("GET", "HEAD", "POST")
 
-#: The routes of #2203 and #2204, keyed by the name the Gherkin scenarios use.
+#: The routes the scenarios send to, keyed by the name the Gherkin uses.
 ROUTES: dict[str, TenantScopedRoute] = {
     "revenue chart API": TenantScopedRoute("/api/tenant/{tenant_id}/revenue-chart", ("GET",)),
     "products API": TenantScopedRoute("/api/tenant/{tenant_id}/products", ("GET",)),
@@ -119,7 +132,25 @@ ROUTES: dict[str, TenantScopedRoute] = {
     "media buys page": TenantScopedRoute("/tenant/{tenant_id}/media-buys", ("GET",)),
     "policy page": TenantScopedRoute("/tenant/{tenant_id}/policy/", ("GET",)),
     "policy update route": TenantScopedRoute("/tenant/{tenant_id}/policy/update", ("POST",), POLICY_FORM),
+    # The two pages that render the dashboard template, and the page its Reports link opens.
+    "dashboard": TenantScopedRoute(_TENANT, ("GET",)),
+    "advertisers page": TenantScopedRoute(f"{_TENANT}/principals", ("GET",)),
+    "GAM reporting page": TenantScopedRoute(f"{_TENANT}/reporting", ("GET",)),
+    # The tenant's form pages (#2293). The edit forms open a row ``seed_form_rows`` adds.
+    "account creation form": TenantScopedRoute(f"{_TENANT}/accounts/create", _FORM_METHODS),
+    "account edit form": TenantScopedRoute(f"{_TENANT}/accounts/{{account_id}}/edit", _FORM_METHODS),
+    "advertiser creation form": TenantScopedRoute(f"{_TENANT}/principals/create", _FORM_METHODS),
+    "advertiser edit form": TenantScopedRoute(f"{_TENANT}/principals/{{principal_id}}/edit", _FORM_METHODS),
+    "creative agent creation form": TenantScopedRoute(f"{_TENANT}/creative-agents/add", _FORM_METHODS),
+    "creative agent edit form": TenantScopedRoute(
+        f"{_TENANT}/creative-agents/{{creative_agent_id}}/edit", _FORM_METHODS
+    ),
+    "signals agent creation form": TenantScopedRoute(f"{_TENANT}/signals-agents/add", _FORM_METHODS),
+    "signals agent edit form": TenantScopedRoute(f"{_TENANT}/signals-agents/{{signals_agent_id}}/edit", _FORM_METHODS),
 }
+
+#: The tables the form pages write: every column of the tenant's rows in them is part of its state.
+FORM_MODELS = (Tenant, Account, Principal, CreativeAgent, SignalsAgent)
 
 #: Where a scenario may say a route redirected to, keyed by the name the Gherkin uses. The
 #: login page is the TENANT's, not the generic ``/login`` ``require_auth`` sends to; the
@@ -143,10 +174,11 @@ class TargetTenant(NamedTuple):
 
 
 class TenantState(NamedTuple):
-    """What a request can change for a tenant: how many rows it holds per table, and its advertising policy."""
+    """What a request can change for a tenant: how many rows it holds per table, and the rows its forms write."""
 
     row_counts: dict[str, int]
-    advertising_policy: AdvertisingPolicy | None
+    #: Every column of the tenant's rows in ``FORM_MODELS``; the tenant row carries its advertising policy.
+    form_rows: tuple[list[tuple[Any, ...]], ...]
 
 
 def _seed_member(tenant: Tenant, email: str, *, role: UserRole, is_active: bool = True) -> None:
@@ -202,6 +234,8 @@ class AdminTenantScopingEnv(AdminAccountEnv):
     def __init__(self, *, mode: str = "integration", base_url: str | None = None) -> None:
         super().__init__(mode=mode, base_url=base_url)
         self._target: TargetTenant | None = None
+        self._form_row_ids: dict[str, str] = {}
+        self._tenant_form_names: str | None = None
         self._state_before_request: TenantState | None = None
         self._cleanups = ExitStack()
 
@@ -275,12 +309,36 @@ class AdminTenantScopingEnv(AdminAccountEnv):
             other = TenantFactory(tenant_id=self._new_tenant_id("other"))
             ProductFactory(tenant=other, product_id=self.target.media_buy_product_id, name=name)
 
+    def seed_form_rows(self) -> None:
+        """An account, a creative agent and a signals agent in the target tenant: the rows its edit forms open."""
+        with bound_factory_session() as session:
+            tenant = session.get(Tenant, self.target.tenant_id)
+            self._form_row_ids = {
+                "account_id": AccountFactory(tenant=tenant, account_id=mint_id("acc")).account_id,
+                "creative_agent_id": str(CreativeAgentFactory(tenant=tenant).id),
+                "signals_agent_id": str(SignalsAgentFactory(tenant=tenant).id),
+            }
+
+    def put_target_on_gam(self, *, named_by: str) -> None:
+        """Make the target a Google Ad Manager tenant, named by its ``ad server`` column or its ``adapter config`` alone.
+
+        ``Tenant.is_gam_tenant`` reads both. Under ``adapter config`` the column keeps the
+        factory's ``mock``, so only a reader of that property finds the tenant on GAM.
+        """
+        with bound_factory_session() as session:
+            tenant = session.get(Tenant, self.target.tenant_id)
+            if named_by == "ad server":
+                tenant.ad_server = "google_ad_manager"
+                session.commit()
+            else:
+                assert named_by == "adapter config", named_by
+                AdapterConfigFactory(tenant=tenant, adapter_type="google_ad_manager")
+
     def target_state(self) -> TenantState:
         """The target tenant's state now, read from the database."""
         with get_db_session() as session:
-            tenant = session.get(Tenant, self.target.tenant_id)
-            assert tenant is not None
-            return TenantState(tenant_row_counts(session, tenant.tenant_id), tenant.advertising_policy)
+            tenant_id = self.target.tenant_id
+            return TenantState(tenant_row_counts(session, tenant_id), tenant_rows(session, tenant_id, FORM_MODELS))
 
     @property
     def state_before_request(self) -> TenantState:
@@ -305,15 +363,15 @@ class AdminTenantScopingEnv(AdminAccountEnv):
     def login_as_super_admin_of_other_tenant(self) -> None:
         """A super admin signed in at a fresh home tenant, with no row in the target (#2204, AC4 as amended).
 
-        The session carries the keys ``is_super_admin()`` caches after a configured super
-        admin's first check (``cached_super_admin``), so the grant reads the same on both
-        transports without touching the stack's ``SUPER_ADMIN_EMAILS``. It is the deployment's
-        own (Google) sign-in, as every member session here is: a session from a tenant's SSO
-        is bound to that tenant and is never a super admin (``session_is_tenant_scoped``).
+        The session is the one super-admin payload (``admin_session_payload``): it carries the
+        keys ``is_super_admin()`` caches after a configured super admin's first check, so the
+        grant reads the same on both transports without touching the stack's
+        ``SUPER_ADMIN_EMAILS``. It is the deployment's own (Google) sign-in, as every member
+        session here is: a session from a tenant's SSO is bound to that tenant and is never a
+        super admin (``session_is_tenant_scoped``).
         """
         home_tenant_id = self._new_home_tenant(with_member=True)
-        payload = member_session_payload(MEMBER_EMAIL, home_tenant_id, auth_method=None)
-        self.client.state_session({**payload, **cached_super_admin(MEMBER_EMAIL)})
+        self.client.state_session(admin_session_payload(home_tenant_id, email=MEMBER_EMAIL))
 
     def state_test_credential_session(self, *, signed_in_elsewhere: bool = False) -> None:
         """A session carrying the keys the removed test-credential login wrote, naming a super admin of the target.
@@ -358,9 +416,7 @@ class AdminTenantScopingEnv(AdminAccountEnv):
         """
         route = ROUTES[route_name]
         assert method in route.methods, f"{route_name} does not serve {method}"
-        path = route.path.format(
-            tenant_id=self.target.tenant_id, principal_id=self.target.principal_id, advertiser_id=GAM_ADVERTISER_ID
-        )
+        path = self.path_of(route_name)
         # Read here, not at seeding: a Given after the Background adds the caller's own row.
         self._state_before_request = self.target_state()
         return self.client.request(
@@ -370,6 +426,37 @@ class AdminTenantScopingEnv(AdminAccountEnv):
             headers={"Accept": "application/json"} if asks_for_json or path.startswith("/api/") else None,
         )
 
-    def reload_policy_page(self) -> AdminResponse:
-        """The target tenant's Policy page as the current caller loads it now, as a browser does."""
-        return self.client.request("GET", ROUTES["policy page"].path.format(tenant_id=self.target.tenant_id))
+    def send_head_with_tenant_creation_form(self) -> AdminResponse:
+        """A HEAD request to the tenant creation page that carries the form, filled in as a POST would send it.
+
+        The form names a tenant no other scenario names, so ``tenant_form_created_a_tenant``
+        reads whether this request created one.
+        """
+        subdomain = mint_id("headform")
+        self._tenant_form_names = f"tenant_{subdomain}"
+        self._cleanups.callback(delete_tenant, self._tenant_form_names)
+        form = {
+            "name": "Tenant from a HEAD request",
+            "subdomain": subdomain,
+            "virtual_host": f"{subdomain}.example.com",
+        }
+        return self.client.request("HEAD", self.CREATE_TENANT_PAGE, data=form)
+
+    def tenant_form_created_a_tenant(self) -> bool:
+        """Whether the tenant the creation form named is now in the database."""
+        assert self._tenant_form_names is not None, "send_head_with_tenant_creation_form() has not run"
+        with get_db_session() as session:
+            return session.get(Tenant, self._tenant_form_names) is not None
+
+    def path_of(self, route_name: str) -> str:
+        """The named route's path for the target tenant, its principal and the rows ``seed_form_rows`` added."""
+        return ROUTES[route_name].path.format(
+            tenant_id=self.target.tenant_id,
+            principal_id=self.target.principal_id,
+            advertiser_id=GAM_ADVERTISER_ID,
+            **self._form_row_ids,
+        )
+
+    def load_page(self, route_name: str) -> AdminResponse:
+        """The named page of the target tenant as the current caller loads it now, as a browser does."""
+        return self.client.request("GET", self.path_of(route_name))

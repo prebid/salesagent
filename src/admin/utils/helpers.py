@@ -126,6 +126,18 @@ def get_tenant_config_from_db(tenant_id):
         return config
 
 
+def tenant_uses_gam(tenant_id: str) -> bool:
+    """Whether the tenant exists and is on Google Ad Manager (``Tenant.is_gam_tenant``).
+
+    Read inside a Unit of Work: the property loads ``adapter_config`` lazily, so it cannot be
+    asked of a row whose session has closed.
+    """
+    with TenantConfigUoW(tenant_id) as uow:
+        assert uow.tenant_config is not None
+        tenant = uow.tenant_config.get_tenant()
+        return tenant is not None and tenant.is_gam_tenant
+
+
 #: How long a cached super-admin answer in the session is trusted before it is checked again.
 SUPER_ADMIN_RECHECK_SECONDS = 300
 
