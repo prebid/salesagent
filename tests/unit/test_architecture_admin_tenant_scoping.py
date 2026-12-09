@@ -33,16 +33,20 @@ without it. The two remaining classes need a row:
   names no tenant. A ``BodyCheck`` row names the function that checks the tenant the view reads
   from the request.
 
-The guard parses the view of each ``BodyCheck`` row and fails when the named call, or the
-session test in an ``if``, is gone. That proves the view makes the check. It does not prove
-that the branch refuses the caller.
+The guard parses the view of each ``BodyCheck`` row. The row passes when the view tests the
+session in an ``if`` or calls ``tenant_access_refusal``, itself or through the helper of its
+module that the row names. That proves the check is made. It does not prove that the branch
+refuses the caller.
 
-``GET_WRITES`` names each GET-capable rule known to write stored state, with the role floor its
-``GET`` runs at and the issue that removes the write or raises the floor. The guard derives the
-rows that ``log_admin_action`` audits on ``GET``, and it cannot see any other write.
+``GET_WRITES`` names each GET-capable rule under ``require_tenant_access`` that is known to
+write stored state, with the role floor its ``GET`` runs at and the issue that removes the
+write or raises the floor. The guard derives the rows that ``log_admin_action`` audits on
+``GET``, and it cannot see any other write.
 
-In every list a new rule fails immediately, and a row that no longer matches fails as stale.
-Each list may only shrink.
+In ``EXEMPT``, ``PUBLIC`` and ``SESSION_ONLY_ROUTES`` a new rule fails immediately, and a row
+whose rule changed class, or is gone, fails as stale. ``GET_WRITES`` does the same for the rows
+the guard derives. A row read by hand fails only when its rule is gone, stops accepting
+``GET``, or runs at another floor. Each list may only shrink.
 
 A view can also take the tenant from the query string or the body
 (``request.args.get("tenant_id")``), where no URL argument scopes it. The source is scanned for
@@ -56,6 +60,7 @@ from __future__ import annotations
 import ast
 import inspect
 from collections.abc import Callable, Container, Mapping
+from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -75,7 +80,12 @@ from src.admin.utils.helpers import (
 )
 from src.core.database.models import UserRole
 from tests.helpers.admin_session import admin_test_app
-from tests.unit._architecture_helpers import assert_violations_match_allowlist, called_function_names, repo_root
+from tests.unit._architecture_helpers import (
+    assert_violations_match_allowlist,
+    called_function_names,
+    parse_module,
+    repo_root,
+)
 
 MEMBERSHIP = "membership"
 API_KEY = "api key"
@@ -120,7 +130,11 @@ class Public(NamedTuple):
 
 
 class BodyCheck(NamedTuple):
-    """A route whose view decides access in its own body. *check* is the function it calls, or ``SESSION_TEST``."""
+    """A route whose view decides access in its own body.
+
+    *check* is ``SESSION_TEST``, ``tenant_access_refusal``, or the helper of the view's module
+    that makes one of them.
+    """
 
     check: str
 
@@ -137,7 +151,7 @@ SESSION_TEST = '"user" in session'
 _PROBE = Public("health probe: a fixed body, read by a load balancer with no session")
 _SCHEMA = Public("the JSON Schema service: schemas of the AdCP responses and their index, fetched by clients")
 _OAUTH_CALLBACK = Public(
-    "the identity provider sends the browser here; the flow's state is in the session that started it"
+    "the OAuth provider sends the browser here; the flow's state is in the session that started it"
 )
 _SIGNUP_ENTRY = Public("self-service signup entry: the caller has no session yet")
 _SESSION_DECIDES = BodyCheck(SESSION_TEST)
@@ -188,7 +202,7 @@ SESSION_ONLY_ROUTES: dict[tuple[str, str], BodyCheck | SessionOnly] = {
         "a fixed table of format templates and standard sizes; it names no tenant"
     ),
     ("api.oauth_status", "/api/oauth/status"): SessionOnly(
-        "whether the deployment's GAM OAuth client is configured; it names no tenant"
+        "whether the deployment's GAM OAuth client is configured, and the start of its client id; it names no tenant"
     ),
     ("api.gam_get_advertisers", "/api/gam/get-advertisers"): SessionOnly("a 501 placeholder that reads nothing"),
 }
@@ -201,8 +215,8 @@ _LIST_ONLY_SHRINKS = (
 _PUBLIC_FIX_HINT = (
     "A new route takes an access decorator (src/admin/utils/helpers.py, src/admin/auth_helpers.py). Add a row to "
     "PUBLIC only for a route that serves a caller with no session by intent (Public, with what it serves; "
-    "LoginEntry for a sign-in entry), or for one whose view decides in its own body (BodyCheck, naming the "
-    "function it calls, or SESSION_TEST). " + _LIST_ONLY_SHRINKS
+    "LoginEntry for a sign-in entry), or for one whose view decides in its own body (BodyCheck, naming "
+    "SESSION_TEST, tenant_access_refusal, or the helper that makes one of them). " + _LIST_ONLY_SHRINKS
 )
 
 _SESSION_ONLY_FIX_HINT = (
@@ -210,7 +224,13 @@ _SESSION_ONLY_FIX_HINT = (
     "<tenant_id> in its path and @require_tenant_access(); a super-admin action takes "
     "@require_auth(admin_only=True). Add a row to SESSION_ONLY_ROUTES only for a route that names no tenant "
     "(SessionOnly, with the reason), or for one whose view checks the tenant it reads from the request "
-    "(BodyCheck, naming the function it calls). " + _LIST_ONLY_SHRINKS
+    "(BodyCheck, naming tenant_access_refusal or the helper that calls it). " + _LIST_ONLY_SHRINKS
+)
+
+_BODY_CHECK_FIX_HINT = (
+    "the view no longer makes the check its BodyCheck row names. A row names SESSION_TEST (an if on "
+    '"user" in session), tenant_access_refusal, or a helper of the view\'s module that makes one of them. Give '
+    "the route an access decorator and remove the row, or name the check the view makes."
 )
 
 
@@ -233,12 +253,14 @@ _AUDIT_ROW_ON_GET = GetWrite(
     UserRole.VIEWER, _AUDIT_ON_GET_ISSUE, "an audit_logs row naming the form's operation, when the form opens"
 )
 
-# (endpoint, rule) of every GET-capable rule known to write stored state. A GET runs at the role
-# the route passes to require_tenant_access, and skips the CSRF check. The guard derives the
-# audit-on-GET rows from the mark log_admin_action records, and it cannot see any other write:
-# list_property_tags was read by hand, and #2861 tracks reading the other GET-capable routes.
-# When #2589 stops the decorator writing on a safe method, that change deletes _audited_on_get
-# and its thirteen rows. Only ever shrinks.
+# (endpoint, rule) of every GET-capable rule under require_tenant_access that is known to write
+# stored state. A GET runs at the role the route passes to require_tenant_access, and skips the
+# CSRF check. Where log_admin_action sits outside require_tenant_access (#2110), the audit row is
+# written before the access check, so the floor is the view's and not the write's. The guard
+# derives the audit-on-GET rows, the ones that cite #2589, from the mark log_admin_action records.
+# It cannot see any other write: list_property_tags was read by hand, and #2861 tracks reading
+# the other GET-capable routes. When #2589 stops the decorator writing on a safe method, that
+# change deletes _audited_on_get and its rows. Only ever shrinks.
 GET_WRITES: dict[tuple[str, str], GetWrite] = {
     ("accounts.create_account", "/tenant/<tenant_id>/accounts/create"): _AUDIT_ROW_ON_GET,
     ("accounts.edit_account", "/tenant/<tenant_id>/accounts/<account_id>/edit"): _AUDIT_ROW_ON_GET,
@@ -267,33 +289,40 @@ GET_WRITES: dict[tuple[str, str], GetWrite] = {
 _GET_WRITE_FIX_HINT = (
     "log_admin_action writes its audit row on every method, so a view that shows a form on GET and saves it on "
     "POST records the operation when the form opens (#2589). Give the form and the save separate views, or add "
-    "the rule to GET_WRITES with the floor its GET runs at. GET_WRITES only shrinks: a row whose view no longer "
-    "writes on GET is reported as stale and must be removed."
+    "the rule to GET_WRITES as a row that cites #2589 (_AUDIT_ROW_ON_GET at the viewer floor). GET_WRITES only "
+    "shrinks: a row whose view is no longer audited, or no longer accepts GET, is reported as stale and must be "
+    "removed."
+)
+
+_MISSTATED_GET_WRITE_HINT = (
+    "the row is not a GET-capable rule of the url_map, or its view does not record "
+    "require_tenant_access(role=<the row's floor>). Correct the floor, or remove the row of a rule that is "
+    "gone or no longer accepts GET."
 )
 
 
 def _access_class(view: Callable[..., Any]) -> str | None:
     """The class of *view*, read from the access checks its decorators recorded, or None when it has none.
 
-    The first check that authorizes the caller for a tenant decides, outermost first. A view
+    Membership decides wherever it sits in the chain, then an API key, then super admin. A view
     whose only checks are ``require_auth()`` is session only: a signed-in user, and nothing
     about a tenant.
     """
     checks = access_checks(view)
-    for check in checks:
-        match check:
-            case TenantAccessCheck():
-                return MEMBERSHIP
-            case ApiKeyCheck():
-                return API_KEY
-            case SessionCheck(admin_only=True):
-                return SUPER_ADMIN_ONLY
-    return SESSION_ONLY if any(isinstance(check, SessionCheck) for check in checks) else None
+    kinds = {type(check) for check in checks}
+    if TenantAccessCheck in kinds:
+        return MEMBERSHIP
+    if ApiKeyCheck in kinds:
+        return API_KEY
+    if SessionCheck(admin_only=True) in checks:
+        return SUPER_ADMIN_ONLY
+    return SESSION_ONLY if SessionCheck in kinds else None
 
 
 def _rules(app: Flask, *, names_tenant: bool, classes: Container[str | None]) -> set[tuple[str, str]]:
-    """``(endpoint, rule)`` of every rule whose view's class is in *classes*, among the rules that take
-    ``<tenant_id>`` when *names_tenant*, and among the rest when not.
+    """``(endpoint, rule)`` of every rule whose view's class is in *classes*.
+
+    *names_tenant* selects the rules that take ``<tenant_id>``, or the rules that do not.
 
     Each rule is graded by its own view. ``Rule.__eq__`` compares the path alone, so testing
     membership in a list of guarded rules would pass an unguarded view that shares its path
@@ -324,18 +353,25 @@ def _tests_the_session(node: ast.AST) -> bool:
     )
 
 
+#: The checks that decide access themselves. Any other name a row gives is a helper, and the guard reads it.
+_DECIDING_CHECKS = frozenset({SESSION_TEST, "tenant_access_refusal"})
+
+
 def _definition(view: Callable[..., Any]) -> ast.AST | None:
-    """The parsed ``def`` of *view*'s own function, or None for a view with none (a lambda, a bound method).
+    """The parsed ``def`` of *view*'s own function, or None when there is none to read.
 
     Found in the function's file by the line its code starts on: the first decorator's line,
-    or the ``def`` line of an undecorated function.
+    or the ``def`` line of an undecorated function. A lambda has no ``def``, and a partial or a
+    callable object has no code of its own. A decorator that does not use ``functools.wraps``
+    hides the view: the guard then reads the wrapper.
     """
-    code = inspect.unwrap(view).__code__
-    tree = ast.parse(Path(code.co_filename).read_text(encoding="utf-8"))
+    code = getattr(inspect.unwrap(view), "__code__", None)
+    if code is None:
+        return None
     return next(
         (
             node
-            for node in ast.walk(tree)
+            for node in ast.walk(parse_module(Path(code.co_filename)))
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
             and min([node.lineno, *(decorator.lineno for decorator in node.decorator_list)]) == code.co_firstlineno
         ),
@@ -343,9 +379,6 @@ def _definition(view: Callable[..., Any]) -> ast.AST | None:
     )
 
 
-# Ceiling: this proves that the view makes the named call, or tests the session in an ``if``. It
-# does not prove that the branch refuses the caller. #2736 replaces these rows with a category
-# the view declares and one hook enforces.
 def _body_checks(view: Callable[..., Any]) -> set[str]:
     """What *view*'s own body checks: each function it calls, and ``SESSION_TEST`` for an ``if`` on the session."""
     definition = _definition(view)
@@ -360,12 +393,25 @@ def _body_checks(view: Callable[..., Any]) -> set[str]:
     return called_function_names(definition) | ({SESSION_TEST} if tests_session else set())
 
 
+# Ceiling: this proves that the view, or the helper it names, tests the session in an ``if`` or
+# calls ``tenant_access_refusal``. It does not prove that the branch refuses the caller. #2736
+# replaces these rows with a category the view declares and one hook enforces.
+def _makes_check(view: Callable[..., Any], check: str) -> bool:
+    """Whether *view*'s body makes *check*: a deciding check itself, or a helper of its module that makes one."""
+    if check not in _body_checks(view):
+        return False
+    if check in _DECIDING_CHECKS:
+        return True
+    helper = inspect.unwrap(view).__globals__.get(check)
+    return callable(helper) and not _DECIDING_CHECKS.isdisjoint(_body_checks(helper))
+
+
 def _unproven_body_checks(app: Flask, rows: Mapping[tuple[str, str], object]) -> set[tuple[str, str]]:
     """``(endpoint, rule)`` of every ``BodyCheck`` row in *rows* whose view does not make the check the row names."""
     return {
         key
         for key, row in rows.items()
-        if isinstance(row, BodyCheck) and row.check not in _body_checks(app.view_functions[key[0]])
+        if isinstance(row, BodyCheck) and not _makes_check(app.view_functions[key[0]], row.check)
     }
 
 
@@ -427,6 +473,14 @@ def test_an_undecorated_rule_without_a_tenant_is_reported() -> None:
     assert _rules(app, names_tenant=False, classes={SESSION_ONLY}) == {("session", "/session")}
 
 
+def test_a_membership_check_under_another_decorator_is_reported_without_a_tenant() -> None:
+    """Membership is read wherever it sits in the chain: without <tenant_id> every call to it fails."""
+    app = Flask(__name__, static_folder=None)
+    app.add_url_rule("/operator", "operator", require_auth(admin_only=True)(require_tenant_access()(lambda: "")))
+
+    assert _rules(app, names_tenant=False, classes={MEMBERSHIP}) == {("operator", "/operator")}
+
+
 def test_an_unguarded_view_on_a_guarded_path_is_reported() -> None:
     """Each rule is graded by its own view: a path with one guarded view can still carry an unguarded one."""
     app = Flask(__name__)
@@ -439,7 +493,7 @@ def test_an_unguarded_view_on_a_guarded_path_is_reported() -> None:
 
 def test_every_tenant_rule_is_authorized_or_is_exempt(app: Flask) -> None:
     seen = {_access_class(route.view) for route in iter_admin_routes(app)}
-    assert seen >= {MEMBERSHIP, API_KEY, SUPER_ADMIN_ONLY, SESSION_ONLY, None}, (
+    assert seen >= {MEMBERSHIP, API_KEY, SUPER_ADMIN_ONLY}, (
         f"non-vacuity: the url_map walk found only {sorted(map(str, seen))}; a detector that finds no rule "
         f"of its kind is not reading the wrapper chain"
     )
@@ -474,6 +528,24 @@ def _view_checking_nothing() -> str:
     return ""
 
 
+def _helper_testing_the_session() -> str | None:
+    if "user" not in session:
+        return "login"
+    return None
+
+
+def _helper_checking_nothing() -> str | None:
+    return None
+
+
+def _view_trusting_a_helper() -> str:
+    return _helper_testing_the_session() or ""
+
+
+def _view_trusting_an_empty_helper() -> str:
+    return _helper_checking_nothing() or ""
+
+
 def test_a_body_check_row_names_a_check_the_view_makes() -> None:
     def refuses_by_call() -> object:
         if (refusal := tenant_access_refusal("t")) is not None:
@@ -488,10 +560,18 @@ def test_a_body_check_row_names_a_check_the_view_makes() -> None:
     def only_reports() -> str:
         return str("user" in session)
 
+    def reports_inside_a_branch(verbose: bool = True) -> str:
+        if verbose:
+            return str("user" in session)
+        return ""
+
     assert "tenant_access_refusal" in _body_checks(refuses_by_call)
     assert SESSION_TEST in _body_checks(refuses_by_session)
-    # A comparison outside an ``if`` decides nothing (core.admin_index logs one).
+    # Only the CONDITION of an ``if`` decides: a comparison elsewhere reports (core.admin_index logs one).
     assert SESSION_TEST not in _body_checks(only_reports)
+    assert SESSION_TEST not in _body_checks(reports_inside_a_branch)
+    # A view with no function of its own to read (a partial, a callable object) proves nothing.
+    assert _body_checks(partial(refuses_by_session)) == set()
 
 
 def test_a_body_check_row_whose_view_lost_the_check_is_reported() -> None:
@@ -499,6 +579,19 @@ def test_a_body_check_row_whose_view_lost_the_check_is_reported() -> None:
     app.add_url_rule("/kept", "kept", _view_testing_the_session)
     app.add_url_rule("/lost", "lost", _view_checking_nothing)
     rows = {("kept", "/kept"): BodyCheck(SESSION_TEST), ("lost", "/lost"): BodyCheck(SESSION_TEST)}
+
+    assert _unproven_body_checks(app, rows) == {("lost", "/lost")}
+
+
+def test_a_body_check_row_naming_a_helper_is_proven_by_what_the_helper_checks() -> None:
+    """A row may name a helper of the view's module. The guard reads the helper: a name alone proves nothing."""
+    app = Flask(__name__, static_folder=None)
+    app.add_url_rule("/kept", "kept", _view_trusting_a_helper)
+    app.add_url_rule("/lost", "lost", _view_trusting_an_empty_helper)
+    rows = {
+        ("kept", "/kept"): BodyCheck("_helper_testing_the_session"),
+        ("lost", "/lost"): BodyCheck("_helper_checking_nothing"),
+    }
 
     assert _unproven_body_checks(app, rows) == {("lost", "/lost")}
 
@@ -512,7 +605,8 @@ def test_every_rule_without_a_tenant_is_authorized_or_is_listed(app: Flask) -> N
         set(SESSION_ONLY_ROUTES),
         fix_hint=_SESSION_ONLY_FIX_HINT,
     )
-    assert _unproven_body_checks(app, PUBLIC | SESSION_ONLY_ROUTES) == set()
+    unproven = _unproven_body_checks(app, PUBLIC | SESSION_ONLY_ROUTES)
+    assert not unproven, f"{sorted(unproven)}: {_BODY_CHECK_FIX_HINT}"
 
 
 def test_a_form_view_audited_on_get_is_reported() -> None:
@@ -541,7 +635,8 @@ def test_a_get_write_row_states_the_floor_its_route_runs_at() -> None:
 def test_every_get_capable_rule_known_to_write_is_listed(app: Flask) -> None:
     audited = {key for key, row in GET_WRITES.items() if row.issue == _AUDIT_ON_GET_ISSUE}
     assert_violations_match_allowlist(_audited_on_get(app), audited, fix_hint=_GET_WRITE_FIX_HINT)
-    assert _misstated_get_writes(app, GET_WRITES) == set()
+    misstated = _misstated_get_writes(app, GET_WRITES)
+    assert not misstated, f"{sorted(misstated)}: {_MISSTATED_GET_WRITE_HINT}"
 
 
 def test_the_admin_app_serves_no_debug_routes(app: Flask) -> None:
