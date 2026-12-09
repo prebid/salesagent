@@ -33,6 +33,9 @@ def make_push_step(tool_name: str = "create_media_buy") -> SimpleNamespace:
         step_id="step_1",
         context_id="ctx_1",
         tool_name=tool_name,
+        status="completed",
+        owner="system",
+        transaction_details={"adcp_initial_response_status": "submitted"},
         response_data={"ok": True},
         request_data={
             "protocol": "mcp",

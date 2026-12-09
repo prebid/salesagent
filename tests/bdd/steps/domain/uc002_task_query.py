@@ -27,7 +27,7 @@ from typing import Any
 
 from pytest_bdd import given, parsers, then, when
 
-from tests.bdd.steps._outcome_helpers import wire_field
+from tests.bdd.steps._outcome_helpers import wire_absent, wire_field
 from tests.bdd.steps.generic._dispatch import dispatch_via_client
 from tests.factories import ContextFactory, WorkflowStepFactory
 from tests.harness.admin_workflow_step_review import (
@@ -284,3 +284,41 @@ def then_history_hides_webhook_secrets(ctx: dict, registration: str) -> None:
         name for name, value in (("token", WEBHOOK_TOKEN), ("credentials", WEBHOOK_CREDENTIAL)) if value in history
     )
     assert shown == [], f"the task history shows the {registration} secrets {shown}: {history}"
+
+
+@then("the sandbox buy is submitted with a workflow task ID")
+def then_sandbox_buy_submitted(ctx: dict) -> None:
+    assert wire_field(ctx, "status") == "submitted"
+    task_id = wire_field(ctx, "task_id")
+    assert isinstance(task_id, str) and task_id.strip()
+    for field in ("media_buy_id", "packages", "confirmed_at", "revision"):
+        wire_absent(ctx, field)
+    ctx["submitted_review_id"] = task_id
+
+
+@when("the buyer polls that task and lists submitted tasks for the same sandbox account")
+def when_reconcile_sandbox_task(ctx: dict) -> None:
+    task_id = ctx["submitted_review_id"]
+    account = {"account_id": ctx["selected_account_id"]}
+    detail = {key: ctx[key] for key in ("env", "client", "transport")}
+    listing = detail.copy()
+    dispatch_via_client(detail, "get_task_status", {"task_id": task_id, "account": account})
+    dispatch_via_client(listing, "list_tasks", {"account": account, "filters": {"status": "submitted"}})
+    ctx["review_detail"] = detail
+    ctx["review_listing"] = listing
+
+
+@then("the polled and listed tasks identify the same submitted buy review")
+def then_sandbox_review_task_matches(ctx: dict) -> None:
+    task_id = ctx["submitted_review_id"]
+    detail = ctx["review_detail"]
+    assert wire_field(detail, "task_id") == task_id
+    assert wire_field(detail, "task_type") == "create_media_buy"
+    assert wire_field(detail, "status") == "submitted"
+    assert wire_field(detail, "context_id") == ctx["env"].approval_context_id(
+        task_id, ctx["principal"].principal_id, ctx["selected_account_id"]
+    )
+    matches = [task for task in wire_field(ctx["review_listing"], "tasks") if task["task_id"] == task_id]
+    assert len(matches) == 1
+    assert matches[0]["status"] == "submitted"
+    assert matches[0]["task_type"] == "create_media_buy"

@@ -57,6 +57,11 @@ MODULE = "src.core.tools.media_buy_update"
 DB_MODULE = "src.core.database.database_session"
 
 
+def _workflow_results(env: MediaBuyUpdateEnv) -> MagicMock:
+    """The existing mock unit's shared result writer, used by legacy seat checks."""
+    return env.mock["uow"].return_value.join.return_value.workflows.record_result
+
+
 def _make_mock_media_buy(media_buy_id="mb_test", currency="USD", status="active"):
     """Create a mock MediaBuy database object.
 
@@ -93,31 +98,8 @@ def _make_mock_currency_limit(max_daily=None):
 # ---------------------------------------------------------------------------
 
 
-def test_workflow_step_receives_the_request_model():
-    """Workflow persistence should serialize at the ContextManager boundary, not in _impl.
-
-    The call also used to carry ``request_metadata={"protocol": ...}``. That key had no
-    reader left once the webhook payload stopped forking on the buyer's sync transport --
-    the envelope is the same one for every transport -- so it was removed with the fork
-    rather than kept as provenance nothing consults.
-    """
-    with MediaBuyUpdateEnv(principal_id="principal_test", tenant_id="tenant_test") as env:
-        # Direct _impl call (not env.call_impl) to keep the ``req`` reference the
-        # assert_called_once_with(request_data=req) check below needs.
-        req = UpdateMediaBuyRequest(
-            account={"account_id": "acct_test"}, idempotency_key="test-idem-key-0001", media_buy_id="mb_workflow_meta"
-        )
-
-        _update_media_buy_impl(req=req, identity=env.identity)
-
-        env.mock["ctx_mgr"].return_value.create_workflow_step.assert_called_once_with(
-            context_id="ctx_001",
-            step_type="tool_call",
-            owner="principal",
-            status="in_progress",
-            tool_name="update_media_buy",
-            request_data=req,
-        )
+# Workflow request persistence is graded against actual stored exchanges by
+# local-uc002-task-review-status.feature's submitted-update and history scenarios.
 
 
 # ---------------------------------------------------------------------------
@@ -394,7 +376,7 @@ def test_manual_approval_path_through_impl():
         assert "media_buy_id" not in dumped
 
         # Workflow step should be updated with requires_approval status
-        result_calls = env.mock["ctx_mgr"].return_value.audit_workflow_step_result.call_args_list
+        result_calls = _workflow_results(env).call_args_list
         assert len(result_calls) == 1
         call_kwargs = result_calls[0][1]
         assert call_kwargs["status"] == "requires_approval"
@@ -465,7 +447,7 @@ def test_pause_completes_workflow_step():
         assert result.media_buy_id == "mb_pause"
 
         # BUG: Workflow step must be marked 'completed' after successful pause
-        result_calls = env.mock["ctx_mgr"].return_value.audit_workflow_step_result.call_args_list
+        result_calls = _workflow_results(env).call_args_list
         assert len(result_calls) >= 1, (
             "audit_workflow_step_result never called — workflow step left in 'in_progress' state. "
             "The pause early-return path must complete the workflow step."
@@ -562,7 +544,7 @@ def test_manual_approval_stores_raw_request():
         # The workflow step's response_data must contain enough information
         # to execute the update after approval. At minimum, the request data
         # should be stored (similar to create_media_buy's raw_request pattern).
-        result_calls = env.mock["ctx_mgr"].return_value.audit_workflow_step_result.call_args_list
+        result_calls = _workflow_results(env).call_args_list
         assert len(result_calls) >= 1
         call_kwargs = result_calls[-1][1]
 
@@ -771,7 +753,7 @@ class TestUC003MainObligations:
             result = _update_media_buy_impl(req=req, identity=identity)
 
             assert isinstance(result, UpdateMediaBuySuccess)
-            result_calls = env.mock["ctx_mgr"].return_value.audit_workflow_step_result.call_args_list
+            result_calls = _workflow_results(env).call_args_list
             assert len(result_calls) >= 1
             assert result_calls[-1][1].get("status", "completed") == "completed"
 
@@ -803,7 +785,7 @@ class TestUC003PauseResume:
             result = _update_media_buy_impl(req=req, identity=identity)
 
             assert isinstance(result, UpdateMediaBuySubmitted)
-            result_calls = env.mock["ctx_mgr"].return_value.audit_workflow_step_result.call_args_list
+            result_calls = _workflow_results(env).call_args_list
             assert len(result_calls) >= 1
             assert result_calls[0][1]["status"] == "requires_approval"
 
@@ -1706,40 +1688,14 @@ class TestUC003ManualApproval:
 
             assert isinstance(result, UpdateMediaBuySubmitted)
             # Verify workflow step created with requires_approval (enables rejection)
-            result_calls = env.mock["ctx_mgr"].return_value.audit_workflow_step_result.call_args_list
+            result_calls = _workflow_results(env).call_args_list
             assert result_calls[0][1]["status"] == "requires_approval"
             # Verify the originating request is stored (needed for rejection notification);
             # audit_workflow_step_result serializes request_obj under response_data["request_data"].
             assert result_calls[0][1].get("request_obj") is not None
 
-    def test_buyer_can_poll_task_status(self):
-        """Workflow step ID returned so buyer can poll status.
-
-        Covers: UC-003-ALT-MANUAL-APPROVAL-REQUIRED-05
-        """
-        with MediaBuyUpdateEnv(principal_id="principal_test", tenant_id="tenant_test") as env:
-            env.mock["adapter"].return_value.manual_approval_required = True
-            env.mock["adapter"].return_value.manual_approval_operations = ["update_media_buy"]
-
-            identity = env.identity
-            req = UpdateMediaBuyRequest(
-                account={"account_id": "acct_test"}, idempotency_key="test-idem-key-0001", media_buy_id="mb_poll"
-            )
-            result = _update_media_buy_impl(req=req, identity=identity)
-
-            assert isinstance(result, UpdateMediaBuySubmitted)
-            # The buyer polls status via the returned task_id (the workflow step).
-            assert result.task_id == "step_001"
-            # The workflow step was created (step_id="step_001")
-            # and the response allows the buyer to track the status
-            env.mock["ctx_mgr"].return_value.create_workflow_step.assert_called_once_with(
-                context_id="ctx_001",
-                step_type="tool_call",
-                owner="principal",
-                status="in_progress",
-                tool_name="update_media_buy",
-                request_data=req,
-            )
+    # Actual returned-handle polling and persisted update request terms are
+    # graded by the real submitted-update BDD scenario on every transport.
 
 
 # ---------------------------------------------------------------------------
@@ -2495,9 +2451,7 @@ class TestUC003ExtO:
             env.mock["adapter"].return_value.manual_approval_operations = ["update_media_buy"]
 
             # Workflow step result persistence fails
-            env.mock["ctx_mgr"].return_value.audit_workflow_step_result.side_effect = Exception(
-                "Database error: workflow step creation failed"
-            )
+            _workflow_results(env).side_effect = Exception("Database error: workflow step creation failed")
 
             identity = env.identity
             req = UpdateMediaBuyRequest(

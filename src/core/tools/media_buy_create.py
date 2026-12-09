@@ -15,13 +15,14 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, cast
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 if TYPE_CHECKING:
-    from src.core.database.models import CreativeAssignment
+    from src.core.database.models import CreativeAssignment, MediaBuy
     from src.core.database.models import MediaPackage as DBMediaPackage
     from src.core.database.repositories.media_buy import MediaBuyRepository
     from src.core.database.repositories.uow import MediaBuyUoW as _MediaBuyUoWType
@@ -148,7 +149,7 @@ from src.core.schemas import (
     Product,
     Targeting,
 )
-from src.core.tools._media_buy_status import seller_valid_actions
+from src.core.tools._media_buy_status import resolve_canonical_status, seller_valid_actions
 from src.core.tools._media_buy_transitions import resolve_flight_window_status
 from src.core.tools.creatives._assignments import assignments_by_package
 from src.core.tools.financial_validation import (
@@ -906,6 +907,103 @@ def _media_buy_not_found(media_buy_id: str) -> AdCPMediaBuyNotFoundError:
     return AdCPMediaBuyNotFoundError(details=EntityRefDetails(media_buy_id=media_buy_id))
 
 
+def _approval_package_order(
+    rows: list["DBMediaPackage"], raw_request: Mapping[str, Any], media_buy_id: str
+) -> list["DBMediaPackage"]:
+    """Replay the accepted request order, including older requests without seller package IDs."""
+    raw_packages = raw_request.get("packages")
+    if len(rows) == 1 and not raw_packages:
+        return rows
+    if not isinstance(raw_packages, list) or len(raw_packages) != len(rows):
+        raise _stored_error("packages", media_buy_id=media_buy_id)
+
+    remaining = {row.package_id: row for row in rows}
+    ordered = []
+    for package in raw_packages:
+        if not isinstance(package, dict):
+            raise _stored_error("packages", media_buy_id=media_buy_id)
+        package_id = package.get("package_id")
+        if package_id is None:
+            # Historical requests identify packages by the buyer's product. An
+            # ambiguous match cannot establish which terms belong on which line.
+            matches = [
+                row.package_id
+                for row in remaining.values()
+                if package.get("product_id") and row.package_config.get("product_id") == package["product_id"]
+            ]
+            if len(matches) != 1:
+                raise _stored_error("packages", media_buy_id=media_buy_id)
+            package_id = matches[0]
+        if not isinstance(package_id, str) or package_id not in remaining:
+            raise _stored_error("packages", media_buy_id=media_buy_id)
+        ordered.append(remaining.pop(package_id))
+    return ordered
+
+
+def _approved_creation_response(
+    uow: "_MediaBuyUoWType", buy: "MediaBuy", *, sandbox: bool | None
+) -> CreateMediaBuySuccess:
+    """The committed approval artifact, from stored request/package/assignment facts.
+
+    No live product substitutes for a booked snapshot. The receiving Package model
+    ignores storage-only keys; its budget comes from the seller's recorded column.
+    """
+    assert uow.media_buys is not None
+    assert uow.assignments is not None
+    raw_request = buy.raw_request or {}
+    rows = _approval_package_order(uow.media_buys.get_packages(buy.media_buy_id), raw_request, buy.media_buy_id)
+    requested = raw_request.get("packages") or []
+    assigned = assignments_by_package(uow.assignments.get_by_media_buy(buy.media_buy_id))
+    packages = []
+    for index, package in enumerate(rows):
+        archived = requested[index] if requested else {}
+        packages.append(
+            Package.model_validate(
+                {
+                    **archived,
+                    **(package.package_config or {}),
+                    "package_id": package.package_id,
+                    "budget": package.budget,
+                    "creative_assignments": assigned.get(package.package_id),
+                }
+            )
+        )
+    wire_status = resolve_canonical_status(buy, datetime.now(UTC).date())
+    return CreateMediaBuySuccess.sync_success(
+        media_buy_id=buy.media_buy_id,
+        packages=packages,
+        confirmed_at=buy.confirmed_at,
+        revision=buy.revision,
+        media_buy_status=wire_status,
+        valid_actions=seller_valid_actions(wire_status),
+        creative_deadline=buy.creative_deadline,
+        name=buy.name,
+        sandbox=sandbox,
+    )
+
+
+def _complete_approved_creation(
+    uow: "_MediaBuyUoWType", buy: "MediaBuy", identity: ResolvedIdentity, *, account_id: str
+) -> None:
+    """Persist one later task completion with the buy, then release its notification."""
+    from src.core.database.repositories.uow import WorkflowUoW
+
+    assert uow.media_buys is not None
+    workflows = uow.join(WorkflowUoW).workflows
+    assert workflows is not None
+    creation = workflows.creation_step_for_buy(buy.media_buy_id, principal_id=buy.principal_id, account_id=account_id)
+    if creation is None:
+        # Historical/imported buys may have no originating buyer task. No task
+        # identifier or callback is invented for them.
+        return
+    artifact = _approved_creation_response(uow, buy, sandbox=identity.sandbox_echo)
+    workflows.record_result(creation.step_id, artifact)
+    uow.media_buys.after_commit(
+        partial(get_context_manager().notify_workflow_step, creation.step_id, tenant_id=buy.tenant_id),
+        label="notify completed media buy creation",
+    )
+
+
 def execute_approved_media_buy(
     media_buy_id: str,
     tenant_id: str,
@@ -1557,6 +1655,7 @@ def execute_approved_media_buy(
                 creative_deadline=creative_deadline,
             )
             assert written is not None, f"media buy {media_buy_id!r} vanished mid-write"
+            _complete_approved_creation(uow3, written, identity, account_id=buy_account_id)
             logger.info(log_safe(f"[APPROVAL] Media buy {media_buy_id} -> {resolved}"))
             return ApprovalResult(
                 outcome=ApprovalOutcome.EXECUTED,
@@ -2228,7 +2327,7 @@ def _raise_degraded_replay_outcome(
     )
 
 
-def _submitted_approval_result(step, req: CreateMediaBuyRequest, adapter) -> CreateMediaBuyResult:
+def _submitted_approval_result(step, req: CreateMediaBuyRequest, adapter, *, tenant_id: str) -> CreateMediaBuyResult:
     """The submitted task envelope for a create that awaits human approval.
 
     Spec 3.1.1 create-media-buy-response.json: a buy awaiting a human decision is
@@ -2238,13 +2337,15 @@ def _submitted_approval_result(step, req: CreateMediaBuyRequest, adapter) -> Cre
     mirrors the update-path fix b8b7e751b). Single construction site shared by the
     manual-approval and config-approval branches (DRY, PR #1567 round-3).
     """
-    return CreateMediaBuySubmitted(
+    response = CreateMediaBuySubmitted(
         task_id=step.step_id,  # Client tracks approval via this ID
         errors=property_list_unsupported_advisories(req.packages, adapter),
         message=f"Media buy submitted for approval (task {step.step_id}).",
         # No explicit status: the branch's own field is a const "submitted" in the pin, and
         # stating it again here is a second place for it to be wrong.
     )
+    get_context_manager().record_initial_workflow_response(step.step_id, response, tenant_id=tenant_id)
+    return response
 
 
 # The media_buys dup-booking backstop: a unique index over the idempotency scope
@@ -2401,6 +2502,7 @@ async def _create_media_buy_impl(
         tool_name="create_media_buy",
         request_data=req,
         request_metadata=workflow_metadata,
+        resolved_account_id=identity.account.account_id,
     )
 
     # Register push notification config if provided (MCP/A2A protocol support).
@@ -3338,7 +3440,7 @@ async def _create_media_buy_impl(
             # Submitted task envelope: media_buy_status/packages land on
             # the task's completion artifact, not this response — main's media_buy_status
             # addition to the old Success envelope is subsumed by the Submitted variant.
-            return _submitted_approval_result(step, req, adapter)
+            return _submitted_approval_result(step, req, adapter, tenant_id=tenant.tenant_id)
 
         # Get products for the media buy to check product-level auto-creation settings
         # Lazy: tests patch src.core.tools.products.get_product_catalog; the call-time import binds the patched object.
@@ -3460,7 +3562,7 @@ async def _create_media_buy_impl(
 
             # Submitted task envelope — see note on the manual-approval
             # branch above; main's media_buy_status addition is likewise subsumed.
-            return _submitted_approval_result(step, req, adapter)
+            return _submitted_approval_result(step, req, adapter, tenant_id=tenant.tenant_id)
 
         # Continue with synchronized media buy creation
 
