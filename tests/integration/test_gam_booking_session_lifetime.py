@@ -16,6 +16,7 @@ from src.core.database.models import MediaBuy, SyncJob, WorkflowStep
 from src.core.database.repositories.uow import MediaBuyUoW, SyncJobUoW, WorkflowUoW
 from src.core.format_resolver import get_format
 from src.core.helpers.adapter_helpers import get_adapter
+from src.core.operator_errors import GAMNotConnected
 from src.core.security.outbound_http import CounterpartyUrl
 from src.core.tenant_context import TenantContext
 from src.core.tools._adapter_booking import record_adapter_booking_requirements
@@ -384,6 +385,6 @@ def test_two_tenants_can_record_same_order_in_same_second(integration_db, monkey
             # This existing service failure path terminates real workers without
             # requiring a vendor dial; the job creation/release is the subject.
             assert job.status == "failed"
-            assert job.error_message == "GAM not configured for tenant"
+            assert job.error_message == GAMNotConnected.MESSAGE
         assert len(set(ids)) == 2
         assert {job.sync_id for job in env.query(SyncJob)} == set(ids)

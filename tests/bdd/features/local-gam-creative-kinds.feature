@@ -25,7 +25,7 @@
 #   or field is not supported by this seller".
 # Ungraded by the storyboard runner: what a seller sends its ad server is seller-internal.
 #
-# GAM facts are Ad Manager API v202602 (googleads 49.0.0 calls it by default):
+# GAM facts are Ad Manager API v202608 (googleads 51.0.0 calls it by default):
 # ThirdPartyCreative.snippet; ImageRedirectCreative.imageUrl and destinationUrl; Html5Creative
 # requires html5Asset, whose assetByteArray "must be a zip bundle" and fileName "must have a zip
 # extension"; LineItemCreativeAssociation.sizes "Overrides the value set for Creative.size".
@@ -250,7 +250,7 @@ Feature: A Google Ad Manager seller creates each creative as the GAM creative it
     And Google Ad Manager received no order and no line item
     And Google Ad Manager created no creative
 
-  # A native creative is a GAM native style over a creative template (PR #2445); this seller
+  # A native creative is a GAM native style over a creative template (#2446); this seller
   # does not create one, and says so before GAM is written to.
   @T-UC-002-local-gam-creative-native-refused @extension
   Scenario: A native_in_feed creative is refused as unsupported, and nothing is created in GAM

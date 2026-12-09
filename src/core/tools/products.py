@@ -13,7 +13,7 @@ from typing import Any, cast
 from adcp.types import BuyingMode, PropertyListReference
 from adcp.types.legacy import LegacyProduct as LibraryProduct
 
-# The FIXME(#1388) import of FormatReferenceStructuredObject that stood here is gone with
+# The #1388-FIXME import of FormatReferenceStructuredObject that stood here is gone with
 # its only use: standard_formats_only's isinstance(str | dict | FormatId) chain, which was
 # guarding against shapes a converted product cannot hold. One fewer library type imported
 # past its local subclass, which is what that FIXME asked for.

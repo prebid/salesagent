@@ -207,7 +207,7 @@ def stub_gam_client(
       network's is: a caller that edits it changes nothing the network holds.
     * ``LineItemService.updateLineItems`` replaces each sent line item's fields on the one it holds by ``id``
       (an id it does not hold raises ``gam_fault``), except ``status``:
-      ``LineItemSummary.status`` is "readonly" (Ad Manager API v202602).
+      ``LineItemSummary.status`` is "readonly" (Ad Manager API v202608).
     * ``OrderService.performOrderAction`` answers ``numChanges: 1``, so the adapter's
       in-request approval takes its success branch (``approve_order``). An approval action
       (``ApproveOrders``, ``ApproveAndOverbookOrders``) sets ``status`` APPROVED on the order it
@@ -226,8 +226,8 @@ def stub_gam_client(
       ``client.created_objects``, by the ``id`` GAM requires on an update, and answers it. An id
       the network does not hold raises ``gam_fault``. Given a reason in
       ``client.creative_update_fault`` it refuses instead, with ``gam_fault``. Each update stamps
-      the creative's ``lastModifiedDateTime`` (``Creative.lastModifiedDateTime``, "assigned by
-      Google and is readonly"), one second later than the update before it, so two updates
+      the creative's ``lastModifiedDateTime`` (``Creative.lastModifiedDateTime``), one second
+      later than the update before it, so two updates
       never read back the same stamp. Ceiling: nobody has tried this call against real GAM; the
       stand-in does not model which fields GAM lets an update change (``Creative.size`` is
       read-only after creation), and it stamps no creative at creation.
