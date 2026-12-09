@@ -116,7 +116,6 @@ pytest_plugins = [
     "tests.bdd.steps.domain.uc_get_products_publisher_domain",
     "tests.bdd.steps.domain.uc001_discovery",
     "tests.bdd.steps.domain.uc_get_products_format_options",
-    "tests.bdd.steps.domain.uc001_relevance",
     "tests.bdd.steps.domain.uc_get_products_format_id_filter",
     "tests.bdd.steps.domain.uc_get_products_canonical_format_filters",
     "tests.bdd.steps.domain.uc_format_satisfaction",

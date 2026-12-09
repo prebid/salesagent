@@ -1099,24 +1099,24 @@ Feature: BR-UC-001 Discover Available Inventory
     Given the Buyer is authenticated with a valid principal_id
     And ranking is configured with the seller's AI in ai_config
     And a product has relevance_score <score>
-    When the Buyer Agent sends a get_products request <request>
+    When the Buyer Agent sends a get_products request in <buying_mode> buying mode
     Then the discovery result should be <outcome>
     # LOCAL CORRECTION (mirror upstream in adcp-req): each row declares the score the
-    # seller's AI gives the Background's product and whether the request carries a brief,
-    # and grades the products[] the buyer receives.
+    # seller's AI gives the Background's product and the request's buying_mode (only brief mode
+    # sends a brief), and grades the products[] the buyer receives.
     # ----------------------------------------------------------
     # pricing_option_xor partitions
     # ----------------------------------------------------------
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Valid partitions
-      | partition              | score | request                   | outcome                |
-      | above_threshold        | 0.15  | with a brief              | products prod_a_banner |
-      | ranking_not_applied    | 0.05  | in wholesale buying mode  | products prod_a_banner |
+      | partition              | score | buying_mode | outcome                |
+      | above_threshold        | 0.15  | brief       | products prod_a_banner |
+      | ranking_not_applied    | 0.05  | wholesale   | products prod_a_banner |
 
     Examples: Invalid partitions
-      | partition              | score | request                   | outcome                |
-      | below_threshold        | 0.05  | with a brief              | no products            |
+      | partition              | score | buying_mode | outcome                |
+      | below_threshold        | 0.05  | brief       | no products            |
 
   @T-UC-001-partition-pricing-xor @partition @pricing_option_xor @analysis-2026-03-09 @schema-v3.1
   Scenario Outline: pricing_option_xor partition validation - <partition>
@@ -1455,7 +1455,7 @@ Feature: BR-UC-001 Discover Available Inventory
     Given the Buyer is authenticated with a valid principal_id
     And ranking is configured with the seller's AI in ai_config
     And a product has relevance_score <score>
-    When the Buyer Agent sends a get_products request <request>
+    When the Buyer Agent sends a get_products request in <buying_mode> buying mode
     Then the discovery result should be <outcome>
     # LOCAL CORRECTION (mirror upstream in adcp-req): as in the partition outline. 0.1 is
     # included and anything below it is not.
@@ -1465,11 +1465,11 @@ Feature: BR-UC-001 Discover Available Inventory
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Boundary values
-      | boundary_point                               | score | request                  | outcome                |
-      | score = 0.1 (threshold, included)            | 0.1   | with a brief             | products prod_a_banner |
-      | score = 0.09 (just below threshold)          | 0.09  | with a brief             | no products            |
-      | score = 0.0 (minimum)                        | 0.0   | with a brief             | no products            |
-      | ranking not applied (no brief)               | 0.0   | in wholesale buying mode | products prod_a_banner |
+      | boundary_point                               | score | buying_mode | outcome                |
+      | score = 0.1 (threshold, included)            | 0.1   | brief       | products prod_a_banner |
+      | score = 0.09 (just below threshold)          | 0.09  | brief       | no products            |
+      | score = 0.0 (minimum)                        | 0.0   | brief       | no products            |
+      | ranking not applied (no brief)               | 0.0   | wholesale   | products prod_a_banner |
 
   @T-UC-001-boundary-pricing-xor @boundary @pricing_option_xor @analysis-2026-03-09 @schema-v3.1
   Scenario Outline: pricing_option_xor boundary validation - <boundary_point>

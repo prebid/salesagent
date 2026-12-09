@@ -1,7 +1,7 @@
 """BDD binding for UC-001 BR-RULE-005: the relevance threshold (#2822).
 
 Binds inv-005-3 and the relevance_score partition and boundary outlines. Steps:
-``tests/bdd/steps/domain/uc001_relevance.py`` plus the shared UC-001 ranking steps. The
+the shared UC-001 ranking steps in ``tests/bdd/steps/domain/uc001_discovery.py``. The
 threshold is implementation-only at the pinned 3.2.7; no storyboard grades it.
 """
 
