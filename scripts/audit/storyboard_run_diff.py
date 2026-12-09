@@ -110,9 +110,16 @@ def _kind(scenario: dict[str, Any], step: dict[str, Any]) -> tuple[str, str | No
     return (PASSED if step.get("passed") else FAILED), None
 
 
+def _load(record: Path) -> dict[str, Any]:
+    return json.loads(record.read_text(encoding="utf-8"))
+
+
 def steps(record: Path) -> list[StepRecord]:
     """Every step in *record*, in the record's order, one :class:`StepRecord` each."""
-    data = json.loads(record.read_text(encoding="utf-8"))
+    return _steps_of(_load(record))
+
+
+def _steps_of(data: dict[str, Any]) -> list[StepRecord]:
     out: list[StepRecord] = []
     for track in data.get("tracks") or []:
         track_id = str(track.get("track"))
@@ -148,7 +155,7 @@ def steps(record: Path) -> list[StepRecord]:
     return out
 
 
-def _walk(record: Path) -> tuple[dict[str, bool], dict[str, StepRecord]]:
+def _walk(data: dict[str, Any]) -> tuple[dict[str, bool], dict[str, StepRecord]]:
     """One pass over *record*: the graded-pass map, and EVERY step's disposition.
 
     Two maps rather than one because the first provokes a question it cannot answer. The
@@ -173,7 +180,7 @@ def _walk(record: Path) -> tuple[dict[str, bool], dict[str, StepRecord]]:
     """
     graded: dict[str, bool] = {}
     disposition: dict[str, StepRecord] = {}
-    for step in steps(record):
+    for step in _steps_of(data):
         if step.kind not in (PASSED, FAILED):
             disposition.setdefault(step.key, step)
             continue
@@ -209,7 +216,7 @@ def _steps(record: Path) -> dict[str, bool]:
     The walk itself is :func:`_walk`, shared with the disposition map so the two cannot
     disagree about which steps are graded.
     """
-    return _walk(record)[0]
+    return _walk(_load(record))[0]
 
 
 def dispositions(record: Path) -> list[StepRecord]:
@@ -218,7 +225,32 @@ def dispositions(record: Path) -> list[StepRecord]:
     For readers outside this module (the published storyboard scoreboard groups them by
     track and storyboard). Same walk, so a step this tool calls skipped is skipped there too.
     """
-    return list(_walk(record)[1].values())
+    return read(record)[0]
+
+
+def _bundle_verdicts(data: dict[str, Any]) -> dict[str, str]:
+    """storyboard_id -> the runner's ``bundle_results`` status, for one-storyboard bundles.
+
+    ``bundle_results`` is the runner's per-file verdict. A bundle that holds several
+    storyboards (a protocol index) has one status for all of them, so it says nothing
+    about any one storyboard and is left out.
+    """
+    return {
+        ledger.join_id(None, str(bundle["storyboard_ids"][0])): str(bundle.get("status"))
+        for bundle in data.get("bundle_results") or []
+        if len(bundle.get("storyboard_ids") or []) == 1
+    }
+
+
+def read(record: Path) -> tuple[list[StepRecord], dict[str, str]]:
+    """One parse of *record*: :func:`dispositions` and the one-storyboard bundle verdicts.
+
+    The verdicts are for a storyboard the runner ran but whose steps the record does
+    not carry. At 3.2.7 ``security_baseline`` is one: its ``security`` track is not in
+    ``tracks[]``, while ``bundle_results`` reports it ``passing``.
+    """
+    data = _load(record)
+    return list(_walk(data)[1].values()), _bundle_verdicts(data)
 
 
 def runner_score(record: Path) -> dict[str, Any]:
@@ -301,8 +333,8 @@ def main() -> int:
         if base_rec is None or head_rec is None:
             missing.append(f"{protocol} (base={base_rec is not None} head={head_rec is not None})")
             continue
-        base_graded, _ = _walk(base_rec)
-        head_graded, head_steps = _walk(head_rec)
+        base_graded, _ = _walk(_load(base_rec))
+        head_graded, head_steps = _walk(_load(head_rec))
         comparison = _compare(base_graded, head_graded, {k: r.disposition for k, r in head_steps.items()})
         comparison["base_score"] = runner_score(base_rec)
         comparison["head_score"] = runner_score(head_rec)

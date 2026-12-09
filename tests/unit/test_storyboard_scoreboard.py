@@ -111,7 +111,18 @@ def _record() -> dict[str, Any]:
                     },
                 ],
             },
-        ]
+        ],
+        # The runner's per-file verdicts. security_baseline ran (passing), but its track
+        # is not in tracks[]; a bundle of several storyboards says nothing about one.
+        "bundle_results": [
+            {"kind": "universal", "id": "security", "storyboard_ids": ["security_baseline"], "status": "passing"},
+            {
+                "kind": "protocol",
+                "id": "index",
+                "storyboard_ids": ["indexed_member", "media_buy_seller"],
+                "status": "passing",
+            },
+        ],
     }
 
 
@@ -144,13 +155,16 @@ LIVE = storyboard_coverage_map.COVERAGE_LIVE
 
 ROADMAP = {
     "pinned_version": "3.2.7",
-    "totals": {"on_path": 7, "failing": 1},
+    "totals": {"on_path": 11, "failing": 1},
     "rows": [
         _row("universal/untracked.yaml"),
         _row("universal/tracked.yaml", issues=[1512]),
         _row("universal/claimed.yaml", coverage=storyboard_coverage_map.COVERAGE_CLAIMED),
         _row("universal/unmeasured.yaml", coverage=storyboard_coverage_map.COVERAGE_NOT_MEASURED),
         _row("universal/controller.yaml", controller=True, failures=["force"]),
+        # Run, by the runner's bundle verdict only; and one covered by a multi-storyboard bundle.
+        _row("universal/security.yaml", storyboard_id="security_baseline", coverage=LIVE),
+        _row("universal/indexed.yaml", storyboard_id="indexed_member", coverage=LIVE),
         # Ledgered and gradable, but the run only recorded its requirement_unmet skip marker.
         _row("universal/webhook-emission.yaml", coverage=LIVE, failures=["emit"]),
         # Ledgered, passes in the run.
@@ -303,6 +317,19 @@ def test_status_comes_from_the_run_and_the_ledger_is_published_beside_it(repo: P
         None,
     )
     assert items["universal/untracked.yaml"]["run_failed"] is None  # not run
+    graded = items["media-buy/invalid-transitions.yaml"]
+    assert graded["measured_by"] == "steps"
+    # No step in the record, but the runner's one-storyboard bundle says passing.
+    security = items["universal/security.yaml"]
+    assert (security["status"], security["measured_by"], security["run_failed"], security["ledger_disagrees"]) == (
+        storyboard_roadmap.STATUS_NO_FAILURES,
+        "bundle",
+        None,
+        False,
+    )
+    # A bundle of several storyboards is not a verdict on any one of them.
+    indexed = items["universal/indexed.yaml"]
+    assert (indexed["status"], indexed["measured_by"]) == (board_mod.STATUS_NOT_RUN, None)
     # A skip marker is not a graded step: not run, no count, nothing to disagree with.
     webhook = items["universal/webhook-emission.yaml"]
     assert (webhook["status"], webhook["run_failed"], webhook["ledger_disagrees"]) == (
@@ -316,6 +343,8 @@ def test_status_comes_from_the_run_and_the_ledger_is_published_beside_it(repo: P
     ]
     # The roadmap's ledger count is kept, under its own name; "failing" is this run's.
     assert (board["roadmap"]["totals"]["failing"], board["roadmap"]["totals"]["ledgered_failing"]) == (1, 1)
+    # Counted from the storyboards' controller gate, whatever the run did with them.
+    assert board["roadmap"]["totals"]["ungradable"] == 1
 
 
 def test_build_next_orders_run_failures_then_each_gap_kind_and_drops_ungradable(repo: Path) -> None:
@@ -373,6 +402,7 @@ def test_cli_writes_json_and_markdown(repo: Path, tmp_path: Path) -> None:
     assert "| Core | — | 2 / 0 / 1 |" in markdown  # a2a left no record
     assert "`media-buy/invalid-transitions.yaml` (failing, 3 checks) — #1900" in markdown
     assert "disagree on whether these fail" in markdown
+    assert f"1 of {len(ROADMAP['rows'])} on-path storyboards need `comply_test_controller`" in markdown
 
 
 def test_cli_joins_the_runs_bdd_liveness(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

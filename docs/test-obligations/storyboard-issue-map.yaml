@@ -452,9 +452,6 @@ storyboards:
   protocols/media-buy/scenarios/total_budget_redistribution.yaml:
     coverage: none
     note: On-path since the 3.2.1 pin; not yet triaged against a measured run.
-  universal/governance.yaml:
-    coverage: none
-    note: On-path since the 3.2.1 pin; not yet triaged against a measured run.
   universal/reliable-reporting-managed-delivery.yaml:
     coverage: none
     note: On-path since the 3.2.1 pin; not yet triaged against a measured run.

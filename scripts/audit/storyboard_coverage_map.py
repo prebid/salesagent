@@ -126,6 +126,7 @@ def classify(
     """
     return classify_gates(
         rel,
+        has_phases=bool(storyboard_spec.phases(text)),
         required_tools=storyboard_spec.required_tools(text),
         requires_capability=storyboard_spec.requires_capability(text),
         decl=decl,
@@ -136,6 +137,8 @@ def classify(
 
 def classify_gates(
     rel: str,
+    *,
+    has_phases: bool,
     required_tools: set[str],
     requires_capability: tuple[str, str, str] | None,
     decl: dict[str, set[str]],
@@ -164,6 +167,13 @@ def classify_gates(
     storyboard"), not an exhaustive list of what applies — treating it as one
     wrongly excludes scenarios that are graded on their own applicability.
     """
+    # A file with no phases is an index or placeholder, not a storyboard the runner
+    # executes (at 3.2.7: universal/governance.yaml, "Non-executable index", which no
+    # run lists in bundle_results; specialisms/sponsored-intelligence/index.yaml,
+    # `phases: []`). Grading us on it would publish a gap nothing can close.
+    if not has_phases:
+        return "OFF-PATH", "declares no phases — a non-executable index, not a graded storyboard"
+
     # Reachability first: if every index that pulls this scenario in is behind a
     # gate we fail, the scenario is unreachable regardless of its own directory.
     owners = (required_by or {}).get(storyboard_spec.storyboard_key(rel), [])
@@ -261,6 +271,7 @@ def statuses_from_vendored_index(repo: Path, index: dict[str, Any]) -> dict[str,
         capability = entry.get("requires_capability")
         status, _ = classify_gates(
             rel,
+            has_phases=bool(entry.get("phases")),
             required_tools=set(entry.get("required_tools", [])),
             requires_capability=_index_capability(capability),
             decl=declared,

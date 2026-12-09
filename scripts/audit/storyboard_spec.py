@@ -361,6 +361,31 @@ def skip_reasons(dist: Path) -> dict[str, str]:
     }
 
 
+#: The storyboard-level ``requires:`` runtime gates, block list or flow list.
+_REQUIRES_BLOCK_RE = re.compile(r"^requires:[ \t]*(?P<inline>\[.*\])?[ \t]*\n(?P<body>(?:(?:[ \t]+.*)?\n)*)", re.M)
+
+
+def runtime_requires(text: str) -> set[str]:
+    """The storyboard-level ``requires:`` gates (``controller``, ``multi_agent``, ...), or empty.
+
+    A load-time precondition: per the pinned runner-output contract, a runner that
+    cannot meet one skips the whole storyboard as ``requirement_unmet``. This is the
+    gate that decides whether ``comply_test_controller`` is required; ``required_tools``
+    is an any-of list, so the tool appearing there does not make it required.
+    """
+    match = _REQUIRES_BLOCK_RE.search(text)
+    if not match:
+        return set()
+    fragment = match.group("inline") or textwrap.dedent(match.group("body"))
+    try:
+        gates = yaml.safe_load(fragment)
+    except yaml.YAMLError as exc:  # a malformed gate must not read as "no gate"
+        raise StoryboardAuditError(f"requires block is not parseable YAML: {exc}") from exc
+    if not isinstance(gates, list):
+        raise StoryboardAuditError(f"requires must be a list, got {gates!r}")
+    return {str(g) for g in gates}
+
+
 def required_tools(text: str) -> set[str]:
     """The ``required_tools:`` any-of list from a storyboard's raw text, or empty."""
     block = _TOOLS_BLOCK_RE.search(text)

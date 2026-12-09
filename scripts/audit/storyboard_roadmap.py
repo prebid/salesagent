@@ -40,12 +40,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from scripts.audit import ledger, storyboard_coverage_map, storyboard_spec  # noqa: E402
 
-COMPLY_TEST_CONTROLLER = "comply_test_controller"
+#: The ``requires:`` value that makes a storyboard need ``comply_test_controller``.
+CONTROLLER_GATE = "controller"
 
 # The EDITORIAL half of the comply_test_controller triage, and only that half.
 #
 # WHETHER a storyboard is ungradable is not stored here -- it is derived from
-# the storyboard's own `required_tools` (see `build_row_status_fields`). This
+# the storyboard's own `requires:` gate (see `build_row_status_fields`). This
 # table once doubled as that membership test, and measured against the 3.1.1
 # pin it was a strict SUBSET of the storyboards declaring the tool: 20 typed in
 # against 29 declaring it, so 9 -- 4 of them on-path -- rendered as "no ledger
@@ -126,10 +127,14 @@ def check_issue_map_complete(repo: Path, on_path: list[str]) -> list[str]:
 def build_row_status_fields(stem: str, text: str) -> dict[str, Any]:
     """The two status-bearing fields for one storyboard: ungradability + its kind.
 
-    `requires_controller` is DERIVED from the storyboard's own `required_tools`
-    — never from membership in the editorial table above, which is a strict
-    subset of the storyboards the tree gates and so silently misses whatever
-    nobody typed in. Deriving also handles the off-path ones for free, so they
+    `requires_controller` is DERIVED from the storyboard's own storyboard-level
+    `requires:` gate (`controller`) — never from membership in the editorial table
+    above, which silently misses whatever nobody typed in, and never from
+    `required_tools`, which is an any-of list: a storyboard can list
+    `comply_test_controller` there and still run without it (measured at 3.2.7:
+    `account_change_feed` lists it and is gated on capabilities instead). A runner
+    that cannot meet `requires: [controller]` skips the whole storyboard as
+    `requirement_unmet`. Deriving also handles the off-path ones for free, so they
     stay correct if the coverage gate ever brings them on-path.
 
     `divergence` is the editorial kind: the triaged label where one exists,
@@ -137,7 +142,7 @@ def build_row_status_fields(stem: str, text: str) -> dict[str, Any]:
     answer — ungradable, kind unknown — rather than a blank cell sitting next
     to a Status that says otherwise), and None where the tool is irrelevant.
     """
-    requires_controller = COMPLY_TEST_CONTROLLER in storyboard_spec.required_tools(text)
+    requires_controller = CONTROLLER_GATE in storyboard_spec.runtime_requires(text)
     label = _COMPLY_TEST_CONTROLLER_DIVERGENCE.get(stem)
     return {
         "requires_controller": requires_controller,
