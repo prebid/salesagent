@@ -93,6 +93,7 @@ def create_account(tenant_id):
     # is not.
     try:
         with AccountUoW(tenant_id) as uow:
+            assert uow.accounts is not None
             new_account = AccountRepository.build_row(
                 tenant_id=tenant_id,
                 account_id=AccountRepository.mint_account_id(),
@@ -157,6 +158,7 @@ def _account_not_found(tenant_id):
 def edit_account_form(tenant_id, account_id):
     """Show the edit account form."""
     with AccountUoW(tenant_id) as uow:
+        assert uow.accounts is not None
         account = uow.accounts.get_by_id(account_id)
         if account is None:
             return _account_not_found(tenant_id)
@@ -177,6 +179,7 @@ def edit_account_form(tenant_id, account_id):
 def edit_account(tenant_id, account_id):
     """Update an account's mutable fields."""
     with AccountUoW(tenant_id) as uow:
+        assert uow.accounts is not None
         if uow.accounts.get_by_id(account_id) is None:
             return _account_not_found(tenant_id)
 
