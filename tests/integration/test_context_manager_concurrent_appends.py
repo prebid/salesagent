@@ -85,7 +85,13 @@ class TestConversationHistoryConcurrentAppend:
 
 class TestWorkflowStepCommentsConcurrentAppend:
     def test_rival_comment_survives_concurrent_append(self, seeded):
+        from concurrent.futures import ThreadPoolExecutor
+
+        from sqlalchemy import event
+        from sqlalchemy.orm import Session
+
         from src.core.context_manager import ContextManager
+        from src.core.database.models import WorkflowStep
 
         cm = ContextManager()
         ctx = cm.create_context(tenant_id=_TENANT_ID, principal_id=_PRINCIPAL_ID)
@@ -95,25 +101,39 @@ class TestWorkflowStepCommentsConcurrentAppend:
             owner="publisher",
             status="requires_approval",
         )
+        both_read = threading.Barrier(2)
+        participants: set[int] = set()
+        participants_lock = threading.Lock()
 
-        def rival_append() -> None:
-            _run_in_thread(
-                lambda: ContextManager().update_workflow_step(
-                    step.step_id, add_comment={"user": "rival", "comment": "rival comment"}
-                )
+        def synchronize_read(session: Session, value: object) -> None:
+            if not isinstance(value, WorkflowStep) or value.step_id != step.step_id:
+                return
+            if not threading.current_thread().name.startswith("workflow-comment-writer"):
+                return
+            worker = threading.get_ident()
+            with participants_lock:
+                if worker in participants:
+                    return
+                participants.add(worker)
+            both_read.wait(timeout=20)
+
+        def append(who: str) -> None:
+            ContextManager().update_workflow_step(
+                step.step_id, tenant_id=_TENANT_ID, add_comment={"user": who, "comment": f"{who} comment"}
             )
 
-        # trigger="execute" — see the conversation_history test for why the
-        # write instant moved with the fix; assertion unchanged from red.
-        with rival_fires_in_session_write_window(cm.session, rival_append, trigger="execute"):
-            cm.update_workflow_step(step.step_id, add_comment={"user": "main", "comment": "main comment"})
+        event.listen(Session, "loaded_as_persistent", synchronize_read)
+        try:
+            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="workflow-comment-writer") as pool:
+                main = pool.submit(append, "main")
+                rival = pool.submit(append, "rival")
+                main.result(timeout=30)
+                rival.result(timeout=30)
+        finally:
+            event.remove(Session, "loaded_as_persistent", synchronize_read)
 
+        assert len(participants) == 2, "Both independent transactions must read before either writes"
         session = seeded.get_session()
         session.expire_all()
-        from src.core.database.models import WorkflowStep
-
         comments = seeded.get_one(WorkflowStep, step_id=step.step_id).comments
-        texts = sorted(c["text"] for c in comments)
-        assert texts == ["main comment", "rival comment"], (
-            f"lost update: comments hold {texts!r} — the rival's append was erased by the whole-list write-back"
-        )
+        assert sorted(c["text"] for c in comments) == ["main comment", "rival comment"]

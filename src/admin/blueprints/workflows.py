@@ -156,6 +156,9 @@ def approve_workflow_step(tenant_id, workflow_id, step_id):
     # unit of its own: opened inside this one, it would run on this unit's session and close it.
     with WorkflowUoW(tenant_id) as uow:
         assert uow.workflows is not None
+        step = uow.workflows.require(uow.workflows.get_step_by_id, step_id)
+        if step.status == "completed":
+            return jsonify({"success": True}), 200
         uow.workflows.require(uow.workflows.update_status, step_id, status="approved")
 
         # Check if this is a media buy creation workflow step

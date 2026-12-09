@@ -1086,13 +1086,14 @@ def seed_error_test_tenant(
     (``ResolvedIdentity`` bound to the principal, carrying the tenant derived from its own
     row), and ``principal_id`` / ``access_token`` for callers that need them separately.
     """
-    from src.core.tenant_context import TenantContext
+    from src.core.resolved_identity import identity_of
     from tests.factories import (
         PricingOptionFactory,
         PrincipalFactory,
         ProductFactory,
         TenantFactory,
     )
+    from tests.factories.account import seed_default_account
     from tests.factories.principal import plaintext_token_for
 
     # Keyword arguments on the factory, not a dict. There was a ``tenant_dict`` here that got
@@ -1125,25 +1126,11 @@ def seed_error_test_tenant(
     add_required_setup_data(session, tenant_id)
     session.commit()
 
-    # No set_current_tenant. The ambient-tenant ContextVar and its setter were deleted with
-    # the file-based config loader (76c2a96fb) -- tests/smoke/test_smoke_basic.py records it --
-    # so this import raised at collection and took every test in this helper's one consumer
-    # with it. The identity built below CARRIES the tenant, which is what production reads.
+    # Resolve the fixture's real canonical account and grant, like the stored-row
+    # server-initiated callers. No fabricated identity can disagree with these rows.
+    account_id = seed_default_account(tenant_id, principal_id)
+    identity = identity_of(tenant_id, principal_id, account_id)
 
-    # make_identity takes the principal and the tenant and nothing else. It refuses
-    # unknown keywords by design rather than dropping them, so auth_token= and
-    # protocol= are removed here instead of being silently ignored: the credential is
-    # presented in a header the harness builds, and the transport is the harness's
-    # choice, so neither is a property of the resolved identity.
-    # The tenant context DERIVED from the row, through production's own constructor, so the
-    # identity cannot describe a tenant the database disagrees with. It used to be built by
-    # ``make_tenant(**tenant_dict)`` from the same dict that made the row -- a second
-    # construction with its own defaults for every field the dict omitted.
-    identity = PrincipalFactory.make_identity(
-        principal_id=principal_id,
-        tenant_id=tenant_id,
-        tenant=TenantContext.from_orm_model(tenant),
-    )
     return {
         "tenant": tenant,
         "principal": principal,

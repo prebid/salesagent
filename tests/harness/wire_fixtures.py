@@ -1,49 +1,32 @@
-"""The one fabricated ``TransportResult`` for tests that cannot dispatch.
+"""Captured-result factories for pure harness reader tests, never buyer-wire proof.
 
-Six test modules need the state a dispatch LEAVES BEHIND without performing one —
-either because the input is a client-side error no real dispatch can produce, or
-because the subject is what a reader/assertion does with a known envelope rather
-than how that envelope was obtained. Each hand-rolled the same construction, and
-each held its own row in ``FIXTURE_CONSTRUCTORS``
-(``tests/integration/test_harness_wire_response.py``). Seven structurally identical
-blocks differing by one parameter is the duplication CLAUDE.md's DRY invariant
-names, and collapsing them takes the escape-hatch allowlist from seven rows to two
-— an allowlist that genuinely shrinks, which is the only kind of allowlist change
-that rule permits.
+Success and error are distinct delivery outcomes. A success fixture declares the
+actual delivery seam's positive has_wire even when capture is missing, so a reader
+must reject a missing body rather than reconstruct it. An error fixture retains
+its actual error-envelope declaration. Neither factory serializes a payload.
 
-WHAT DOES *NOT* BELONG HERE, because it is a different operation rather than a
-variant of this one — ``test_harness_wire_response.py`` keeps its own row:
-
-* its four real sites are SUCCESS-path (``payload`` + ``wire_response``), grading
-  ``wire_field``/``wire_dict``. Not an error envelope at all.
-* its fifth is ``TransportResult(payload=None)`` inside ``pytest.raises(TypeError)``
-  — a site that exists TO NOT GO THROUGH ANYTHING. Routing it through a helper
-  would delete the test it is.
-* it IS the guard module for this contract. A guard that constructs through the
-  helper it guards is grading itself.
-
-``has_wire`` IS DERIVED, AND THAT IS THE POINT. Across all fifteen call sites the
-declaration was never independent of the envelope: every one is either
-(envelope captured, ``has_wire=True``) or (nothing captured, ``has_wire=False``).
-The two are one question — did wire bytes come back — so the fixture asks it once
-and cannot answer it inconsistently. That also keeps ABSENCE SAYABLE: the no-wire
-sites are not a separate shape to be excluded, they are the paired control for the
-wired ones, and a fixture that could only express the captured half would split a
-deliberate contrast across two mechanisms.
-
-A future site that genuinely needs an INCONSISTENT pair — ``has_wire=True`` with no
-envelope, to grade that a reader complains — must construct ``TransportResult``
-directly and take its own allowlist row with its own reason. That is the honest
-escape, and it is deliberately not a parameter here: adding one would let the
-inconsistent state be reached by accident, which is what the seam guard exists to
-prevent.
+The constructor-policy guard in test_harness_wire_response.py deliberately keeps
+its own constructions: routing that guard through the fabricator it inventories
+would grade itself. Other reader controls use these canonical fixture owners.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from pydantic import BaseModel
+
 from tests.harness.transport import TransportResult
+
+
+def wire_success_result(wire_response: dict[str, Any] | None, *, payload: BaseModel | None = None) -> TransportResult:
+    """A delivered success for pure reader checks, including a missing capture.
+
+    Generic outcome-union tools deliberately have no single parsed payload model.
+    The success delivery seam declares has_wire=True; a missing captured body is
+    the reader's detectable capture defect, never an invitation to serialize one.
+    """
+    return TransportResult(has_wire=True, payload=payload, wire_response=wire_response)
 
 
 def wire_error_result(

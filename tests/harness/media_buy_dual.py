@@ -240,15 +240,22 @@ class MediaBuyDualEnv(MediaBuyCreateEnv):
     # -- Concrete update transport implementations -----------------------------
 
     def _call_update_impl(self, **kwargs: Any) -> Any:
+        """Direct controller checks use a real resolved account, without inventing wire input.
+
+        Idempotency and original-document behavior belong to call_via. This
+        explicitly non-wire helper supplies only the resolved value an impl takes.
+        """
+        from src.core.resolved_identity import _resolve_identity
         from src.core.tools.media_buy_update import _update_media_buy_impl
 
         self._commit_factory_data()
-        identity = kwargs.pop("identity", self.identity)
+        credential = kwargs.pop("credential", self.credential())
+        if "identity" in kwargs:
+            raise ValueError("present a credential to the shared resolver instead of an identity override")
         req = kwargs.pop("req", None)
         if req is None:
-            from src.core.schemas import UpdateMediaBuyRequest as UMR
-
-            req = UMR(**kwargs)
+            req = UpdateMediaBuyRequest(**kwargs)
+        identity = _resolve_identity(credential, require_valid_token=True, account_ref=req.account)
         return _update_media_buy_impl(req=req, identity=identity)
 
     def _flatten_update_request(self, kwargs: dict[str, Any]) -> dict[str, Any]:

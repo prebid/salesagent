@@ -155,6 +155,7 @@ class WebhookTaskContext:
     media_buy_id: str | None
     sequence_number: int
     notification_type: str | None
+    buyer_context: dict[str, Any] | None = None
 
     @property
     def records_delivery_log(self) -> bool:
@@ -234,7 +235,7 @@ def build_webhook_envelope(
         # ``reporting_webhook``. Each sender's own refusal names the prefixed field.
         raise AdCPInvalidRequestError(field="operation_id")
 
-    return create_mcp_webhook_payload(
+    payload = create_mcp_webhook_payload(
         task_id=task.task_id,
         status=status,
         task_type=validate_webhook_task_type(task.task_type or ""),
@@ -242,3 +243,17 @@ def build_webhook_envelope(
         operation_id=operation_id,
         token=token,
     )
+
+    # Adopt the SDK-built value without a second serialization policy. Context is
+    # stamped by the same boundary writer as ordinary responses, never by callers.
+    from src.core.schemas.notification import TaskWebhookPayload
+    from src.core.tools._boundary import stamp_context
+
+    # The SDK deliberately assigns result after envelope validation: its union
+    # would coerce a report dict and inject defaults. Preserve that same value
+    # while adopting only the envelope for its missing context declaration.
+    result_value = payload.result
+    payload.result = None
+    envelope = TaskWebhookPayload.model_validate(payload, from_attributes=True)
+    envelope.result = result_value
+    return stamp_context(task.buyer_context, envelope)
