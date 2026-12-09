@@ -90,6 +90,31 @@ Feature: A Google Ad Manager seller books each package's own volume, type, prior
       | STANDARD     | 8        | CPM      | 20000000          | LIFETIME | IMPRESSIONS | 30000 |
       | STANDARD     | 8        | CPM      | 12000000          | LIFETIME | IMPRESSIONS | 35000 |
 
+  # #2645 is this seller's package-order obligation; AdCP fixes no vendor object order.
+  # The buyer requests prod_b before prod_a. The row updates also put prod_a first in storage.
+  @T-UC-002-local-gam-goal-approved-order @extension
+  Scenario: approval books the original package order when storage order differs
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller's guaranteed products have pricing options:
+      | product_id | pricing_option_id | pricing_model | fixed_price | floor_price |
+      | prod_a     | cpm_usd_standard  | cpm           | 12.00       |             |
+      | prod_a     | cpm_usd_premium   | cpm           | 20.00       |             |
+      | prod_b     | cpm_usd_standard  | cpm           | 12.00       |             |
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    And the tenant requires manual approval
+    And the buyer's packages, over a 14-day flight, are:
+      | product_id | pricing_option_id | budget | bid_price |
+      | prod_b     | cpm_usd_standard  | 420    |           |
+      | prod_a     | cpm_usd_premium   | 600    |           |
+    And the seller names GAM line items "slot-{package_index}"
+    When the Buyer Agent sends the create_media_buy request
+    Then the response status should be "submitted"
+    Given the pending buy's package rows are stored in reverse request order
+    When the seller approves the media buy
+    Then the seller's approval books the media buy
+    And each package's recorded GAM line item is named for its original request position
+
   @T-UC-002-local-gam-approval-no-pricing-info @extension
   Scenario: The seller's approval books nothing for a package stored without the pricing option it selected
     # A package row stored before pending buys kept their pricing_info says nothing about

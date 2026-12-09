@@ -204,6 +204,29 @@ def given_buyer_packages_over_flight(ctx: dict, days: int, datatable: Any) -> No
     )
 
 
+@given(parsers.parse('the seller names GAM line items "{template}"'))
+def given_line_item_name_template(ctx: dict, template: str) -> None:
+    ctx["env"].set_line_item_name_template(template)
+
+
+@then("each package's recorded GAM line item is named for its original request position")
+def then_recorded_line_item_positions(ctx: dict) -> None:
+    env = ctx["env"]
+    recorded = env.package_line_item_ids()
+    assert len(recorded) == len(ctx["request_kwargs"]["packages"])
+    by_id = {str(item["id"]): item["name"] for item in _line_items_created(ctx)}
+    assert set(recorded) == set(by_id)
+    assert [by_id[line_item_id] for line_item_id in recorded] == [
+        f"slot-{position}" for position in range(1, len(recorded) + 1)
+    ]
+
+
+@given("the pending buy's package rows are stored in reverse request order")
+def given_pending_request_reverse_storage_order(ctx: dict) -> None:
+    """Move the stored rows after the buyer has submitted the actual request."""
+    ctx["env"].reverse_pending_package_storage()
+
+
 @given("the buyer already has another active media buy with this seller")
 def given_buyer_has_another_active_buy(ctx: dict) -> None:
     """One more buy of this principal, active and mid-flight, with one package.

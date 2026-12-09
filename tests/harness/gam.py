@@ -642,6 +642,29 @@ class GamSellerMixin:
         self._commit_factory_data()
         return media_buy
 
+    def set_line_item_name_template(self, template: str) -> None:
+        from src.core.database.models import AdapterConfig
+
+        config = self.get_one(AdapterConfig, tenant_id=self._tenant_id)
+        config.gam_line_item_name_template = template
+        self._commit_factory_data()
+
+    def reverse_pending_package_storage(self) -> None:
+        """Write fresh row versions in reverse request order without changing their booking terms."""
+        from sqlalchemy.orm.attributes import flag_modified
+
+        from src.core.database.repositories.media_buy import MediaBuyRepository
+
+        repository = MediaBuyRepository(self._session, self._tenant_id)
+        (buy,) = repository.list_all()
+        requested = [package["package_id"] for package in buy.raw_request["packages"]]
+        rows = {row.package_id: row for row in repository.get_packages(buy.media_buy_id)}
+        for package_id in reversed(requested):
+            row = rows[package_id]
+            flag_modified(row, "package_config")
+            self._session.flush()
+        self._commit_factory_data()
+
     def _seed_buy(
         self,
         *,
