@@ -58,6 +58,20 @@ def seeded(integration_db):
         yield env
 
 
+def test_created_context_leaves_no_open_transaction(seeded) -> None:
+    """The manager releases its real database transaction before returning a context."""
+    from src.core.context_manager import ContextManager
+    from src.core.database.models import Context
+
+    manager = ContextManager()
+    try:
+        context = manager.create_context(tenant_id=_TENANT_ID, principal_id=_PRINCIPAL_ID)
+        assert not manager.session.in_transaction(), "Context refresh stranded an open transaction"
+        assert seeded.get_one(Context, context_id=context.context_id).principal_id == _PRINCIPAL_ID
+    finally:
+        manager.close()
+
+
 class TestConversationHistoryConcurrentAppend:
     def test_rival_message_survives_concurrent_append(self, seeded):
         from src.core.context_manager import ContextManager

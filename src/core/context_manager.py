@@ -146,8 +146,7 @@ class ContextManager(DatabaseManager):
             console.print(f"[red]Failed to create context: {e}[/red]")
             raise
         finally:
-            # DatabaseManager handles session cleanup differently
-            pass
+            self.session.close()
 
     def get_context(self, context_id: str) -> Context | None:
         """Get a context by ID.
