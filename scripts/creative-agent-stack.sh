@@ -184,9 +184,10 @@ _raise_mcp_rate_limit() {
 #     dependency of the same major sets that dependency to the version (with a "$name" override,
 #     as npm requires); any other key is an override. A key with "@<major>" touches only that
 #     line (undici has three: the agent's 8.x, @slack/bolt's 7.x, @adcp/sdk's 6.x);
-#   - the runtime stage upgrades its Debian packages from bookworm-security and replaces the
-#     bundled npm with npm_version, after running that bundled version through the same
-#     check as the entries below (as an "npm" entry), and deletes npm at the end of the build.
+#   - the runtime stage upgrades its Debian packages from bookworm-security, and the build
+#     deletes npm after the Dockerfile's last npm command (see the end of this function).
+#     npm_version applies only to lock resolution in salesagent-deps; the builder and runtime
+#     stages run `npm ci` with the npm the base image bundles.
 # Each version is the lowest release that fixes every alert open on that package;
 # @modelcontextprotocol/core follows client and server so one copy is installed. The lockfile is
 # resolved as of resolve_before, so a package a listed version newly requires gets the same
@@ -196,8 +197,7 @@ _raise_mcp_rate_limit() {
 # fails when the Dockerfile no longer has its two `COPY package*.json ./` lines. It also fails,
 # naming the entry, when the pin's package-lock.json locks every copy of an entry's package at
 # that version or newer, or any copy (or a direct dependency's declared range) above it: the
-# entry is then redundant or would set the package back. The same holds for npm_version against
-# the npm the runtime base image bundles. Drop such an entry, and the patch once
+# entry is then redundant or would set the package back. Drop such an entry, and the patch once
 # none is left. Upstream updates these on main (adcp #9107, for #9106, merged 2026-11-19), but
 # no release tag carries it yet. Remove this once a release that carries it is pinned.
 _dockerfile_with_dependency_updates() {
@@ -287,23 +287,11 @@ STAGE
         echo " && npm install --package-lock-only --ignore-scripts --no-audit --no-fund --before=\"${resolve_before}\""
         echo
     } > "$out"
-    # The runtime stage's npm goes through the same merge script, as an "npm" entry whose
-    # locked version is the one the runtime base image bundles, so a base image that already
-    # ships npm_version or newer stops the build instead of being set back.
     local runtime_head
     runtime_head="$(cat <<RUNTIME
-COPY --from=salesagent-deps /tmp/salesagent-dependency-updates.cjs /tmp/salesagent-npm-check/merge.cjs
 RUN apt-get update \\
  && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \\
- && rm -rf /var/lib/apt/lists/* \\
- && cd /tmp/salesagent-npm-check \\
- && echo '{}' > package.json \\
- && printf '{"packages":{"node_modules/npm":{"version":"%s"}}}' "\$(npm --version)" > package-lock.json \\
- && printf '{"npm":"%s"}' "${npm_version}" > updates.json \\
- && node merge.cjs updates.json \\
- && cd / && rm -rf /tmp/salesagent-npm-check \\
- && npm install -g npm@${npm_version} \\
- && npm cache clean --force
+ && rm -rf /var/lib/apt/lists/*
 RUNTIME
 )"
     if ! RUNTIME_HEAD="$runtime_head" awk -v last="$last_from" '
