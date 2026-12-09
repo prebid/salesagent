@@ -15,13 +15,7 @@ if TYPE_CHECKING:
     from src.core.tenant_context import TenantContext
     from src.core.utils.mcp_client import SignMcpAttempt
 
-    #: Same shape as ResolvedIdentity.tenant (src/core/resolved_identity.py): the tenant
-    #: context the resolver loaded. Never a dict.
-    IdentityTenant = TenantContext
-    #: IdentityTenant plus the raw ORM row some call sites pass directly (e.g.
-    #: media_buy_create.py's session.scalars(...).first()) instead of routing
-    #: through identity.tenant.
-    TenantLike = DBTenant | IdentityTenant
+    type TenantLike = DBTenant | TenantContext
 
 
 from src.core.exceptions import AdCPConfigurationError
@@ -203,7 +197,7 @@ class AdapterContext:
     column while acting as another's adapter.
     """
 
-    tenant: DBTenant | IdentityTenant
+    tenant: TenantLike
     adapter_type: str
     tenant_id: str
 
