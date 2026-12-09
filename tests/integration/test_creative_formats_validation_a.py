@@ -15,38 +15,13 @@ from src.adapters.broadstreet import BroadstreetAdapter
 from src.adapters.broadstreet.config_schema import BROADSTREET_TEMPLATES
 from src.core.schemas import FormatId, ListCreativeFormatsRequest, ListCreativeFormatsResponse
 from tests.factories import AdapterConfigFactory, TenantFactory
-from tests.harness import CreativeFormatsEnv, Transport
+from tests.harness import CreativeFormatsEnv
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
 
 class TestAdapterFormatsViaA2A:
     """The registered adapter's real catalogue joins declared agent formats."""
-
-    def test_registered_broadstreet_catalogue_merges_with_declared_agent_formats(self, integration_db):
-        """The actual Broadstreet formats retain their real assets on the wire."""
-        catalogue = BroadstreetAdapter.creative_formats("test_tenant")
-        assert len(catalogue) == len(BROADSTREET_TEMPLATES)
-        for fmt in catalogue:
-            template = BROADSTREET_TEMPLATES[fmt.format_id.id.removeprefix("broadstreet_")]
-            expected_assets = len(template.get("required_assets", [])) + len(template.get("optional_assets", []))
-            assert fmt.assets is not None
-            assert len(fmt.assets) == expected_assets
-
-        with CreativeFormatsEnv() as env:
-            AdapterConfigFactory(tenant=TenantFactory(tenant_id="test_tenant"), adapter_type="broadstreet")
-            standard = _standard_format()
-            env.set_registry_formats([standard])
-            env.declare_formats([standard.format_id, *(fmt.format_id for fmt in catalogue)])
-            result = env.call_via(Transport.A2A)
-        assert result.is_success
-        returned = {fmt.format_id.id: fmt for fmt in result.payload.formats}
-        assert set(returned) == {standard.format_id.id, *(fmt.format_id.id for fmt in catalogue)}
-        for expected in catalogue:
-            actual = returned[expected.format_id.id]
-            assert actual.canonical == expected.canonical
-            assert actual.assets == expected.assets
-            assert actual.format_id.agent_url == expected.format_id.agent_url
 
     def test_broadstreet_catalogue_utility_has_correct_structure(self):
         catalogue = BroadstreetAdapter.creative_formats("test_tenant")

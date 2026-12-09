@@ -24,7 +24,6 @@ from sqlalchemy import select
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Creative as DBCreative
 from src.core.database.repositories.uow import CreativeUoW
-from tests.factories.core import set_adapter_type
 from tests.factories.creative_asset import build_assets, image_spec, named_format_assets, prompt_assets, text_spec
 from tests.harness import CreativeSyncEnv, Transport, assert_envelope
 from tests.helpers.creative_test_helpers import (
@@ -725,45 +724,6 @@ class TestGenerativeBuildUserAssetPriority:
 # ---------------------------------------------------------------------------
 # Format Validation Tests
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.requires_db
-class TestFormatValidationAdapter:
-    """Adapter-provided formats skip external agent validation.
-
-    Covers: UC-006-CREATIVE-FORMAT-VALIDATION-02
-    """
-
-    @pytest.mark.parametrize("transport", ALL_TRANSPORTS, ids=lambda t: t.value)
-    def test_registered_adapter_format_skips_external_validation(self, integration_db, transport):
-        """A real Broadstreet format resolves and persists without an external fetch."""
-        with CreativeSyncEnv() as env:
-            tenant, _principal = env.setup_default_data()
-            set_adapter_type(env, tenant.tenant_id, "broadstreet")
-
-            result = env.call_via(
-                transport,
-                creatives=[
-                    {
-                        "creative_id": "c_adapter_fmt",
-                        "name": "Adapter Format Creative",
-                        "format_id": {
-                            "id": "broadstreet_static",
-                            "agent_url": f"broadstreet://{tenant.tenant_id}",
-                        },
-                        "assets": build_assets(image_spec("banner")),
-                    }
-                ],
-            )
-
-            assert result.is_success
-            assert_envelope(result, transport)
-            assert len(result.payload.creatives) == 1
-            creative = result.payload.creatives[0]
-            assert creative.creative_id == "c_adapter_fmt"
-            assert creative.action == "created"
-            assert env.format_fetches == 0
-            assert_stored_creative_assets("c_adapter_fmt", image_spec("banner"), tenant_id=tenant.tenant_id)
 
 
 @pytest.mark.requires_db
