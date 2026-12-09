@@ -845,6 +845,11 @@ def approve_media_buy_through_writer(media_buy_id: str, tenant_id: str, *, appro
     return approval
 
 
+def error_code_message(error: AdCPSalesAgentError[Any]) -> str:
+    """The safe code-table line, without fields, problems, or the private cause."""
+    return f"{error.error_code}: {error.message}"
+
+
 def approval_error_lines(error: AdCPSalesAgentError[Any]) -> list[str]:
     """The seller's lines for an approval's typed error: its code and message, the field it names, each problem.
 
@@ -856,7 +861,7 @@ def approval_error_lines(error: AdCPSalesAgentError[Any]) -> list[str]:
     """
     from src.core.errors.details import ProblemsDetails
 
-    lines = [f"{error.error_code}: {error.message}"]
+    lines = [error_code_message(error)]
     if error.field:
         lines.append(f"field {error.field}")
     if isinstance(error.details, ProblemsDetails):
