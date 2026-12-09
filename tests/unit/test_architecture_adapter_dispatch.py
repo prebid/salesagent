@@ -92,7 +92,7 @@ def test_adapter_selection_belongs_to_the_registry():
         f"{path.relative_to(SRC.parent)}:{line}"
         for path in sorted(SRC.rglob("*.py"))
         if SRC / "adapters" not in path.parents
-        for line in _violations(path.read_text())
+        for line in _violations(path.read_text(encoding="utf-8"))
     ]
     assert not violations, "Use the registered adapter's capabilities or contract methods:\n" + "\n".join(violations)
 

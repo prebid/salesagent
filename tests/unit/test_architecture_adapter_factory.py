@@ -11,7 +11,7 @@ def test_get_adapter_has_one_identity_based_entry_point():
     src = Path(__file__).resolve().parents[2] / "src"
     factories = []
     for path in sorted(src.rglob("*.py")):
-        source = path.read_text()
+        source = path.read_text(encoding="utf-8")
         if "get_adapter" not in source:
             continue
         for node in ast.parse(source).body:
