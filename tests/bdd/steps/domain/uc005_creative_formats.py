@@ -94,14 +94,28 @@ def then_wire_formats_exactly(ctx: dict, name: str) -> None:
     assert names == [name], f"expected the listing to name exactly {name!r}, got {names}"
 
 
-@given("the seller's product declares the hosted banner and the Broadstreet templates")
-def given_broadstreet_and_peer_declarations(ctx: dict) -> None:
-    from src.adapters.broadstreet.config_schema import BROADSTREET_TEMPLATES
-    from src.core.schemas import FormatId
+@then("the listing contains only the hosted banner")
+def then_only_hosted_banner(ctx: dict) -> None:
+    (banner,) = ctx["registry_formats"]
+    (listed,) = wire_field(ctx, "formats")
+    assert listed["name"] == banner.name
+    assert listed["format_id"] == {"agent_url": str(banner.format_id.agent_url), "id": banner.format_id.id}
+
+
+@given("the seller uses a Broadstreet connection for format discovery")
+def given_broadstreet_connection(ctx: dict) -> None:
     from tests.factories.core import set_adapter_type
 
     env = ctx["env"]
     set_adapter_type(env, env.tenant_id, "broadstreet")
+
+
+@given("the seller's product declares the hosted banner and the Broadstreet templates")
+def given_broadstreet_and_peer_declarations(ctx: dict) -> None:
+    from src.adapters.broadstreet.config_schema import BROADSTREET_TEMPLATES
+    from src.core.schemas import FormatId
+
+    env = ctx["env"]
     (banner,) = ctx["registry_formats"]
     env.declare_formats(
         [

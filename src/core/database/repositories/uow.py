@@ -36,6 +36,7 @@ from typing import Any, ClassVar, Concatenate, Self
 from sqlalchemy.orm import Session
 
 from src.core.database.database_session import get_db_session, get_separate_session
+from src.core.database.models import Tenant
 from src.core.database.repositories.account import AccountRepository
 from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.audit_log import AuditLogRepository
@@ -363,6 +364,12 @@ class TenantConfigUoW(BaseUoW):
 
     tenant_config: TenantConfigRepository | None
     audit_logs: AuditLogRepository | None
+
+    @staticmethod
+    def read_for_template(tenant_id: str) -> Tenant | None:
+        """Load the template tenant without closing a transaction owned by its view."""
+        with get_separate_session() as session:
+            return TenantConfigRepository(session, tenant_id).get_tenant()
 
     def _init_repos(self) -> None:
         assert self._session is not None

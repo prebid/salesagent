@@ -101,32 +101,39 @@ def media_buy_detail(tenant_id, media_buy_id):
     from flask import render_template
 
     from src.core.context_manager import ContextManager
-    from src.core.database.database_session import get_separate_session
+    from src.core.database.database_session import get_db_session
     from src.core.database.models import (
         Creative,
         CreativeAssignment,
         Product,
         WorkflowStep,
     )
+    from src.core.database.repositories.uow import MediaBuyUoW
     from src.core.exceptions import AdCPConfigurationError
     from src.core.resolved_identity import identity_of
 
-    # Identity resolution, workflow lookups and Flask template context processors
-    # each close their thread-scoped sessions. Keep the page rows attached through render.
-    with get_separate_session() as db_session:
+    # Resolve the owner before opening the transaction used to render the page.
+    with MediaBuyUoW(tenant_id) as uow:
+        assert uow.media_buys is not None
+        buy = uow.media_buys.get_by_id(media_buy_id)
+        if buy is None:
+            return "Media buy not found", 404
+        principal_id = buy.principal_id
+
+    owner = None
+    if principal_id:
+        try:
+            owner = identity_of(tenant_id, principal_id)
+        except AdCPConfigurationError:
+            pass
+    principal = owner.principal if owner else None
+    workflow_steps = ContextManager().get_object_lifecycle("media_buy", media_buy_id, tenant_id=tenant_id)
+
+    with get_db_session() as db_session:
         repo = MediaBuyRepository(db_session, tenant_id)
         media_buy = repo.get_by_id(media_buy_id)
         if media_buy is None:
             return "Media buy not found", 404
-
-        owner = None
-        if media_buy.principal_id:
-            try:
-                owner = identity_of(tenant_id, media_buy.principal_id)
-            except AdCPConfigurationError:
-                pass
-        principal = owner.principal if owner else None
-        workflow_steps = ContextManager().get_object_lifecycle("media_buy", media_buy_id, tenant_id=tenant_id)
 
         # Get packages for this media buy from MediaPackage table
         media_packages = repo.get_packages(media_buy_id)

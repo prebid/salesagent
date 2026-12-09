@@ -336,10 +336,8 @@ def create_app(config=None, settings=None):
     def inject_context():
         """Make the script_name (e.g., /admin) and current tenant available in all templates."""
         from flask import session
-        from sqlalchemy import select
 
-        from src.core.database.database_session import get_db_session
-        from src.core.database.models import Tenant
+        from src.core.database.repositories.uow import TenantConfigUoW
         from src.core.domain_config import get_support_email
 
         context = {}
@@ -365,11 +363,9 @@ def create_app(config=None, settings=None):
         tenant_id = session.get("tenant_id")
         if tenant_id:
             with best_effort(f"Could not load tenant {tenant_id} for the page context"):
-                with get_db_session() as db_session:
-                    stmt = select(Tenant).filter_by(tenant_id=tenant_id)
-                    tenant = db_session.scalars(stmt).first()
-                    if tenant:
-                        context["tenant"] = tenant
+                tenant = TenantConfigUoW.read_for_template(tenant_id)
+                if tenant is not None:
+                    context["tenant"] = tenant
 
         return context
 

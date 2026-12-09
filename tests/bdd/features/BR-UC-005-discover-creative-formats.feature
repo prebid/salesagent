@@ -52,9 +52,19 @@ Feature: BR-UC-005 Discover Creative Formats
     Given the registry has formats:
       | name          |
       | hosted banner |
+    And the seller uses a Broadstreet connection for format discovery
     And the seller's product declares the hosted banner and the Broadstreet templates
     When the Buyer Agent requests all formats with no filters
     Then the listing contains exactly the hosted banner and the Broadstreet templates with their declared assets
+
+  @T-UC-005-local-broadstreet-undeclared @main-flow
+  Scenario: A Broadstreet seller whose product declares only a hosted banner lists only that banner
+    Given the registry has formats:
+      | name          |
+      | hosted banner |
+    And the seller uses a Broadstreet connection for format discovery
+    When the Buyer Agent requests all formats with no filters
+    Then the listing contains only the hosted banner
 
   @T-UC-005-local-product-projection @hand-edited @main-flow @post-s1
   Scenario: the compatibility list names only the formats the seller's products declare
