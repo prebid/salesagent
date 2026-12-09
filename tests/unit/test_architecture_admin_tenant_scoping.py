@@ -34,11 +34,12 @@ from __future__ import annotations
 
 import ast
 import inspect
-from collections.abc import Callable, Container
+from collections.abc import Callable, Container, Mapping
+from pathlib import Path
 from typing import Any, NamedTuple
 
 import pytest
-from flask import Flask
+from flask import Flask, session
 
 from scripts.admin_routes import iter_admin_routes
 from src.admin.auth_helpers import ApiKeyCheck, require_api_key_auth
@@ -48,6 +49,7 @@ from src.admin.utils.helpers import (
     access_checks,
     require_auth,
     require_tenant_access,
+    tenant_access_refusal,
 )
 from tests.helpers.admin_session import admin_test_app
 from tests.unit._architecture_helpers import assert_violations_match_allowlist, called_function_names, repo_root
@@ -88,6 +90,107 @@ _FIX_HINT = (
 )
 
 
+class Public(NamedTuple):
+    """A route served to a caller with no session, by intent. *reason* says what it serves."""
+
+    reason: str
+
+
+class BodyCheck(NamedTuple):
+    """A route whose view decides access in its own body. *check* is the function it calls, or ``SESSION_TEST``."""
+
+    check: str
+
+
+class SessionOnly(NamedTuple):
+    """A route any signed-in user may call. *reason* says why it names no tenant."""
+
+    reason: str
+
+
+#: The check of a view that tests the session by hand, in an ``if``: ``"user" in session`` or its negation.
+SESSION_TEST = '"user" in session'
+
+_PROBE = Public("health probe: a fixed body, read by a load balancer with no session")
+_SCHEMA = Public("the JSON Schema service: schemas of the AdCP responses and their index, fetched by clients")
+_OAUTH_CALLBACK = Public(
+    "the identity provider sends the browser here; the flow's state is in the session that started it"
+)
+_SIGNUP_ENTRY = Public("self-service signup entry: the caller has no session yet")
+_SESSION_DECIDES = BodyCheck(SESSION_TEST)
+_SIGNUP_SESSION = BodyCheck("_signup_session_refusal")
+_QUERY_TENANT = BodyCheck("_tenant_refusal")
+
+# (endpoint, rule) of every rule without <tenant_id> whose view carries no access decorator. Only ever shrinks.
+PUBLIC: dict[tuple[str, str], Public | BodyCheck | LoginEntry] = {
+    ("static", "/static/<path:filename>"): Public(
+        "static assets, which the sign-in page loads before there is a session"
+    ),
+    ("api.api_health", "/api/health"): _PROBE,
+    ("core.health", "/health"): _PROBE,
+    ("core.health_config", "/health/config"): _PROBE,
+    ("core.metrics", "/metrics"): Public("Prometheus scrape endpoint: the scraper holds no session"),
+    ("schemas.schemas_root", "/schemas/"): _SCHEMA,
+    ("schemas.list_versions", "/schemas/adcp/"): _SCHEMA,
+    ("schemas.list_schemas", "/schemas/adcp/v2.4/"): _SCHEMA,
+    ("schemas.list_schemas", "/schemas/adcp/v2.4/index.json"): _SCHEMA,
+    ("schemas.get_schema", "/schemas/adcp/v2.4/<schema_name>.json"): _SCHEMA,
+    ("schemas.schema_health", "/schemas/health"): Public(
+        "health probe of the JSON Schema service: a status and a schema count"
+    ),
+    ("auth.login", "/login"): _LOGIN_ENTRY,
+    ("auth.google_auth", "/auth/google"): _LOGIN_ENTRY,
+    ("auth.logout", "/logout"): Public("sign-out: clears whatever session the caller holds"),
+    ("auth.google_callback", "/auth/google/callback"): _OAUTH_CALLBACK,
+    ("auth.gam_callback", "/auth/gam/callback"): _OAUTH_CALLBACK,
+    ("oidc.callback", "/auth/oidc/callback"): _OAUTH_CALLBACK,
+    ("public.landing", "/signup"): _SIGNUP_ENTRY,
+    ("public.signup_start", "/signup/start"): _SIGNUP_ENTRY,
+    ("core.index", "/"): _SESSION_DECIDES,
+    ("core.admin_index", "/admin"): _SESSION_DECIDES,
+    ("core.admin_index", "/admin/"): _SESSION_DECIDES,
+    ("auth.select_tenant", "/auth/select-tenant"): _SESSION_DECIDES,
+    ("public.signup_onboarding", "/signup/onboarding"): _SIGNUP_SESSION,
+    ("public.provision_tenant", "/signup/provision"): _SIGNUP_SESSION,
+    ("public.signup_complete", "/signup/complete"): BodyCheck("tenant_access_refusal"),
+}
+
+# (endpoint, rule) of every rule without <tenant_id> whose view carries require_auth() and nothing
+# stronger. Only ever shrinks.
+SESSION_ONLY_ROUTES: dict[tuple[str, str], BodyCheck | SessionOnly] = {
+    ("format_search.search_formats", "/api/formats/search"): _QUERY_TENANT,
+    ("format_search.list_all_formats", "/api/formats/list"): _QUERY_TENANT,
+    ("format_search.list_creative_agents", "/api/formats/agents"): _QUERY_TENANT,
+    ("format_search.get_format_templates", "/api/formats/templates"): SessionOnly(
+        "a fixed table of format templates and standard sizes; it names no tenant"
+    ),
+    ("api.oauth_status", "/api/oauth/status"): SessionOnly(
+        "whether the deployment's GAM OAuth client is configured; it names no tenant"
+    ),
+    ("api.gam_get_advertisers", "/api/gam/get-advertisers"): SessionOnly("a 501 placeholder that reads nothing"),
+}
+
+_LIST_ONLY_SHRINKS = (
+    "The list only shrinks: a row whose route gained an access decorator, or is gone, is reported as stale and "
+    "must be removed."
+)
+
+_PUBLIC_FIX_HINT = (
+    "A new route takes an access decorator (src/admin/utils/helpers.py, src/admin/auth_helpers.py). Add a row to "
+    "PUBLIC only for a route that serves a caller with no session by intent (Public, with what it serves; "
+    "LoginEntry for a sign-in entry), or for one whose view decides in its own body (BodyCheck, naming the "
+    "function it calls, or SESSION_TEST). " + _LIST_ONLY_SHRINKS
+)
+
+_SESSION_ONLY_FIX_HINT = (
+    "require_auth() proves a signed-in user and nothing about a tenant. A route that acts on a tenant takes "
+    "<tenant_id> in its path and @require_tenant_access(); a super-admin action takes "
+    "@require_auth(admin_only=True). Add a row to SESSION_ONLY_ROUTES only for a route that names no tenant "
+    "(SessionOnly, with the reason), or for one whose view checks the tenant it reads from the request "
+    "(BodyCheck, naming the function it calls). " + _LIST_ONLY_SHRINKS
+)
+
+
 def _access_class(view: Callable[..., Any]) -> str | None:
     """The class of *view*, read from the access checks its decorators recorded, or None when it has none.
 
@@ -125,6 +228,64 @@ def _rules(app: Flask, *, names_tenant: bool, classes: Container[str | None]) ->
 def _unguarded(app: Flask) -> set[tuple[str, str]]:
     """``(endpoint, rule)`` of every ``<tenant_id>`` rule whose view does not authorize the caller for that tenant."""
     return _rules(app, names_tenant=True, classes={None, SESSION_ONLY})
+
+
+def _tests_the_session(node: ast.AST) -> bool:
+    """Whether *node* is the comparison ``"user" in session`` or ``"user" not in session``."""
+    return (
+        isinstance(node, ast.Compare)
+        and isinstance(node.left, ast.Constant)
+        and node.left.value == "user"
+        and len(node.ops) == 1
+        and isinstance(node.ops[0], (ast.In, ast.NotIn))
+        and isinstance(node.comparators[0], ast.Name)
+        and node.comparators[0].id == "session"
+    )
+
+
+def _definition(view: Callable[..., Any]) -> ast.AST | None:
+    """The parsed ``def`` of *view*'s own function, or None for a view with none (a lambda, a bound method).
+
+    Found in the function's file by the line its code starts on: the first decorator's line,
+    or the ``def`` line of an undecorated function.
+    """
+    code = inspect.unwrap(view).__code__
+    tree = ast.parse(Path(code.co_filename).read_text(encoding="utf-8"))
+    return next(
+        (
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and min([node.lineno, *(decorator.lineno for decorator in node.decorator_list)]) == code.co_firstlineno
+        ),
+        None,
+    )
+
+
+# Ceiling: this proves that the view makes the named call, or tests the session in an ``if``. It
+# does not prove that the branch refuses the caller. #2736 replaces these rows with a category
+# the view declares and one hook enforces.
+def _body_checks(view: Callable[..., Any]) -> set[str]:
+    """The checks *view*'s own body makes: every function it calls, and ``SESSION_TEST`` when an ``if`` tests the session."""
+    definition = _definition(view)
+    if definition is None:
+        return set()
+    tests_session = any(
+        _tests_the_session(node)
+        for branch in ast.walk(definition)
+        if isinstance(branch, ast.If)
+        for node in ast.walk(branch.test)
+    )
+    return called_function_names(definition) | ({SESSION_TEST} if tests_session else set())
+
+
+def _unproven_body_checks(app: Flask, rows: Mapping[tuple[str, str], object]) -> set[tuple[str, str]]:
+    """``(endpoint, rule)`` of every ``BodyCheck`` row in *rows* whose view does not make the check the row names."""
+    return {
+        key
+        for key, row in rows.items()
+        if isinstance(row, BodyCheck) and row.check not in _body_checks(app.view_functions[key[0]])
+    }
 
 
 @pytest.fixture(scope="module")
@@ -195,6 +356,57 @@ def test_every_debt_row_is_cited_at_its_route(app: Flask) -> None:
 def test_a_membership_check_is_only_on_a_rule_that_names_the_tenant(app: Flask) -> None:
     """``require_tenant_access`` reads ``tenant_id`` from the URL, so on a rule without it every call fails."""
     assert _rules(app, names_tenant=False, classes={MEMBERSHIP}) == set()
+
+
+def _view_testing_the_session() -> str:
+    if "user" not in session:
+        return "login"
+    return ""
+
+
+def _view_checking_nothing() -> str:
+    return ""
+
+
+def test_a_body_check_row_names_a_check_the_view_makes() -> None:
+    def refuses_by_call() -> object:
+        if (refusal := tenant_access_refusal("t")) is not None:
+            return refusal
+        return ""
+
+    def refuses_by_session() -> str:
+        if "user" not in session or "available_tenants" not in session:
+            return "login"
+        return ""
+
+    def only_reports() -> str:
+        return str("user" in session)
+
+    assert "tenant_access_refusal" in _body_checks(refuses_by_call)
+    assert SESSION_TEST in _body_checks(refuses_by_session)
+    # A comparison outside an ``if`` decides nothing (core.admin_index logs one).
+    assert SESSION_TEST not in _body_checks(only_reports)
+
+
+def test_a_body_check_row_whose_view_lost_the_check_is_reported() -> None:
+    app = Flask(__name__, static_folder=None)
+    app.add_url_rule("/kept", "kept", _view_testing_the_session)
+    app.add_url_rule("/lost", "lost", _view_checking_nothing)
+    rows = {("kept", "/kept"): BodyCheck(SESSION_TEST), ("lost", "/lost"): BodyCheck(SESSION_TEST)}
+
+    assert _unproven_body_checks(app, rows) == {("lost", "/lost")}
+
+
+def test_every_rule_without_a_tenant_is_authorized_or_is_listed(app: Flask) -> None:
+    assert_violations_match_allowlist(
+        _rules(app, names_tenant=False, classes={None}), set(PUBLIC), fix_hint=_PUBLIC_FIX_HINT
+    )
+    assert_violations_match_allowlist(
+        _rules(app, names_tenant=False, classes={SESSION_ONLY}),
+        set(SESSION_ONLY_ROUTES),
+        fix_hint=_SESSION_ONLY_FIX_HINT,
+    )
+    assert _unproven_body_checks(app, PUBLIC | SESSION_ONLY_ROUTES) == set()
 
 
 def test_the_admin_app_serves_no_debug_routes(app: Flask) -> None:
