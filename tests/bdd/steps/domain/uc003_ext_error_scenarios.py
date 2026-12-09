@@ -16,6 +16,7 @@ from tests.bdd.steps.domain.uc003_update_media_buy import (
     _ensure_update_defaults,
     _resolve_media_buy_id,
     ensure_product_declares_placements,
+    record_package_placement_purchase,
 )
 from tests.bdd.steps.generic._auth import authenticate_env_as
 
@@ -564,6 +565,7 @@ def given_product_no_placement_targeting(ctx: dict) -> None:
     product.placements = None
     env = ctx["env"]
     env._commit_factory_data()
+    record_package_placement_purchase(ctx, [])
     # Seed valid creatives so creative validation passes and the unsupported-placement
     # check is reached.
     _ensure_referenced_creatives_valid(ctx)

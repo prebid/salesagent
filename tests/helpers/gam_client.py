@@ -57,17 +57,23 @@ def _bound(statement: Mapping[str, Any]) -> dict[str, str]:
     return {v["key"]: str(v["value"]["value"]) for v in statement.get("values") or []}
 
 
-def _update_held(held: list[SoapObject], objects: list[Any], *, readonly: tuple[str, ...] = ()) -> list[SoapObject]:
+def _update_held(
+    held: list[SoapObject], objects: list[Any], *, readonly: tuple[str, ...] = (), key_fields: tuple[str, ...] = ("id",)
+) -> list[SoapObject]:
     """GAM's ``update*``: each sent object replaces the one *held* under its ``id``, except its *readonly* fields.
 
     A *readonly* field keeps the value the network holds, or stays absent, whatever was sent.
 
     An id the network does not hold raises ``gam_fault``. Each answer is a copy.
     """
-    by_id = {str(item["id"]): item for item in held}
+
+    def key(item: Mapping[str, Any]) -> tuple[str, ...]:
+        return tuple(str(item[field]) for field in key_fields)
+
+    by_id = {key(item): item for item in held}
     answered = []
     for obj in objects:
-        item = by_id.get(str(obj["id"]))
+        item = by_id.get(key(obj))
         if item is None:
             raise gam_fault("CommonError.NOT_FOUND")
         kept = {key: item[key] for key in readonly if key in item}
@@ -369,7 +375,16 @@ def stub_gam_client(
     services[lica].performLineItemCreativeAssociationAction = MagicMock(side_effect=_association_action)
     services[lica].getLineItemCreativeAssociationsByStatement = MagicMock(
         side_effect=lambda *_args: SoapObject(
-            results=list(created.get((lica, "createLineItemCreativeAssociations"), []))
+            results=[SoapObject(item) for item in created.get((lica, "createLineItemCreativeAssociations"), [])]
+        )
+    )
+
+    services[lica].updateLineItemCreativeAssociations = MagicMock(
+        side_effect=lambda objects: _update_held(
+            created.get((lica, "createLineItemCreativeAssociations"), []),
+            objects,
+            readonly=("status", "stats"),
+            key_fields=("creativeId", "lineItemId"),
         )
     )
 
