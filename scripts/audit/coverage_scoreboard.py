@@ -96,9 +96,7 @@ from typing import Any, TypedDict
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_REPO_ROOT))
 
-import yaml  # noqa: E402
-
-from scripts.audit import run_identity, storyboard_coverage_map, storyboard_spec  # noqa: E402
+from scripts.audit import ledger, run_identity, storyboard_coverage_map, storyboard_spec  # noqa: E402
 from tests._collection_manifest import (  # noqa: E402
     IncompleteLivenessRun,
     merged_records,
@@ -178,10 +176,7 @@ def use_case_tools(repo: Path) -> dict[str, list[str]]:
     missing file would otherwise publish every feature as offered, and a malformed
     entry would publish an empty or letter-by-letter ``missing_tools``.
     """
-    path = repo / USE_CASE_TOOLS
-    if not path.is_file():
-        raise FileNotFoundError(f"{USE_CASE_TOOLS.as_posix()} is missing under {repo}")
-    loaded = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("use_cases") or {}
+    loaded = ledger.load_obligation_section(repo, USE_CASE_TOOLS, "use_cases", required=True) or {}
     for uc, tools in loaded.items():
         if not (isinstance(tools, list) and tools and all(isinstance(t, str) and t for t in tools)):
             raise ValueError(f"{USE_CASE_TOOLS.as_posix()}: {uc} must list at least one tool name, got {tools!r}")

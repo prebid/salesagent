@@ -377,6 +377,14 @@ def test_a_missing_tools_map_is_refused(tmp_path: Path) -> None:
         sb.use_case_tools(tmp_path)
 
 
+def test_only_the_required_obligation_map_refuses_absence(tmp_path: Path) -> None:
+    # One loader body; the optional maps keep reading an absent file as empty.
+    assert sb.ledger.load_obligation_section(tmp_path, sb.USE_CASE_TOOLS, "use_cases", required=False) is None
+    assert sb.ledger.load_issue_map(tmp_path) == {}
+    assert sb.ledger.load_wireability(tmp_path) == {}
+    assert sb.ledger.load_wireability_untriaged(tmp_path) == set()
+
+
 def test_features_carry_their_offering(board: dict) -> None:
     # The fixture map lists BR-UC-900 with one tool no agent advertises.
     (row,) = [f for f in board["features"] if f["use_case"] == "BR-UC-900"]
