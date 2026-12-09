@@ -642,6 +642,38 @@ class GamSellerMixin:
         self._commit_factory_data()
         return media_buy
 
+    def set_line_item_name_template(self, template: str) -> None:
+        from src.core.database.models import AdapterConfig
+
+        config = self.get_one(AdapterConfig, tenant_id=self._tenant_id)
+        assert config is not None, f"no adapter config for tenant {self._tenant_id!r}"
+        config.gam_line_item_name_template = template
+        self._commit_factory_data()
+
+    def reverse_pending_package_storage(self) -> None:
+        """Reinsert the buyer's unchanged packages in the opposite physical order."""
+        from src.core.database.repositories.media_buy import MediaBuyRepository
+        from tests.factories.media_buy import MediaPackageFactory
+
+        repository = MediaBuyRepository(self._session, self._tenant_id)
+        (buy,) = repository.list_all()
+        requested = [package["package_id"] for package in buy.raw_request["packages"]]
+        rows = repository.get_packages(buy.media_buy_id)
+        terms = {
+            row.package_id: {
+                "budget": row.budget,
+                "bid_price": row.bid_price,
+                "pacing": row.pacing,
+                "package_config": row.package_config,
+            }
+            for row in rows
+        }
+        for row in rows:
+            self._session.delete(row)
+        self._session.flush()
+        for package_id in reversed(requested):
+            MediaPackageFactory(media_buy=buy, package_id=package_id, **terms[package_id])
+
     def _seed_buy(
         self,
         *,
