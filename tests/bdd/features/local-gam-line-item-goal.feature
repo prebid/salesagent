@@ -91,7 +91,7 @@ Feature: A Google Ad Manager seller books each package's own volume, type, prior
       | STANDARD     | 8        | CPM      | 12000000          | LIFETIME | IMPRESSIONS | 35000 |
 
   # #2645 is this seller's package-order obligation; AdCP fixes no vendor object order.
-  # The buyer requests prod_b before prod_a. The row updates also put prod_a first in storage.
+  # The buyer requests prod_b before prod_a. Its stored rows are reinserted with prod_a first.
   @T-UC-002-local-gam-goal-approved-order @extension
   Scenario: approval books the original package order when storage order differs
     Given a valid create_media_buy request
