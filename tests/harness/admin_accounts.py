@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
+from decimal import Decimal
 from enum import StrEnum
 from typing import Any, NamedTuple
 
@@ -51,12 +53,32 @@ class AdminTransport(StrEnum):
     E2E = "e2e_admin"  # requests.Session against the live stack
 
 
+@dataclass(frozen=True)
+class GamTokenEndpoint:
+    """The token endpoint a seeded GAM service account names as its ``token_uri``.
+
+    It records every token request and refuses it, so a GAM call made with the account
+    fails right after asking for its token, without reaching Google's token service.
+    """
+
+    url: str
+    _request_bodies: Callable[[], list[bytes]]
+
+    def request_bodies(self) -> list[bytes]:
+        """The body of each token request the endpoint received, oldest first."""
+        return self._request_bodies()
+
+
 #: Why the deployment's GAM OAuth client has no live-server realization. A configured GAM
 #: network does not supply one: its settings carry a service-account key.
 _NO_GAM_OAUTH_CLIENT_ON_E2E = e2e_unsupported(
     "the live server has no GAM OAuth client and no refresh token for it: no setting carries "
     "either, and googleads exchanges a refresh token at Google's fixed token endpoint, so no "
     "stand-in can answer that exchange"
+)
+
+_NO_BROADSTREET_STAND_IN_ON_E2E = e2e_unsupported(
+    "the live server calls Broadstreet's fixed API host, and nothing in the deployment points it elsewhere"
 )
 
 #: What Google answers the network lookup of a service-account key for a network that key
@@ -127,9 +149,11 @@ class AdminAccountEnv:
         self._database_faults: list[tuple[str, str]] = []
         #: The in-process scripted model origin (:meth:`script_ai_connection_test`), once started.
         self._llm_origin: str | None = None
-        #: What ``__exit__`` closes besides the client: the in-process origin and its variable,
-        #: every deployment setting a Given patched onto this process's settings, and the
-        #: stand-in GAM network.
+        #: The GAM service-account token endpoint (:meth:`gam_token_endpoint`), once started.
+        self._token_endpoint: GamTokenEndpoint | None = None
+        #: What ``__exit__`` closes besides the client: the in-process origins, the LLM
+        #: variable, every deployment setting a Given patched onto this process's settings,
+        #: and the stand-in GAM network.
         self._in_process_cleanups = ExitStack()
 
     @property
@@ -175,6 +199,7 @@ class AdminAccountEnv:
         """Release what ``_setup`` and the scenario's steps left behind."""
         self._in_process_cleanups.close()
         self._llm_origin = None
+        self._token_endpoint = None
         self._drop_database_faults()
         self._cleanup_accounts()
 
@@ -606,6 +631,32 @@ class AdminAccountEnv:
             product = ProductFactory(tenant=tenant, product_id=product_id, **columns)
             PricingOptionFactory(product=product, pricing_model="cpm", currency="USD", is_fixed=True)
 
+    def seed_media_buy_package(
+        self, media_buy_id: str, package_id: str, *, budget: Decimal, created_budget: float
+    ) -> None:
+        """Store a draft buy *media_buy_id* of this tenant holding *package_id*, its budget updated since creation.
+
+        The package's ``budget`` column holds *budget*, the value ``update_media_buy`` writes, and its
+        ``package_config`` keeps *created_budget*, the budget the package was created with.
+        Draft, so the page asks no ad server for delivery.
+        """
+        from tests.factories import MediaBuyFactory, MediaPackageFactory, PrincipalFactory
+
+        with self._seeding() as (_, tenant):
+            buy = MediaBuyFactory(
+                tenant=tenant, principal=PrincipalFactory(tenant=tenant), media_buy_id=media_buy_id, status="draft"
+            )
+            MediaPackageFactory(
+                media_buy=buy,
+                package_id=package_id,
+                budget=budget,
+                package_config={"package_id": package_id, "budget": created_budget},
+            )
+
+    def get_media_buy_page(self, media_buy_id: str) -> AdminResponse:
+        """GET the operator's page for the buy *media_buy_id*."""
+        return self.client.request("get", f"/tenant/{self._tenant_id}/media-buy/{media_buy_id}")
+
     def catalog_first_publisher_leaderboard(self, tenant_id: str) -> None:
         """Both publishers of ``TWO_PUBLISHER_PROPERTIES`` authorize *tenant_id*, and the first catalogs a leaderboard."""
         from tests.factories.product import catalog_first_publisher_leaderboard
@@ -618,15 +669,18 @@ class AdminAccountEnv:
         *,
         tenant_id: str | None = None,
         service_account_email: str | None = None,
+        connected: bool = True,
         service_account_json: str | None = None,
         gam_auth_method: str = "oauth",
     ) -> None:
         """Leave *tenant_id* (this env's tenant by default) with the rows GAM onboarding writes.
 
-        The service account email is stored if given; GAM onboarding stores none.
+        The service account email is stored if given; GAM onboarding stores none. A tenant
+        not *connected* keeps its network code and stores no credentials, as one whose
+        connection was never authorized or was removed. With *service_account_json*, the
+        tenant authenticates with that service account instead of an OAuth refresh token.
         *gam_auth_method* is how the tenant authenticates to GAM; ``"service_account"`` with
         no email names a service account whose key was never stored.
-        Given a service account key, the tenant authenticates to GAM with it instead.
         """
         from tests.utils.tenant_setup import onboard_gam
 
@@ -634,9 +688,49 @@ class AdminAccountEnv:
             config = onboard_gam(tenant, trafficker_id="bdd_trafficker")
             config.gam_service_account_email = service_account_email
             config.gam_auth_method = gam_auth_method
+            if not connected or service_account_json is not None:
+                config.gam_refresh_token = None
             if service_account_json is not None:
                 config.gam_auth_method = "service_account"
                 config.gam_service_account_json = service_account_json
+
+    def seed_gam_line_item(self, line_item_id: str, **columns: Any) -> None:
+        """Store the GAM line item *line_item_id* of this env's tenant, as an orders sync does; *columns* are ``GAMLineItem`` columns."""
+        from tests.factories import GAMLineItemFactory
+
+        with self._seeding() as (_, tenant):
+            GAMLineItemFactory(tenant=tenant, line_item_id=line_item_id, **columns)
+
+    def gam_token_endpoint(self) -> GamTokenEndpoint:
+        """The token endpoint for a GAM service account this env seeds, started on first use.
+
+        It refuses every token request with 400, as Google refuses an assertion it does not
+        accept. In process: a loopback origin of this env's own. Over e2e: the compose
+        ``webhook-capture`` service under a fresh key, at the plain-HTTP address the server
+        reaches it by. The service records any body, and answers a form post, which is not
+        JSON, with 400.
+        """
+        if self._token_endpoint is None:
+            self._token_endpoint = (
+                self._e2e_token_endpoint() if self._mode == "e2e" else self._in_process_token_endpoint()
+            )
+        return self._token_endpoint
+
+    def _e2e_token_endpoint(self) -> GamTokenEndpoint:
+        from tests.e2e._webhook_capture import CAPTURE_READBACK_ORIGIN, register_capture_key
+        from tests.e2e.webhook_capture_service import webhook_path
+
+        key, received = register_capture_key()
+        return GamTokenEndpoint(
+            f"{CAPTURE_READBACK_ORIGIN}{webhook_path(key)}", lambda: [request.content for request in received.raw()]
+        )
+
+    def _in_process_token_endpoint(self) -> GamTokenEndpoint:
+        from tests.helpers.local_http_origin import run_local_origin
+
+        origin = self._in_process_cleanups.enter_context(run_local_origin())
+        origin.respond_with(400, body=b'{"error": "invalid_grant"}')
+        return GamTokenEndpoint(f"{origin.base_url}/token", lambda: [request.body for request in origin.requests])
 
     def _onboard_gam_with_configured_key(self, *, tenant_id: str) -> None:
         """The configured network's key, on a tenant that keeps the network code GAM onboarding writes."""
@@ -884,6 +978,19 @@ class AdminAccountEnv:
             "post", f"/api/sync/trigger/{tenant_id}", json=body, headers={"X-API-Key": self._stored_api_key("api_key")}
         )
 
+    def sync_orders_by_api(self, tenant_id: str) -> AdminResponse:
+        """POST the sync API's orders sync for *tenant_id*, as its scripted callers do."""
+        return self.client.request(
+            "post",
+            f"/api/sync/tenant/{tenant_id}/orders/sync",
+            json={},
+            headers={"X-API-Key": self._stored_api_key("api_key")},
+        )
+
+    def open_page(self, path: str) -> AdminResponse:
+        """GET *path* as a browser opens a page from its address bar, so it names no page to go back to."""
+        return self.client.request("get", path)
+
     def sync_status_by_api(self, sync_id: str) -> AdminResponse:
         """GET the sync job *sync_id* from the sync API's status route."""
         return self.client.request(
@@ -1091,6 +1198,27 @@ class AdminAccountEnv:
         client = stub_gam_client(**network_answers)
         self._in_process_cleanups.enter_context(patch(GAM_CLIENT_PATCH["gam_client"], return_value=client))
 
+    # FIXME(#2800): realize the Broadstreet failure on e2e through a stand-in Broadstreet origin.
+    @realize_e2e(_NO_BROADSTREET_STAND_IN_ON_E2E)
+    def serve_broadstreet_failure(self, http_status: int | None) -> None:
+        """Every Broadstreet API call fails at the egress seam, until ``__exit__``.
+
+        With *http_status* Broadstreet answered that status; with ``None`` it was never
+        reached. Broadstreet is a third party at a fixed host, so the stand-in is the seam's
+        ``send`` its client calls through (``src/adapters/vendor_http.py``).
+        """
+        from unittest.mock import patch
+
+        from src.core.security.outbound_http import OutboundDeliveryFailed
+
+        failure = OutboundDeliveryFailed(attempts=1, http_status=http_status)
+        self._in_process_cleanups.enter_context(patch("src.adapters.vendor_http.send", side_effect=failure))
+
+    def post_broadstreet_connection_test(self, network_id: str, api_key: str) -> AdminResponse:
+        """POST *network_id* and *api_key* to this tenant's Broadstreet connection test, as the adapter page does."""
+        body = {"network_id": network_id, "api_key": api_key}
+        return self.fetch("post", f"/api/tenant/{self._tenant_id}/adapters/broadstreet/test-connection", body)
+
     # FIXME(#2755): realize the OAuth client on e2e from GAM_SUITE_OAUTH_* settings.
     @realize_e2e(_NO_GAM_OAUTH_CLIENT_ON_E2E)
     def serve_gam_oauth_client(self) -> None:
@@ -1109,4 +1237,18 @@ class AdminAccountEnv:
             ("gam_oauth_client_secret", "GOCSPX-bdd-gam-oauth-client-secret"),
         ):
             self._in_process_cleanups.enter_context(patch.object(gam_auth, field, value))
-        self._in_process_cleanups.enter_context(patch("googleads.oauth2.GoogleRefreshTokenClient"))
+        self._gam_refresh_token_client = self._in_process_cleanups.enter_context(
+            patch("googleads.oauth2.GoogleRefreshTokenClient")
+        )
+
+    @realize_e2e(_NO_GAM_OAUTH_CLIENT_ON_E2E)
+    def reject_gam_refresh_tokens(self) -> None:
+        """Google rejects every refresh token the stand-in OAuth client exchanges, as it does a mistyped or revoked one.
+
+        Follows :meth:`serve_gam_oauth_client`. ``Refresh()`` raises what google-auth raises
+        for that answer: ``RefreshError`` with Google's ``invalid_grant``.
+        """
+        from google.auth.exceptions import RefreshError
+
+        refresh = self._gam_refresh_token_client.return_value.Refresh
+        refresh.side_effect = RefreshError("invalid_grant: Token has been expired or revoked.")

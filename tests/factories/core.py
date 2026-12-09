@@ -22,6 +22,8 @@ from src.core.database.models import (
     CreativeAgent,
     CurrencyLimit,
     GAMInventory,
+    GAMLineItem,
+    GAMOrder,
     PropertyTag,
     SignalsAgent,
     SyncJob,
@@ -256,7 +258,7 @@ class TenantFactory(factory.alchemy.SQLAlchemyModelFactory):
     # (in-process transports mock the adapter, so the gate never fires there),
     # and with True every e2e_rest create takes the manual-approval path and
     # returns CreateMediaBuySubmitted with no media_buy_id. Mirrors the seeded
-    # dev tenant (src/core/database/database.py human_review_required=False).
+    # demo tenant (scripts/setup/demo_tenant.py, human_review_required=False).
     # Manual-approval scenarios opt IN explicitly via Given steps
     # (tests/bdd/steps/generic/given_media_buy.py) or per-test overrides.
     human_review_required = False
@@ -368,6 +370,38 @@ class GAMInventoryFactory(ParentRowsFactory):
             "sizes": [{"width": 300, "height": 250}],
         }
     )
+
+
+class GAMOrderFactory(factory.alchemy.SQLAlchemyModelFactory):
+    """A GAM order an orders sync stored."""
+
+    class Meta:
+        model = GAMOrder
+        sqlalchemy_session = None
+        sqlalchemy_session_persistence = "commit"
+
+    tenant = SubFactory(TenantFactory)
+    tenant_id = LazyAttribute(lambda o: o.tenant.tenant_id)
+    order_id = Sequence(lambda n: f"{8000000 + n}")
+    name = LazyAttribute(lambda o: f"Order {o.order_id}")
+    status = "APPROVED"
+
+
+class GAMLineItemFactory(factory.alchemy.SQLAlchemyModelFactory):
+    """A GAM line item an orders sync stored."""
+
+    class Meta:
+        model = GAMLineItem
+        sqlalchemy_session = None
+        sqlalchemy_session_persistence = "commit"
+
+    tenant = SubFactory(TenantFactory)
+    tenant_id = LazyAttribute(lambda o: o.tenant.tenant_id)
+    line_item_id = Sequence(lambda n: f"{9000000 + n}")
+    order_id = Sequence(lambda n: f"{8000000 + n}")
+    name = LazyAttribute(lambda o: f"Line Item {o.line_item_id}")
+    status = "DELIVERING"
+    line_item_type = "STANDARD"
 
 
 class SyncJobFactory(factory.alchemy.SQLAlchemyModelFactory):
@@ -502,10 +536,10 @@ def set_adapter_test_behavior(env: Any, tenant_id: str, **behavior: Any) -> Adap
     """Upsert the mock-adapter ``test_behavior`` for a tenant (BDD/E2E support).
 
     The Docker-hosted mock adapter reads injected behavior — ``manual_approval_required``,
-    ``fail_on_create``, ``fail_on_update``, ``error_message``, ``error_details``,
+    ``fail_on_create``, ``fail_on_update``, ``fail_on_update_action``, ``error_message``, ``error_details``,
     ``recovery``, ``reject_on_create``/``rejection_reason`` — from
     ``AdapterConfig.config_json["test_behavior"]`` (see
-    ``mock_ad_server._read_test_behavior``). In-process transports use the env's
+    ``adapter_helpers._simulating_adapter_config``). In-process transports use the env's
     MagicMock adapter directly and ignore this row; it exists so the same BDD Given
     steps also drive the real adapter over E2E.
 

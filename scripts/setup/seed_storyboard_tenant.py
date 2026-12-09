@@ -31,12 +31,12 @@ assertions depend on a conformance fixture.
 """
 
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 # Add the project root directory to Python path to ensure imports work
 project_root = Path(__file__).parent.parent.parent
 sys.path.insert(0, str(project_root))
-
 
 #: The subdomain the storyboard tenant answers on, and the value the runner puts in
 #: ``x-adcp-tenant``. Owned HERE and imported by
@@ -63,7 +63,6 @@ STORYBOARD_VIRTUAL_HOST = "storyboard.adcp.test:8443"
 #: default carries a literal copy, as its own comment says, because an ini file cannot
 #: import a Python constant — the two must move together.
 STORYBOARD_TOKEN = "storyboard-test-token"
-
 
 #: The test kit 49 of the 52 pinned storyboards name as their ``prerequisites.test_kit``,
 #: relative to the bundle's ``compliance/`` root.
@@ -240,6 +239,8 @@ def seed_storyboard_tenant() -> str:
     from datetime import UTC, datetime
 
     from adcp.types import BrandReference
+    from adcp.types import DeliveryType as LibraryDeliveryType
+    from adcp.types import PricingModel as LibraryPricingModel
     from sqlalchemy import select
 
     from scripts.setup.seed_advertising_policy import unchecked_advertising_policy
@@ -256,7 +257,16 @@ def seed_storyboard_tenant() -> str:
     )
     from src.core.database.repositories.principal import PrincipalRepository
     from src.core.database.repositories.principal_lookup import find_principal_by_token_hash
+    from src.services.tenant_provisioning import (
+        CurrencyLimitSetup,
+        ProductSpec,
+        TenantSetup,
+        build_currency_limits,
+        build_tenant,
+    )
     from tests.storyboard.bundle import materialize_bundle
+
+    currency_limits = tuple(CurrencyLimitSetup(code, Decimal("500"), Decimal("50000")) for code in ("USD", "EUR"))
 
     # Resolved BEFORE any write: a missing bundle is a refusal, and refusing after seeding
     # a tenant would leave the database half-configured for the next run to inherit. This
@@ -298,28 +308,27 @@ def seed_storyboard_tenant() -> str:
             tenant_id = str(uuid.uuid4())
             now = datetime.now(UTC)
             session.add(
-                Tenant(
-                    tenant_id=tenant_id,
-                    name="Storyboard Conformance Tenant",
-                    subdomain=STORYBOARD_SUBDOMAIN,
-                    # The whole reason this tenant exists: tenant detection matches Host
-                    # exactly, and canonical_agent_url publishes this string on the card.
-                    virtual_host=STORYBOARD_VIRTUAL_HOST,
-                    account_sandbox=account_sandbox,
-                    billing_plan="test",
-                    ad_server="mock",
-                    enable_axe_signals=False,
-                    is_active=True,
-                    authorized_emails=["storyboard@example.com"],
-                    authorized_domains=None,
-                    advertising_policy=unchecked_advertising_policy(),
-                    signals_agent_config=None,
-                    ai_policy=None,
-                    auto_approve_format_ids=["display_300x250_image", "display_728x90_image", "video_standard_30s"],
-                    human_review_required=False,
-                    auth_setup_mode=False,
-                    created_at=now,
-                    updated_at=now,
+                build_tenant(
+                    TenantSetup(
+                        tenant_id=tenant_id,
+                        name="Storyboard Conformance Tenant",
+                        subdomain=STORYBOARD_SUBDOMAIN,
+                        virtual_host=STORYBOARD_VIRTUAL_HOST,
+                        account_sandbox=account_sandbox,
+                        billing_plan="test",
+                        enable_axe_signals=False,
+                        is_active=True,
+                        authorized_emails=["storyboard@example.com"],
+                        authorized_domains=None,
+                        advertising_policy=unchecked_advertising_policy(),
+                        auto_approve_format_ids=["display_300x250_image", "display_728x90_image", "video_standard_30s"],
+                        human_review_required=False,
+                        auth_setup_mode=False,
+                        adapter="mock",
+                        principal_token=STORYBOARD_TOKEN,
+                        currency_limits=currency_limits,
+                    ),
+                    now=now,
                 )
             )
             try:
@@ -388,18 +397,11 @@ def seed_storyboard_tenant() -> str:
         now = datetime.now(UTC)
         # Budget validation refuses a currency with no limit row, and
         # media_buy_seller/pricing_currency_filter reads a multi-currency catalog.
-        for currency_code in ("USD", "EUR"):
+        for currency_limit in build_currency_limits(tenant_id, currency_limits):
             if not session.scalars(
-                select(CurrencyLimit).filter_by(tenant_id=tenant_id, currency_code=currency_code)
+                select(CurrencyLimit).filter_by(tenant_id=tenant_id, currency_code=currency_limit.currency_code)
             ).first():
-                session.add(
-                    CurrencyLimit(
-                        tenant_id=tenant_id,
-                        currency_code=currency_code,
-                        min_package_budget=500.0,
-                        max_daily_package_spend=50000.0,
-                    )
-                )
+                session.add(currency_limit)
 
         if not session.scalars(select(PropertyTag).filter_by(tenant_id=tenant_id, tag_id="all_inventory")).first():
             session.add(
@@ -434,7 +436,7 @@ def seed_storyboard_tenant() -> str:
         # comply_test_controller seeds (#1834), and half the 249 skipped checks wait on it.
         # These two are the generic catalogue a buy flow needs to get off the ground, the
         # same shape the CI tenant carries.
-        products = [
+        products: list[ProductSpec] = [
             {
                 "product_id": "storyboard_display_premium",
                 "name": "Premium Display Advertising",
@@ -444,8 +446,8 @@ def seed_storyboard_tenant() -> str:
                     canonical_declaration("image", "display_728x90_image", width=728, height=90),
                 ],
                 "targeting_template": {"geo": ["US"], "device_type": "any"},
-                "delivery_type": "guaranteed",
-                "pricing": {"model": "cpm", "rate": 15.0, "is_fixed": True},
+                "delivery_type": LibraryDeliveryType.guaranteed,
+                "pricing": {"model": LibraryPricingModel.cpm, "rate": 15.0, "is_fixed": True},
             },
             {
                 "product_id": "storyboard_video_premium",
@@ -455,8 +457,8 @@ def seed_storyboard_tenant() -> str:
                     canonical_declaration("video_hosted", "video_standard_30s", duration_ms_exact=30000),
                 ],
                 "targeting_template": {"geo": ["US"], "device_type": "any"},
-                "delivery_type": "guaranteed",
-                "pricing": {"model": "cpm", "rate": 25.0, "is_fixed": True},
+                "delivery_type": LibraryDeliveryType.guaranteed,
+                "pricing": {"model": LibraryPricingModel.cpm, "rate": 25.0, "is_fixed": True},
             },
         ]
         for p in products:

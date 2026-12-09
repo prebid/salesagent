@@ -15,7 +15,9 @@ holds, read back through the GAM API here, by the scenario's own objects:
 
 Objects this harness put on the network for a Given (a booked order and its line items, a
 creative GAM already holds) are the network's state before the scenario, not the seller's
-work, so they are read as such and never reported as created.
+work, so they are read as such and never reported as created. A creative template a Given
+names is one the network already holds (:meth:`ConfiguredGamNetwork.hold_template`): the API
+creates none.
 
 The network names objects with its own ids, and a scenario names them with the ids it
 wrote (an advertiser "3000001", a booked line item "9000001"). Each id the harness
@@ -70,7 +72,9 @@ def configured_network() -> GamSuiteNetwork:
 RUN_PREFIX = f"sa-e2e-{uuid.uuid4().hex[:8]}"
 
 #: The keys of a GAM object that hold another object's id.
-_ID_KEYS = frozenset({"id", "advertiserId", "traffickerId", "adUnitId", "orderId", "lineItemId", "creativeId"})
+_ID_KEYS = frozenset(
+    {"id", "advertiserId", "traffickerId", "adUnitId", "orderId", "lineItemId", "creativeId", "creativeTemplateId"}
+)
 
 #: Where each create method of the seller's is read back, and the statement's subject.
 _READ_BACK = {
@@ -94,7 +98,7 @@ def _plain(value: Any) -> Any:
     return fields
 
 
-def scenario_named(objects: Sequence[Any], scenario_ids: Mapping[str, str]) -> list[dict[str, Any]]:
+def scenario_named(objects: Sequence[Any], scenario_ids: Mapping[str, str | int]) -> list[dict[str, Any]]:
     """GAM's *objects* as plain data, each carrying its ``xsi_type``, with every id in *scenario_ids* under the scenario's id."""
 
     def renamed(value: Any) -> Any:
@@ -112,16 +116,19 @@ def scenario_named(objects: Sequence[Any], scenario_ids: Mapping[str, str]) -> l
 class ConfiguredGamNetwork:
     """The configured GAM network the suite books against, for one scenario: its client, its name prefix, its ids."""
 
-    def __init__(self, network: GamSuiteNetwork) -> None:
+    def __init__(self, network: GamSuiteNetwork, *, manager: Any = None) -> None:
+        """*manager* is the network's GAM client manager; without one it is built from the network's key."""
         from scripts.gam_prerequisites_check import network_client_manager
 
         self.network = network
         self.prefix = f"{RUN_PREFIX}-{uuid.uuid4().hex[:6]}"
-        self._manager = network_client_manager(network)
+        self._manager = network_client_manager(network) if manager is None else manager
         #: The id the scenario wrote, by the network's id for the object it names.
-        self._scenario_ids: dict[str, str] = {}
+        self._scenario_ids: dict[str, str | int] = {}
         #: The ids of the objects this harness created for a Given.
         self._harness_ids: set[str] = set()
+        #: The network's creative template for each template id a scenario named.
+        self._templates: dict[str, str] = {}
         user = self._service("UserService").getCurrentUser()
         #: The service account's own user: the trafficker the adapter resolves when none is configured.
         self.trafficker_id = str(user["id"])
@@ -131,8 +138,11 @@ class ConfiguredGamNetwork:
         # A record of the network this scenario ran against, compared with nothing.
         logger.info("GAM e2e scenario %s on configured network %s", self.prefix, network.network_code)
 
-    def name(self, network_id: str, scenario_id: str) -> None:
-        """Report the network's *network_id* under the id the scenario wrote for it."""
+    def name(self, network_id: str, scenario_id: str | int) -> None:
+        """Report the network's *network_id* under the id the scenario wrote for it.
+
+        An ``int`` *scenario_id* is reported as one, for an id a Then compares with its type.
+        """
         self._scenario_ids[str(network_id)] = scenario_id
 
     def _service(self, name: str) -> Any:
@@ -319,6 +329,38 @@ class ConfiguredGamNetwork:
         self._harness_ids.add(str(creative["id"]))
         self.name(str(creative["id"]), creative_id)
         return str(creative["id"])
+
+    def hold_template(self, *, template_id: str) -> str:
+        """A native creative template the network holds, named *template_id*: its id on the network.
+
+        The Ad Manager API creates no creative template (v202602: ``CreativeTemplateService``
+        "Provides methods for retrieving CreativeTemplate objects", and
+        ``getCreativeTemplatesByStatement`` is its one operation), so the template is one the
+        network already holds: the first ACTIVE one, in id order, that is native-eligible
+        (``CreativeTemplate.isNativeEligible``) and that no other id of the scenario names. A
+        placeholder's ``creativeTemplateId`` is "The native creative template ID". Read back,
+        it is reported under the scenario's id as the integer GAM holds it as.
+
+        A network with no such template left fails the scenario here, by name: it needs one
+        native creative template for each template id a scenario states.
+        """
+        if template_id not in self._templates:
+            named = set(self._templates.values())
+            held = [
+                str(template["id"])
+                for template in self._select(
+                    "CreativeTemplateService", "getCreativeTemplatesByStatement", "status = 'ACTIVE'"
+                )
+                if template["isNativeEligible"] and str(template["id"]) not in named
+            ]
+            assert held, (
+                f"the configured GAM network {self.network.network_code} holds no ACTIVE native-eligible creative "
+                f"template to name {template_id!r} ({len(named)} already named): the API creates none, so add a "
+                "native format to the network"
+            )
+            self._templates[template_id] = held[0]
+            self.name(held[0], int(template_id))
+        return self._templates[template_id]
 
     def archive(self) -> None:
         """Archive the scenario's orders and their line items: the network's own cleanup."""
