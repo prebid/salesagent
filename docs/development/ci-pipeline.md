@@ -265,16 +265,19 @@ coverage lives in ``tests/e2e/`` via ``live_server`` / ``docker_services_e2e``.
 |------|----------|------|
 | `test_sell_readiness_browser.py` admin browser flows | #1233 D11 follow-up | Dedicated admin+e2e-stack CI job |
 
-### Nightly GAM regression (D13, #1477)
+### GAM regression (D13, #1477)
 
 ~20 tests in `tests/e2e/test_gam_*.py` carry `@pytest.mark.requires_gam`. They
 call the live GAM sandbox network and are **excluded from per-PR CI** (quota,
-credential blast radius on fork PRs).
+credential blast radius on fork PRs). Each run books real orders, line items and
+creatives on that network. The harness archives the orders and line items, but a GAM
+network counts archived objects against its object limits and creatives cannot be
+archived, so the suite runs weekly and on releases rather than daily.
 
 | Property | Value |
 |----------|-------|
 | Workflow | [`.github/workflows/gam-nightly.yml`](../../.github/workflows/gam-nightly.yml) |
-| Trigger | Daily cron (`07:00 UTC`) + `workflow_dispatch` |
+| Trigger | Weekly cron (`07:00 UTC` Mondays), `workflow_dispatch`, and `workflow_call` from `release-please.yml` on each release commit: `build-and-push` needs `gam-regression`, so a failing GAM run blocks publishing the image. A release runs the suite on its first attempt only: re-running a failed GAM job skips the suite, calls nothing on the network, and lets the image publish (a maintainer's override, noted as a warning on `build-and-push`) |
 | Branch | `main` only (`if: github.ref == 'refs/heads/main'`) |
 | Environment | `gam-nightly` — create under **Settings → Environments**, restrict deployment branches to `main` |
 | Secret | `GAM_SERVICE_ACCOUNT_JSON` on the `gam-nightly` environment (not repo-level; unavailable to fork PRs) |
