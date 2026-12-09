@@ -904,6 +904,7 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
     # the pinned SDK+ accepts subclass lists at runtime via BeforeValidator coercion,
     # but mypy still needs cast() due to list invariance in static typing
     resp = GetProductsResponse(
+        sandbox=identity.sandbox_echo,
         products=cast(list[LibraryProduct], eligible_products),
         errors=format_declaration_advisories or None,
         message=_products_message(len(eligible_products), anonymous=principal_id is None),

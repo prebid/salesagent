@@ -209,3 +209,23 @@ def test_buying_mode_boundaries() -> None:
 @scenario(FEATURE, "BR-RULE-079 INV-6 holds - pre-v3 client without buying_mode defaults to brief")
 def test_missing_buying_mode_served_as_brief() -> None:
     """A request without buying_mode is served as a brief, not refused."""
+
+
+@scenario(FEATURE, "Sandbox account receives simulated products with sandbox flag")
+def test_sandbox_discovery_account() -> None:
+    """Sandbox account receives simulated products with sandbox flag."""
+
+
+@scenario(FEATURE, "Production account response does not include sandbox flag")
+def test_sandbox_discovery_production() -> None:
+    """Production account response does not include sandbox flag."""
+
+
+@scenario(FEATURE, "Sandbox account with invalid input returns real validation error")
+def test_sandbox_discovery_invalid() -> None:
+    """Sandbox account with invalid input returns real validation error."""
+
+
+@scenario(FEATURE, "sandbox response flag boundary validation - <boundary_point>")
+def test_sandbox_discovery_boundaries() -> None:
+    """sandbox response flag boundary validation - <boundary_point>."""

@@ -7195,6 +7195,11 @@ ENV_ROUTES: list[EnvRoute] = [
     ),
     # ── UC-002 ──────────────────────────────────────────────────────────────
     EnvRoute(
+        tag="uc001-sandbox-discovery",
+        when=_uc("UC-001", lambda markers: "sandbox" in markers),
+        env_builder=_env("tests.harness._base.BareIntegrationEnv"),
+    ),
+    EnvRoute(
         tag="uc002-sandbox-account",
         when=_uc(
             "UC-002",
