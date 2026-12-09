@@ -10,17 +10,16 @@ from pathlib import Path
 import pytest
 
 from scripts.gam_prerequisites_check import check_suite_network
-from src.core.config import ToolingSettings
+from src.core.config import GamSuiteNetwork, ToolingSettings
 from tests.helpers.gam_contract import CASES, ContractCase, execute_case
 
 pytestmark = pytest.mark.requires_gam
 
 
 @pytest.fixture(scope="module", autouse=True)
-def contract_preflight() -> None:
-    settings = ToolingSettings()
-    assert not settings.gam_suite_preflight_skip, "contract evidence requires an actual preflight"
-    assert settings.gam_suite_network() is not None, "contract evidence requires a configured network"
+def contract_preflight(gam_suite_network: GamSuiteNetwork) -> None:
+    """The shared network fixture declares absent settings unsupported and rejects a partial configuration."""
+    assert not ToolingSettings().gam_suite_preflight_skip, "contract evidence requires an actual preflight"
     assert check_suite_network(skip=False) == 0, "configured GAM preflight failed"
 
 
