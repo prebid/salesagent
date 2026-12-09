@@ -107,8 +107,8 @@ class TestProductEnvContract:
     # ToolSpec.requires_credential(tenant), so an anonymous caller on such a seller is
     # refused before get_products runs and the implementation only ever sees a resolved
     # caller (src/core/tools/products.py states this at the policy branch). The refusal is
-    # graded on the wire across transports by BR-UC-001 @T-UC-001-ext-b
-    # ("authentication required but caller is anonymous" -> AUTH_MISSING).
+    # graded on the wire across transports by BR-UC-001 @T-UC-001-inv-001-v
+    # (require_auth with an unauthenticated caller -> AUTH_MISSING), which folds in ext-b.
 
     async def test_ranking_disabled_by_default(self):
         """AI ranking is disabled by default (no product_ranking_prompt in tenant)."""

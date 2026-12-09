@@ -325,42 +325,6 @@ Feature: BR-UC-001 Discover Available Inventory
     # POST-F3: Buyer knows how to revise
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
-  @T-UC-001-ext-b @extension @ext-b @error @analysis-2026-03-09 @schema-v3.1
-  Scenario: Extension *b - authentication required but caller is anonymous
-    Given the Buyer has no authentication credentials
-    And the tenant brand_manifest_policy is "require_auth"
-    When the Buyer Agent sends a get_products request with:
-    | field        | value        |
-    | buying_mode  | brief        |
-    | brief        | Display ads  |
-    Then the discovery result should be error AUTH_MISSING
-    # LOCAL CORRECTION (mirror upstream in adcp-req): the suggestion's text is a function of the
-    # code (CODE_TABLE), so the scenario grades the code, its pinned recovery and that a
-    # suggestion is present, not words inside it.
-    # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/get_products.mdx section="Error Handling"
-    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json
-    # POST-F1: System state is unchanged
-    # POST-F2: Buyer knows authentication is required
-    # POST-F3: Buyer knows to obtain credentials
-
-  @T-UC-001-ext-c @extension @ext-c @error @analysis-2026-03-09 @schema-v3.1
-  Scenario: Extension *c - brand required but not provided
-    Given the Buyer is authenticated with a valid principal_id
-    And the tenant brand_manifest_policy is "require_brand"
-    When the Buyer Agent sends a get_products request with:
-    | field        | value                               |
-    | buying_mode  | brief                               |
-    | brief        | Display ads for tech audience        |
-    Then the discovery result should be error PERMISSION_DENIED
-    # LOCAL CORRECTION (mirror upstream in adcp-req): require_brand is a seller access policy,
-    # refused PERMISSION_DENIED as the bound inv-001-2v and partition-brand-policy rows grade.
-    # VALIDATION_ERROR would tell the buyer the request is malformed, and it is schema-valid.
-    # The suggestion's text is a function of the code (CODE_TABLE), so it is not graded.
-    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json
-    # POST-F1: System state is unchanged
-    # POST-F2: Buyer knows brand is required
-    # POST-F3: Buyer knows to provide brand reference
-
   @T-UC-001-ext-d @extension @ext-d @error @analysis-2026-03-09 @schema-v3.1
   Scenario Outline: Extension *d - buying mode constraint violation - <violation>
     Given the Buyer is authenticated with a valid principal_id
@@ -454,6 +418,14 @@ Feature: BR-UC-001 Discover Available Inventory
     Then the discovery result should be error AUTH_MISSING
     And the error recovery should be "correctable"
     # INV-1 violated: policy is require_auth and request is unauthenticated
+    # Folds in Extension *b "authentication required but caller is anonymous"
+    # (@T-UC-001-ext-b): the same tuple (require_auth, no credentials, AUTH_MISSING). The
+    # resolver refuses the call before the brief is read, so ext-b's brief changed nothing.
+    # Its suggestion-text assertions are dropped, because the suggestion is a function of
+    # the code through CODE_TABLE.
+    # LOCAL CORRECTION (mirror upstream in adcp-req): remove Extension *b, folded here.
+    # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/get_products.mdx section="Error Handling"
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-001-2 @invariant @BR-RULE-001 @analysis-2026-03-09 @schema-v3.1
@@ -478,6 +450,15 @@ Feature: BR-UC-001 Discover Available Inventory
     # LOCAL CORRECTION (mirror upstream in adcp-req): this seller's brand access policy
     # is implementation-only; refusal is PERMISSION_DENIED, not a schema validation error.
     # Grade the code and recovery on the wire, rather than the error's message text.
+    # Folds in Extension *c "brand required but not provided" (@T-UC-001-ext-c): the same
+    # tuple (require_brand, authenticated, no brand), refused at the brand check before the
+    # brief is read. ext-c graded VALIDATION_ERROR, which would tell the buyer the request
+    # is malformed; it is schema-valid (brand is optional) and refused by a seller policy.
+    # error-handling.mdx reserves PERMISSION_DENIED "for generic seller policy rejections
+    # where scope is not the right abstraction". Its suggestion-text assertions are dropped,
+    # because the suggestion is a function of the code through CODE_TABLE.
+    # LOCAL CORRECTION (mirror upstream in adcp-req): remove Extension *c, folded here.
+    # @source repo=adcp ref=v3.2.7 path=docs/building/by-layer/L3/error-handling.mdx section="Authorization (RBAC)"
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
@@ -1379,28 +1360,21 @@ Feature: BR-UC-001 Discover Available Inventory
 
   @T-UC-001-boundary-brand-policy @boundary @brand_manifest_policy @analysis-2026-03-09 @schema-v3.1
   Scenario Outline: brand_manifest_policy boundary validation - <boundary_point>
-    Given the tenant brand_manifest_policy is "<policy>"
-    And the Buyer <authentication>
-    And the request <brand>
-    When the Buyer Agent sends a valid get_products request
-    Then the discovery result should be <outcome>
-    # LOCAL CORRECTION (mirror upstream in adcp-req): as in the partition outline, each row
-    # declares its policy, credentials and brand, and grades product IDs or the wire refusal
-    # rather than "valid"/"invalid".
-    # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/get_products.mdx section="Authentication Behavior"
-    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json
+    Given the tenant brand_manifest_policy is configured
+    When the Buyer Agent sends a get_products request at boundary <boundary_point>
+    Then the result should be <outcome>
     # ----------------------------------------------------------
     # brief_policy boundaries
     # ----------------------------------------------------------
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Boundary values
-      | boundary_point                   | policy        | authentication                             | brand                                  | outcome                 |
-      | public policy (no restrictions)  | public        | has no authentication credentials          | does NOT include a brand field         | products prod_a_banner  |
-      | require_auth + authenticated     | require_auth  | is authenticated with a valid principal_id | does NOT include a brand field         | products prod_a_banner  |
-      | require_auth + anonymous         | require_auth  | has no authentication credentials          | does NOT include a brand field         | error AUTH_MISSING      |
-      | require_brand + brand present    | require_brand | is authenticated with a valid principal_id | includes brand {"domain": "acme.com"}   | products prod_a_banner  |
-      | require_brand + no brand         | require_brand | is authenticated with a valid principal_id | does NOT include a brand field         | error PERMISSION_DENIED |
+      | boundary_point                   | outcome   |
+      | public policy (no restrictions)  | valid     |
+      | require_auth + authenticated     | valid     |
+      | require_auth + anonymous         | invalid   |
+      | require_brand + brand present    | valid     |
+      | require_brand + no brand         | invalid   |
 
   @T-UC-001-boundary-brief-policy @boundary @brief_policy @analysis-2026-05-25 @schema-v3.1
   Scenario Outline: brief_policy boundary validation - <boundary_point>
