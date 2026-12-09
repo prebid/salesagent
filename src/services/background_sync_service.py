@@ -13,11 +13,10 @@ from typing import Any
 
 from sqlalchemy import select
 
-from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SyncJob
 from src.core.database.repositories.uow import SyncJobUoW
-from src.core.operator_errors import StateConflict
+from src.core.operator_errors import GAMNotConnected, StateConflict
 from src.core.thread_registry import ThreadRegistry
 from src.services.sync_jobs import SyncFailed, recording_job_failure
 
@@ -176,9 +175,7 @@ def _run_sync_thread(
         logger.info(f"[{sync_id}] Starting inventory sync for {tenant_id}")
 
         # Import here to avoid circular dependencies
-        import google.oauth2.service_account
-        from googleads import ad_manager, oauth2
-
+        from src.adapters.gam.client import GAMClientManager
         from src.adapters.gam_inventory_discovery import GAMInventoryDiscovery
         from src.core.database.models import Tenant
         from src.services.gam_inventory_service import GAMInventoryService
@@ -191,52 +188,12 @@ def _run_sync_thread(
 
             from src.core.database.repositories.adapter_config import AdapterConfigRepository
 
-            adapter_repo = AdapterConfigRepository(db, tenant_id)
-            adapter_config = adapter_repo.find_by_tenant()
+            try:
+                adapter_config = AdapterConfigRepository(db, tenant_id).require_gam_config()
+            except GAMNotConnected as e:
+                raise SyncFailed(sync_id, GAMNotConnected.MESSAGE) from e
 
-            if (
-                not adapter_config
-                or adapter_config.adapter_type != "google_ad_manager"
-                or not adapter_config.gam_network_code
-            ):
-                raise SyncFailed(sync_id, "GAM not configured")
-
-            # Determine auth method
-            auth_method = getattr(adapter_config, "gam_auth_method", None)
-            if not auth_method:
-                if adapter_config.gam_refresh_token:
-                    auth_method = "oauth"
-                elif hasattr(adapter_config, "gam_service_account_json") and adapter_config.gam_service_account_json:
-                    auth_method = "service_account"
-                else:
-                    raise SyncFailed(sync_id, "No GAM authentication configured")
-
-            # Create GAM client based on auth method
-            if auth_method == "service_account":
-                service_account_json_str = adapter_config.gam_service_account_json
-                if not service_account_json_str:
-                    raise SyncFailed(sync_id, "Service account JSON not found")
-
-                import json as json_mod
-
-                service_account_info = json_mod.loads(service_account_json_str)
-                credentials = google.oauth2.service_account.Credentials.from_service_account_info(
-                    service_account_info, scopes=["https://www.googleapis.com/auth/dfp"]
-                )
-                oauth2_client = oauth2.GoogleCredentialsClient(credentials)
-                client = ad_manager.AdManagerClient(
-                    oauth2_client, "Prebid Sales Agent", network_code=adapter_config.gam_network_code
-                )
-            else:  # OAuth
-                auth_settings = get_settings().auth
-                oauth2_client = oauth2.GoogleRefreshTokenClient(
-                    client_id=auth_settings.gam_oauth_client_id,
-                    client_secret=auth_settings.gam_oauth_client_secret,
-                    refresh_token=adapter_config.gam_refresh_token,
-                )
-                client = ad_manager.AdManagerClient(
-                    oauth2_client, "Prebid Sales Agent", network_code=adapter_config.gam_network_code
-                )
+            client = GAMClientManager.for_adapter_config(adapter_config).get_client()
 
         # Get last successful sync time for incremental mode
         last_sync_time = None

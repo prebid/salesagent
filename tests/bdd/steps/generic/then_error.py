@@ -10,10 +10,12 @@ an operation fails. Errors are real exceptions from production code:
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from pytest_bdd import parsers, then
 
 from tests.bdd.steps._outcome_helpers import (
+    assert_refusal_problems,
     payload_or_none,
     wire_advisory_errors,
     wire_entry_errors,
@@ -21,6 +23,7 @@ from tests.bdd.steps._outcome_helpers import (
     wire_error_envelope_or_none,
     wire_field,
 )
+from tests.bdd.steps.generic._table import rows as table_rows
 
 # ── Helpers ─────────────────────────────────────────────────────────
 
@@ -763,6 +766,16 @@ def then_error_details_name_each_subject(ctx: dict, subject_type: str) -> None:
             f"{problem.get('subject_id')!r} is named without the state that disqualified it, "
             f"so the buyer learns THAT it failed but not WHY"
         )
+
+
+@then(parsers.parse("the {error_code:w} refusal's problems are exactly:"))
+def then_refusal_problems(ctx: dict, error_code: str, datatable: Any) -> None:
+    """``details.problems[]`` of the *error_code* refusal is exactly the table's problems.
+
+    Columns: ``code``, and any of ``subject_type | subject_id | field``
+    (``assert_refusal_problems``, which also asserts the envelope's code and recovery).
+    """
+    assert_refusal_problems(ctx, error_code, table_rows(datatable))
 
 
 @then("the error should include a suggestion for how to fix the issue")
