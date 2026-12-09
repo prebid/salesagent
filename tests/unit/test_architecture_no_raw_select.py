@@ -92,7 +92,7 @@ ALLOWLIST: dict[tuple[str, str], set[str]] = {
     ("src/admin/blueprints/gam.py", "test_gam_connection"): {"AdapterConfig"},
     ("src/admin/blueprints/inventory.py", "analyze_ad_server_inventory"): {"Tenant"},
     # check_inventory_sync removed — its count and last sync come from GAMInventoryRepository
-    ("src/admin/blueprints/inventory.py", "get_inventory_list"): {"GAMInventory"},
+    # get_inventory_list removed — the picker's items come from GAMInventoryRepository.picker_items
     ("src/admin/blueprints/inventory.py", "get_inventory_sizes"): {"GAMInventory", "InventoryProfile"},
     # _batch_fetch_ancestors and get_inventory_tree removed — the tree's roots, children, search
     # matches and their ancestors come from GAMInventoryRepository

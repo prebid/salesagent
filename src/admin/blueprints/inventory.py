@@ -4,17 +4,16 @@ import json
 import logging
 from collections.abc import Sequence
 from datetime import datetime
-from typing import TypedDict, get_args
+from typing import Any, TypedDict, get_args
 
 from flask import Blueprint, Response, jsonify, render_template, request
-from sqlalchemy import String, func, or_, select
+from sqlalchemy import func, select
 
 from src.admin.form_validation import json_object_body
 from src.admin.utils import get_tenant_config_from_db, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
 from src.core.database.database_session import get_db_session
 from src.core.database.models import GAMInventory, GAMOrder, MediaBuy, Tenant
-from src.core.database.queries import execute_limited
 from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.gam_inventory import DiscoveredInventoryType, InventoryCounts
 from src.core.database.repositories.gam_order import GAMOrderRepository
@@ -801,8 +800,8 @@ def _build_tree(all_units: Sequence[GAMInventory], matching_ids: set[str]) -> li
     return root_units
 
 
-# Safety limits to prevent OOM on large GAM networks (GitHub #1154)
-# All list-returning inventory queries must use execute_limited() with one of these.
+# Safety limits to prevent OOM on large GAM networks (GitHub #1154): what the tree and the
+# inventory list pass to the repository reads that take a limit.
 _TREE_LIMIT = 10_000
 _SEARCH_LIMIT = 1_000
 _LIST_LIMIT = 500
@@ -918,14 +917,56 @@ def get_inventory_tree(tenant_id: str) -> Response:
     return result
 
 
+class InventoryListItem(TypedDict):
+    """One item in the body of ``get_inventory_list``."""
+
+    id: str
+    name: str
+    type: str
+    path: list[str]
+    status: str
+    metadata: dict[str, Any]
+
+
+class InventoryListPayload(TypedDict):
+    """The body of ``get_inventory_list``: the items that match, and whether the list was cut."""
+
+    items: list[InventoryListItem]
+    count: int
+    has_more: bool
+
+
+class InventoryListByIdsPayload(TypedDict):
+    """The body of ``get_inventory_list`` for a request that names the items by id."""
+
+    items: list[InventoryListItem]
+    total: int
+
+
+#: The types the inventory picker lists when the request names none.
+_PICKER_TYPES = ("ad_unit", "placement")
+
+
+def _list_item(item: GAMInventory, *, pathless: list[str]) -> InventoryListItem:
+    """*item* as ``get_inventory_list`` answers it; *pathless* is the path of an item that has none."""
+    return {
+        "id": item.inventory_id,
+        "name": item.name,
+        "type": item.inventory_type,
+        "path": item.path or pathless,
+        "status": item.status,
+        "metadata": item.inventory_metadata or {},
+    }
+
+
 @inventory_bp.route("/api/tenant/<tenant_id>/inventory-list", methods=["GET"])
 @require_tenant_access()
-def get_inventory_list(tenant_id):
+def get_inventory_list(tenant_id: str) -> Response:
     """Get list of ad units and placements for picker UI.
 
     Query Parameters:
         type: Filter by inventory_type ('ad_unit' or 'placement', defaults to both)
-        search: Filter by name (case-insensitive partial match)
+        search: Filter by name or path (case-insensitive partial match)
         status: Filter by status (default: 'ACTIVE', use 'ALL' for all statuses)
         ids: Comma-separated list of inventory_ids to fetch (bypasses 500 limit)
 
@@ -937,12 +978,13 @@ def get_inventory_list(tenant_id):
     inventory_type = request.args.get("type")  # 'ad_unit' or 'placement' or None for both
     search = request.args.get("search", "").strip()
     status = request.args.get("status", "ACTIVE")
-    ids_param = request.args.get("ids", "").strip()  # Comma-separated IDs
+    ids_list = [inventory_id.strip() for inventory_id in request.args.get("ids", "").split(",") if inventory_id.strip()]
+    named_types = (inventory_type,) if inventory_type else ()
 
     # Use cache if available and no search term (5 minute TTL)
     cache = getattr(current_app, "cache", None)
+    cache_key = f"inventory_list:{tenant_id}:{inventory_type or 'all'}:{status}"
     if cache and not search:
-        cache_key = f"inventory_list:{tenant_id}:{inventory_type or 'all'}:{status}"
         cached_result = cache.get(cache_key)
         if cached_result:
             logger.info(f"Returning cached inventory list for tenant: {tenant_id}")
@@ -953,95 +995,39 @@ def get_inventory_list(tenant_id):
         f"search='{search}', status={status}"
     )
 
-    with get_db_session() as db_session:
-        # Build query
-        stmt = select(GAMInventory).filter(GAMInventory.tenant_id == tenant_id)
+    # Specific ids bypass the search, the status filter and the limit; a named type still applies.
+    if ids_list:
+        with GAMInventoryUoW(tenant_id) as uow:
+            assert uow.inventory is not None
+            named, _ = uow.inventory.picker_items(named_types, inventory_ids=ids_list)
+            named_items = [_list_item(item, pathless=[]) for item in named]
+        logger.info(f"Returned {len(named_items)} items for specific IDs (requested {len(ids_list)})")
+        by_ids_payload: InventoryListByIdsPayload = {"items": named_items, "total": len(named_items)}
+        return jsonify(by_ids_payload)
 
-        # Filter by specific IDs if provided (bypass search, status, and limit filters)
-        if ids_param:
-            ids_list = [id.strip() for id in ids_param.split(",") if id.strip()]
-            if ids_list:
-                logger.info(f"Filtering by specific IDs: {ids_list}")
-                stmt = stmt.filter(GAMInventory.inventory_id.in_(ids_list))
-
-                # Still apply type filter if specified
-                if inventory_type:
-                    logger.info(f"Applying type filter: {inventory_type}")
-                    stmt = stmt.filter(GAMInventory.inventory_type == inventory_type)
-
-                items = db_session.scalars(stmt).all()
-
-                # Format response
-                result = []
-                for item in items:
-                    result.append(
-                        {
-                            "id": item.inventory_id,
-                            "name": item.name,
-                            "type": item.inventory_type,
-                            "path": item.path or [],
-                            "status": item.status,
-                            "metadata": item.inventory_metadata or {},
-                        }
-                    )
-
-                logger.info(
-                    f"Returned {len(result)} items for specific IDs (requested {len(ids_list)}, found {len(result)})"
-                )
-                return jsonify({"items": result, "total": len(result)})
-
-        # Filter by type if specified
-        if inventory_type:
-            stmt = stmt.filter(GAMInventory.inventory_type == inventory_type)
-        else:
-            # Default to ad_unit and placement only
-            stmt = stmt.filter(GAMInventory.inventory_type.in_(["ad_unit", "placement"]))
-
-        # Filter by status (allow 'ALL' to skip status filter)
-        if status and status.upper() != "ALL":
-            stmt = stmt.filter(GAMInventory.status == status)
-
-        # Filter by search term
-        if search:
-            stmt = stmt.filter(
-                or_(
-                    GAMInventory.name.ilike(f"%{search}%"),
-                    func.cast(GAMInventory.path, String).ilike(f"%{search}%"),
-                )
-            )
-
-        # Order by path/name for better organization
-        stmt = stmt.order_by(GAMInventory.inventory_type, GAMInventory.name)
-
-        items, truncated = execute_limited(db_session, stmt, _LIST_LIMIT)
-
-        logger.info(
-            f"Query returned {len(items)} items after filtering "
-            f"(filters: type={inventory_type or 'all'}, status={status}, search='{search}')"
+    with GAMInventoryUoW(tenant_id) as uow:
+        assert uow.inventory is not None
+        listed, truncated = uow.inventory.picker_items(
+            named_types or _PICKER_TYPES,
+            # 'ALL' (or an empty status) lists every status
+            status=status if status and status.upper() != "ALL" else None,
+            term=search,
+            limit=_LIST_LIMIT,
         )
+        items = [_list_item(item, pathless=[item.name]) for item in listed]
 
-        # Format response
-        result = []
-        for item in items:
-            result.append(
-                {
-                    "id": item.inventory_id,
-                    "name": item.name,
-                    "type": item.inventory_type,
-                    "path": item.path if item.path else [item.name],
-                    "status": item.status,
-                    "metadata": item.inventory_metadata or {},
-                }
-            )
+    logger.info(
+        f"Returning {len(items)} inventory items to UI "
+        f"(filters: type={inventory_type or 'all'}, status={status}, search='{search}')"
+    )
+    payload: InventoryListPayload = {"items": items, "count": len(items), "has_more": truncated}
+    response = jsonify(payload)
 
-        logger.info(f"Returning {len(result)} formatted inventory items to UI")
-        response = jsonify({"items": result, "count": len(result), "has_more": truncated})
+    # Cache the result for 5 minutes (only if no search term)
+    if cache and not search:
+        cache.set(cache_key, response, timeout=300)
 
-        # Cache the result for 5 minutes (only if no search term)
-        if cache and not search:
-            cache.set(cache_key, response, timeout=300)
-
-        return response
+    return response
 
 
 @inventory_bp.route("/api/tenant/<tenant_id>/inventory/sizes", methods=["GET"])

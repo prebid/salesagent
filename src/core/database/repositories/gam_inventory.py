@@ -8,18 +8,21 @@ one stale-marking statement. The background sync's full reset deletes what the t
 through :meth:`GAMInventoryRepository.delete_all`. The counts and sync times the admin inventory views
 show come from here too, and so do the totals the background sync reports. The rows those
 views list come from here as well: every item of one type (:meth:`GAMInventoryRepository.rows`),
-and the ad unit tree's roots, children, search matches and their ancestors.
+the ad unit tree's roots, children, search matches and their ancestors, and the items the
+inventory picker lists (:meth:`GAMInventoryRepository.picker_items`). Each select, update and
+delete written here takes its tenant condition from :meth:`GAMInventoryRepository._scope`, and
+the two searches match a term with the same :func:`_name_or_path_contains`.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, assert_never
 
-from sqlalchemy import Select, String, delete, func, or_, select, update
+from sqlalchemy import ColumnElement, Select, String, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from src.core.database.models import GAMInventory
@@ -40,6 +43,16 @@ STALE_GRACE = timedelta(seconds=1)
 #: The GAM id of the ad unit above an ad unit, as its metadata stores it; NULL for a root.
 #: PostgreSQL's ``->>`` answers NULL for a null value and for a missing key alike.
 _PARENT_ID = GAMInventory.inventory_metadata["parent_id"].as_string()
+
+
+def _name_or_path_contains(term: str) -> ColumnElement[bool]:
+    """Whether an item's name or its path contains *term*, whatever its case.
+
+    How a search term matches an item, for the ad unit tree's search and the inventory
+    picker's alike.
+    """
+    pattern = f"%{term}%"
+    return or_(GAMInventory.name.ilike(pattern), func.cast(GAMInventory.path, String).ilike(pattern))
 
 
 #: The kinds of GAM item a sync discovers on their own, as ``gam_inventory.inventory_type`` stores them.
@@ -235,20 +248,33 @@ class GAMInventoryRepository:
         self._session.execute(
             update(GAMInventory)
             .where(
-                GAMInventory.tenant_id == self._tenant_id,
+                *self._scope(),
                 GAMInventory.last_synced < sync_time - STALE_GRACE,
                 GAMInventory.inventory_type != "ad_unit",
             )
             .values(status="STALE")
         )
 
-    def _held_row_ids(self, inventory_type: InventoryType | None = None) -> dict[tuple[str, str], int]:
-        """The row id of every item the tenant holds, keyed by its type and GAM id; *inventory_type* narrows it to one type."""
+    def _scope(self, *inventory_types: str, status: str | None = None) -> tuple[ColumnElement[bool], ...]:
+        """The conditions that narrow a statement to this tenant's items.
+
+        *inventory_types* narrows them to those types, every type when none is given, and
+        *status* to the items in that status. Each select, and the stale-marking and delete
+        statements, take their tenant condition from here, so what keeps one tenant's inventory
+        from another's is written once. The batch writes go by the row ids one of those selects read.
+        """
+        conditions: list[ColumnElement[bool]] = [GAMInventory.tenant_id == self._tenant_id]
+        if inventory_types:
+            conditions.append(GAMInventory.inventory_type.in_(inventory_types))
+        if status is not None:
+            conditions.append(GAMInventory.status == status)
+        return tuple(conditions)
+
+    def _held_row_ids(self, *inventory_types: InventoryType) -> dict[tuple[str, str], int]:
+        """The row id of every item the tenant holds, keyed by its type and GAM id; *inventory_types* narrows it to those types."""
         stmt = select(GAMInventory.inventory_type, GAMInventory.inventory_id, GAMInventory.id).where(
-            GAMInventory.tenant_id == self._tenant_id
+            *self._scope(*inventory_types)
         )
-        if inventory_type is not None:
-            stmt = stmt.where(GAMInventory.inventory_type == inventory_type)
         return {(kind, inventory_id): row_id for kind, inventory_id, row_id in self._session.execute(stmt).tuples()}
 
     def _rows_by_type(
@@ -317,22 +343,16 @@ class GAMInventoryRepository:
         The background sync in ``full`` mode calls it before it writes what GAM returns.
         Nothing is committed.
         """
-        self._session.execute(delete(GAMInventory).where(GAMInventory.tenant_id == self._tenant_id))
+        self._session.execute(delete(GAMInventory).where(*self._scope()))
 
     def inventory_ids_by_name(self, inventory_type: InventoryType) -> dict[str, str]:
         """The GAM ``inventory_id`` of every synced item of *inventory_type*, keyed by its name."""
-        stmt = select(GAMInventory.name, GAMInventory.inventory_id).where(
-            GAMInventory.tenant_id == self._tenant_id,
-            GAMInventory.inventory_type == inventory_type,
-        )
+        stmt = select(GAMInventory.name, GAMInventory.inventory_id).where(*self._scope(inventory_type))
         return dict(self._session.execute(stmt).tuples().all())
 
     def _of_type(self, inventory_type: InventoryType, *, status: str | None = None) -> Select[tuple[GAMInventory]]:
         """This tenant's items of *inventory_type*, unordered; *status* narrows them to the items in that status."""
-        stmt = select(GAMInventory).where(
-            GAMInventory.tenant_id == self._tenant_id, GAMInventory.inventory_type == inventory_type
-        )
-        return stmt if status is None else stmt.where(GAMInventory.status == status)
+        return select(GAMInventory).where(*self._scope(inventory_type, status=status))
 
     def rows(self, inventory_type: InventoryType) -> Sequence[GAMInventory]:
         """Every synced item of *inventory_type* the tenant holds, whatever its status."""
@@ -355,8 +375,7 @@ class GAMInventoryRepository:
 
         At most *limit*, and whether that cut the list.
         """
-        matches = or_(GAMInventory.name.ilike(f"%{term}%"), func.cast(GAMInventory.path, String).ilike(f"%{term}%"))
-        return execute_limited(self._session, self._active_ad_units().where(matches), limit)
+        return execute_limited(self._session, self._active_ad_units().where(_name_or_path_contains(term)), limit)
 
     def ancestors_of(self, units: Sequence[GAMInventory]) -> list[GAMInventory]:
         """Every item above *units* in the ad unit tree that *units* does not already name, whatever its status.
@@ -369,19 +388,43 @@ class GAMInventoryRepository:
         level: Sequence[GAMInventory] = units
         while to_fetch := {parent for unit in level if (parent := _parent_id(unit))} - seen:
             level = self._session.scalars(
-                select(GAMInventory).where(
-                    GAMInventory.tenant_id == self._tenant_id, GAMInventory.inventory_id.in_(to_fetch)
-                )
+                select(GAMInventory).where(*self._scope(), GAMInventory.inventory_id.in_(to_fetch))
             ).all()
             ancestors.extend(level)
             seen |= to_fetch
         return ancestors
 
+    def picker_items(
+        self,
+        inventory_types: Collection[str],
+        *,
+        status: str | None = None,
+        term: str = "",
+        inventory_ids: Collection[str] | None = None,
+        limit: int | None = None,
+    ) -> LimitedResult:
+        """The items the inventory picker lists, by type and then name.
+
+        *inventory_types* narrows them to those types (every type when empty) and *status* to
+        one status. A *term* keeps the items whose name or path contains it, as the ad unit
+        tree's search matches one (:meth:`search_ad_units`), and *inventory_ids* the items
+        under those GAM ids. At most *limit* when one is given, and whether that cut the list.
+        """
+        stmt = select(GAMInventory).where(*self._scope(*inventory_types, status=status))
+        if term:
+            stmt = stmt.where(_name_or_path_contains(term))
+        if inventory_ids is not None:
+            stmt = stmt.where(GAMInventory.inventory_id.in_(inventory_ids))
+        stmt = stmt.order_by(GAMInventory.inventory_type, GAMInventory.name)
+        if limit is None:
+            return LimitedResult(list(self._session.scalars(stmt).all()), truncated=False)
+        return execute_limited(self._session, stmt, limit)
+
     def counts(self) -> InventoryCounts:
         """How many synced items there are of each inventory type, per status."""
         stmt = (
             select(GAMInventory.inventory_type, GAMInventory.status, func.count())
-            .where(GAMInventory.tenant_id == self._tenant_id)
+            .where(*self._scope())
             .group_by(GAMInventory.inventory_type, GAMInventory.status)
         )
         by_type_and_status: dict[str, dict[str, int]] = {}
@@ -389,12 +432,9 @@ class GAMInventoryRepository:
             by_type_and_status.setdefault(inventory_type, {})[status] = count
         return InventoryCounts(by_type_and_status)
 
-    def last_synced_at(self, inventory_type: InventoryType | None = None) -> datetime | None:
+    def last_synced_at(self, *inventory_types: InventoryType) -> datetime | None:
         """When the most recently synced item was synced; None before the first sync.
 
-        *inventory_type* narrows it to one type.
+        *inventory_types* narrows it to the items of those types.
         """
-        stmt = select(func.max(GAMInventory.last_synced)).where(GAMInventory.tenant_id == self._tenant_id)
-        if inventory_type is not None:
-            stmt = stmt.where(GAMInventory.inventory_type == inventory_type)
-        return self._session.scalar(stmt)
+        return self._session.scalar(select(func.max(GAMInventory.last_synced)).where(*self._scope(*inventory_types)))

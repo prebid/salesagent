@@ -86,6 +86,23 @@ def _label(inventory_id: str, name: str, *, is_active: bool = True, description:
     )
 
 
+class TestPickerItems:
+    """The limit of the inventory picker's read: no scenario seeds the 500 items the route cuts its list at."""
+
+    def test_cuts_the_list_at_the_limit_and_says_so(self, factory_session):
+        tenant = TenantFactory()
+        for name in ("Charlie", "Alpha", "Bravo"):
+            GAMInventoryFactory(tenant=tenant, inventory_type="placement", name=name)
+        GAMInventoryFactory(inventory_type="placement", name="Aardvark")  # another tenant's
+        repo = GAMInventoryRepository(factory_session, tenant.tenant_id)
+
+        cut = repo.picker_items(("placement",), limit=2)
+        whole = repo.picker_items(("placement",))
+
+        assert ([item.name for item in cut.rows], cut.truncated) == (["Alpha", "Bravo"], True)
+        assert ([item.name for item in whole.rows], whole.truncated) == (["Alpha", "Bravo", "Charlie"], False)
+
+
 class TestUpsert:
     """``upsert`` writes one type's discovered items: a held item is updated in place, a new one inserted."""
 

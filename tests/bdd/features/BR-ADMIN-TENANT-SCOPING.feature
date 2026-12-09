@@ -357,6 +357,65 @@ Feature: BR-ADMIN-TENANT-SCOPING Tenant-scoped admin routes prove membership
     Then the page returns status 200
     And the inventory stats count the target tenant's items of each type in each status
 
+  # The tree opens a node by asking for the children of its GAM id, and a search lists each
+  # match under its ancestors, which it reads by the GAM id a match names as its parent. Another
+  # tenant holds an ACTIVE ad unit under the GAM id of the target tenant's Homepage, with an
+  # ACTIVE child whose name contains the term searched below. Each request answers the target
+  # tenant's own ad units and nothing of the other tenant's.
+  @T-ADMIN-SCOPE-027 @auth @main-flow
+  Scenario: The inventory tree lists the tenant's own active ad units under a parent
+    Given the caller is an active member of the target tenant
+    And the target tenant holds synced GAM inventory and sync jobs, and another tenant synced after it
+    When the caller sends GET to the inventory tree API of the target tenant with the query "parent_id=au_homepage"
+    Then the page returns status 200
+    And the inventory tree lists Top Banner, the target tenant's one active ad unit under Homepage
+
+  @T-ADMIN-SCOPE-028 @auth @main-flow
+  Scenario: An inventory tree search nests the tenant's match under the tenant's own ancestor
+    Given the caller is an active member of the target tenant
+    And the target tenant holds synced GAM inventory and sync jobs, and another tenant synced after it
+    When the caller sends GET to the inventory tree API of the target tenant with the query "search=top"
+    Then the page returns status 200
+    And the inventory tree nests Top Banner, the target tenant's one match, under the target tenant's Homepage
+
+  # The inventory picker lists ad units and placements by type and then name: the ACTIVE ones
+  # unless the request names a status, where ALL is every status. A type narrows the list to
+  # that type, and a search term to the items whose name or path contains it, whatever its case.
+  # "au_homepage_top" is Top Banner, under Homepage: the term "homepage" is in its path alone.
+  @T-ADMIN-SCOPE-029 @auth @main-flow
+  Scenario: The inventory list defaults to the tenant's active ad units and placements
+    Given the caller is an active member of the target tenant
+    And the target tenant holds synced GAM inventory and sync jobs, and another tenant synced after it
+    When the caller sends GET to the inventory list API of the target tenant
+    Then the page returns status 200
+    And the inventory list holds the target tenant's items "au_homepage, au_homepage_top, pl_sports", in that order
+
+  @T-ADMIN-SCOPE-030 @auth @main-flow
+  Scenario Outline: The inventory list holds the tenant's own items that match the type, status and search term
+    Given the caller is an active member of the target tenant
+    And the target tenant holds synced GAM inventory and sync jobs, and another tenant synced after it
+    When the caller sends GET to the inventory list API of the target tenant with the query "<query>"
+    Then the page returns status 200
+    And the inventory list holds the target tenant's items "<items>", in that order
+
+    Examples:
+      | query                                    | items                                                                                      |
+      | status=ALL                               | au_archive, au_homepage, au_microsite, au_homepage_top, pl_retired, pl_seasonal, pl_sports |
+      | type=label&status=STALE                  | lb_legacy                                                                                  |
+      | search=homepage                          | au_homepage, au_homepage_top                                                               |
+      | type=placement&status=ALL&search=PACKAGE | pl_retired, pl_seasonal, pl_sports                                                         |
+
+  # A request that names items by GAM id is answered with those the tenant holds, whatever
+  # their status and beyond the list's limit. Of the ids below the other tenant holds
+  # "au_homepage" too, under another name, and "lb_other" is the other tenant's alone.
+  @T-ADMIN-SCOPE-031 @auth @main-flow
+  Scenario: The inventory list names the tenant's own items for the GAM ids a request gives
+    Given the caller is an active member of the target tenant
+    And the target tenant holds synced GAM inventory and sync jobs, and another tenant synced after it
+    When the caller sends GET to the inventory list API of the target tenant with the query "ids=au_homepage,pl_retired,au_archive,lb_other"
+    Then the page returns status 200
+    And the inventory list names the target tenant's items "au_archive, au_homepage, pl_retired", in that order, with their total
+
   # The admin keeps a built inventory tree for five minutes. An inventory sync of the tenant
   # that completes after the tree was built makes the next request build it again, so the tree
   # shows what that sync brought in. Without that, the request below would answer the tree built

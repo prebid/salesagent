@@ -23,9 +23,13 @@ from tests.harness.admin_tenant_scoping import (
     NON_MATCHING_ROW_ROLE,
     POLICY_FORM,
     REDIRECTS,
+    expected_inventory_list_body,
+    expected_inventory_list_by_ids_body,
     expected_inventory_stats_body,
     expected_inventory_sync_check_body,
     expected_inventory_tree_body,
+    expected_inventory_tree_children_body,
+    expected_inventory_tree_search_body,
     expected_resynced_inventory_tree_body,
     expected_suggestions_body,
     expected_sync_status_body,
@@ -132,6 +136,12 @@ def when_caller_sends(ctx: dict, method: str, route: str) -> None:
     ctx["admin_page"] = _env(ctx).send(method, route)
 
 
+@when(parsers.parse('the caller sends {method} to the {route} of the target tenant with the query "{query}"'))
+def when_caller_sends_with_query(ctx: dict, method: str, route: str, query: str) -> None:
+    """The same request with a query string, written as the page's script sends it."""
+    ctx["admin_page"] = _env(ctx).send(method, route, query=query)
+
+
 @when(parsers.parse("the caller sends {method} to the {route} of the target tenant, asking for JSON"))
 def when_caller_sends_asking_for_json(ctx: dict, method: str, route: str) -> None:
     """The same request from a caller that asks for a JSON answer, so a refusal states its reason."""
@@ -227,6 +237,39 @@ def then_targeting_data_lists_target_tenant(ctx: dict) -> None:
 def then_inventory_tree_counts_active_items(ctx: dict) -> None:
     """Exactly today's body: the one ACTIVE root ad unit, ACTIVE counts per type, and the latest sync."""
     _assert_json_body(ctx, expected_inventory_tree_body())
+
+
+@then("the inventory tree lists Top Banner, the target tenant's one active ad unit under Homepage")
+def then_inventory_tree_lists_children(ctx: dict) -> None:
+    """Exactly today's body: the one ACTIVE child of the target tenant's Homepage, and no other tenant's ad unit."""
+    _assert_json_body(ctx, expected_inventory_tree_children_body())
+
+
+@then("the inventory tree nests Top Banner, the target tenant's one match, under the target tenant's Homepage")
+def then_inventory_tree_nests_search_match(ctx: dict) -> None:
+    """Exactly today's body: the one match under its ancestor, both the target tenant's, with the counts of the two."""
+    _assert_json_body(ctx, expected_inventory_tree_search_body())
+
+
+def _named_ids(inventory_ids: str) -> list[str]:
+    """The GAM ids a scenario lists, comma-separated, in the order it lists them."""
+    return [inventory_id.strip() for inventory_id in inventory_ids.split(",")]
+
+
+@then(parsers.parse('the inventory list holds the target tenant\'s items "{inventory_ids}", in that order'))
+def then_inventory_list_holds(ctx: dict, inventory_ids: str) -> None:
+    """Exactly today's body: those items of the target tenant, in that order, their count, and a list not cut."""
+    _assert_json_body(ctx, expected_inventory_list_body(_named_ids(inventory_ids)))
+
+
+@then(
+    parsers.parse(
+        'the inventory list names the target tenant\'s items "{inventory_ids}", in that order, with their total'
+    )
+)
+def then_inventory_list_names_by_id(ctx: dict, inventory_ids: str) -> None:
+    """Exactly today's body for a request by id: those items of the target tenant, in that order, and their total."""
+    _assert_json_body(ctx, expected_inventory_list_by_ids_body(_named_ids(inventory_ids)))
 
 
 @then("the inventory tree lists the new root ad unit too, with the counts and the latest sync that sync left")

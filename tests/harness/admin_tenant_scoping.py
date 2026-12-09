@@ -9,6 +9,7 @@ which names products from the tenant's own catalogue, the Policy page with the a
 that read the tenant's synced GAM inventory (``GET /tenant/<tenant_id>/check-inventory-sync``,
 ``GET /api/tenant/<tenant_id>/sync-status``, ``GET /api/tenant/<tenant_id>/targeting/all``,
 ``GET /api/tenant/<tenant_id>/inventory/tree`` and ``GET /api/tenant/<tenant_id>/inventory-stats``),
+with the inventory picker's ``GET /api/tenant/<tenant_id>/inventory-list``,
 on the two admin transports ``AdminAccountEnv``
 already provides — Flask ``test_client`` (integration) and ``requests.Session`` against the
 Docker stack (e2e) — and seeds the tenants, memberships, catalogue, media buys and synced
@@ -39,7 +40,7 @@ seeding and read-backs are methods of the env.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -136,6 +137,7 @@ ROUTES: dict[str, TenantScopedRoute] = {
     "targeting data API": TenantScopedRoute("/api/tenant/{tenant_id}/targeting/all", ("GET",)),
     "inventory tree API": TenantScopedRoute("/api/tenant/{tenant_id}/inventory/tree", ("GET",)),
     "inventory stats API": TenantScopedRoute("/api/tenant/{tenant_id}/inventory-stats", ("GET",)),
+    "inventory list API": TenantScopedRoute("/api/tenant/{tenant_id}/inventory-list", ("GET",)),
 }
 
 #: Where a scenario may say a route redirected to, keyed by the name the Gherkin uses. The
@@ -286,12 +288,12 @@ SYNCED_INVENTORY: tuple[SyncedItem, ...] = (
     _ad_unit("au_homepage", "Homepage", "ACTIVE", created=30, synced=0, has_children=True),
     _ad_unit(
         "au_homepage_top",
-        "Homepage Top",
+        "Top Banner",
         "ACTIVE",
         created=30,
         synced=0,
         parent="au_homepage",
-        path=["Homepage", "Homepage Top"],
+        path=["Homepage", "Top Banner"],
     ),
     _ad_unit("au_archive", "Archive", "INACTIVE", created=20, synced=0),
     _ad_unit("au_microsite", "Microsite", "STALE", created=1, synced=1),
@@ -309,10 +311,22 @@ SYNCED_INVENTORY: tuple[SyncedItem, ...] = (
     _item("audience_segment", "as_lapsed", "Lapsed Visitors", "STALE", 6, type="FIRST_PARTY", size=3000),
 )
 
-#: Another tenant's inventory: an ACTIVE ad unit, created and synced a day after the target
-#: tenant's latest sync, and a STALE label synced then too.
+#: Another tenant's inventory, created and synced a day after the target tenant's latest sync:
+#: an ACTIVE root ad unit under the GAM id the target tenant's Homepage has, an ACTIVE child of
+#: it, and a STALE label. A read that lost its tenant condition would answer these beside the
+#: target tenant's own: the root wherever Homepage is read by its id or as a root, and the
+#: child under that parent id and for a search term both children match.
 OTHER_TENANT_INVENTORY: tuple[SyncedItem, ...] = (
-    _ad_unit("au_other_homepage", "Homepage of another tenant", "ACTIVE", created=-1, synced=-1),
+    _ad_unit("au_homepage", "Homepage of another tenant", "ACTIVE", created=-1, synced=-1, has_children=True),
+    _ad_unit(
+        "au_other_top",
+        "Top of another tenant",
+        "ACTIVE",
+        created=-1,
+        synced=-1,
+        parent="au_homepage",
+        path=["Homepage of another tenant", "Top of another tenant"],
+    ),
     _item("label", "lb_other", "Label of another tenant", "STALE", -1, description="Another tenant's label"),
 )
 
@@ -492,20 +506,40 @@ def in_id_order(targeting_body: dict[str, Any]) -> dict[str, Any]:
     return {**targeting_body, **{key: sorted(targeting_body[key], key=lambda entry: entry["id"]) for key in lists}}
 
 
-def _root_unit(inventory_id: str, name: str, *, has_children: bool) -> dict[str, Any]:
-    """An ACTIVE root ad unit of ``_ad_unit``'s one size, as the inventory tree lists it."""
+def _tree_unit(
+    inventory_id: str,
+    name: str,
+    *,
+    has_children: bool = False,
+    parent: str | None = None,
+    path: list[str] | None = None,
+    matched_search: bool = False,
+    children: Sequence[dict[str, Any]] = (),
+) -> dict[str, Any]:
+    """An ACTIVE ad unit of ``_ad_unit``'s one size, as the inventory tree lists it; a root unless *parent* is given."""
     return {
         "id": inventory_id,
         "name": name,
         "status": "ACTIVE",
         "code": inventory_id.removeprefix("au_"),
-        "path": [name],
-        "parent_id": None,
+        "path": path or [name],
+        "parent_id": parent,
         "has_children": has_children,
-        "matched_search": False,
+        "matched_search": matched_search,
         "sizes": [{"width": 728, "height": 90}],
-        "children": [],
+        "children": list(children),
     }
+
+
+def _homepage_top(*, matched_search: bool = False) -> dict[str, Any]:
+    """Top Banner, the target tenant's one ACTIVE ad unit under Homepage, as the inventory tree lists it."""
+    return _tree_unit(
+        "au_homepage_top",
+        "Top Banner",
+        parent="au_homepage",
+        path=["Homepage", "Top Banner"],
+        matched_search=matched_search,
+    )
 
 
 def expected_inventory_tree_body() -> dict[str, Any]:
@@ -516,7 +550,7 @@ def expected_inventory_tree_body() -> dict[str, Any]:
     ad units, and one of each other type. ``last_sync`` is the tenant's latest sync.
     """
     return {
-        "root_units": [_root_unit("au_homepage", "Homepage", has_children=True)],
+        "root_units": [_tree_unit("au_homepage", "Homepage", has_children=True)],
         "total_units": 1,
         "total_active_count": 2,
         "truncated": False,
@@ -531,6 +565,64 @@ def expected_inventory_tree_body() -> dict[str, Any]:
     }
 
 
+def expected_inventory_tree_children_body() -> dict[str, Any]:
+    """Today's body of ``GET .../inventory/tree?parent_id=au_homepage`` over ``SYNCED_INVENTORY``.
+
+    The ACTIVE ad units directly under the target tenant's Homepage: Top Banner alone. The
+    other tenant's Homepage has the same GAM id, and its child is none of the target tenant's.
+    """
+    return {"units": [_homepage_top()], "truncated": False}
+
+
+def expected_inventory_tree_search_body() -> dict[str, Any]:
+    """Today's body of ``GET .../inventory/tree?search=top`` over ``SYNCED_INVENTORY``.
+
+    Top Banner is the one ACTIVE ad unit of the target tenant whose name or path contains
+    the term. Homepage, the unit above it, does not match: it is listed as the ancestor the match nests under,
+    read by the GAM id the match names as its parent. The other tenant holds an ad unit under
+    that id and a child that matches the term, and neither is counted or listed.
+    """
+    homepage = _tree_unit("au_homepage", "Homepage", has_children=True, children=[_homepage_top(matched_search=True)])
+    return {
+        "root_units": [homepage],
+        "total_units": 2,
+        "truncated": False,
+        "search_active": True,
+        "matching_count": 1,
+    }
+
+
+def _listed(inventory_ids: Sequence[str]) -> list[dict[str, Any]]:
+    """The target tenant's items under *inventory_ids*, in that order, each as the inventory list answers an item."""
+    held = {item.inventory_id: item for item in SYNCED_INVENTORY}
+    return [
+        {
+            "id": item.inventory_id,
+            "name": item.name,
+            "type": item.inventory_type,
+            "path": item.path,
+            "status": item.status,
+            "metadata": item.inventory_metadata,
+        }
+        for item in (held[inventory_id] for inventory_id in inventory_ids)
+    ]
+
+
+def expected_inventory_list_body(inventory_ids: Sequence[str]) -> dict[str, Any]:
+    """Today's body of ``GET .../inventory-list`` when the items that match are *inventory_ids*, in that order.
+
+    The scenario names the items and their order; the list is far under its limit, so it was not cut.
+    """
+    items = _listed(inventory_ids)
+    return {"items": items, "count": len(items), "has_more": False}
+
+
+def expected_inventory_list_by_ids_body(inventory_ids: Sequence[str]) -> dict[str, Any]:
+    """Today's body of ``GET .../inventory-list?ids=...`` when the target tenant holds *inventory_ids* of them."""
+    items = _listed(inventory_ids)
+    return {"items": items, "total": len(items)}
+
+
 def expected_resynced_inventory_tree_body() -> dict[str, Any]:
     """Today's body of the same request once the tenant holds ``RESYNCED_ROOT`` too.
 
@@ -540,7 +632,7 @@ def expected_resynced_inventory_tree_body() -> dict[str, Any]:
     body = expected_inventory_tree_body()
     return {
         **body,
-        "root_units": [*body["root_units"], _root_unit("au_newsroom", "Newsroom", has_children=False)],
+        "root_units": [*body["root_units"], _tree_unit("au_newsroom", "Newsroom", has_children=False)],
         "total_units": 2,
         "total_active_count": 3,
         "root_count": 2,
@@ -748,8 +840,10 @@ class AdminTenantScopingEnv(AdminAccountEnv):
 
     # ── Requests ──────────────────────────────────────────────────────────
 
-    def send(self, method: str, route_name: str, *, asks_for_json: bool = False) -> AdminResponse:
-        """One request to *route_name* of the target tenant.
+    def send(
+        self, method: str, route_name: str, *, asks_for_json: bool = False, query: str | None = None
+    ) -> AdminResponse:
+        """One request to *route_name* of the target tenant; *query* is its query string, as the scenario writes it.
 
         API callers send ``Accept: application/json``. *asks_for_json* sends that header
         on a page route too, so a refusal states its reason instead of rendering the 403 page.
@@ -759,6 +853,8 @@ class AdminTenantScopingEnv(AdminAccountEnv):
         path = route.path.format(
             tenant_id=self.target.tenant_id, principal_id=self.target.principal_id, advertiser_id=GAM_ADVERTISER_ID
         )
+        if query:
+            path = f"{path}?{query}"
         # Read here, not at seeding: a Given after the Background adds the caller's own row.
         self._state_before_request = self.target_state()
         return self.client.request(
