@@ -419,16 +419,22 @@ def seed_status_buys(
     """
     from tests.factories import MediaBuyFactory
 
+    if buy_ids and start_date is None:
+        assert start_time is not None
+        start_date = start_time.date()
+    if buy_ids and end_date is None:
+        assert end_time is not None
+        end_date = end_time.date()
     return [
-        MediaBuyFactory(
+        MediaBuyFactory.create(
             tenant=tenant,
             principal=principal,
             media_buy_id=media_buy_id,
             status=status,
             start_time=start_time,
             end_time=end_time,
-            start_date=start_date or start_time.date(),
-            end_date=end_date or end_time.date(),
+            start_date=start_date,
+            end_date=end_date,
             **columns,
         )
         for media_buy_id in buy_ids

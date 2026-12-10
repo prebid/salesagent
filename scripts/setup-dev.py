@@ -229,7 +229,7 @@ def get_conductor_port(env: dict[str, str]) -> int:
 # ---------------------------------------------------------------------------
 
 
-def _run(cmd: list[str], capture: bool = True, check: bool = True, **kwargs) -> subprocess.CompletedProcess[str]:  # type: ignore[type-arg]
+def _run(cmd: list[str], capture: bool = True, check: bool = True, **kwargs) -> subprocess.CompletedProcess[str]:
     """Run a subprocess with sensible defaults."""
     return subprocess.run(
         cmd,

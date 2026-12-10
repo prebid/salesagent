@@ -6,6 +6,8 @@ source of truth for constructing an identity in tests.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from src.core.resolved_identity import PublicIdentity, ResolvedIdentity
 from src.core.tenant_context import TenantContext
 from tests.factories.principal import _UNSET, PrincipalFactory
@@ -35,8 +37,11 @@ def make_identity(
             tenant=tenant,
             **kwargs,
         )
+    platform_mappings = kwargs.pop("platform_mappings", None)
+    assert platform_mappings is None or isinstance(platform_mappings, Mapping)
     return PrincipalFactory.make_identity(
         principal_id="test_principal" if principal_id is _UNSET else principal_id,
+        platform_mappings=platform_mappings,
         tenant_id=resolved_tenant_id,  # type: ignore[arg-type]
         tenant=tenant,  # type: ignore[arg-type]
         **kwargs,

@@ -211,7 +211,10 @@ class MediaBuyCreateEnv(
         "format_spec": "src.core.tools._creative_trafficking._get_format_spec_sync",
         **GAM_CLIENT_PATCH,
     }
-    REST_ENDPOINT = "/api/v1/media-buys"
+
+    @property
+    def REST_ENDPOINT(self) -> str:  # noqa: N802 -- transport declaration
+        return "/api/v1/media-buys"
 
     def __init__(self, **kwargs: Any) -> None:
         # Unique, hyphen-safe tenant/principal IDs per instance: avoids
@@ -854,7 +857,9 @@ class MediaBuyCreateEnv(
         else:
             self._seed_named_account(req)
 
-        return asyncio.run(invoke_tool("create_media_buy", req, credential, TransportProtocol.MCP))
+        result = asyncio.run(invoke_tool("create_media_buy", req, credential, TransportProtocol.MCP))
+        assert isinstance(result, CreateMediaBuyResult)
+        return result
 
     def _flatten_request(self, kwargs: dict[str, Any]) -> dict[str, Any]:
         """Convert a ``req=`` kwarg into the flat parameter dict the wrappers take.

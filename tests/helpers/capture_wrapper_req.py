@@ -217,16 +217,18 @@ class stub_impl:  # noqa: N801 -- reads as a patch()-style decorator at every ca
         subtracts them from the end of the signature.
         """
 
+        patchings = [*getattr(fn, "patchings", []), self]
+
         @wraps(fn)
         def inner(*args: Any, **kwargs: Any) -> Any:
             with ExitStack() as stack:
-                return fn(*args, *_enter_all(stack, inner.patchings), **kwargs)
+                return fn(*args, *_enter_all(stack, patchings), **kwargs)
 
         @wraps(fn)
         async def async_inner(*args: Any, **kwargs: Any) -> Any:
             with ExitStack() as stack:
-                return await fn(*args, *_enter_all(stack, async_inner.patchings), **kwargs)
+                return await fn(*args, *_enter_all(stack, patchings), **kwargs)
 
         wrapper = async_inner if asyncio.iscoroutinefunction(fn) else inner
-        wrapper.patchings = [*getattr(fn, "patchings", []), self]
+        vars(wrapper)["patchings"] = patchings
         return wrapper

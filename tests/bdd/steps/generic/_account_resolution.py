@@ -14,8 +14,13 @@ removed: they bypassed the wire and reconstructed errors the harness never saw.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
 
-def ensure_tenant_principal(ctx: dict, env: object) -> None:
+if TYPE_CHECKING:
+    from tests.harness._base import IntegrationEnv
+
+
+def ensure_tenant_principal(ctx: dict, env: IntegrationEnv) -> None:
     """Create tenant + principal if not already created by a Given step."""
     if "tenant" not in ctx:
         tenant, principal = env.setup_default_data()

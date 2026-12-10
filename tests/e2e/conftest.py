@@ -392,6 +392,10 @@ def docker_services_e2e(request):
             print(f"❌ creative-agent image build failed with exit code {agent_build.returncode}")
             raise subprocess.CalledProcessError(agent_build.returncode, "creative-agent-stack.sh build")
 
+        env["CREATIVE_AGENT_IMAGE"] = subprocess.check_output(
+            ["scripts/creative-agent-stack.sh", "image"], env=env, text=True
+        ).strip()
+
         print("Step 1/2: Building Docker images...")
         compose_files = ["-f", "docker-compose.e2e.yml", "-f", "docker-compose.e2e.ports.yml"]
         build_result = subprocess.run(

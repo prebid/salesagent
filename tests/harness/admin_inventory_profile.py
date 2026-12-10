@@ -58,6 +58,7 @@ def rendered_form(page: AdminResponse) -> dict[str, list[str]]:
         name = element.get("name")
         if not name or element.has_attr("disabled"):
             continue
+        assert isinstance(name, str), "HTML form control name must be a string"
         for value in _submitted_values(element):
             fields.setdefault(name, []).append(value)
     for name, values in _script_built_fields(soup).items():

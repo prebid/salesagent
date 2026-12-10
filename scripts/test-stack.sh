@@ -110,7 +110,14 @@ cmd_up() {
     # concurrent stacks then share one project.
     COMPOSE_PROJECT_NAME="adcp-test-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
     export COMPOSE_PROJECT_NAME
+    # Publish ownership before any Docker mutation, so failed startup can be
+    # torn down using its own project rather than a stale or ambient one.
+    printf 'export COMPOSE_PROJECT_NAME=%q\n' "$COMPOSE_PROJECT_NAME" > "$ENV_FILE"
     reap_abandoned_stacks
+
+    scripts/creative-agent-stack.sh build
+    CREATIVE_AGENT_IMAGE="$(scripts/creative-agent-stack.sh image)"
+    export CREATIVE_AGENT_IMAGE
 
     export ADCP_TESTING=true
     export DELIVERY_WEBHOOK_INTERVAL=5
@@ -221,8 +228,8 @@ cmd_up() {
     export DATABASE_URL="postgresql://adcp_user:secure_password_change_me@127.0.0.1:${POSTGRES_PORT}/adcp_test"
 
     # Write env file for tox to source
-    cat > "$ENV_FILE" <<EOF
-export COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME"
+    cat >> "$ENV_FILE" <<EOF
+export CREATIVE_AGENT_IMAGE="$CREATIVE_AGENT_IMAGE"
 export POSTGRES_PORT=$POSTGRES_PORT
 export ADCP_SALES_PORT=$MCP_PORT
 export ADCP_TLS_PORT=$TLS_PORT
@@ -243,13 +250,19 @@ EOF
     echo "  source $ENV_FILE && tox -p"
 }
 
+# Only the current receipt supplies ownership and published coordinates. A
+# project-only startup receipt must not inherit another stack's old ports.
+load_stack_receipt() {
+    unset COMPOSE_PROJECT_NAME CREATIVE_AGENT_IMAGE POSTGRES_PORT ADCP_SALES_PORT \
+        ADCP_TLS_PORT WEBHOOK_CAPTURE_PORT E2E_TLS_BASE_URL E2E_CA_BUNDLE DATABASE_URL
+    [ -f "$ENV_FILE" ] && source "$ENV_FILE"
+}
+
 cmd_down() {
-    if [ -f "$ENV_FILE" ]; then
-        source "$ENV_FILE"
+    if load_stack_receipt && [ -n "${COMPOSE_PROJECT_NAME:-}" ]; then
+        # Keep the ownership record for retry if Docker cannot finish teardown.
+        dc down -v || return $?
         rm -f "$ENV_FILE"
-    fi
-    if [ -n "${COMPOSE_PROJECT_NAME:-}" ]; then
-        dc down -v 2>/dev/null || true
         echo -e "${GREEN}Stack stopped${NC}"
     else
         echo "No running test stack found"
@@ -257,17 +270,16 @@ cmd_down() {
 }
 
 cmd_status() {
-    if [ -f "$ENV_FILE" ]; then
-        source "$ENV_FILE"
+    if load_stack_receipt && [ -n "${COMPOSE_PROJECT_NAME:-}" ]; then
         echo "Stack env: $ENV_FILE"
-        echo "  POSTGRES_PORT=$POSTGRES_PORT"
-        echo "  ADCP_SALES_PORT=$ADCP_SALES_PORT"
+        echo "  POSTGRES_PORT=${POSTGRES_PORT:-<pending>}"
+        echo "  ADCP_SALES_PORT=${ADCP_SALES_PORT:-<pending>}"
         echo "  ADCP_TLS_PORT=${ADCP_TLS_PORT:-<unset>}"
         echo "  WEBHOOK_CAPTURE_PORT=${WEBHOOK_CAPTURE_PORT:-<unset>}"
         echo "  COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME"
         dc ps 2>/dev/null || echo "Stack not running"
     else
-        echo "No test stack env file found ($ENV_FILE)"
+        echo "No current test stack found ($ENV_FILE)"
     fi
 }
 

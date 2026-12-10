@@ -95,7 +95,7 @@ def json_schema_to_ts_type(schema: dict) -> str:
     }
 
     schema_type = schema.get("type")
-    return type_map.get(schema_type, "any")
+    return type_map.get(schema_type, "any") if schema_type is not None else "any"
 
 
 def generate_types():

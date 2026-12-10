@@ -301,9 +301,11 @@ all of them have caused real defects when skipped.
    reads as a gap instead of as coverage. Ground scenarios in
    the pinned spec (`docs/adcp-spec-version.md`), cite version+file on any divergence,
    and remember: xfail ledgers and guard allowlists only shrink. The e2e_rest xfail
-   ROUTES in the bdd conftest are pinned too (`EXPECTED_XFAIL_ROUTES` in
-   `tests/unit/test_architecture_e2e_rest_escape_hatches.py`) — changing a route
-   requires updating the pin in the same change, with a justification.
+   ledger nodeids in `tests/bdd/e2e_rest_known_failures.txt` are pinned by
+   `EXPECTED_LEDGER` in [tests/unit/test_e2e_rest_ledger_state.py](unit/test_e2e_rest_ledger_state.py).
+   Its `test_ledger_matches_expected_genuine_gaps` checks exact-set equality.
+   Graduating a scenario requires removing its nodeid from both ledger and pin in
+   the same change, with execution evidence.
 
 tl;dr: the scenario says WHAT, the env says HOW per transport, the helpers say whether
 it's really ON THE WIRE — and the dormancy check says whether it ran at all.

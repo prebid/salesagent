@@ -590,14 +590,15 @@ class TransportResult:
         carrier for now travels in ``details``/``field``/``issues``, which is what
         these kwargs exist to grade (#1880).
         """
-        from src.core.errors.codes import CODE_TABLE
+        from src.core.errors.codes import CODE_BY_VALUE, CODE_TABLE
         from tests.helpers import assert_envelope_shape
 
-        entry = CODE_TABLE.get(code)
-        assert entry is not None, (
+        canonical_code = CODE_BY_VALUE.get(code)
+        assert canonical_code is not None, (
             f"{code!r} is not an emittable error code (absent from CODE_TABLE, so no raise site "
             "can put it on the wire). Reconcile the feature to a code production can emit."
         )
+        entry = CODE_TABLE[canonical_code]
         # CODE_TABLE, not the pinned spec enum: the vocabulary is OPEN and platform codes reach
         # the buyer unrewritten, so the default must come from the one table that classifies
         # every emittable code rather than from the spec subset.

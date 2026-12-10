@@ -29,7 +29,7 @@ def plaintext_token_for(principal_id: str) -> str:
     return f"tok_test_{principal_id}"
 
 
-class PrincipalFactory(ParentRowsFactory):
+class PrincipalFactory(ParentRowsFactory[Principal]):
     class Meta:
         model = Principal
         sqlalchemy_session = None
@@ -135,7 +135,7 @@ class PrincipalFactory(ParentRowsFactory):
         """
         return ResolvedIdentity(
             principal=cls._principal_for(principal_id, platform_mappings),
-            tenant=cls._tenant_for(tenant, tenant_id, tenant_overrides),  # type: ignore[arg-type]
+            tenant=cls._tenant_for(tenant, tenant_id, tenant_overrides),
         )
 
     @classmethod
@@ -167,7 +167,7 @@ class PrincipalFactory(ParentRowsFactory):
         """
         return PublicIdentity(
             principal=cls._principal_for(principal_id) if principal_id else None,
-            tenant=cls._tenant_for(tenant, tenant_id, tenant_overrides),  # type: ignore[arg-type]
+            tenant=cls._tenant_for(tenant, tenant_id, tenant_overrides),
         )
 
 

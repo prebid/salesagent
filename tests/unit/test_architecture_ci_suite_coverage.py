@@ -13,9 +13,14 @@ No allowlist — zero tolerance. Every locally-run suite must have a gating
 CI job, or a broken suite can silently land on main again.
 """
 
+import configparser
+import re
+from pathlib import Path
+
 import pytest
 
 from scripts.ci.workflow_helpers import load_ci_workflow
+from tests.unit._architecture_helpers import load_pre_commit_config
 
 # Suite jobs that must appear in summary.needs — a suite that runs but is absent
 # from summary.needs leaves CI green on its failure (PR #1299 silent-breakage class).
@@ -202,6 +207,53 @@ class TestCISuiteCoverage:
         type_check = load_ci_workflow()["jobs"]["type-check"]
         run_steps = " ".join(str(step.get("run", "")) for step in type_check.get("steps", []))
         assert "make typecheck" in run_steps, "type-check job must run make typecheck for CI/local parity."
+
+    @pytest.mark.arch_guard
+    def test_routine_typecheck_has_one_shared_scope(self):
+        """The routine commands share the measured script and preflight scope.
+
+        Configuration data only; the integration contract runs the real checker
+        with a deliberately broken file to verify failure propagation.
+        """
+        config = configparser.ConfigParser()
+        config.read("mypy.ini")
+        sources = {part.strip().rstrip("/") for part in config.get("mypy", "files", fallback="").split(",")}
+        assert sources == {
+            "src",
+            ".claude/scripts",
+            "scripts",
+            "tests/unit/test_gam_suite_network_preflight.py",
+        }
+        assert config.getboolean("mypy", "explicit_package_bases", fallback=False)
+
+        makefile = Path("Makefile").read_text()
+        commands = {}
+        for target in ("quality-ci", "typecheck"):
+            match = re.search(rf"^{target}:\n((?:\t[^\n]*\n|\n)*)", makefile, re.MULTILINE)
+            assert match, f"missing Makefile target {target}"
+            commands[target] = [
+                line.strip() for line in match[1].splitlines() if line.strip() and not line.lstrip().startswith("#")
+            ]
+        assert commands["typecheck"] == ["uv run mypy --config-file=mypy.ini"]
+        assert "$(MAKE) typecheck" in commands["quality-ci"]
+        assert not any("uv run mypy" in command for command in commands["quality-ci"])
+
+        hooks = [hook for repo in load_pre_commit_config()["repos"] for hook in repo["hooks"]]
+        hook = next(hook for hook in hooks if hook["id"] == "mypy")
+        assert hook["entry"] == "make typecheck"
+        assert not hook.get("args")
+        assert hook["pass_filenames"] is False
+        for path in (
+            "scripts/probe.py",
+            "tests/harness/_base.py",
+            "tests/unit/test_gam_suite_network_preflight.py",
+            "Makefile",
+            "mypy.ini",
+            "pyproject.toml",
+            "uv.lock",
+            ".pre-commit-config.yaml",
+        ):
+            assert re.match(hook["files"], path), f"mypy hook does not run when {path} changes"
 
     @pytest.mark.arch_guard
     def test_smoke_tests_do_not_duplicate_skip_guard(self):

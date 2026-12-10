@@ -870,7 +870,7 @@ def compile_feature(
     commit_sha: str,
     *,
     dry_run: bool = False,
-) -> tuple[str, str, list[dict]]:
+) -> tuple[str, str, list[dict], set[str]]:
     """Compile a single feature file.
 
     Returns (uc_key, output_text, new_mappings, all_scenario_ids).
@@ -1338,7 +1338,7 @@ def merge_feature(
             phase5_dir = (lockfile_root / "scripts" / "phase5").resolve()
             if str(phase5_dir) not in _sys.path:
                 _sys.path.insert(0, str(phase5_dir))
-            from lockfile import Lockfile  # type: ignore[import-not-found]
+            from lockfile import Lockfile
             from lockfile import compute_cache_key as _cck
 
             lockfile = Lockfile(uc_key, lockfile_root)
@@ -1372,7 +1372,7 @@ def merge_feature(
         and legacy_feature.background_lines != target_feature.background_lines
         and (legacy_feature.background_lines or target_feature.background_lines)
     )
-    if bg_changed:
+    if legacy_feature is not None and bg_changed:
         bg_legacy_gherkin = "\n".join(legacy_feature.background_lines)
         bg_target_gherkin = "\n".join(target_feature.background_lines)
         bg_cache_key = None
@@ -1421,11 +1421,7 @@ def merge_feature(
         bucket = classify_scenario_pair(legacy_scen, scen)
         bucket_counts[bucket] = bucket_counts.get(bucket, 0) + 1
 
-        if bucket == "NO-OP":
-            merged_scenarios.append(_apply_no_op(legacy_scen))
-        elif bucket == "EXAMPLES-ONLY":
-            merged_scenarios.append(_apply_examples_only(legacy_scen, scen))
-        elif bucket == "NEW-ADD":
+        if bucket == "NEW-ADD":
             # Transform TARGET via existing compile pipeline (contextgit→@T-id,
             # transport strip, etc).
             output_tags, new_mapping = _transform_scenario_tags(scen, traceability, uc_key, feature_filename)
@@ -1444,6 +1440,13 @@ def merge_feature(
                     comment_lines=scen.comment_lines,
                 )
             )
+            continue
+
+        assert legacy_scen is not None
+        if bucket == "NO-OP":
+            merged_scenarios.append(_apply_no_op(legacy_scen))
+        elif bucket == "EXAMPLES-ONLY":
+            merged_scenarios.append(_apply_examples_only(legacy_scen, scen))
         elif bucket == "NEEDS-SEMANTIC-MERGE":
             # Demote to TARGET-WINS when pytest-bdd has no working binding to
             # preserve (no driver collects the file OR scenario auto-xfails on

@@ -1126,6 +1126,7 @@ class AdminAccountEnv:
         with get_db_session() as session:
             tenant = session.get(Tenant, tenant_id)
             assert tenant is not None, f"no tenant {tenant_id!r}"
+            assert tenant.authorized_domains is not None, "tenant has no stored authorized domains"
             return list(tenant.authorized_domains)
 
     def post_ai_connection_test(self, body: Any) -> AdminResponse:

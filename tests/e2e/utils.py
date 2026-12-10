@@ -91,22 +91,20 @@ def live_db_env(live_server: dict):
     from sqlalchemy.orm import Session
 
     from src.core.database.database_session import _pydantic_json_serializer
-    from tests.factories import ALL_FACTORIES
+    from tests.factories import bind_factories, factory_session_options
 
     engine = create_engine(live_server["postgres"], json_serializer=_pydantic_json_serializer)
     session = Session(engine)
-    for f in ALL_FACTORIES:
-        assert f._meta.sqlalchemy_session is None, (
+    for f, options in factory_session_options():
+        assert options.sqlalchemy_session is None, (
             f"Factory {getattr(f, '__name__', type(f).__name__)} session already bound — "
             "live_db_env cannot nest inside another factory-binding env"
         )
-    for f in ALL_FACTORIES:
-        f._meta.sqlalchemy_session = session
+    bind_factories(session)
     try:
         yield _LiveDBEnv(session)
     finally:
-        for f in ALL_FACTORIES:
-            f._meta.sqlalchemy_session = None
+        bind_factories(None)
         session.close()
         engine.dispose()
 

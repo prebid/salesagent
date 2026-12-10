@@ -183,11 +183,11 @@ repos:
     hooks:
       - id: mypy
         name: mypy
-        entry: uv run mypy
+        entry: make typecheck
         language: system
-        args: [--config-file=mypy.ini, src/, .claude/scripts/]
         # pass_filenames is false, so files: is what decides the hook runs.
-        files: '^(src/|\.claude/scripts/)'
+        # Test edits can affect the real helper closure imported by scripts.
+        files: '^(src/.*\.py|scripts/.*\.py|tests/.*\.py|\.claude/scripts/.*\.py|Makefile|mypy\.ini|pyproject\.toml|uv\.lock|\.pre-commit-config\.yaml)$'
         pass_filenames: false
         require_serial: true
         stages: [pre-push]

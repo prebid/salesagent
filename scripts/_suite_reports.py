@@ -34,11 +34,16 @@ def _reports(results_dir: str) -> list[str]:
     worker died". Both sentences would be about the identity record rather than
     any suite, failing a run whose suites all reported in full.
     """
-    return [
-        path
-        for path in sorted(glob.glob(os.path.join(results_dir, "*.json")))
-        if os.path.basename(path) != IDENTITY_FILE
-    ]
+    paths = set(glob.glob(os.path.join(results_dir, "*.json")))
+    try:
+        with open(os.path.join(results_dir, ".suites"), encoding="utf-8") as roster:
+            declared = roster.read().strip().split(",")
+    except FileNotFoundError:
+        declared = []
+    # The runner owns this roster of published basenames, including its shard
+    # merge mapping. Missing files must reach the same unreadable-report check.
+    paths.update(os.path.join(results_dir, f"{name.strip()}.json") for name in declared if name.strip())
+    return sorted(path for path in paths if os.path.basename(path) != IDENTITY_FILE)
 
 
 def scan_suite_summaries(

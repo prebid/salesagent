@@ -292,6 +292,7 @@ class MediaBuyUpdateEnv(BaseTestEnv):
         mb.end_time = end_time
         for k, v in extra.items():
             setattr(mb, k, v)
+        assert self._uow_instance is not None
         self._uow_instance.media_buys.get_by_id.return_value = mb
         return mb
 
@@ -307,6 +308,7 @@ class MediaBuyUpdateEnv(BaseTestEnv):
         cl = MagicMock()
         cl.min_package_budget = min_package_budget
         cl.max_daily_package_spend = max_daily_package_spend
+        assert self._uow_instance is not None
         self._uow_instance.currency_limits.get_for_currency.return_value = cl
         return cl
 
