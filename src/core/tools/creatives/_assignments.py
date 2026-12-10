@@ -301,12 +301,9 @@ def _process_assignments(
                         details=EntityRefDetails(creative_id=creative_id, package_id=package_id)
                     )
 
-                # Get product_id from package_config
-                product_id = db_package.package_config.get("product_id") if db_package.package_config else None
-                product = assignment_repo.get_product_by_id(product_id) if product_id else None
-                contract = booked_format_contract(db_package) if product is not None else None
-                if contract is not None:
-                    _refuse_format_the_product_does_not_take(creative_row, contract, creative_id, package_id)
+                product = db_package.booked_version
+                contract = booked_format_contract(db_package)
+                _refuse_format_the_product_does_not_take(creative_row, contract, creative_id, package_id)
 
                 # actual_package_id is always set when media_buy_id is set (guard above)
                 assert actual_package_id is not None
@@ -358,8 +355,7 @@ def _process_assignments(
                         )
                     )
 
-                if product is not None:
-                    packages_to_cover[(media_buy_id, actual_package_id)] = (product, contract)
+                packages_to_cover[(media_buy_id, actual_package_id)] = (product, contract)
 
                 # An approved creative assigned to a package booked as a line item is
                 # trafficked once this unit commits (#2381); the ad server answers whether it is

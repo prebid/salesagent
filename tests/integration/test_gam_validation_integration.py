@@ -72,7 +72,10 @@ def booked_routes(integration_db):
         [package] = buy.packages
         other = package.model_copy(update={"package_id": "other", "name": "Other package"})
         placed = env.adapter.execute(env.adapter.plan(buy.model_copy(update={"packages": (package, other)})))
-        yield env, placed
+        yield (
+            env,
+            placed.model_copy(update={"product_configs": {p.package_id: p.product_config for p in (package, other)}}),
+        )
 
 
 def _assignment(package_id, creative_id, *, weight=None, refs=()):
@@ -111,15 +114,25 @@ def test_rotation_and_associations_apply_only_to_the_booked_package(booked_route
 
 def test_assignment_maps_the_bought_placement_to_its_gam_targeting_name(booked_routes):
     env, placed = booked_routes
-    plan = env.adapter.plan_creatives(placed, [_assignment("other", "cr-homepage", refs=("homepage_atf",))])
+    assignments = [
+        _assignment("other", "cr-homepage", refs=("homepage_atf",)),
+        _assignment("other", "cr-sidebar", refs=("sidebar",)),
+    ]
+    plan = env.adapter.plan_creatives(placed, assignments)
     assert not isinstance(plan, PlanRefusal), plan
-    [result] = env.adapter.execute_creatives(plan)
-    assert isinstance(result.outcome, CreativeTrafficSuccess)
-    [association] = env.client.created_objects[
+    results = env.adapter.execute_creatives(plan)
+    assert {result.creative_id for result in results} == {"cr-homepage", "cr-sidebar"}
+    assert all(isinstance(result.outcome, CreativeTrafficSuccess) for result in results)
+    associations = env.client.created_objects[
         ("LineItemCreativeAssociationService", "createLineItemCreativeAssociations")
     ]
-    assert str(association["lineItemId"]) == placed.line_items["other"][0]
-    assert association["targetingName"] == "homepage-above-fold"
+    assert len(associations) == 2
+    assert {str(row["lineItemId"]) for row in associations} == {placed.line_items["other"][0]}
+    targeting_by_creative = {str(row["creativeId"]): row["targetingName"] for row in associations}
+    assert {
+        result.creative_id: targeting_by_creative[result.outcome.platform_creatives[0].platform_creative_id]
+        for result in results
+    } == {"cr-homepage": "homepage-above-fold", "cr-sidebar": "sidebar-targeting"}
 
 
 @pytest.mark.parametrize(

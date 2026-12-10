@@ -66,10 +66,8 @@ from src.core.database.models import (
     MediaBuy,
     MediaPackage,
     PersistedMediaBuyStatus,
+    ProductVersion,
     WorkflowStep,
-)
-from src.core.database.models import (
-    Product as DBProduct,
 )
 from src.core.database.repositories import MediaBuyRepository, MediaBuyUoW
 from src.core.database.repositories.media_buy import stored_package_of
@@ -658,8 +656,8 @@ def _plan_placement_updates(
 
 def _package_product(
     uow: "MediaBuyUoW", media_buy_id: str, package_id: str, pkg_index: int
-) -> "tuple[DBProduct | None, FormatContract | None]":
-    """The product a held package was bought on and the contract it was booked on; (None, None) when it names none.
+) -> "tuple[ProductVersion, FormatContract]":
+    """The purchased product version and the package format contract.
 
     One lookup for the three branches that replace a package's creatives: each grades the
     creatives against this contract and then asks whether the package is still covered. The
@@ -672,13 +670,11 @@ def _package_product(
     """
     from src.core.format_resolver import booked_format_contract
 
-    assert uow.media_buys is not None and uow.products is not None
+    assert uow.media_buys is not None
     package = uow.media_buys.get_package_or_raise(
         media_buy_id, package_id, field=package_field_path("package_id", pkg_index)
     )
-    product_id = package.package_config.get("product_id") if package.package_config else None
-    product = uow.products.get_by_id(product_id) if product_id else None
-    return product, booked_format_contract(package) if product is not None else None
+    return package.booked_version, booked_format_contract(package)
 
 
 def _validate_creatives_for_assignment(
@@ -686,7 +682,7 @@ def _validate_creatives_for_assignment(
     *,
     uow: "MediaBuyUoW",
     principal_id: str,
-    product: "DBProduct | None",
+    product: "ProductVersion | None",
     contract: "FormatContract | None",
     field: str,
     product_name: str | None = None,
@@ -1244,7 +1240,7 @@ def _apply_media_buy_update(
                     package_product_id = (media_package.package_config or {}).get("product_id")
                     if not package_product_id:
                         continue
-                    product = uow.products.get_by_id(package_product_id)
+                    product = media_package.booked_version
                     violation = validate_property_targeting_allowed(product, pkg_update.targeting_overlay)
                     if violation:
                         property_targeting_violations.append(violation)

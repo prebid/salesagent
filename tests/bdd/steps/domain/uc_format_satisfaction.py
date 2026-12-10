@@ -43,6 +43,7 @@ from tests.bdd.steps.generic._table import comma_list
 from tests.factories import PricingOptionFactory, ProductFactory, StoredPlacementFactory
 from tests.factories.creative import DEFAULT_CREATIVE_AGENT_URL
 from tests.factories.creative_asset import build_assets, make_legacy_image_assets, manifest_image_spec
+from tests.factories.media_buy import booked_request
 from tests.factories.mint import mint_id
 from tests.factories.product import authorize_publishers, bind_booking_products, default_publisher_properties
 
@@ -1835,6 +1836,7 @@ def given_existing_media_buy(ctx: dict) -> None:
         tenant=ctx["tenant"],
         principal=ctx["principal"],
         status="pending_approval",
+        raw_request=booked_request(ctx["default_product"], ctx["default_pricing_option"], "pkg_001"),
         currency="USD",
         start_time=datetime.now(UTC),
         end_time=datetime.now(UTC) + timedelta(days=30),
@@ -2177,8 +2179,11 @@ def _seed_sync_chain(
         format_options=format_options,
         placements=placements,
     )
-    PricingOptionFactory(product=product, pricing_model="cpm", currency="USD", is_fixed=True)
-    media_buy = MediaBuyFactory(tenant=tenant, principal=principal)
+    option = PricingOptionFactory(product=product, pricing_model="cpm", currency="USD", is_fixed=True)
+    bind_booking_products(ctx["env"].get_session(), tenant.tenant_id, products=[product])
+    media_buy = MediaBuyFactory(
+        tenant=tenant, principal=principal, raw_request=booked_request(product, option, "pkg_001")
+    )
     package = MediaPackageFactory(media_buy=media_buy, package_config={"product_id": product.product_id})
     ctx["env"]._commit_factory_data()
     ctx["default_product"] = product

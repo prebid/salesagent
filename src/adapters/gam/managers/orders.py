@@ -38,6 +38,7 @@ class GamCreativePlaceholder(TypedDict):
     expectedCreativeCount: int
     creativeSizeType: NotRequired[str]
     creativeTemplateId: NotRequired[int]
+    targetingName: NotRequired[str]
 
 
 def _gam_placeholder(slot: dict[str, Any]) -> GamCreativePlaceholder:

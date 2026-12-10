@@ -99,6 +99,8 @@ def booking_env(integration_db, request):
         GAMInventoryFactory(tenant=foreign, inventory_id="foreign-only")
         ProductInventoryMappingFactory(product=product, inventory_id="foreign-only")
         ProductInventoryMappingFactory(product=foreign_product, inventory_id="foreign-only")
+        products = ProductRepository(env.get_session(), tenant.tenant_id)
+        products.add_connection(product.product_id, adapter_config.connection_id)
         buy = MediaBuyFactory(tenant=tenant, principal=principal, name="Original booking sentinel")
         MediaPackageFactory(
             media_buy=buy,
@@ -112,9 +114,6 @@ def booking_env(integration_db, request):
             tenant=TenantContext.from_orm_model(tenant),
             platform_mappings=principal.platform_mappings,
         )
-        products = ProductRepository(env.get_session(), tenant.tenant_id)
-        products.add_connection(product.product_id, adapter_config.connection_id)
-        env.get_session().commit()
         with MediaBuyUoW(tenant.tenant_id) as unit:
             connection = unit.connections.get_snapshot(
                 adapter_config.connection_id, decode_config=decode_connection_config

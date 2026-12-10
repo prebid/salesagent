@@ -45,7 +45,7 @@ from src.core.schemas import AdCPPackageUpdate, AnyTargeting, Error, Targeting
 from src.core.validation_helpers import PACKAGES_FIELD, campaign_interval_violated, package_field_path
 
 if TYPE_CHECKING:
-    from src.core.database.models import Product
+    from src.core.database.models import Product, ProductVersion
 
 #: Whether a buyer can sync catalogs to this seller. False until a sync_catalogs tool
 #: ships. ONE fact with two readers: get_adcp_capabilities declares it as
@@ -236,7 +236,7 @@ def booked_property_list_advisories(packages, adapters_by_product) -> list[Error
 
 
 def validate_property_targeting_allowed(
-    product: "Product | None", targeting_overlay: AnyTargeting | None
+    product: "Product | ProductVersion | None", targeting_overlay: AnyTargeting | None
 ) -> str | None:
     """Reject property_list targeting against products that disallow it.
 

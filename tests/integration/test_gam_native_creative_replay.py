@@ -11,10 +11,11 @@ from zipfile import ZipFile
 
 import pytest
 
-from src.core.adapter_types import AssignmentToTraffic, CreativeTrafficSuccess, PlanRefusal
-from src.core.traffic_carrier import Html5BundleRepresentation, TagUrlRepresentation
+from src.core.adapter_types import AssignmentToTraffic, CreativeTrafficFailure, CreativeTrafficSuccess, PlanRefusal
+from src.core.exceptions import AdCPRateLimitError
+from src.core.traffic_carrier import Html5BundleRepresentation, MediaRepresentation, TagUrlRepresentation
 from tests.harness.gam_native import NativeGamEnv
-from tests.helpers.gam_client import gam_tag_asset
+from tests.helpers.gam_client import gam_fault, gam_tag_asset
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -39,7 +40,15 @@ def _book_and_traffic(env, representation=None, *, with_sibling=False):
     placed = env.adapter.execute(env.adapter.plan(buy))
     package_id = buy.packages[-1].package_id
     creative = gam_tag_asset("native-banner", size=(300, 250))
-    if representation is not None:
+    if isinstance(representation, MediaRepresentation):
+        creative = creative.model_copy(
+            update={
+                "format_kind": "image",
+                "representation": representation,
+                "clickthrough_url": "https://prebid.org/landing",
+            }
+        )
+    elif representation is not None:
         creative = creative.model_copy(update={"format_kind": "html5", "representation": representation})
     assignment = AssignmentToTraffic(package_id=package_id, creative=creative)
     plan = env.adapter.plan_creatives(placed, [assignment])
@@ -188,3 +197,30 @@ def test_failed_assignment_restores_before_a_later_sibling_reapplies_the_revisio
         ]
         assert str(association["lineItemId"]) == placed.line_items[assignment.package_id][0]
         assert str(association["creativeId"]) == platforms[0].platform_creative_id
+
+
+def test_rate_limited_association_restores_the_held_image_on_a_fresh_soap_read(integration_db):
+    with NativeGamEnv() as env:
+        original = MediaRepresentation(asset_type="image", url="https://example.com/banner.png")
+        placed, assignment, platforms = _book_and_traffic(env, original)
+        updated = original.model_copy(update={"url": "https://example.com/banner-v2.png"})
+        revised = assignment.model_copy(
+            update={
+                "creative": assignment.creative.model_copy(update={"representation": updated, "requires_upload": True}),
+                "platform_creatives": tuple(platform.model_copy(update={"outdated": True}) for platform in platforms),
+            }
+        )
+        plan = env.adapter.plan_creatives(placed, [revised])
+        assert not isinstance(plan, PlanRefusal), plan
+        associations = env.client.GetService("LineItemCreativeAssociationService")
+        associations.getLineItemCreativeAssociationsByStatement.side_effect = gam_fault("QuotaError.EXCEEDED_QUOTA")
+        [reply] = env.adapter.execute_creatives(plan)
+        assert isinstance(reply.outcome, CreativeTrafficFailure)
+        assert isinstance(reply.outcome.error, AdCPRateLimitError), reply.outcome.error
+        [held] = env.client.created_objects[("CreativeService", "createCreatives")]
+        assert str(held["id"]) == platforms[0].platform_creative_id
+        writes = env.client.GetService("CreativeService").updateCreatives.call_args_list
+        assert [call.args[0][0]["imageUrl"] for call in writes] == [updated.url, original.url]
+        assert held["imageUrl"] == original.url
+        assert held["destinationUrl"] == "https://prebid.org/landing"
+        assert (held["size"]["width"], held["size"]["height"]) == (300, 250)

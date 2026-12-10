@@ -5,6 +5,7 @@ from collections.abc import Mapping
 import pytest
 from sqlalchemy.exc import MultipleResultsFound, NoResultFound
 
+from src.adapters.mock_ad_server import MockProductConfig
 from src.core.adapter_types import ConnectionConfig, Placement
 from src.core.database.repositories.connection import ConnectionRepository
 from src.core.database.repositories.placement import PlacementRepository
@@ -13,6 +14,7 @@ from tests.factories import (
     MediaBuyFactory,
     TenantFactory,
 )
+from tests.factories.media_buy import FIXTURE_PRODUCT_ID
 from tests.harness._base import BareIntegrationEnv
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -70,7 +72,10 @@ def test_placements_roundtrip_multiple_connections_and_do_not_read_legacy_json(i
         connection = AdapterConfigFactory(tenant=tenant)
         second = AdapterConfigFactory(tenant=tenant)
         buy = MediaBuyFactory(tenant=tenant)
-        package_id = buy.packages[0].package_id
+        [purchase] = buy.packages
+        package_id = purchase.package_id
+        booked_version_id = purchase.booked_version_id
+        assert booked_version_id > 0
         repo = PlacementRepository(env.get_session(), tenant.tenant_id)
         expected = Placement(
             connection_id=connection.connection_id,
@@ -79,6 +84,7 @@ def test_placements_roundtrip_multiple_connections_and_do_not_read_legacy_json(i
             order_id="vendor-order",
             line_items={package_id: ("line-one", "line-two")},
             line_item_creative_sizes={"line-one": (), "line-two": ()},
+            product_configs={package_id: MockProductConfig()},
         )
         repo.save(expected)
         repo.save(
@@ -88,6 +94,7 @@ def test_placements_roundtrip_multiple_connections_and_do_not_read_legacy_json(i
                 advertiser_id="other-advertiser",
                 order_id="other-order",
                 line_items={package_id: ("other-line",)},
+                product_configs={package_id: MockProductConfig()},
             )
         )
         env.get_session().commit()
@@ -100,7 +107,20 @@ def test_placements_roundtrip_multiple_connections_and_do_not_read_legacy_json(i
             with pytest.raises(ValueError, match="cannot be retargeted"):
                 repo.save(retargeted)
             assert repo.get(buy.media_buy_id, connection.connection_id) == expected
+        [other_placement] = [
+            row for row in repo.list_for_buy(buy.media_buy_id) if row.connection_id == second.connection_id
+        ]
+        assert dict(other_placement.product_configs) == {package_id: MockProductConfig()}
         assert len(repo.list_for_buy(buy.media_buy_id)) == 2
+        assert (purchase.booked_version_id, purchase.booked_version.product_id) == (
+            booked_version_id,
+            FIXTURE_PRODUCT_ID,
+        )
+        assert set(purchase.booked_version.terms.connections) == {connection.connection_id, second.connection_id}
+        assert {
+            key: (terms.adapter_key, terms.document["daily_impressions"])
+            for key, terms in purchase.booked_version.terms.connections.items()
+        } == {connection.connection_id: ("mock", 10000), second.connection_id: ("mock", 10000)}
         other = TenantFactory()
         foreign = PlacementRepository(env.get_session(), other.tenant_id)
         assert foreign.list_for_buy(buy.media_buy_id) == []
@@ -114,18 +134,29 @@ def test_order_only_package_membership_survives_roundtrip(integration_db):
         tenant = TenantFactory()
         connection = AdapterConfigFactory(tenant=tenant)
         buy = MediaBuyFactory(tenant=tenant)
+        [purchase] = buy.packages
+        booked_version_id = purchase.booked_version_id
+        assert booked_version_id > 0
         expected = Placement(
             connection_id=connection.connection_id,
             media_buy_id=buy.media_buy_id,
             advertiser_id="a",
             order_id="mock-order",
-            line_items={buy.packages[0].package_id: ()},
+            line_items={purchase.package_id: ()},
+            product_configs={purchase.package_id: MockProductConfig()},
         )
         repo = PlacementRepository(env.get_session(), tenant.tenant_id)
         repo.save(expected)
         env.get_session().commit()
         env.get_session().expire_all()
         assert repo.get(buy.media_buy_id, connection.connection_id) == expected
+        assert (purchase.booked_version_id, purchase.booked_version.product_id) == (
+            booked_version_id,
+            FIXTURE_PRODUCT_ID,
+        )
+        assert set(purchase.booked_version.terms.connections) == {connection.connection_id}
+        terms = purchase.booked_version.terms.connections[connection.connection_id]
+        assert (terms.adapter_key, terms.document["daily_impressions"]) == ("mock", 10000)
 
 
 def test_a_second_network_cannot_inherit_the_original_networks_inventory(integration_db):

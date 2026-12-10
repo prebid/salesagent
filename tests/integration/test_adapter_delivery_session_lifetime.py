@@ -52,10 +52,12 @@ class ReadEnv(DeliveryPollEnv):
 def read_env(integration_db):
     with ReadEnv() as env:
         tenant, principal = env.setup_default_data()
-        buy = MediaBuyFactory(tenant=tenant, principal=principal, status="active", currency="EUR")
-        package = MediaPackageFactory(media_buy=buy)
-        env.get_session().commit()
-        yield env, tenant, principal, buy.media_buy_id, package.package_id
+        yield env, tenant, principal
+
+
+def _book_readable_buy(tenant, principal):
+    buy = MediaBuyFactory(tenant=tenant, principal=principal, status="active", currency="EUR")
+    return buy.media_buy_id, buy.packages[0].package_id
 
 
 def _place(env, tenant, buy_id, package_items, *, order_id="123", advertiser_id="3000001"):
@@ -74,7 +76,7 @@ def _place(env, tenant, buy_id, package_items, *, order_id="123", advertiser_id=
 @pytest.mark.parametrize("rollback", [False, True], ids=["commit", "rollback"])
 @pytest.mark.parametrize("kind", ["gam-delivery", "gam-snapshot", "mock-seeded", "mock-absent"])
 def test_adapter_reads_preserve_caller_transaction(read_env, kind, rollback):
-    env, tenant, principal, media_buy_id, package_id = read_env
+    env, tenant, principal = read_env
     order_id = "123"
     if kind.startswith("gam"):
         env.sell_through_gam(advertiser_id="3000001", products=())
@@ -103,7 +105,8 @@ def test_adapter_reads_preserve_caller_transaction(read_env, kind, rollback):
                 )
             ]
         )
-    elif kind == "mock-seeded":
+    media_buy_id, package_id = _book_readable_buy(tenant, principal)
+    if kind == "mock-seeded":
         seeded = env._build_adapter_delivery(media_buy_id, 2500, 12.5, package_id, 10, None)
         DeliverySimulationConfigFactory(
             tenant=tenant, media_buy_id=media_buy_id, response_payload=seeded.model_dump(mode="json")
@@ -152,7 +155,8 @@ def test_adapter_reads_preserve_caller_transaction(read_env, kind, rollback):
 
 
 def test_placed_connections_and_reads_are_tenant_scoped(read_env):
-    env, tenant, _principal, media_buy_id, package_id = read_env
+    env, tenant, principal = read_env
+    media_buy_id, package_id = _book_readable_buy(tenant, principal)
     buy = env.get_one(MediaBuy, media_buy_id=media_buy_id)
     second = MediaPackageFactory(media_buy=buy)
     _place(env, tenant, media_buy_id, {package_id: (LINE_ITEM_ID,), second.package_id: (LINE_ITEM_ID,)})
@@ -168,7 +172,8 @@ def test_placed_connections_and_reads_are_tenant_scoped(read_env):
 
 
 def test_admin_delivery_setup_preserves_its_current_read_transaction(read_env):
-    env, tenant, _principal, media_buy_id, package_id = read_env
+    env, tenant, principal = read_env
+    media_buy_id, package_id = _book_readable_buy(tenant, principal)
     _place(env, tenant, media_buy_id, {package_id: (LINE_ITEM_ID,)})
     DeliverySimulationConfigFactory(tenant=tenant, media_buy_id=media_buy_id)
     scopes = []

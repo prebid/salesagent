@@ -38,13 +38,14 @@ from src.core.schemas import (
     SyncCreativesResponse,
 )
 from src.core.schemas.creative import ListCreativesRequest
-from tests.factories import PricingOptionFactory, stamp_format_identity
+from tests.factories import MediaPackageFactory, PricingOptionFactory, stamp_format_identity
 from tests.factories.creative import DEFAULT_CREATIVE_AGENT_URL
 from tests.factories.creative_asset import build_assets, format_manifest, image_spec
+from tests.factories.media_buy import request_package
 from tests.factories.principal import plaintext_token_for
 from tests.helpers.credentials import credential_headers
 from tests.helpers.envelope_assertions import raises_adcp
-from tests.utils.database_helpers import create_tenant_with_timestamps, get_utc_now
+from tests.utils.database_helpers import bind_factories_to_session, create_tenant_with_timestamps, get_utc_now
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -245,7 +246,11 @@ class TestCreativeLifecycleMCP:
             )
             session.add(principal)
 
-            # Create test media buy with packages in raw_request
+            package_names = {
+                "package_1": "Package 1",
+                "package_2": "Package 2",
+                "package_buyer_ref": "Package Buyer Ref",
+            }
             media_buy = MediaBuy(
                 tenant_id="creative_test",
                 media_buy_id="test_media_buy_1",
@@ -259,42 +264,19 @@ class TestCreativeLifecycleMCP:
                 raw_request={
                     "test": True,
                     "packages": [
-                        {"package_id": "package_1", "paused": False},  # adcp 2.12.0+
-                        {"package_id": "package_2", "paused": False},  # adcp 2.12.0+
-                        {"package_id": "package_buyer_ref", "paused": False},  # adcp 2.12.0+
+                        request_package(index, package_id=key, product_id="prod_1", paused=False)
+                        for index, key in enumerate(package_names)
                     ],
                 },
             )
             session.add(media_buy)
             session.commit()  # Commit media_buy first so foreign key exists
 
-            # Create test media packages for creative assignments
-            from src.core.database.models import MediaPackage
-            from src.core.database.models import Product as DBProduct
-
-            package_1 = MediaPackage(
-                media_buy_id="test_media_buy_1",
-                package_id="package_1",
-                package_config={"package_id": "package_1", "name": "Package 1", "status": "active"},
-            )
-            package_2 = MediaPackage(
-                media_buy_id="test_media_buy_1",
-                package_id="package_2",
-                package_config={"package_id": "package_2", "name": "Package 2", "status": "active"},
-            )
-            package_buyer_ref = MediaPackage(
-                media_buy_id="test_media_buy_1",
-                package_id="package_buyer_ref",
-                package_config={"package_id": "package_buyer_ref", "name": "Package Buyer Ref", "status": "active"},
-            )
-            session.add(package_1)
-            session.add(package_2)
-            session.add(package_buyer_ref)
-
             # Create test product for create_media_buy tests, offered because the publisher it
             # names authorizes the seller in its stored adagents.json (create_media_buy reads
             # offered products only, #1845). Include all formats from sample_creatives fixture.
             from scripts.setup.seed_products import seed_verified_website
+            from src.core.database.models import Product as DBProduct
             from src.core.database.models import ProductPublisherSelection
 
             session.flush()
@@ -330,7 +312,19 @@ class TestCreativeLifecycleMCP:
             from tests.factories.product import bind_booking_products
 
             bind_booking_products(session, tenant.tenant_id, products=[test_product])
-            session.commit()  # Commit media_packages and product
+            session.commit()
+            with bind_factories_to_session(session):
+                for key, name in package_names.items():
+                    MediaPackageFactory(
+                        media_buy=media_buy,
+                        package_id=key,
+                        package_config={
+                            "product_id": test_product.product_id,
+                            "package_id": key,
+                            "name": name,
+                            "status": "active",
+                        },
+                    )
 
         # Store test data for easy access
         self.test_tenant_id = "creative_test"

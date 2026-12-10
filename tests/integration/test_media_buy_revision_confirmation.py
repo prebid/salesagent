@@ -197,6 +197,7 @@ def _write_new_package(repo, media_buy, package):
         media_buy.media_buy_id,
         "pkg_created",
         {"package_id": "pkg_created", "product_id": "prod_001"},
+        booked_version_id=package.booked_version_id,
     )
 
 
@@ -212,7 +213,11 @@ def _write_packages_bulk(repo, media_buy, package):
         # clean — once the parent is legitimately dirty (which is exactly what this
         # test grades), SQLAlchemy's dependency processor honors the disassociation
         # and tries to blank the PK column. No production caller builds it that way.
-        [MediaPackageFactory.build(media_buy=media_buy, package_id="pkg_bulk")],
+        [
+            MediaPackageFactory.build(
+                media_buy=media_buy, package_id="pkg_bulk", booked_version_id=package.booked_version_id
+            )
+        ],
     )
 
 

@@ -5,7 +5,8 @@ remain owned by their existing modules; controllers and repositories build these
 values before handing them to the adapter contract.
 """
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Annotated, Any, Literal, Self
 
@@ -16,7 +17,16 @@ from adcp.types.domains.core.package_format_snapshot import PackageFormatSnapsho
 from adcp.types.domains.core.placement_ref import PlacementReference as LibraryPlacementReference
 from adcp.types.domains.enums.delivery_type import DeliveryType as LibraryDeliveryType
 from adcp.types.domains.enums.pacing import Pacing as LibraryPacing
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, InstanceOf, SerializeAsAny, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    InstanceOf,
+    SerializeAsAny,
+    field_validator,
+    model_validator,
+)
 
 from src.core.adapter_product import ProductAuthoringInputs
 from src.core.errors.details import ErrorProblem
@@ -182,6 +192,22 @@ class PlanRefusal(_AdapterValue):
     problems: tuple[ErrorProblem, ...] = Field(min_length=1)
 
 
+@dataclass(frozen=True)
+class _BookedProductConfigs(Mapping[str, ProductConfig]):
+    """Read-only package membership, including when a simulator copies a placement."""
+
+    _by_package: dict[str, ProductConfig]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._by_package)
+
+    def __len__(self) -> int:
+        return len(self._by_package)
+
+    def __getitem__(self, package_id: str) -> ProductConfig:
+        return self._by_package[package_id]
+
+
 class Placement(_AdapterValue):
     """One connection's booked identifiers and actual creative slot facts."""
 
@@ -190,11 +216,19 @@ class Placement(_AdapterValue):
     advertiser_id: str
     order_id: str
     line_items: Mapping[str, tuple[str, ...]]
+    product_configs: Mapping[str, SerializeAsAny[ProductConfig]] = Field(
+        default_factory=dict, exclude=True, validate_default=True
+    )
     creative_deadline: AwareDatetime | None = None
     held_associations: tuple[HeldAssociation, ...] = ()
     # Actual booked slots, not admitted creative options. None/missing key is unknown;
     # an empty tuple records a known empty slot set, which a planner may refuse.
     line_item_creative_sizes: Mapping[str, tuple[TrafficSize, ...]] | None = None
+
+    @field_validator("product_configs")
+    @classmethod
+    def _freeze_configs(cls, value: Mapping[str, ProductConfig]) -> Mapping[str, ProductConfig]:
+        return _BookedProductConfigs(dict(value))
 
     @model_validator(mode="after")
     def _sizes_belong_to_placement(self) -> Self:

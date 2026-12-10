@@ -3,10 +3,17 @@
 from collections.abc import Sequence
 
 from sqlalchemy import Select, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from src.core.adapter_types import CreativeTrafficSuccess, HeldAssociation, Placement, TraffickedCreative
-from src.core.database.models import AdapterConfig, BookedCreativeSizes, MediaBuy, MediaBuyPlacement, PackagePlacement
+from src.core.database.models import (
+    AdapterConfig,
+    BookedCreativeSizes,
+    MediaBuy,
+    MediaBuyPlacement,
+    MediaPackage,
+    PackagePlacement,
+)
 from src.core.database.repositories.effects import SessionEffectsMixin
 from src.core.database.repositories.media_buy import MediaBuyRepository
 
@@ -23,6 +30,12 @@ def placement_of(row: MediaBuyPlacement) -> Placement:
         ),
         line_items={package.package_id: tuple(package.line_item_ids) for package in row.packages},
         held_associations=tuple(hold for package in row.packages for hold in package.held_associations),
+        product_configs={
+            entry.package_id: entry.package.booked_version.terms.config_for(
+                row.connection_id, row.connection.adapter_type
+            )
+            for entry in row.packages
+        },
     )
 
 
@@ -32,8 +45,15 @@ class PlacementRepository(SessionEffectsMixin):
         self._tenant_id = tenant_id
 
     def _query(self, media_buy_id: str) -> Select[tuple[MediaBuyPlacement]]:
-        return select(MediaBuyPlacement).where(
-            MediaBuyPlacement.tenant_id == self._tenant_id, MediaBuyPlacement.media_buy_id == media_buy_id
+        return (
+            select(MediaBuyPlacement)
+            .where(MediaBuyPlacement.tenant_id == self._tenant_id, MediaBuyPlacement.media_buy_id == media_buy_id)
+            .options(
+                joinedload(MediaBuyPlacement.connection),
+                selectinload(MediaBuyPlacement.packages)
+                .joinedload(PackagePlacement.package)
+                .joinedload(MediaPackage.booked_version),
+            )
         )
 
     def get(self, media_buy_id: str, connection_id: str) -> Placement | None:

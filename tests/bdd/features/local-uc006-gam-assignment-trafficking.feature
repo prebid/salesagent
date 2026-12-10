@@ -408,14 +408,6 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
     And Google Ad Manager created one image creative for advertiser "3000001" showing "https://example.com/banner.png"
     And Google Ad Manager associated that creative with line items "5000001"
 
-  # Broadstreet stores a line item id on each package too, and takes no creatives from the seller.
-  @T-UC-006-local-gam-other-ad-server-takes-no-creatives
-  Scenario: An ad server that takes no creatives from the seller leaves the assignment as reported
-    Given the seller's ad server is now "broadstreet", which takes no creatives from the seller
-    And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to package "pkg-banner-a"
-    When the Buyer Agent syncs the creative with assignments
-    Then creative "cr-banner" is assigned to package "pkg-banner-a"
-
   @T-UC-006-local-gam-creative-reused
   Scenario: A creative already in GAM is placed on a second package's line item, not created again
     Given the buyer holds a buy booked in Google Ad Manager as order "6000002" whose package "pkg-banner-b" is line item "5000002" accepting 300x250

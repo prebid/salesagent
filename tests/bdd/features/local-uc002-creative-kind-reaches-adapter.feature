@@ -376,13 +376,10 @@ Feature: The ad server receives each creative as its canonical kind and the repr
     Then the ad server's creative manager is handed creative "cr-fits-late" once and not creative "cr-misfit-late"
     And the seller's approval of creative "cr-misfit-late" tells the seller it was not pushed to the live media buy, with code "CREATIVE_SIZE_MISMATCH", and the approval of creative "cr-fits-late" reports nothing
 
-  # F1 (PR #2582 review): a canonical creative states its size only through its product's
-  # declaration, so on a package whose product resolves none it has no size to be trafficked
-  # at; it is refused on every path that pushes it ("no product declaration resolved"),
-  # answered VALIDATION_ERROR, even when another of its packages resolves. Here the second
-  # package was booked on a product the seller has since removed. The push is per creative, so
-  # it withholds this one and pushes the fitting one, once, which proves the path reached the
-  # upload; the refused creative's approval reports one refusal, not one per package.
+  # The withdrawn product offered no display_tag declaration when this package was bought.
+  # The booked version still grades its creative. AdCP compliance-error-codes.mdx assigns
+  # CREATIVE_VALIDATION_FAILED_GENERIC to buyer-correctable creative validation failures
+  # with no more specific creative code. The other package has a matching declaration.
   @T-UC-002-local-creative-kind-unresolved-product-retroactive-push @extension @creative
   Scenario: Approving a canonical creative assigned to a package whose product resolves no declaration does not push it to the live buy
     Given the product publishes a display_tag format option for tag_url delivery accepting sizes "300x250"
@@ -392,7 +389,7 @@ Feature: The ad server receives each creative as its canonical kind and the repr
     When the seller approves creative "cr-fits-late"
     And the seller approves creative "cr-unresolved-late"
     Then the ad server's creative manager is handed creative "cr-fits-late" once and not creative "cr-unresolved-late"
-    And the seller's approval of creative "cr-unresolved-late" tells the seller it was not pushed to the live media buy, with code "VALIDATION_ERROR", and the approval of creative "cr-fits-late" reports nothing
+    And the seller's approval of creative "cr-unresolved-late" tells the seller it was not pushed to the live media buy, with code "CREATIVE_VALIDATION_FAILED_GENERIC", and the approval of creative "cr-fits-late" reports nothing
 
   # One format resolution on every path (PR #2582): the retroactive push resolves a creative's
   # legacy reference the way the create gate does, by one fetch from the agent the reference

@@ -64,6 +64,7 @@ class RequestedPackage:
     package_id: str
     request: PackageRequest
     pricing_info: dict[str, Any] | None
+    booked_version_id: int
     paused: bool = False
     formats_to_provide: list[LibraryPackageFormatSnapshot] | None = None
     format_ids_to_provide: list[LibraryFormatId] | None = None
@@ -585,6 +586,7 @@ class MediaBuyRepository(SessionEffectsMixin):
         return MediaPackage(
             media_buy_id=media_buy_id,
             package_id=requested.package_id,
+            booked_version_id=requested.booked_version_id,
             package_config=package_config,
             budget=Decimal(str(budget)) if budget is not None else None,
             bid_price=Decimal(str(bid_price)) if bid_price is not None else None,
@@ -846,6 +848,7 @@ class MediaBuyRepository(SessionEffectsMixin):
         package_id: str,
         package_config: dict,
         *,
+        booked_version_id: int,
         budget: Decimal | None = None,
         bid_price: Decimal | None = None,
         pacing: str | None = None,
@@ -862,6 +865,7 @@ class MediaBuyRepository(SessionEffectsMixin):
             media_buy_id=media_buy_id,
             package_id=package_id,
             package_config=package_config,
+            booked_version_id=booked_version_id,
             budget=budget,
             bid_price=bid_price,
             pacing=pacing,

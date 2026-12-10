@@ -427,7 +427,8 @@ Feature: BR-UC-019 Query Media Buys
 
   @T-UC-019-partition-snapshot @partition @include_snapshot
   Scenario Outline: Snapshot availability - <partition>
-    Given the principal "buyer-001" owns media buy "mb-001" with package "pkg-001"
+    Given the seller books the media buy through "<adapter>"
+    And the principal "buyer-001" owns media buy "mb-001" with package "pkg-001"
     And <adapter_condition>
     When the Buyer Agent sends a get_media_buys request with <snapshot_request>
     Then the response is compliant with the get_media_buys spec
@@ -435,15 +436,16 @@ Feature: BR-UC-019 Query Media Buys
     # BR-RULE-153: Snapshot availability depends on adapter capability
 
     Examples: Valid partitions
-      | partition                          | adapter_condition                                                | snapshot_request           | expected_outcome                                                                                |
-      | snapshot_not_requested             | the ad platform adapter exists                                   | include_snapshot false      | no snapshot or snapshot_unavailable_reason on any package                                        |
-      | snapshot_supported_and_available   | the adapter supports realtime reporting and data is available    | include_snapshot true       | package "pkg-001" should include a snapshot with as_of and impressions                           |
-      | snapshot_supported_but_unavailable | the adapter supports realtime reporting but no data for pkg-001  | include_snapshot true       | package "pkg-001" should have snapshot_unavailable_reason "SNAPSHOT_TEMPORARILY_UNAVAILABLE"     |
-      | snapshot_unsupported               | the adapter does not support realtime reporting                  | include_snapshot true       | package "pkg-001" should have snapshot_unavailable_reason "SNAPSHOT_UNSUPPORTED"                 |
+      | partition                          | adapter_condition                                                | snapshot_request           | expected_outcome                                                                                | adapter |
+      | snapshot_not_requested             | the ad platform adapter exists                                   | include_snapshot false      | no snapshot or snapshot_unavailable_reason on any package                                        | mock |
+      | snapshot_supported_and_available   | the adapter supports realtime reporting and data is available    | include_snapshot true       | package "pkg-001" should include a snapshot with as_of and impressions                           | mock |
+      | snapshot_supported_but_unavailable | the adapter supports realtime reporting but no data for pkg-001  | include_snapshot true       | package "pkg-001" should have snapshot_unavailable_reason "SNAPSHOT_TEMPORARILY_UNAVAILABLE"     | mock |
+      | snapshot_unsupported               | the adapter does not support realtime reporting                  | include_snapshot true       | package "pkg-001" should have snapshot_unavailable_reason "SNAPSHOT_UNSUPPORTED"                 | kevel |
 
   @T-UC-019-boundary-snapshot @boundary @include_snapshot
   Scenario Outline: Snapshot availability boundary - <boundary_point>
-    Given the principal "buyer-001" owns media buy "mb-001" with package "pkg-001"
+    Given the seller books the media buy through "<adapter>"
+    And the principal "buyer-001" owns media buy "mb-001" with package "pkg-001"
     And <adapter_condition>
     When the Buyer Agent sends a get_media_buys request with <snapshot_request>
     Then the response is compliant with the get_media_buys spec
@@ -451,14 +453,14 @@ Feature: BR-UC-019 Query Media Buys
     # BR-RULE-153: Boundary test for snapshot behavior
 
     Examples: Boundary values
-      | boundary_point                                                           | adapter_condition                                                | snapshot_request           | expected_outcome                                                                             |
-      | include_snapshot omitted (defaults to false)                             | the ad platform adapter exists                                   | no include_snapshot param  | no snapshot or snapshot_unavailable_reason on any package                                     |
-      | include_snapshot explicitly false                                        | the ad platform adapter exists                                   | include_snapshot false      | no snapshot or snapshot_unavailable_reason on any package                                     |
-      | include_snapshot true, adapter supports, snapshot returned               | the adapter supports realtime reporting and data is available    | include_snapshot true       | package "pkg-001" should include a snapshot                                                  |
-      | include_snapshot true, adapter supports, snapshot null for a package     | the adapter supports realtime reporting but no data for pkg-001  | include_snapshot true       | snapshot_unavailable_reason "SNAPSHOT_TEMPORARILY_UNAVAILABLE"                                |
-      | include_snapshot true, adapter does not support realtime                 | the adapter does not support realtime reporting                  | include_snapshot true       | snapshot_unavailable_reason "SNAPSHOT_UNSUPPORTED"                                            |
-      | include_snapshot true, all packages have snapshot                        | the adapter supports realtime reporting and data is available | include_snapshot true       | all packages should include snapshots                                                        |
-      | include_snapshot true, mixed — some packages have snapshot, some do not  | the adapter supports reporting, data for pkg-001 but not pkg-002 | include_snapshot true       | pkg-001 has snapshot, pkg-002 has SNAPSHOT_TEMPORARILY_UNAVAILABLE                           |
+      | boundary_point                                                           | adapter_condition                                                | snapshot_request           | expected_outcome                                                                             | adapter |
+      | include_snapshot omitted (defaults to false)                             | the ad platform adapter exists                                   | no include_snapshot param  | no snapshot or snapshot_unavailable_reason on any package                                     | mock |
+      | include_snapshot explicitly false                                        | the ad platform adapter exists                                   | include_snapshot false      | no snapshot or snapshot_unavailable_reason on any package                                     | mock |
+      | include_snapshot true, adapter supports, snapshot returned               | the adapter supports realtime reporting and data is available    | include_snapshot true       | package "pkg-001" should include a snapshot                                                  | mock |
+      | include_snapshot true, adapter supports, snapshot null for a package     | the adapter supports realtime reporting but no data for pkg-001  | include_snapshot true       | snapshot_unavailable_reason "SNAPSHOT_TEMPORARILY_UNAVAILABLE"                                | mock |
+      | include_snapshot true, adapter does not support realtime                 | the adapter does not support realtime reporting                  | include_snapshot true       | snapshot_unavailable_reason "SNAPSHOT_UNSUPPORTED"                                            | kevel |
+      | include_snapshot true, all packages have snapshot                        | the adapter supports realtime reporting and data is available | include_snapshot true       | all packages should include snapshots                                                        | mock |
+      | include_snapshot true, mixed — some packages have snapshot, some do not  | the adapter supports reporting, data for pkg-001 but not pkg-002 | include_snapshot true       | pkg-001 has snapshot, pkg-002 has SNAPSHOT_TEMPORARILY_UNAVAILABLE                           | mock |
 
   @T-UC-019-inv-153-5 @invariant @BR-RULE-153
   Scenario: INV-5 holds - snapshot includes required fields when returned
@@ -621,7 +623,8 @@ Feature: BR-UC-019 Query Media Buys
 
   @T-UC-019-inv-153-3 @invariant @BR-RULE-153 @error
   Scenario: INV-3 holds - unsupported adapter sets SNAPSHOT_UNSUPPORTED for all packages
-    Given the principal "buyer-001" owns media buy "mb-001" with packages "pkg-001" and "pkg-002"
+    Given the seller books the media buy through "kevel"
+    And the principal "buyer-001" owns media buy "mb-001" with packages "pkg-001" and "pkg-002"
     And the ad platform adapter does not support realtime reporting
     When the Buyer Agent sends a get_media_buys request with include_snapshot true
     Then the response is compliant with the get_media_buys spec
@@ -1438,7 +1441,7 @@ Feature: BR-UC-019 Query Media Buys
 
   @T-UC-019-blob-degraded-package-field @invariant @BR-RULE-294 @error @schema-v3.1
   Scenario Outline: a legacy-invalid <field> in package_config degrades that field alone - <field>
-    Given the principal "buyer-001" owns media buy "mb-001" with package "pkg-001"
+    Given the principal "buyer-001" owns media buy "mb-001" with package "pkg-001" on product "123"
     And package "pkg-001" package_config key <field> holds the legacy JSON value <legacy_value>
     When the Buyer Agent sends a get_media_buys request for media_buy_ids ["mb-001"]
     Then the response is compliant with the get_media_buys spec

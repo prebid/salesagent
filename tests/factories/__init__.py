@@ -40,7 +40,11 @@ from tests.factories.creative_asset import CreativeAssetFactory
 from tests.factories.delivery_simulation import DeliverySimulationConfigFactory
 from tests.factories.format import FormatFactory, FormatIdFactory
 from tests.factories.inventory_profile import InventoryProfileFactory
-from tests.factories.media_buy import GetMediaBuysMediaBuyFactory, MediaBuyFactory, MediaPackageFactory
+from tests.factories.media_buy import (
+    GetMediaBuysMediaBuyFactory,
+    MediaBuyFactory,
+    MediaPackageFactory,
+)
 from tests.factories.metrics import FormatPerformanceMetricsFactory
 from tests.factories.principal import PrincipalFactory, PrincipalSigningKeyidFactory
 from tests.factories.product import (

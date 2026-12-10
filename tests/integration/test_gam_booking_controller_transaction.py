@@ -243,7 +243,6 @@ def test_broadstreet_product_decodes_review_policy_when_bound(integration_db, mo
 
 
 def test_changed_connection_plan_requires_review_before_booking_both_owners(integration_db):
-    from src.core.database.repositories.product import ProductRepository
     from tests.factories import AdapterConfigFactory
 
     with MediaBuyTransactionEnv() as env:
@@ -274,8 +273,9 @@ def test_changed_connection_plan_requires_review_before_booking_both_owners(inte
         original_step_id = step.step_id
         reviewed_hash = step.transaction_details["booking_plan_hash"]
         assert env.query(MediaBuyPlacement, media_buy_id=buy_id) == []
-        product_repository = ProductRepository(env.get_session(), tenant.tenant_id)
-        product_repository.set_connection_config(products[0][0], first.connection_id, {"daily_impressions": 1250})
+        # A live seller naming policy changes the executable plan; republishing
+        # product terms alone cannot alter an accepted purchase.
+        tenant.order_name_template = "Revised {campaign_name}"
         env.get_session().commit()
 
         changed = env.approve_pending_media_buy()

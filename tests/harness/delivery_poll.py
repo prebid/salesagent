@@ -12,8 +12,7 @@ Usage::
     @pytest.mark.requires_db
     def test_something(self, integration_db):
         with DeliveryPollEnv() as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
             buy = MediaBuyFactory(tenant=tenant, principal=principal)
             env.set_adapter_response(buy.media_buy_id, impressions=5000)
 
@@ -34,7 +33,7 @@ from __future__ import annotations
 from typing import Any
 
 from src.core.adapter_types import Placement
-from src.core.database.models import MediaBuy
+from src.core.database.models import MediaBuy, Product
 from src.core.database.repositories.media_buy import MediaBuyRepository
 from src.core.database.repositories.placement import PlacementRepository
 from src.core.schemas import AdapterGetMediaBuyDeliveryResponse, GetMediaBuyDeliveryRequest, GetMediaBuyDeliveryResponse
@@ -232,6 +231,7 @@ class DeliveryPollEnv(GamSellerMixin, DeliveryDispatchMixin, DeliveryPollMixin, 
         self,
         *,
         advertiser_id: str,
+        products: tuple[Product, ...] = (),
         impressions: int | None = None,
         spend: float | None = None,
         job_status: str = "COMPLETED",
@@ -242,7 +242,7 @@ class DeliveryPollEnv(GamSellerMixin, DeliveryDispatchMixin, DeliveryPollMixin, 
         finished report holds one row with them (``gam_delivery_row``). Without them the report
         has no rows: GAM has reported nothing yet.
         """
-        self.sell_through_gam(advertiser_id=advertiser_id, products=())
+        self.sell_through_gam(advertiser_id=advertiser_id, products=products)
         self._gam_report = (advertiser_id, impressions, spend, job_status)
         self.serve_gam_report_rows([], job_status=job_status)
 

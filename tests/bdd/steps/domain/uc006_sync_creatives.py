@@ -58,6 +58,7 @@ from tests.factories.creative_asset import (
     url_spec,
 )
 from tests.factories.malformed import malformed
+from tests.factories.media_buy import purchase_package, withdraw_product
 from tests.factories.mint import mint_id
 from tests.factories.principal import PrincipalFactory
 from tests.factories.request import OMIT, CreativeAssetRequestFactory
@@ -1088,14 +1089,14 @@ def given_assignments_to_package_with_setup(ctx: dict, product_setup: str) -> No
     Supported phrases (from the assignment_format partition scenario):
       - ``product accepting the creative's format`` — product format_ids matches creative
       - ``product with empty format_ids`` — no restrictions
-      - ``package with no product_id`` — format check skipped entirely
+      - ``unrestricted product withdrawn after purchase`` — the purchased offer still applies
       - ``product accepting only a different format`` — format mismatch
 
     The creative always carries the format its transport's agent serves (the rows used
     to name a literal one, which the real e2e agent does not serve, so the "matches" rows
     failed the creative before any assignment ran); only the product's set varies.
     """
-    from tests.factories import MediaBuyFactory, MediaPackageFactory, ProductFactory
+    from tests.factories import MediaBuyFactory, ProductFactory
 
     env = ctx["env"]
     ensure_tenant_principal(ctx, env)
@@ -1107,9 +1108,9 @@ def given_assignments_to_package_with_setup(ctx: dict, product_setup: str) -> No
     # that say the formats match.
     agent_url = _scenario_format_entry(ctx, env)["agent_url"]
 
-    # Create media buy for the package to belong to.
-    media_buy = MediaBuyFactory(tenant=tenant, principal=principal, status="active")
-    product = None
+    if product_setup == "unrestricted product withdrawn after purchase":
+        given_withdrawn_unrestricted_product(ctx)
+        return
     package_config: dict = {"budget": 1000.0}
 
     if product_setup == "product accepting the creative's format":
@@ -1118,9 +1119,6 @@ def given_assignments_to_package_with_setup(ctx: dict, product_setup: str) -> No
     elif product_setup == "product with empty format_ids":
         product = ProductFactory(tenant=tenant, format_ids=[])
         package_config["product_id"] = product.product_id
-    elif product_setup == "package with no product_id":
-        # Package has no product_id — format compatibility check is skipped.
-        pass
     elif product_setup == "product accepting only a different format":
         # Same agent, different id: identity is the (canonical agent_url, id) PAIR, so
         # this is not a match (formerly graded on its own as BR-RULE-039 INV-2).
@@ -1129,10 +1127,8 @@ def given_assignments_to_package_with_setup(ctx: dict, product_setup: str) -> No
     else:
         raise ValueError(f"Unknown product_setup phrase: {product_setup!r}")
 
-    package = MediaPackageFactory(
-        media_buy=media_buy,
-        package_config=package_config,
-    )
+    media_buy = MediaBuyFactory(tenant=tenant, principal=principal, status="active", package_requests=[])
+    package = purchase_package(media_buy=media_buy, package_config=package_config)
     env._commit_factory_data()
     ctx["media_buy"] = media_buy
     ctx["package"] = package
@@ -1362,12 +1358,13 @@ def given_library_creative_on_buy(ctx: dict, creative_id: str, status: str, paus
     """
     from datetime import UTC, datetime
 
-    from tests.factories import CreativeAssignmentFactory, MediaBuyFactory, MediaPackageFactory, ProductFactory
+    from tests.factories import CreativeAssignmentFactory, MediaBuyFactory, ProductFactory
 
     env = ctx["env"]
     ensure_tenant_principal(ctx, env)
     product = ProductFactory(tenant=ctx["tenant"], **({"product_id": mint_id("prod")} if is_e2e(ctx) else {}))
     media_buy = MediaBuyFactory(
+        package_requests=[],
         tenant=ctx["tenant"],
         principal=ctx["principal"],
         status=status,
@@ -1377,7 +1374,7 @@ def given_library_creative_on_buy(ctx: dict, creative_id: str, status: str, paus
         end_time=datetime(2099, 12, 31, 23, 59, 59, tzinfo=UTC),
         **({"media_buy_id": mint_id("mb")} if is_e2e(ctx) else {}),
     )
-    package = MediaPackageFactory(
+    package = purchase_package(
         media_buy=media_buy,
         package_config={"product_id": product.product_id, "budget": 1000.0, "paused": paused == "paused"},
         **({"package_id": mint_id("pkg")} if is_e2e(ctx) else {}),
@@ -1619,16 +1616,16 @@ def given_assignment_with_ids(ctx: dict, creative_id: str, package_id: str) -> N
     creative"). The package is created with the literal ``package_id`` label
     from the scenario so lookup matches exactly.
     """
-    from tests.factories import MediaBuyFactory, MediaPackageFactory, ProductFactory
+    from tests.factories import MediaBuyFactory, ProductFactory
 
     env = ctx["env"]
     ensure_tenant_principal(ctx, env)
     tenant = ctx["tenant"]
     principal = ctx["principal"]
 
-    media_buy = MediaBuyFactory(tenant=tenant, principal=principal, status="active")
+    media_buy = MediaBuyFactory(package_requests=[], tenant=tenant, principal=principal, status="active")
     product = ProductFactory(tenant=tenant, format_ids=[_product_format_entry(ctx, env)])
-    package = MediaPackageFactory(
+    package = purchase_package(
         media_buy=media_buy,
         package_id=package_id,
         package_config={"package_id": package_id, "product_id": product.product_id, "budget": 1000.0},
@@ -1670,15 +1667,15 @@ def given_assignment_entry_missing_package_id(ctx: dict) -> None:
 @given("an assignment with weight 0")
 def given_assignment_with_weight_zero(ctx: dict) -> None:
     """assignments[].weight 0: "assigned but paused (receives no delivery)" (the pin)."""
-    from tests.factories import MediaBuyFactory, MediaPackageFactory, ProductFactory
+    from tests.factories import MediaBuyFactory, ProductFactory
 
     env = ctx["env"]
     ensure_tenant_principal(ctx, env)
     tenant = ctx["tenant"]
     principal = ctx["principal"]
-    media_buy = MediaBuyFactory(tenant=tenant, principal=principal, status="active")
+    media_buy = MediaBuyFactory(package_requests=[], tenant=tenant, principal=principal, status="active")
     product = ProductFactory(tenant=tenant, format_ids=[_product_format_entry(ctx, env)])
-    package = MediaPackageFactory(
+    package = purchase_package(
         media_buy=media_buy,
         package_config={"product_id": product.product_id, "budget": 1000.0},
     )
@@ -1693,15 +1690,15 @@ def given_assignment_with_weight_zero(ctx: dict) -> None:
 @given('an assignment with placement_ids ["slot_a"]')
 def given_assignment_with_placement_ids(ctx: dict) -> None:
     """assignments[].placement_ids: "Restrict this creative to specific placements" (the pin)."""
-    from tests.factories import MediaBuyFactory, MediaPackageFactory, ProductFactory
+    from tests.factories import MediaBuyFactory, ProductFactory
 
     env = ctx["env"]
     ensure_tenant_principal(ctx, env)
     tenant = ctx["tenant"]
     principal = ctx["principal"]
-    media_buy = MediaBuyFactory(tenant=tenant, principal=principal, status="active")
+    media_buy = MediaBuyFactory(package_requests=[], tenant=tenant, principal=principal, status="active")
     product = ProductFactory(tenant=tenant, format_ids=[_product_format_entry(ctx, env)])
-    package = MediaPackageFactory(
+    package = purchase_package(
         media_buy=media_buy,
         package_config={"product_id": product.product_id, "budget": 1000.0},
     )
@@ -1733,7 +1730,7 @@ def _setup_assignment_package(
     *product_format*, and *buy* overrides the buy's columns, which default to an active buy.
     *tenant* and *principal* own the buy and the product; they default to the caller's.
     """
-    from tests.factories import MediaBuyFactory, MediaPackageFactory, ProductFactory
+    from tests.factories import MediaBuyFactory, ProductFactory
 
     env = ctx["env"]
     ensure_tenant_principal(ctx, env)
@@ -1747,7 +1744,7 @@ def _setup_assignment_package(
         mb_kwargs["media_buy_id"] = mint_id("mb")
         prod_kwargs["product_id"] = mint_id("prod")
 
-    media_buy = MediaBuyFactory(**mb_kwargs)
+    media_buy = MediaBuyFactory(package_requests=[], **mb_kwargs)
     product = ProductFactory(**prod_kwargs)
     pkg_kwargs: dict = {
         "media_buy": media_buy,
@@ -1757,7 +1754,7 @@ def _setup_assignment_package(
         pkg_kwargs["package_id"] = package_id
     elif is_e2e(ctx):
         pkg_kwargs["package_id"] = mint_id("pkg")
-    package = MediaPackageFactory(**pkg_kwargs)
+    package = purchase_package(**pkg_kwargs)
     env._commit_factory_data()
     ctx["media_buy"] = media_buy
     ctx["package"] = package
@@ -1782,24 +1779,24 @@ def given_assignment_with_package_and_weight(ctx: dict, package_id: str, weight:
 @given("assignments mapping the creative to valid package_ids")
 def given_assignments_mapping_creative_to_valid_packages(ctx: dict) -> None:
     """Assign the creative to two valid packages in the same media buy."""
-    from tests.factories import MediaBuyFactory, MediaPackageFactory, ProductFactory
+    from tests.factories import MediaBuyFactory, ProductFactory
 
     env = ctx["env"]
     ensure_tenant_principal(ctx, env)
     tenant = ctx["tenant"]
     principal = ctx["principal"]
 
-    media_buy = MediaBuyFactory(tenant=tenant, principal=principal, status="active")
+    media_buy = MediaBuyFactory(package_requests=[], tenant=tenant, principal=principal, status="active")
     product = ProductFactory(
         tenant=tenant,
         format_ids=[_product_format_entry(ctx, env)],
     )
-    pkg1 = MediaPackageFactory(
+    pkg1 = purchase_package(
         media_buy=media_buy,
         package_id="pkg-valid-1",
         package_config={"product_id": product.product_id, "budget": 1000.0},
     )
-    pkg2 = MediaPackageFactory(
+    pkg2 = purchase_package(
         media_buy=media_buy,
         package_id="pkg-valid-2",
         package_config={"product_id": product.product_id, "budget": 1000.0},
@@ -1817,24 +1814,24 @@ def given_assignments_mapping_creative_to_two_packages(ctx: dict, creative_id: s
     The ``creative_id`` label (e.g. "c1") is symbolic — we use the actual
     creative_id from the payload built by the preceding Given step.
     """
-    from tests.factories import MediaBuyFactory, MediaPackageFactory, ProductFactory
+    from tests.factories import MediaBuyFactory, ProductFactory
 
     env = ctx["env"]
     ensure_tenant_principal(ctx, env)
     tenant = ctx["tenant"]
     principal = ctx["principal"]
 
-    media_buy = MediaBuyFactory(tenant=tenant, principal=principal, status="active")
+    media_buy = MediaBuyFactory(package_requests=[], tenant=tenant, principal=principal, status="active")
     product = ProductFactory(
         tenant=tenant,
         format_ids=[_product_format_entry(ctx, env)],
     )
-    package1 = MediaPackageFactory(
+    package1 = purchase_package(
         media_buy=media_buy,
         package_id=pkg1,
         package_config={"product_id": product.product_id, "budget": 1000.0},
     )
-    package2 = MediaPackageFactory(
+    package2 = purchase_package(
         media_buy=media_buy,
         package_id=pkg2,
         package_config={"product_id": product.product_id, "budget": 1000.0},
@@ -2954,7 +2951,7 @@ def _create_media_buy_with_status(
         mb_kwargs["approved_at"] = _APPROVED_AT
     else:
         mb_kwargs["approved_at"] = None
-    media_buy = MediaBuyFactory(**mb_kwargs)
+    media_buy = MediaBuyFactory(package_requests=[], **mb_kwargs)
     env._commit_factory_data()
     ctx["media_buy"] = media_buy
 
@@ -2994,7 +2991,7 @@ def given_assignments_to_package_in_that_media_buy(ctx: dict) -> None:
     can reference a creative_id. This supports scenarios (e.g., BR-RULE-040)
     that set up a media buy before the creative.
     """
-    from tests.factories import MediaPackageFactory, ProductFactory
+    from tests.factories import ProductFactory
 
     env = ctx["env"]
     ensure_tenant_principal(ctx, env)
@@ -3005,7 +3002,7 @@ def given_assignments_to_package_in_that_media_buy(ctx: dict) -> None:
         given_creative_with_format(ctx)
 
     product = ProductFactory(tenant=tenant, format_ids=[_product_format_entry(ctx, env)])
-    package = MediaPackageFactory(
+    package = purchase_package(
         media_buy=media_buy,
         package_config={"product_id": product.product_id, "budget": 1000.0},
     )
@@ -3024,7 +3021,7 @@ def given_assignment_to_package_in_media_buy_with(ctx: dict, buy_state: str) -> 
       - "status=draft and no approved_at"
       - "status=active"
     """
-    from tests.factories import MediaPackageFactory, ProductFactory
+    from tests.factories import ProductFactory
 
     env = ctx["env"]
     ensure_tenant_principal(ctx, env)
@@ -3042,7 +3039,7 @@ def given_assignment_to_package_in_media_buy_with(ctx: dict, buy_state: str) -> 
 
     media_buy = ctx["media_buy"]
     product = ProductFactory(tenant=tenant, format_ids=[_product_format_entry(ctx, env)])
-    package = MediaPackageFactory(
+    package = purchase_package(
         media_buy=media_buy,
         package_config={"product_id": product.product_id, "budget": 1000.0},
     )
@@ -3060,7 +3057,7 @@ def given_existing_assignment_in_media_buy(ctx: dict) -> None:
     so that the sync sees it as a pre-existing assignment (for upsert).
     The media buy must already be created by a preceding Given step.
     """
-    from tests.factories import CreativeAssignmentFactory, MediaPackageFactory, ProductFactory
+    from tests.factories import CreativeAssignmentFactory, ProductFactory
 
     env = ctx["env"]
     ensure_tenant_principal(ctx, env)
@@ -3071,7 +3068,7 @@ def given_existing_assignment_in_media_buy(ctx: dict) -> None:
         given_creative_with_format(ctx)
 
     product = ProductFactory(tenant=tenant, format_ids=[_product_format_entry(ctx, env)])
-    package_1 = MediaPackageFactory(
+    package_1 = purchase_package(
         media_buy=media_buy,
         package_config={"product_id": product.product_id, "budget": 500.0},
     )
@@ -3098,14 +3095,14 @@ def given_new_assignment_to_another_package(ctx: dict) -> None:
     This second package is NEW — no prior assignment exists. Both should trigger
     the media buy status transition check.
     """
-    from tests.factories import MediaPackageFactory, ProductFactory
+    from tests.factories import ProductFactory
 
     env = ctx["env"]
     tenant = ctx["tenant"]
     media_buy = ctx["media_buy"]
 
     product = ProductFactory(tenant=tenant, format_ids=[_product_format_entry(ctx, env)])
-    package_2 = MediaPackageFactory(
+    package_2 = purchase_package(
         media_buy=media_buy,
         package_config={"product_id": product.product_id, "budget": 500.0},
     )
@@ -3638,7 +3635,7 @@ def then_workflow_step_has_status(ctx: dict, expected: str) -> None:
     assert step.status == expected, f"INV-5: Expected status '{expected}', got '{step.status}'"
 
 
-# --- x1if: INV-6 no product_id on package skips format check (BR-RULE-039) ---
+# --- BR-RULE-039: format compatibility after a product leaves the catalog ---
 
 
 @given("a creative with any format_id")
@@ -3646,7 +3643,7 @@ def given_creative_with_any_format(ctx: dict) -> None:
     """A creative whose own format is deliberately UNCONSTRAINED.
 
     The two scenarios on this sentence — BR-RULE-039 INV-3 (empty product
-    format_ids allows all formats) and INV-6 (no product_id skips the check) —
+    format_ids allows all formats) and INV-6 (the unrestricted offer was withdrawn) —
     grade the PRODUCT side of format compatibility. The creative's format is the
     part that must not matter, so the arrangement here is the plain known-format
     creative and nothing else.
@@ -3660,31 +3657,28 @@ def given_creative_with_any_format(ctx: dict) -> None:
     given_creative_with_format(ctx)
 
 
-@given("assignments to a package that has no product_id")
-def given_assignments_to_package_no_product_id(ctx: dict) -> None:
-    """Create a package with no product_id so format compatibility is skipped."""
-    from tests.factories import MediaBuyFactory, MediaPackageFactory
+@given("an assignment to a package whose unrestricted product was withdrawn after purchase")
+def given_withdrawn_unrestricted_product(ctx: dict) -> None:
+    """The purchased product leaves the seller's current catalog after the package is accepted."""
+    from src.core.database.models import Product
 
-    env = ctx["env"]
-    ensure_tenant_principal(ctx, env)
-    tenant = ctx["tenant"]
-    principal = ctx["principal"]
-    media_buy = MediaBuyFactory(tenant=tenant, principal=principal, status="active")
-    package = MediaPackageFactory(
-        media_buy=media_buy,
-        package_config={"budget": 1000.0},
-    )
-    env._commit_factory_data()
-    ctx["media_buy"] = media_buy
-    ctx["package"] = package
-    creative_id = latest_creative_id(ctx)
-    ctx["assignments"] = {creative_id: [package.package_id]}
+    _setup_assignment_package_for_format(ctx, product_format_ids=[])
+    session = ctx["env"].get_session()
+    package = ctx["package"]
+    product = ctx["product"]
+    key = (product.tenant_id, product.product_id)
+    withdraw_product(session, product)
+    ctx["env"]._commit_factory_data()
+    assert session.get(Product, key) is None
+    assert package.booked_version_id and package.booked_version.product_id == key[1]
+    assert not package.booked_version.terms.product["format_ids"]
+    assert not package.booked_version.terms.product["format_options"]
 
 
 def _assert_format_check_outcome(ctx: dict, label: str) -> None:
     """Assert the creative was accepted past the format compatibility gate.
 
-    Shared by the ``skipped`` and ``passed`` outcomes: no error was raised, the
+    Shared by the current and withdrawn offer outcomes: no error was raised, the
     response carries at least one SyncCreativeResult, the first result's action
     is accept-like (created/updated/unchanged), and there are no format-related
     warnings. ``label`` tags the outcome in the failure messages.
@@ -3703,23 +3697,16 @@ def _assert_format_check_outcome(ctx: dict, label: str) -> None:
     assert not format_warnings, f"format check ({label}): expected no format warnings, got: {format_warnings}"
 
 
-@then("the format compatibility check should be skipped")
-def then_format_check_skipped(ctx: dict) -> None:
-    """Assert the format check was skipped because the package has no product_id.
+@then("the unrestricted booked product version still identifies the withdrawn product")
+def then_withdrawn_offer_honored(ctx: dict) -> None:
+    from src.core.database.models import Product
 
-    Verifies: (1) the package genuinely has no product_id (precondition for skip),
-    (2) the creative was accepted despite having an arbitrary format_id that could
-    not match any product format set — proving the check was bypassed, not passed.
-    (3) No format-related warnings or errors appear on the per-creative result.
-    """
-    # Verify the skip precondition: the package has no product_id
-    package = ctx.get("package")
-    if package is not None:
-        pkg_product_id = getattr(package, "product_id", None)
-        assert pkg_product_id is None, (
-            f"INV-6: format check skip requires package with no product_id, but got '{pkg_product_id}'"
-        )
-    _assert_format_check_outcome(ctx, "skipped")
+    package = ctx["package"]
+    offer = package.booked_version
+    assert offer.version_id == package.booked_version_id
+    assert offer.product_id == package.package_config["product_id"]
+    assert ctx["env"].get_session().get(Product, (offer.tenant_id, offer.product_id)) is None
+    _assert_format_check_outcome(ctx, "withdrawn unrestricted offer")
 
 
 @then("the format compatibility check should pass")
@@ -3736,19 +3723,9 @@ def then_format_check_should_pass(ctx: dict) -> None:
 # --- pzlv: assignment format compatibility boundary (BR-RULE-039) ---
 
 
-def _setup_assignment_package_for_format(
-    ctx: dict,
-    *,
-    product_format_ids: list[dict] | None,
-    product_id_in_config: bool = True,
-) -> None:
-    """Shared helper to create a media buy + package for format compatibility scenarios.
-
-    Args:
-        product_format_ids: Format IDs for the product. None means no product at all.
-        product_id_in_config: Whether to include product_id in package_config.
-    """
-    from tests.factories import MediaBuyFactory, MediaPackageFactory, ProductFactory
+def _setup_assignment_package_for_format(ctx: dict, *, product_format_ids: list[dict]) -> None:
+    """Purchase the offer whose format set the assignment scenario declares."""
+    from tests.factories import MediaBuyFactory, ProductFactory
 
     env = ctx["env"]
     ensure_tenant_principal(ctx, env)
@@ -3764,15 +3741,12 @@ def _setup_assignment_package_for_format(
         extra_pkg["package_id"] = mint_id("pkg")
         extra_prod["product_id"] = mint_id("prod")
 
-    media_buy = MediaBuyFactory(tenant=tenant, principal=principal, status="active", **extra_mb)
-    package_config: dict = {"budget": 1000.0}
-
-    if product_id_in_config and product_format_ids is not None:
-        product = ProductFactory(tenant=tenant, format_ids=product_format_ids, **extra_prod)
-        package_config["product_id"] = product.product_id
-        ctx["product"] = product
-
-    package = MediaPackageFactory(media_buy=media_buy, package_config=package_config, **extra_pkg)
+    product = ProductFactory(tenant=tenant, format_ids=product_format_ids, **extra_prod)
+    media_buy = MediaBuyFactory(tenant=tenant, principal=principal, status="active", package_requests=[], **extra_mb)
+    package = purchase_package(
+        media_buy=media_buy, package_config={"product_id": product.product_id, "budget": 1000.0}, **extra_pkg
+    )
+    ctx["product"] = product
     env._commit_factory_data()
     ctx["media_buy"] = media_buy
     ctx["package"] = package
@@ -3793,15 +3767,6 @@ def given_assignment_product_accepts_format(ctx: dict) -> None:
         ctx,
         product_format_ids=[{"agent_url": agent_url, "id": format_id}],
     )
-
-
-@given("an assignment to a package with no product_id")
-def given_assignment_package_no_product_id(ctx: dict) -> None:
-    """Create a package with no product_id in its config.
-
-    Per BR-RULE-039 INV-6: format compatibility check is skipped entirely.
-    """
-    _setup_assignment_package_for_format(ctx, product_format_ids=None, product_id_in_config=False)
 
 
 @given("an assignment to a package whose product does not accept this format")
@@ -4506,16 +4471,16 @@ def then_assignment_should_fail_with(ctx: dict, error_code: str) -> None:
 @given("assignments to two packages: one valid and one non-existent")
 def given_assignments_two_packages_one_valid_one_missing(ctx: dict) -> None:
     """Create two package assignments: one valid, one non-existent."""
-    from tests.factories import MediaBuyFactory, MediaPackageFactory, ProductFactory
+    from tests.factories import MediaBuyFactory, ProductFactory
 
     env = ctx["env"]
     ensure_tenant_principal(ctx, env)
     tenant = ctx["tenant"]
     principal = ctx["principal"]
 
-    media_buy = MediaBuyFactory(tenant=tenant, principal=principal, status="active")
+    media_buy = MediaBuyFactory(package_requests=[], tenant=tenant, principal=principal, status="active")
     product = ProductFactory(tenant=tenant, format_ids=[_product_format_entry(ctx, env)])
-    valid_package = MediaPackageFactory(
+    valid_package = purchase_package(
         media_buy=media_buy,
         package_config={"product_id": product.product_id, "budget": 1000.0},
     )
@@ -5748,7 +5713,7 @@ def given_assignments_two_packages_format_compat(ctx: dict) -> None:
     The compatible package's product accepts the creative's format_id.
     The incompatible package's product only accepts a different format.
     """
-    from tests.factories import MediaBuyFactory, MediaPackageFactory, ProductFactory
+    from tests.factories import MediaBuyFactory, ProductFactory
 
     env = ctx["env"]
     ensure_tenant_principal(ctx, env)
@@ -5768,7 +5733,7 @@ def given_assignments_two_packages_format_compat(ctx: dict) -> None:
     extra_prod_compat: dict = {"product_id": mint_id("prod")}
     extra_prod_incompat: dict = {"product_id": mint_id("prod")}
 
-    media_buy = MediaBuyFactory(tenant=tenant, principal=principal, status="active", **extra_mb)
+    media_buy = MediaBuyFactory(package_requests=[], tenant=tenant, principal=principal, status="active", **extra_mb)
 
     # Compatible package: product accepts the creative's format
     compatible_product = ProductFactory(
@@ -5776,7 +5741,7 @@ def given_assignments_two_packages_format_compat(ctx: dict) -> None:
         format_ids=[_scenario_format_entry(ctx, env)],
         **extra_prod_compat,
     )
-    compatible_package = MediaPackageFactory(
+    compatible_package = purchase_package(
         media_buy=media_buy,
         package_config={"product_id": compatible_product.product_id, "budget": 1000.0},
         **extra_pkg_compat,
@@ -5788,7 +5753,7 @@ def given_assignments_two_packages_format_compat(ctx: dict) -> None:
         format_ids=[{"agent_url": agent_url, "id": "video_30s_incompatible"}],
         **extra_prod_incompat,
     )
-    incompatible_package = MediaPackageFactory(
+    incompatible_package = purchase_package(
         media_buy=media_buy,
         package_config={"product_id": incompatible_product.product_id, "budget": 1000.0},
         **extra_pkg_incompat,
@@ -6174,7 +6139,7 @@ def given_assignments_to_existing_package(ctx: dict) -> None:
     Used by assignment_format partition scenarios. Creates a media buy with
     a package whose product accepts the creative's format.
     """
-    from tests.factories import MediaBuyFactory, MediaPackageFactory, ProductFactory
+    from tests.factories import MediaBuyFactory, ProductFactory
 
     env = ctx["env"]
     ensure_tenant_principal(ctx, env)
@@ -6183,12 +6148,12 @@ def given_assignments_to_existing_package(ctx: dict) -> None:
     agent_url = env.DEFAULT_AGENT_URL
     creative_format = _scenario_format_id(ctx, env)
 
-    media_buy = MediaBuyFactory(tenant=tenant, principal=principal, status="active")
+    media_buy = MediaBuyFactory(package_requests=[], tenant=tenant, principal=principal, status="active")
     product = ProductFactory(
         tenant=tenant,
         format_ids=[_scenario_format_entry(ctx, env)],
     )
-    package = MediaPackageFactory(
+    package = purchase_package(
         media_buy=media_buy,
         package_config={"product_id": product.product_id, "budget": 1000.0},
     )
@@ -6215,7 +6180,7 @@ def given_assignments_three_packages_mixed(ctx: dict) -> None:
 
     Used by the lenient-mode partial-success main flow scenario.
     """
-    from tests.factories import MediaBuyFactory, MediaPackageFactory, ProductFactory
+    from tests.factories import MediaBuyFactory, ProductFactory
 
     env = ctx["env"]
     ensure_tenant_principal(ctx, env)
@@ -6223,19 +6188,19 @@ def given_assignments_three_packages_mixed(ctx: dict) -> None:
     principal = ctx["principal"]
     format_id, agent_url, _assets = _format_payload(ctx, env)
 
-    media_buy = MediaBuyFactory(tenant=tenant, principal=principal, status="active")
+    media_buy = MediaBuyFactory(package_requests=[], tenant=tenant, principal=principal, status="active")
     product = ProductFactory(
         tenant=tenant,
         format_ids=[{"agent_url": agent_url, "id": format_id}],
     )
     # Two DISTINCT packages: the factory's default package_id is one literal, so two
     # rows built from it collapsed into one assignment.
-    valid_pkg_1 = MediaPackageFactory(
+    valid_pkg_1 = purchase_package(
         media_buy=media_buy,
         package_id=mint_id("pkg"),
         package_config={"product_id": product.product_id, "budget": 1000.0},
     )
-    valid_pkg_2 = MediaPackageFactory(
+    valid_pkg_2 = purchase_package(
         media_buy=media_buy,
         package_id=mint_id("pkg"),
         package_config={"product_id": product.product_id, "budget": 1000.0},
@@ -6786,7 +6751,7 @@ def given_creative_assigned_to_package_with_weight(ctx: dict, creative_id: str, 
     Builds the creative payload (if not already present for this creative_id)
     and adds an assignment entry with the specified weight.
     """
-    from tests.factories import MediaBuyFactory, MediaPackageFactory, ProductFactory
+    from tests.factories import MediaBuyFactory, ProductFactory
 
     env = ctx["env"]
     _ensure_tenant_principal_from_db(ctx, env)
@@ -6800,7 +6765,7 @@ def given_creative_assigned_to_package_with_weight(ctx: dict, creative_id: str, 
 
     # Ensure a media buy + package exist for the assignment
     if "media_buy" not in ctx:
-        media_buy = MediaBuyFactory(tenant=tenant, principal=principal, status="active")
+        media_buy = MediaBuyFactory(package_requests=[], tenant=tenant, principal=principal, status="active")
         env._commit_factory_data()
         ctx["media_buy"] = media_buy
 
@@ -6811,7 +6776,7 @@ def given_creative_assigned_to_package_with_weight(ctx: dict, creative_id: str, 
             tenant=tenant,
             format_ids=[_product_format_entry(ctx, env)],
         )
-        package = MediaPackageFactory(
+        package = purchase_package(
             media_buy=ctx["media_buy"],
             package_id=package_id,
             package_config={"product_id": product.product_id, "budget": 1000.0},

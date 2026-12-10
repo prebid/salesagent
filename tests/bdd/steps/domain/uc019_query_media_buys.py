@@ -121,17 +121,11 @@ def _seed_snapshot_readings(ctx: dict, snapshot_data: dict, *, supported: bool =
     """Store the booked placement and the readings supplied by its registered simulator."""
     from src.core.schemas import DeliveryTotals, ReportingPeriod
     from src.core.schemas.delivery import AdapterGetMediaBuyDeliveryResponse, AdapterPackageDelivery
-    from tests.factories import AdapterConfigFactory
     from tests.harness._mixins import _persist_simulation_config
     from tests.helpers.placement_reporting import seed_reporting_placement
 
     env = ctx["env"]
     for buy in ctx["seeded_media_buys"].values():
-        if not supported:
-            connection = buy.tenant.adapter_config or AdapterConfigFactory(tenant=buy.tenant)
-            connection.adapter_type = "kevel"
-            connection.kevel_network_id = "123"
-            connection.kevel_api_key = "fixture-key"
         placed = seed_reporting_placement(env.get_session(), buy)
         if supported:
             readings = snapshot_data.get(buy.media_buy_id, {})
@@ -567,8 +561,15 @@ def given_principal_owns_active_and_completed(ctx: dict, principal_id: str, mb1:
     _register_media_buy(ctx, mb2, mb_completed)
 
 
+@given(
+    parsers.parse(
+        'the principal "{principal_id}" owns media buy "{mb_id}" with package "{pkg_id}" on product "{product_id}"'
+    )
+)
 @given(parsers.parse('the principal "{principal_id}" owns media buy "{mb_id}" with package "{pkg_id}"'))
-def given_principal_owns_mb_with_named_package(ctx: dict, principal_id: str, mb_id: str, pkg_id: str) -> None:
+def given_principal_owns_mb_with_named_package(
+    ctx: dict, principal_id: str, mb_id: str, pkg_id: str, product_id: str = "guaranteed_display"
+) -> None:
     """Create a media buy with a named package (for creative approval scenarios)."""
     _register_principal(ctx, principal_id)
     env = ctx["env"]
@@ -579,7 +580,7 @@ def given_principal_owns_mb_with_named_package(ctx: dict, principal_id: str, mb_
         media_buy_id=real_id,
         status="active",
     )
-    _seed_package(ctx, mb, pkg_id, budget=5000.0)
+    _seed_package(ctx, mb, pkg_id, budget=5000.0, product_id=product_id)
     env._commit_factory_data()
     _register_media_buy(ctx, mb_id, mb)
 
@@ -803,6 +804,20 @@ def given_no_snapshot_for_package(ctx: dict, pkg_id: str) -> None:
         f"Step claims no snapshot data is available for package {pkg_id!r}, but a "
         f"prior Given configured snapshot data for it under media buy(s) {seeded_for_pkg}."
     )
+
+
+@given(parsers.parse('the seller books the media buy through "{adapter}"'))
+def given_snapshot_booking_adapter(ctx: dict, adapter: str) -> None:
+    """Select the connection before the buy captures its published product terms."""
+    from tests.factories import AdapterConfigFactory
+
+    tenant = ctx["tenant"]
+    connection = tenant.adapter_config or AdapterConfigFactory(tenant=tenant, adapter_type=adapter)
+    connection.adapter_type = adapter
+    if adapter == "kevel":
+        connection.kevel_network_id = "123"
+        connection.kevel_api_key = "fixture-key"
+    ctx["env"]._commit_factory_data()
 
 
 @given("the ad platform adapter supports realtime reporting")

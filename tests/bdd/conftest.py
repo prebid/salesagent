@@ -5871,14 +5871,18 @@ def _setup_existing_media_buy(
     """
     from datetime import UTC, datetime, timedelta
 
-    from tests.factories import MediaBuyFactory
+    from tests.factories import MediaBuyFactory, StoredPlacementFactory
+    from tests.factories.media_buy import booked_request
     from tests.harness.media_buy_dual import seed_booked_update_package
 
+    if ctx.get("booked_placement_inventory"):
+        product.placements = [StoredPlacementFactory(placement_id=key, mode="included") for key in ("plc_a", "plc_b")]
     mb = MediaBuyFactory(
         tenant=tenant,
         principal=principal,
         status="pending_approval",
         currency="USD",
+        raw_request=booked_request(product, pricing_option, "pkg_001"),
         start_time=datetime.now(UTC),
         end_time=datetime.now(UTC) + timedelta(days=30),
     )
@@ -7695,6 +7699,7 @@ def _harness_env(request: pytest.FixtureRequest, ctx: dict) -> Generator[None, N
     # differently, and the route comes from the shared resolver so scripts/audit
     # answers the same question the same way.
     marker_names = derive_marker_names(request.node)
+    ctx["booked_placement_inventory"] = "booked_placement_inventory" in marker_names
     uc = storyboard_spec.detect_uc(marker_names)
     e2e_config = ctx.get("e2e_config")
 

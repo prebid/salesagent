@@ -28,19 +28,19 @@ from src.core.database.models import Creative as DBCreative
 from src.core.database.models import (
     CurrencyLimit,
     MediaBuy,
-    MediaPackage,
     Principal,
 )
 from src.core.database.models import Product as DBProduct
 from src.core.schemas import CreativeStatusEnum, SyncCreativesRequest, SyncCreativesResponse
+from tests.factories import MediaPackageFactory
 from tests.factories.creative import DEFAULT_CREATIVE_AGENT_URL
 from tests.factories.creative_asset import named_format_assets
-from tests.factories.media_buy import booked_on
+from tests.factories.media_buy import request_package
 from tests.factories.principal import plaintext_token_for
 from tests.harness.creative_sync import RealRegistryCreativeSyncEnv
 from tests.helpers.credentials import credential_headers
 from tests.helpers.envelope_assertions import raises_adcp
-from tests.utils.database_helpers import create_tenant_with_timestamps
+from tests.utils.database_helpers import bind_factories_to_session, create_tenant_with_timestamps
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -571,19 +571,15 @@ class TestFormatCompatibility:
                 budget=5000.0,
                 start_date=datetime.now(UTC).date(),
                 end_date=(datetime.now(UTC) + timedelta(days=30)).date(),
-                raw_request={"packages": [{"package_id": "pkg_video", "paused": False}]},
+                raw_request={
+                    "packages": [request_package(package_id="pkg_video", product_id="prod_video_only", paused=False)]
+                },
             )
             session.add(mb)
             session.commit()
 
-            pkg = MediaPackage(
-                media_buy_id="mb_fmt_test",
-                package_id="pkg_video",
-                # Booked on the video-only product: the contract the assignment gate reads.
-                package_config=booked_on({"package_id": "pkg_video", "product_id": "prod_video_only"}, product),
-            )
-            session.add(pkg)
-            session.commit()
+            with bind_factories_to_session(session):
+                MediaPackageFactory(media_buy=mb, package_id="pkg_video")
 
         # ``account`` is in sync-creatives-request.json /required, so every sync call in
         # this file needs one that the calling principal can reach. Seeded through the
@@ -707,19 +703,15 @@ class TestMediaBuyStatusTransition:
                 start_date=datetime.now(UTC).date(),
                 end_date=(datetime.now(UTC) + timedelta(days=30)).date(),
                 approved_at=datetime.now(UTC),
-                raw_request={"packages": [{"package_id": "pkg_draft", "paused": False}]},
+                raw_request={
+                    "packages": [request_package(package_id="pkg_draft", product_id="prod_display", paused=False)]
+                },
             )
             session.add(mb)
             session.commit()
 
-            pkg = MediaPackage(
-                media_buy_id="mb_draft_approved",
-                package_id="pkg_draft",
-                # Booked on the display product: the contract the assignment gate reads.
-                package_config=booked_on({"package_id": "pkg_draft", "product_id": "prod_display"}, product),
-            )
-            session.add(pkg)
-            session.commit()
+            with bind_factories_to_session(session):
+                MediaPackageFactory(media_buy=mb, package_id="pkg_draft")
 
         # ``account`` is in sync-creatives-request.json /required, so every sync call in
         # this file needs one that the calling principal can reach. Seeded through the

@@ -65,7 +65,7 @@ def make_media_buy(tenant_id: str, principal_id: str, media_buy_id: str, **kwarg
 def make_package(media_buy_id: str, package_id: str, **kwargs) -> MediaPackage:
     """Helper to construct a MediaPackage ORM object."""
     defaults = {
-        "package_config": {"name": f"Package {package_id}", "test": True},
+        "package_config": {"name": f"Package {package_id}", "test": True, "product_id": "prod_1"},
     }
     defaults.update(kwargs)
     return MediaPackage(

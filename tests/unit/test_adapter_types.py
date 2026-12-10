@@ -1,13 +1,14 @@
 """The shared adapter values retain executable content across approval hashing."""
 
 from collections.abc import Mapping
+from copy import deepcopy
 from decimal import Decimal
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
-from src.core.adapter_types import AdServerConnection, ConnectionConfig, Placement, Plan
+from src.core.adapter_types import AdServerConnection, ConnectionConfig, Placement, Plan, ProductConfig
 from src.core.traffic_carrier import TrafficSize
 
 
@@ -91,6 +92,16 @@ def _placement(**facts: Any) -> Placement:
         line_items={"package-a": ("opaque-line:7",), "package-b": ("external-X",)},
         **facts,
     )
+
+
+def test_booked_configs_are_read_only_and_survive_simulation_rollback_copy() -> None:
+    config = ProductConfig()
+    source = {"package-a": config}
+    placed = _placement(product_configs=source)
+    source.clear()
+    assert dict(deepcopy(placed).product_configs) == {"package-a": config}
+    with pytest.raises(TypeError):
+        placed.product_configs["package-b"] = config
 
 
 def test_existing_id_only_placement_has_unknown_booked_sizes() -> None:

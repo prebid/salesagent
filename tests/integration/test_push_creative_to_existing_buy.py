@@ -55,15 +55,18 @@ def _seed_live_buy_with_assigned_creative(session):
     the buyer-path repository read used for the assertion is principal-scoped.
     """
     from tests.factories import (
+        AdapterConfigFactory,
         CreativeAssignmentFactory,
         CreativeFactory,
         MediaBuyFactory,
-        MediaPackageFactory,
         PrincipalFactory,
+        ProductFactory,
         TenantFactory,
     )
+    from tests.factories.media_buy import purchase_package
 
     tenant = TenantFactory(ad_server="mock")
+    AdapterConfigFactory(tenant=tenant, adapter_type="mock")
     principal = PrincipalFactory(tenant=tenant)
     # ``uploadable_creative`` supplies the format + assets that get through the push's read
     # (``_read_for_push``); the factory defaults do not.
@@ -73,11 +76,12 @@ def _seed_live_buy_with_assigned_creative(session):
         principal=principal,
         status="approved",
     )
-    media_buy = MediaBuyFactory(tenant=tenant, principal=principal, status="active")
-    MediaPackageFactory(
+    product = ProductFactory(tenant=tenant)
+    media_buy = MediaBuyFactory(tenant=tenant, principal=principal, status="active", package_requests=[])
+    purchase_package(
         media_buy=media_buy,
         package_id="pkg_live",
-        package_config={"product_id": "prod_001"},
+        package_config={"product_id": product.product_id},
     )
     CreativeAssignmentFactory(creative=creative, media_buy=media_buy, package_id="pkg_live")
     seed_reporting_placement(session, media_buy)

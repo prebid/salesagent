@@ -1,7 +1,7 @@
 """Preserve explicit legacy connection/order mappings (RFC2529 §§3,6).
 
 Revision ID: c82f6b9d1a40
-Revises: cd97752b50a2
+Revises: 0a9ec5c741d2
 All source rows are checked before DDL or data writes. Adapter-specific typed
 document conversion belongs to that adapter's migration, not this revision.
 Legacy JSON keys remain historical inputs until final cleanup; runtime mapping
@@ -19,7 +19,7 @@ from src.core.database.json_type import JSONType
 
 # revision identifiers, used by Alembic.
 revision: str = "c82f6b9d1a40"
-down_revision: str | Sequence[str] | None = "cd97752b50a2"
+down_revision: str | Sequence[str] | None = "0a9ec5c741d2"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -58,12 +58,15 @@ def _advertiser(mappings: Any, adapter: str) -> str | None:
 
 def _preflight(bind: sa.Connection) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     problems: list[str] = []
-    configs = {row.tenant_id: row for row in bind.execute(sa.text("SELECT * FROM adapter_config"))}
-    for tenant, row in configs.items():
+    configs = defaultdict(dict)
+    for row in bind.execute(
+        sa.text("SELECT tenant_id, connection_id, adapter_type, config_json FROM ad_server_connections")
+    ):
         if not isinstance(row.adapter_type, str) or not row.adapter_type.strip():
-            problems.append(f"connection {tenant}: missing adapter_type")
+            problems.append(f"connection {row.connection_id}: missing adapter_type")
         if not isinstance(row.config_json, dict):
-            problems.append(f"connection {tenant}: config_json must be an object")
+            problems.append(f"connection {row.connection_id}: config_json must be an object")
+        configs[row.tenant_id][row.connection_id] = row
     packages: dict[str, list[Any]] = defaultdict(list)
     for row in bind.execute(sa.text("SELECT media_buy_id, package_id, package_config FROM media_packages")):
         packages[row.media_buy_id].append(row)
@@ -81,6 +84,8 @@ def _preflight(bind: sa.Connection) -> tuple[list[dict[str, Any]], list[dict[str
         )
     ):
         order_ids: set[str] = set()
+        recorded_connections: set[str] = set()
+        unstated_owner = False
         mapped_lines: list[tuple[str, list[str]]] = []
         for package in packages[buy.media_buy_id]:
             document = package.package_config
@@ -92,6 +97,14 @@ def _preflight(bind: sa.Connection) -> tuple[list[dict[str, Any]], list[dict[str
             order_id = _identifier(document.get("platform_order_id"))
             line_id = _identifier(document.get("platform_line_item_id"))
             if order_id is not None:
+                if document.get("connection_id") is not None:
+                    connection_id = _identifier(document["connection_id"])
+                    if connection_id is None:
+                        problems.append(f"package {buy.media_buy_id}/{package.package_id}: invalid connection_id")
+                    else:
+                        recorded_connections.add(connection_id)
+                else:
+                    unstated_owner = True
                 order_ids.add(order_id)
                 mapped_lines.append((package.package_id, [line_id] if line_id is not None else []))
             if line_id is not None:
@@ -112,10 +125,14 @@ def _preflight(bind: sa.Connection) -> tuple[list[dict[str, Any]], list[dict[str
             continue
         if len(order_ids) != 1:
             problems.append(f"buy {buy.media_buy_id}: expected one explicit order ID, found {sorted(order_ids)}")
-        config = configs.get(buy.tenant_id)
-        if config is None:
-            problems.append(f"buy {buy.media_buy_id}: missing owning connection for tenant {buy.tenant_id}")
+        owners = configs.get(buy.tenant_id, {})
+        candidates = recorded_connections or owners.keys()
+        if len(candidates) != 1 or not candidates <= owners.keys() or (unstated_owner and len(owners) > 1):
+            problems.append(
+                f"buy {buy.media_buy_id}: missing or ambiguous owning connection for tenant {buy.tenant_id}"
+            )
             continue
+        config = owners[next(iter(candidates))]
         # Both configured Mock and sandbox-selected simulation belong to the
         # actual selected account. Older account-less rows keep their explicit
         # historical mapping; no account or live vendor identifier is invented.
@@ -130,7 +147,7 @@ def _preflight(bind: sa.Connection) -> tuple[list[dict[str, Any]], list[dict[str
             buys.append(
                 {
                     "tenant_id": buy.tenant_id,
-                    "connection_id": buy.tenant_id,
+                    "connection_id": config.connection_id,
                     "media_buy_id": buy.media_buy_id,
                     "order_id": next(iter(order_ids)),
                     "advertiser_id": advertiser_id,
@@ -139,7 +156,7 @@ def _preflight(bind: sa.Connection) -> tuple[list[dict[str, Any]], list[dict[str
             lines.extend(
                 {
                     "media_buy_id": buy.media_buy_id,
-                    "connection_id": buy.tenant_id,
+                    "connection_id": config.connection_id,
                     "package_id": package_id,
                     "line_item_ids": line_ids,
                 }
@@ -156,7 +173,7 @@ def upgrade() -> None:
     # write rows: invalid source leaves the schema and every xmin unchanged.
     bind.execute(
         sa.text(
-            "LOCK TABLE adapter_config, media_buys, media_packages, principals, accounts IN SHARE ROW EXCLUSIVE MODE"
+            "LOCK TABLE ad_server_connections, media_buys, media_packages, principals, accounts IN SHARE ROW EXCLUSIVE MODE"
         )
     )
     buys, lines = _preflight(bind)
@@ -173,7 +190,6 @@ def upgrade() -> None:
         ["media_buy_id"],
         ondelete="CASCADE",
     )
-    op.rename_table("adapter_config", "ad_server_connections")
     op.add_column(
         "ad_server_connections",
         sa.Column("requires_booking_review", sa.Boolean(), nullable=False, server_default=sa.false()),
@@ -188,13 +204,6 @@ def upgrade() -> None:
     )
     for name in ("gam", "kevel", "mock"):
         op.drop_column("ad_server_connections", f"{name}_manual_approval_required")
-    op.add_column("ad_server_connections", sa.Column("connection_id", sa.String(50), nullable=True))
-    bind.execute(sa.text("UPDATE ad_server_connections SET connection_id = tenant_id"))
-    op.alter_column("ad_server_connections", "connection_id", nullable=False)
-    op.drop_constraint("adapter_config_pkey", "ad_server_connections", type_="primary")
-    op.create_primary_key("ad_server_connections_pkey", "ad_server_connections", ["connection_id"])
-    op.create_index("ix_ad_server_connections_tenant_id", "ad_server_connections", ["tenant_id"])
-    op.create_unique_constraint("uq_connections_tenant_id", "ad_server_connections", ["tenant_id", "connection_id"])
     op.create_unique_constraint("uq_media_buys_tenant_id", "media_buys", ["tenant_id", "media_buy_id"])
     op.create_table(
         "media_buy_placements",
@@ -244,12 +253,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    bind = op.get_bind()
-    bind.execute(sa.text("LOCK TABLE ad_server_connections IN SHARE ROW EXCLUSIVE MODE"))
-    # The old schema cannot express additional/new connections or their mappings.
-    # Retain only the known original row assigned by upgrade, never an arbitrary
-    # first row. Tenants created after upgrade may therefore have no legacy row.
-    # Original historical package JSON is untouched through the round trip.
     op.drop_table("package_placements")
     op.drop_index("idx_media_buy_placements_tenant", table_name="media_buy_placements")
     op.drop_table("media_buy_placements")
@@ -257,17 +260,11 @@ def downgrade() -> None:
     op.create_foreign_key(
         "media_packages_media_buy_id_fkey", "media_packages", "media_buys", ["media_buy_id"], ["media_buy_id"]
     )
-    bind.execute(sa.text("DELETE FROM ad_server_connections WHERE connection_id <> tenant_id"))
     op.drop_column("media_buys", "initial_booking_failed")
     op.drop_constraint("uq_media_buys_tenant_id", "media_buys", type_="unique")
-    op.drop_constraint("uq_connections_tenant_id", "ad_server_connections", type_="unique")
-    op.drop_index("ix_ad_server_connections_tenant_id", table_name="ad_server_connections")
-    op.drop_constraint("ad_server_connections_pkey", "ad_server_connections", type_="primary")
-    op.create_primary_key("adapter_config_pkey", "ad_server_connections", ["tenant_id"])
-    op.drop_column("ad_server_connections", "connection_id")
     for name in ("gam", "kevel", "mock"):
         op.add_column("ad_server_connections", sa.Column(f"{name}_manual_approval_required", sa.Boolean()))
-    bind.execute(
+    op.execute(
         sa.text("""
       UPDATE ad_server_connections SET
         gam_manual_approval_required = requires_booking_review AND adapter_type IN ('google_ad_manager','gam'),
@@ -276,4 +273,3 @@ def downgrade() -> None:
     """)
     )
     op.drop_column("ad_server_connections", "requires_booking_review")
-    op.rename_table("ad_server_connections", "adapter_config")

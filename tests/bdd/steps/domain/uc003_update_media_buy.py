@@ -854,23 +854,6 @@ def given_creatives_in_valid_state(ctx: dict) -> None:
             )
 
 
-def ensure_product_declares_placements(ctx: dict, product: Any, placement_ids: list[str]) -> None:
-    """Give *product* a seller-inline placement per id in *placement_ids*, if it declares none.
-
-    A placement id is valid for a product only when the product declares that placement:
-    core/creative-assignment.json calls ``placement_ids`` "routing IDs within
-    already-purchased inventory", and core/product.json's ``placements`` is that
-    inventory ("Creative assignments route creatives only after placement inventory is
-    purchased"). A product declaring no placements offers none to route to. A product that
-    already declares some is left as it is, so the caller judges ids against what it holds.
-    """
-    from tests.factories import StoredPlacementFactory
-
-    if not product.placements:
-        product.placements = [StoredPlacementFactory(placement_id=pid) for pid in placement_ids]
-        ctx["env"]._commit_factory_data()
-
-
 @given("all placement_ids are valid for the product")
 def given_placement_ids_valid(ctx: dict) -> None:
     """The product declares every placement the assignments route to.
@@ -885,7 +868,6 @@ def given_placement_ids_valid(ctx: dict) -> None:
         "No product in ctx under 'default_product' — "
         "step claims placements are 'valid for the product' but no product exists to validate against"
     )
-    ensure_product_declares_placements(ctx, product, pids)
     allowed = {p.get("placement_id") for p in product.placements}
     invalid = [p for p in pids if p not in allowed]
     assert not invalid, (
@@ -2359,8 +2341,6 @@ def given_creative_assignments_with_placements(ctx: dict, placement_config: str)
     """
     import re
 
-    from tests.factories.product import StoredPlacementFactory
-
     env = ctx["env"]
     kwargs = _ensure_update_defaults(ctx)
     if not kwargs.get("packages"):
@@ -2392,12 +2372,9 @@ def given_creative_assignments_with_placements(ctx: dict, placement_config: str)
         f"pkg_001 sells product {package_product_id!r}, not the seeded default product "
         f"{product.product_id!r} whose placements this step declares"
     )
-    product.placements = (
-        None
-        if "product unsupported" in stripped
-        else [StoredPlacementFactory(placement_id=pid, mode="included") for pid in _PRODUCT_PLACEMENT_IDS]
-    )
-    env._commit_factory_data()
+    offered = {placement["placement_id"] for placement in ctx["existing_package"].booked_version.placements}
+    expected = set() if "product unsupported" in stripped else set(_PRODUCT_PLACEMENT_IDS)
+    assert offered == expected, f"Booked placement inventory {offered} differs from the stated offer {expected}"
 
     pkg["creative_assignments"] = [assignment]
     ctx["referenced_creative_ids"] = [cid]

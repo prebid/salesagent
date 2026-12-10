@@ -22,7 +22,7 @@ from sqlalchemy.exc import IntegrityError
 
 if TYPE_CHECKING:
     from src.adapters.base import AdServerAdapter
-    from src.core.adapter_product import ProductConnectionInputs
+    from src.core.adapter_product import PublishedOffer
     from src.core.adapter_types import Placement, Plan, ProductConfig
     from src.core.database.models import MediaPackage as DBMediaPackage
     from src.core.database.repositories.creative import CreativeAssignmentRepository
@@ -336,6 +336,7 @@ def _requested_package(
     paused: bool,
     product_arms: tuple[list[Any], list[Any]],
     connection_id: str,
+    booked_version_id: int,
 ) -> RequestedPackage:
     """What one package's row records, on either create path.
 
@@ -357,6 +358,7 @@ def _requested_package(
         request=request,
         pricing_info=pricing_info,
         connection_id=connection_id,
+        booked_version_id=booked_version_id,
         paused=paused,
         formats_to_provide=list(snapshots) or None,
         format_ids_to_provide=_legacy_formats_to_provide(snapshots, request),
@@ -553,8 +555,9 @@ async def _traffic_booking(
             media_buy_id=media_buy_id,
             package_owners=package_owners,
         )
-    await deliver_booked_creatives(identity, media_buy_id, placements, adapters, carriers, uow=uow)
-    await activate_placements(placements, adapters, packages)
+    booked = uow.placements.list_for_buy(media_buy_id) if plans is not None else placements
+    await deliver_booked_creatives(identity, media_buy_id, booked, adapters, carriers, uow=uow)
+    await activate_placements(booked, adapters, packages)
     return min((p.creative_deadline for p in placements if p.creative_deadline is not None), default=None)
 
 
@@ -562,11 +565,10 @@ def _booking_connections(
     uow: "_MediaBuyUoWType",
     identity: ResolvedIdentity,
     product_ids: Sequence[str],
-    inputs: Mapping[str, "ProductConnectionInputs"],
+    inputs: Mapping[str, "PublishedOffer"],
 ) -> tuple[dict[str, str], dict[str, "AdServerAdapter[Any]"], dict[str, str], dict[str, "ProductConfig"]]:
     """Select explicit product owners before constructing their detached adapters."""
     from src.adapters import decode_connection_config
-    from src.core.adapter_product import product_config_for
 
     assert uow.connections is not None
     owners = {}
@@ -574,7 +576,9 @@ def _booking_connections(
     adapter_keys = {}
     configs = {}
     for index, product_id in enumerate(product_ids):
-        memberships = inputs[product_id].connection_ids
+        if product_id not in inputs:
+            raise _stored_error("product_version", product_id=product_id)
+        memberships = tuple(inputs[product_id].connections)
         if not memberships:
             raise AdCPConfigurationError(
                 field=package_field_path("product_id", index), details=ConfigurationDetails(product_id=product_id)
@@ -589,7 +593,7 @@ def _booking_connections(
             adapters[owner] = get_adapter(identity, connection)
             adapter_keys[owner] = connection.adapter_key
         try:
-            configs[product_id] = product_config_for(adapter_keys[owner], inputs[product_id].documents[owner])
+            configs[product_id] = inputs[product_id].config_for(owner, adapter_keys[owner])
         except ValidationError as error:
             location = error.errors(include_input=False, include_context=False, include_url=False)[0]["loc"]
             raise AdCPConfigurationError(
@@ -924,13 +928,8 @@ def execute_approved_media_buy(
             approval_currency = media_buy.currency
             starts_asap = media_buy.raw_request.get("start_time") == "asap"
             assert uow.products is not None
-            selected_products = {
-                row.product_id: row
-                for row in uow.products.list_by_ids(
-                    [] if previous else [p.package_config["product_id"] for p in db_packages]
-                )
-            }
-            inputs = uow.products.connection_inputs_for(selected_products.values())
+            selected_products = {p.booked_version.product_id: p.booked_version for p in db_packages if not previous}
+            inputs = {pid: version.terms for pid, version in selected_products.items()}
             packages: list[MediaPackage] = []
             package_pricing_info: dict[str, dict[str, Any]] = {}
 
@@ -2260,6 +2259,8 @@ async def _create_media_buy_impl(
             # The products buyers are offered, through the read get_products and the catalog
             # use: a product no verified property backs is unknown here too, on the path that
             # holds the buy for review as much as on the auto-approved one (#1845).
+            assert validation_uow.products is not None
+            version_ids = validation_uow.products.lock_for_acceptance(product_ids)
             offers = validation_uow.list_offered(product_ids)
             products = [offer.product for offer in offers]
             # Build product lookup map
@@ -2290,7 +2291,8 @@ async def _create_media_buy_impl(
                 )
 
             assert validation_uow.products is not None and validation_uow.connections is not None
-            inputs = validation_uow.products.connection_inputs_for(products)
+            versions = {row.product_id: row for row in validation_uow.products.versions_by_id(version_ids.values())}
+            inputs = {pid: version.terms for pid, version in versions.items()}
             owners, adapters_by_connection, selected_types, product_configs = _booking_connections(
                 validation_uow, identity, [package.product_id for package in req.packages or ()], inputs
             )
@@ -2972,7 +2974,9 @@ async def _create_media_buy_impl(
             raise AdCPValidationError(field="start_time" if not req.start_time else "end_time")
 
         # Validate all creative assignments before any adapter can place an order.
-        carriers = _pre_validate_package_creatives(packages, tenant.tenant_id, principal_id, ctx_manager, step)
+        carriers = _pre_validate_package_creatives(
+            packages, tenant.tenant_id, principal_id, ctx_manager, step, tuple(version_ids.values())
+        )
         assert req.packages is not None
         seller_id = f"mb_{uuid.uuid4().hex[:12]}"
         owners_by_package = {
@@ -2997,7 +3001,7 @@ async def _create_media_buy_impl(
         manual_approval_required = (
             tenant.human_review_required
             or owner_review
-            or any(owners[product_id] in item.review_connections for product_id, item in inputs.items())
+            or any(item.connections[owners[product_id]].review for product_id, item in inputs.items())
         )
 
         requested_packages = [
@@ -3009,6 +3013,7 @@ async def _create_media_buy_impl(
                 connection_id=owners[term.product_id],
                 paused=package.paused,
                 product_arms=declared_format_arms[term.product_id],
+                booked_version_id=version_ids[term.product_id],
             )
             for term, package, snapshots in zip(req.packages, packages, format_snapshots_by_index, strict=True)
         ]

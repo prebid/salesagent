@@ -251,7 +251,11 @@ def _create_active_media_buy(session, tenant_id: str, status: str = "active", **
     mb = MediaBuyFactory(tenant=tenant, principal=principal, status=status, **columns)
     pkg = MediaPackageFactory(
         media_buy=mb,
-        package_config={"platform_order_id": "gam_order_test", "platform_line_item_id": "gam_li_test"},
+        package_config={
+            **mb.packages[0].package_config,
+            "platform_order_id": "gam_order_test",
+            "platform_line_item_id": "gam_li_test",
+        },
     )
     return mb.media_buy_id, pkg.package_id
 

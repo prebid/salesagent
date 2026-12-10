@@ -2,10 +2,12 @@
 
 import pytest
 
+from src.adapters.mock_ad_server import MockProductConfig
 from src.core.database.repositories.creative import CreativeRepository
 from src.core.database.repositories.placement import PlacementRepository
 from src.core.tools.media_buy_create import ApprovalOutcome
 from tests.factories import CreativeFactory
+from tests.factories.media_buy import FIXTURE_PRODUCT_ID
 from tests.harness.transport import Transport
 from tests.helpers.media_buy_approval import booking_controller_env, uploadable_creative
 
@@ -74,7 +76,10 @@ def test_adapters_record_order_only_bookings_with_explicit_package_ownership(int
         tenant = TenantFactory()
         connection = AdapterConfigFactory(tenant=tenant)
         buy = MediaBuyFactory(tenant=tenant)
-        package_id = buy.packages[0].package_id
+        [purchase] = buy.packages
+        package_id = purchase.package_id
+        booked_version_id = purchase.booked_version_id
+        assert booked_version_id > 0
         owner = connection.connection_id
         supplied = package_id if returned_package == "buyer-package" else returned_package
         placed = Placement(
@@ -106,5 +111,20 @@ def test_adapters_record_order_only_bookings_with_explicit_package_ownership(int
             assert repository.list_for_buy(buy.media_buy_id) == []
         else:
             execute()
-            assert repository.list_for_buy(buy.media_buy_id) == [placed]
+            expected = Placement(
+                media_buy_id=buy.media_buy_id,
+                connection_id=owner,
+                order_id="order-only",
+                advertiser_id="advertiser",
+                line_items={package_id: ()},
+                product_configs={package_id: MockProductConfig()},
+            )
+            assert repository.list_for_buy(buy.media_buy_id) == [expected]
         assert receipts == [placed]
+        assert (purchase.booked_version_id, purchase.booked_version.product_id) == (
+            booked_version_id,
+            FIXTURE_PRODUCT_ID,
+        )
+        assert set(purchase.booked_version.terms.connections) == {owner}
+        terms = purchase.booked_version.terms.connections[owner]
+        assert (terms.adapter_key, terms.document["daily_impressions"]) == ("mock", 10000)

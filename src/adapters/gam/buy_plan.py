@@ -354,11 +354,14 @@ def _placeholders(package: PackageToPlace[GAMProductConfig]) -> list[GamCreative
             )
             for p in config.creative_placeholders
         ]
-    return _fit_to_creatives(
+    selected_slots = _fit_to_creatives(
         _naming_native_template(placeholders, config.native_style_id),
         package.creatives,
         lambda message: None,
     )
+    names = dict.fromkeys(rule.targeting_name for rule in config.placement_targeting)
+    named: list[GamCreativePlaceholder] = [{**slot, "targetingName": name} for name in names for slot in selected_slots]
+    return selected_slots + named
 
 
 def _order(buy: BuyToPlace[GAMProductConfig], config: GAMConnectionConfig, intent: OrderNameIntent) -> GAMOrderPayload:

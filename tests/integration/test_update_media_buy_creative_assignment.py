@@ -29,9 +29,16 @@ def _seed_buy_with_creatives(
     columns (a status, an approval stamp). Returns the buy and the creative rows by id.
     """
     from tests.factories import CreativeFactory, MediaBuyFactory
+    from tests.factories.media_buy import booked_request
 
     tenant, principal, product, option = env.setup_media_buy_data()
-    media_buy = MediaBuyFactory(tenant=tenant, principal=principal, media_buy_id=media_buy_id, **buy)
+    media_buy = MediaBuyFactory(
+        tenant=tenant,
+        principal=principal,
+        media_buy_id=media_buy_id,
+        raw_request=booked_request(product, option, package_id),
+        **buy,
+    )
     seed_booked_update_package(env, media_buy, product, option, package_id=package_id)
 
     return media_buy, {

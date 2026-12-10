@@ -203,22 +203,26 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     And no media buy is persisted for the tenant
     And Google Ad Manager received no order and no line item
 
-  # A valid plan is required for submission. If the stored document becomes unreadable
-  # while the buy awaits approval, approval refuses it before execution and the seller
-  # can retry once the configuration is repaired. The review rule is a local extension.
-  @T-UC-002-local-gam-native-template-refused-on-approval @extension
-  Scenario: A held buy on a product whose native_style_id is not a GAM id is refused at the seller's approval, and the buy still awaits approval
+  # RFC #2529, Product publication and booking. The first accepted create binds the
+  # package to its offer. Operator approval executes the mapping in that version.
+  @T-UC-002-local-gam-approval-books-accepted-version @extension
+  Scenario Outline: Approval books the accepted GAM product after a later catalog edit breaks its <setting>
     Given a valid create_media_buy request
     And the account exists and is active
     And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
     And the tenant requires manual approval
     When the Buyer Agent sends the create_media_buy request
     Then the response status should be "submitted"
-    When the stored GAM product settings contain '{"native_style_id": "abc"}'
+    When the stored GAM product settings contain '<document>'
     And the seller approves the media buy
-    Then the seller's approval fails with error code "CONFIGURATION_ERROR" naming field "native_style_id"
-    And the media buy still awaits approval
-    And Google Ad Manager received no order and no line item
+    Then the seller's approval books the media buy
+    And Google Ad Manager holds the order it created as approved
+    And Google Ad Manager received one line item, in that order, targeting ad unit "4000001" with its descendants
+
+    Examples:
+      | setting               | document                                            |
+      | native_style_id       | {"native_style_id": "abc"}                          |
+      | custom_targeting_keys | {"custom_targeting_keys": {"groups": "not-a-list"}} |
 
   # AdCP create_media_buy, Error Handling, and compliance-error-codes.mdx (3.2.7)
   # classify these failures without requiring priority between them. RFC #2529 §3
@@ -272,20 +276,6 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     When the Buyer Agent sends the create_media_buy request
     Then the request is refused on the wire with code "CONFIGURATION_ERROR" recovery "terminal" naming field "custom_targeting_keys"
     And no media buy is persisted for the tenant
-    And Google Ad Manager received no order and no line item
-
-  @T-UC-002-local-gam-custom-targeting-refused-on-approval @extension
-  Scenario: A held buy on a product whose custom_targeting_keys GAM cannot take is refused at the seller's approval, and the buy still awaits approval
-    Given a valid create_media_buy request
-    And the account exists and is active
-    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
-    And the tenant requires manual approval
-    When the Buyer Agent sends the create_media_buy request
-    Then the response status should be "submitted"
-    When the stored GAM product settings contain '{"custom_targeting_keys": {"groups": "not-a-list"}}'
-    And the seller approves the media buy
-    Then the seller's approval fails with error code "CONFIGURATION_ERROR" naming field "custom_targeting_keys"
-    And the media buy still awaits approval
     And Google Ad Manager received no order and no line item
 
   # The pre-booking check computes every package's placeholders, also for a package that names

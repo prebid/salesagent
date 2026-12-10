@@ -314,10 +314,11 @@ def test_every_precheck_handles_the_index_verdict():
 #: — a real UNIQUE constraint (``e7a2c40b91d5_add_signing_keys_table``), not a PK
 #: subset: ``signing_keys`` keys on a surrogate ``id``, so the natural key is
 #: separately declared and separately enforced.
-# Tenant-qualified foreign keys reference MediaBuy and AdapterConfig by these pairs.
-EXPECTED_DECLARED_TUPLES = 22
-EXPECTED_DECLARED_MODELS = 18
-EXPECTED_FORM_COUNTS = {"unique-constraint": 14, "unique-index": 5, "column-unique": 3}
+# Tenant-qualified foreign keys reference MediaBuy and AdapterConfig by their pairs.
+# Product pins a publication by its complete (tenant, product, version) identity.
+EXPECTED_DECLARED_TUPLES = 23
+EXPECTED_DECLARED_MODELS = 19
+EXPECTED_FORM_COUNTS = {"unique-constraint": 15, "unique-index": 5, "column-unique": 3}
 
 #: Excluded, never truncated — the column subset these name is NOT unique in the DB.
 EXPECTED_UNUSABLE = {
@@ -353,6 +354,8 @@ def test_unique_key_inventory_is_complete_and_untruncated():
     assert unusable == EXPECTED_UNUSABLE, "expression/partial indexes must be recorded and excluded, never truncated"
 
     by_model = usable_unique_keys_by_model()
+    assert frozenset({"tenant_id", "product_id", "version_id"}) in by_model["ProductVersion"]
+    assert frozenset({"tenant_id", "connection_id"}) in by_model["AdapterConfig"]
     for model, columns in EXPECTED_PK_ADDITIONS:
         assert columns in by_model.get(model, frozenset()), f"{model}'s composite PK must be in the inventory"
 

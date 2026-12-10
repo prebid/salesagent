@@ -27,8 +27,9 @@ from src.core.schemas import (
 )
 from src.core.tools.media_buy_delivery import _get_media_buy_delivery_impl
 from tests.factories import AdapterConfigFactory, PricingOptionFactory
-from tests.factories.media_buy import package_rows_for, request_package
+from tests.factories.media_buy import persist_purchase_packages, request_package
 from tests.factories.principal import PrincipalFactory, plaintext_token_for
+from tests.factories.product import bind_booking_products
 from tests.helpers.placement_reporting import booked_placement, delivery_report
 from tests.utils.database_helpers import add_product_prerequisites, create_tenant_with_timestamps
 
@@ -120,6 +121,7 @@ def _setup_base_state(session) -> dict:
     )
     session.add(pricing_option)
     session.flush()
+    bind_booking_products(session, tenant_id, products=[product], connection_id=f"delivery-{tenant_id}")
 
     session.commit()
 
@@ -168,8 +170,7 @@ def _create_media_buy(
 
     # Also create the MediaPackage rows, which are the buy's packages: each carries the
     # pricing_info create stores with it, the terms the delivery report prices it from.
-    packages = package_rows_for(media_buy_id, raw_request.get("packages", []))
-    session.add_all(packages)
+    packages = persist_purchase_packages(session, buy)
     session.flush()
     PlacementRepository(session, tenant_id).save(
         booked_placement(media_buy_id, (row.package_id for row in packages), f"delivery-{tenant_id}")

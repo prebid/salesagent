@@ -36,6 +36,7 @@ from unittest.mock import MagicMock, patch
 from googleads import ad_manager
 from googleads.errors import GoogleAdsServerFault
 from zeep import xsd
+from zeep.helpers import serialize_object
 
 from src.adapters.gam.utils.formatters import format_datetime_for_gam
 from src.adapters.google_ad_manager import GoogleAdManager
@@ -459,9 +460,24 @@ def stub_gam_client(
             raise gam_fault(reason)
         return answered
 
-    services["CreativeService"].getCreativesByStatement = MagicMock(
-        side_effect=lambda statement, *_args: _page(_held_creatives(), statement)
-    )
+    def _read_creatives(statement: Mapping[str, Any], *_args: Any) -> SoapObject:
+        page = _page(_held_creatives(), statement)
+        # Each GetService call loads its own Zeep schema and materializes fresh Size objects.
+        size_type = xsd.ComplexType(
+            xsd.Sequence(
+                [
+                    xsd.Element("width", xsd.Int()),
+                    xsd.Element("height", xsd.Int()),
+                    xsd.Element("isAspectRatio", xsd.Boolean()),
+                ]
+            )
+        )
+        for row in page.results:
+            if row.get("size") is not None:
+                row["size"] = size_type(**({"isAspectRatio": False} | dict(serialize_object(row["size"]))))
+        return page
+
+    services["CreativeService"].getCreativesByStatement = MagicMock(side_effect=_read_creatives)
     services["CreativeService"].updateCreatives = MagicMock(side_effect=_update_creatives)
     lica = "LineItemCreativeAssociationService"
     _associate = _creates(lica, "createLineItemCreativeAssociations")

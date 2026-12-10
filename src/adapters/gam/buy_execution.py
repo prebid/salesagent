@@ -89,25 +89,37 @@ def _held_value(row: object, key: str) -> object:
 def _matches(expected: object, held: object) -> bool:
     """Project only authored fields; unordered SOAP collections retain multiplicity."""
     if isinstance(expected, Mapping):
-        return all(_matches(value, _held_value(held, key)) for key, value in expected.items())
+        for key, value in expected.items():
+            actual = _held_value(held, key)
+            if key == "creativePlaceholders":
+                # Named and general slots may have the same size. GAM can reorder
+                # them; an unnamed slot must match an unnamed slot on readback.
+                value = [{"targetingName": None} | slot for slot in value]
+            if not _matches(value, actual):
+                return False
+        return True
     if isinstance(expected, list):
-        # Quadratic multiset matching preserves duplicate SOAP values. Large
-        # targeting lists should move to a projection keyed by their schema.
-        if held is None:
-            remaining = []
-        elif isinstance(held, Sequence) and not isinstance(held, (str, bytes)):
-            remaining = list(held)
+        return _matches_collection(expected, held)
+    return expected == held
+
+
+def _matches_collection(expected: list, held: object) -> bool:
+    # Quadratic multiset matching preserves duplicate SOAP values. Large
+    # targeting lists should move to a projection keyed by their schema.
+    if held is None:
+        remaining = []
+    elif isinstance(held, Sequence) and not isinstance(held, (str, bytes)):
+        remaining = list(held)
+    else:
+        return False
+    for value in expected:
+        for index, candidate in enumerate(remaining):
+            if _matches(value, candidate):
+                remaining.pop(index)
+                break
         else:
             return False
-        for value in expected:
-            for index, candidate in enumerate(remaining):
-                if _matches(value, candidate):
-                    remaining.pop(index)
-                    break
-            else:
-                return False
-        return not remaining
-    return expected == held
+    return not remaining
 
 
 def _checked_order(plan: GAMBuyPlan, rows: Sequence[object]) -> object:

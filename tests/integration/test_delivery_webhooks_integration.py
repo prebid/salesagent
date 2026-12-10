@@ -248,7 +248,7 @@ async def test_delivery_webhook_sends_gam_based_reporting_data_only_on_gam_avail
     with DeliveryPollEnv() as env:
         tenant, principal = env.setup_default_data()
         product, [pricing] = priced_product(tenant)
-        env.report_through_gam(advertiser_id="3000001", impressions=1000, spend=100)
+        env.report_through_gam(advertiser_id="3000001", products=(product,), impressions=1000, spend=100)
         package = {
             "package_id": "daily",
             "product_id": product.product_id,

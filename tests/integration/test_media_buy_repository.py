@@ -33,14 +33,20 @@ def test_requested_package_budget_has_one_persisted_source(bound_factory_session
 
     from src.core.database.repositories.media_buy import RequestedPackage
     from src.core.database.repositories.uow import MediaBuyUoW
-    from tests.factories import PrincipalFactory, TenantFactory
+    from tests.factories import PrincipalFactory, ProductFactory, TenantFactory
     from tests.factories.request import CreateMediaBuyRequestFactory, PackageRequestFactory
 
     tenant = TenantFactory()
     principal = PrincipalFactory(tenant=tenant)
     package = PackageRequestFactory.build(budget=budget)
     request = CreateMediaBuyRequestFactory.build(packages=[package])
-    requested = RequestedPackage(package_id="pkg_budget_source", request=package, pricing_info=None)
+    product = ProductFactory(tenant=tenant, product_id=package.product_id)
+    requested = RequestedPackage(
+        package_id="pkg_budget_source",
+        request=package,
+        pricing_info=None,
+        booked_version_id=product.published_version_id,
+    )
     # A zero stays zero in the builder; the existing positive-budget DB constraint
     # still refuses it. This cleanup must not widen the persistence contract.
     expectation = (
@@ -154,12 +160,20 @@ def principal_b(tenant_b):
 
 
 @pytest.fixture
-def seed_data(tenant_a, tenant_b, principal_a, principal_b):
+def seed_data(tenant_a, tenant_b, principal_a, principal_b, bound_factory_session):
     """Seed two tenants with media buys and packages for isolation testing.
 
     Tenant A: mb_a1 (draft, 2 packages), mb_a2 (active)
     Tenant B: mb_b1 (draft, 1 package)
     """
+    from tests.factories import ProductFactory
+
+    versions = {
+        tenant: ProductFactory(
+            tenant=bound_factory_session.get(Tenant, tenant), product_id="prod_1"
+        ).published_version_id
+        for tenant in (tenant_a, tenant_b)
+    }
     with get_db_session() as session:
         # Tenant A media buys
         mb_a1 = make_media_buy(tenant_a, principal_a, "mb_a1", status="draft")
@@ -168,8 +182,8 @@ def seed_data(tenant_a, tenant_b, principal_a, principal_b):
         session.flush()
 
         # Tenant A packages (for mb_a1)
-        pkg_a1_1 = make_package("mb_a1", "pkg_a1_1")
-        pkg_a1_2 = make_package("mb_a1", "pkg_a1_2")
+        pkg_a1_1 = make_package("mb_a1", "pkg_a1_1", booked_version_id=versions[tenant_a])
+        pkg_a1_2 = make_package("mb_a1", "pkg_a1_2", booked_version_id=versions[tenant_a])
         session.add_all([pkg_a1_1, pkg_a1_2])
 
         # Tenant B media buys
@@ -178,7 +192,7 @@ def seed_data(tenant_a, tenant_b, principal_a, principal_b):
         session.flush()
 
         # Tenant B packages
-        pkg_b1_1 = make_package("mb_b1", "pkg_b1_1")
+        pkg_b1_1 = make_package("mb_b1", "pkg_b1_1", booked_version_id=versions[tenant_b])
         session.add(pkg_b1_1)
 
         session.commit()

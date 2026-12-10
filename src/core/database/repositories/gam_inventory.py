@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from src.core.database.models import AdapterConfig, GAMInventory, Product, ProductInventoryMapping
+from src.core.database.models import GAMInventory, Product, ProductInventoryMapping
 
 if TYPE_CHECKING:
     from src.adapters.gam_inventory_discovery import CustomTargetingKey, CustomTargetingValue, GAMInventoryDiscovery
@@ -106,9 +106,7 @@ def _row(
     }
 
 
-def mapped_product_inventory(
-    session: Session, product: Product, connection: AdapterConfig | None = None
-) -> dict[str, list[str]]:
+def mapped_product_inventory(session: Session, product: Product) -> dict[str, list[str]]:
     """Read only product mappings that resolve in this tenant's synchronized catalog."""
     query = (
         select(ProductInventoryMapping.inventory_type, ProductInventoryMapping.inventory_id)
@@ -124,15 +122,6 @@ def mapped_product_inventory(
         )
         .order_by(ProductInventoryMapping.id)
     )
-    # Historical inventory has a tenant key only. Once a second GAM network is
-    # configured it cannot supply that connection with the first network's IDs.
-    if connection is not None and connection.connection_id != product.tenant_id:
-        other_network = select(AdapterConfig.connection_id).where(
-            AdapterConfig.tenant_id == product.tenant_id,
-            AdapterConfig.adapter_type.in_(("gam", "google_ad_manager")),
-            AdapterConfig.connection_id != connection.connection_id,
-        )
-        query = query.where(~other_network.exists())
     matches = session.execute(query)
     refs: dict[str, list[str]] = {}
     for kind, inventory_id in matches:

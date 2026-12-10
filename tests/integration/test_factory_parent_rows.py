@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from sqlalchemy import inspect
 
-from src.core.database.models import Account, Base, Creative, MediaBuy, Principal, Product, Tenant
+from src.core.database.models import Account, Base, Creative, MediaBuy, PricingOption, Principal, Product, Tenant
 from tests.factories import (
     AccountFactory,
     AgentAccountAccessFactory,
@@ -109,7 +109,12 @@ NAMED_BY_ID = {
 def test_a_parent_named_by_id_is_not_built(world, call):
     before = _rows(world)
     row = call(world)
-    assert _rows(world) - before == {_key(row)}
+    expected = {_key(row)}
+    if isinstance(row, PricingOption):
+        # The price change publishes a version of its specified parent product.
+        world.env.get_session().refresh(world.product, ["published_version_id", "published_version"])
+        expected.add(_key(world.product.published_version))
+    assert _rows(world) - before == expected
 
 
 #: Calls the factory refuses before it writes a row, each with its refusal: a parent named by
@@ -246,16 +251,18 @@ def test_a_media_buy_in_a_new_tenant_adds_only_its_own_rows(world):
         ("AgentAccountAccess", (tenant_id, principal_id, DEFAULT_TEST_ACCOUNT_ID)),
         ("MediaBuy", (buy.media_buy_id,)),
         ("MediaPackage", (buy.media_buy_id, "pkg_001")),
+        _key(buy.packages[0].booked_version),
     }
 
 
 def test_a_second_media_buy_adds_only_its_own_rows(world):
     """#2658's probe in a tenant that has its default account: the buy, its principal, the grant, the package."""
     before = _rows(world)
-    MediaBuyFactory(tenant=world.tenant, media_buy_id="mb2", principal__principal_id="p_probe")
+    buy = MediaBuyFactory(tenant=world.tenant, media_buy_id="mb2", principal__principal_id="p_probe")
     assert _rows(world) - before == {
         ("MediaBuy", ("mb2",)),
         ("Principal", ("t1", "p_probe")),
         ("AgentAccountAccess", ("t1", "p_probe", DEFAULT_TEST_ACCOUNT_ID)),
         ("MediaPackage", ("mb2", "pkg_001")),
+        _key(buy.packages[0].booked_version),
     }

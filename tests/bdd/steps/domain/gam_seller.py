@@ -521,13 +521,25 @@ def given_gam_sells_product_with_formats(
     )
 
 
-@given(parsers.parse('the seller\'s ad server is now "{adapter_type}", which takes no creatives from the seller'))
-def given_seller_ad_server_takes_no_creatives(ctx: dict, adapter_type: str) -> None:
-    """The tenant's adapter becomes *adapter_type*; its packages keep the line item ids they store."""
-    tenant = ctx["tenant"]
-    tenant.ad_server = adapter_type
-    tenant.adapter_config.adapter_type = adapter_type
-    ctx["env"]._commit_factory_data()
+@given(parsers.parse('the buyer holds a package "{package_id}" booked through Broadstreet'))
+def given_broadstreet_package(ctx: dict, package_id: str) -> None:
+    """Book the fixture through the connection that will own its creative assignment."""
+    from src.core.database.repositories.product import ProductRepository
+    from tests.factories import AdapterConfigFactory
+
+    env, tenant, buyer = ctx["env"], ctx["tenant"], ctx["principal"]
+    connection = tenant.adapter_config or AdapterConfigFactory(tenant=tenant)
+    connection.adapter_type = tenant.ad_server = "broadstreet"
+    connection.config_json = {"network_id": "456", "api_key": "fixture-key"}
+    buyer.platform_mappings = {"broadstreet": {"advertiser_id": "3000001"}}
+    product = _priced_product(ctx)
+    ProductRepository(env.get_session(), tenant.tenant_id).set_connection_config(
+        product, connection.connection_id, {"targeted_zone_ids": ["zone-one"], "automation_mode": "automatic"}
+    )
+    ctx["default_product"] = product
+    ctx["live_media_buy"] = env.book_at_ad_server(
+        product=product, order_id="6000001", line_items={package_id: "5000001"}, status="active"
+    )
 
 
 @given("a media buy awaits the seller's approval with one package on the product, stored without its pricing_info")
@@ -1543,17 +1555,6 @@ def failed_approval_error(ctx: dict, code: str) -> Any:
 def then_approval_fails_with_code(ctx: dict, code: str) -> None:
     """The approval failed, and its typed error carries the code."""
     failed_approval_error(ctx, code)
-
-
-@then(parsers.parse('the seller\'s approval fails with error code "{code}" naming field "{field}"'))
-def then_approval_fails_with_code_naming_field(ctx: dict, code: str, field: str) -> None:
-    """The approval failed with the code, its ``error.field`` pointing where the stored buy names the subject.
-
-    The same pointer a create answers with: the approval's refusal is the one object a
-    pre-booking refusal is built as (``_execute_adapter_media_buy_creation``).
-    """
-    error = failed_approval_error(ctx, code)
-    assert error.field == field, f"expected the seller's approval to name field {field!r}; it names {error.field!r}"
 
 
 @then("Google Ad Manager received no order and no line item")

@@ -9,6 +9,7 @@ from src.core.database.models import MediaPackage, WorkflowStep
 from src.core.schemas import UpdateMediaBuyRequest
 from tests.factories import MediaBuyFactory, MediaPackageFactory, StoredPlacementFactory
 from tests.factories.core import set_adapter_test_behavior
+from tests.factories.media_buy import booked_request
 from tests.factories.request import fresh_idempotency_key
 from tests.harness.media_buy_create_update_list import MediaBuyTransactionEnv
 from tests.harness.media_buy_dual import seed_booked_update_package
@@ -18,11 +19,23 @@ pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
 
 @pytest.fixture
-def booked(integration_db):
+def offered_placements():
+    return None
+
+
+@pytest.fixture
+def booked(integration_db, offered_placements):
     with MediaBuyTransactionEnv() as env:
         tenant, principal, product, option = env.setup_media_buy_data()
         product.property_targeting_allowed = True
-        buy = MediaBuyFactory(tenant=tenant, principal=principal, status="active", revision=7)
+        product.placements = offered_placements
+        buy = MediaBuyFactory(
+            tenant=tenant,
+            principal=principal,
+            status="active",
+            revision=7,
+            raw_request=booked_request(product, option, *(f"pkg_{i}" for i in range(3))),
+        )
         packages = [
             seed_booked_update_package(env, buy, product, option, package_id=f"pkg_{i}", budget=Decimal("5000"))
             for i in range(3)
@@ -181,26 +194,25 @@ def test_update_reports_each_absent_creative_and_leaves_existing_assignments_unc
 
 
 @pytest.mark.parametrize(
-    ("available", "code"),
+    ("offered_placements", "code"),
     [
         ([StoredPlacementFactory(placement_id="homepage_atf", name="Homepage")], "VALIDATION_ERROR"),
         (None, "UNSUPPORTED_FEATURE"),
     ],
     ids=["unknown-placement", "product-without-placements"],
 )
-def test_invalid_creative_placement_is_refused_before_assignment(booked, available, code):
+def test_invalid_creative_placement_is_refused_before_assignment(booked, offered_placements, code):
     from src.core.database.models import CreativeAssignment, Product
     from tests.factories import CreativeFactory
 
     env, buy, packages = booked
     package = packages[0]
     product = env.get_one(Product, tenant_id=buy.tenant_id, product_id=package.package_config["product_id"])
-    product.placements = available
     creative = CreativeFactory(tenant=buy.tenant, principal=buy.principal, approved=True)
     env._commit_factory_data()
     requested = {"creative_id": creative.creative_id, "weight": 100, "placement_ids": ["unknown"]}
     result = _update(env, buy, packages=[{"package_id": package.package_id, "creative_assignments": [requested]}])
-    if available:
+    if offered_placements:
         result.assert_wire_error(code, field="creative_assignments[].placement_ids")
     else:
         result.assert_wire_error(code, details={"product_id": product.product_id})

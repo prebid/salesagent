@@ -22,6 +22,7 @@ from src.core.database.models import (
     InventoryProfile,
     Product,
     ProductConnection,
+    ProductVersion,
     Publisher,
     Tenant,
 )
@@ -99,7 +100,9 @@ class ProductRepository(Repository):
 
     NOT_FOUND = ProductNotFound
 
-    _IMMUTABLE_FIELDS: frozenset[str] = frozenset({"tenant_id", "product_id", "connection_memberships"})
+    _IMMUTABLE_FIELDS: frozenset[str] = frozenset(
+        {"tenant_id", "product_id", "connection_memberships", "published_version", "published_version_id"}
+    )
 
     def __init__(self, session: Session, tenant_id: str) -> None:
         self._session = session
@@ -207,6 +210,25 @@ class ProductRepository(Repository):
             )
         )
         return list(self._session.execute(stmt).unique().scalars().all())
+
+    def lock_for_acceptance(self, product_ids: Collection[str]) -> dict[str, int]:
+        """Serialize this catalog read with every publisher in a fixed product order."""
+        rows = self._session.execute(
+            select(Product.product_id, Product.published_version_id)
+            .where(Product.tenant_id == self._tenant_id, Product.product_id.in_(product_ids))
+            .order_by(Product.product_id)
+            .with_for_update(read=True)
+        )
+        return {product_id: version_id for product_id, version_id in rows if version_id is not None}
+
+    def versions_by_id(self, version_ids: Collection[int]) -> list[ProductVersion]:
+        return list(
+            self._session.scalars(
+                select(ProductVersion).where(
+                    ProductVersion.tenant_id == self._tenant_id, ProductVersion.version_id.in_(version_ids)
+                )
+            )
+        )
 
     def connection_inputs(self, product_ids: Collection[str]) -> dict[str, ProductConnectionInputs]:
         """Read the configured owners and their persisted product documents.

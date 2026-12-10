@@ -42,9 +42,16 @@ def seed_reviewed_update_buy(env: MediaBuyDualEnv, media_buy_id: str) -> None:
     """Book a package on a Mock connection configured to review updates."""
     from tests.factories import MediaBuyFactory
     from tests.factories.core import set_adapter_test_behavior
+    from tests.factories.media_buy import booked_request
 
     tenant, principal, product, option = env.setup_media_buy_data()
-    buy = MediaBuyFactory(tenant=tenant, principal=principal, media_buy_id=media_buy_id, status="active")
+    buy = MediaBuyFactory(
+        tenant=tenant,
+        principal=principal,
+        media_buy_id=media_buy_id,
+        status="active",
+        raw_request=booked_request(product, option, "pkg_001"),
+    )
     seed_booked_update_package(env, buy, product, option)
     set_adapter_test_behavior(
         env, tenant.tenant_id, manual_approval_required=True, manual_approval_operations=["update_media_buy"]

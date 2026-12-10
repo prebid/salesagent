@@ -641,17 +641,17 @@ class AdminAccountEnv:
         Draft, so the page asks no ad server for delivery.
         """
         from tests.factories import MediaBuyFactory, MediaPackageFactory, PrincipalFactory
+        from tests.factories.media_buy import request_package
 
         with self._seeding() as (_, tenant):
             buy = MediaBuyFactory(
-                tenant=tenant, principal=PrincipalFactory(tenant=tenant), media_buy_id=media_buy_id, status="draft"
+                tenant=tenant,
+                principal=PrincipalFactory(tenant=tenant),
+                media_buy_id=media_buy_id,
+                status="draft",
+                raw_request={"packages": [request_package(package_id=package_id, budget=created_budget)]},
             )
-            MediaPackageFactory(
-                media_buy=buy,
-                package_id=package_id,
-                budget=budget,
-                package_config={"package_id": package_id, "budget": created_budget},
-            )
+            MediaPackageFactory(media_buy=buy, package_id=package_id, budget=budget)
 
     def get_media_buy_page(self, media_buy_id: str) -> AdminResponse:
         """GET the operator's page for the buy *media_buy_id*."""

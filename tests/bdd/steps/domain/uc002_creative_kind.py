@@ -54,6 +54,7 @@ from tests.factories.creative_asset import (
     url_spec,
     video_spec,
 )
+from tests.factories.media_buy import withdraw_product
 from tests.factories.request import CreativeAssetRequestFactory
 
 #: The markup the inline-markup scenario ships and expects back, defined once because the
@@ -418,7 +419,11 @@ def given_live_booked_buy(
     """
     line_items = {package_id: f"line-item-{package_id}" for package_id in comma_list(package_ids)}
     package_products: dict[str, str] = {}
+    retired = None
     if gone_package_id is not None and gone_product_id is not None:
+        retired, _ = ctx["env"].setup_product_chain(
+            ctx["default_product"].tenant, product_id=gone_product_id, format_ids=[]
+        )
         line_items[gone_package_id] = f"line-item-{gone_package_id}"
         package_products[gone_package_id] = gone_product_id
     ctx["live_media_buy"] = ctx["env"].book_at_ad_server(
@@ -428,6 +433,9 @@ def given_live_booked_buy(
         status="active",
         package_products=package_products,
     )
+    if retired is not None:
+        withdraw_product(ctx["env"].get_session(), retired)
+        ctx["env"]._commit_factory_data()
 
 
 @given(
