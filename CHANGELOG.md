@@ -5,6 +5,158 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.0.0](https://github.com/prebid/salesagent/compare/v3.1.0...v4.0.0) (2026-12-10)
+
+
+### ⚠ BREAKING CHANGES
+
+* first-run setup moves out of the serving app into CLI commands and a compose demo profile
+* move first-run setup to CLI commands and compose demo profile ([#2628](https://github.com/prebid/salesagent/issues/2628))
+* a request that carries Signature or Signature-Input, with or without a bearer, is no longer routed by x-adcp-tenant. A buyer that signs and names the tenant by that header on a host serving no tenant now gets TENANT_UNDEFINED (421, terminal). Migration: send the request to the tenant's own host, its virtual_host (Custom Domain in the Admin UI), and sign for that origin.
+* a tenant with no saved advertising policy serves no products. Operators must save a policy on the Policy page for every tenant before upgrading; "accept briefs without checking" is the smallest one. A tenant that turns checks on must also configure an AI provider of its own.
+
+### Features
+
+* **ci:** add BDD coverage scoreboard generator ([#2720](https://github.com/prebid/salesagent/issues/2720)) ([e10b7b0](https://github.com/prebid/salesagent/commit/e10b7b0f166a3621c0c9e2b2a6c9862f7b4dc7d2))
+* first-run setup moves out of the serving app into CLI commands and a compose demo profile ([c56aa44](https://github.com/prebid/salesagent/commit/c56aa44707cc5b2297b0df1116b2ab9e93c808ec))
+* get_products answers CONFIGURATION_ERROR until the tenant saves an advertising policy ([bd23e1d](https://github.com/prebid/salesagent/commit/bd23e1d0a704e1f64d442b1cf0af6d9d5a83ba17)), closes [#2698](https://github.com/prebid/salesagent/issues/2698)
+* move first-run setup to CLI commands and compose demo profile ([#2628](https://github.com/prebid/salesagent/issues/2628)) ([c56aa44](https://github.com/prebid/salesagent/commit/c56aa44707cc5b2297b0df1116b2ab9e93c808ec))
+* resolve a signature-only request's keyid against the addressed tenant's onboarding records ([#2412](https://github.com/prebid/salesagent/issues/2412)) ([e8b927a](https://github.com/prebid/salesagent/commit/e8b927a893ea8d83d4769f931edcf8ba9459f150))
+
+
+### Bug Fixes
+
+* **admin:** address review on the health probes ([3a7b222](https://github.com/prebid/salesagent/commit/3a7b222310382ee0636ad7a52f92ac516260fcb2))
+* **admin:** answer a Broadstreet test connection Broadstreet refuses with the error's code line ([fe3e0a2](https://github.com/prebid/salesagent/commit/fe3e0a291acba8d8db8d204e73711d9a866071d7))
+* **admin:** answer a Broadstreet test connection Broadstreet refuses with the error's code line ([512ca8e](https://github.com/prebid/salesagent/commit/512ca8e9a2120ac44620f5926341fb6074784193))
+* **admin:** answer a Broadstreet test connection Broadstreet refuses with the error's code line ([#2799](https://github.com/prebid/salesagent/issues/2799)) ([fe3e0a2](https://github.com/prebid/salesagent/commit/fe3e0a291acba8d8db8d204e73711d9a866071d7))
+* **admin:** check a local redirect path in one place ([#2671](https://github.com/prebid/salesagent/issues/2671)) ([2f548fd](https://github.com/prebid/salesagent/commit/2f548fd710e7e689113838865142f0ac1c55599e))
+* **admin:** delete unused media_buy_approval.html template ([8e25473](https://github.com/prebid/salesagent/commit/8e25473069fad5cb28d6ef3643b395dace67315b))
+* **admin:** delete unused media_buy_approval.html template ([9007d74](https://github.com/prebid/salesagent/commit/9007d74f0751966a1c068e6806fa85d6c1dc0835)), closes [#2687](https://github.com/prebid/salesagent/issues/2687)
+* **admin:** delete unused media_buy_approval.html template ([#2792](https://github.com/prebid/salesagent/issues/2792)) ([8e25473](https://github.com/prebid/salesagent/commit/8e25473069fad5cb28d6ef3643b395dace67315b))
+* **admin:** give the common-intersection format rule one typed refusal ([#2677](https://github.com/prebid/salesagent/issues/2677)) ([0bb1050](https://github.com/prebid/salesagent/commit/0bb105090353cc14a5071b74b8f662c40f7281e1))
+* **admin:** give the health probes their own fixed answer, without a traceback ([c33c0dc](https://github.com/prebid/salesagent/commit/c33c0dc34eed7215e776d9046e8f9479c66ea45c))
+* **admin:** give the health probes their own fixed answer, without a traceback ([23c9c3c](https://github.com/prebid/salesagent/commit/23c9c3cd52c51fab12f569e7d19941d5f7a5c222))
+* **admin:** give the health probes their own fixed answer, without a traceback ([#2805](https://github.com/prebid/salesagent/issues/2805)) ([c33c0dc](https://github.com/prebid/salesagent/commit/c33c0dc34eed7215e776d9046e8f9479c66ea45c))
+* **admin:** keep a health probe from extending the database fail-fast window ([ed52373](https://github.com/prebid/salesagent/commit/ed52373175c414e884616640c3658915e5234ade))
+* **admin:** keep the error page's links under the admin's mount ([bc6bf5b](https://github.com/prebid/salesagent/commit/bc6bf5b172d0c6fccb73e5c72d1710f380033234))
+* **admin:** keep the error page's links under the admin's mount ([a99a83b](https://github.com/prebid/salesagent/commit/a99a83b2811adf369ef7286fe52ad36874f1e88c))
+* **admin:** keep the error page's links under the admin's mount ([#2807](https://github.com/prebid/salesagent/issues/2807)) ([bc6bf5b](https://github.com/prebid/salesagent/commit/bc6bf5b172d0c6fccb73e5c72d1710f380033234))
+* **admin:** manage the advertising policy through the tenant management API ([7a56d31](https://github.com/prebid/salesagent/commit/7a56d31680dff7bc7373e2a0bc9fd80d7b314c9b)), closes [#2697](https://github.com/prebid/salesagent/issues/2697)
+* **admin:** Policy page warns on typed-but-unsaved edits and adds top Save/Cancel ([9961abf](https://github.com/prebid/salesagent/commit/9961abfe2c194e6a124f5946d41551d041d3fc67))
+* **admin:** Policy page warns on typed-but-unsaved edits and adds top Save/Cancel ([64d548e](https://github.com/prebid/salesagent/commit/64d548e2742d6b0b73a09552d2e0e41a2ec90fc0))
+* **admin:** Policy page warns on typed-but-unsaved edits and adds top Save/Cancel ([#2797](https://github.com/prebid/salesagent/issues/2797)) ([9961abf](https://github.com/prebid/salesagent/commit/9961abfe2c194e6a124f5946d41551d041d3fc67))
+* **admin:** record a refused action's refusal message in its audit row ([aff7086](https://github.com/prebid/salesagent/commit/aff7086858d2e8a03a04c44551f283bbffa2a655))
+* **admin:** record a refused action's refusal message in its audit row ([353251b](https://github.com/prebid/salesagent/commit/353251b4282019852a9b69191b87a136a6e225e1))
+* **admin:** record a refused action's refusal message in its audit row ([#2804](https://github.com/prebid/salesagent/issues/2804)) ([aff7086](https://github.com/prebid/salesagent/commit/aff7086858d2e8a03a04c44551f283bbffa2a655))
+* **admin:** redirect settings saves to registered views ([#2424](https://github.com/prebid/salesagent/issues/2424)) ([3ffb47c](https://github.com/prebid/salesagent/commit/3ffb47c550de9ae8e01b88069f889573b0d582d2))
+* **admin:** refuse a blocked outbound URL with one EgressUrlRefused refusal ([#2729](https://github.com/prebid/salesagent/issues/2729)) ([7462d0a](https://github.com/prebid/salesagent/commit/7462d0a9a28e37c0b37ebf9ea5c653ee3445a2d8))
+* **admin:** refuse a GAM refresh token Google rejects ([603a2cd](https://github.com/prebid/salesagent/commit/603a2cd464fdf41473f4ee13aa0cf26bba13d7c4))
+* **admin:** refuse a GAM refresh token Google rejects ([ed22937](https://github.com/prebid/salesagent/commit/ed22937f6773176d4fed1b8778ca618356c9dbee))
+* **admin:** refuse a GAM refresh token Google rejects ([#2791](https://github.com/prebid/salesagent/issues/2791)) ([603a2cd](https://github.com/prebid/salesagent/commit/603a2cd464fdf41473f4ee13aa0cf26bba13d7c4))
+* **admin:** refuse a missing record by its class through one require() ([#2669](https://github.com/prebid/salesagent/issues/2669)) ([1de5a0f](https://github.com/prebid/salesagent/commit/1de5a0f1615eed084e9f505b226ae85bde772b76))
+* **admin:** refuse an AI connection test that times out or names a non-string provider ([392dd4a](https://github.com/prebid/salesagent/commit/392dd4ac4bbac362681a06a4d755f2e7e1d9d1cf))
+* **admin:** refuse an AI connection test that times out or names a non-string provider ([58f51e5](https://github.com/prebid/salesagent/commit/58f51e5a37a0a82a2c49018346a5aa0c99638216))
+* **admin:** refuse an AI connection test that times out or names a non-string provider ([#2796](https://github.com/prebid/salesagent/issues/2796)) ([392dd4a](https://github.com/prebid/salesagent/commit/392dd4ac4bbac362681a06a4d755f2e7e1d9d1cf))
+* **admin:** refuse an unconnected GAM tenant with one GAMNotConnected refusal ([#2728](https://github.com/prebid/salesagent/issues/2728)) ([4f0d58b](https://github.com/prebid/salesagent/commit/4f0d58b5154cbdb0313c70e1b339f71affca11b4))
+* **admin:** refuse GAM reporting for a tenant that is not set up for it ([29ebd0d](https://github.com/prebid/salesagent/commit/29ebd0de077d008efd7e74b98568307394b95df7))
+* **admin:** refuse GAM reporting for a tenant that is not set up for it ([8c36102](https://github.com/prebid/salesagent/commit/8c3610295449ee7af3776f5bd29fb5a129a60711))
+* **admin:** refuse GAM reporting for a tenant that is not set up for it ([#2794](https://github.com/prebid/salesagent/issues/2794)) ([29ebd0d](https://github.com/prebid/salesagent/commit/29ebd0de077d008efd7e74b98568307394b95df7))
+* **admin:** send sign-in callback error pages back where the flow started ([e91f76c](https://github.com/prebid/salesagent/commit/e91f76c908bc17f9f33aa8096639f87446d65e78))
+* **admin:** share safe typed error formatting ([a348fbe](https://github.com/prebid/salesagent/commit/a348fbeaf6641982c164641d0044d15f6685b7b6))
+* **admin:** the Policy page and the tenant API edit advertising_policy, and policy_settings is dropped ([#2725](https://github.com/prebid/salesagent/issues/2725)) ([182d9fa](https://github.com/prebid/salesagent/commit/182d9fa1aff994758e1b8bdcbdd01a69bcfb9473))
+* **admin:** the Policy page edits advertising_policy, and policy_settings is dropped ([2d0158f](https://github.com/prebid/salesagent/commit/2d0158fc425ee0b5388d8702e81640c7b683b975)), closes [#2692](https://github.com/prebid/salesagent/issues/2692) [#2697](https://github.com/prebid/salesagent/issues/2697)
+* align complexity ceilings with the merged tree ([3fb8e26](https://github.com/prebid/salesagent/commit/3fb8e26786ac4e0ac57ceb625d799220c84ebaf7))
+* align persisted-value advisory details and readers ([09be94b](https://github.com/prebid/salesagent/commit/09be94ba8d21006f9332a482cbcf7822d36a1e88))
+* **bdd:** grade unsupported catalog matching ([#2714](https://github.com/prebid/salesagent/issues/2714)) ([493d657](https://github.com/prebid/salesagent/commit/493d6571867a97164649db3db3c440e41066994a))
+* **creatives:** bound HTML5 validation and reuse platform assets ([ccce469](https://github.com/prebid/salesagent/commit/ccce4692315287aeab30984084f80065b3e654ef))
+* **creatives:** check every html5 bundle a buy names before refusing it ([9c01a12](https://github.com/prebid/salesagent/commit/9c01a1276bc3a11c12d56c600d585e050f2c59b5))
+* **creatives:** point a pre-booking refusal at the first creative the request names ([235f6b7](https://github.com/prebid/salesagent/commit/235f6b7393442a93f2acbc290bfc6224923ecf95))
+* **creatives:** push a creative only if it is the revision the push read ([a7abb43](https://github.com/prebid/salesagent/commit/a7abb43d9781c41bc53837f95ee66c947b280db7))
+* **creatives:** refuse an html5 bundle body that is not an intact zip archive ([f38a586](https://github.com/prebid/salesagent/commit/f38a586b48e9825a96453f19003daf5e38edbef9))
+* **creatives:** refuse invalid ZIP filename metadata ([4bcaf83](https://github.com/prebid/salesagent/commit/4bcaf8324bd20df5a4714c6bf27f8b5094b8f1e3))
+* **db:** reconcile booked contract and signing migration heads ([3f34634](https://github.com/prebid/salesagent/commit/3f3463491dfe3dee7de406843034e7e2dcbc56cc))
+* **db:** run the composite creative-assignment key after main's channel remap ([39ebe55](https://github.com/prebid/salesagent/commit/39ebe55fc9dd2a396bc3904911e2f170ef4c6a0d))
+* **deps:** update filelock for security checks ([1440a7f](https://github.com/prebid/salesagent/commit/1440a7f09aad63187c4ed8556391262cdc599fce))
+* **gam:** book the product's native_style_id as the native placeholder's creative template ([#2445](https://github.com/prebid/salesagent/issues/2445)) ([f7e9959](https://github.com/prebid/salesagent/commit/f7e99594f5a035fa79156ce149e14056f6bca563))
+* **gam:** build line-item targeting from the product's effective implementation config ([#2273](https://github.com/prebid/salesagent/issues/2273)) ([94e1c1e](https://github.com/prebid/salesagent/commit/94e1c1ea9e4deb02250d30e620e8f49c5dc64892))
+* **gam:** report the cause when trafficker_id auto-detection fails ([#2767](https://github.com/prebid/salesagent/issues/2767)) ([4099005](https://github.com/prebid/salesagent/commit/40990059ca0470b7ba1b021af871dadf1520c908))
+* **gam:** set gam_service_account_email when a service-account key is pasted ([#2271](https://github.com/prebid/salesagent/issues/2271)) ([6ba6d3b](https://github.com/prebid/salesagent/commit/6ba6d3be022fab5f932b5676b9bda85a1032bf11))
+* **gam:** set the native size type on format-specific templates ([#2850](https://github.com/prebid/salesagent/issues/2850)) ([8206402](https://github.com/prebid/salesagent/commit/8206402bbed3c7b8525e0e0bda256d8aa6fbd848))
+* **gam:** upload an html5 bundle as an Html5Creative ([ed6fd32](https://github.com/prebid/salesagent/commit/ed6fd32e8f953ea4acd6712727fc59ea1f7c1cf3))
+* **gam:** wait and retry a GAM call refused with QuotaError.EXCEEDED_QUOTA ([#2847](https://github.com/prebid/salesagent/issues/2847)) ([c188f8c](https://github.com/prebid/salesagent/commit/c188f8c8d3a14b65e70d95d3644dafd70928a3f8)), closes [#2843](https://github.com/prebid/salesagent/issues/2843)
+* **get_products:** refuse a buying_mode outside the pinned enum ([#2717](https://github.com/prebid/salesagent/issues/2717)) ([114e0ac](https://github.com/prebid/salesagent/commit/114e0ac1d6beddb929f5cdf2b27b58b128f18033))
+* **get_products:** refuse a companion field the buying_mode rules out ([#2718](https://github.com/prebid/salesagent/issues/2718)) ([4fa5253](https://github.com/prebid/salesagent/commit/4fa525340025c34c66a610a9d851af557c9ff019))
+* **get_products:** refuse refine mode and redact anonymous pricing ([#2722](https://github.com/prebid/salesagent/issues/2722)) ([75c6633](https://github.com/prebid/salesagent/commit/75c663365574227b90dbd68f67c3cdccc1803603))
+* **harness:** share publisher origin registration across environments ([2646cf6](https://github.com/prebid/salesagent/commit/2646cf6cace4aff3ba5faa56a66b2ca4f819c7d3))
+* hold a creative assigned to a booked package to the contract it was booked on ([a27a1c6](https://github.com/prebid/salesagent/commit/a27a1c6e1ed9401599c0d754aec6281bd3112eeb))
+* hold an approved or pushed package to the format contract it was booked on ([9ece7b1](https://github.com/prebid/salesagent/commit/9ece7b1004fc2d26655b4c970f31c9261573dec1))
+* isolate migration, signing and creative tests across execution orders ([#2858](https://github.com/prebid/salesagent/issues/2858)) ([14f787d](https://github.com/prebid/salesagent/commit/14f787db3180f88a745ee6a0d1d2d412791282eb))
+* keep enabled when downgrading a stored advertising policy ([#2758](https://github.com/prebid/salesagent/issues/2758)) ([ded5da4](https://github.com/prebid/salesagent/commit/ded5da48ed10e209cac7641c4f8bdb63d3cd8547))
+* keep update_media_buy's unit of work out of the adapters' sessions ([#2683](https://github.com/prebid/salesagent/issues/2683)) ([1a9a6fc](https://github.com/prebid/salesagent/commit/1a9a6fc2f4c931680bf5d56cd01763b4ee4b30c7))
+* merge the two Alembic heads on main ([#2733](https://github.com/prebid/salesagent/issues/2733)) ([fd90772](https://github.com/prebid/salesagent/commit/fd90772262e21b145c7dc176a3f0ff0b0f71d3e4))
+* preserve configured Admin-host routing ([f618a76](https://github.com/prebid/salesagent/commit/f618a76ef6c5c7f7d21c88150ee4d3dc0015101b))
+* restore persisted advisory wire recovery checks ([6371dbb](https://github.com/prebid/salesagent/commit/6371dbb5b6ed8fbe19d028f2233406910b9e51e7))
+* restore signing-key factory import and reconcile migration heads ([#2781](https://github.com/prebid/salesagent/issues/2781)) ([3339361](https://github.com/prebid/salesagent/commit/3339361630931366a30598448cd0c0e4617a9b89))
+* save an advertising policy on the demo tenant ([6eb5d27](https://github.com/prebid/salesagent/commit/6eb5d272b59284efbbab5cd4cb5f874a085fe78e)), closes [#2698](https://github.com/prebid/salesagent/issues/2698)
+* scope the assignment package lookup to the caller's media buys ([62caca1](https://github.com/prebid/salesagent/commit/62caca18d316e08263b306e285061da0f4a259a7))
+* scope the assignment package lookup to the caller's media buys ([#2443](https://github.com/prebid/salesagent/issues/2443)) ([62caca1](https://github.com/prebid/salesagent/commit/62caca18d316e08263b306e285061da0f4a259a7))
+* **security:** log no part of a URL refused at ingest ([abbb99f](https://github.com/prebid/salesagent/commit/abbb99f40e117384cfd76f3dec00368e656de3df))
+* **security:** log no part of a URL refused at ingest ([22eda7f](https://github.com/prebid/salesagent/commit/22eda7f768004ea89a907fd7f9507c9495884ee3))
+* **security:** log no part of a URL refused at ingest ([#2704](https://github.com/prebid/salesagent/issues/2704)) ([abbb99f](https://github.com/prebid/salesagent/commit/abbb99f40e117384cfd76f3dec00368e656de3df))
+* **security:** log only scheme and host for URLs refused at ingest ([4db7064](https://github.com/prebid/salesagent/commit/4db7064aa3b0ff96eee44497af82f47faead82cd))
+* **security:** refuse unparsable URLs instead of raising ValueError ([#2707](https://github.com/prebid/salesagent/issues/2707)) ([71ed30b](https://github.com/prebid/salesagent/commit/71ed30b693e6a5abcf001e30bfc7170a520549a9))
+* **security:** remove the base image's pip from the runtime image ([#2705](https://github.com/prebid/salesagent/issues/2705)) ([7c39f02](https://github.com/prebid/salesagent/commit/7c39f025164e75620153edaa0da016f6c56b8447))
+* **security:** resolve tenant favicon dir with a recognised path check ([#2703](https://github.com/prebid/salesagent/issues/2703)) ([23a75cf](https://github.com/prebid/salesagent/commit/23a75cfd26b73e61c20439148c9ebd640f992c55))
+* share tenant provisioning and grade first-run startup ([6921f9c](https://github.com/prebid/salesagent/commit/6921f9cc11e5b994e90a07c730ecb1a141254cc7))
+* **sync:** record a sync's failure best effort, so a database outage still ends in SyncFailed ([bddc742](https://github.com/prebid/salesagent/commit/bddc742fafe814ef0e5083926e7113d1e7fe6685))
+* **sync:** record a sync's failure best effort, so a database outage still ends in SyncFailed ([075b722](https://github.com/prebid/salesagent/commit/075b722ab6c7e2083f4025f634516b3609f7681c))
+* **sync:** record a sync's failure best effort, so a database outage still ends in SyncFailed ([#2801](https://github.com/prebid/salesagent/issues/2801)) ([bddc742](https://github.com/prebid/salesagent/commit/bddc742fafe814ef0e5083926e7113d1e7fe6685))
+* **tasks:** drop webhook secrets from get_task_status history ([fd9fe84](https://github.com/prebid/salesagent/commit/fd9fe843be1b8cc801c860dd565b54df69ef27b0))
+* **tasks:** drop webhook secrets from get_task_status history ([9a78893](https://github.com/prebid/salesagent/commit/9a78893f7180d431e09331126a1076d63cbea5fc)), closes [#2688](https://github.com/prebid/salesagent/issues/2688)
+* **tasks:** drop webhook secrets from get_task_status history ([#2795](https://github.com/prebid/salesagent/issues/2795)) ([fd9fe84](https://github.com/prebid/salesagent/commit/fd9fe843be1b8cc801c860dd565b54df69ef27b0))
+* **test:** build a factory's parent row only when no id names it  [[#2658](https://github.com/prebid/salesagent/issues/2658)] ([#2659](https://github.com/prebid/salesagent/issues/2659)) ([d199006](https://github.com/prebid/salesagent/commit/d199006c572f781b950a07b478fb3ebef26300ea))
+* **tests:** allow the real deployment startup budget ([2450a83](https://github.com/prebid/salesagent/commit/2450a837571589032c9193caa1c322e0c0eb18ee))
+* **tests:** clear migrated rows before resetting revisions ([81655cf](https://github.com/prebid/salesagent/commit/81655cfd21cf551733008f3886e86d003a008a59))
+* **tests:** cover missing buying_mode brief default ([#2719](https://github.com/prebid/salesagent/issues/2719)) ([123e9b3](https://github.com/prebid/salesagent/commit/123e9b351878c65c418c0f56fdd443ed672859d7))
+* **tests:** import SubFactory for signing keyid factory ([3837990](https://github.com/prebid/salesagent/commit/38379904c6c3517387d10abd59f7bb413855d135))
+* **tests:** share advisory matching across wire assertions ([08f5003](https://github.com/prebid/salesagent/commit/08f5003066a4ad3623e64f58cf61ac637349b66a))
+* **tests:** share advisory wire position assertions ([9c153f8](https://github.com/prebid/salesagent/commit/9c153f8a6f1324aabeb9f217bf1b11750a708e75))
+* traffic each creative to the ad server as its canonical kind (display_tag, html) ([#2582](https://github.com/prebid/salesagent/issues/2582)) ([8f8367e](https://github.com/prebid/salesagent/commit/8f8367efcce5241b63f55e8f633524fc06799b52))
+* update_media_buy refuses a creative assignment for a package its buy does not hold ([#2664](https://github.com/prebid/salesagent/issues/2664)) ([5ca25fe](https://github.com/prebid/salesagent/commit/5ca25febdec1a3f18d900bf1f8a568831e883a5e))
+* use persisted-value advisories for degraded reads ([b820094](https://github.com/prebid/salesagent/commit/b8200944e426e381f33fc12a12f25d2378042454))
+* use persisted-value advisories for degraded reads ([#2521](https://github.com/prebid/salesagent/issues/2521)) ([b820094](https://github.com/prebid/salesagent/commit/b8200944e426e381f33fc12a12f25d2378042454))
+
+
+### Performance Improvements
+
+* **tests:** reuse first-run Admin installations ([51672e3](https://github.com/prebid/salesagent/commit/51672e3a00e702872c42bd3d5e5002724c433302))
+
+
+### Code Refactoring
+
+* add the AdvertisingPolicy model and type the advertising_policy column ([477c642](https://github.com/prebid/salesagent/commit/477c642ef43e3aa48ed7b76a814f4da09541e377))
+* **admin:** approve a workflow step in a WorkflowUoW ([f50518a](https://github.com/prebid/salesagent/commit/f50518a87f321ae4df3240bb24057b4c569ffb4c))
+* **admin:** refuse a missing tenant on the Policy page through require() ([c1f0cc7](https://github.com/prebid/salesagent/commit/c1f0cc707568afa7c1b24f03fb530085afeb2323))
+* **gam:** translate GAM vendor failures at the adapter boundary into GAMCallFailed ([#2670](https://github.com/prebid/salesagent/issues/2670)) ([7cbf1cb](https://github.com/prebid/salesagent/commit/7cbf1cb09bceca5e49731ce90c28e831f181ebb1))
+* read the typed AdvertisingPolicy in every advertising_policy reader ([7896f9f](https://github.com/prebid/salesagent/commit/7896f9fe966e0d467fae90d4d3916d639ebfd3e7)), closes [#2696](https://github.com/prebid/salesagent/issues/2696)
+* record a sync job's failure in its own unit of work ([#2673](https://github.com/prebid/salesagent/issues/2673)) ([c398b30](https://github.com/prebid/salesagent/commit/c398b30bcce728f9ce14e93d7b9ab32529c4a249))
+* retire the last FIXME([#1388](https://github.com/prebid/salesagent/issues/1388)) markers and closed-issue citations ([#2820](https://github.com/prebid/salesagent/issues/2820)) ([a26b51c](https://github.com/prebid/salesagent/commit/a26b51c6149e26365f6c528ab53f770cfa51e7b4))
+* reuse base repository wiring for tenant provisioning ([40e82d1](https://github.com/prebid/salesagent/commit/40e82d1f7325e3a4442f23d9f9743de1ee97c4f4))
+* share admin form model validation ([a8aa139](https://github.com/prebid/salesagent/commit/a8aa139eaef813e55c889b5b2eda9b7f0369881b))
+* share database fail-fast policy ([183e565](https://github.com/prebid/salesagent/commit/183e56505c14abf6e78e4568c19f01706f1a36fe))
+* share GAM callback test setup ([b4237c6](https://github.com/prebid/salesagent/commit/b4237c6f2414a3c604c049a846fde5ec1c65de87))
+* **tests:** share failed activity assertion ([4f92cf6](https://github.com/prebid/salesagent/commit/4f92cf6100bf7347bd175d50afb38b9e96811851))
+
+
+### Documentation
+
+* ask re-reviews to converge on the issue's outcome ([#2713](https://github.com/prebid/salesagent/issues/2713)) ([9591f1d](https://github.com/prebid/salesagent/commit/9591f1d8e1f4294459ce698ae4a515cc7cd14d29))
+* clarify data preservation in reversible migrations ([#2852](https://github.com/prebid/salesagent/issues/2852)) ([d8f6c46](https://github.com/prebid/salesagent/commit/d8f6c46086bfd49be2fffc836111fdd4a7ae8c7b))
+* generate the Admin UI route reference and gate it in make quality ([#2633](https://github.com/prebid/salesagent/issues/2633)) ([1685f54](https://github.com/prebid/salesagent/commit/1685f54c659fc980b31535e7bd01a63c07d7a1d7))
+* make the quickstart followable top to bottom (OAuth first, tenant header in the first agent call) ([#2623](https://github.com/prebid/salesagent/issues/2623)) ([a1625cc](https://github.com/prebid/salesagent/commit/a1625cc7929bc05a8f098bdcc59c4d84a452dbc8))
+* say where a task's own error codes live in the written spec ([#2727](https://github.com/prebid/salesagent/issues/2727)) ([7771276](https://github.com/prebid/salesagent/commit/7771276bd7250ca00bbb311775a35d752edd05ef))
+
 ## [3.1.0](https://github.com/prebid/salesagent/compare/v3.0.1...v3.1.0) (2026-11-23)
 
 
