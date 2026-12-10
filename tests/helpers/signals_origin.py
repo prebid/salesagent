@@ -1,5 +1,6 @@
 """Listen ports of runner-owned signals origins behind the shared TLS fronts."""
 
+SHARED_SIGNALS_HOST = "signals.adcp-e2e.dev"
 SHARED_SIGNALS_PORT = 9100
 
 

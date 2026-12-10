@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from unittest.mock import MagicMock, Mock, patch
 
 from src.adapters.google_ad_manager import GoogleAdManager
+from src.core.database.models import Product
 
 
 def _make_db_session(product_mock):
@@ -69,11 +70,11 @@ def test_products_map_includes_delivery_type():
     mock_adapter._tenant_ai_config = None
     mock_adapter.targeting_manager = Mock()
 
-    # Create a mock Product with delivery_type = "guaranteed"
-    mock_product = Mock()
-    mock_product.product_id = "prod_abc"
-    mock_product.delivery_type = "guaranteed"
-    mock_product.implementation_config = {"targeted_ad_unit_ids": ["12345"]}
+    # A transient Product with delivery_type = "guaranteed": its effective config is computed
+    # by the real model property the adapter reads.
+    mock_product = Product(
+        product_id="prod_abc", delivery_type="guaranteed", implementation_config={"targeted_ad_unit_ids": ["12345"]}
+    )
 
     # Create a MediaPackage
     mock_package = Mock()

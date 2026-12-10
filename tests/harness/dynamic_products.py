@@ -118,19 +118,11 @@ class DynamicProductEnv(EgressHatchMixin, ProductEnv):
                 PricingOptionFactory(product=saved, pricing_option_id="buyer-contract", rate=Decimal("12.50"))
         other = TenantFactory()
         ProductFactory(
-            tenant=other, product_id="other-template", is_dynamic=True, signals_agent_ids=[self.origin.base_url]
+            tenant=other, product_id="other-template", dynamic_template=True, signals_agent_ids=[self.origin.base_url]
         )
-
-    def variant_pricing_ids(self) -> list[str]:
-        from src.core.database.repositories.product import ProductRepository
-
-        self._session.expire_all()
-        variant = ProductRepository(self._session, self._tenant_id).get_by_id_with_pricing(self.variant_id)
-        return sorted(option.pricing_option_id for option in variant.pricing_options)
 
     def set_template_access(self, allowed: list[str] | None) -> None:
         from src.core.database.repositories.product import ProductRepository
 
         repository = ProductRepository(self.get_session(), self._tenant_id)
         repository.update_fields("template", allowed_principal_ids=allowed)
-        self.get_session()

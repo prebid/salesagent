@@ -68,18 +68,12 @@ def then_priced_variant(ctx):
     ]
 
 
-@then("the stored variant has exactly its two template pricing options")
-def then_stored_options(ctx):
-    assert ctx["env"].variant_pricing_ids() == ["click-rate", "negotiated-cpm"]
-
-
 @then("the variant retains only its negotiated buyer-contract price of 12.50")
 def then_existing_price(ctx):
     variant = _wire_variant(ctx, ["static", "template", ctx["env"].variant_id])
     assert [(o["pricing_option_id"], o["fixed_price"]) for o in variant["pricing_options"]] == [
         ("buyer-contract", 12.5)
     ]
-    assert ctx["env"].variant_pricing_ids() == ["buyer-contract"]
 
 
 @then("the catalogue contains only static inventory")

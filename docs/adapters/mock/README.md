@@ -211,11 +211,16 @@ with a random reason from `rejection_reasons`.
 
 Containerized tests cannot patch an in-process mock, so BDD Given steps
 persist failure injection into the `adapter_config` table's `config_json`
-under a `test_behavior` key. On the next matching operation the adapter reads
-it and raises a typed error:
+under a `test_behavior` key. The adapter factory passes it to the adapter it
+builds for each request, and the next matching operation raises a typed error:
 
 - `fail_on_create`, `fail_on_update`, and `fail_on_upload` flag which
   operation fails.
+- `fail_on_update_action` names one `update_media_buy` action (for example
+  `update_package_budget`) to fail, leaving the others to succeed. An update
+  request makes one adapter call per package change, so this fails a later call
+  of a request after an earlier one has reached the ad server. A value that
+  names no update action raises `CONFIGURATION_ERROR`.
 - `recovery` selects the exception class by its recovery classification:
   `transient` (`SERVICE_UNAVAILABLE`), `terminal` (`CONFIGURATION_ERROR`), or
   `correctable` (`VALIDATION_ERROR`).
@@ -229,47 +234,19 @@ this configuration.
 
 ### 1. Create a tenant that uses the mock adapter
 
-```bash
-docker compose exec adcp-server python scripts/setup/setup_tenant.py "Test Publisher" \
-  --adapter mock \
-  --subdomain test-pub
-```
-
-This creates the tenant, its mock adapter configuration, currency limits for
-USD, EUR, and GBP, and a default principal named `<tenant_id>_default`. The
-command prints the principal's access token — copy it. The tenant starts with
-no products; create them in the Admin UI (`http://localhost:8000/admin/`)
-before calling `get_products`.
+The demo tenant of the local stack (`docker compose --profile demo up`) already uses the mock
+adapter. For another one, use `scripts/setup/setup_tenant.py` as in
+[Creating a tenant from the command line](../../quickstart.md#creating-a-tenant-from-the-command-line);
+the mock adapter is its default.
 
 ### 2. Retrieve a token later
 
-In the Admin UI, open the tenant's advertisers list and copy the API token. The
-database holds only a hash of each token, so you cannot read one back from
-`principals`: use the token the command printed when the advertiser was
-created, or rotate it in the Admin UI.
+A lost token cannot be read back; rotate it as described in
+[API Token](../../user-guide/advertisers.md#api-token).
 
 ### 3. Call the server
 
-Over MCP with the Python client:
-
-```python
-from fastmcp.client import Client
-from fastmcp.client.transports import StreamableHttpTransport
-
-headers = {"Authorization": "Bearer your_principal_token"}
-transport = StreamableHttpTransport(url="http://localhost:8000/mcp/", headers=headers)
-client = Client(transport=transport)
-
-async with client:
-    products = await client.tools.get_products(brief="video ads")
-```
-
-Or from the command line:
-
-```bash
-uvx adcp http://localhost:8000/mcp/ --auth <principal-token> list_tools
-uvx adcp http://localhost:8000/mcp/ --auth <principal-token> get_products '{"brief":"video"}'
-```
+Run the script in [quickstart step 7](../../quickstart.md#7-connect-an-ai-agent).
 
 The A2A server serves the same tools at `http://localhost:8000/a2a`, and the
 REST routes serve them at `/api/v1` — see

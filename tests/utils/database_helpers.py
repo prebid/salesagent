@@ -388,6 +388,13 @@ def create_tenant_with_timestamps(
     # timestamps are — a caller grading something else should not have to name it — and a
     # caller that IS grading the host passes its own.
     kwargs.setdefault("virtual_host", vhost_for(tenant_id))
+    # A saved policy that checks no brief, as TenantFactory saves: a tenant with none serves
+    # no products and takes no media buy (#2698). Pass ``advertising_policy=None`` for one
+    # that has saved none.
+    if "advertising_policy" not in kwargs:
+        from tests.factories import AdvertisingPolicyFactory
+
+        kwargs["advertising_policy"] = AdvertisingPolicyFactory(enabled=False)
 
     return Tenant(tenant_id=tenant_id, name=name, subdomain=subdomain, billing_plan=billing_plan, **kwargs)
 
@@ -553,7 +560,6 @@ def seed_targeting_test_tenant(
         )
         PrincipalFactory(
             tenant=tenant,
-            tenant_id=tenant_id,
             principal_id=principal_id,
             name=principal_name,
             platform_mappings={"mock": {"advertiser_id": "mock_adv_1"}},
@@ -605,8 +611,6 @@ def add_targeting_test_product(
 
         PricingOptionFactory(
             product=product,
-            tenant_id=tenant_id,
-            product_id=product_id,
             pricing_model="cpm",
             rate=rate,
             currency=currency,
@@ -656,7 +660,6 @@ def seed_media_buy_with_package(
         )
         MediaPackageFactory(
             media_buy=media_buy,
-            media_buy_id=media_buy_id,
             package_id=package_id,
             budget=budget,
             package_config={"product_id": product_id},

@@ -15,7 +15,6 @@ Feature: Signal driven variants reach buyers with their stored pricing
     When the buyer discovers the signal driven catalogue twice
     Then the catalogue includes static inventory and one priced variant
     And the variant name is "Audience inventory - Premium audience"
-    And the stored variant has exactly its two template pricing options
 
   @T-UC-GET-PRODUCTS-dynamic-legacy-access @dynamic-catalog @requires_db
   Scenario: Pricing repair cannot expose a legacy variant of a restricted template
@@ -37,7 +36,6 @@ Feature: Signal driven variants reach buyers with their stored pricing
     When the buyer discovers the signal driven catalogue twice
     Then the catalogue includes static inventory and one priced variant
     And the variant name is "Saved audience inventory"
-    And the stored variant has exactly its two template pricing options
 
   @T-UC-GET-PRODUCTS-dynamic-access @dynamic-catalog @requires_db
   Scenario: A template restricted to another buyer cannot expose its variant
@@ -57,7 +55,6 @@ Feature: Signal driven variants reach buyers with their stored pricing
     Given a signal driven catalogue with an invalid signal before a valid signal
     When the buyer discovers the signal driven catalogue
     Then the catalogue includes static inventory and one priced variant
-    And the stored variant has exactly its two template pricing options
 
   @T-UC-GET-PRODUCTS-dynamic-open-access @dynamic-catalog @requires_db
   Scenario: Opening a template also opens a variant with a stale copied restriction

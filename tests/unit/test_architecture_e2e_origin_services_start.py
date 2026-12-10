@@ -32,6 +32,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.helpers.signals_origin import SHARED_SIGNALS_HOST, SHARED_SIGNALS_PORT
 from tests.unit._architecture_helpers import (
     format_failure,
     load_yaml,
@@ -108,6 +109,20 @@ def test_every_started_service_actually_exists_in_compose() -> None:
         summary="run_all_tests.sh starts a service that does not exist",
         violations=violations,
         fix_hint="Fix the name, or add the service to docker-compose.e2e.yml.",
+    )
+
+
+@pytest.mark.arch_guard
+def test_shared_signals_origin_matches_the_runner() -> None:
+    """The shared route and the Compose default use the runner's signals port."""
+    compose = load_yaml(_BASE_COMPOSE)
+    template = _NGINX_TLS_TEMPLATE.read_text(encoding="utf-8")
+    routes = {match["host"]: f"{match['service']}:{match['port']}" for match in _SNI_UPSTREAM_RE.finditer(template)}
+    upstream = f"tests:{SHARED_SIGNALS_PORT}"
+    assert SHARED_SIGNALS_HOST in tls_front_aliases(compose)
+    assert routes.get(SHARED_SIGNALS_HOST) == upstream
+    assert compose["services"]["tls-proxy"]["environment"]["TLS_SIGNALS_UPSTREAM"] == (
+        f"${{TLS_SIGNALS_UPSTREAM:-{upstream}}}"
     )
 
 

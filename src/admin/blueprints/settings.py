@@ -17,12 +17,12 @@ from babel import numbers as babel_numbers
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
 from sqlalchemy import select
 
-from src.admin.form_validation import form_number, json_object_body, required_values
+from src.admin.form_validation import form_number, json_object_body, required_values, validated_form_document
 from src.admin.utils import require_auth, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.helpers import caller_reads_json
 from src.admin.utils.secret_fields import KEEP, submitted_secret
-from src.admin.utils.url_policy import redirect_if_url_blocked
+from src.admin.utils.url_policy import require_allowed_url
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -170,7 +170,7 @@ def update_admin_settings():
     # GAM OAuth credentials are now managed via environment variables only
     # This endpoint is kept for future superadmin configuration needs
     flash("GAM OAuth credentials are now configured via environment variables. No settings to update here.", "info")
-    return redirect(url_for("superadmin_settings.superadmin_settings"))
+    return redirect(url_for("tenant_management_settings.tenant_management_settings"))
 
 
 # POST-only routes for updating tenant settings
@@ -500,8 +500,8 @@ def update_slack(tenant_id):
         if change is KEEP:
             continue
         # Stored now and posted to later, so a new URL is graded by ingest-time egress policy.
-        if change is not None and (blocked := redirect_if_url_blocked(change, label, integrations_page)):
-            return blocked
+        if change is not None:
+            require_allowed_url(change, label)
         columns[field] = change
 
     if not columns:
@@ -580,6 +580,22 @@ def update_ai(tenant_id):
     return redirect(url_for("tenants.tenant_settings", tenant_id=tenant_id, section="integrations"))
 
 
+def _model_to_test(test_config: dict[str, Any], provider: object) -> Any:
+    """The model the AI connection test runs; a configuration that cannot build one is the form's to fix."""
+    from src.services.ai import AIServiceFactory
+
+    # A provider or model that is not a string is refused for its field, never naming the value.
+    ai_config = validated_form_document(TenantAIConfig, "body", test_config)
+    model_string = AIServiceFactory().build(ai_config)
+    if model_string is None:
+        raise InvalidFormInput(FormIssue("provider", f"Cannot build a model for provider {provider!r}"))
+    return model_string
+
+
+#: How long the AI connection test waits for the provider's answer.
+AI_CONNECTION_TEST_TIMEOUT_SECONDS = 30
+
+
 @settings_bp.route("/ai/test", methods=["POST"])
 @require_tenant_access()
 def test_ai_connection(tenant_id):
@@ -590,7 +606,6 @@ def test_ai_connection(tenant_id):
     from pydantic import BaseModel
     from pydantic_ai import Agent
 
-    from src.services.ai import AIServiceFactory
     from src.services.ai.factory import AIProviderError, run_agent
 
     data = json_object_body()
@@ -617,9 +632,7 @@ def test_ai_connection(tenant_id):
     if not test_config.get("api_key"):
         raise InvalidFormInput(FormIssue("api_key", "No API key provided"))
 
-    model_string = AIServiceFactory().build(TenantAIConfig.model_validate(test_config))
-    if model_string is None:
-        raise InvalidFormInput(FormIssue("provider", f"Cannot build a model for provider {provider!r}"))
+    model_string = _model_to_test(test_config, provider)
 
     # Simple test: ask the model to respond with a single word
     class TestResponse(BaseModel):
@@ -646,7 +659,7 @@ def test_ai_connection(tenant_id):
     with concurrent.futures.ThreadPoolExecutor() as executor:
         future = executor.submit(run_in_thread)
         try:
-            response = future.result(timeout=30)
+            response = future.result(timeout=AI_CONNECTION_TEST_TIMEOUT_SECONDS)
         except AIProviderError as e:
             # The provider failed the call (run_agent classifies it). A refusal the operator
             # can act on is chosen on the HTTP status it answered; anything else goes to the
@@ -655,6 +668,8 @@ def test_ai_connection(tenant_id):
             if refusal is None:
                 raise
             raise refusal(f"AI connection test for {provider}/{model}: HTTP {e.status_code}") from e
+        except concurrent.futures.TimeoutError as e:
+            raise AIProviderTimedOut(f"AI connection test for {provider}/{model}: no answer in time") from e
 
     return jsonify(
         {
@@ -682,6 +697,14 @@ class AIProviderRateLimited(UpstreamFailure):
     """The AI provider refused the call for its rate limit or quota (HTTP 429)."""
 
     MESSAGE = "Rate limit exceeded. Please try again later."
+
+
+class AIProviderTimedOut(UpstreamFailure):
+    """The AI provider did not answer the connection test within AI_CONNECTION_TEST_TIMEOUT_SECONDS."""
+
+    MESSAGE = (
+        f"The AI provider did not answer within {AI_CONNECTION_TEST_TIMEOUT_SECONDS} seconds. Please try again later."
+    )
 
 
 class AIProviderRefusedRequest(OperatorRefusal):

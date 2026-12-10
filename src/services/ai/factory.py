@@ -199,11 +199,12 @@ async def run_agent[OutputT](agent: "Agent[None, OutputT]", prompt: str) -> "Age
     The one place a provider failure is told apart from everything else. pydantic-ai wraps
     most provider failures in ``AgentRunError`` (``ModelHTTPError``, ``ModelAPIError``,
     ``UnexpectedModelBehavior``, ``UsageLimitExceeded``, ...) and reports a model it cannot
-    use as ``UserError``. It does not wrap every SDK's transport: google-genai raises
-    ``httpx.ConnectError`` unwrapped for an unreachable endpoint and
-    ``httpx.RemoteProtocolError`` for a dropped connection, which ``is_transport_failure``
-    recognises without importing httpx outside the egress seam. Anything else is not the
-    provider and propagates unchanged.
+    use as ``UserError``, and a dropped or refused connection as ``ModelConnectionError``.
+    It does not wrap every HTTP failure: google-genai raises ``httpx2.DecodingError``
+    unwrapped for a response body that does not decode, and an SDK on either httpx
+    generation can raise that generation's ``HTTPError`` bare. ``is_transport_failure`` recognises both generations
+    without importing httpx outside the egress seam. Anything else is not the provider and
+    propagates unchanged.
     """
     try:
         return await agent.run(prompt)
@@ -224,9 +225,16 @@ def tenant_ai_enabled(tenant: "Tenant", *, platform_fallback: bool = True) -> bo
     the creative-review page told a seller who had configured AI in the `ai_config` column
     that it needed a Gemini key, while the AI steps ran for it.
     """
-    return (
-        AIServiceFactory().resolve(TenantAIConfig.from_tenant(tenant), platform_fallback=platform_fallback) is not None
-    )
+    return seller_ai_enabled(TenantAIConfig.from_tenant(tenant), platform_fallback=platform_fallback)
+
+
+def seller_ai_enabled(seller_ai: SellerAIConfig, *, platform_fallback: bool = True) -> bool:
+    """`tenant_ai_enabled` for a caller that already holds the resolved `SellerAIConfig`.
+
+    `TenantContext.ai_config` is that answer, resolved once per request, so the request
+    path asks this rather than going back to the row.
+    """
+    return AIServiceFactory().resolve(seller_ai, platform_fallback=platform_fallback) is not None
 
 
 @lru_cache(maxsize=1)

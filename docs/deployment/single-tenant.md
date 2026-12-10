@@ -83,14 +83,15 @@ Each release publishes a full version tag plus rolling major and major.minor tag
 | Variable | Required | Description |
 |----------|----------|-------------|
 | `DATABASE_URL` | Yes | PostgreSQL connection string |
+| `ENCRYPTION_KEY` | Yes | Fernet key that encrypts stored secrets, such as a tenant's SSO client secret; the image's entrypoint refuses to start without it |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | For sign-in | The deployment's own OAuth client. `OAUTH_DISCOVERY_URL`, `OAUTH_CLIENT_ID`, and `OAUTH_CLIENT_SECRET` configure any OIDC provider instead |
 | `SUPER_ADMIN_EMAILS` | For sign-in | Comma-separated super admin addresses. `SUPER_ADMIN_DOMAINS` names whole email domains instead |
-| `ENCRYPTION_KEY` | Yes | Fernet key that encrypts stored secrets, such as a tenant's SSO client secret |
 | `FLASK_SECRET_KEY` | Yes | Long random value that signs session cookies |
-| `CREATE_DEMO_TENANT` | No | Set to `true` for initial setup with demo data |
 | `GEMINI_API_KEY` | No | For AI-powered creative review |
 
-The first sign-in uses the deployment's own OAuth client and a super admin address. After it, each tenant configures its own SSO on the **Users & Access** page.
+[Deployment OAuth](environment-variables.md#deployment-oauth) explains what the sign-in
+variables are for. No variable creates a tenant; see
+[About `CREATE_DEMO_TENANT`](../quickstart.md#about-create_demo_tenant).
 
 For a complete list including GAM integration and all optional settings, see the **[environment variables reference](environment-variables.md)**.
 
@@ -104,10 +105,10 @@ cd salesagent
 cp .env.template .env
 # Edit .env with your configuration
 docker compose up -d
-
-# Verify
-curl http://localhost:8000/health
 ```
+
+Wait for `adcp-server` to report `(healthy)` before the first request; see
+[quickstart step 4](../quickstart.md#4-start-the-stack).
 
 ## Services and ports
 
@@ -182,18 +183,25 @@ or add the missing `media_packages` row for a package the buy does hold.
 
 ## First-time setup
 
-On first startup, the system creates an empty default tenant with **Setup Mode** enabled,
-which lets you complete an OIDC login for it before its SSO is switched on.
+Starting the server applies migrations and nothing else: it creates no tenant, credential or
+sample data. A fresh deployment serves nobody until you create its first tenant, once:
 
-Sign in with the deployment's own OAuth — set `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`
-(or the generic `OAUTH_*` variables) and put your address in `SUPER_ADMIN_EMAILS`.
+```bash
+docker compose exec adcp-server python -m scripts.setup.setup_tenant "Acme"   --tenant-id acme --virtual-host sales.acme.com --adapter mock
+```
 
-On the Docker Compose stack, register both of the following redirect URIs with that OAuth
-client before you sign in. [Deployment OAuth](environment-variables.md#deployment-oauth)
-explains why it needs both.
+The command prints a principal token for the tenant's first advertiser. It is shown once; store
+it. Running it again for a tenant id, subdomain or virtual host that already exists refuses and
+changes nothing. A super admin can also create tenants in the Admin UI.
 
-- `http://localhost:8000/admin/auth/google/callback`
-- `http://localhost:8000/auth/google/callback`
+New tenants start in **Setup Mode**, which lets you complete an OIDC login for them before their
+SSO is switched on. Sign in with the deployment's own OAuth — set `GOOGLE_CLIENT_ID` /
+`GOOGLE_CLIENT_SECRET` (or the generic `OAUTH_*` variables) and put your address in
+`SUPER_ADMIN_EMAILS`. There is no password login and no web route that creates the first admin.
+
+On the Docker Compose stack, register the two redirect URIs in
+[quickstart step 2](../quickstart.md#2-create-a-google-oauth-client) with that OAuth client
+before you sign in.
 
 **To complete setup:**
 
@@ -212,14 +220,20 @@ The [SSO setup guide](../user-guide/sso-setup.md) has provider-specific instruct
 
 ### Local testing with demo data
 
-For local development without a real ad server:
+For local development without a real ad server, the [quickstart](../quickstart.md) runs the
+stack with the `demo` profile:
 
 ```bash
-# Add to .env for local testing only - NOT for production
-CREATE_DEMO_TENANT=true
+docker compose --profile demo up
+docker compose logs demo-setup     # shows the demo tenant's token, once
 ```
 
-This creates a "Demo Sales Agent" tenant with a mock adapter, sample currencies, and test data for exploring features.
+The `demo` profile runs `scripts/setup/demo_tenant.py` once. On an empty database it creates a
+"Demo Sales Agent" tenant (id `demo`, served at `localhost:8000`) with the Mock adapter, which
+simulates an ad server, USD/EUR/GBP, one publisher and two sample products, and prints a freshly
+minted principal token. Once the database holds any tenant it creates nothing. Call it with the
+script in [quickstart step 7](../quickstart.md#7-connect-an-ai-agent), or send
+`x-adcp-tenant: demo` with the token from any other host. Do not use the profile in production.
 
 ## Custom domain configuration
 
