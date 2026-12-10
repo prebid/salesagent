@@ -18,6 +18,7 @@ from googleads import ad_manager
 
 from src.core.exceptions import AdCPConfigurationError
 
+from .error_handler import quota_retrying_client
 from .logging import logger
 
 
@@ -78,8 +79,10 @@ class GAMHealthChecker:
             auth_manager = GAMAuthManager(self.config)
             oauth2_client = auth_manager.get_credentials()
 
-            self.client = ad_manager.AdManagerClient(
-                oauth2_client, "AdCP Health Check", network_code=self.config.get("network_code")
+            self.client = quota_retrying_client(
+                ad_manager.AdManagerClient(
+                    oauth2_client, "AdCP Health Check", network_code=self.config.get("network_code")
+                )
             )
             return True
 

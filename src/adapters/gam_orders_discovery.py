@@ -16,7 +16,7 @@ from typing import Any
 from googleads import ad_manager
 from zeep.helpers import serialize_object
 
-from src.adapters.gam.utils.error_handler import with_retry
+from src.adapters.gam.utils.error_handler import quota_retrying_client, with_retry
 from src.adapters.gam.utils.logging import GAMOperation, log_gam_operation, logger
 
 
@@ -500,7 +500,8 @@ class GAMOrdersDiscovery:
             gam_client: Initialized GAM client
             tenant_id: Tenant ID for this discovery
         """
-        self.client = gam_client
+        # Its calls retry quota refusals: ``with_retry`` on the discover methods does not.
+        self.client = quota_retrying_client(gam_client)
         self.tenant_id = tenant_id
         self.orders: dict[str, Order] = {}
         self.line_items: dict[str, LineItem] = {}
