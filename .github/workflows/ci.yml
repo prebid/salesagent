@@ -180,25 +180,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/_setup-env
-      # The storyboard structural guards resolve the pinned AdCP tree via
-      # storyboard_spec.adcp_home(), which prefers this extracted release
-      # bundle. Without it they skip, which silently disabled 23 guards in every
-      # unit run — they all pass once a tree is actually resolvable.
-      - uses: ./.github/actions/_adcp-bundle
-      - uses: ./.github/actions/_pytest
+      - uses: ./.github/actions/_unit-suite
         with:
-          paths: tests/unit/ tests/harness/
           with_coverage: "true"
-          # Run the unit suite the way the runner does. Without these three
-          # flags this job cannot observe the failure it is meant to gate:
-          # `--json-report` is the discriminator (pytest-json-report attaches
-          # log-record dicts that execnet's exact-type dispatch refuses), `-n`
-          # is what puts a wire between the test and the report at all, and
-          # `--dist loadgroup` is what makes the `xdist_group` marker on the
-          # nested-pytest modules mean anything. Serially, all three are inert
-          # and a green run here says nothing about the parallel one.
-          # The JSON file is not consumed; producing it is the point.
-          extra_args: -n auto --dist loadgroup --json-report --json-report-file=unit-ci.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unit-coverage
@@ -236,13 +220,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/_setup-env
-      - uses: ./.github/actions/_adcp-bundle
-      - uses: ./.github/actions/_pytest
+      - uses: ./.github/actions/_unit-suite
         with:
-          paths: tests/unit/ tests/harness/
           with_coverage: "false"
-          # The same flags as the Linux leg; see the comment there.
-          extra_args: -n auto --dist loadgroup --json-report --json-report-file=unit-ci.json
 
   integration-tests:
     name: Integration (${{ matrix.group }})
