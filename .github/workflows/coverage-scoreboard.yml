@@ -149,7 +149,7 @@ jobs:
           set -euo pipefail
           log=$(uv run python scripts/audit/prune_closed_issues.py --repo .)
           echo "$log"
-          printf '### Closed issues left out of the storyboard roadmap\n\n```\n%s\n```\n' "$log" >> "$GITHUB_STEP_SUMMARY"
+          printf '### Closed issues left out of the storyboard roadmap\n\n~~~\n%s\n~~~\n' "$log" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Generate the scoreboard
         env:
