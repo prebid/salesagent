@@ -235,6 +235,14 @@ def priced_product(
     return product, [PricingOptionFactory(product=product, **terms) for terms in pricing_options]
 
 
+def booked_product(tenant: Any, product_id: str) -> Product:
+    """The stored product *product_id* of *tenant*, which a factory buy booking it has stored."""
+    session = ProductFactory._meta.sqlalchemy_session
+    product = session.get(Product, (tenant.tenant_id, product_id))
+    assert product is not None, f"tenant {tenant.tenant_id!r} holds no product {product_id!r}"
+    return product
+
+
 #: The id a default-shaped pricing option carries, read off the factory rather than
 #: restated. ``PackageRequestFactory`` names it, so a fixture package and the option row
 #: it selects cannot drift apart.

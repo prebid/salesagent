@@ -216,7 +216,9 @@ def given_buyer_has_another_active_buy(ctx: dict) -> None:
     """
     from tests.factories import MediaBuyFactory
 
-    MediaBuyFactory(tenant=ctx["tenant"], principal=ctx["principal"], status="active")
+    # Never read through an adapter, so it books no product of its own: the factory's default
+    # product id is the scenario's, which the scenario prices itself.
+    MediaBuyFactory(tenant=ctx["tenant"], principal=ctx["principal"], status="active", booked_products=False)
 
 
 def _line_item_for(ctx: dict, product_id: str) -> Any:

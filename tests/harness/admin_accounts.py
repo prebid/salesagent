@@ -677,16 +677,19 @@ class AdminAccountEnv:
         Draft, so the page asks no ad server for delivery.
         """
         from tests.factories import MediaBuyFactory, MediaPackageFactory, PrincipalFactory
+        from tests.factories.media_buy import persisted_request_packages
 
         with self._seeding() as (_, tenant):
             buy = MediaBuyFactory(
                 tenant=tenant, principal=PrincipalFactory(tenant=tenant), media_buy_id=media_buy_id, status="draft"
             )
+            # The product the buy booked, which create stores on every package.
+            [booked] = persisted_request_packages(buy.raw_request["packages"])
             MediaPackageFactory(
                 media_buy=buy,
                 package_id=package_id,
                 budget=budget,
-                package_config={"package_id": package_id, "budget": created_budget},
+                package_config={"package_id": package_id, "product_id": booked["product_id"], "budget": created_budget},
             )
 
     def get_media_buy_page(self, media_buy_id: str) -> AdminResponse:

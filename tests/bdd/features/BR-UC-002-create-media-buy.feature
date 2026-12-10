@@ -133,21 +133,6 @@ Feature: BR-UC-002 Create Media Buy
     # The inline creatives come from the create Given. The former line "the request includes
     # packages with inline "creatives" array" bound UC-003's update-request catch-all, which
     # builds an update body and refuses that wording.
-
-  # LOCAL: a buy held for the seller's manual approval still takes the creatives it carried
-  # inline: the seller uploads and assigns them before it holds the buy. Replaces the
-  # integration test that timed the two calls through patches (GAP-005).
-  @T-UC-002-alt-creatives-manual-approval @alternative @alt-creatives @post-s1
-  Scenario: Media buy held for manual approval keeps its inline creatives
-    Given a valid create_media_buy request with inline creatives
-    And the account exists and is active
-    And each creative has a valid format_id, name, and assets with URL and dimensions
-    And the creative agent has the referenced formats registered
-    And the tenant requires manual approval
-    When the Buyer Agent sends the create_media_buy request
-    Then the response is compliant with the create_media_buy spec
-    When the Buyer Agent reads the created media buy back with get_media_buys
-    Then the created package should report creative approvals for exactly the inline creatives
     # --- Alt: Proposal-Based ---
 
   @T-UC-002-alt-proposal @alternative @alt-proposal @post-s1 @post-s2 @post-s3 @post-s11

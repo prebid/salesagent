@@ -720,6 +720,9 @@ class GamSellerMixin:
                 ],
                 "account": {"account_id": DEFAULT_TEST_ACCOUNT_ID},
             },
+            # *product* is the seller's own; a product *package_products* names may be one the
+            # seller has removed, which the factory must not store again.
+            booked_products=False,
             **buy,
         )
 

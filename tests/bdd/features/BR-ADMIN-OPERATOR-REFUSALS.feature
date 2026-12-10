@@ -65,7 +65,6 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | field        | value                               |
       | name         | Refused Host Seller                 |
       | subdomain    | refused_host_seller                 |
-      | ad_server    | mock                                |
       | virtual_host | https://refused-host.example/agent  |
     Then the page returns status 400
     And the JSON response has "success" as false
@@ -777,7 +776,6 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | field             | value                               |
       | name              | Refused Egress Seller               |
       | subdomain         | refused_egress_seller               |
-      | ad_server         | mock                                |
       | virtual_host      | refused-egress.example.com          |
       | creator_email     | operator@refused-egress.example.com |
       | slack_webhook_url | https://169.254.169.254/hook        |
