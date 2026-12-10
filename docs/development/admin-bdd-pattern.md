@@ -28,9 +28,11 @@ raises loudly instead of dispatching somewhere wrong.
 tests/bdd/
 ├── features/
 │   ├── BR-ADMIN-ACCOUNTS.feature                      # account pages
+│   ├── BR-ADMIN-FORM-PAGES.feature                    # a form page submits on POST alone (#2293)
 │   ├── BR-ADMIN-INVENTORY-PROFILES.feature            # inventory-profile modal
 │   ├── BR-ADMIN-INVENTORY-PROFILE-publishers.feature  # inventory-profile and product forms
 │   ├── BR-ADMIN-OPERATOR-REFUSALS.feature             # expected refusals
+│   ├── BR-ADMIN-REPORTING-LINKS.feature               # links to reporting and campaign pages (#2293)
 │   ├── BR-ADMIN-TENANT-SCOPING.feature                # tenant-scoped route authorization (#2203, #2204)
 │   ├── BR-ADMIN-UNEXPECTED-ERRORS.feature             # unexpected failures
 │   └── local-publisher-authorization.feature          # publisher pages
@@ -38,13 +40,15 @@ tests/bdd/
 │   ├── admin_accounts.py                # account steps and the shared admin page steps
 │   ├── admin_inventory_profiles.py      # inventory-profile and product form steps
 │   ├── admin_operator_refusals.py       # expected-refusal steps
-│   ├── admin_tenant_scoping.py          # tenant-scoping steps
+│   ├── admin_tenant_scoping.py          # tenant-scoping, form-page and reporting-link steps
 │   ├── admin_unexpected_errors.py       # unexpected-failure steps
 │   └── publisher_authorization.py       # publisher steps
 ├── test_admin_accounts.py               # scenarios() bindings, one module per feature
+├── test_admin_form_pages.py
 ├── test_admin_inventory_profiles.py
 ├── test_admin_inventory_profile_publishers.py
 ├── test_admin_operator_refusals.py
+├── test_admin_reporting_links.py
 ├── test_admin_tenant_scoping.py
 ├── test_admin_unexpected_errors.py
 ├── test_local_publisher_authorization.py
@@ -62,15 +66,18 @@ tests/helpers/
 ```
 
 `BR-ADMIN-TENANT-SCOPING` is claimed by a predicate `ENV_ROUTES` row ahead of the
-`ADMIN` bucket (`tag="admin-tenant-scoping"`) because it needs its own harness. Like
+`ADMIN` bucket (`tag="admin-tenant-scoping"`) because it needs its own harness.
+`BR-ADMIN-FORM-PAGES` (`T-ADMIN-FORM-`) and `BR-ADMIN-REPORTING-LINKS`
+(`T-ADMIN-REPORTLINK-`) drive routes of the same target tenant, so a row each claims them
+for that harness, and their steps are in `admin_tenant_scoping.py`. Like
 `BR-ADMIN-ACCOUNTS`, it runs on both admin transports: both rows build their env through
 `_admin_env_builder`, which returns the in-process env for `admin_integration` and the
 live-stack env at `e2e_config.base_url` for `e2e_admin`.
 `tests/unit/test_bdd_admin_transport_parametrization.py` takes each row's builder from
 `ENV_ROUTES` and checks it on both transports. The env enters `no_configured_super_admins()`
 (`tests/helpers/admin_session.py`) for the scenario, so the member it logs in as is never an
-ambient super admin; T-ADMIN-SCOPE-014 states one explicitly, with the two session keys
-`is_super_admin()` caches. The caller's active row in the target tenant holds the `manager`
+ambient super admin; T-ADMIN-SCOPE-014 states one explicitly, with the super-admin session
+`admin_session_payload` builds. The caller's active row in the target tenant holds the `manager`
 role, the least role that may send a write, unless the scenario names another.
 T-ADMIN-SCOPE-011 and T-ADMIN-SCOPE-012 name one, because the OIDC test route asks for
 `admin`. The three rows the membership lookup must not match (the target tenant's other

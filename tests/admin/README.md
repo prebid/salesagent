@@ -18,7 +18,7 @@ The Admin UI has no login route for tests and no test password. A test states th
 - `authenticate_http_session(session, base_url, tenant_id)` sets a signed session cookie on a `requests.Session` for a running stack.
 - `admin_session_cookie(tenant_id)` returns the signed cookie value for any other HTTP client, such as a browser.
 
-To test a route that requires a single sign-on (SSO) login, pass `auth_method="oidc"`.
+A super admin never signs in through a tenant's single sign-on (SSO). To test a route that requires an SSO login, create an active `User` row for the tenant and sign in as it with `user_session(client, user, auth_method="oidc")`.
 
 The following test creates a tenant, signs in, and requests a route. It is a shortened copy of a test in `test_format_search_unknown_tenant.py`:
 
@@ -45,7 +45,7 @@ def test_a_known_tenant_gets_its_catalog(admin_client, tenant):
     assert response.get_json() == {"agents": {}, "total_formats": 0}
 ```
 
-In a new module, use the `admin_client` fixture from [`conftest.py`](conftest.py) and import the session helpers from `tests.helpers.admin_session`. The fixture wraps `admin_test_app()` from the same helper module. That function builds the application from the settings the test process holds, so a setting that a test patched also applies to the application. Some older modules build their own application and keep a private `_auth_session` copy. Do not copy that pattern.
+In a new module, use the `admin_client` fixture from [`conftest.py`](conftest.py) and import the session helpers from `tests.helpers.admin_session`. The fixture wraps `admin_test_app()` from the same helper module. That function builds the application from the settings the test process holds, so a setting that a test patched also applies to the application. Some older modules build their own application and client. Do not copy that pattern.
 
 ## Run the tests
 

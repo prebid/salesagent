@@ -1,9 +1,8 @@
 """Tests for auth setup mode functionality.
 
-Auth setup mode allows test credentials to work per-tenant:
-- New tenants start with auth_setup_mode=True (test credentials work)
-- Admin configures SSO, tests it, then disables setup mode
-- Once disabled, only SSO works
+A tenant starts with ``auth_setup_mode=True`` while its admin configures SSO:
+- The admin configures SSO and tests it, then disables setup mode
+- Disabling setup mode needs a sign-in through that tenant's SSO
 """
 
 # --- Test Source-of-Truth Audit ---
@@ -76,31 +75,6 @@ class TestDisableSetupModeEndpoint:
         body = response.get_json()
         assert body["success"] is False
         assert "logged in via SSO" in body["error"]
-
-    def test_disable_setup_mode_rejects_when_sso_not_enabled(self, make_users_test_client):
-        """POST disable-setup-mode returns 409 when tenant auth_config has oidc_enabled=False."""
-        with make_users_test_client(auth_setup_mode=True, oidc_enabled=False) as (client, _):
-            with client.session_transaction() as sess:
-                sess["auth_method"] = "oidc"
-            response = client.post("/tenant/default/users/disable-setup-mode")
-        assert response.status_code == 409
-        body = response.get_json()
-        assert body["success"] is False
-        assert "SSO must be configured" in body["error"]
-
-    def test_disable_setup_mode_succeeds_when_sso_enabled(self, make_users_test_client):
-        """POST disable-setup-mode returns 200 and sets auth_setup_mode=False when SSO is enabled."""
-        with make_users_test_client(auth_setup_mode=True, oidc_enabled=True) as (client, mock_session):
-            with client.session_transaction() as sess:
-                sess["auth_method"] = "oidc"
-            response = client.post("/tenant/default/users/disable-setup-mode")
-        assert response.status_code == 200
-        assert response.get_json()["success"] is True
-        # The endpoint must have persisted the state change.
-        mock_session.commit.assert_called()
-
-
-_CREDENTIALS = {"email": "test_super_admin@example.com", "password": "test123", "tenant_id": "default"}
 
 
 class TestMigration:

@@ -10,7 +10,7 @@ nothing else, so they live here once. An env names its routes and reads its rows
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -20,7 +20,6 @@ from tests.helpers.admin_session import (
     admin_session_payload,
     admin_test_app,
     drop_stated_session_cookie,
-    member_session_payload,
     state_flask_session,
     state_http_session,
 )
@@ -154,19 +153,11 @@ class AdminClient:
         """The scheme and host requests are sent to, as a browser's ``Referer`` names a page."""
         return self._base_url or _IN_PROCESS_ORIGIN
 
-    def authenticate(self, tenant_id: str, *, tenant_user: str | None = None, auth_method: str | None = None) -> None:
-        """State a super-admin session for *tenant_id*, or *tenant_user*'s session.
+    def authenticate(self, tenant_id: str) -> None:
+        """State a super-admin session for *tenant_id*."""
+        self.state_session(admin_session_payload(tenant_id))
 
-        *auth_method* is how the session says its user signed in (``oidc`` for SSO).
-        """
-        payload = (
-            member_session_payload(tenant_user, tenant_id, auth_method=auth_method)
-            if tenant_user is not None
-            else admin_session_payload(tenant_id, auth_method=auth_method)
-        )
-        self.state_session(payload)
-
-    def state_session(self, payload: dict[str, Any]) -> None:
+    def state_session(self, payload: Mapping[str, object]) -> None:
         """State *payload* as the session, replacing whatever the client held, through this transport's writer."""
         if self._flask_client is not None:
             state_flask_session(self._flask_client, payload)

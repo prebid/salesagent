@@ -46,24 +46,6 @@ def adapter_failure(*_args: Any, **_kwargs: Any) -> Any:
     raise RuntimeError("ad server rejected the order")
 
 
-def login_as(client: Any, *, tenant_id: str, email: str = "test@example.com", super_admin: bool = True) -> None:
-    """Authenticate an admin test client as a user scoped to ``tenant_id``.
-
-    ``super_admin=False`` is what makes a session tell ``@require_tenant_access()``
-    apart from its absence: a super admin is allowed across tenants by design, so a
-    refusal test authenticated as one grades nothing.
-    """
-    with client.session_transaction() as sess:
-        sess["authenticated"] = True
-        sess["user"] = {"email": email, "is_super_admin": super_admin}
-        sess["email"] = email
-        sess["tenant_id"] = tenant_id
-        sess["test_user"] = email
-        sess["test_user_role"] = "super_admin" if super_admin else "tenant_admin"
-        sess["test_user_name"] = email
-        sess["test_tenant_id"] = tenant_id
-
-
 def run_approval(media_buy_id: str, tenant_id: str, *, approved_by: str = "approver@example.com") -> Any:
     """Call the single post-adapter writer the way a route does, and return its result.
 

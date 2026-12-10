@@ -19,6 +19,7 @@ from tests.factories import InventoryProfileFactory, TenantFactory
 from tests.factories.publisher import authorize_publishers
 from tests.harness.admin_client import BROWSER_PAGE_HEADERS
 from tests.helpers import concurrent_commit_in_write_window, operator_answer
+from tests.helpers.admin_session import admin_auth_session
 from tests.utils.database_helpers import create_tenant_with_timestamps
 
 app = create_app()
@@ -82,19 +83,6 @@ def _browser_post_from(path: str) -> dict[str, str]:
 _FROM_THE_ADD_PAGE = _browser_post_from(_ADD_PATH)
 
 
-def _auth_session(client, tenant_id):
-    """Set up authenticated session for test client."""
-    with client.session_transaction() as sess:
-        sess["authenticated"] = True
-        sess["user"] = {"email": "test@example.com", "is_super_admin": True}
-        sess["email"] = "test@example.com"
-        sess["tenant_id"] = tenant_id
-        sess["test_user"] = "test@example.com"
-        sess["test_user_role"] = "super_admin"
-        sess["test_user_name"] = "Test User"
-        sess["test_tenant_id"] = tenant_id
-
-
 def _create_sample_profile(tenant_id: str, name: str = "Sample Profile", profile_id: str = "sample_profile") -> int:
     """Create a sample inventory profile in the database. Returns the PK id."""
     from datetime import UTC, datetime
@@ -120,7 +108,7 @@ class TestInventoryProfileList:
 
     def test_list_returns_200(self, client, test_tenant):
         """GET /tenant/<tid>/inventory-profiles/ returns 200."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         response = client.get(f"/tenant/{test_tenant}/inventory-profiles/")
         assert response.status_code == 200
 
@@ -132,7 +120,7 @@ class TestInventoryProfileList:
         the server-rendered HTML. This test verifies the JSON API contract that
         backs the page, not the rendered markup.
         """
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         _create_sample_profile(test_tenant, name="Visible Profile", profile_id="visible_profile")
 
         response = client.get(f"/tenant/{test_tenant}/inventory-profiles/api/list")
@@ -147,7 +135,7 @@ class TestInventoryProfileCreate:
 
     def test_create_form_returns_200(self, client, test_tenant):
         """GET /tenant/<tid>/inventory-profiles/add returns 200."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         response = client.get(f"/tenant/{test_tenant}/inventory-profiles/add")
         assert response.status_code == 200
 
@@ -155,7 +143,7 @@ class TestInventoryProfileCreate:
         """POST with valid tag-based config creates a profile."""
         # The tag names the publishers of the tenant's authorized properties (#1845).
         authorize_publishers(factory_session.get(Tenant, test_tenant), "tagged-publisher.psatest.com")
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         response = client.post(
             f"/tenant/{test_tenant}/inventory-profiles/add",
             data={
@@ -187,7 +175,7 @@ class TestInventoryProfileCreate:
 
     def test_create_profile_missing_name_redirects_without_creation(self, client, test_tenant):
         """POST without a name, from the add page, goes back to it with the refusal and creates no profile."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         response = client.post(
             f"/tenant/{test_tenant}/inventory-profiles/add",
             headers=_FROM_THE_ADD_PAGE,
@@ -226,7 +214,7 @@ class TestInventoryProfileCreate:
     )
     def test_create_profile_without_declarations_redirects_without_creation(self, client, test_tenant, format_fields):
         """POST without canonical declarations, from the add page, goes back to it with the refusal."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         response = client.post(
             f"/tenant/{test_tenant}/inventory-profiles/add",
             headers=_FROM_THE_ADD_PAGE,
@@ -265,7 +253,7 @@ class TestInventoryProfileEditFormats:
         # properties; with none, the save is refused before anything is stored.
         authorize_publishers(factory_session.get(Tenant, test_tenant), "tagged-publisher.psatest.com")
         profile_pk = _create_sample_profile(test_tenant)
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         response = client.post(
             f"/tenant/{test_tenant}/inventory-profiles/{profile_pk}/edit",
             data={
@@ -297,7 +285,7 @@ class TestInventoryProfileDelete:
 
     def test_delete_profile_removes_from_db(self, client, test_tenant):
         """POST delete removes the profile from the database."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         profile_pk = _create_sample_profile(test_tenant, name="Delete Me Profile", profile_id="delete_me_profile")
 
         response = client.post(
@@ -312,7 +300,7 @@ class TestInventoryProfileDelete:
 
     def test_delete_nonexistent_profile_returns_404(self, client, test_tenant):
         """DELETE for a nonexistent profile returns 404."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         response = client.delete(
             f"/tenant/{test_tenant}/inventory-profiles/999999/delete",
             follow_redirects=False,
@@ -349,7 +337,7 @@ class TestAddInventoryProfileDuplicateId:
         # uq_inventory_profile write this test grades.
         tenant = TenantFactory(virtual_host="contested-profile.real-configured-domain.test")
         authorize_publishers(tenant, "tagged-publisher.psatest.com")
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         add_path = f"/tenant/{tenant.tenant_id}/inventory-profiles/add"
 

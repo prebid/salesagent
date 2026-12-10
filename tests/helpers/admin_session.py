@@ -8,9 +8,10 @@ writers REPLACE the session the client held:
   server signs its own (:func:`state_http_session`).
 
 What is stated is a payload: a super admin's (:func:`admin_session_payload`) or an ordinary
-member's (:func:`member_session_payload`). :func:`admin_auth_session` and
-:func:`authenticate_http_session` state the super admin's on their transport, and
-:func:`tenant_user_session` states the member's on the Flask client.
+member's (:func:`member_session_payload`, or :func:`user_session_payload` for a member who
+has a ``User`` row). :func:`admin_auth_session` and :func:`authenticate_http_session` state
+the super admin's on their transport. On the Flask client, :func:`user_session` states a
+member who has a ``User`` row, and :func:`tenant_user_session` one who has none.
 :func:`no_configured_super_admins` is the other half of stating a member: it keeps the
 deployment's own configuration from promoting that member.
 
@@ -21,17 +22,13 @@ CLAUDE.md pattern 11 one frame up, at composition; and it made a suite's verdict
 whether the flag happened to be set, which is how two template tests came to pass on the CI
 box and fail on a laptop. A test that needs an admin session now STATES one, and the
 deployment has one fewer password path.
-
-Nine older blueprint test modules still carry their own private ``_auth_session`` copy
-(pre-existing duplication debt); new modules must import from here.
 """
 
 from __future__ import annotations
 
-import os
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 from unittest import mock
 
 if TYPE_CHECKING:
@@ -39,11 +36,13 @@ if TYPE_CHECKING:
     from flask import Flask
     from flask.testing import FlaskClient
 
+    from src.core.database.models import User
+
 #: The secret the test stacks sign session cookies with. A deployment generates a random
 #: one per process (``RuntimeSettings.flask_secret_key``), which is right for a deployment
-#: and useless to a test on the other side of HTTP -- so the test stacks PIN it, in their
-#: compose files, and this reads the same value. Not a credential: it signs sessions for a
-#: throwaway stack, and a real deployment that sets it is choosing its own.
+#: and useless to a test on the other side of HTTP -- so the test stacks PIN it, as a literal
+#: in ``docker-compose.e2e.yml``, and this is the same value. Not a credential: it signs
+#: sessions for a throwaway stack, and a real deployment that sets it is choosing its own.
 TEST_FLASK_SECRET_KEY = "adcp-test-stack-session-signing-key"
 
 
@@ -52,7 +51,31 @@ TEST_FLASK_SECRET_KEY = "adcp-test-stack-session-signing-key"
 NEVER_STALE = 4102444800.0
 
 
-def cached_super_admin(email: str, *, checked_at: float | None = NEVER_STALE) -> dict[str, Any]:
+class CachedSuperAdmin(TypedDict):
+    """The keys ``is_super_admin()`` caches in the session."""
+
+    is_super_admin: bool
+    admin_email: str
+    admin_checked_at: NotRequired[float]
+
+
+class MemberSession(TypedDict):
+    """The keys a production sign-in writes for a caller."""
+
+    user: str
+    user_name: str
+    tenant_id: NotRequired[str]
+    authenticated: NotRequired[bool]
+    auth_method: NotRequired[str]
+
+
+class SuperAdminSession(MemberSession, CachedSuperAdmin):
+    """A deployment sign-in's keys, the role it records for a super admin, and the cached answer."""
+
+    role: str
+
+
+def cached_super_admin(email: str, *, checked_at: float | None = NEVER_STALE) -> CachedSuperAdmin:
     """The session keys ``is_super_admin()`` caches for *email* once it has found a super admin.
 
     ``is_super_admin()`` short-circuits on them, so recognising the caller costs no database
@@ -62,57 +85,54 @@ def cached_super_admin(email: str, *, checked_at: float | None = NEVER_STALE) ->
     older time to state a cached answer that production will ask again, or ``None`` for a
     session cached before the time was recorded.
     """
-    keys: dict[str, Any] = {"is_super_admin": True, "admin_email": email}
+    keys: CachedSuperAdmin = {"is_super_admin": True, "admin_email": email}
     if checked_at is not None:
         keys["admin_checked_at"] = checked_at
     return keys
 
 
 def admin_session_payload(
-    tenant_id: str,
+    tenant_id: str | None = None,
     *,
-    auth_method: str | None = None,
     email: str = "test@example.com",
     checked_at: float | None = NEVER_STALE,
-) -> dict[str, Any]:
+) -> SuperAdminSession:
     """The session an authenticated super admin carries. ONE definition, both transports.
 
-    *checked_at* is when the super-admin answer was cached (``cached_super_admin``).
+    It is the deployment sign-in's session (``google_callback`` in
+    ``src/admin/blueprints/auth.py`` writes ``user``, ``user_name`` and, for a super admin,
+    ``role``) plus the answer ``is_super_admin()`` caches (``cached_super_admin``), which is
+    what makes the caller a super admin. *checked_at* is when that answer was cached.
+    *tenant_id* is the tenant the session names; leave it out for a route that names none.
+
+    It takes no ``auth_method``: a session from a tenant's SSO is never a super admin
+    (``session_is_tenant_scoped``). An SSO sign-in is a member's, stated with
+    :func:`user_session` on an active ``User`` row in that tenant.
     """
-    payload: dict[str, Any] = {
-        "authenticated": True,
-        "user": {"email": email, "is_super_admin": True},
-        "email": email,
-        "tenant_id": tenant_id,
-        "test_user": email,
-        "test_user_role": "super_admin",
-        "test_user_name": "Test User",
-        "test_tenant_id": tenant_id,
+    return {
+        **member_session_payload(email, tenant_id, auth_method=None),
         "role": "super_admin",
         **cached_super_admin(email, checked_at=checked_at),
     }
-    if auth_method is not None:
-        payload["auth_method"] = auth_method
-    return payload
 
 
 def member_session_payload(
     email: str, tenant_id: str | None = None, *, auth_method: str | None = "oidc"
-) -> dict[str, Any]:
+) -> MemberSession:
     """The session a login writes for a caller who is NOT a super admin.
 
     ``user`` is a bare email, as both production logins write it: ``callback`` in
     ``src/admin/blueprints/oidc.py`` and ``google_callback`` in
-    ``src/admin/blueprints/auth.py``. No ``test_user`` key, so ``require_tenant_access``
-    takes its real branch: the caller's ``User`` row in the requested tenant is the only
-    thing that decides the outcome.
+    ``src/admin/blueprints/auth.py``. No super-admin key either, so in
+    ``require_tenant_access`` the caller's ``User`` row in the requested tenant is the
+    only thing that decides the outcome.
 
     The default is the OIDC login, which also records ``authenticated`` and
     ``auth_method``. Pass ``auth_method=None`` for a login that records neither, as the
     Google one does. *tenant_id* is the tenant the login was made against; leave it out
     for a session that names none.
     """
-    payload: dict[str, Any] = {"user": email, "user_name": email}
+    payload: MemberSession = {"user": email, "user_name": email}
     if tenant_id is not None:
         payload["tenant_id"] = tenant_id
     if auth_method is not None:
@@ -121,34 +141,33 @@ def member_session_payload(
     return payload
 
 
-def admin_session_cookie(tenant_id: str, *, auth_method: str | None = None, secret_key: str | None = None) -> str:
+def admin_session_cookie(tenant_id: str, *, secret_key: str | None = None) -> str:
     """A signed Flask session cookie for an authenticated super admin.
 
     Signed with Flask's own ``SecureCookieSessionInterface``, so the format follows Flask
     rather than a hand-rolled copy of it: if Flask changes how it serializes a session,
     this changes with it and the tests keep working.
 
-    *secret_key* defaults to ``FLASK_SECRET_KEY`` from the environment, then to
-    :data:`TEST_FLASK_SECRET_KEY` — the value the test compose stacks set.
+    *secret_key* defaults to :data:`TEST_FLASK_SECRET_KEY`, the value the test compose
+    stacks set. The environment is not read: a key in the developer's ``.env`` is the
+    developer's stack's, and the test stack does not take it either.
     """
-    return sign_session(admin_session_payload(tenant_id, auth_method=auth_method), secret_key=secret_key)
+    return sign_session(admin_session_payload(tenant_id), secret_key=secret_key)
 
 
-def sign_session(payload: dict[str, Any], *, secret_key: str | None = None) -> str:
+def sign_session(payload: Mapping[str, object], *, secret_key: str | None = None) -> str:
     """*payload* as a Flask session cookie, signed the way the test stacks' server signs its own."""
     from flask import Flask
     from flask.sessions import SecureCookieSessionInterface
 
     app = Flask(__name__)
-    app.secret_key = secret_key or os.environ.get("FLASK_SECRET_KEY") or TEST_FLASK_SECRET_KEY
+    app.secret_key = secret_key or TEST_FLASK_SECRET_KEY
     serializer = SecureCookieSessionInterface().get_signing_serializer(app)
     assert serializer is not None, "Flask refused to build a session serializer without a secret key"
-    return serializer.dumps(payload)
+    return serializer.dumps(dict(payload))
 
 
-def authenticate_http_session(
-    session: requests.Session, base_url: str, tenant_id: str, *, auth_method: str | None = None
-) -> requests.Session:
+def authenticate_http_session(session: requests.Session, base_url: str, tenant_id: str) -> requests.Session:
     """Give a ``requests.Session`` an authenticated admin cookie, for any host.
 
     The HTTP-side twin of :func:`admin_auth_session`. Returns the session, so a caller can
@@ -165,11 +184,11 @@ def authenticate_http_session(
     *base_url* is still taken, because a caller naming the session's target reads better
     than one that does not, and because a future scheme- or host-specific rule belongs here.
     """
-    state_http_session(session, admin_session_payload(tenant_id, auth_method=auth_method))
+    state_http_session(session, admin_session_payload(tenant_id))
     return session
 
 
-def state_http_session(session: requests.Session, payload: dict[str, Any]) -> None:
+def state_http_session(session: requests.Session, payload: Mapping[str, object]) -> None:
     """State *payload* as a ``requests.Session``'s admin session, replacing the one it held.
 
     Every ``session`` cookie goes first, the one the server wrote under its own domain
@@ -250,38 +269,54 @@ def admin_blueprint_app(blueprint: Any, *, url_prefix: str | None = None) -> Any
     return app
 
 
-def state_flask_session(client: FlaskClient, payload: dict[str, Any]) -> None:
+def state_flask_session(client: FlaskClient, payload: Mapping[str, object]) -> None:
     """State *payload* as a Flask test client's session, replacing the one it held.
 
     The in-process twin of :func:`state_http_session`. Cleared first: a key left over from
-    the session before (``test_user``, ``is_super_admin``) would make the caller someone the
-    payload does not say it is.
+    the session before (``is_super_admin``, ``auth_method``) would make the caller someone
+    the payload does not say it is.
     """
     with client.session_transaction() as session:
         session.clear()
         session.update(payload)
 
 
-def tenant_user_session(client: Any, email: str, *, auth_method: str | None = None) -> None:
+def tenant_user_session(
+    client: FlaskClient, email: str, *, tenant_id: str | None = None, auth_method: str | None = None
+) -> None:
     """Sign a Flask test client in as the ordinary tenant user *email*.
 
-    The member payload with no tenant (:func:`member_session_payload`): none of the
-    super-admin or test-mode keys :func:`admin_auth_session` writes, so
-    ``require_tenant_access`` looks up the user's ``User`` row and applies its role. Use
-    it to test what a tenant user may and may not do; a super admin passes every check
-    and proves nothing there. Pass ``auth_method='oidc'`` for routes that require an SSO
-    sign-in.
+    The member payload (:func:`member_session_payload`): none of the super-admin keys
+    :func:`admin_auth_session` writes, so ``require_tenant_access`` looks up the user's
+    ``User`` row and applies its role. Use it to test what a tenant user may and may not
+    do; a super admin passes every check and proves nothing there. *tenant_id* is the
+    tenant the sign-in was made at. For a caller who has a ``User`` row, state the row
+    with :func:`user_session`.
     """
-    state_flask_session(client, member_session_payload(email, auth_method=auth_method))
+    state_flask_session(client, member_session_payload(email, tenant_id, auth_method=auth_method))
 
 
-def admin_auth_session(client: FlaskClient, tenant_id: str, *, auth_method: str | None = None) -> None:
+def user_session_payload(user: User, *, auth_method: str | None = None) -> MemberSession:
+    """The session *user*'s own sign-in writes, at the tenant its ``User`` row belongs to.
+
+    The row is what ``require_tenant_access`` reads, so the session and the membership it
+    is checked against come from one object. *auth_method* ``oidc`` states a sign-in
+    through that tenant's SSO.
+    """
+    return member_session_payload(user.email, user.tenant_id, auth_method=auth_method)
+
+
+def user_session(client: FlaskClient, user: User, *, auth_method: str | None = None) -> None:
+    """Sign a Flask test client in as *user* (:func:`user_session_payload`)."""
+    state_flask_session(client, user_session_payload(user, auth_method=auth_method))
+
+
+def admin_auth_session(client: FlaskClient, tenant_id: str | None = None, *, email: str = "test@example.com") -> None:
     """State a super-admin session on a Flask test client.
 
-    Pass ``auth_method='oidc'`` to exercise routes that gate on SSO login
-    (e.g. ``disable-setup-mode``). For a user of the tenant, use :func:`tenant_user_session`.
+    For a user of the tenant, use :func:`user_session` or :func:`tenant_user_session`.
     """
-    state_flask_session(client, admin_session_payload(tenant_id, auth_method=auth_method))
+    state_flask_session(client, admin_session_payload(tenant_id, email=email))
 
 
 @contextmanager
