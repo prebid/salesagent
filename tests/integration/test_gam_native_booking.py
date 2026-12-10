@@ -161,6 +161,36 @@ def test_native_activation_reconciles_pending_forecast_before_replaying_the_orde
         assert action.call_count == (1 if applied_before_fault else 2)
 
 
+def test_approval_survives_a_rate_limited_confirmation_without_repeating_the_action(integration_db):
+    from src.core.adapter_types import Activate
+    from tests.helpers.gam_client import gam_fault
+
+    with NativeGamEnv() as env:
+        env.arrange()
+        placed = env.adapter.execute(env.adapter.plan(env.display_buy()))
+        service = env.client.GetService("OrderService")
+        read = service.getOrdersByStatement.side_effect
+        refused_confirmation = False
+
+        def read_order(statement):
+            nonlocal refused_confirmation
+            if service.performOrderAction.called and not refused_confirmation:
+                refused_confirmation = True
+                raise gam_fault("QuotaError.EXCEEDED_QUOTA")
+            return read(statement)
+
+        service.getOrdersByStatement.side_effect = read_order
+        plan = env.adapter.plan_update(placed, (Activate(),))
+        assert not isinstance(plan, PlanRefusal), plan
+        assert env.adapter.execute_update(plan) == placed
+        assert refused_confirmation
+        [order] = env.client.created_objects[("OrderService", "createOrders")]
+        assert order["status"] == "APPROVED"
+        assert [call.args[0]["xsi_type"] for call in service.performOrderAction.call_args_list] == [
+            "ApproveAndOverbookOrders"
+        ]
+
+
 @pytest.mark.parametrize("applied", [False, True], ids=["pending-forecast", "applied-in-flight"])
 def test_seller_cancellation_joins_gam_activation_before_compensation(integration_db, applied):
     import asyncio

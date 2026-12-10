@@ -278,6 +278,19 @@ def _request_approval(manager: GAMClientManager, placed: Placement) -> Exception
     return None
 
 
+def _approval_status(manager: GAMClientManager, placed: Placement) -> str:
+    """Confirm the approval GAM just processed, retrying only the read on a quota refusal."""
+    try:
+        order = _order(manager, placed)
+    except GAM_CALL_ERRORS as fault:
+        if not isinstance(map_gam_exception(fault), AdCPRateLimitError):
+            raise
+        if vendor_stop_signal().wait(1):
+            raise VendorOperationCancelled() from fault
+        order = _order(manager, placed)
+    return str(safe_get(order, "status"))
+
+
 def _activate(manager: GAMClientManager, placed: Placement, undo: ExitStack) -> None:
     previous = str(safe_get(_order(manager, placed), "status"))
     serving = {"APPROVED", "PAUSED"}
@@ -289,7 +302,7 @@ def _activate(manager: GAMClientManager, placed: Placement, undo: ExitStack) -> 
         if stop.is_set():
             raise VendorOperationCancelled()
         fault = _request_approval(manager, placed)
-        observed = safe_get(_order(manager, placed), "status")
+        observed = _approval_status(manager, placed)
         if observed in serving:
             return
         if fault is None or observed != previous or remaining_attempts == 0:
