@@ -85,6 +85,7 @@ def update_default_creative_agent(tenant_id):
     return redirect(url_for("creative_agents.list_creative_agents", tenant_id=tenant_id))
 
 
+# FIXME(#2589): log_admin_action writes the audit row when this form opens, on GET.
 @creative_agents_bp.route("/add", methods=["GET", "POST"])
 @log_admin_action("add_creative_agent")
 @require_tenant_access()
@@ -150,6 +151,7 @@ def add_creative_agent(tenant_id):
         return redirect(url_for("creative_agents.list_creative_agents", tenant_id=tenant_id))
 
 
+# FIXME(#2589): log_admin_action writes the audit row when this form opens, on GET.
 @creative_agents_bp.route("/<int:agent_id>/edit", methods=["GET", "POST"])
 @log_admin_action("edit_creative_agent")
 @require_tenant_access()

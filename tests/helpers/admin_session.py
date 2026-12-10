@@ -232,6 +232,22 @@ def admin_test_app() -> Flask:
     return app
 
 
+def scratch_route_app(*rules: tuple[Any, ...]) -> Flask:
+    """A bare Flask app serving *rules*, each ``(path, endpoint, view)`` or ``(path, endpoint, view, methods)``.
+
+    For a test of something that reads a ``url_map`` (``scripts.admin_routes.iter_admin_routes``)
+    and needs a few rules of its own, not the admin app's. ``static_folder=None`` because Flask
+    otherwise adds its own ``static`` rule, which has no access decorator and no ``<tenant_id>``:
+    a test that asserts the exact set of rules a reader reports would have to account for it.
+    """
+    from flask import Flask
+
+    app = Flask(__name__, static_folder=None)
+    for path, endpoint, view, *methods in rules:
+        app.add_url_rule(path, endpoint, view, methods=methods[0] if methods else None)
+    return app
+
+
 def admin_blueprint_app(blueprint: Any, *, url_prefix: str | None = None) -> Any:
     """A Flask app serving *blueprint* alone, with the admin error handler ``create_app`` installs.
 

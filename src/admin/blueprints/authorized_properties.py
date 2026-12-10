@@ -57,6 +57,7 @@ def list_authorized_properties(tenant_id: str) -> str | Response:
         )
 
 
+# FIXME(#2746): this GET creates the all_inventory tag when it is missing.
 @authorized_properties_bp.route("/<tenant_id>/property-tags")
 @require_tenant_access()
 def list_property_tags(tenant_id: str) -> str | Response:
