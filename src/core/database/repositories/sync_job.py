@@ -82,13 +82,13 @@ class SyncJobRepository(Repository):
             job.status = "running"
         return job
 
-    def mark_completed(self, sync_id: str, summary: dict[str, Any]) -> SyncJob | None:
+    def mark_completed(self, sync_id: str, summary: dict[str, Any] | None) -> SyncJob | None:
         """Mark the job *sync_id* completed now, with *summary*; ``None`` if there is none."""
         job = self.get(sync_id)
         if job is not None:
             job.status = "completed"
             job.completed_at = datetime.now(UTC)
-            job.summary = json.dumps(summary)
+            job.summary = json.dumps(summary) if summary is not None else None
         return job
 
     def record_failure(self, sync_id: str, operator_message: str) -> SyncJob | None:
