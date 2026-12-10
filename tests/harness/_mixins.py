@@ -22,6 +22,7 @@ from uuid import uuid4
 import httpx
 
 from src.adapters.mock_ad_server import simulate_breakdowns
+from src.adapters.mock_operations import report
 from src.core.config import get_settings
 from src.core.schemas import (
     AdapterGetMediaBuyDeliveryResponse,
@@ -409,6 +410,9 @@ def _seed_media_buy_for_delivery(env: Any, media_buy_id: str) -> Any:
     elif media_buy.status not in _DELIVERABLE_STATUSES:
         media_buy.status = "active"
     set_adapter_test_behavior(env, env._tenant_id, manual_approval_required=False)
+    from tests.helpers.placement_reporting import seed_reporting_placement
+
+    seed_reporting_placement(session, media_buy)
     env._commit_factory_data()
     return media_buy
 
@@ -773,32 +777,6 @@ def _persist_simulation_config(env: Any, resp: AdapterGetMediaBuyDeliveryRespons
     return row
 
 
-def make_adapter_update_side_effect() -> Any:
-    """Return a side_effect for a mocked ``adapter.update_media_buy``.
-
-    Produces the adapter contract, ``AdapterUpdateResult``, echoing the
-    media_buy_id from the call and claiming no affected packages, which mirrors
-    what the mock adapter's own ``update_media_buy`` returns. Used by
-    MediaBuyDualEnv to wire the update-path adapter mock.
-
-    It passes no ``implementation_date``, and ``AdapterUpdateResult``'s
-    ``extra="forbid"`` is what makes that a check rather than a convention. The
-    field is not an adapter's to report: ``media_buy_update`` mints it itself
-    from ``_applied_instant()`` on the branch that applied the change. An
-    adapter kept passing it after the carrier split precisely because nothing
-    refused it, which is the case the carrier's own docstring cites.
-    """
-    from src.adapters.base import AdapterUpdateResult
-
-    def _update_response(*args: Any, **kwargs: Any) -> AdapterUpdateResult:
-        # The tool calls adapter.update_media_buy with every argument by
-        # keyword, so media_buy_id arrives in kwargs.
-        media_buy_id = kwargs.get("media_buy_id") or (args[0] if args else "")
-        return AdapterUpdateResult(media_buy_id=media_buy_id, affected_packages=[])
-
-    return _update_response
-
-
 class DeliveryPollMixin:
     """Shared fluent API for delivery poll testing.
 
@@ -810,16 +788,15 @@ class DeliveryPollMixin:
     def _configure_adapter_mock(self) -> None:
         """Wire adapter mock with side_effect lookup. Call from _configure_mocks."""
         mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.side_effect = self._adapter_lookup
+        mock_adapter.report.side_effect = lambda placed, period: report(placed, period, self._adapter_lookup)
         self.mock["adapter"].return_value = mock_adapter  # type: ignore[attr-defined]
 
-    def _adapter_lookup(self, *args: Any, **kwargs: Any) -> AdapterGetMediaBuyDeliveryResponse:
+    def _adapter_lookup(self, mb_id: str) -> AdapterGetMediaBuyDeliveryResponse:
         """Look up configured adapter response by media_buy_id.
 
         Raises KeyError for unregistered IDs when other IDs are registered,
         preventing tests from silently succeeding with wrong data.
         """
-        mb_id = kwargs.get("media_buy_id") or (args[0] if args else None)
         if mb_id and mb_id in self._adapter_responses:
             return self._adapter_responses[mb_id]
         if self._adapter_responses:
@@ -961,7 +938,7 @@ class DeliveryPollMixin:
     )
     def set_adapter_error(self, exception: Exception) -> None:
         """Make the adapter raise the given exception on get_media_buy_delivery."""
-        self.mock["adapter"].return_value.get_media_buy_delivery.side_effect = exception  # type: ignore[attr-defined]
+        self.mock["adapter"].return_value.report.side_effect = exception  # type: ignore[attr-defined]
 
     @staticmethod
     def _make_default_adapter_response() -> AdapterGetMediaBuyDeliveryResponse:

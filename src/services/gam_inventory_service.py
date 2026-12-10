@@ -843,6 +843,9 @@ class GAMInventoryService:
             if placement_ids:
                 product.implementation_config["targeted_placement_ids"] = placement_ids
 
+            from src.core.database.repositories.product import ProductRepository
+
+            ProductRepository(self.db, tenant_id).sync_product_config(product)
             self.db.commit()
             return True
 

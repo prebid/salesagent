@@ -191,12 +191,7 @@ def harness_create_request_kwargs(ctx: dict) -> dict[str, Any]:
 
 
 def _sync_adapter_approval_to_db(ctx: dict, *, manual_approval_required: bool) -> None:
-    """Write adapter approval config to DB so Docker-hosted adapter picks it up.
-
-    In-process transports use the mock attribute directly. E2E transports need
-    the config written to the shared database. This is a no-op when no tenant
-    exists yet (the harness will set up defaults).
-    """
+    """Persist seller review on the configured connection for every transport."""
     tenant = ctx.get("tenant")
     if tenant is None:
         return
@@ -248,13 +243,11 @@ def _sync_adapter_error_to_db(
     error_message: str | None = None,
     error_details: dict | None = None,
 ) -> None:
-    """Write adapter error injection config to DB so Docker adapter raises errors."""
-    tenant = ctx.get("tenant")
-    if tenant is None:
-        return
-    env = ctx["env"]
+    """Run the registered adapter with the stored fault on the connection the request selects."""
     from tests.factories.core import set_adapter_test_behavior
 
+    env = ctx["env"]
+    env.sell_through_tenant_adapter()
     kwargs: dict = {
         "fail_on_create": fail_on_create,
         "fail_on_update": fail_on_update,
@@ -263,32 +256,15 @@ def _sync_adapter_error_to_db(
     }
     if error_details is not None:
         kwargs["error_details"] = error_details
-    set_adapter_test_behavior(env, tenant.tenant_id, **kwargs)
+    set_adapter_test_behavior(env, env.tenant_id, **kwargs)
 
 
-def set_update_adapter_outcome(ctx: dict, error: Exception | None) -> None:
-    """Make the adapter the UPDATE path calls succeed (``error`` None) or raise ``error``.
-
-    In process that adapter is ``env.mock['update_adapter']`` (MediaBuyDualEnv); the
-    create-module ``env.mock['adapter']`` is never asked during an update, so a Given
-    that configured only that one changed nothing the update could observe. Success
-    restores the harness's own adapter contract rather than clearing the side effect,
-    which would leave a bare MagicMock as the adapter's answer. The DB knob carries the
-    same outcome to the live server's mock adapter on e2e_rest, which raises its
-    default transient class (SERVICE_UNAVAILABLE) — the class given here in process.
-    """
-    from tests.harness._mixins import make_adapter_update_side_effect
+def set_update_adapter_outcome(ctx: dict, *, refused: bool) -> None:
+    """Configure the registered Mock ad server on the connection the seller reads."""
+    from tests.factories.core import set_adapter_test_behavior
 
     env = ctx["env"]
-    if "update_adapter" in env.mock:
-        env.mock["update_adapter"].return_value.update_media_buy.side_effect = (
-            make_adapter_update_side_effect() if error is None else error
-        )
-    _sync_adapter_error_to_db(
-        ctx,
-        fail_on_update=error is not None,
-        error_message=None if error is None else "Ad server returned error during update",
-    )
+    set_adapter_test_behavior(env, env.tenant_id, fail_on_update=refused)
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -302,22 +278,14 @@ _REAL_ADAPTER_APPROVAL_OPERATIONS = frozenset({"create_media_buy", "update_media
 
 
 def _configure_adapter_manual_approval(env: Any, *, required: bool, operations: frozenset[str] | None = None) -> None:
-    """Set manual-approval config on EVERY adapter mock the env exposes.
+    """Set seller approval policy for the selected test connection."""
+    from tests.factories.core import set_adapter_test_behavior
 
-    ``env.adapter_mocks()`` lists them: the create module's on MediaBuyCreateEnv, and the
-    update module's as well on MediaBuyDualEnv. The production create/update manual-approval
-    gate reads ``manual_approval_required`` + ``'<op>' in manual_approval_operations``
-    from its OWN module's adapter, so each must be configured.
-
-    ``operations`` defaults to the two media-buy operations when ``required`` and to none
-    otherwise. A Given that wants the adapter to act as a real one with its flag off passes
-    :data:`_REAL_ADAPTER_APPROVAL_OPERATIONS`.
-    """
     if operations is None:
         operations = frozenset({"create_media_buy", "update_media_buy"}) if required else frozenset()
-    for adapter_mock in env.adapter_mocks():
-        adapter_mock.manual_approval_required = required
-        adapter_mock.manual_approval_operations = set(operations)
+    set_adapter_test_behavior(
+        env, env.tenant_id, manual_approval_required=required, manual_approval_operations=sorted(operations)
+    )
 
 
 @given("tenant human_review_required is false")
@@ -354,7 +322,6 @@ def given_tenant_review_only(ctx: dict) -> None:
     )
     _set_tenant_human_review(ctx, required=True)
     _configure_adapter_manual_approval(ctx["env"], required=False, operations=_REAL_ADAPTER_APPROVAL_OPERATIONS)
-    _sync_adapter_approval_to_db(ctx, manual_approval_required=False)
 
 
 @given("the tenant is configured for manual approval")
@@ -367,13 +334,7 @@ def given_tenant_manual_approval(ctx: dict) -> None:
         "No tenant in ctx — step claims 'tenant is configured for manual approval' but no tenant exists to configure"
     )
     _set_tenant_human_review(ctx, required=True)
-    # Production code checks: manual_approval_required AND
-    # "<op>" in adapter.manual_approval_operations. The mock adapter defaults to
-    # manual_approval_operations=[], so configure every adapter mock (create +
-    # update) for manual approval — the update submitted path reads update_adapter.
     _configure_adapter_manual_approval(ctx["env"], required=True)
-    # Also write to DB so Docker-hosted adapter reads the correct config
-    _sync_adapter_approval_to_db(ctx, manual_approval_required=True)
 
 
 @given("adapter manual_approval_required is false")
@@ -385,8 +346,6 @@ def given_adapter_no_manual_approval(ctx: dict) -> None:
     """
     env = ctx["env"]
     _configure_adapter_manual_approval(env, required=False)
-    # Also write to DB so Docker-hosted adapter reads the correct config
-    _sync_adapter_approval_to_db(ctx, manual_approval_required=False)
 
 
 @given("adapter manual_approval_required is true")
@@ -398,8 +357,6 @@ def given_adapter_manual_approval(ctx: dict) -> None:
     """
     env = ctx["env"]
     _configure_adapter_manual_approval(env, required=True)
-    # Also write to DB so Docker-hosted adapter reads the correct config
-    _sync_adapter_approval_to_db(ctx, manual_approval_required=True)
 
 
 @given(parsers.parse("the approval scenario is {partition}"))
@@ -1289,7 +1246,9 @@ def _set_packages(ctx: dict, selections: list[tuple[str, str]]) -> None:
     packages = []
     for product_id, currency in selections:
         if product_id not in products:
-            products[product_id] = ProductFactory(tenant=ctx["tenant"], product_id=product_id)
+            products[product_id], options[(product_id, currency)] = env.setup_product_chain(
+                ctx["tenant"], product_id=product_id, currency=currency, pricing_options=[{"rate": 5.00}]
+            )
         if (product_id, currency) not in options:
             options[(product_id, currency)] = PricingOptionFactory(
                 product=products[product_id], pricing_model="cpm", currency=currency, is_fixed=True, rate=5.00
@@ -1311,24 +1270,18 @@ def _select_currency_option(ctx: dict, currency: str) -> None:
     _select_new_pricing_option(ctx, pricing_model="cpm", currency=currency, is_fixed=True, rate=5.00)
 
 
-def _setup_ad_server_currencies(ctx: dict, currency: str, *, secondary: list[str]) -> None:
-    """A tenant that accepts ``currency`` but whose ad-server network is USD-primary.
-
-    ``currency`` goes into the tenant's CurrencyLimit table so the tenant gate passes and
-    the ad-server gate (``AdapterConfig.gam_network_currency`` plus
-    ``gam_secondary_currencies``) is the one graded. ``secondary`` lists the network's
-    enabled secondary currencies. Written through the AdapterConfig upsert the e2e server
-    reads as well.
-    """
-    from tests.factories.core import set_adapter_type
+def _setup_ad_server_currencies(ctx: dict, *, supported: bool) -> None:
+    """Offer a real GAM product in a tenant-enabled currency and exercise the network's currency policy."""
+    from src.core.database.models import CurrencyLimit
 
     env = ctx["env"]
-    CurrencyLimitFactory(tenant=ctx["tenant"], currency_code=currency)
-    row = set_adapter_type(env, ctx["tenant"].tenant_id, "mock")
-    row.gam_network_currency = "USD"
-    row.gam_secondary_currencies = secondary
-    env._commit_factory_data()
-    _select_currency_option(ctx, currency)
+    env.sell_through_gam(advertiser_id="8230", products=[ctx["default_product"]])
+    currency = env.booking_currency("JPY", supported=supported)
+    if not env.query(CurrencyLimit, tenant_id=env.tenant_id, currency_code=currency):
+        CurrencyLimitFactory(tenant=ctx["tenant"], currency_code=currency)
+    if ctx["default_pricing_option"].currency != currency:
+        _select_currency_option(ctx, currency)
+    _ensure_request_defaults(ctx)["packages"][0]["pacing"] = "asap"
 
 
 @given(parsers.parse("the currency scenario is {partition}"))
@@ -1339,7 +1292,7 @@ def given_currency_scenario(ctx: dict, partition: str) -> None:
     - single_package: 1 package, USD (trivially valid — only 1 currency)
     - all_same_currency: 2 packages, both USD
     - currency_in_tenant_table: 1 package, EUR (tenant has EUR in CurrencyLimit)
-    - currency_in_ad_server: 1 package, JPY; tenant has JPY, network secondary has JPY
+    - currency_in_ad_server: 1 package, tenant and configured network both support its currency
     - mixed_currencies: 2 packages, USD + EUR (cross-package mismatch)
     - currency_not_in_tenant: 1 package, XYZ (not in tenant's CurrencyLimit table)
     - currency_not_in_ad_server: 1 package, JPY; tenant has JPY, network is USD only
@@ -1358,7 +1311,7 @@ def given_currency_scenario(ctx: dict, partition: str) -> None:
         _select_currency_option(ctx, "EUR")
 
     elif partition == "currency_in_ad_server":
-        _setup_ad_server_currencies(ctx, "JPY", secondary=["JPY"])
+        _setup_ad_server_currencies(ctx, supported=True)
 
     elif partition == "mixed_currencies":
         _setup_multi_package_request(ctx, ["USD", "EUR"])
@@ -1367,7 +1320,7 @@ def given_currency_scenario(ctx: dict, partition: str) -> None:
         _select_currency_option(ctx, "XYZ")
 
     elif partition == "currency_not_in_ad_server":
-        _setup_ad_server_currencies(ctx, "JPY", secondary=[])
+        _setup_ad_server_currencies(ctx, supported=False)
 
     else:
         raise ValueError(f"Unknown currency partition: {partition}")
@@ -1403,7 +1356,7 @@ def given_currency_configuration(ctx: dict, config: str) -> None:
         _select_currency_option(ctx, "XYZ")
 
     elif config == "1 pkg JPY (GAM no JPY)":
-        _setup_ad_server_currencies(ctx, "JPY", secondary=[])
+        _setup_ad_server_currencies(ctx, supported=False)
 
     elif config == "total_budget USD, 1 pkg EUR":
         _select_currency_option(ctx, "EUR")
@@ -2676,31 +2629,8 @@ def _publish_on_default_product(ctx: dict, declaration: dict[str, Any]) -> None:
 
 @given("the ad server rejects the creative upload")
 def given_ad_server_rejects_creative_upload(ctx: dict) -> None:
-    """ext-q: make the adapter raise on the creative-upload call.
-
-    Configures ``add_creative_assets`` to raise so the create path's
-    synchronous upload surfaces the adapter failure as SERVICE_UNAVAILABLE
-    on the wire (instead of swallowing it — 'No Quiet Failures').
-    """
-    from src.core.exceptions import AdCPAdapterError
-
-    message = "Ad server rejected the creative upload"
-
-    env = ctx["env"]
-    mock_adapter = env.mock["adapter"].return_value
-    # Model a CONFORMANT adapter error: the buyer suggestion arrives at the top-level
-    # error.json position on its own, because the code resolves it from CODE_TABLE. The
-    # step used to hand-author it through a suggestion= parameter; that parameter no
-    # longer exists, and the scenario asserts the code rather than the sentence.
-    mock_adapter.add_creative_assets.side_effect = AdCPAdapterError()
-    # E2E path: write the failure to the adapter test-behavior config so the
-    # Docker-hosted adapter raises the same error on creative upload
-    # (MockAdServer.add_creative_assets reads the fail_on_upload flag).
-    _sync_adapter_error_to_db(
-        ctx,
-        fail_on_upload=True,
-        error_message=message,
-    )
+    """Make the registered creative executor refuse the submitted assignment."""
+    _sync_adapter_error_to_db(ctx, fail_on_upload=True, error_message="Ad server rejected the creative upload")
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -3161,25 +3091,7 @@ def given_proposal_budget_guidance_min(ctx: dict, amount: int) -> None:
 
 @given("the ad server adapter returns an error")
 def given_adapter_error(ctx: dict) -> None:
-    """Configure the mock adapter to return an error on any operation."""
-    from src.core.exceptions import AdCPAdapterError
-
-    env = ctx["env"]
-    mock_adapter = env.mock["adapter"].return_value
-    # recovery is not stated: it is a function of the code. This step previously injected
-    # "retryable", which is not in RecoveryHint at all — the parameter's deletion made that
-    # unrepresentable, and AdCPAdapterError's SERVICE_UNAVAILABLE table recovery
-    # ("transient") is what a buyer should see for an ad-server outage anyway.
-    # No details either, for the same reason recovery is absent: ``suggestion`` is a
-    # read-only property over CODE_TABLE, so a ``details={"suggestion": ...}`` block never
-    # reached it. A details block is a declared ErrorDetails subclass and there is no
-    # suggestion field on one -- this fixture fabricated a shape production cannot produce.
-    error = AdCPAdapterError()
-    mock_adapter.create_media_buy.side_effect = error
-    mock_adapter.update_media_buy.side_effect = error
-    # Also write to DB so Docker adapter raises the same error.
-    # Must also disable manual approval so the adapter is actually called
-    # (manual approval short-circuits before calling adapter.create_media_buy).
+    """Make the registered booking and update executors refuse the operation."""
     _sync_adapter_approval_to_db(ctx, manual_approval_required=False)
     _sync_adapter_error_to_db(
         ctx,
@@ -3204,23 +3116,11 @@ def given_adapter_error(ctx: dict) -> None:
 
 @given("the ad server adapter returns success")
 def given_adapter_success(ctx: dict) -> None:
-    """Ensure adapter returns success (reset any error injection).
+    """Run create or update against the registered Mock's normal success behavior."""
+    from tests.factories.core import set_adapter_test_behavior
 
-    Restores the original side_effect callback from harness configuration.
-    The harness stores the original callback as ``_original_create_side_effect``
-    on the mock adapter so it can be restored after error injection.
-    """
     env = ctx["env"]
-    mock_adapter = env.mock["adapter"].return_value
-    original = getattr(mock_adapter, "_original_create_side_effect", None)
-    if original is not None:
-        mock_adapter.create_media_buy.side_effect = original
-    else:
-        # Fallback: just clear error injection; return_value may already be set
-        mock_adapter.create_media_buy.side_effect = None
-    # The update path's adapter, in process and (through the DB knob, which also clears
-    # fail_on_create) on the live server.
-    set_update_adapter_outcome(ctx, None)
+    set_adapter_test_behavior(env, env.tenant_id, fail_on_create=False, fail_on_update=False)
 
 
 @given("a create_media_buy request")

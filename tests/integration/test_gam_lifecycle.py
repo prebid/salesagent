@@ -1,208 +1,106 @@
-"""Integration tests for GAM order lifecycle management (Issue #117).
+"""Native GAM lifecycle effects; seller approval was decided before Activate.
 
-Focused integration tests using real business logic with minimal mocking.
-Tests the new lifecycle actions: activate_order, submit_for_approval,
-approve_order, and archive_order with proper validation.
+The removed string-action/admin gates belonged to the old public adapter update
+API. RFC2529 puts seller authorization in core, so no adapter admin flag or
+submit_for_approval/approve_order string is preserved. Native Activate grades
+actual approved readback for both guaranteed and non-guaranteed inventory.
+The old classification test graded its own copied helper; this one reads the
+production manager's held GAM records (HOUSE is non-guaranteed per current GAM).
 """
-
-from datetime import UTC, datetime
-from unittest.mock import MagicMock, patch
 
 import pytest
 
 from src.adapters.constants import UPDATE_ACTIONS
-from src.core.exceptions import AdCPAuthorizationError, AdCPCapabilityNotSupportedError
-from src.core.schemas import Principal
-from tests.helpers.gam_client import build_gam_adapter
+from src.core.adapter_types import Activate, Cancel, PlanRefusal
+from tests.harness.gam_native import NativeGamEnv
+
+pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
 
-class TestGAMOrderLifecycleIntegration:
-    """Integration tests for GAM order lifecycle with real business logic."""
+def test_lifecycle_actions_exist_in_constants():
+    for action in ("activate_order", "submit_for_approval", "approve_order", "archive_order"):
+        assert action in UPDATE_ACTIONS
+        assert isinstance(UPDATE_ACTIONS[action], str)
 
-    @pytest.fixture
-    def gam_config(self):
-        """Standard GAM configuration for testing."""
-        return {"network_code": "12345678", "refresh_token": "test_token", "trafficker_id": "987654"}
 
-    @pytest.fixture
-    def test_principals(self):
-        """Create test principals with different admin configurations."""
-        return {
-            "regular": Principal(
-                principal_id="advertiser",
-                name="Regular Advertiser",
-                platform_mappings={"google_ad_manager": {"advertiser_id": "123456"}},
-            ),
-            "gam_admin": Principal(
-                principal_id="gam_admin",
-                name="GAM Admin",
-                platform_mappings={"google_ad_manager": {"advertiser_id": "123456", "gam_admin": True}},
-            ),
-            "is_admin": Principal(
-                principal_id="is_admin",
-                name="Is Admin",
-                platform_mappings={"google_ad_manager": {"advertiser_id": "123456", "is_admin": True}},
-            ),
-        }
-
-    def test_lifecycle_actions_exist_in_constants(self):
-        """Verify all lifecycle actions are defined in UPDATE_ACTIONS."""
-        required_actions = ["activate_order", "submit_for_approval", "approve_order", "archive_order"]
-        for action in required_actions:
-            assert action in UPDATE_ACTIONS
-            assert isinstance(UPDATE_ACTIONS[action], str)
-
-    def test_admin_detection_real_business_logic(self, test_principals, gam_config):
-        """Test admin principal detection using real business logic."""
-        # Test regular user - not admin
-        regular_adapter = build_gam_adapter(
-            MagicMock(), principal=test_principals["regular"], config=gam_config, tenant_id="test"
+@pytest.mark.parametrize(
+    "line_type,pricing_model,booked_type",
+    [
+        ("STANDARD", "cpm", "STANDARD"),
+        ("SPONSORSHIP", "flat_rate", "SPONSORSHIP"),
+        ("PRICE_PRIORITY", "cpm", "PRICE_PRIORITY"),
+        ("HOUSE", "cpm", "PRICE_PRIORITY"),
+        ("NETWORK", "flat_rate", "NETWORK"),
+        ("BULK", "cpm", "BULK"),
+    ],
+)
+def test_native_activation_and_guaranteed_classification_read_actual_vendor_state(
+    integration_db, line_type, pricing_model, booked_type
+):
+    with NativeGamEnv() as env:
+        env.arrange()
+        placed = env.adapter.execute(
+            env.adapter.plan(env.display_buy(line_item_type=line_type, pricing_model=pricing_model))
         )
-        assert regular_adapter._is_admin_principal() is False
+        [order] = env.client.created_objects[("OrderService", "createOrders")]
+        order["status"] = "DRAFT"
+        [line] = env.client.created_objects[("LineItemService", "createLineItems")]
+        # Preserve main's billing rule: CPM HOUSE would carry no budget, so it auto-selects PRICE_PRIORITY.
+        assert line["lineItemType"] == booked_type
+        guaranteed, types = env.adapter._check_order_has_guaranteed_items(placed.order_id)
+        expected = booked_type in {"STANDARD", "SPONSORSHIP"}
+        assert guaranteed is expected
+        assert types == ([booked_type] if expected else [])
+        plan = env.adapter.plan_update(placed, [Activate()])
+        assert not isinstance(plan, PlanRefusal), plan
+        assert env.adapter.execute_update(plan) == placed
+        assert order["status"] == "APPROVED"
 
-        # Test gam_admin flag - should be admin
-        gam_admin_adapter = build_gam_adapter(
-            MagicMock(), principal=test_principals["gam_admin"], config=gam_config, tenant_id="test"
-        )
-        assert gam_admin_adapter._is_admin_principal() is True
 
-        # Test is_admin flag - should be admin
-        is_admin_adapter = build_gam_adapter(
-            MagicMock(), principal=test_principals["is_admin"], config=gam_config, tenant_id="test"
-        )
-        assert is_admin_adapter._is_admin_principal() is True
+def test_native_whole_placement_cancellation_archives_its_actual_order_and_lines(integration_db):
+    with NativeGamEnv() as env:
+        env.arrange()
+        placed = env.adapter.execute(env.adapter.plan(env.display_buy()))
+        assert env.adapter.execute_update(env.adapter.plan_update(placed, [Cancel()])) == placed
+        [order] = env.client.created_objects[("OrderService", "createOrders")]
+        [line] = env.client.created_objects[("LineItemService", "createLineItems")]
+        assert order["isArchived"] is True
+        assert line["isArchived"] is True
 
-    @pytest.mark.requires_db
-    def test_lifecycle_workflow_validation(self, test_principals, gam_config):
-        """Test lifecycle action workflows with business validation.
 
-        After the error-emission architecture migration, the GAM adapter raises typed AdCPSalesAgentError subclasses for
-        unsupported actions and authorization failures. Only ``approve_order``,
-        ``activate_order``, and ``update_package_budget`` are supported.
-        """
-        # Test regular user with different actions
-        regular_adapter = build_gam_adapter(
-            MagicMock(), principal=test_principals["regular"], config=gam_config, tenant_id="test"
-        )
+def test_failed_existing_activation_undo_reports_actual_disapproved_state(integration_db, caplog):
+    from src.core.adapter_transaction import vendor_transaction
+    from src.core.exceptions import AdCPInternalError
 
-        # submit_for_approval and archive_order are NOT supported by GAM.
-        unsupported_actions = ["submit_for_approval", "archive_order"]
-        for action in unsupported_actions:
-            with pytest.raises(AdCPCapabilityNotSupportedError):
-                regular_adapter.update_media_buy(
-                    media_buy_id="12345",
-                    action=action,
-                    package_id=None,
-                    budget=None,
-                    today=datetime.now(UTC),
-                    packages=(),
-                )
+    with NativeGamEnv() as env:
+        env.arrange()
+        placed = env.adapter.execute(env.adapter.plan(env.display_buy()))
+        [order] = env.client.created_objects[("OrderService", "createOrders")]
+        assert order["status"] == "DRAFT"
+        with pytest.raises(AdCPInternalError):
+            with vendor_transaction():
+                env.adapter.execute_update(env.adapter.plan_update(placed, [Activate()]))
+                raise RuntimeError("seller persistence refused")
+        assert order["status"] == "DISAPPROVED"
+        assert order["isArchived"] is False
+        assert f"GAM restoration order_id={placed.order_id}" in caplog.text
 
-        # approve_order is admin-only — non-admin gets AdCPAuthorizationError.
-        with pytest.raises(AdCPAuthorizationError):
-            regular_adapter.update_media_buy(
-                media_buy_id="12345",
-                action="approve_order",
-                package_id=None,
-                budget=None,
-                today=datetime.now(UTC),
-                packages=(),
-            )
 
-        # Admin user passes the admin_only_actions gate, but approve_order has
-        # no dedicated handler in the adapter so it falls through to the
-        # AdCPCapabilityNotSupportedError path. Documenting current behavior:
-        # the admin gate exists but no implementation backs it.
-        admin_adapter = build_gam_adapter(
-            MagicMock(), principal=test_principals["gam_admin"], config=gam_config, tenant_id="test"
-        )
-        with pytest.raises(AdCPCapabilityNotSupportedError):
-            admin_adapter.update_media_buy(
-                media_buy_id="12345",
-                action="approve_order",
-                package_id=None,
-                budget=None,
-                today=datetime.now(UTC),
-                packages=(),
-            )
+def test_failed_owned_activation_undo_still_archives_owned_order_and_children(integration_db):
+    from src.core.adapter_transaction import vendor_transaction
+    from src.core.exceptions import AdCPInternalError
 
-    def test_guaranteed_line_item_classification(self):
-        """Test line item type classification logic with real data structures."""
-        # Test guaranteed line item types
-        guaranteed_items = [
-            {"id": "1", "lineItemType": "STANDARD", "name": "Standard Item"},
-            {"id": "2", "lineItemType": "SPONSORSHIP", "name": "Sponsorship Item"},
-            {"id": "3", "lineItemType": "HOUSE", "name": "House Item"},
-        ]
-        has_guaranteed, types = self._classify_line_items(guaranteed_items)
-        assert has_guaranteed is True
-        assert set(types) == {"STANDARD", "SPONSORSHIP", "HOUSE"}
-
-        # Test non-guaranteed line item types
-        non_guaranteed_items = [
-            {"id": "4", "lineItemType": "NETWORK", "name": "Network Item"},
-            {"id": "5", "lineItemType": "BULK", "name": "Bulk Item"},
-            {"id": "6", "lineItemType": "PRICE_PRIORITY", "name": "Price Priority Item"},
-        ]
-        has_guaranteed, types = self._classify_line_items(non_guaranteed_items)
-        assert has_guaranteed is False
-        assert len(types) == 0
-
-        # Test mixed types - should detect guaranteed
-        mixed_items = guaranteed_items + non_guaranteed_items
-        has_guaranteed, types = self._classify_line_items(mixed_items)
-        assert has_guaranteed is True
-        assert "STANDARD" in types and "SPONSORSHIP" in types
-
-    @pytest.mark.requires_db
-    def test_activation_validation_with_guaranteed_items(self, test_principals, gam_config):
-        """Test activation validation blocking guaranteed line items.
-
-        After the error-emission architecture migration, ``activate_order`` raises AdCPCapabilityNotSupportedError
-        when there are no guaranteed items (the code path only handles the
-        guaranteed-items case explicitly). That raise is what this test grades.
-        """
-        adapter = build_gam_adapter(
-            MagicMock(), principal=test_principals["regular"], config=gam_config, tenant_id="test"
-        )
-
-        # Test activation with non-guaranteed items — no special handling, raises.
-        with patch.object(adapter, "_check_order_has_guaranteed_items", return_value=(False, [])):
-            with pytest.raises(AdCPCapabilityNotSupportedError):
-                adapter.update_media_buy(
-                    media_buy_id="12345",
-                    action="activate_order",
-                    package_id=None,
-                    budget=None,
-                    today=datetime.now(UTC),
-                    packages=(),
-                )
-
-        # The guaranteed-items half is deleted, not repaired. It asserted
-        # ``response.workflow_step_id``, and ``AdapterUpdateResult`` declares
-        # exactly ``media_buy_id`` and ``affected_packages`` under
-        # ``extra="forbid"`` -- the carrier holds only what the tool reads off
-        # an adapter, and no adapter return path carries a workflow step id
-        # (``workflow_step_id`` appears nowhere in ``src/adapters/`` outside two
-        # mock_ad_server comments). Creating the activation workflow step is a
-        # PERSISTENCE side effect now, and the test patched
-        # ``create_activation_workflow_step`` away "to avoid database foreign key
-        # issues", so it had nothing observable left to assert.
-        #
-        # Grading it properly means reading the workflow_steps row, which belongs
-        # in a test that seeds the FKs instead of patching the writer. Until then
-        # the GAM guaranteed-activation path is UNGRADED: BR-UC-003 covers the
-        # ``pending_activation`` status rows, not this behavior.
-
-    # Helper method for line item classification (no external dependencies)
-    def _classify_line_items(self, line_items):
-        """Helper method to test line item classification logic."""
-        guaranteed_types = {"STANDARD", "GUARANTEED", "SPONSORSHIP", "HOUSE"}
-        guaranteed_found = []
-
-        for item in line_items:
-            item_type = item.get("lineItemType")
-            if item_type in guaranteed_types:
-                guaranteed_found.append(item_type)
-
-        return len(guaranteed_found) > 0, guaranteed_found
+    with NativeGamEnv() as env:
+        env.arrange()
+        plan = env.adapter.plan(env.display_buy())
+        with pytest.raises(AdCPInternalError):
+            with vendor_transaction():
+                placed = env.adapter.execute(plan)
+                env.adapter.execute_update(env.adapter.plan_update(placed, [Activate()]))
+                raise RuntimeError("seller persistence refused")
+        [order] = env.client.created_objects[("OrderService", "createOrders")]
+        [line] = env.client.created_objects[("LineItemService", "createLineItems")]
+        assert order["status"] == "DISAPPROVED"
+        assert order["isArchived"] is True
+        assert line["status"] == "DISAPPROVED"
+        assert line["isArchived"] is True

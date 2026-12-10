@@ -141,6 +141,28 @@ def map_gam_exception(exception: Exception) -> AdCPSalesAgentError:
     return AdCPInternalError(internal_detail=exception)
 
 
+def translate_gam_faults[**P, R](function: Callable[P, R]) -> Callable[P, R]:
+    """Classify native SDK refusals once without replaying a vendor mutation."""
+
+    @wraps(function)
+    def translated(*args: P.args, **kwargs: P.kwargs) -> R:
+        from src.core.adapter_types import PartialPlacementFault
+
+        try:
+            return function(*args, **kwargs)
+        except PartialPlacementFault as fault:
+            cause = fault.__cause__
+            if isinstance(cause, GAM_CALL_ERRORS):
+                classified = map_gam_exception(cause)
+                classified.internal_detail = fault
+                raise classified from fault
+            raise
+        except GAM_CALL_ERRORS as fault:
+            raise map_gam_exception(fault) from fault
+
+    return translated
+
+
 def with_retry(
     retry_config: RetryConfig | None = None,
     retry_on: list[type] | None = None,

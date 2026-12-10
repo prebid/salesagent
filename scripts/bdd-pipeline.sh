@@ -159,7 +159,7 @@ CODE INTELLIGENCE — use these tools, do NOT manually grep through source files
    - ast-grep --pattern 'def \$FUNC(\$_)' tests/bdd/steps/generic/ — find helpers
 3. Use grep/Grep ONLY for text content search (error messages, string literals)
 
-HARNESS: Use existing infrastructure (MediaBuyCreateEnv, MediaBuyUpdateEnv, MediaBuyListEnv). Follow patterns in:
+HARNESS: Use existing infrastructure (MediaBuyCreateEnv, MediaBuyDualEnv, MediaBuyListEnv). Follow patterns in:
 - tests/bdd/steps/generic/given_media_buy.py
 - tests/bdd/steps/generic/then_media_buy.py
 - tests/bdd/steps/domain/uc002_create_media_buy.py

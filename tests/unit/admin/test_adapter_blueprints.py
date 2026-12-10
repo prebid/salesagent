@@ -34,9 +34,9 @@ class TestAdapterConfigEndpoint:
         schemas = get_adapter_schemas("mock")
 
         # Valid config should pass
-        valid_config = {"manual_approval_required": False}
+        valid_config = {"test_behavior": {"fail_on_create": False}}
         validated = schemas.connection_config(**valid_config)
-        assert validated.manual_approval_required is False
+        assert validated.test_behavior == {"fail_on_create": False}
 
         # Invalid config should fail
         with pytest.raises(ValidationError):
@@ -65,13 +65,13 @@ class TestAdapterConfigValidation:
         from src.adapters import get_adapter_schemas
 
         schemas = get_adapter_schemas("mock")
-        config_data = {"manual_approval_required": True}
+        config_data = {"test_behavior": {"fail_on_create": True}}
 
         # Validate and serialize
         validated = schemas.connection_config(**config_data)
         serialized = validated.model_dump()
 
-        assert serialized["manual_approval_required"] is True
+        assert serialized["test_behavior"] == {"fail_on_create": True}
 
     def test_mock_config_rejects_invalid(self):
         """Mock config should reject invalid data."""
@@ -98,9 +98,10 @@ class TestAdapterConfigValidation:
         valid = MockProductConfig(fill_rate=0.5, ctr=0.05, viewability=0.7)
         assert valid.fill_rate == 0.5
 
-        # Invalid: fill_rate > 1
+        # Percent authoring values remain supported; values above 100 are invalid.
+        assert MockProductConfig(fill_rate=85).fill_rate == 85
         with pytest.raises(ValidationError):
-            MockProductConfig(fill_rate=1.5)
+            MockProductConfig(fill_rate=100.1)
 
         # Invalid: negative impressions
         with pytest.raises(ValidationError):

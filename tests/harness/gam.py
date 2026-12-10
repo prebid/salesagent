@@ -25,6 +25,7 @@ from src.core.security.outbound_http import send as _send
 from tests.harness._realize import E2EUnsupportedSetup, e2e_unsupported, realize_e2e
 from tests.helpers.gam_client import (
     GAM_REPORT_DOWNLOAD_TARGET,
+    STAND_IN_CURRENT_USER_ID,
     serve_gam_report,
     stub_gam_client,
 )
@@ -177,7 +178,14 @@ def _sell_through_the_configured_network(
         product_formats=product_formats,
         native_template_id=native_template_id,
         format_templates=format_templates,
-        onboarding={"trafficker_id": None, "network": network, "name_prefix": gam.prefix},
+        onboarding={
+            "trafficker_id": gam.trafficker_id,
+            "network": network,
+            "name_prefix": gam.prefix,
+            "network_time_zone": gam.time_zone,
+            "network_currency_code": gam.currency_code,
+            "secondary_currency_codes": gam.secondary_currencies,
+        },
     )
 
 
@@ -378,6 +386,10 @@ class GamSellerMixin:
         self._configure_gam_client()
         reached, release = threading.Event(), threading.Event()
         service = self.mock["gam_client"].return_value.GetService("OrderService")
+        from tests.helpers.gam_client import SoapObject
+
+        order = SoapObject(id=12345, advertiserId=123, status="DRAFT")
+        service.getOrdersByStatement.side_effect = lambda _: SoapObject(totalResultSetSize=1, results=[order])
         original = service.performOrderAction.side_effect
 
         def answer(action, statement):
@@ -386,6 +398,7 @@ class GamSellerMixin:
                 assert release.wait(30), "test never released the SOAP approval response"
                 if not approve:
                     raise gam_fault("ForecastingError.NO_FORECAST_YET")
+                order["status"] = "APPROVED"
             return original(action, statement)
 
         service.performOrderAction.side_effect = answer
@@ -482,8 +495,8 @@ class GamSellerMixin:
         answers through the stand-in client, and does not combine with the Givens that
         configure the ``MagicMock`` adapter.
 
-        A ``trafficker_id`` of ``None`` is a seller that configured no trafficker: the adapter
-        takes the GAM user it signs in as.
+        A ``trafficker_id`` of ``None`` selects the signed-in user at onboarding;
+        that resolved ID is persisted before any buyer booking is planned.
 
         ``network_time_zone`` is the GAM network's own zone (``Network.timeZone``), and
         ``network_fault`` the ``ApiError`` reason with which the network refuses to name it;
@@ -533,8 +546,23 @@ class GamSellerMixin:
             product_formats=product_formats,
             native_template_id=native_template_id,
             format_templates=format_templates,
-            onboarding={"trafficker_id": trafficker_id},
+            onboarding={
+                "trafficker_id": trafficker_id
+                or (None if current_user_fault else current_user_id or STAND_IN_CURRENT_USER_ID),
+                "network_time_zone": network_time_zone,
+            },
         )
+
+    def clear_gam_onboarding_fact(self, field: str) -> None:
+        """Persist a missing connection fact; booking must not rediscover it."""
+        column = {
+            "trafficker_id": "gam_trafficker_id",
+            "network_time_zone": "gam_network_timezone",
+            "network_currency_code": "gam_network_currency",
+        }[field]
+        tenant, _buyer = self.setup_default_data()
+        setattr(tenant.adapter_config, column, None)
+        self._commit_factory_data()
 
     def _become_gam_seller(
         self,
@@ -624,7 +652,7 @@ class GamSellerMixin:
         item id, creative size) of *line_items*; the stand-in network holds each line item,
         accepting creatives of its size.
         """
-        from tests.helpers.gam_client import gam_line_item
+        from tests.helpers.gam_client import SoapObject, gam_line_item
 
         media_buy = self.book_at_ad_server(
             line_items={package_id: line_item_id for package_id, line_item_id, _ in line_items},
@@ -633,10 +661,19 @@ class GamSellerMixin:
             status=status,
             principal=principal,
         )
+        tenant, buyer = self.setup_default_data()
+        client = self.mock["gam_client"].return_value
+        advertiser_id = (principal or buyer).get_adapter_id(tenant.adapter_config.adapter_type)
+        client.orders.append(SoapObject(id=order_id, advertiserId=advertiser_id, status="APPROVED", isArchived=False))
         for package_id, line_item_id, size in line_items:
-            self.mock["gam_client"].return_value.line_items.append(
-                gam_line_item(package_id, item_id=line_item_id, sizes=(size,))
+            line = gam_line_item(package_id, item_id=line_item_id, sizes=(size,))
+            line.update(
+                orderId=order_id,
+                externalId=package_id,
+                isArchived=False,
+                status="READY" if status == "pending_start" else "DELIVERING",
             )
+            client.line_items.append(line)
         return media_buy
 
     def book_at_ad_server(
@@ -666,12 +703,22 @@ class GamSellerMixin:
             confirmed_at=datetime.now(UTC),
             package_products=package_products,
         )
-        for package in media_buy.packages:
-            package.package_config = {
-                **package.package_config,
-                "platform_order_id": order_id,
-                "platform_line_item_id": line_items[package.package_id],
-            }
+        from src.core.adapter_types import Placement
+        from src.core.database.repositories.placement import PlacementRepository
+
+        tenant, buyer = self.setup_default_data()
+        owner = tenant.adapter_config
+        advertiser_id = (principal or buyer).get_adapter_id(owner.adapter_type)
+        assert advertiser_id, "A booked order requires the advertiser that owns it"
+        PlacementRepository(self.get_session(), tenant.tenant_id).save(
+            Placement(
+                media_buy_id=media_buy.media_buy_id,
+                connection_id=owner.connection_id,
+                advertiser_id=advertiser_id,
+                order_id=order_id,
+                line_items={package_id: (line_id,) for package_id, line_id in line_items.items()},
+            )
+        )
         self._commit_factory_data()
         return media_buy
 
@@ -683,15 +730,34 @@ class GamSellerMixin:
         package.package_config = {**package.package_config, "paused": True}
         self._commit_factory_data()
 
-    def hold_unbooked_buy(self, *, package_id: str, product: Any, status: str) -> Any:
-        """A buy of the env's buyer, in *status*, that the seller has not booked: nothing of it is in GAM.
+    def hold_unbooked_buy(
+        self, *, product: Any, status: str, transport: Any, creative_id: str | None = None,
+    ) -> dict[str, Any]:
+        """A real submitted buy and, when requested, the seller's real approval held by its pending creative."""
+        from src.core.database.models import PricingOption
+        from src.core.tools.media_buy_create import ApprovalOutcome
+        from tests.factories.core import set_adapter_test_behavior
+        from tests.factories.request import CreateMediaBuyRequestFactory, PackageRequestFactory
+        from tests.harness.client import AdCPTestClient
+        from tests.harness.transport import Transport
+        from tests.helpers.media_buy_approval import run_approval
 
-        Its package stores no order id and no line item id, and the stand-in network holds
-        no line item for it.
-        """
-        media_buy = self._seed_buy(package_ids=[package_id], product=product, status=status)
-        self._commit_factory_data()
-        return media_buy
+        tenant, _buyer = self.setup_default_data()
+        account = self.setup_default_account()
+        [pricing] = self.query(PricingOption, tenant_id=tenant.tenant_id, product_id=product.product_id)
+        set_adapter_test_behavior(self, tenant.tenant_id, manual_approval_required=True)
+        package = PackageRequestFactory.payload(
+            product_id=product.product_id, pricing_option_id=pricing.pricing_option_id, budget=5000.0,
+            **({"creative_ids": [creative_id]} if creative_id is not None else {}),
+        )
+        payload = CreateMediaBuyRequestFactory.payload(account={"account_id": account.account_id}, packages=[package])
+        wire = AdCPTestClient(self).call("create_media_buy", payload, Transport(transport)).require_wire()
+        assert wire["status"] == "submitted", wire
+        if status == "pending_creatives":
+            assert creative_id is not None, "a creative hold needs the actual pending creative"
+            approved = run_approval(wire["media_buy_id"], tenant.tenant_id)
+            assert approved.outcome is ApprovalOutcome.HELD_PENDING_CREATIVES, approved
+        return wire
 
     def _seed_buy(
         self,
@@ -763,6 +829,20 @@ class GamSellerMixin:
         answer: dict[str, Any] = response.get_json()
         return answer
 
+    def store_gam_product_residue(self, products: Iterable[Any], settings: Mapping[str, Any]) -> None:
+        """Reproduce stored JSON from before the catalog began validating writes."""
+        from src.core.database.models import ProductConnection
+
+        for product in products:
+            membership = self.get_one(
+                ProductConnection,
+                tenant_id=product.tenant_id,
+                product_id=product.product_id,
+                connection_id=product.tenant.adapter_config.connection_id,
+            )
+            membership.config_document = {**membership.config_document, **settings}
+        self._commit_factory_data()
+
     def _sell_product_through_gam(
         self,
         product: Any,
@@ -797,22 +877,36 @@ class GamSellerMixin:
                 product.delivery_type, product.format_ids, format_options=product.format_options
             )
         product.implementation_config = {**generated, "targeted_ad_unit_ids": [ad_unit_id], **implementation_config}
+        from src.core.database.repositories.product import ProductRepository
+
+        connection = product.tenant.adapter_config
+        ProductRepository(self.get_session(), product.tenant_id).set_connection_config(
+            product, connection.connection_id, product.effective_implementation_config
+        )
 
     @realize_e2e(
         e2e_unsupported(
             "a real network refuses only what it refuses: a fault on one line item's associations cannot be injected"
         )
     )
-    def refuse_gam_association(self, line_item_id: str, reason: str) -> None:
+    def refuse_gam_association(self, line_item_id: str, reason: str | None) -> None:
         """The stand-in GAM network refuses creative associations on *line_item_id*, with this ``ApiError`` reason."""
-        self.mock["gam_client"].return_value.refused_line_items[line_item_id] = reason
+        refused = self.mock["gam_client"].return_value.refused_line_items
+        if reason is None:
+            refused.pop(line_item_id, None)
+        else:
+            refused[line_item_id] = reason
 
     @realize_e2e(
         e2e_unsupported("a real network refuses only what it refuses: a fault on creative updates cannot be injected")
     )
-    def refuse_gam_creative_updates(self, reason: str | None) -> None:
+    def refuse_gam_creative_updates(self, reason: str | None, *, after_write: bool = False) -> None:
         """The stand-in GAM network refuses creative updates with this ``ApiError`` reason; None takes them again."""
-        self.mock["gam_client"].return_value.creative_update_fault = reason
+        client = self.mock["gam_client"].return_value
+        if after_write:
+            client.creative_update_fault_after_write = reason
+        else:
+            client.creative_update_fault = reason
 
     @realize_e2e(
         e2e_unsupported("a real network refuses only what it refuses: a fault on reading line items cannot be injected")
@@ -915,22 +1009,17 @@ class GamSellerMixin:
         )
     )
     def gam_flights(self, service: str, method: str, keys: Sequence[str]) -> list[dict[str, Any]]:
-        """For each object the stand-in GAM network created through ``service.method``, the flight *keys* the seller sent."""
-        return [
-            {key: created[key] for key in keys if key in created}
-            for created in self.gam_objects_created(service, method)
-        ]
+        """Read the flight keys the seller submitted, before GAM resolves an immediate start to an instant."""
+        return [{key: sent[key] for key in keys if key in sent} for sent in self.gam_objects_sent(service, method)]
 
     @realize_e2e(_read_a_line_item_on_the_configured_network)
     def gam_line_item(self, line_item_id: str) -> Mapping[str, Any]:
         """The line item the stand-in GAM network holds as *line_item_id*, as it holds it now."""
-        (held,) = [
-            item
-            for item in self.mock["gam_client"]
-            .return_value.GetService("LineItemService")
-            .getLineItemsByStatement(None)["results"]
-            if str(item.get("id")) == line_item_id
-        ]
+        from googleads import ad_manager
+
+        service = self.mock["gam_client"].return_value.GetService("LineItemService")
+        query = ad_manager.StatementBuilder().Where("id = :id").WithBindVariable("id", int(line_item_id))
+        [held] = service.getLineItemsByStatement(query.ToStatement())["results"]
         return held
 
     @realize_e2e(_hold_on_the_configured_network)
@@ -959,21 +1048,13 @@ class GamSellerMixin:
         return [str(c.data["ad_server_creative_id"]) for c in creatives if c.data.get("ad_server_creative_id")]
 
     def package_line_item_ids(self) -> list[str | None]:
-        """The GAM line item id each package of the tenant's one media buy recorded, in the request's package order.
-
-        Read off the server's database: the persisted ``raw_request`` carries the
-        ``package_id`` the seller minted for each request package, and that package's row
-        its ``platform_line_item_id``. ``None`` for a package that recorded none.
-        """
+        """Vendor IDs for the booked packages in buyer request order."""
         from src.core.database.repositories.media_buy import MediaBuyRepository
+        from tests.helpers.placement_reporting import booked_package_items
 
         self._session.expire_all()
-        repository = MediaBuyRepository(self._session, self._tenant_id)
-        (media_buy,) = repository.list_all()
-        recorded = {
-            package.package_id: package.package_config.get("platform_line_item_id")
-            for package in repository.get_packages(media_buy.media_buy_id)
-        }
+        (media_buy,) = MediaBuyRepository(self._session, self._tenant_id).list_all()
+        recorded = booked_package_items(self._session, self._tenant_id, media_buy.media_buy_id)
         return [
             None if (line_item := recorded.get(package["package_id"])) is None else str(line_item)
             for package in media_buy.raw_request["packages"]

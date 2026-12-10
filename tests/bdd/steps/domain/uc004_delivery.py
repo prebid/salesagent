@@ -4134,7 +4134,9 @@ def _ensure_media_buy_in_db(
     if end_date is not None:
         mb_kwargs["end_date"] = _date.fromisoformat(end_date)
 
-    MediaBuyFactory(**mb_kwargs)
+    buy = MediaBuyFactory(**mb_kwargs)
+    env.seed_reporting_buy(buy)
+    env._commit_factory_data()
 
 
 def _seed_package_terms(
@@ -4181,6 +4183,7 @@ def _seed_package_terms(
     attributes.flag_modified(buy, "raw_request")
     buy.packages[:] = [row for row in buy.packages if row.package_id == pkg_id]
     MediaPackageFactory(media_buy=buy, package_id=pkg_id, pricing_option=option)
+    env.seed_reporting_buy(buy)
     env._session.commit()
 
 

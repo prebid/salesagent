@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, JsonValue, RootModel, field_validator, model_validator
 from sqlalchemy.orm import validates
 
 from src.core.http_utils import authorized_domain
@@ -50,17 +50,14 @@ class CommentModel(BaseModel):
         return v.strip()
 
 
-class PlatformMappingModel(BaseModel):
-    """Model for principal.platform_mappings."""
-
-    google_ad_manager: dict[str, Any] | None = None
-    kevel: dict[str, Any] | None = None
-    mock: dict[str, Any] | None = None
+class PlatformMappingModel(RootModel[dict[str, JsonValue]]):
+    """The stored principal document, validated by the registry that owns its namespaces."""
 
     @model_validator(mode="after")
-    def at_least_one_platform(self):
-        if not any([self.google_ad_manager, self.kevel, self.mock]):
-            raise ValueError("At least one platform mapping is required")
+    def configured(self):
+        from src.adapters import normalize_principal_mappings
+
+        self.root = normalize_principal_mappings(self.root)
         return self
 
 
@@ -172,8 +169,7 @@ class JSONValidatorMixin:
             raise ValueError(f"{key} must be a dictionary")
 
         # Validate using Pydantic
-        validated = PlatformMappingModel(**value)
-        return validated.model_dump(mode="json", exclude_none=True)
+        return PlatformMappingModel.model_validate(value).root
 
     @validates("targeting_template")
     def validate_targeting_template(self, key, value):

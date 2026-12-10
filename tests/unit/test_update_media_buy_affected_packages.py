@@ -16,13 +16,8 @@ _REVISION = 1
 # could not fail. tests/CLAUDE.md names the shape: a Then that checks the Given.
 #
 # The obligation they claimed -- that a package update is REPORTED in affected_packages --
-# is graded falsifiably by tests/unit/test_update_media_buy_behavioral.py
-# (test_database_persisted_after_adapter_success and
-# test_multi_package_update_processes_all_packages), which run the real _impl and read
-# affected_packages off its return. That is where it stays: measured in run
-# innet_150926_1232, all seven BDD scenarios asserting
-# ``the response should contain affected_packages including "pkg_001"`` are XFAILED on
-# every transport, in-process and e2e, so no scenario grades this outcome either.
+# is graded by the PostgreSQL-backed test_package_budgets_reach_the_adapter_and_workflow_in_request_order
+# in tests/integration/test_update_media_buy_behavioral.py, which reads the buyer's REST response.
 #
 # What survives below is the case that CAN fail: changes_applied and buyer_package_ref are
 # OUR fields on our AffectedPackage subclass, declared Field(exclude=True), and their

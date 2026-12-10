@@ -92,10 +92,6 @@ def when_update_media_buy_recancel(ctx: dict) -> None:
     Sends the buyer's literal payload — ``canceled: true`` included — through
     ``AdCPTestClient`` so the request-field normalization seam is what decides
     whether ``canceled`` is honored or refused.
-    Deliberately NOT ``dispatch_request`` on ``MediaBuyDualEnv``: that env's
-    ``_flatten_update_request`` pops ``canceled``/``cancellation_reason``
-    (``_WRAPPER_UNSUPPORTED_FIELDS``) before the wire, so the scenario would
-    grade the harness's own accommodation of the bug instead of the seller.
 
     Stashes the correlation_id under the generic ``ctx["correlation_id"]`` key,
     the same contract the sibling storyboard When step uses, so the shared

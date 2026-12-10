@@ -23,6 +23,7 @@ from src.core.resolved_identity import ResolvedIdentity
 from src.core.schemas import CreateMediaBuyRequest
 from src.core.tools.media_buy_create import _create_media_buy_impl
 from tests.factories import PricingOptionFactory
+from tests.factories.product import bind_booking_products
 from tests.helpers.adcp_factories import create_test_package_request
 from tests.utils.database_helpers import future_iso_date_range, seed_targeting_test_tenant
 
@@ -67,6 +68,7 @@ def targeting_tenant(integration_db):
                 is_fixed=True,
             )
         )
+        bind_booking_products(session, TENANT_ID, products=[product])
         session.commit()
 
     yield TENANT_ID

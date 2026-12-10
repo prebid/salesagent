@@ -29,6 +29,7 @@ from src.core.schemas.account import Account
 from src.core.tenant_context import TenantContext
 from tests.factories import AccountFactory
 from tests.factories.principal import PrincipalFactory, plaintext_token_for
+from tests.factories.product import bind_booking_products
 from tests.integration.conftest import add_required_setup_data, create_test_product_with_pricing
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db, pytest.mark.asyncio]
@@ -143,6 +144,7 @@ class TestCreateMediaBuyV24Format:
             # the boundary resolves the reference and these tests call _impl directly.
             session.add(AccountFactory.build(tenant_id="test_tenant_v24", account_id=_ACCOUNT_ID))
 
+            bind_booking_products(session, tenant.tenant_id)
             session.commit()
 
             # No ambient tenant to set: the tenant reaches the implementation on the

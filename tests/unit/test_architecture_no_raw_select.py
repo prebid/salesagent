@@ -65,7 +65,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/adapters/gam/managers/targeting.py", "_load_axe_keys"),
     ("src/adapters/gam/managers/targeting.py", "_load_custom_targeting_key_ids"),
     # sync_custom_targeting_keys removed — uses AdapterConfigRepository
-    ("src/adapters/xandr.py", "_create_human_task"),
     # ── Admin app ──
     ("src/admin/app.py", "create_app"),
     ("src/admin/app.py", "inject_context"),
@@ -219,7 +218,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/core/tenant_status.py", "is_tenant_ad_server_configured"),
     # ── Core tools ──
     ("src/core/tools/media_buy_create.py", "_create_media_buy_impl"),
-    ("src/core/tools/media_buy_create.py", "execute_approved_media_buy"),
     ("src/core/tools/media_buy_list.py", "_fetch_creative_approvals"),
     # ── Routes ──
     # ── Services ──

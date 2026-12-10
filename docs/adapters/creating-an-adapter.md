@@ -49,35 +49,23 @@ class MyPlatformAdapter(AdServerAdapter):
 
 ## Implement the abstract methods
 
-`AdServerAdapter` declares six abstract methods. An adapter must implement all
-of them:
+Every registered ad server implements the nine operations on `AdServerAdapter`.
 
-- `create_media_buy(request, packages, start_time, end_time, package_pricing_info, *, creatives_by_package=None)`
-  — creates orders or campaigns on the ad server from the selected packages.
-  It takes an `AdapterCreateRequest` (the buy to place, never the buyer's
-  request DTO) and returns an `AdapterCreateResult`. `creatives_by_package` is
-  the value `validate_media_buy_request` was handed: each package's creatives as
-  core read them (`CreativesByPackage`).
-- `add_creative_assets(media_buy_id, assets, today)` — uploads creative
-  assets to an existing media buy, returning `list[AssetStatus]`. Each asset
-  carries the creative core read for it under `creative` (`CreativeToTraffic`,
-  `src/core/traffic_carrier.py`); an adapter derives what it serves from that
-  carrier.
-- `associate_creatives(line_item_ids, platform_creative_ids)` — associates
-  already-uploaded creatives with line items, used when the buyer supplies
-  `creative_ids` in a create request.
-- `check_media_buy_status(media_buy_id, today)` — reports the platform
-  status of a media buy.
-- `get_media_buy_delivery(media_buy_id, date_range, today)` — reports
-  delivery data for a reporting period.
-- `update_media_buy(media_buy_id, action, package_id, budget, today)` —
-  applies an update action to a media buy and returns an
-  `AdapterUpdateResult`.
+| Operation | Responsibility |
+| --- | --- |
+| `sync_catalog` | Yield inventory entries from this connection. |
+| `plan` | Validate a `BuyToPlace` and return a plan or a typed refusal before any write. |
+| `execute` | Book an approved plan and return the actual `Placement`. |
+| `plan_update` | Plan changes to an existing placement, including activation. |
+| `execute_update` | Apply the update atomically and return the resulting placement. |
+| `plan_creatives` | Validate the assignments for the placement. |
+| `execute_creatives` | Traffic the assignments and return their individual outcomes. |
+| `report` | Read delivery for the placement and reporting period. |
+| `snapshot` | Read current state for the supplied placements. |
 
-`src/adapters/base.py` declares both carriers with `extra="forbid"`. An adapter
-**raises** failures as `AdCPSalesAgentError` subclasses and never returns them.
-[Building a tool § Adapters take and return a carrier, not a wire model](../development/building-tools.md#adapters-take-and-return-a-carrier-not-a-wire-model)
-explains the reasoning behind the typed seam.
+The seller resolves the owning connection for each product and handles approval.
+The adapter owns its platform identifiers, API calls and restoration of partial writes.
+The seller persists the returned placement in its unit of work.
 
 ## Override the defaults that don't fit your platform
 
@@ -88,15 +76,6 @@ under-report your platform:
   every pricing model the platform supports.
 - `get_targeting_capabilities()` — returns country-level geo only by
   default; see [Translate targeting](#translate-targeting).
-- `validate_media_buy_request(...)` — pre-validates a request before any
-  platform call (including dry runs). The default checks pricing-model
-  compatibility; add platform-specific constraint checks here so violations
-  appear early.
-- `get_packages_snapshot(...)` — near-real-time delivery snapshots. The
-  default raises `NotImplementedError`; override only when the platform can
-  serve snapshots.
-- `get_available_inventory()` — inventory discovery for AI-driven product
-  configuration; returns empty inventory by default.
 - `creative_formats(tenant_id)` — a classmethod returning the `Format`
   declarations this adapter serves itself, for adapters that also act as
   creative agents; empty by default. Every format it answers MUST carry
@@ -129,8 +108,8 @@ An adapter participates in two ways:
    `get_targeting_capabilities()` naming the dimensions the platform can
    express. The platform uses the declaration to validate requests before
    they reach the adapter.
-2. **Translate accepted dimensions.** Inside `create_media_buy` and
-   `update_media_buy`, convert the accepted overlay into the platform's own
+2. **Translate accepted dimensions.** Inside `plan` and
+   `plan_update`, convert the accepted overlay into the platform's own
    targeting structures. The GAM implementation in
    [`src/adapters/gam/managers/targeting.py`](../../src/adapters/gam/managers/targeting.py)
    is the most complete example, including custom-targeting key and value
@@ -160,9 +139,6 @@ in `src/admin/blueprints/adapters.py`.
   protocols; persistence belongs to repositories. The
   [layer table](../development/engineering-standards.md#put-logic-in-its-layer)
   in the engineering standards states what each layer may and may not do.
-- **Audit through the provided logger.** The base constructor initializes
-  `self.audit_logger` scoped to the adapter and tenant; log operations
-  through it rather than constructing your own.
 - **Document the security boundary.** Each adapter carries a security note
   alongside its code (for example `src/adapters/kevel_security.md`);
   [`src/adapters/SECURITY_OVERVIEW.md`](../../src/adapters/SECURITY_OVERVIEW.md)

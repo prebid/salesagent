@@ -37,6 +37,7 @@ from typing import Any, Protocol
 from adcp.server.idempotency import EXCLUDED_FIELDS as _EXCLUDED_FIELDS
 from adcp.server.idempotency import canonical_json_sha256 as _canonical_json_sha256
 from adcp.server.idempotency import strip_excluded_fields
+from pydantic import BaseModel
 
 from src.core.exceptions import AdCPValidationError
 
@@ -127,3 +128,13 @@ def selected_output_digest(creative: SupportsModelDump) -> str:
     document = creative.model_dump(mode="json", by_alias=True, exclude_unset=True)
     projection = {key: value for key, value in document.items() if key not in SELECTED_OUTPUT_EXCLUDED}
     return f"sha256:{canonical_payload_hash(projection)}"
+
+
+def canonical_plan_hash(plan: BaseModel) -> str:
+    """Hash current executable plan content without request-field exclusions.
+
+    The plan namespace keeps the SDK's top-level/request-path exclusions away
+    from adapter payload fields. Runtime subclass fields participate too, so a
+    registered connection/product document cannot disappear behind its base type.
+    """
+    return canonical_payload_hash({"plan": plan.model_dump(mode="json", serialize_as_any=True, exclude_none=False)})

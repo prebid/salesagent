@@ -371,6 +371,12 @@ def given_existing_mb_start_end_time(ctx: dict, start_time: str, end_time: str) 
     ctx["original_end_time"] = parsed_end.astimezone(UTC)
 
 
+@given("the existing media buy has a flight from yesterday through 30 days from today")
+def given_current_flight(ctx: dict) -> None:
+    clock = ctx["env"].clock
+    given_existing_mb_start_end_time(ctx, clock.past_iso(1), clock.future_iso(30))
+
+
 @given(parsers.parse('the existing media buy has start_time "{start_time}"'))
 def given_existing_mb_start_time(ctx: dict, start_time: str) -> None:
     """Set start_time on the existing media buy ORM model (end_time unchanged).
@@ -616,22 +622,15 @@ def given_package_exists(ctx: dict, package_id: str) -> None:
     if pkg is not None and pkg.package_id == resolved:
         return  # Label already maps to the existing package
     # Create the package if it doesn't exist or doesn't match
-    from tests.factories import MediaPackageFactory
+    from tests.harness.media_buy_dual import seed_booked_update_package
 
-    assert ctx.get("existing_media_buy") is not None, "No existing_media_buy in ctx — cannot create package"
-    env = ctx["env"]
-    new_pkg = MediaPackageFactory(
-        media_buy=ctx["existing_media_buy"],
-        # A minted id, never the factory default: the default names the buy's first request
-        # package, so the factory updated THAT row in place and every label this step
-        # registered aliased the package the buy already held.
+    new_pkg = seed_booked_update_package(
+        ctx["env"],
+        _existing_media_buy(ctx),
+        ctx["default_product"],
+        ctx["default_pricing_option"],
         package_id=mint_id("pkg"),
-        package_config={
-            "product_id": "guaranteed_display",
-            "budget": 5000.0,
-        },
     )
-    env._commit_factory_data()
     ctx["existing_package"] = new_pkg
     _register_package(ctx, package_id, new_pkg)
 
@@ -2529,7 +2528,7 @@ def given_tenant_human_review_flag(ctx: dict, tenant_flag: str) -> None:
     the tenant. The partition and boundary approval-workflow outlines follow this Given with
     their own adapter Given; @T-UC-003-bva-approval-workflow reaches it through
     ``given_approval_configuration``, whose tenant row sets no adapter flag. Every tenant-only
-    row now grades the tenant arm, which update_media_buy does not honour (#2483).
+    row grades the stored tenant policy independently of the connection policy.
     """
     from tests.bdd.steps.generic.given_media_buy import (
         given_tenant_auto_approval,
@@ -2572,10 +2571,7 @@ def given_tenant_approval_mode(ctx: dict, approval_mode: str) -> None:
     'auto-approval' — tenant human_review_required=False, no adapter gates the operation
     'manual' — tenant human_review_required=True, every adapter gates create and update
 
-    Delegates to the shared tenant-approval writers, which configure EVERY adapter the env
-    exposes plus the identity's tenant and the live server's adapter row. The update
-    path's approval gate reads its own adapter (``env.mock['update_adapter']``), which the
-    body this replaced never touched, so its 'manual' row ran the auto path in process.
+    The shared approval writers commit the tenant and connection settings.
     """
     from tests.bdd.steps.generic.given_media_buy import (
         _configure_adapter_manual_approval,
@@ -2595,40 +2591,15 @@ def given_tenant_approval_mode(ctx: dict, approval_mode: str) -> None:
 
 @given(parsers.re(r"the adapter (?P<adapter_result>returns \w+|not yet called)"))
 def given_adapter_result(ctx: dict, adapter_result: str) -> None:
-    """Configure adapter mock behavior for persistence timing tests.
-
-    'returns success' — adapter returns normally
-    'returns error' — adapter raises an exception
-    'not yet called' — adapter not invoked (manual approval path)
-
-    Uses regex to avoid matching 'the adapter manual_approval_required is ...'
-    which is a separate step for approval workflow partition/boundary scenarios.
-
-    The adapter configured is the one the UPDATE path calls (``update_media_buy`` on
-    ``env.mock['update_adapter']``). This used to set ``update_order`` -- a method no
-    adapter has -- on the create-module mock, so in process the error row never failed.
-    The error is the ad server's outage class, ``AdCPAdapterError``: SERVICE_UNAVAILABLE,
-    the code the rows expect and the class the live server's mock adapter raises.
-    """
-    from src.core.exceptions import AdCPAdapterError
+    """Configure update faults on the stored connection or check it has no dispatch yet."""
     from tests.bdd.steps.generic.given_media_buy import set_update_adapter_outcome
 
-    stripped = adapter_result.strip()
-    env = ctx["env"]
-    assert "update_adapter" in env.mock, (
-        f"Step claims 'the adapter {stripped}' but the env registers no update-path adapter "
-        f"(env.mock['update_adapter']); {type(env).__name__} does not drive update_media_buy."
-    )
-
-    if stripped == "returns success":
-        set_update_adapter_outcome(ctx, None)
-    elif stripped == "returns error":
-        set_update_adapter_outcome(ctx, AdCPAdapterError())
-    elif stripped == "not yet called":
-        # Manual approval — adapter won't be called
-        pass
+    if adapter_result == "not yet called":
+        assert ctx["env"].adapter_update_changes() == []
+    elif adapter_result in {"returns error", "returns success"}:
+        set_update_adapter_outcome(ctx, refused=adapter_result == "returns error")
     else:
-        raise ValueError(f"Unknown adapter result: {stripped}")
+        raise ValueError(f"Unknown adapter result: {adapter_result}")
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -2804,9 +2775,8 @@ def given_package_update_budget_and_catalogs(ctx: dict, kind: str) -> None:
 
 @then("the ad server received no update call")
 def then_ad_server_no_update_call(ctx: dict) -> None:
-    """Read from the ad server's own record, on every transport (``adapter_update_actions``)."""
-    actions = ctx["env"].adapter_update_actions()
-    assert actions == [], f"the ad server was handed {actions} for a request the seller refused"
+    """Read the seller's durable dispatch receipt on every transport."""
+    assert ctx["env"].adapter_update_changes() == []
 
 
 @then(parsers.parse('the stored media buy "{label}" is still "{status}"'))
@@ -2818,22 +2788,21 @@ def then_stored_buy_status(ctx: dict, label: str, status: str) -> None:
     assert [row.status for row in rows] == [status], f"the stored media buy reads {[r.status for r in rows]}"
 
 
-def _assert_adapter_update_actions(ctx: dict, expected: list[str]) -> None:
-    """The ad server was handed exactly *expected*, in order, read from its own record (``adapter_update_actions``)."""
-    actions = ctx["env"].adapter_update_actions()
-    assert actions == expected, f"the ad server was handed {actions}, expected {expected}"
-
-
 @then("the ad server received an update_package_budget call")
 def then_ad_server_budget_call(ctx: dict) -> None:
-    """The control: this request does reach the ad server, so the no-call Then can fail."""
-    _assert_adapter_update_actions(ctx, ["update_package_budget"])
+    """Check the native budget change reached the package named in the request."""
+    assert ctx["env"].adapter_update_changes() == [
+        {"kind": "budget", "package_id": ctx["update_kwargs"]["packages"][0]["package_id"]}
+    ]
 
 
-@then(parsers.parse('the ad server received the updates "{actions}"'))
-def then_ad_server_received_updates(ctx: dict, actions: str) -> None:
-    """The ad server was handed the comma-separated *actions*, in order: a refusal before the first cannot pass."""
-    _assert_adapter_update_actions(ctx, [action.strip() for action in actions.split(",")])
+@then("the ad server received the package pause and budget changes in order")
+def then_ad_server_received_updates(ctx: dict) -> None:
+    """A refused batch still records precisely which package changes reached execution."""
+    assert ctx["env"].adapter_update_changes() == [
+        {"kind": "pause", "package_id": _resolve_package_id(ctx, "pkg_001"), "paused": True},
+        {"kind": "budget", "package_id": _resolve_package_id(ctx, "pkg_002")},
+    ]
 
 
 @given(parsers.parse('the update sets its "{member}" member'))

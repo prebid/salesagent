@@ -129,12 +129,15 @@ class ConfiguredGamNetwork:
         self._harness_ids: set[str] = set()
         #: The network's creative template for each template id a scenario named.
         self._templates: dict[str, str] = {}
+        from src.adapters.gam.client import safe_get
+
         user = self._service("UserService").getCurrentUser()
         #: The service account's own user: the trafficker the adapter resolves when none is configured.
         self.trafficker_id = str(user["id"])
         current = self._service("NetworkService").getCurrentNetwork()
-        self._time_zone = str(current["timeZone"])
-        self._currency = str(current["currencyCode"])
+        self.time_zone = str(current["timeZone"])
+        self.currency_code = str(current["currencyCode"])
+        self.secondary_currencies = tuple(safe_get(current, "secondaryCurrencyCodes") or ())
         # A record of the network this scenario ran against, compared with nothing.
         logger.info("GAM e2e scenario %s on configured network %s", self.prefix, network.network_code)
 
@@ -252,7 +255,7 @@ class ConfiguredGamNetwork:
                 }
             ]
         )
-        end = datetime.now(ZoneInfo(self._time_zone)) + timedelta(days=30)
+        end = datetime.now(ZoneInfo(self.time_zone)) + timedelta(days=30)
         created = self._service("LineItemService").createLineItems(
             [
                 {
@@ -267,7 +270,7 @@ class ConfiguredGamNetwork:
                     "lineItemType": "PRICE_PRIORITY",
                     "priority": 12,
                     "costType": "CPM",
-                    "costPerUnit": {"currencyCode": self._currency, "microAmount": 1_000_000},
+                    "costPerUnit": {"currencyCode": self.currency_code, "microAmount": 1_000_000},
                     "primaryGoal": {"goalType": "NONE"},
                     "creativeRotationType": "EVEN",
                     "startDateTimeType": "IMMEDIATELY",
@@ -276,7 +279,7 @@ class ConfiguredGamNetwork:
                         "hour": 23,
                         "minute": 59,
                         "second": 0,
-                        "timeZoneId": self._time_zone,
+                        "timeZoneId": self.time_zone,
                     },
                 }
                 for line_item_id, (width, height) in line_items

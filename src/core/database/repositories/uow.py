@@ -39,12 +39,14 @@ from src.core.database.database_session import get_db_session, get_separate_sess
 from src.core.database.repositories.account import AccountRepository
 from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.audit_log import AuditLogRepository
+from src.core.database.repositories.connection import ConnectionRepository
 from src.core.database.repositories.creative import CreativeAssignmentRepository, CreativeRepository
 from src.core.database.repositories.currency_limit import CurrencyLimitRepository
 from src.core.database.repositories.effects import begin_effects, drain_after_commit, end_effects
 from src.core.database.repositories.gam_inventory import GAMInventoryRepository
 from src.core.database.repositories.idempotency_attempt import IdempotencyAttemptRepository
 from src.core.database.repositories.media_buy import MediaBuyRepository
+from src.core.database.repositories.placement import PlacementRepository
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.product import OfferedProduct, ProductRepository, offered_products
 from src.core.database.repositories.publisher import PublisherRepository
@@ -57,6 +59,12 @@ from src.core.database.repositories.tenant_provisioning import TenantProvisionin
 from src.core.database.repositories.workflow import WorkflowRepository
 
 logger = logging.getLogger(__name__)
+
+
+def read_configured_adapter_keys(tenant_id: str) -> list[str]:
+    """Read the tenant's format providers without ending an enclosing booking transaction."""
+    with get_separate_session() as session:
+        return sorted(set(ConnectionRepository(session, tenant_id).configured_adapters().values()))
 
 
 def standalone_workflow_operation[**P, T](
@@ -282,6 +290,8 @@ class MediaBuyUoW(_OffersProducts, BaseUoW):
     # The tenant's adapter_config row, read on this unit's session so building the adapter
     # inside the unit opens no session of its own (``build_adapter``, #2647).
     adapter_configs: AdapterConfigRepository | None
+    connections: ConnectionRepository | None
+    placements: PlacementRepository | None
 
     def _init_repos(self) -> None:
         assert self._session is not None
@@ -293,6 +303,8 @@ class MediaBuyUoW(_OffersProducts, BaseUoW):
         self.currency_limits = CurrencyLimitRepository(self._session, self._tenant_id)
         self.idempotency_attempts = IdempotencyAttemptRepository(self._session, self._tenant_id)
         self.adapter_configs = AdapterConfigRepository(self._session, self._tenant_id)
+        self.connections = ConnectionRepository(self._session, self._tenant_id)
+        self.placements = PlacementRepository(self._session, self._tenant_id)
 
     def _clear_repos(self) -> None:
         self.media_buys = None
@@ -303,6 +315,8 @@ class MediaBuyUoW(_OffersProducts, BaseUoW):
         self.currency_limits = None
         self.idempotency_attempts = None
         self.adapter_configs = None
+        self.connections = None
+        self.placements = None
 
 
 class ProductUoW(_OffersProducts, BaseUoW):

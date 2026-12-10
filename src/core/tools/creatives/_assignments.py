@@ -7,8 +7,8 @@ from typing import Any
 from adcp.types import CreativeAssignment as LibraryCreativeAssignment
 
 from src.core.database.models import CreativeAssignment, PersistedMediaBuyStatus
-from src.core.database.repositories.creative import CLEARED_TO_SERVE, CreativeAssignmentRepository
-from src.core.database.repositories.media_buy import stored_line_item_id
+from src.core.database.repositories.creative import CLEARED_TO_SERVE, CreativeAssignmentRepository, assignment_terms_of
+from src.core.database.repositories.media_buy import line_items_by_connection
 from src.core.database.repositories.uow import CreativeUoW
 from src.core.errors.details import CreativeRefDetails, EntityRefDetails, ValidationDetails
 from src.core.exceptions import (
@@ -133,9 +133,7 @@ def assignments_by_package(rows: Iterable[CreativeAssignment]) -> dict[str, list
     """
     by_package: dict[str, list[LibraryCreativeAssignment]] = {}
     for row in rows:
-        by_package.setdefault(row.package_id, []).append(
-            LibraryCreativeAssignment(creative_id=row.creative_id, weight=row.weight, placement_ids=row.placement_ids)
-        )
+        by_package.setdefault(row.package_id, []).append(assignment_terms_of(row))
     return by_package
 
 
@@ -324,20 +322,17 @@ def _process_assignments(
                     principal_id=principal_id,
                 )
 
-                # The pinned sync-creatives-request.json: weight is "Relative delivery
-                # weight (0-100) ... When omitted, the creative receives equal rotation
-                # with other unweighted creatives. A weight of 0 means the creative is
-                # assigned but paused"; placement_ids "Restrict this creative to specific
-                # placements within the package. When omitted, the creative is eligible
-                # for all placements." Omitted weight is the column default, 100 -- the
-                # same value every unweighted creative gets, which IS equal rotation.
-                # The pin types weight as a number; the column is an integer, as it is
-                # for the update_media_buy writer of the same column.
-                weight = 100 if requested_weight is None else int(requested_weight)
+                # Omitted weight means unweighted rotation; zero pauses and a fraction remains a fraction.
+                weight = requested_weight
                 if existing_assignment:
                     # Assignment already exists - carry this request's terms onto it
-                    if existing_assignment.weight != weight or existing_assignment.placement_ids != placement_ids:
+                    if (
+                        existing_assignment.weight != weight
+                        or existing_assignment.placement_ids != placement_ids
+                        or existing_assignment.placement_refs is not None
+                    ):
                         existing_assignment.weight = weight
+                        existing_assignment.placement_refs = None
                         existing_assignment.placement_ids = placement_ids
                         logger.info(
                             log_safe(
@@ -371,7 +366,11 @@ def _process_assignments(
                 # already on that line item. A creative under review is trafficked when the
                 # seller approves it, on a buy in a status the approve route acts on (#1713); a
                 # buy not yet booked, when it is executed.
-                if creative_row.status in CLEARED_TO_SERVE and stored_line_item_id(db_package):
+                if (
+                    creative_row.status in CLEARED_TO_SERVE
+                    and db_media_buy.principal_id == principal_id
+                    and any(line_items_by_connection(db_package).values())
+                ):
                     ad_server_pushes.setdefault((creative_id, media_buy_id), []).append(actual_package_id)
 
                 # Track media buy for potential status update (for any assignment, new or existing)
@@ -423,7 +422,6 @@ def _process_assignments(
     # creatives) have NO entry in `results` — synthesize one so their outcome reaches the
     # buyer. 'unchanged': the sync didn't modify them.
     present_ids = {r.creative_id for r in results}
-    referenced_only = set(assignments_by_creative) - present_ids
     for creative_id in sorted(assignments_by_creative.keys()):
         assigned = assignments_by_creative[creative_id]
         if creative_id in present_ids or not assigned:
@@ -450,11 +448,8 @@ def _process_assignments(
             rolls back and never gets here. When update_media_buy is the caller (inline
             creatives), this unit is its unit joined, so this runs once that unit has committed.
             """
-            from src.core.helpers.adapter_helpers import get_adapter_class_for_tenant
             from src.core.tools.media_buy_create import push_creative_to_existing_buy
 
-            if not get_adapter_class_for_tenant(tenant).capabilities.supports_creative_trafficking:
-                return
             for (creative_id, media_buy_id), package_ids in ad_server_pushes.items():
                 # structural-guard: nested-unit-of-work - after_commit runs this once the unit that committed has closed
                 failure = push_creative_to_existing_buy(
@@ -472,18 +467,15 @@ def _process_assignments(
                 assigned = assignments_by_creative[creative_id]
                 errors = assignment_errors_by_creative[creative_id]
                 for package_id in package_ids:
+                    if failure.failed_packages is not None and package_id not in failure.failed_packages:
+                        continue
                     assigned.remove(package_id)
                     errors[package_id] = f"The ad server did not accept creative {creative_id} for package {package_id}"
                 index = next(i for i, r in enumerate(results) if r.creative_id == creative_id)
                 cause = failure.error or AdCPValidationError(details=ValidationDetails(creative_id=creative_id))
-                if creative_id in referenced_only and not assigned and not cause.envelope_only:
-                    # Nothing of a referenced creative was assigned. core/error.json: correctable
-                    # is "fix the request and resend", so a typed refusal keeps its code (the GAM
-                    # plan's CREATIVE_SIZE_MISMATCH for a kind-carrying creative); an asset the
-                    # adapter failed without one is the buyer's VALIDATION_ERROR. An envelope-only
-                    # code (the GAM plan's CONFIGURATION_ERROR when no size the product accepts
-                    # is placed) cannot sit on the entry and cannot fail a request that has
-                    # committed, so the package's assignment_errors message is its whole report.
+                if not cause.envelope_only:
+                    # A creative can succeed on some packages before another package fails.
+                    # Report the processing error and retain the successful assignments.
                     results[index] = _failed_sync_result(creative_id, cause)
                 results[index].assigned_to = assigned or None
                 results[index].assignment_errors = errors

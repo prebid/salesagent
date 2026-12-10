@@ -43,7 +43,7 @@ LEDGER = Path(__file__).parent.parent / "integration" / "known_failures.txt"
 #: module scans the one app ``create_app()`` composes in every environment. How a first
 #: admin reaches a fresh deployment is answered outside the serving app: the operator's
 #: setup command and SUPER_ADMIN_EMAILS over the deployment's OAuth (GH #2260).
-CEILING = 39
+CEILING = 38
 
 EXPECTED_LEDGER: frozenset[str] = frozenset(
     {
@@ -54,7 +54,6 @@ EXPECTED_LEDGER: frozenset[str] = frozenset(
         # Cluster B (salesagent-e30o7.2) — production refuses correctly, the test expects otherwise
         "tests/integration/test_create_media_buy_behavioral.py::TestExtensionObligations::test_product_with_no_pricing_options",
         "tests/integration/test_create_media_buy_behavioral.py::TestExtensionObligations::test_proposal_budget_amount_zero_rejected",
-        "tests/integration/test_create_media_buy_behavioral.py::TestMaxDailySpendExceeded::test_max_daily_spend_exceeded",
         "tests/integration/test_create_media_buy_behavioral.py::TestMaxDailySpendExceeded::test_max_daily_spend_same_day_flight_uses_min_one_day",
         "tests/integration/test_create_media_buy_behavioral.py::TestPostconditionObligations::test_system_state_unchanged_on_failure",
         "tests/integration/test_idempotency_race.py::TestRaceLoserPayloadRules::test_different_payload_under_a_stored_key_conflicts",

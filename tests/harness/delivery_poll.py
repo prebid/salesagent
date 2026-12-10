@@ -33,6 +33,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from src.core.adapter_types import Placement
+from src.core.database.models import MediaBuy
+from src.core.database.repositories.media_buy import MediaBuyRepository
+from src.core.database.repositories.placement import PlacementRepository
 from src.core.schemas import AdapterGetMediaBuyDeliveryResponse, GetMediaBuyDeliveryRequest, GetMediaBuyDeliveryResponse
 from src.core.tools.media_buy_delivery import _get_media_buy_delivery_impl
 from tests.harness._base import IntegrationEnv, rest_body_from_kwargs
@@ -40,6 +44,7 @@ from tests.harness._mixins import DeliveryPollMixin
 from tests.harness.gam import GAM_CLIENT_PATCH, GamSellerMixin
 from tests.harness.transport import DeliverResult
 from tests.helpers.gam_client import gam_delivery_row
+from tests.helpers.placement_reporting import seed_reporting_placement
 
 #: The request fields the delivery route's body accepts, for a dispatch in the flat form.
 _DELIVERY_BODY_FIELDS = (
@@ -159,10 +164,66 @@ class DeliveryPollEnv(GamSellerMixin, DeliveryDispatchMixin, DeliveryPollMixin, 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._adapter_responses: dict[str, AdapterGetMediaBuyDeliveryResponse] = {}
+        self._gam_report: tuple[str, int | None, float | None, str] | None = None
 
     def _configure_mocks(self) -> None:
         self._configure_adapter_mock()
         self._configure_gam_client()
+
+    def book_for_reporting(self, media_buy_id: str) -> None:
+        """Book the fixture's seller packages on their vendor before polling the reported buy."""
+        session = self.get_session()
+        buy = MediaBuyRepository(session, self.tenant_id).get_by_id(media_buy_id)
+        if buy is not None:
+            self.seed_reporting_buy(buy)
+            self._commit_factory_data()
+
+    def seed_reporting_buy(self, buy: MediaBuy) -> None:
+        session = self.get_session()
+        if self._gam_report is None:
+            seed_reporting_placement(session, buy)
+            return
+        advertiser, impressions, spend, job_status = self._gam_report
+        connection_id = buy.tenant.adapter_config.connection_id
+        placements = PlacementRepository(session, buy.tenant_id)
+        placed = placements.get(buy.media_buy_id, connection_id)
+        client = self.mock["gam_client"].return_value
+        if placed is None:
+            [order] = client.GetService("OrderService").createOrders(
+                [{"name": buy.media_buy_id, "advertiserId": int(advertiser)}]
+            )
+            placed = Placement(
+                connection_id=connection_id,
+                media_buy_id=buy.media_buy_id,
+                order_id=str(order["id"]),
+                advertiser_id=advertiser,
+                line_items={},
+            )
+        package_ids = [p.package_id for p in MediaBuyRepository(session, buy.tenant_id).get_packages(buy.media_buy_id)]
+        lines = dict(placed.line_items)
+        for package_id in package_ids:
+            if package_id not in lines:
+                [line] = client.GetService("LineItemService").createLineItems(
+                    [{"name": package_id, "orderId": int(placed.order_id)}]
+                )
+                lines[package_id] = (str(line["id"]),)
+        placements.save(placed.model_copy(update={"line_items": lines}))
+        rows = []
+        if lines and impressions is not None and spend is not None:
+            rows.append(
+                gam_delivery_row(
+                    advertiser_id=advertiser,
+                    order_id=placed.order_id,
+                    line_item_id=next(iter(lines.values()))[0],
+                    impressions=impressions,
+                    spend=spend,
+                )
+            )
+        self.serve_gam_report_rows(rows, job_status=job_status)
+
+    def _realize_adapter_response(self, resp: AdapterGetMediaBuyDeliveryResponse) -> None:
+        self.book_for_reporting(resp.media_buy_id)
+        super()._realize_adapter_response(resp)
 
     def call_impl(self, **kwargs: Any) -> GetMediaBuyDeliveryResponse:
         return self._call_delivery_impl(**kwargs)
@@ -182,18 +243,8 @@ class DeliveryPollEnv(GamSellerMixin, DeliveryDispatchMixin, DeliveryPollMixin, 
         has no rows: GAM has reported nothing yet.
         """
         self.sell_through_gam(advertiser_id=advertiser_id, products=())
-        rows = []
-        if impressions is not None and spend is not None:
-            rows.append(
-                gam_delivery_row(
-                    advertiser_id=advertiser_id,
-                    order_id="5000001",
-                    line_item_id="6000001",
-                    impressions=impressions,
-                    spend=spend,
-                )
-            )
-        self.serve_gam_report_rows(rows, job_status=job_status)
+        self._gam_report = (advertiser_id, impressions, spend, job_status)
+        self.serve_gam_report_rows([], job_status=job_status)
 
     def build_rest_body(self, **kwargs: Any) -> dict[str, Any]:
         """Convert kwargs to GetMediaBuyDeliveryBody shape for REST POST."""

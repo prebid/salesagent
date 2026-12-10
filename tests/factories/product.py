@@ -223,6 +223,28 @@ class PricingOptionFactory(ParentRowsFactory):
     )
 
 
+def bind_booking_products(session, tenant_id: str, *, products=None, connection_id: str | None = None) -> None:
+    """Bind the products this test sells using the same scoped membership write as the catalog."""
+    from src.core.database.models import Tenant
+    from src.core.database.repositories.product import ProductRepository
+    from tests.factories.core import AdapterConfigFactory
+    from tests.utils.database_helpers import bind_factories_to_session
+
+    session.flush()
+    repo = ProductRepository(session, tenant_id)
+    if connection_id is None:
+        tenant = session.get(Tenant, tenant_id)
+        assert tenant is not None
+        connection = tenant.adapter_config
+        if connection is None:
+            assert tenant.ad_server, "the booking fixture must name its ad server"
+            with bind_factories_to_session(session):
+                connection = AdapterConfigFactory(tenant=tenant, adapter_type=tenant.ad_server)
+        connection_id = connection.connection_id
+    for product in products if products is not None else repo.list_all():
+        repo.add_connection(product.product_id, connection_id)
+
+
 def priced_product(
     tenant: Any,
     *,

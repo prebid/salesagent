@@ -148,7 +148,7 @@ with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
 | `CreativeListEnv` | Integration | Creative listing | `tests/harness/creative_list.py` |
 | `ProductEnv` | Integration | Product catalog | `tests/harness/product.py` |
 | `ProductEnvUnit` | Unit | Product catalog | `tests/harness/product_unit.py` |
-| `MediaBuyUpdateEnv` | Unit | Media buy updates | `tests/harness/media_buy_update.py` |
+| `MediaBuyDualEnv` | Integration | Media buy updates, native adapter receipts | `tests/harness/media_buy_dual.py` |
 
 ### Key capabilities
 

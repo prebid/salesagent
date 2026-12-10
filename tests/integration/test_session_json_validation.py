@@ -167,12 +167,22 @@ class TestJSONValidation:
     def test_platform_mapping_validation(self):
         """Test platform mapping validation."""
         # Valid - at least one platform
-        mapping = PlatformMappingModel(google_ad_manager={"advertiser_id": "123"}, mock={"test": True})
-        assert mapping.google_ad_manager == {"advertiser_id": "123"}
-
-        # Invalid - no platforms
-        with pytest.raises(ValueError, match="At least one platform mapping"):
-            PlatformMappingModel()
+        document = {
+            "gam": {"advertiser_id": "123"},
+            "mock": {"test": True},
+            "triton_advertiser_id": 42,
+            "broadstreet": {"company_id": "publisher"},
+        }
+        mapping = PlatformMappingModel.model_validate(document)
+        assert mapping.root == {
+            "google_ad_manager": {"advertiser_id": "123"},
+            "mock": {"test": True},
+            "triton_advertiser_id": 42,
+            "broadstreet": {"company_id": "publisher"},
+        }
+        for unmapped in ({}, {"unregistered": {"id": "123"}}):
+            with pytest.raises(ValueError, match="At least one platform mapping"):
+                PlatformMappingModel.model_validate(unmapped)
 
     def test_ensure_json_helpers(self):
         """Test JSON helper functions."""

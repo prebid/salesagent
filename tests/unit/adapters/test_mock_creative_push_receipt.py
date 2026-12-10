@@ -1,147 +1,90 @@
-"""The Mock ad server's receipt for a creative push records what it was handed.
-
-An audit record of a creative upload that carries only a COUNT cannot answer the question
-such a record exists to answer. Several fields of an uploaded asset appear in no response
-the buyer ever sees -- the click destination is the plain case, which is why dropping it is
-silent: the buy succeeds and the line item ships unclickable with no error anywhere.
-
-The receipt is also the only observation of the push that survives a process boundary. The
-adapter's in-memory ``_media_buys[...]["creatives"]`` dies with the process, so over
-e2e_rest -- where the adapter runs inside the server container -- the row is what
-``MediaBuyCreateEnv.uploaded_adapter_assets`` reads. These tests are the in-process
-instrument for that: they grade the production payload directly, so a change that empties it
-reddens here rather than only on the one transport that needs a Docker stack.
-"""
-
-from __future__ import annotations
+"""The seller records the actual creative assignments a connection executes."""
 
 import json
-from datetime import UTC, datetime
-from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import patch
 
+import pytest
+
+from src.adapters import mock_operations
 from src.adapters.mock_ad_server import MockAdServer
-from src.core.schemas import Principal
+from src.core.adapter_types import AssignmentToTraffic, CreativeTrafficSuccess
+from src.core.audit_logger import _audit_jsonl_line
+from src.core.tools._creative_delivery import traffic_assignments
+from src.core.traffic_carrier import CreativeToTraffic, MediaRepresentation
+from tests.factories import PrincipalFactory
+from tests.helpers.placement_reporting import booked_placement
 
-#: A click destination is the field under test precisely because no response carries it.
 CLICK_URL = "https://advertiser.example.com/landing"
 
 
-def _adapter() -> MockAdServer:
+@pytest.fixture
+def push(monkeypatch):
+    identity = PrincipalFactory.make_identity()
     adapter = MockAdServer(
         config={},
-        principal=Principal(principal_id="principal_test", name="Test Principal", platform_mappings={}),
-        tenant_id="tenant_test",
+        principal=identity.principal,
+        tenant_id=identity.tenant_id,
         order_name_template=None,
         tenant_ai_config=None,
     )
-    # Shadow the CLASS-level registry with an instance dict: _media_buys is declared on
-    # MockAdServer itself, so mutating the inherited object would leak into every other test
-    # in the session.
-    adapter._media_buys = {"mb_1": {"creatives": []}}
-    adapter.audit_logger = MagicMock()
-    return adapter
-
-
-def _asset(creative_id: str = "cr_1") -> dict[str, Any]:
-    """One asset in the shape ``_build_adapter_asset_from_creative`` produces."""
-    return {
-        "creative_id": creative_id,
-        "package_assignments": [{"package_id": "pkg_1", "weight": 100}],
-        "click_url": CLICK_URL,
-        "name": "Banner",
-    }
-
-
-def _receipt(adapter: MockAdServer) -> dict[str, Any]:
-    """The ``details`` payload of the push the adapter recorded.
-
-    The count is asserted off ``call_args_list`` rather than with ``assert_called_once()``:
-    that spelling followed by a ``call_args`` read is the split assertion the weak-mock
-    guard refuses, because it checks the arity and the payload against two different
-    things. ``test_the_record_is_one_call_naming_this_adapters_operation`` below pins the
-    whole call in one assertion, which is the guard's remedy; this helper is the payload
-    reader the per-field tests share.
-    """
-    calls = adapter.audit_logger.log_operation.call_args_list
-    assert len(calls) == 1, f"expected exactly one push record, got {len(calls)}: {calls!r}"
-    return calls[0].kwargs["details"]
+    monkeypatch.setattr(mock_operations, "_bookings", {})
+    placement = booked_placement("buy", ["pkg_1", "pkg_2"], "connection")
+    adapter.connection_id = placement.connection_id
+    assignments = tuple(
+        AssignmentToTraffic(
+            package_id=package_id,
+            creative=CreativeToTraffic(
+                creative_id=creative_id,
+                format_kind="image",
+                option_sizes=(),
+                option_size_ranges=(),
+                representation=MediaRepresentation(asset_type="image", url=f"https://example.com/{creative_id}.png"),
+                clickthrough_url=CLICK_URL,
+            ),
+            weight=weight,
+        )
+        for package_id, creative_id, weight in [("pkg_1", "a", 70), ("pkg_1", "b", 30), ("pkg_2", "a", 100)]
+    )
+    with patch("src.core.tools._adapter_audit.get_audit_logger") as audit:
+        results = traffic_assignments(identity, [placement], {"connection": adapter}, {"connection": assignments})
+    assert all(isinstance(item.outcome, CreativeTrafficSuccess) for item in results["connection"])
+    [call] = audit.return_value.log_operation.call_args_list
+    details = call.kwargs["details"]
+    return identity, placement, assignments, call.kwargs, json.loads(_audit_jsonl_line(details))
 
 
 class TestCreativePushReceipt:
-    def test_the_record_is_one_call_naming_this_adapters_operation(self):
-        """The whole call, in one assertion: arity, operation, principal, payload.
+    def test_the_record_is_one_call_naming_this_adapters_operation(self, push):
+        identity, placement, assignments, call, _ = push
+        assert call == {
+            "operation": "execute_creatives",
+            "principal_id": identity.principal.principal_id,
+            "principal_name": identity.principal.name,
+            "adapter_id": placement.connection_id,
+            "success": True,
+            "error": None,
+            "details": {
+                "connection_id": placement.connection_id,
+                "media_buy_id": placement.media_buy_id,
+                "line_items": placement.line_items,
+                "creative_count": 2,
+                "assignments": assignments,
+            },
+        }
 
-        The readback finds this row by its operation string, which the audit logger writes
-        as ``"<adapter_name>.<operation>"`` — so a renamed operation would leave the row
-        unfindable with nothing failing. Spelled out rather than split into a call-count
-        check plus a payload read, which would grade the two against different things.
-        """
-        adapter = _adapter()
-        assets = [_asset()]
+    def test_the_receipt_carries_the_assets_as_handed(self, push):
+        _, placement, assignments, _, details = push
+        assert details["assignments"] == [assignment.model_dump(mode="json") for assignment in assignments]
+        assert details["line_items"] == {key: list(ids) for key, ids in placement.line_items.items()}
 
-        adapter._add_creative_assets_immediate("mb_1", assets, datetime.now(UTC))
+    def test_the_click_destination_is_in_the_receipt(self, push):
+        *_, details = push
+        assert [row["creative"]["clickthrough_url"] for row in details["assignments"]] == [CLICK_URL] * 3
 
-        adapter.audit_logger.log_operation.assert_called_once_with(
-            operation="add_creative_assets",
-            principal_name="Test Principal",
-            principal_id="principal_test",
-            adapter_id="unknown",
-            success=True,
-            details={"media_buy_id": "mb_1", "creative_count": 1, "assets": assets},
-        )
+    def test_the_count_the_admin_activity_view_reads_is_retained(self, push):
+        *_, details = push
+        assert details["creative_count"] == 2
 
-    def test_the_receipt_carries_the_assets_as_handed(self):
-        """The whole asset list, by value -- not a count, not a projection of it.
-
-        Asserted as equality against the list that went IN rather than by fishing out
-        ``click_url``: a projection authored at the write site can drop exactly the field
-        nobody reads, and that is the defect this record exists to make impossible.
-        """
-        adapter = _adapter()
-        assets = [_asset("cr_1"), _asset("cr_2")]
-
-        adapter._add_creative_assets_immediate("mb_1", assets, datetime.now(UTC))
-
-        assert _receipt(adapter)["assets"] == assets
-
-    def test_the_click_destination_is_in_the_receipt(self):
-        """Named separately because it is the obligation, and it has no other observer.
-
-        The sibling above would still pass if ``_build_adapter_asset_from_creative`` stopped
-        producing a ``click_url`` at all -- equality against the input holds whatever the
-        input is. This one says the recorded asset carries a destination.
-        """
-        adapter = _adapter()
-
-        adapter._add_creative_assets_immediate("mb_1", [_asset()], datetime.now(UTC))
-
-        assert [a["click_url"] for a in _receipt(adapter)["assets"]] == [CLICK_URL]
-
-    def test_the_count_the_admin_activity_view_reads_is_retained(self):
-        """``business_activity_service`` reads ``details["creative_count"]``.
-
-        The receipt GREW; it did not change shape. Without this, adding the assets and
-        dropping the count would blank a number in the admin UI and no test would say so.
-        """
-        adapter = _adapter()
-
-        adapter._add_creative_assets_immediate("mb_1", [_asset("cr_1"), _asset("cr_2")], datetime.now(UTC))
-
-        assert _receipt(adapter)["creative_count"] == 2
-
-    def test_the_receipt_survives_json_serialization_unchanged(self):
-        """It is read back out of a JSON column, so a leaf that cannot serialize is a bug.
-
-        The database path serializes with ``fallback=str``, which does not fail on an
-        unserializable leaf -- it stringifies it, and the readback then compares a string
-        against the object the in-process branch returns. A round-trip here is what refuses
-        that silently.
-        """
-        adapter = _adapter()
-        assets = [_asset()]
-
-        adapter._add_creative_assets_immediate("mb_1", assets, datetime.now(UTC))
-
-        receipt = _receipt(adapter)
-        assert json.loads(json.dumps(receipt)) == receipt
+    def test_the_receipt_survives_json_serialization_unchanged(self, push):
+        *_, details = push
+        assert json.loads(json.dumps(details)) == details

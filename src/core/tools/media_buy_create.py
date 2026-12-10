@@ -12,7 +12,7 @@ import logging
 import secrets
 import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, cast
@@ -21,33 +21,34 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 if TYPE_CHECKING:
-    from src.core.database.models import CreativeAssignment
+    from src.adapters.base import AdServerAdapter
+    from src.core.adapter_product import ProductConnectionInputs
+    from src.core.adapter_types import Placement, Plan, ProductConfig
     from src.core.database.models import MediaPackage as DBMediaPackage
-    from src.core.database.repositories.media_buy import MediaBuyRepository
+    from src.core.database.repositories.creative import CreativeAssignmentRepository
     from src.core.database.repositories.uow import MediaBuyUoW as _MediaBuyUoWType
     from src.core.format_satisfaction import SelectorResolution
 
-from adcp.types import GeneratedTaskStatus as AdcpTaskStatus
 from adcp.types.domains.core.format_id import FormatReferenceStructuredObject as LibraryFormatId
 from adcp.types.domains.core.package_format_snapshot import PackageFormatSnapshot as LibraryPackageFormatSnapshot
 from adcp.types.legacy import LegacyPackageRequest as AdcpPackageRequest
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import TypeAdapter, ValidationError
 from rich.console import Console
 
+from src.core.adapter_transaction import vendor_transaction
+from src.core.creative_assignment_inputs import PackageCreativeInputs, package_creative_inputs
 from src.core.database.integrity import is_constraint_violation
-from src.core.database.repositories.creative import CLEARED_TO_SERVE, CreativeRepository
-from src.core.database.repositories.media_buy import RequestedPackage, stored_line_item_id
+from src.core.database.repositories.creative import CLEARED_TO_SERVE
+from src.core.database.repositories.media_buy import RequestedPackage
 from src.core.exceptions import (
     AdCPAdapterError,
     AdCPBudgetExceededError,
     AdCPBudgetTooLowError,
     AdCPCapabilityNotSupportedError,
     AdCPConfigurationError,
-    AdCPCreativeNotFoundError,
     AdCPGoneError,
     AdCPIdempotencyExpiredError,
     AdCPIdempotencyInFlightError,
-    AdCPInternalError,
     AdCPInvalidPricingOptionError,
     AdCPInvalidRequestError,
     AdCPMediaBuyNotFoundError,
@@ -64,51 +65,22 @@ from src.core.helpers.brand_key import brand_key_parts
 from src.core.idempotency_canonical import canonical_request_hash
 from src.core.idempotency_policy import DEFAULT_REPLAY_TTL
 from src.core.idempotency_replay import raise_on_payload_conflict
-from src.core.tools._adapter_booking import record_adapter_booking_requirements
+from src.core.tools._adapter_booking import (
+    activate_placements,
+    booking_plan_hash,
+    execute_bookings,
+    plan_bookings,
+    retain_unreleased_placements,
+    uncertain_placements,
+)
+from src.core.tools._creative_delivery import deliver_booked_creatives
 from src.core.tools._creative_trafficking import (
-    CarrierKey,
-    _adapter_refusal,
-    _AssignedPackage,
-    _carriers_by_package_id,
     _get_creative_ids,
     _named_creative_ids,
     _pre_validate_package_creatives,
     _read_for_push,
     _validate_creatives_before_adapter_call,
-    _with_html5_bundles,
 )
-from src.core.traffic_carrier import (
-    AdapterCreativeAsset,
-    CreativeToTraffic,
-    PackageAssignmentDict,
-)
-
-
-def _package_assignments_by_creative(
-    assignments: Sequence["CreativeAssignment"],
-    packages: Sequence["DBMediaPackage"],
-    carriers: Mapping[CarrierKey, CreativeToTraffic],
-) -> dict[str, list[PackageAssignmentDict]]:
-    """Each creative's package assignments on a buy: the line item each package's row stores, and its carrier.
-
-    *carriers* are the creatives as :func:`_read_for_packages` read them for each package, so
-    each assignment hands the adapter the creative its own package's product resolved to.
-    Create, approval and push all group through here, so each creative reaches the adapter in
-    one asset carrying all its packages, whichever path pushes it.
-    """
-    line_items = {p.package_id: stored_line_item_id(p) for p in packages}
-    by_creative: dict[str, list[PackageAssignmentDict]] = {}
-    for a in assignments:
-        by_creative.setdefault(a.creative_id, []).append(
-            {
-                "package_id": a.package_id,
-                "weight": a.weight,
-                "platform_line_item_id": line_items[a.package_id],
-                "creative": carriers[(a.package_id, a.creative_id)],
-            }
-        )
-    return by_creative
-
 
 logger = logging.getLogger(__name__)
 console = Console()
@@ -117,16 +89,14 @@ console = Console()
 # Tool-specific imports
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import partial
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from src.adapters.base import AdapterCreateRequest, AdapterCreateResult, AdServerAdapter
-from src.core.adapter_product import LegacyProductInputs
+from src.adapters.base import AdapterCreateRequest
 from src.core.audit_logger import get_audit_logger
 from src.core.context_manager import get_context_manager
-from src.core.database.models import AdapterConfig, CurrencyLimit, MediaBuy, PersistedMediaBuyStatus, Tenant
-from src.core.database.models import Creative as DBCreative
-from src.core.database.models import Product as ModelProduct
+from src.core.database.models import CurrencyLimit, MediaBuy, PersistedMediaBuyStatus
 from src.core.helpers import log_tool_activity
 from src.core.helpers.adapter_helpers import get_adapter
 from src.core.helpers.creative_helpers import (
@@ -134,14 +104,13 @@ from src.core.helpers.creative_helpers import (
 )
 from src.core.helpers.pricing_helpers import package_volume, pricing_info_for
 from src.core.logging_config import log_safe
+from src.core.product_conversion import convert_pricing_option_to_adcp, convert_product_model_to_schema
 from src.core.resolved_identity import AccountIdentity, ResolvedIdentity, identity_of
 from src.core.schemas import (
-    AssetStatus,
     CreateMediaBuyRequest,
     CreateMediaBuyResult,
     CreateMediaBuySubmitted,
     CreateMediaBuySuccess,
-    CreativeApprovalStatus,
     FormatId,
     FormatKey,
     MediaPackage,
@@ -150,9 +119,8 @@ from src.core.schemas import (
     Product,
     Targeting,
 )
-from src.core.tools._media_buy_status import seller_valid_actions
+from src.core.tools._media_buy_status import resolve_canonical_status, seller_valid_actions
 from src.core.tools._media_buy_transitions import resolve_flight_window_status
-from src.core.tools.creatives._assignments import assignments_by_package
 from src.core.tools.financial_validation import (
     raise_if_validation_failed,
     validate_budget_positive,
@@ -175,9 +143,8 @@ from src.core.webhook_validator import (
 )
 from src.core.webhooks.registration import accept_push_notification_config
 from src.services.activity_feed import activity_feed
-from src.services.gam_product_config_service import GAMProductConfigService
 from src.services.targeting_capabilities import (
-    property_list_unsupported_advisories,
+    booked_property_list_advisories,
     raise_if_property_targeting_violations,
     refuse_ambiguous_bidding,
     refuse_invalid_package_overlays,
@@ -271,20 +238,25 @@ def _refuse_committed_metrics_beyond_product(index: int, package: PackageRequest
         )
 
 
-def _inline_creative_ids(package: AdcpPackageRequest | PackageRequest) -> set[str]:
-    """The ids of the package's inline ``creatives``.
+def _persist_booking_assignments(
+    repository: "CreativeAssignmentRepository",
+    media_buy_id: str,
+    principal_id: str,
+    package_ids: Sequence[str],
+    inputs: Sequence[PackageCreativeInputs],
+) -> None:
+    """Store the reviewed assignments with their seller packages before any vendor booking."""
+    for package_id, package in zip(package_ids, inputs, strict=True):
+        for inline, terms in ((False, package.library), (True, package.inline)):
+            repository.replace_for_package(
+                media_buy_id=media_buy_id,
+                package_id=package_id,
+                principal_id=principal_id,
+                assignments=terms,
+                inline=inline,
+            )
 
-    ``process_and_upload_package_creatives`` merges them into the package's
-    ``creative_ids``, so the assignment loops read them here to mark which assignments
-    came in inline (``CreativeAssignment.inline``): update_media_buy's ``creatives``
-    replaces those and only those.
-    """
-    return {creative.creative_id for creative in package.creatives or [] if creative.creative_id}
 
-
-#: The persisted ``formats_to_provide`` document, read back as the pinned snapshot union.
-#: A stored document and a freshly built snapshot are then ONE type, so the approval path
-#: grades the same thing the create path recorded rather than poking at raw dicts.
 _PACKAGE_FORMAT_SNAPSHOTS: TypeAdapter[list[LibraryPackageFormatSnapshot]] = TypeAdapter(
     list[LibraryPackageFormatSnapshot]
 )
@@ -363,6 +335,7 @@ def _requested_package(
     pricing_info: dict[str, Any] | None,
     paused: bool,
     product_arms: tuple[list[Any], list[Any]],
+    connection_id: str,
 ) -> RequestedPackage:
     """What one package's row records, on either create path.
 
@@ -383,6 +356,7 @@ def _requested_package(
         package_id=package_id,
         request=request,
         pricing_info=pricing_info,
+        connection_id=connection_id,
         paused=paused,
         formats_to_provide=list(snapshots) or None,
         format_ids_to_provide=_legacy_formats_to_provide(snapshots, request),
@@ -390,67 +364,6 @@ def _requested_package(
         if snapshots
         else booked_contract_record(format_contract(format_options=format_options, format_ids=format_ids)),
     )
-
-
-def _merge_creative_enrichment(existing_data: dict | None, status: AssetStatus) -> dict:
-    """Merge an adapter's push result into a creative's ``data`` blob.
-
-    Returns a new dict; does not mutate the input. Two enrichments are folded in,
-    both fill-only-when-absent so an existing value is never overwritten, and an answered
-    push clears ``ad_server_creative_outdated``:
-
-    - ``ad_server_creative_id`` — the id the ad server gave the creative it created, used
-      to associate it with further line items instead of creating it again. Rows written
-      before it existed hold the buyer's own id under ``platform_creative_id``, which
-      nothing reads.
-    - ``concept_id`` / ``concept_name`` / ``concept_source`` — the seller-side
-      concept enrichment (#1506). AdCP exposes concept_id/concept_name read-only on
-      list_creatives but carries no concept on sync_creatives, so an adapter may
-      derive a fallback (e.g. the GAM Order). ``concept_source`` records provenance;
-      because we only fill when absent, a buyer-supplied concept (a future
-      spec-defined field) is preserved and takes precedence over this fallback.
-    """
-    data = dict(existing_data or {})
-    if status.platform_creative_id and not data.get("ad_server_creative_id"):
-        data["ad_server_creative_id"] = status.platform_creative_id
-    if status.platform_creative_id:
-        # The ad server answered for this content, so it holds no older content any more.
-        data.pop("ad_server_creative_outdated", None)
-    if status.concept_id and not data.get("concept_id"):
-        data["concept_id"] = status.concept_id
-        data["concept_name"] = status.concept_name
-        # Every current producer sets concept_source (GAM → "gam_order"); the fallback
-        # only fires for a future non-GAM adapter that derives a concept without tagging
-        # provenance, so the marker is never silently empty.
-        data["concept_source"] = status.concept_source or "adapter_enrichment"
-    return data
-
-
-def _apply_creative_enrichment(creative: DBCreative, status: AssetStatus) -> dict | None:
-    """Merge an adapter push result into a creative's ``data`` blob, ready to persist.
-
-    Wraps :func:`_merge_creative_enrichment` with the change detection + provenance log
-    shared by all three GAM push paths (auto-approval create, manual-approval execution,
-    and retroactive per-creative push — #1506). Returns the merged dict when the merge
-    adds something the caller must persist, or ``None`` when it is a no-op (nothing to
-    write). Callers persist the returned dict through ``CreativeRepository.update_data``
-    so the enrichment has a single persistence path::
-
-        merged = _apply_creative_enrichment(creative, status)
-        if merged is not None:
-            creatives_repo.update_data(creative, merged)
-    """
-    merged = _merge_creative_enrichment(creative.data, status)
-    if merged == (creative.data or {}):
-        return None
-    logger.info(
-        log_safe(
-            f"Enriched creative {creative.creative_id} from adapter push "
-            f"(ad_server_creative_id={merged.get('ad_server_creative_id')}, "
-            f"concept_source={merged.get('concept_source')})"
-        )
-    )
-    return merged
 
 
 def _determine_media_buy_status(
@@ -462,8 +375,6 @@ def _determine_media_buy_status(
     now: datetime | None = None,
 ) -> PersistedMediaBuyStatus:
     """Centralized media buy status determination logic.
-
-    This ensures consistent status across all adapters (GAM, Mock, Kevel, etc.).
 
     Status Priority (highest to lowest) - ALL SPEC-COMPLIANT:
     1. completed: Past end date
@@ -619,187 +530,74 @@ def _resolve_package_selectors(
     return resolutions
 
 
-def _execute_adapter_media_buy_creation(
-    request: AdapterCreateRequest,
-    packages: list[MediaPackage],
-    start_time: datetime,
-    end_time: datetime,
-    package_pricing_info: dict[str, dict[str, Any]],
+async def _traffic_booking(
+    uow: "_MediaBuyUoWType",
     identity: ResolvedIdentity,
-    carriers: Mapping[CarrierKey, CreativeToTraffic],
-    named_packages: Sequence[MediaPackage],
-    on_refused_before_booking: Callable[[], None] | None = None,
-    *,
-    adapter: AdServerAdapter,
-    product_inputs: Mapping[str, LegacyProductInputs],
-) -> AdapterCreateResult:
-    """Execute adapter's create_media_buy call.
-
-    This function is shared between auto-approval and manual approval flows
-    to ensure consistent adapter behavior across all adapters (GAM, Mock, Kevel, etc.).
-
-    Args:
-        request: The buy to place, as the adapters read it. The buyer's DTO does not
-            come through here: the approval flow replays a row, not a request, and
-            asking it to rebuild a ``CreateMediaBuyRequest`` is what made it fabricate
-            an idempotency key.
-        packages: List of Package objects with product/creative configuration
-        start_time: Resolved campaign start datetime
-        end_time: Resolved campaign end datetime
-        package_pricing_info: Pricing model info per package
-        identity: The caller the adapter acts for (from a request or from stored ids)
-        carriers: Each creative as the pre-adapter gate read it for each package naming it.
-            The adapter's pre-booking check is handed them per package, and refuses a
-            creative it cannot traffic on its package; its booking is handed the same value.
-        named_packages: The packages as the gate was handed them, naming each one's
-            creatives in the order the request (or the stored buy) did: where a refusal
-            points.
-        on_refused_before_booking: Called when the adapter's pre-booking check refuses, by
-            returning problems or raising a typed error, before the refusal is raised: nothing
-            was booked. Any other raise may follow a booking.
-
-    Returns:
-        AdapterCreateResult from the adapter
-
-    Raises:
-        Exception: If adapter creation fails (with detailed logging)
-    """
-    principal = identity.principal
-
-    # Both order-writing paths, the direct create and the manual approval, come through here,
-    # so this is the one place an adapter checks a buy before its ad server is written: the
-    # pricing models it sells, its own limits, and every creative on its package. It answers
-    # problems; the error is built here, once.
-    creatives_by_package = _carriers_by_package_id(packages, carriers)
-    booking_args = (request, packages, start_time, end_time, package_pricing_info)
-    # The check writes nothing, so a typed error it raises is a refusal before booking too,
-    # exactly as the problems it returns are.
-    try:
-        problems = adapter.validate_media_buy_request(
-            *booking_args,
-            creatives_by_package=creatives_by_package,
-            product_inputs=product_inputs,
-        )
-        if problems:
-            logger.error(f"[PRE-VALIDATE] Adapter validation failed: {problems}")
-            raise _adapter_refusal(problems, named_packages)
-    except AdCPSalesAgentError:
-        if on_refused_before_booking is not None:
-            on_refused_before_booking()
-        raise
-
-    # Call adapter with detailed error logging
-    try:
-        response = adapter.create_media_buy(
-            *booking_args,
-            creatives_by_package=creatives_by_package,
-            product_inputs=product_inputs,
-        )
-        logger.info(
-            f"[ADAPTER] create_media_buy succeeded: {response.media_buy_id} with {len(response.packages)} packages"
-        )
-        for i, pkg in enumerate(response.packages):
-            logger.info(f"[ADAPTER] Response package {i}: {pkg.package_id}")
-        return response
-    except Exception as adapter_error:
-        import traceback
-
-        error_traceback = traceback.format_exc()
-        logger.error(f"[ADAPTER] create_media_buy failed:\n{error_traceback}")
-        raise
-
-
-def _persist_adapter_package_ids(
-    media_buy_repo: "MediaBuyRepository",
-    *,
     media_buy_id: str,
-    platform_order_id: str,
-    platform_line_item_ids: dict[str, str] | None = None,
-    log_label: str = "",
-) -> None:
-    """Write platform_order_id (and optional line-item IDs) to all packages for a buy."""
-    from sqlalchemy.orm import attributes
+    adapters: Mapping[str, "AdServerAdapter[Any]"],
+    plans: Mapping[str, "Plan"] | None,
+    placements: list["Placement"],
+    packages: Sequence[MediaPackage],
+    carriers: dict,
+    package_owners: Mapping[str, str],
+) -> datetime | None:
+    """Execute the approved plans, traffic assignments and activate inside the caller's transaction."""
+    assert uow.placements is not None
+    if plans is not None:
+        execute_bookings(
+            uow.placements,
+            adapters,
+            plans,
+            placements,
+            identity=identity,
+            media_buy_id=media_buy_id,
+            package_owners=package_owners,
+        )
+    await deliver_booked_creatives(identity, media_buy_id, placements, adapters, carriers, uow=uow)
+    await activate_placements(placements, adapters, packages, wait_for_activation=True)
+    return min((p.creative_deadline for p in placements if p.creative_deadline is not None), default=None)
 
-    prefix = f"[{log_label}] " if log_label else ""
-    all_pkgs = {p.package_id: p for p in media_buy_repo.get_packages(media_buy_id)}
-    for pkg_record in all_pkgs.values():
-        if pkg_record.package_config is None:
-            pkg_record.package_config = {}
-        existing = pkg_record.package_config.get("platform_order_id")
-        new_id = str(platform_order_id)
-        if existing and existing != new_id:
-            logger.warning(
-                f"{prefix}platform_order_id mismatch on {pkg_record.package_id}: "
-                f"existing={existing} new={new_id} — refusing to overwrite"
+
+def _booking_connections(
+    uow: "_MediaBuyUoWType",
+    identity: ResolvedIdentity,
+    product_ids: Sequence[str],
+    inputs: Mapping[str, "ProductConnectionInputs"],
+) -> tuple[dict[str, str], dict[str, "AdServerAdapter[Any]"], dict[str, str], dict[str, "ProductConfig"]]:
+    """Select explicit product owners before constructing their detached adapters."""
+    from src.adapters import decode_connection_config
+    from src.core.adapter_product import product_config_for
+
+    assert uow.connections is not None
+    owners = {}
+    adapters = {}
+    adapter_keys = {}
+    configs = {}
+    for index, product_id in enumerate(product_ids):
+        memberships = inputs[product_id].connection_ids
+        if not memberships:
+            raise AdCPConfigurationError(
+                field=package_field_path("product_id", index), details=ConfigurationDetails(product_id=product_id)
             )
-            continue
-        pkg_record.package_config["platform_order_id"] = new_id
-        attributes.flag_modified(pkg_record, "package_config")
-    logger.info(f"{prefix}Persisted platform_order_id to {len(all_pkgs)} package(s) for {media_buy_id}")
-
-    if not platform_line_item_ids:
-        logger.info(f"{prefix}No platform_line_item_ids found on response object")
-        return
-
-    logger.info(f"{prefix}Found platform_line_item_ids: {platform_line_item_ids}")
-    for pkg_id, line_item_id in platform_line_item_ids.items():
-        li_pkg = all_pkgs.get(pkg_id)
-        if li_pkg:
-            if li_pkg.package_config is None:
-                li_pkg.package_config = {}
-            existing_li = li_pkg.package_config.get("platform_line_item_id")
-            new_li = str(line_item_id)
-            if existing_li and existing_li != new_li:
-                logger.warning(
-                    f"{prefix}platform_line_item_id mismatch on {pkg_id}: "
-                    f"existing={existing_li} new={new_li} — refusing to overwrite"
-                )
-                continue
-            li_pkg.package_config["platform_line_item_id"] = new_li
-            attributes.flag_modified(li_pkg, "package_config")
-            logger.info(f"{prefix}Updated package {pkg_id} with platform_line_item_id: {line_item_id}")
-        else:
-            logger.warning(f"{prefix}Could not find package {pkg_id} to save platform_line_item_id")
-    logger.info(f"{prefix}Saved platform_line_item_ids to database")
-
-
-def _stored_order_id(packages: Sequence["DBMediaPackage"]) -> str | None:
-    """The ad server order a buy is booked as. It is per-buy, so any package that has it carries it."""
-    return next(
-        (p.package_config["platform_order_id"] for p in packages if (p.package_config or {}).get("platform_order_id")),
-        None,
-    )
-
-
-def _build_adapter_asset_from_creative(
-    creative: Any, package_assignments: list[PackageAssignmentDict]
-) -> AdapterCreativeAsset:
-    """The asset an adapter's ``add_creative_assets`` is handed for one creative.
-
-    Shared by the create path, execute_approved_media_buy and push_creative_to_existing_buy.
-    It reads nothing: each of *package_assignments* carries the creative as
-    :func:`_read_for_packages` read it for that package, and the adapter traffics each
-    package's carrier on that package's line item.
-
-    ``asset["creative"]`` is the first assignment's carrier. An adapter derives what it serves
-    from the carrier; nothing here projects it onto a ``url`` or a ``snippet``.
-    """
-    creative_data = creative.data or {}
-    carrier = package_assignments[0]["creative"]
-    asset: AdapterCreativeAsset = {
-        "creative_id": creative.creative_id,
-        "creative": carrier,
-        # A creative the ad server already holds is placed on the line items, not created again
-        "platform_creative_id": creative_data.get("ad_server_creative_id"),
-        # ...unless its content changed since: the ad server's copy is updated, keeping its id
-        "platform_creative_outdated": bool(creative_data.get("ad_server_creative_outdated")),
-        "package_assignments": package_assignments,
-        "click_url": carrier.clickthrough_url,
-        "name": creative.name or f"Creative {creative.creative_id}",
-    }
-    if carrier.impression_tracker_urls:
-        asset["delivery_settings"] = {"tracking_urls": {"impression": list(carrier.impression_tracker_urls)}}
-    return asset
+        if len(memberships) != 1:
+            raise AdCPCapabilityNotSupportedError(
+                field=package_field_path("product_id", index), details=CapabilityRefusalDetails(product_id=product_id)
+            )
+        owner = owners[product_id] = memberships[0]
+        if owner not in adapters:
+            connection = uow.connections.get_snapshot(owner, decode_config=decode_connection_config)
+            adapters[owner] = get_adapter(identity, connection)
+            adapter_keys[owner] = connection.adapter_key
+        try:
+            configs[product_id] = product_config_for(adapter_keys[owner], inputs[product_id].documents[owner])
+        except ValidationError as error:
+            location = error.errors(include_input=False, include_context=False, include_url=False)[0]["loc"]
+            raise AdCPConfigurationError(
+                field=str(location[0]) if location else "product_config",
+                details=ConfigurationDetails(product_id=product_id),
+                internal_detail=error,
+            ) from error
+    return owners, adapters, adapter_keys, configs
 
 
 class ApprovalOutcome(StrEnum):
@@ -807,6 +605,7 @@ class ApprovalOutcome(StrEnum):
 
     EXECUTED = "executed"
     HELD_PENDING_CREATIVES = "held_pending_creatives"
+    REVIEW_REQUIRED = "review_required"
     FAILED = "failed"
 
 
@@ -857,35 +656,17 @@ def _mark_approval_failed(
     media_buy_id: str,
     error: AdCPSalesAgentError[Any],
     *,
-    uow: "_MediaBuyUoWType | None" = None,
+    accepted: Sequence["Placement"] = (),
 ) -> ApprovalResult:
-    """Record that the adapter did not create the order, and report it.
-
-    Lives beside the single writer rather than in a route: the failure branch is a
-    state transition like any other, and leaving it to callers is how one route
-    came to write FAILED and two did not. Because nothing is written before the
-    adapter runs, ``confirmed_at`` is still NULL here — the buy failed without
-    ever carrying a seller commitment.
-
-    ``uow`` JOINS the caller's transaction when it already has one open, rather
-    than opening a second: ``get_db_session()`` hands back the thread-scoped
-    session with no nesting refcount, so a second unit commits the caller's
-    in-flight writes and then closes the session out from under it. The
-    creative-upload branch of ``execute_approved_media_buy`` calls this with unflushed
-    enrichment writes pending, which is exactly that shape. Passing nothing owns a
-    transaction for the duration — the live behaviour for the branches that run once
-    the caller's unit has already closed.
-    """
-    from contextlib import ExitStack
-
-    from src.core.database.repositories.uow import MediaBuyUoW as _MediaBuyUoW
+    """Commit seller failure and any reconciliation evidence after the vendor transaction unwinds."""
+    from src.core.database.repositories.uow import MediaBuyUoW
 
     try:
-        with ExitStack() as stack:
-            if uow is None:
-                uow = stack.enter_context(_MediaBuyUoW(tenant_id))
+        with MediaBuyUoW(tenant_id) as uow:
             assert uow.media_buys is not None
-            uow.media_buys.update_status(media_buy_id, PersistedMediaBuyStatus.FAILED)
+            buy = uow.media_buys.fail_booking_approval(media_buy_id)
+            if buy is not None:
+                _finish_approval_task(uow, buy, error=error, accepted=accepted)
     except SQLAlchemyError:
         # Narrow deliberately. A broad except here swallowed a NameError once and
         # reported it as an ad-server failure, which is a lie the caller cannot see
@@ -905,9 +686,125 @@ def _stored_error(field: str | None, cause: BaseException | None = None, **entit
     return AdCPPersistedStateError(details=ConfigurationDetails(**entity), field=field, internal_detail=cause)
 
 
+def _approval_package_order(
+    rows: list["DBMediaPackage"], raw_request: Mapping[str, Any], media_buy_id: str
+) -> list["DBMediaPackage"]:
+    """Replay the accepted request order, including older requests without seller package IDs."""
+    raw_packages = raw_request.get("packages")
+    if len(rows) == 1 and not raw_packages:
+        return rows
+    if not isinstance(raw_packages, list) or len(raw_packages) != len(rows):
+        raise _stored_error("packages", media_buy_id=media_buy_id)
+
+    remaining = {row.package_id: row for row in rows}
+    ordered = []
+    for package in raw_packages:
+        if not isinstance(package, dict):
+            raise _stored_error("packages", media_buy_id=media_buy_id)
+        package_id = package.get("package_id")
+        if package_id is None:
+            # Historical requests identify packages by the buyer's product. An
+            # ambiguous match cannot establish which terms belong on which line.
+            matches = [
+                row.package_id
+                for row in remaining.values()
+                if package.get("product_id") and row.package_config.get("product_id") == package["product_id"]
+            ]
+            if len(matches) != 1:
+                raise _stored_error("packages", media_buy_id=media_buy_id)
+            package_id = matches[0]
+        if not isinstance(package_id, str) or package_id not in remaining:
+            raise _stored_error("packages", media_buy_id=media_buy_id)
+        ordered.append(remaining.pop(package_id))
+    return ordered
+
+
 def _media_buy_not_found(media_buy_id: str) -> AdCPMediaBuyNotFoundError:
     """The approval's buy has no row."""
     return AdCPMediaBuyNotFoundError(details=EntityRefDetails(media_buy_id=media_buy_id))
+
+
+def _approved_creation_response(
+    uow: "_MediaBuyUoWType", buy: "MediaBuy", *, sandbox: bool | None
+) -> CreateMediaBuySuccess:
+    """The committed approval artifact, from stored request/package/assignment facts.
+
+    No live product substitutes for a booked snapshot. The receiving Package model
+    ignores storage-only keys; its budget comes from the seller's recorded column.
+    """
+    assert uow.media_buys is not None
+    assert uow.assignments is not None
+    raw_request = buy.raw_request or {}
+    rows = _approval_package_order(uow.media_buys.get_packages(buy.media_buy_id), raw_request, buy.media_buy_id)
+    requested = raw_request.get("packages") or []
+    packages = []
+    for index, package in enumerate(rows):
+        archived = requested[index] if requested else {}
+        terms = uow.assignments.get_terms_for_package(
+            media_buy_id=buy.media_buy_id, package_id=package.package_id, principal_id=buy.principal_id
+        )
+        packages.append(
+            Package.model_validate(
+                {
+                    **archived,
+                    **(package.package_config or {}),
+                    "package_id": package.package_id,
+                    "budget": package.budget,
+                    "creative_assignments": list(terms.library + terms.inline) or None,
+                }
+            )
+        )
+    wire_status = resolve_canonical_status(buy, datetime.now(UTC).date())
+    return CreateMediaBuySuccess.sync_success(
+        media_buy_id=buy.media_buy_id,
+        packages=packages,
+        confirmed_at=buy.confirmed_at,
+        revision=buy.revision,
+        media_buy_status=wire_status,
+        valid_actions=seller_valid_actions(wire_status),
+        creative_deadline=buy.creative_deadline,
+        name=buy.name,
+        sandbox=sandbox,
+    )
+
+
+def _finish_approval_task(
+    uow: "_MediaBuyUoWType",
+    buy: "MediaBuy",
+    *,
+    identity: ResolvedIdentity | None = None,
+    error: AdCPSalesAgentError[Any] | None = None,
+    accepted: Sequence["Placement"] = (),
+) -> None:
+    """Store the terminal result with the buy and notify its original buyer task after commit."""
+    from src.core.database.repositories.uow import WorkflowUoW
+    from src.core.schemas._base import AdcpErrorResponse
+
+    workflows = uow.join(WorkflowUoW).workflows
+    assert workflows is not None and uow.media_buys is not None
+    outstanding: list[Placement] = []
+    if error is not None:
+        _, outstanding = uncertain_placements(error, accepted)
+        assert uow.placements is not None
+        retain_unreleased_placements(uow.placements, outstanding)
+    step = workflows.get_booking_approval(buy.media_buy_id, buy.principal_id, account_id=buy.account_id)
+    if step is None:
+        return
+    status = "failed" if error is not None else "completed"
+    if outstanding:
+        workflows.record_unreleased_placements(step.step_id, outstanding)
+    if step.step_type == "booking_plan_review":
+        step.status = status
+        return
+    if error is None:
+        assert identity is not None
+        workflows.record_result(step.step_id, _approved_creation_response(uow, buy, sandbox=identity.sandbox_echo))
+    else:
+        workflows.record_result(step.step_id, AdcpErrorResponse.of(error), status=status, error_message=error.message)
+    uow.media_buys.after_commit(
+        partial(get_context_manager().notify_workflow_step, step.step_id, tenant_id=buy.tenant_id),
+        label="notify media buy approval outcome",
+    )
 
 
 def execute_approved_media_buy(
@@ -917,30 +814,14 @@ def execute_approved_media_buy(
     approved_by: str | None = None,
     approved_at: datetime | None = None,
 ) -> ApprovalResult:
-    """Execute adapter creation for a manually approved media buy.
+    """Rebuild the approved booking from stored terms and run the shared placement path."""
 
-    This function is called after a media buy has been manually approved
-    (either via media buy approval or creative approval). It reconstructs
-    the original request from the database and calls the adapter to create
-    the order/line items in the external ad server (GAM, Kevel, etc.).
-
-    This ensures the same adapter logic runs for both auto-approved and
-    manually approved media buys.
-
-    Args:
-        media_buy_id: The media buy ID to execute
-        tenant_id: The tenant ID for context
-
-    Returns:
-        The ``ApprovalResult``: what the approval did, and the typed error it stopped on.
-    """
-
-    from src.core.database.models import MediaPackage as DBMediaPackage
     from src.core.database.repositories import MediaBuyUoW
 
     logger.info(log_safe(f"[APPROVAL] Executing adapter creation for approved media buy {media_buy_id}"))
 
     adapter_ran = False
+    placements = []
 
     try:
         # Load tenant and set context — single UoW for all reads
@@ -948,16 +829,9 @@ def execute_approved_media_buy(
             # FIXME(#1119): raw session usages below should migrate to repository methods
             assert uow.session is not None
             session = uow.session
-            stmt_tenant = select(Tenant).filter_by(tenant_id=tenant_id)
-            tenant_obj = session.scalars(stmt_tenant).first()
-
-            if not tenant_obj:
-                logger.error(f"[APPROVAL] Tenant {tenant_id} not found")
-                return ApprovalResult.failed(AdCPInternalError(details=EntityRefDetails(tenant_id=tenant_id)))
-
-            # Load media buy
-            stmt = select(MediaBuy).filter_by(tenant_id=tenant_id, media_buy_id=media_buy_id)
-            media_buy = session.scalars(stmt).first()
+            assert uow.media_buys is not None and uow.assignments is not None
+            uow.media_buys.lock_revision(media_buy_id)
+            media_buy = uow.media_buys.get_by_id(media_buy_id)
 
             if not media_buy:
                 logger.error(f"[APPROVAL] Media buy {media_buy_id} not found")
@@ -968,21 +842,29 @@ def execute_approved_media_buy(
             # caller remembered. Three routes previously open-coded this and the
             # three disagreed — on tenant scoping, on whether `active` counts as
             # cleared, and on what an empty assignment list means.
-            from src.core.database.repositories.creative import CreativeAssignmentRepository
-            from src.core.database.repositories.media_buy import MediaBuyRepository as _MediaBuyRepository
-
-            unapproved = CreativeAssignmentRepository(session, tenant_id).unapproved_creative_ids(media_buy_id)
+            unapproved = uow.assignments.unapproved_creative_ids(media_buy_id)
             if unapproved:
                 logger.info(
                     log_safe(f"[APPROVAL] Media buy {media_buy_id} held: {len(unapproved)} creative(s) not approved")
                 )
-                held = _MediaBuyRepository(session, tenant_id).update_status(
+                if media_buy.status not in {
+                    PersistedMediaBuyStatus.PENDING_APPROVAL,
+                    PersistedMediaBuyStatus.PENDING_CREATIVES,
+                }:
+                    return ApprovalResult.failed(AdCPGoneError(details=InvalidStateDetails(media_buy_id=media_buy_id)))
+                held = uow.media_buys.update_status(
                     media_buy_id,
                     PersistedMediaBuyStatus.PENDING_CREATIVES,
                     approved_at=approved_at,
                     approved_by=approved_by,
                 )
-                session.commit()
+                from src.core.database.repositories.uow import WorkflowUoW
+
+                workflow = uow.join(WorkflowUoW).workflows
+                assert workflow is not None
+                original = workflow.get_booking_approval(media_buy_id, media_buy.principal_id)
+                if original is not None:
+                    original.status = "approved"
                 return ApprovalResult(
                     outcome=ApprovalOutcome.HELD_PENDING_CREATIVES,
                     status=PersistedMediaBuyStatus.PENDING_CREATIVES,
@@ -1012,35 +894,13 @@ def execute_approved_media_buy(
                 # nothing here was caught, so there is no cause to chain.
                 raise _stored_error(None, media_buy_id=media_buy_id)
 
-            # What the adapter reads, built from the ROW through the carrier's own
-            # persisted-request constructor. This replay is not a request: it reruns a
-            # buy the seller already accepted, so it builds the adapter carrier and
-            # never a CreateMediaBuyRequest. Rebuilding the DTO forced two inventions
-            # that are gone — a synthetic idempotency key, prefixed to look internal,
-            # for rows stored before the field was required, and an account re-injected
-            # into a copy of raw_request — plus a package_id strip and a ValidationError
-            # branch that existed only to satisfy the DTO.
-            #
-            # It does not hand-build the carrier either. This site once did, and it
-            # omitted push_notification_config: already_approved=True makes GAM skip its
-            # manual-approval branch and create the order itself, and when approve_order
-            # comes back NO_FORECAST_YET, GAM reads that config for the webhook target it
-            # tells the buyer the approval on. With it dropped, a buy approved off the
-            # queue was never told its order had been approved. from_persisted_request
-            # derives the field list from the carrier's declared fields, so this site
-            # cannot omit the next one either.
-            #
-            # ``total_budget`` comes off the row's own column (written from the request's
-            # package sum when the buy was created), not from raw_request.
+            # Approval replays the terms accepted and stored when the buyer submitted the buy.
             request = AdapterCreateRequest.from_persisted_request(
                 media_buy.raw_request,
                 total_budget=media_buy.budget or Decimal(0),
             )
 
-            # Load packages from media_packages table
-            # FIXME(#1119): migrate to uow.media_buys.get_packages()
-            stmt_packages = select(DBMediaPackage).filter_by(media_buy_id=media_buy_id)
-            db_packages = session.scalars(stmt_packages).all()
+            db_packages = uow.media_buys.get_packages(media_buy_id)
 
             if not db_packages:
                 logger.error(f"[APPROVAL] No packages found for media buy {media_buy_id}")
@@ -1048,16 +908,33 @@ def execute_approved_media_buy(
 
             # The order the ad server already holds for this buy, when create booked it before
             # the buy was held for its creatives (#1690). Booking again would create a second order.
-            stored_order_id = _stored_order_id(db_packages)
+            from src.core.database.repositories.uow import WorkflowUoW
 
-            # Reconstruct MediaPackage objects (what adapters expect) from database
-            # We need to load Products to get name, delivery_type, format_ids, etc.
-            from src.core.database.models import Product as ProductModel
-
+            db_packages = _approval_package_order(db_packages, media_buy.raw_request, media_buy_id)
+            assert uow.placements is not None
+            previous = uow.placements.list_for_buy(media_buy_id)
+            workflows = uow.join(WorkflowUoW).workflows
+            assert workflows is not None
+            review = workflows.get_booking_approval(media_buy_id, media_buy.principal_id)
+            approved_hash = (review.transaction_details or {}).get("booking_plan_hash") if review is not None else None
+            raw_terms = {
+                row.package_id: term
+                for row, term in zip(db_packages, media_buy.raw_request.get("packages") or (), strict=False)
+            }
+            approval_currency = media_buy.currency
+            starts_asap = media_buy.raw_request.get("start_time") == "asap"
+            assert uow.products is not None
+            selected_products = {
+                row.product_id: row
+                for row in uow.products.list_by_ids(
+                    [] if previous else [p.package_config["product_id"] for p in db_packages]
+                )
+            }
+            inputs = uow.products.connection_inputs_for(selected_products.values())
             packages: list[MediaPackage] = []
             package_pricing_info: dict[str, dict[str, Any]] = {}
 
-            for db_pkg in db_packages:
+            for db_pkg in [] if previous else db_packages:
                 try:
                     package_config = dict(db_pkg.package_config)
                     # package_id is stored on the MediaPackage model, not in package_config (AdCP spec)
@@ -1069,8 +946,7 @@ def execute_approved_media_buy(
                         return ApprovalResult.failed(_stored_error(package_id=package_id, field="product_id"))
 
                     # Load product to get name, delivery_type, format_ids
-                    stmt_product = select(ProductModel).filter_by(tenant_id=tenant_id, product_id=product_id)
-                    product = session.scalars(stmt_product).first()
+                    product = selected_products.get(product_id)
 
                     if not product:
                         logger.error(f"[APPROVAL] Product {product_id} not found for package {package_id}")
@@ -1090,7 +966,7 @@ def execute_approved_media_buy(
                     # the terms for one, and its carrier's zeros reach no adapter.
                     budget = float(db_pkg.budget) if db_pkg.budget is not None else None
                     cpm, impressions = 0.0, 0
-                    if not stored_order_id:
+                    if not previous:
                         if budget is None:
                             logger.error(f"[APPROVAL] Package {package_id} missing budget")
                             return ApprovalResult.failed(_stored_error(package_id=package_id, field="budget"))
@@ -1099,6 +975,19 @@ def execute_approved_media_buy(
                         if not pricing_info:
                             logger.error(f"[APPROVAL] Package {package_id} missing pricing_info")
                             return ApprovalResult.failed(_stored_error(package_id=package_id, field="pricing_info"))
+                        if "selected_option" not in pricing_info:
+                            selected_id = package_config.get("pricing_option_id") or raw_terms.get(package_id, {}).get(
+                                "pricing_option_id"
+                            )
+                            option = next(
+                                (opt for opt in product.pricing_options if opt.pricing_option_id == selected_id), None
+                            )
+                            if option is None:
+                                raise _stored_error("pricing_option_id", package_id=package_id)
+                            current = _booking_pricing_info(option, pricing_info.get("bid_price"))
+                            if any(current.get(key) != value for key, value in pricing_info.items()):
+                                raise _stored_error("pricing_info", package_id=package_id)
+                            pricing_info = current
                         cpm, impressions = package_volume(budget, pricing_info)
                         package_pricing_info[package_id] = pricing_info
 
@@ -1139,33 +1028,8 @@ def execute_approved_media_buy(
                     if delivery_type_str not in ["guaranteed", "non_guaranteed"]:
                         delivery_type_str = "non_guaranteed"  # Default fallback
 
-                    # THE RECORDED SNAPSHOT, not the live product. ``core/package.json``:
-                    # ``formats_to_provide`` holds "immutable canonical creative contracts
-                    # established for this package ... the live Product is never substituted
-                    # for the package snapshot", and
-                    # ``core/package-format-snapshot.json`` adds "changing selected format
-                    # ... requires a replacement package_id; never mutate this snapshot in
-                    # place". This path rebuilt from ``product.format_ids`` at APPROVAL time,
-                    # so a product republished while the buy waited for a human changed what
-                    # the buyer had already bought -- and the wait is exactly when that
-                    # happens (salesagent-zoo82).
-                    #
-                    # THE SNAPSHOTS THEMSELVES ALSO TRAVEL, which is stage 7's addition
-                    # (``salesagent-ol033.8``, E1): the carrier gained ``formats_to_provide``,
-                    # so the declaration's ``params`` reach a snapshot-reading adapter
-                    # first-class. The GAM order manager is the one that reads it.
-                    #
-                    # BOTH ARMS, AND THE LEGACY ONE CARRIES DIMENSIONS. Stage 7 briefly
-                    # dropped the dimension merge here on the reasoning that the canonical arm
-                    # had superseded it. It had, FOR GAM. This carrier goes to every adapter
-                    # and GAM is the only one reading the snapshot, so for the mock, Kevel,
-                    # Triton and Broadstreet the legacy arm is still the only channel a
-                    # dimension has -- approving a parked buy handed the ad server
-                    # ``[(None, None)]``, and the scenario grading it
-                    # (``BR-UC-FORMAT-SATISFACTION``, "approving a parked buy executes the
-                    # recorded snapshot") went red on all four transports. The projection is
-                    # deletable when the LAST adapter reads the snapshot, not when the first
-                    # one does.
+                    # A published product may change while this buy awaits approval.
+                    # Replay both format arms from the accepted package snapshot.
                     from src.core.format_resolver import booked_format_contract, snapshot_adapter_format_ids
 
                     recorded = _PACKAGE_FORMAT_SNAPSHOTS.validate_python(package_config.get("formats_to_provide") or [])
@@ -1281,11 +1145,6 @@ def execute_approved_media_buy(
                     logger.error(f"[APPROVAL] Failed to reconstruct package {db_pkg.package_id}: {e}")
                     return ApprovalResult.failed(_stored_error(package_id=db_pkg.package_id, field=None, cause=e))
 
-            assert uow.products is not None
-            product_inputs = uow.products.legacy_booking_inputs(
-                [package.product_id for package in packages if package.product_id]
-            )
-
             # Use start_time/end_time from media_buy (already resolved)
             start_time = media_buy.start_time
             end_time = media_buy.end_time
@@ -1312,6 +1171,12 @@ def execute_approved_media_buy(
             # packages are reconstructed without creatives, so the gate is handed copies naming
             # each package's assigned ones; the adapter keeps the packages as they were.
             assert uow.assignments is not None
+            reviewed_assignments = {
+                package.package_id: uow.assignments.get_terms_for_package(
+                    media_buy_id=media_buy_id, package_id=package.package_id, principal_id=buy_principal_id
+                )
+                for package in packages
+            }
             assigned_ids: dict[str, list[str]] = {}
             for assignment in uow.assignments.get_by_media_buy(media_buy_id):
                 assigned_ids.setdefault(assignment.package_id, []).append(assignment.creative_id)
@@ -1321,8 +1186,16 @@ def execute_approved_media_buy(
             ]
             # The creatives as the gate read them, per package: the adapter's check below is
             # handed them, and so is its upload after booking. Nothing reads the rows again.
+            from src.core.tools._creative_trafficking import _AssignedPackage
+
+            stored_gate = [
+                _AssignedPackage(
+                    row.package_id, row.package_config.get("product_id"), assigned_ids.get(row.package_id, [])
+                )
+                for row in db_packages
+            ]
             carriers = _validate_creatives_before_adapter_call(
-                gate_packages,
+                stored_gate,
                 tenant_id,
                 buy_principal_id,
                 session=session,
@@ -1339,216 +1212,93 @@ def execute_approved_media_buy(
         # (GH #1644). Only the two ids cross the boundary, which is why the capture above
         # is separate from this line.
         identity = identity_of(tenant_id, buy_principal_id, buy_account_id)
-        # Resolved before the unit below opens: get_adapter reads the adapter config in a session
-        # of its own, which would close the unit's session and lose the enrichment written there.
-        adapter = get_adapter(identity)
-        # Before the adapter runs, as the gate above: a bundle refused here leaves the buy
-        # pending_approval, because nothing was booked.
-        carriers = run_async_in_sync_context(_with_html5_bundles(adapter, carriers, gate_packages))
+        if previous:
+            from src.core.helpers.placement_helpers import placed_connections
 
-        booking_result: AdapterCreateResult | None = None
-        if stored_order_id:
-            # Already booked: upload the creatives to that order and approve it (#1690).
-            order_id: str = stored_order_id
-            # Create kept the deadline the adapter reported when it booked this order.
-            creative_deadline: datetime | None = None
-            logger.info(log_safe(f"[APPROVAL] Media buy {media_buy_id} is already booked as order {order_id}"))
+            with MediaBuyUoW(tenant_id) as connection_uow:
+                booked = placed_connections(connection_uow, (media_buy_id,))
+            adapters = {connection.connection_id: get_adapter(identity, connection) for connection, _ in booked}
+            placements = previous
+            owners_by_package = {}
         else:
-            # Execute adapter creation (outside session to avoid conflicts)
-            # Set BEFORE the call, not after: the condition is whether the ad server was
-            # ASKED, not whether it answered. A raising adapter may still have created a
-            # partial order, so that buy has failed. The one exception is the adapter's own
-            # pre-booking check, which runs first and writes nothing: its refusal leaves the buy
-            # pending_approval, as the gate's refusal above does, because nothing was booked.
-            adapter_ran = True
-
-            def _nothing_booked() -> None:
-                nonlocal adapter_ran
-                adapter_ran = False
-
-            response = _execute_adapter_media_buy_creation(
-                request,
-                packages,
-                start_time,
-                end_time,
-                package_pricing_info,
-                identity,
-                carriers,
-                gate_packages,
-                on_refused_before_booking=_nothing_booked,
-                adapter=adapter,
-                product_inputs=product_inputs,
-            )
-            booking_result = response
-            order_id = response.media_buy_id
-            creative_deadline = response.creative_deadline
-
-            logger.info(log_safe(f"[APPROVAL] Adapter creation succeeded for {media_buy_id}: {order_id}"))
-
-            # Persist adapter IDs to package_config.
-            # platform_order_id is per-buy — always write to all packages so retroactive creative
-            # push works regardless of whether the adapter also provides per-package line-item IDs.
-            # platform_line_item_id is per-package and only present when the adapter maps them.
-            if order_id:
-                with MediaBuyUoW(tenant_id) as uow_plids:
-                    assert uow_plids.media_buys is not None
-                    _persist_adapter_package_ids(
-                        uow_plids.media_buys,
-                        media_buy_id=media_buy_id,
-                        platform_order_id=str(order_id),
-                        platform_line_item_ids=response.platform_line_item_ids or None,
-                        log_label="APPROVAL",
-                    )
-            else:
-                logger.info("[APPROVAL] Adapter returned no media_buy_id — skipping ID persistence")
-
-        # Upload and associate inline creatives if any exist
-        # This handles inline creatives that were uploaded during initial media buy creation
-        with MediaBuyUoW(tenant_id) as uow2:
-            # FIXME(#1788): creative handling should use repository methods
-            assert uow2.session is not None
-            session = uow2.session
-            from src.core.database.models import CreativeAssignment
-
-            # Get all creative assignments for this media buy
-            stmt_assignments = select(CreativeAssignment).filter_by(media_buy_id=media_buy_id)
-            assignments = session.scalars(stmt_assignments).all()
-
-            if assignments:
-                logger.info(f"[APPROVAL] Found {len(assignments)} creative assignments, uploading to adapter")
-
-                # Group packages by creative (REVERSED - key by creative_id, value is list of package assignments)
-                # This ensures each creative is uploaded ONCE with ALL its package assignments
-                # Each assignment includes weight for proper rotation in adapters
-                assert uow2.media_buys is not None
-                buy_packages = uow2.media_buys.get_packages(media_buy_id)
-                packages_by_creative = _package_assignments_by_creative(assignments, buy_packages, carriers)
-
-                # Load all creatives scoped to the buy's principal: the composite PK
-                # (creative_id, tenant_id, principal_id) allows the same creative_id
-                # under two principals — a tenant-only load keyed by bare creative_id
-                # could upload the wrong principal's creative to the ad server.
-                all_creative_ids = list(packages_by_creative.keys())
-                creatives = CreativeRepository(session, tenant_id).get_by_ids(all_creative_ids, buy_principal_id)
-
-                # Create creative map
-                creative_map = {c.creative_id: c for c in creatives}
-
-                # Each creative once, with every package it is assigned to and that package's
-                # carrier. A creative the gate could not read refused the approval above,
-                # before booking, so every creative here has one carrier per package.
-                assets = []
-                for creative_id, package_assignment_list in packages_by_creative.items():
-                    creative = creative_map.get(creative_id)
-                    if not creative:
-                        logger.warning(log_safe(f"[APPROVAL] Creative {creative_id} not found in database"))
-                        continue
-
-                    # Hold back pending_review creatives — pushed retroactively on approval (#1038)
-                    if creative.status == "pending_review":
-                        logger.info(
-                            log_safe(
-                                f"[APPROVAL] Holding back creative {creative_id} (pending_review) from adapter upload"
-                            )
-                        )
-                        continue
-
-                    assets.append(_build_adapter_asset_from_creative(creative, package_assignment_list))
-
-                if assets:
-                    logger.info(f"[APPROVAL] Uploading {len(assets)} creatives to adapter")
-
-                    # Call adapter's add_creative_assets method
-                    # For GAM, the media_buy_id is the GAM order ID
-                    try:
-                        if hasattr(adapter, "creatives_manager") and adapter.creatives_manager and order_id:
-                            asset_statuses = adapter.creatives_manager.add_creative_assets(
-                                order_id, assets, datetime.now(UTC)
-                            )
-                            logger.info(f"[APPROVAL] Creative upload completed: {len(asset_statuses)} assets processed")
-
-                            # Enrich creatives (concept + platform id) on success; log failures.
-                            # This is the manual-approval push path — the third of three GAM push
-                            # sites, wired here so admin-approved buys enrich like the other two
-                            # (#1506). uow2 commits the writeback on block exit.
-                            creatives_repo = CreativeRepository(session, tenant_id)
-                            for status in asset_statuses:
-                                if status.status == "failed":
-                                    # FIXME(#1566): logged only; the order is still approved and the buy goes active.
-                                    logger.error(
-                                        log_safe(
-                                            f"[APPROVAL] Failed to upload creative {status.creative_id}: {status.message}"
-                                        )
-                                    )
-                                    continue
-                                if not status.creative_id:
-                                    continue
-                                creative = creative_map.get(status.creative_id)
-                                if creative is None:
-                                    continue
-                                merged = _apply_creative_enrichment(creative, status)
-                                if merged is not None:
-                                    creatives_repo.update_data(creative, merged)
-                        else:
-                            logger.warning("[APPROVAL] Adapter does not support creative upload, skipping")
-                    except Exception as creative_error:
-                        # Creative upload failed - this is critical for GAM orders
-                        logger.error(
-                            f"[APPROVAL] Failed to upload creatives to adapter: {creative_error}", exc_info=True
-                        )
-                        return _mark_approval_failed(tenant_id, media_buy_id, _approval_error(creative_error), uow=uow2)
-            else:
-                logger.info(
-                    log_safe(f"[APPROVAL] No creative assignments found for {media_buy_id}, skipping creative upload")
+            with MediaBuyUoW(tenant_id) as connection_uow:
+                owners, adapters, adapter_keys, product_configs = _booking_connections(
+                    connection_uow, identity, list(inputs), inputs
                 )
-
-        # After creatives are uploaded (or skipped), retry order approval
-        # This is necessary because:
-        # 1. GAM may still be processing inventory forecasts (NO_FORECAST_YET error)
-        # 2. Creatives may have been uploaded after the initial approval attempt
-        logger.info(log_safe(f"[APPROVAL] Attempting to approve order {order_id} in GAM"))
-        try:
-            adapter = get_adapter(identity)
-            if hasattr(adapter, "orders_manager") and adapter.orders_manager:
-                approval_success = adapter.orders_manager.approve_order(order_id)
-                if approval_success:
-                    if booking_result is not None:
-                        # The later retry supersedes the booking's earlier pending fact.
-                        booking_result = booking_result.model_copy(update={"requires_order_approval_polling": False})
-                    logger.info(log_safe(f"[APPROVAL] Successfully approved GAM order {order_id}"))
-                else:
-                    # GAM approval failed - return failure so status can be updated
-                    logger.warning(
-                        f"[APPROVAL] Failed to approve order {order_id}, "
-                        f"it will remain in DRAFT status. This may be due to missing creatives or "
-                        f"GAM still processing inventory forecasts."
+            owners_by_package = {p.package_id: owners[p.product_id] for p in packages if p.product_id}
+            plans = run_async_in_sync_context(
+                plan_bookings(
+                    media_buy_id,
+                    request,
+                    identity,
+                    gate_packages,
+                    owners_by_package=owners_by_package,
+                    adapters=adapters,
+                    adapter_types=adapter_keys,
+                    product_inputs=product_configs,
+                    package_pricing=package_pricing_info,
+                    pacing={key: row.get("pacing") for key, row in raw_terms.items()},
+                    carriers=carriers,
+                    start_time="asap" if starts_asap else start_time,
+                    end_time=end_time,
+                    currency=approval_currency,
+                )
+            )
+            current_hash = booking_plan_hash(plans, reviewed_assignments)
+        with vendor_transaction(), MediaBuyUoW(tenant_id) as claim:
+            assert claim.media_buys is not None
+            claim.media_buys.lock_revision(media_buy_id)
+            fresh = claim.media_buys.get_by_id_or_raise(media_buy_id)
+            if fresh.status not in {
+                PersistedMediaBuyStatus.PENDING_APPROVAL,
+                PersistedMediaBuyStatus.PENDING_CREATIVES,
+            }:
+                return ApprovalResult.failed(AdCPGoneError(details=InvalidStateDetails(media_buy_id=media_buy_id)))
+            if not previous:
+                workflow = claim.join(WorkflowUoW).workflows
+                assert workflow is not None
+                review = workflow.get_booking_approval(media_buy_id, buy_principal_id, account_id=buy_account_id)
+                if review is None:
+                    # Historical queued buys did not record a reviewed plan. Retain the current plan for review.
+                    context = workflow.create_context(principal_id=buy_principal_id)
+                    review = workflow.create_step(
+                        persistent_context=context,
+                        step_type="booking_plan_review",
+                        tool_name="create_media_buy",
+                        owner="publisher",
+                        status="requires_approval",
                     )
-                    return _mark_approval_failed(
-                        tenant_id,
-                        media_buy_id,
-                        AdCPAdapterError(details=AdapterFailureDetails(media_buy_id=media_buy_id)),
+                    workflow.add_mapping(
+                        step_id=review.step_id, object_id=media_buy_id, object_type="media_buy", action="create"
                     )
-            else:
-                logger.info("[APPROVAL] Adapter does not support order approval, skipping")
-        except Exception as approval_error:
-            # Approval exception - return failure
-            logger.error(f"[APPROVAL] Failed to approve order {order_id}: {approval_error}", exc_info=True)
-            return _mark_approval_failed(tenant_id, media_buy_id, _approval_error(approval_error))
-
-        # THE post-adapter write. One writer, one write, one revision bump.
-        #
-        # The row is re-fetched inside this UoW rather than reusing the instance
-        # loaded before the adapter call: that instance was detached when a nested
-        # get_db_session() closed the shared scoped session, and resolving a flight
-        # window off a detached row is the defect this function exists to stop the
-        # routes from committing. Reusing it here would move that defect one frame
-        # down rather than remove it.
-        with MediaBuyUoW(tenant_id) as uow3:
-            assert uow3.media_buys is not None
-            fresh = uow3.media_buys.get_by_id(media_buy_id)
-            if fresh is None:
-                logger.error(log_safe(f"[APPROVAL] media buy {media_buy_id!r} vanished during approval"))
-                return ApprovalResult.failed(_media_buy_not_found(media_buy_id))
+                if (
+                    current_hash != (review.transaction_details or {}).get("booking_plan_hash")
+                    or current_hash != approved_hash
+                ):
+                    review.transaction_details = {
+                        **(review.transaction_details or {}),
+                        "booking_plan_hash": current_hash,
+                    }
+                    review.status = "requires_approval"
+                    if fresh.status != PersistedMediaBuyStatus.PENDING_APPROVAL:
+                        claim.media_buys.update_status(media_buy_id, PersistedMediaBuyStatus.PENDING_APPROVAL)
+                    return ApprovalResult(
+                        outcome=ApprovalOutcome.REVIEW_REQUIRED, status=PersistedMediaBuyStatus.PENDING_APPROVAL
+                    )
+            adapter_ran = True
+            creative_deadline = run_async_in_sync_context(
+                _traffic_booking(
+                    claim,
+                    identity,
+                    media_buy_id,
+                    adapters,
+                    None if previous else plans,
+                    placements,
+                    gate_packages,
+                    carriers,
+                    owners_by_package,
+                )
+            )
             resolved = resolve_flight_window_status(
                 fresh,
                 now=datetime.now(UTC),
@@ -1558,7 +1308,7 @@ def execute_approved_media_buy(
                 "flight_window() returned None for a persisted media buy; "
                 "MediaBuy.start_date/end_date are NOT NULL, so this cannot happen"
             )
-            written = uow3.media_buys.update_status(
+            written = claim.media_buys.update_status(
                 media_buy_id,
                 resolved,
                 # Reached only after the adapter created the order, so this is the
@@ -1568,20 +1318,10 @@ def execute_approved_media_buy(
                 seller_committed=True,
                 approved_at=approved_at,
                 approved_by=approved_by,
-                # The deadline the adapter reported on create, kept in this one write
-                # as the auto-approval path keeps it in create_from_request.
                 creative_deadline=creative_deadline,
             )
             assert written is not None, f"media buy {media_buy_id!r} vanished mid-write"
-            if booking_result is not None:
-                record_adapter_booking_requirements(
-                    uow3,
-                    result=booking_result,
-                    media_buy_id=media_buy_id,
-                    identity=identity,
-                    webhook_url=str(request.push_notification_config.url) if request.push_notification_config else None,
-                    packages=packages,
-                )
+            _finish_approval_task(claim, written, identity=identity)
             logger.info(log_safe(f"[APPROVAL] Media buy {media_buy_id} -> {resolved}"))
             return ApprovalResult(
                 outcome=ApprovalOutcome.EXECUTED,
@@ -1607,7 +1347,7 @@ def execute_approved_media_buy(
             # three approval routes gate on status == "pending_approval", so an operator
             # who fixed the underlying row could never retry.
             return ApprovalResult.failed(_approval_error(e))
-        return _mark_approval_failed(tenant_id, media_buy_id, _approval_error(e))
+        return _mark_approval_failed(tenant_id, media_buy_id, _approval_error(e), accepted=placements)
 
 
 @dataclass(frozen=True)
@@ -1620,6 +1360,7 @@ class CreativePushFailure:
 
     reason: str
     error: AdCPSalesAgentError | None = None
+    failed_packages: frozenset[str] | None = None
 
 
 def push_creative_to_existing_buy(
@@ -1669,21 +1410,16 @@ def push_creative_to_existing_buy(
             if buy is None:
                 return CreativePushFailure(f"Media buy {media_buy_id} not found")
             buy_principal_id = buy.principal_id
+            buy_account_id = buy.account_id
 
         # Nothing is open here. This is the whole point of the split. get_adapter reads the
         # adapter config in a session of its own, so it is resolved here too.
-        identity = identity_of(tenant_id, buy_principal_id)
-        adapter = get_adapter(identity)
+        identity = identity_of(tenant_id, buy_principal_id, buy_account_id)
 
         with AdminCreativeUoW(tenant_id) as uow:
             assert uow.creatives is not None
             assert uow.assignments is not None
             assert uow.media_buys is not None
-            assert uow.tenant_config is not None
-
-            tenant_obj = uow.tenant_config.get_tenant()
-            if not tenant_obj:
-                return CreativePushFailure(f"Tenant {tenant_id} not found")
 
             creative = uow.creatives.get_by_id(creative_id, buy_principal_id)
             if not creative:
@@ -1702,16 +1438,31 @@ def push_creative_to_existing_buy(
             if not matching:
                 return CreativePushFailure(f"No assignment of creative {creative_id} to media buy {media_buy_id}")
 
-            # Resolved above, outside every unit. See the comment at the top of the try.
-            if not (hasattr(adapter, "creatives_manager") and adapter.creatives_manager):
-                return CreativePushFailure("Adapter does not support creative upload")
-
             packages = uow.media_buys.get_packages(media_buy_id)
-            platform_order_id = _stored_order_id(packages)
-            if not platform_order_id:
-                return CreativePushFailure(
-                    f"Media buy {media_buy_id} has no platform_order_id — buy may not be live yet"
+            from src.core.database.repositories.uow import MediaBuyUoW
+
+            booking = uow.join(MediaBuyUoW)
+            assert booking.placements is not None and booking.connections is not None
+            from src.adapters import decode_connection_config, get_adapter_class
+
+            placements = booking.placements.list_for_buy(media_buy_id)
+            if not placements:
+                return CreativePushFailure(f"Media buy {media_buy_id} has no recorded placement")
+            requested = {assignment.package_id for assignment in matching}
+            configured = booking.connections.configured_adapters()
+            placements = [
+                p
+                for p in placements
+                if requested.intersection(p.line_items)
+                and (
+                    identity.in_sandbox
+                    or get_adapter_class(configured[p.connection_id]).capabilities.supports_creative_trafficking
                 )
+            ]
+            if not placements:
+                return None
+            routed = {pid for p in placements for pid in p.line_items}
+            matching = [assignment for assignment in matching if assignment.package_id in routed]
 
             # This creative alone is withheld when its product refuses it (a size its option
             # does not accept, say): the push is per creative, so the others are pushed.
@@ -1720,32 +1471,30 @@ def push_creative_to_existing_buy(
                 carriers = _read_for_push(uow.products, creative, packages, matching)
             except AdCPSalesAgentError as refusal:
                 return CreativePushFailure(f"Creative {creative_id} is not trafficked: {refusal}", refusal)
-            # Grouped while the unit is open: its rows detach when it commits.
-            package_assignments = _package_assignments_by_creative(matching, packages, carriers)[creative_id]
             revision = creative.updated_at
+            adapters = {
+                placed.connection_id: get_adapter(
+                    identity,
+                    booking.connections.get_snapshot(placed.connection_id, decode_config=decode_connection_config),
+                )
+                for placed in placements
+            }
 
-        # A new/outdated html5 bundle is fetched with nothing open, as on approval;
-        # a current platform creative is associated without fetching its original URL.
-        # No session waits on a counterparty (#2652). The read and the write are
-        # two units for that reason; the write reads the creative again, and pushes it only if
-        # it is still the revision read here.
-        try:
-            carriers = run_async_in_sync_context(_with_html5_bundles(adapter, carriers, ()))
-        except AdCPSalesAgentError as refusal:
-            return CreativePushFailure(f"Creative {creative_id} is not trafficked: {refusal}", refusal)
-        return _upload_to_live_order(
-            adapter.creatives_manager.add_creative_assets,
-            tenant_id=tenant_id,
-            principal_id=buy_principal_id,
-            creative_id=creative_id,
-            revision=revision,
-            media_buy_id=media_buy_id,
-            platform_order_id=platform_order_id,
-            package_assignments=[
-                {**assignment, "creative": carriers[(assignment["package_id"], creative_id)]}
-                for assignment in package_assignments
-            ],
+        failures = run_async_in_sync_context(
+            deliver_booked_creatives(
+                identity,
+                media_buy_id,
+                placements,
+                adapters,
+                carriers,
+                expected_revisions={creative_id: revision},
+                collect_failures=True,
+            )
         )
+        if failures:
+            cause = next(iter(failures.values()))
+            return CreativePushFailure(str(cause), cause, frozenset(package_id for package_id, _ in failures))
+        return None
 
     except Exception as e:
         logger.error(
@@ -1753,99 +1502,6 @@ def push_creative_to_existing_buy(
             exc_info=True,
         )
         return CreativePushFailure(str(e), adcp_error_for(e))
-
-
-def _upload_to_live_order(
-    upload: Callable[[str, list[AdapterCreativeAsset], datetime], list[AssetStatus]],
-    *,
-    tenant_id: str,
-    principal_id: str,
-    creative_id: str,
-    revision: datetime | None,
-    media_buy_id: str,
-    platform_order_id: str,
-    package_assignments: list[PackageAssignmentDict],
-) -> CreativePushFailure | None:
-    """The write phase of :func:`push_creative_to_existing_buy`: upload the creative to the booked order.
-
-    Opens its own unit and reads the creative again, locked, since the push's read unit has
-    closed. It pushes only the revision the read unit built *package_assignments* from: a
-    creative whose ``updated_at`` is no longer *revision*, or that left review's cleared
-    states, was revised or re-reviewed in between (a buyer's resync stamps ``updated_at`` and
-    returns changed content to ``pending_review``), and is withheld. docs/creative/
-    task-reference/sync_creatives.mdx (v3.2.7), Creative revisions: "A revised creative under
-    re-review is ineligible for delivery like any other pending_review creative until it
-    re-reaches approved". Otherwise it uploads the creative on *package_assignments* through
-    *upload* (the adapter's ``add_creative_assets``) and persists the adapter's enrichment.
-
-    The lock is held through the upload and the enrichment write, so a resync of the creative
-    waits for this unit instead of being overwritten by it. The unit writes no other row, so it
-    waits on no lock while it holds this one. Returns None on success, and the failure otherwise.
-    """
-    from src.core.database.repositories.uow import AdminCreativeUoW
-
-    with AdminCreativeUoW(tenant_id) as uow:
-        assert uow.creatives is not None
-        creative = uow.creatives.get_by_id(creative_id, principal_id, lock=True)
-        if not creative:
-            return CreativePushFailure(f"Creative {creative_id} not found")
-        if creative.updated_at != revision or creative.status not in CLEARED_TO_SERVE:
-            return CreativePushFailure(
-                f"Creative {creative_id} changed while it was pushed (status={creative.status}); not trafficked"
-            )
-        asset = _build_adapter_asset_from_creative(creative, package_assignments)
-
-        try:
-            asset_statuses = upload(platform_order_id, [asset], datetime.now(UTC))
-        except Exception as e:
-            logger.error(
-                log_safe(f"[GATE-PUSH] Adapter raised pushing creative {creative_id} to buy {media_buy_id}: {e}"),
-                exc_info=True,
-            )
-            return CreativePushFailure(str(e), adcp_error_for(e))
-
-        for status in asset_statuses:
-            if status.creative_id == creative_id:
-                if status.status == "failed":
-                    return CreativePushFailure(status.message or "Adapter reported upload failure", status.error)
-                merged_data = _apply_creative_enrichment(creative, status)
-                if merged_data is not None:
-                    uow.creatives.update_data(creative, merged_data)
-                logger.info(
-                    log_safe(
-                        f"[GATE-PUSH] Pushed creative {creative_id} to live buy "
-                        f"{media_buy_id} (platform order {platform_order_id})"
-                    )
-                )
-                return None
-        return CreativePushFailure(f"Adapter did not report status for creative {creative_id}")
-
-
-def hold_creative_at_ad_server(*, tenant_id: str, principal_id: str, ad_server_creative_id: str) -> None:
-    """Stop the ad server serving a creative whose changed content awaits the seller's review.
-
-    docs/creative/task-reference/sync_creatives.mdx (v3.2.7), Creative revisions: "The prior
-    revision is not kept serving during review", and "A revised creative under re-review is
-    ineligible for delivery like any other pending_review creative until it re-reaches
-    approved". The approval's push (``push_creative_to_existing_buy``) serves it again. Runs
-    once the sync has committed and nothing of it is open; a failure is logged, because the
-    sync has already been answered.
-    """
-    from src.core.helpers.adapter_helpers import get_adapter_class_for_tenant
-    from src.core.tenant_context import TenantContext
-
-    try:
-        tenant = TenantContext.load(tenant_id)
-        if tenant is None or not get_adapter_class_for_tenant(tenant).capabilities.supports_creative_trafficking:
-            return
-        adapter = get_adapter(identity_of(tenant_id, principal_id))
-        if hasattr(adapter, "creatives_manager") and adapter.creatives_manager:
-            adapter.creatives_manager.set_creative_serving(ad_server_creative_id, serving=False)
-    except Exception as e:
-        logger.error(
-            log_safe(f"[HOLD] Ad server creative {ad_server_creative_id} not held from serving during review: {e}"),
-            exc_info=True,
-        )
 
 
 #: Event-goal target kinds that aggregate conversion value, so a goal carrying one needs a
@@ -1908,6 +1564,7 @@ _APPLIED_PACKAGE_FIELDS: frozenset[str] = frozenset(
         "format_option_refs",
         "measurement_terms",
         "optimization_goals",
+        "pacing",
         "params",
         "paused",
         "performance_standards",
@@ -1987,6 +1644,13 @@ def _refuse_package_terms_it_cannot_honor(pkg_index: int, package: PackageReques
         )
 
 
+def _booking_pricing_info(option, bid_price) -> dict[str, Any]:
+    """Record the selected contract alongside the rate fields read by legacy adapters."""
+    return pricing_info_for(option, bid_price=float(bid_price) if bid_price is not None else None) | {
+        "selected_option": convert_pricing_option_to_adcp(option),
+    }
+
+
 def _validate_pricing_model_selection(
     package: Package | PackageRequest | AdcpPackageRequest,
     product: Any,  # ProductModel from database
@@ -2042,7 +1706,7 @@ def _validate_pricing_model_selection(
         first_option = product.pricing_options[0]
         # The option's own terms, plus the one field it cannot supply: a currency-less
         # option falls back to the campaign's, which is a property of this request.
-        return pricing_info_for(first_option, bid_price=float(package.bid_price) if package.bid_price else None) | {
+        return _booking_pricing_info(first_option, package.bid_price) | {
             "currency": first_option.currency or campaign_currency or "USD"
         }
 
@@ -2153,14 +1817,12 @@ def _validate_pricing_model_selection(
         )
 
     # Return validated pricing information
-    return pricing_info_for(selected_option, bid_price=float(package.bid_price) if package.bid_price else None)
+    return _booking_pricing_info(selected_option, package.bid_price)
 
 
 from src.core.errors.details import (
-    AdapterFailureDetails,
     CapabilityRefusalDetails,
     ConfigurationDetails,
-    CreativeRefDetails,
     EntityRefDetails,
     ErrorProblem,
     InvalidStateDetails,
@@ -2253,7 +1915,7 @@ def _raise_degraded_replay_outcome(
     )
 
 
-def _submitted_approval_result(step, req: CreateMediaBuyRequest, adapter) -> CreateMediaBuyResult:
+def _submitted_approval_result(step, req: CreateMediaBuyRequest, adapters_by_product) -> CreateMediaBuyResult:
     """The submitted task envelope for a create that awaits human approval.
 
     Spec 3.1.1 create-media-buy-response.json: a buy awaiting a human decision is
@@ -2265,7 +1927,7 @@ def _submitted_approval_result(step, req: CreateMediaBuyRequest, adapter) -> Cre
     """
     return CreateMediaBuySubmitted(
         task_id=step.step_id,  # Client tracks approval via this ID
-        errors=property_list_unsupported_advisories(req.packages, adapter),
+        errors=booked_property_list_advisories(req.packages or [], adapters_by_product),
         message=f"Media buy submitted for approval (task {step.step_id}).",
         # No explicit status: the branch's own field is a const "submitted" in the pin, and
         # stating it again here is a second place for it to be wrong.
@@ -2349,6 +2011,8 @@ async def _create_media_buy_impl(
         CreateMediaBuyResult wrapping response and status
     """
     request_start_time = time.time()
+    buyer_request = req
+    assignment_inputs = package_creative_inputs(req.packages or [])
 
     # The reporting cadence is REFUSED, not warned about, and the refusal lives where
     # product_map is in scope because the pin scopes the MUST to "all products in the media
@@ -2384,17 +2048,8 @@ async def _create_media_buy_impl(
         refuse_unapplied_request_fields(req, _UNAPPLIED_REQUEST_FIELDS)
         refuse_unsupported_package_members(req.packages, _UNAPPLIED_PACKAGE_FIELDS)
 
-    # The tenant's readiness to serve REAL inventory is not a precondition for a SANDBOX
-    # request, which serves simulated data and makes no real ad-platform call. Measured
-    # before this argument existed: a sandbox account on a GAM tenant with no synced
-    # inventory was refused CONFIGURATION_ERROR here -- at :2473 -- while adapter
-    # selection, where sandbox isolation is actually applied, is at :3107, six hundred
-    # lines later. So the request never reached the code that would have isolated it; it
-    # was refused by a check about the platform it was never going to touch
-    # (salesagent-blugj, salesagent-9imdq).
-    #
-    # Reads the ACCOUNT, which is a real input the boundary resolved -- never a test flag --
-    # through the one sandbox predicate every other sandbox reader uses (identity.in_sandbox).
+    # Sandbox accounts use the configured planner and simulated execution.
+    # Their readiness check therefore does not require live inventory.
     validate_setup_complete(tenant.tenant_id, sandbox=identity.in_sandbox)
 
     # No second webhook-URL verdict here: the stored-then-fetched URLs already
@@ -2605,8 +2260,8 @@ async def _create_media_buy_impl(
             # The products buyers are offered, through the read get_products and the catalog
             # use: a product no verified property backs is unknown here too, on the path that
             # holds the buy for review as much as on the auto-approved one (#1845).
-            products = [offered.product for offered in validation_uow.list_offered(product_ids)]
-
+            offers = validation_uow.list_offered(product_ids)
+            products = [offer.product for offer in offers]
             # Build product lookup map
             product_map = {p.product_id: p for p in products}
 
@@ -2633,6 +2288,22 @@ async def _create_media_buy_impl(
                     details=ProductRefDetails(missing_product_ids=sorted(missing_product_ids)),
                     field=PACKAGES_FIELD,
                 )
+
+            assert validation_uow.products is not None and validation_uow.connections is not None
+            inputs = validation_uow.products.connection_inputs_for(products)
+            owners, adapters_by_connection, selected_types, product_configs = _booking_connections(
+                validation_uow, identity, [package.product_id for package in req.packages or ()], inputs
+            )
+            owner_review = validation_uow.connections.requires_review(owners.values(), "create_media_buy")
+            adapters_by_product = {key: adapters_by_connection[owner] for key, owner in owners.items()}
+            products_in_buy = [
+                convert_product_model_to_schema(
+                    offer.product,
+                    selected_types[owners[offer.product.product_id]],
+                    publisher_properties=offer.publisher_properties,
+                )
+                for offer in offers
+            ]
 
             # The two format arms each product DECLARES, captured as the plain documents
             # the JSON columns hold, for the selector gate below. HERE because this is
@@ -2804,20 +2475,6 @@ async def _create_media_buy_impl(
                     details=CapabilityRefusalDetails(capability="currency", rejected_value=request_currency),
                 )
 
-            # Check if currency is supported by GAM network (if GAM is configured)
-            # GAM only accepts: primary currency OR enabled secondary currencies
-            adapter_config_stmt = select(AdapterConfig).where(AdapterConfig.tenant_id == tenant.tenant_id)
-            adapter_config = session.scalars(adapter_config_stmt).first()
-            if adapter_config and adapter_config.gam_network_currency:
-                # Build list of supported currencies: primary + any secondary
-                supported_currencies = {adapter_config.gam_network_currency}
-                if adapter_config.gam_secondary_currencies:
-                    supported_currencies.update(adapter_config.gam_secondary_currencies)
-
-                if request_currency not in supported_currencies:
-                    # Same seller-capability gap as above, scoped to the GAM network.
-                    raise AdCPCapabilityNotSupportedError()
-
             # NEW: Validate pricing_model selections (AdCP PR #88)
             # Store validated pricing info for later use in adapter
             # Use index-based keys since package IDs aren't generated yet
@@ -2970,10 +2627,7 @@ async def _create_media_buy_impl(
                                 max_daily_spend=Decimal(str(currency_limit.max_daily_package_spend)),
                                 currency=request_currency,
                                 limit_label="maximum daily spend per package",
-                                trailer=(
-                                    "This protects against accidental large budgets "
-                                    "and prevents GAM line item proliferation."
-                                ),
+                                trailer="This protects against accidental large budgets.",
                             ),
                             exc_type=AdCPBudgetExceededError,
                             requested_budget=package_budget,
@@ -3044,7 +2698,7 @@ async def _create_media_buy_impl(
                     tenant=tenant,
                 )
                 # Replace packages with updated versions (functional approach)
-                req.packages = cast(list[AdcpPackageRequest], updated_packages)  # type: ignore[assignment]
+                req = req.model_copy(update={"packages": updated_packages})
                 logger.info("[INLINE_CREATIVE_DEBUG] Updated req.packages with creative_ids")
                 if uploaded_ids:
                     logger.info(f"Successfully uploaded creatives for {len(uploaded_ids)} packages: {uploaded_ids}")
@@ -3053,27 +2707,6 @@ async def _create_media_buy_impl(
                 if step:
                     ctx_manager.update_workflow_step(step.step_id, status="failed", error_message=str(e))
                 raise
-
-        adapter = get_adapter(identity)
-
-        # Check if manual approval is required
-        # Use tenant.human_review_required as the authoritative source, with adapter setting as fallback.
-        # This is MEDIA-BUY approval. get_adcp_capabilities' media_buy.creative_approval_mode
-        # advertises CREATIVE review (tenant.approval_mode), so it does not read this.
-        tenant_approval_required = tenant.human_review_required
-        adapter_approval_required = adapter.manual_approval_required
-        # Tenant setting takes precedence - if tenant requires approval, it's required
-        manual_approval_required = tenant_approval_required or adapter_approval_required
-        manual_approval_operations = adapter.manual_approval_operations
-
-        # DEBUG: Log manual approval settings
-        logger.info(
-            f"[DEBUG] Manual approval check - tenant_approval_required: {tenant_approval_required}, "
-            f"adapter_approval_required: {adapter_approval_required}, "
-            f"final_required: {manual_approval_required}, "
-            f"operations: {manual_approval_operations}, "
-            f"adapter type: {adapter.__class__.__name__}"
-        )
 
         # --- Canonical format satisfaction, for EVERY approval mode ---------------------
         #
@@ -3103,400 +2736,6 @@ async def _create_media_buy_impl(
         selector_resolutions = _resolve_package_selectors(
             req, declared_format_arms, declared_inventory, tenant.tenant_id
         )
-
-        # No tenant field declares auto-creation; the dict shim this replaced always
-        # answered its default, so the tenant never disables it.
-        auto_create_enabled = True
-        product_auto_create = True  # Will be set correctly when we get products later
-
-        if manual_approval_required and "create_media_buy" in manual_approval_operations:
-            # req.packages validated earlier in _create_media_buy_impl
-            assert req.packages is not None, "packages required - validated earlier"
-            # Generate permanent package IDs (not dependent on media buy ID)
-            # These IDs will be used whether the media buy is pending or approved.
-            #
-            # An ID is ALL this branch carries forward. It answers with
-            # `_submitted_approval_result` — a CreateMediaBuySubmitted whose only members
-            # are task_id and a message — so no package of this branch's making reaches a
-            # buyer, and everything else about a package is read off `req.packages` where
-            # the buyer wrote it. Minted ahead of the gate, which keys what it reads by
-            # package id.
-            # Format: pkg_{product_id}_{random part}_{1-based index}
-            minted_package_ids = [
-                f"pkg_{pkg.product_id}_{secrets.token_hex(4)}_{idx + 1}" for idx, pkg in enumerate(req.packages)
-            ]
-            # PRE-VALIDATE: same creative validation the auto path runs, BEFORE any
-            # media-buy state is persisted. Missing creative_ids, format-vs-product
-            # mismatches, terminal states, and malformed reference creatives fail
-            # CREATIVE_REJECTED here identically to auto-approval — the pending
-            # path previously skipped missing ids (pending success) and emitted
-            # VALIDATION_ERROR for format mismatch.
-            _pre_validate_package_creatives(
-                [
-                    _AssignedPackage(package_id, pkg.product_id, _get_creative_ids(pkg) or [])
-                    for package_id, pkg in zip(minted_package_ids, req.packages, strict=True)
-                ],
-                tenant.tenant_id,
-                principal_id,
-                ctx_manager,
-                step,
-            )
-            # Update existing workflow step to require approval
-            ctx_manager.update_workflow_step(
-                step.step_id,
-                status="requires_approval",
-                add_comment={"user": "system", "comment": "Manual approval required for media buy creation"},
-            )
-
-            # Workflow step already created above - no need for separate task
-            # Generate permanent media buy ID (not "pending_xxx")
-            # This ID will be used whether pending or approved - only status changes
-            media_buy_id = f"mb_{uuid.uuid4().hex[:12]}"
-
-            response_msg = (
-                f"Manual approval required. Workflow Step ID: {step.step_id}. Context ID: {persistent_ctx.context_id}"
-            )
-            ctx_manager.add_message(persistent_ctx.context_id, "assistant", response_msg)
-
-            # Send Slack notification for manual approval requirement
-            try:
-                # Get principal name for notification
-                principal_name = principal.name if principal else principal_id
-
-                # Build notifier config from tenant fields
-                notifier_config = {
-                    "features": {
-                        "slack_webhook_url": tenant.slack_webhook_url,
-                        "slack_audit_webhook_url": tenant.slack_audit_webhook_url,
-                    }
-                }
-                slack_notifier = get_slack_notifier(notifier_config)
-
-                # Create notification details
-                notification_details: dict[str, Any] = {
-                    "total_budget": total_budget,
-                    "po_number": req.po_number,
-                    "start_time": start_time.isoformat(),  # Resolved from 'asap' if needed
-                    "end_time": end_time.isoformat(),
-                    "product_ids": req.get_product_ids(),
-                    "workflow_step_id": step.step_id,
-                    "context_id": persistent_ctx.context_id,
-                }
-
-                slack_notifier.notify_media_buy_event(
-                    event_type="approval_required",
-                    media_buy_id=media_buy_id,
-                    principal_name=principal_name,
-                    details=notification_details,
-                    tenant_name=tenant.name,
-                    tenant_id=tenant.tenant_id,
-                    success=True,
-                )
-                logger.info("📧 Sent manual approval notification to Slack")
-            except Exception as e:
-                logger.warning(f"⚠️ Failed to send manual approval Slack notification: {e}")
-
-            for pkg_idx in range(len(req.packages)):
-                if pkg_idx not in package_pricing_info_by_index:
-                    logger.warning(f"No pricing info found for package index {pkg_idx}")
-
-            # ``paused`` is what the buyer ASKED for. Nothing is on the ad server yet, so the
-            # row is the only place the ask can survive until ``execute_approved_media_buy``
-            # rebuilds the carrier from it. The snapshots are read from the one resolution that
-            # admitted the request, not re-resolved: a parked buy has the longest window between
-            # create and execution, which is when an operator can republish the product's
-            # declarations.
-            pending_packages = [
-                _requested_package(
-                    req_pkg,
-                    _package_format_snapshots(selector_resolutions.get(idx), product_id=req_pkg.product_id),
-                    package_id=minted_id,
-                    pricing_info=package_pricing_info_by_index.get(idx),
-                    paused=bool(req_pkg.paused),
-                    product_arms=declared_format_arms[req_pkg.product_id],
-                )
-                for idx, (minted_id, req_pkg) in enumerate(zip(minted_package_ids, req.packages, strict=True))
-            ]
-
-            # Create media buy record in the database with permanent ID, and its packages
-            # from the request in the same flush. Status is "pending_approval" but the IDs are final.
-            # Repository handles raw_request serialization + package_id injection at the DB boundary
-            try:
-                with MediaBuyUoW(tenant.tenant_id) as pending_uow:
-                    assert pending_uow.media_buys is not None
-                    pending_uow.media_buys.create_from_request(
-                        media_buy_id=media_buy_id,
-                        req=req,
-                        principal_id=principal.principal_id,
-                        advertiser_name=principal.name,
-                        budget=total_budget,
-                        currency=request_currency or "USD",
-                        start_time=start_time,
-                        end_time=end_time,
-                        status=PersistedMediaBuyStatus.PENDING_APPROVAL,
-                        order_name=f"{media_buy_id} - {start_time.strftime('%Y-%m-%d')}",
-                        packages=pending_packages,
-                        by_alias=True,
-                        account_id=identity.account.account_id,
-                        created_at=datetime.now(UTC),
-                    )
-                    logger.info(f"✅ Created media buy {media_buy_id} with status=pending_approval")
-            except IntegrityError as exc:  # structural-guard: integrity-narrowing - _resolve_idempotency_race_or_raise decides, and re-raises anything else
-                return _resolve_idempotency_race_or_raise(
-                    exc,
-                    tenant.tenant_id,
-                    idempotency_key=req.idempotency_key,
-                    principal_id=principal.principal_id,
-                    account_id=identity.account.account_id,
-                    req=req,
-                    media_buy_id=media_buy_id,
-                )
-
-            # Log to activity feed for manual approval case
-            try:
-                principal_name = principal.name if principal else principal_id
-                duration_days = (end_time - start_time).days + 1
-                activity_feed.log_media_buy(
-                    tenant_id=tenant.tenant_id,
-                    principal_name=principal_name,
-                    media_buy_id=media_buy_id,
-                    budget=float(total_budget),
-                    duration_days=duration_days,
-                    action="pending_approval",  # Different action to indicate awaiting approval
-                )
-            except Exception as e:
-                logger.warning(f"Failed to log media buy pending approval to activity feed: {e}")
-
-            # Log to audit log for manual approval case
-            try:
-                audit_logger = get_audit_logger("AdCP", tenant.tenant_id)
-                audit_logger.log_operation(
-                    operation="create_media_buy_pending_approval",
-                    principal_name=principal_name,
-                    principal_id=principal_id or "anonymous",
-                    adapter_id="mcp_server",
-                    success=True,
-                    details={
-                        "media_buy_id": media_buy_id,
-                        "budget": total_budget,
-                        "currency": request_currency or "USD",
-                        "workflow_step_id": step.step_id,
-                        "context_id": persistent_ctx.context_id,
-                    },
-                )
-            except Exception as e:
-                logger.warning(f"Failed to log media buy pending approval to audit log: {e}")
-
-            # Link the workflow step to the media buy so the approval button shows in UI
-            ctx_manager.link_workflow_to_object(
-                step_id=step.step_id,
-                object_type="media_buy",
-                object_id=media_buy_id,
-                action="create",
-                tenant_id=tenant.tenant_id,
-            )
-            logger.info(f"✅ Linked workflow step {step.step_id} to media buy")
-
-            # Create creative assignments for manual approval flow
-            # This must happen AFTER media packages are created so we have package_ids
-            if req.packages:
-                with MediaBuyUoW(tenant.tenant_id) as assign_uow:
-                    assert assign_uow.session is not None
-                    assert assign_uow.creatives is not None
-                    assert assign_uow.assignments is not None
-                    session = assign_uow.session
-                    # Batch load all creatives upfront
-                    all_creative_ids = _named_creative_ids(req.packages)
-
-                    creatives_map: dict[str, Any] = {}
-                    if all_creative_ids:
-                        # Principal-scoped: the assignment rows below are inserted under
-                        # the requester's principal_id, so a cross-principal creative in
-                        # the map would violate the composite FK (creative_id, tenant_id,
-                        # principal_id) — it must resolve to "not found" here instead.
-                        creatives_list = assign_uow.creatives.get_by_ids(all_creative_ids, principal_id)
-                        creatives_map = {str(c.creative_id): c for c in creatives_list}
-                        logger.info(f"[CREATIVE_ASSIGN_DEBUG] Loaded {len(creatives_map)} creatives from database")
-
-                    # Creative existence and format-vs-product validation already ran
-                    # via _pre_validate_package_creatives at the top of this branch
-                    # (shared with the auto path) — before any state was persisted.
-
-                    # Create assignments for each package
-                    for pkg_id, package in zip(minted_package_ids, req.packages, strict=True):
-                        pkg_cids = _get_creative_ids(package)
-                        if pkg_cids:
-                            logger.info(
-                                log_safe(
-                                    f"[CREATIVE_ASSIGN_DEBUG] Creating assignments for package {pkg_id}, "
-                                    f"creative_ids: {pkg_cids}"
-                                )
-                            )
-
-                            inline_ids = _inline_creative_ids(package)
-                            for creative_id in pkg_cids:
-                                creative = creatives_map.get(creative_id)
-                                if not creative:
-                                    logger.warning(
-                                        log_safe(f"Creative {creative_id} not found in database, skipping assignment")
-                                    )
-                                    continue
-
-                                # Create database assignment
-                                assignment = assign_uow.assignments.create(
-                                    media_buy_id=media_buy_id,
-                                    package_id=pkg_id,
-                                    creative_id=creative_id,
-                                    principal_id=principal_id,
-                                    inline=creative_id in inline_ids,
-                                )
-                                logger.info(
-                                    log_safe(
-                                        f"[CREATIVE_ASSIGN_DEBUG] Created assignment {assignment.assignment_id} "
-                                        f"for creative {creative_id}"
-                                    )
-                                )
-
-                            # UoW auto-commits on clean exit
-                            logger.info(f"✅ Created creative assignments for package {pkg_id}")
-
-            # Submitted task envelope: media_buy_status/packages land on
-            # the task's completion artifact, not this response — main's media_buy_status
-            # addition to the old Success envelope is subsumed by the Submitted variant.
-            return _submitted_approval_result(step, req, adapter)
-
-        # Get products for the media buy to check product-level auto-creation settings
-        # Lazy: tests patch src.core.tools.products.get_product_catalog; the call-time import binds the patched object.
-        from src.core.tools.products import get_product_catalog
-
-        catalog = get_product_catalog(tenant_id=tenant.tenant_id)
-        product_ids = req.get_product_ids()
-        products_in_buy = [p for p in catalog if p.product_id in product_ids]
-
-        # Validate and auto-generate GAM implementation_config for each product if needed
-        if adapter.__class__.__name__ == "GoogleAdManager":
-            gam_validator = GAMProductConfigService()
-            config_errors = []
-
-            for schema_product in products_in_buy:
-                # Auto-generate default config if missing
-                if not schema_product.implementation_config:
-                    logger.info(
-                        f"Product '{schema_product.name}' ({schema_product.product_id}) is missing GAM configuration. "
-                        f"Auto-generating defaults based on product type."
-                    )
-                    # Generate defaults based on product delivery type and formats.
-                    # delivery_type is a plain DeliveryType enum; normalize to its
-                    # value ('guaranteed'/'non_guaranteed') so generate_default_config's
-                    # equality check selects the right config branch (str(enum) would
-                    # yield 'DeliveryType.guaranteed' and silently mis-route — PR1399).
-                    delivery_type_str = enum_value(schema_product.delivery_type) or "non_guaranteed"
-                    # The references themselves, not their ids: the seeder keeps the width
-                    # and height a stored entry carries and derives them from the id only
-                    # when it carries none, so ``display_image`` sized 970x250 seeds 970x250
-                    # rather than the 300x250 fallback (salesagent-rlirf).
-                    schema_product.implementation_config = gam_validator.generate_default_config(
-                        delivery_type=delivery_type_str,
-                        formats=schema_product.format_ids,
-                        format_options=schema_product.format_options,
-                    )
-
-                    # Persist the auto-generated config to database
-                    with MediaBuyUoW(tenant.tenant_id) as gam_uow:
-                        # FIXME(#1119): product update should use ProductRepository
-                        assert gam_uow.session is not None
-                        product_stmt = select(ModelProduct).filter_by(product_id=schema_product.product_id)
-                        db_product = gam_uow.session.scalars(product_stmt).first()
-                        if db_product:
-                            db_product.implementation_config = schema_product.implementation_config
-                            # UoW auto-commits on clean exit
-                            logger.info(f"Saved auto-generated GAM config for product {schema_product.product_id}")
-
-                # Validate the config (whether existing or auto-generated)
-                impl_config = schema_product.implementation_config if schema_product.implementation_config else {}
-                is_valid, error_msg_temp = gam_validator.validate_config(impl_config)
-                error_msg = error_msg_temp if error_msg_temp else "Unknown error"
-                if not is_valid:
-                    config_errors.append(
-                        f"Product '{schema_product.name}' ({schema_product.product_id}) has invalid GAM configuration: {error_msg}"
-                    )
-
-            if config_errors:
-                raise AdCPValidationError(details=ValidationDetails(reasons=config_errors))
-
-        product_auto_create = all(
-            p.implementation_config.get("auto_create_enabled", True) if p.implementation_config else True
-            for p in products_in_buy
-        )
-
-        # Check if either tenant or product disables auto-creation
-        if not auto_create_enabled or not product_auto_create:
-            reason = "Tenant configuration" if not auto_create_enabled else "Product configuration"
-            # Update existing workflow step to require approval
-            ctx_manager.update_workflow_step(step.step_id, status="requires_approval")
-
-            # Workflow step already created above - no need for separate task
-            # Generate permanent media buy ID (not "pending_xxx")
-            media_buy_id = f"mb_{uuid.uuid4().hex[:12]}"
-
-            response_msg = f"Media buy requires approval due to {reason.lower()}. Workflow Step ID: {step.step_id}. Context ID: {persistent_ctx.context_id}"
-            ctx_manager.add_message(persistent_ctx.context_id, "assistant", response_msg)
-
-            # Send Slack notification for configuration-based approval requirement
-            try:
-                # Get principal name for notification
-                principal_name = principal.name if principal else principal_id
-
-                # Build notifier config from tenant fields
-                notifier_config = {
-                    "features": {
-                        "slack_webhook_url": tenant.slack_webhook_url,
-                        "slack_audit_webhook_url": tenant.slack_audit_webhook_url,
-                    }
-                }
-                slack_notifier = get_slack_notifier(notifier_config)
-
-                # Create notification details including configuration reason
-                notification_details = {
-                    "total_budget": total_budget,
-                    "po_number": req.po_number,
-                    "start_time": start_time.isoformat(),  # Resolved from 'asap' if needed
-                    "end_time": end_time.isoformat(),
-                    "product_ids": req.get_product_ids(),
-                    "approval_reason": reason,
-                    "workflow_step_id": step.step_id,
-                    "context_id": persistent_ctx.context_id,
-                    "auto_create_enabled": auto_create_enabled,
-                    "product_auto_create": product_auto_create,
-                }
-
-                slack_notifier.notify_media_buy_event(
-                    event_type="config_approval_required",
-                    media_buy_id=media_buy_id,
-                    principal_name=principal_name,
-                    details=notification_details,
-                    tenant_name=tenant.name,
-                    tenant_id=tenant.tenant_id,
-                    success=True,
-                )
-                logger.info(f"📧 Sent {reason.lower()} approval notification to Slack")
-            except Exception as e:
-                logger.warning(f"⚠️ Failed to send configuration approval Slack notification: {e}")
-
-            # Submitted task envelope — see note on the manual-approval
-            # branch above; main's media_buy_status addition is likewise subsumed.
-            return _submitted_approval_result(step, req, adapter)
-
-        # Continue with synchronized media buy creation
-
-        # Note: products_in_buy was already calculated above for product_auto_create check
-        # No need to recalculate
-
-        # Note: Key-value pairs are NOT aggregated here anymore.
-        # Each product maintains its own custom_targeting_keys in implementation_config
-        # which will be applied separately to its corresponding line item in GAM.
-        # GoogleAdManager.create_media_buy reads it into a CustomTargeting and ANDs it with the
-        # buyer's in GAMTargetingManager.build_targeting.
 
         # Convert products to MediaPackages
         # CRITICAL: Iterate over req.packages, not products_in_buy, to handle multiple packages with same product_id
@@ -3732,162 +2971,92 @@ async def _create_media_buy_impl(
             # message is a property of the CODE (salesagent-basxl).
             raise AdCPValidationError(field="start_time" if not req.start_time else "end_time")
 
-        # PRE-VALIDATE: Check all creatives have required fields BEFORE calling adapter
-        # This prevents GAM order creation when creatives are invalid (all-or-nothing approach)
+        # Validate all creative assignments before any adapter can place an order.
         carriers = _pre_validate_package_creatives(packages, tenant.tenant_id, principal_id, ctx_manager, step)
-        carriers = await _with_html5_bundles(adapter, carriers, packages)
+        assert req.packages is not None
+        seller_id = f"mb_{uuid.uuid4().hex[:12]}"
+        owners_by_package = {
+            package.package_id: owners[term.product_id] for package, term in zip(packages, req.packages, strict=True)
+        }
+        plans = await plan_bookings(
+            seller_id,
+            AdapterCreateRequest.from_buyer_request(req),
+            identity,
+            packages,
+            owners_by_package=owners_by_package,
+            adapters=adapters_by_connection,
+            adapter_types=selected_types,
+            product_inputs=product_configs,
+            package_pricing=package_pricing_info,
+            pacing={package.package_id: term.pacing for package, term in zip(packages, req.packages, strict=True)},
+            carriers=carriers,
+            start_time="asap" if req.start_time == "asap" else start_time,
+            end_time=end_time,
+            currency=request_currency,
+        )
+        manual_approval_required = (
+            tenant.human_review_required
+            or owner_review
+            or any(owners[product_id] in item.review_connections for product_id, item in inputs.items())
+        )
 
-        # What the adapters read, projected off the buyer's request ONCE and handed to
-        # both the pre-validation and the creation call — the same type the approval
-        # replay builds from the row, so the two paths cannot give an adapter different
-        # material.
-        adapter_request = AdapterCreateRequest.from_buyer_request(req)
-
-        # Call adapter using shared creation logic, which runs the adapter's pre-booking check
-        # (pricing models, its limits, the creatives) before anything is booked.
-        # Note: start_time variable already resolved from 'asap' to actual datetime if needed
-        # This uses the same function as manual approval to ensure consistency across adapters
-        with MediaBuyUoW(tenant.tenant_id) as booking_read_uow:
-            assert booking_read_uow.products is not None
-            product_inputs = booking_read_uow.products.legacy_booking_inputs(
-                [package.product_id for package in packages if package.product_id]
-            )
-
-        try:
-            response = _execute_adapter_media_buy_creation(
-                adapter_request,
-                packages,
-                start_time,
-                end_time,
-                package_pricing_info,
-                identity,
-                carriers,
-                packages,
-                adapter=adapter,
-                product_inputs=product_inputs,
-                on_refused_before_booking=(
-                    (
-                        lambda: ctx_manager.update_workflow_step(
-                            step.step_id, status="failed", error_message="Adapter validation failed"
-                        )
-                    )
-                    if step
-                    else None
-                ),
-            )
-        except Exception:
-            raise
-
-        # An adapter reports failure by RAISING an AdCPSalesAgentError, never by returning
-        # one: a raise never reaches the save, so AdCP's "an error is never cached" holds
-        # because the code cannot express caching one. The transports translate the raise
-        # into the same two-layer envelope they build for every other tool's failures.
-        for i, pkg_item in enumerate(response.packages):
-            logger.info(f"[DEBUG] create_media_buy: Response package {i} = {pkg_item}")
-
-        request_packages = req.packages or []
-        named_creative_ids = _named_creative_ids(request_packages)
-        # lifecycle.mdx (3.2.7): "When required formats lack creative coverage, the buy enters
-        # `pending_creatives`", so a buy has its creatives only when every package names one.
-        has_creatives = bool(request_packages) and all(_get_creative_ids(package) for package in request_packages)
-        now = datetime.now(UTC)
-
-        # The packages as the buyer requested them, each with the package_id and paused state
-        # the adapter reported for it, paired by position as the creative assignments and the
-        # create response pair them below. The adapter decides nothing else about a package
-        # row (AdCP 3.2.7 get-media-buys-response.json: sellers MUST echo the request
-        # package's product_id). The snapshots come from the index the package loop recorded:
-        # the response below reports the same ones, and a later read has to answer with them.
-        assert req.packages is not None, "packages required - validated earlier"
-        if len(response.packages) != len(req.packages):
-            logger.error(f"Adapter returned {len(response.packages)} packages for {len(req.packages)} requested")
-            raise AdCPAdapterError()
         requested_packages = [
             _requested_package(
-                req_pkg,
+                term,
                 snapshots,
-                package_id=resp_package.package_id,
-                pricing_info=package_pricing_info.get(resp_package.package_id),
-                paused=bool(resp_package.paused),
-                product_arms=declared_format_arms[req_pkg.product_id],
+                package_id=package.package_id,
+                pricing_info=package_pricing_info[package.package_id],
+                connection_id=owners[term.product_id],
+                paused=package.paused,
+                product_arms=declared_format_arms[term.product_id],
             )
-            for req_pkg, resp_package, snapshots in zip(
-                req.packages, response.packages, format_snapshots_by_index, strict=True
-            )
+            for term, package, snapshots in zip(req.packages, packages, format_snapshots_by_index, strict=True)
         ]
-
-        # Store the media buy and its packages in the database (context_id is NULL for
-        # synchronous operations). Repository handles raw_request serialization at the DB boundary
+        request_packages = req.packages
+        named_creative_ids = _named_creative_ids(request_packages)
+        has_creatives = bool(request_packages) and all(_get_creative_ids(package) for package in request_packages)
         try:
-            with MediaBuyUoW(tenant.tenant_id) as create_uow:
-                assert create_uow.media_buys is not None
-                assert create_uow.creatives is not None
-                # The creatives the request names are the ones the assignment step below
-                # writes (unknown ids were refused before the adapter ran), so their stored
-                # state decides the status, through the statuses the approval gate counts as
-                # cleared. A failure in that step leaves this row committed; that is #2393.
-                creatives_approved = not create_uow.creatives.uncleared_ids(named_creative_ids, principal_id)
-                media_buy_status = _determine_media_buy_status(
-                    manual_approval_required=False,  # This path only runs when approval NOT required
-                    has_creatives=has_creatives,
-                    creatives_approved=creatives_approved,
-                    start_time=start_time,
-                    end_time=end_time,
-                    now=now,
-                )
-                logger.info(
-                    f"[STATUS] Media buy {response.media_buy_id}: manual_approval=False, "
-                    f"has_creatives={has_creatives}, creatives_approved={creatives_approved} → status={media_buy_status}"
-                )
-                created_row = create_uow.media_buys.create_from_request(
-                    # The adapter has already returned by this point (`response` is
-                    # its reply), so the seller HAS committed -- including when the
-                    # resolved status is pending_creatives because the buyer has not
-                    # supplied creatives yet. That is the auto-approval branch the v3.1
-                    # sync-success scenario grades.
-                    seller_committed=True,
-                    media_buy_id=response.media_buy_id,
-                    req=req,
+            with MediaBuyUoW(tenant.tenant_id) as reserve:
+                from src.core.database.repositories.uow import WorkflowUoW
+
+                assert reserve.media_buys is not None and reserve.assignments is not None
+                reserve.media_buys.create_from_request(
+                    media_buy_id=seller_id,
+                    req=buyer_request,
                     principal_id=principal_id,
                     advertiser_name=principal.name,
                     budget=total_budget,
                     currency=request_currency,
                     start_time=start_time,
                     end_time=end_time,
-                    status=media_buy_status,
+                    status=PersistedMediaBuyStatus.PENDING_APPROVAL
+                    if manual_approval_required
+                    else PersistedMediaBuyStatus.PENDING,
                     campaign_objective=getattr(req, "campaign_objective", "") or "",
                     kpi_goal=getattr(req, "kpi_goal", "") or "",
                     account_id=identity.account.account_id,
-                    creative_deadline=response.creative_deadline,
                     packages=requested_packages,
                 )
-                # Persist adapter IDs to package_config: platform_order_id on every package,
-                # platform_line_item_id where the adapter maps one. Writes package_config
-                # only, so the revision read below is the buy's as created.
-                if response.media_buy_id:
-                    _persist_adapter_package_ids(
-                        create_uow.media_buys,
-                        media_buy_id=response.media_buy_id,
-                        platform_order_id=str(response.media_buy_id),
-                        platform_line_item_ids=response.platform_line_item_ids or None,
-                        log_label="CREATE",
-                    )
-                # Read the two columns the REPOSITORY owns, inside the UoW while the
-                # row is still attached. The response reports what was persisted; it
-                # does not mint its own (see CreateMediaBuySuccess: both fields lost
-                # their defaults precisely so this read is not optional).
-                record_adapter_booking_requirements(
-                    create_uow,
-                    result=response,
-                    media_buy_id=response.media_buy_id,
-                    identity=identity,
-                    webhook_url=registration.url if req.push_notification_config else None,
-                    packages=packages,
+                _persist_booking_assignments(
+                    reserve.assignments, seller_id, principal_id, [p.package_id for p in packages], assignment_inputs
                 )
-                persisted_confirmed_at = created_row.confirmed_at
-                persisted_revision = created_row.revision
-                # UoW auto-commits on clean exit
-        except IntegrityError as exc:  # structural-guard: integrity-narrowing - _resolve_idempotency_race_or_raise decides, and re-raises anything else
+                workflows = reserve.join(WorkflowUoW).workflows
+                assert workflows is not None
+                workflows.add_mapping(
+                    step_id=step.step_id, object_id=seller_id, object_type="media_buy", action="create"
+                )
+                if manual_approval_required:
+                    submitted = _submitted_approval_result(step, req, adapters_by_product)
+                    terms = {p.package_id: assigned for p, assigned in zip(packages, assignment_inputs, strict=True)}
+                    workflows.record_result(
+                        step.step_id,
+                        submitted,
+                        status="requires_approval",
+                        transaction_details={"booking_plan_hash": booking_plan_hash(plans, terms)},
+                    )
+        except (
+            IntegrityError
+        ) as exc:  # structural-guard: integrity-narrowing - the idempotency backstop re-raises unrelated failures
             return _resolve_idempotency_race_or_raise(
                 exc,
                 tenant.tenant_id,
@@ -3895,231 +3064,98 @@ async def _create_media_buy_impl(
                 principal_id=principal_id,
                 account_id=identity.account.account_id,
                 req=req,
-                media_buy_id=response.media_buy_id,
+                media_buy_id=seller_id,
             )
-
-        # Handle creative_ids in packages if provided (immediate association)
-        assets: list[AdapterCreativeAsset] = []
-        if req.packages:
-            with MediaBuyUoW(tenant.tenant_id) as creative_uow:
-                assert creative_uow.session is not None
-                assert creative_uow.creatives is not None
-                assert creative_uow.assignments is not None
-                session = creative_uow.session
-                # Batch load all creatives upfront to avoid N+1 queries
-                all_creative_ids = _named_creative_ids(req.packages)
-
-                creatives_by_id: dict[str, Any] = {}
-                if all_creative_ids:
-                    # Principal-scoped: assignment rows below are inserted under the
-                    # requester's principal_id (composite FK) — a cross-principal
-                    # creative must resolve to "not found" here, never load.
-                    creatives_list = creative_uow.creatives.get_by_ids(all_creative_ids, principal_id)
-                    creatives_by_id = {str(c.creative_id): c for c in creatives_list}
-
-                    # Validate all creative IDs exist (match update_media_buy behavior)
-                    found_creative_ids = set(creatives_by_id.keys())
-                    requested_creative_ids = set(all_creative_ids)
-                    missing_ids = requested_creative_ids - found_creative_ids
-
-                    if missing_ids:
-                        error_msg = f"Creative IDs not found: {', '.join(sorted(missing_ids))}"
-                        logger.error(error_msg)
-                        # The outer failure fence audits this after creative_uow rolls back.
-                        # Same MUST as the pre-adapter gate above: uniform
-                        # CREATIVE_NOT_FOUND for any creative_id not owned by the caller.
-                        raise AdCPCreativeNotFoundError(
-                            details=CreativeRefDetails(missing_creative_ids=sorted(missing_ids)),
-                            field=PACKAGES_FIELD,
-                        )
-
-                # The assignments of the creatives cleared to serve, pushed once all are written
-                pushed: list[CreativeAssignment] = []
-                for i, package in enumerate(req.packages):
-                    pkg_cids = _get_creative_ids(package)
-                    if pkg_cids:
-                        # Use package_id from response (matches what's in media_packages table)
-                        # NO FALLBACK - if adapter doesn't return package_id, fail loudly
-                        response_package_id = None
-                        if response.packages and i < len(response.packages):
-                            # Package is a Pydantic model, use attribute access
-                            response_package_id = getattr(response.packages[i], "package_id", None)
-                            logger.info(f"[DEBUG] Package {i}: response.packages[i] = {response.packages[i]}")
-                            logger.info(f"[DEBUG] Package {i}: extracted package_id = {response_package_id}")
-
-                        if not response_package_id:
-                            error_msg = f"Cannot assign creatives: Adapter did not return package_id for package {i}"
-                            logger.error(error_msg)
-                            raise AdCPAdapterError()
-
-                        inline_ids = _inline_creative_ids(package)
-
-                        for creative_id in pkg_cids:
-                            # Get creative from batch-loaded map
-                            creative = creatives_by_id.get(creative_id)
-
-                            # This should never happen now due to validation above
-                            if not creative:
-                                logger.error(
-                                    log_safe(f"Creative {creative_id} not in map despite validation - this is a bug")
-                                )
-                                continue
-
-                            assignment = creative_uow.assignments.create(
-                                media_buy_id=response.media_buy_id,
-                                package_id=response_package_id,
-                                creative_id=creative_id,
-                                principal_id=principal_id,
-                                inline=creative_id in inline_ids,
-                            )
-                            if creative.status == "pending_review":
-                                # Hold back until the creative is approved; the assignment row
-                                # ensures approve_creative can find it for retroactive push
-                                logger.info(
-                                    log_safe(f"[AUTO-APPROVAL] Holding back creative {creative_id} (pending_review)")
-                                )
-                            else:
-                                pushed.append(assignment)
-
-                        session.flush()
-
-                # Each creative once, with every package it is assigned to and the carrier the
-                # pre-adapter gate read for that package's product, as approval and push hand it:
-                # a creative on two packages is created once and each line item states its own sizes.
-                if pushed:
-                    assert creative_uow.media_buys is not None
-                    buy_packages = creative_uow.media_buys.get_packages(response.media_buy_id or "")
-                    assets = [
-                        _build_adapter_asset_from_creative(creatives_by_id[creative_id], package_assignments)
-                        for creative_id, package_assignments in _package_assignments_by_creative(
-                            pushed, buy_packages, carriers
-                        ).items()
-                    ]
-
-            # Pushed once the assignment rows are committed, with no unit open. An adapter reads
-            # its own rows through get_db_session(), and that exit closes the thread-scoped session
-            # an open unit holds, discarding the unit's uncommitted rows (as GH #1644 describes for
-            # the push path). The enrichment is written by a unit of its own for the same reason.
-            if assets:
-                try:
-                    upload_result = adapter.add_creative_assets(
-                        response.media_buy_id if response.media_buy_id else "", assets, datetime.now(UTC)
-                    )
-                    logger.info(log_safe(f"Uploaded {len(assets)} creatives to the ad server: {upload_result}"))
-
-                    # FIXME(#1566): the status is not read, so a creative the ad server
-                    # reports failed is dropped and the response carries no signal.
-                    with MediaBuyUoW(tenant.tenant_id) as enrichment_uow:
-                        assert enrichment_uow.creatives is not None
-                        for uploaded_status in upload_result or []:
-                            creative = enrichment_uow.creatives.get_by_id(
-                                uploaded_status.creative_id or "", principal_id
-                            )
-                            if creative is None:
-                                continue
-                            merged_data = _apply_creative_enrichment(creative, uploaded_status)
-                            if merged_data is not None:
-                                enrichment_uow.creatives.update_data(creative, merged_data)
-                except AdCPSalesAgentError:
-                    raise
-                except Exception as upload_error:
-                    logger.error(log_safe(f"Failed to upload creatives to the ad server: {upload_error}"))
-                    raise AdCPAdapterError() from upload_error
-
-        # Per (media-buy/package-request.json) creatives live on each PackageRequest, not at
-        # request level. Inline creative submission to the adapter happens via the
-        # package-level inline creative flow (process_and_upload_package_creatives
-        # earlier in this function and req.packages[].creatives).
-        creative_statuses: dict[str, CreativeApprovalStatus] = {}
-
-        # Build packages list for response (AdCP v2.4 format)
-        # Per AdCP spec, create-media-buy-response Package only includes:
-        # - package_id (required): Publisher's unique identifier
-        response_packages = []
-
-        # Get adapter response packages (have package_ids)
-        adapter_packages = response.packages if response.packages else []
-
-        # The creatives each package was assigned, as the rows written above record them:
-        # core/package.json ``creative_assignments`` (``Package.SELLER_DECIDED``).
-        with MediaBuyUoW(tenant.tenant_id) as assignment_uow:
-            assert assignment_uow.assignments is not None
-            assigned = assignments_by_package(assignment_uow.assignments.get_by_media_buy(response.media_buy_id or ""))
-
-        assert req.packages is not None, "packages required - validated earlier"
-        for i, package in enumerate(req.packages):
-            # Get package_id and paused from adapter response
-            if i < len(adapter_packages):
-                # adapter_packages may be Package Pydantic objects (adcp v1.2.1) or dicts
-                response_package = adapter_packages[i]
-                if isinstance(response_package, BaseModel):
-                    adapter_package_id = response_package.package_id
-                    adapter_paused = getattr(response_package, "paused", False)
-                elif isinstance(response_package, dict):
-                    adapter_package_id = response_package.get("package_id")
-                    adapter_paused = response_package.get("paused", False)
-                else:
-                    adapter_package_id = None
-                    adapter_paused = False
-            else:
-                # Fallback if adapter didn't return enough packages
-                logger.warning(f"Adapter returned fewer packages than request. Using request package {i}")
-                adapter_package_id = None
-                adapter_paused = False
-
-            # Validate that adapter returned package_id
-            if not adapter_package_id:
-                error_msg = f"Adapter did not return package_id for package {i}. Cannot build response."
-                logger.error(error_msg)
-                raise AdCPAdapterError()
-
-            # Ensure paused is a boolean
-            if not isinstance(adapter_paused, bool):
-                if isinstance(adapter_paused, str):
-                    adapter_paused = adapter_paused.lower() in ("true", "1", "yes", "active")
-                else:
-                    adapter_paused = bool(adapter_paused)
-
-            # The buyer's fields arrive by construction, the same way as the pending arm
-            # above; the adapter decides ``package_id`` and ``paused``, and the two format
-            # checklists come from the declaration the selector SELECTED rather than from
-            # anything the buyer sent -- which is what makes them readable as a checklist.
-            response_packages.append(
-                Package.echoing(
-                    package,
-                    package_id=adapter_package_id,
-                    paused=adapter_paused,
-                    creative_assignments=assigned.get(adapter_package_id),
-                    formats_to_provide=requested_packages[i].formats_to_provide,
-                    format_ids_to_provide=requested_packages[i].format_ids_to_provide,
+        if manual_approval_required:
+            get_audit_logger("AdCP", tenant.tenant_id).log_operation(
+                operation="create_media_buy_pending_approval",
+                principal_name=principal.name,
+                principal_id=principal_id,
+                adapter_id="mcp_server",
+                success=True,
+                details={
+                    "media_buy_id": seller_id,
+                    "budget": total_budget,
+                    "currency": request_currency,
+                    "workflow_step_id": step.step_id,
+                    "context_id": persistent_ctx.context_id,
+                },
+            )
+            try:
+                notifier = get_slack_notifier(
+                    {
+                        "features": {
+                            "slack_webhook_url": tenant.slack_webhook_url,
+                            "slack_audit_webhook_url": tenant.slack_audit_webhook_url,
+                        }
+                    }
                 )
-            )
+                notifier.notify_media_buy_event(
+                    event_type="approval_required",
+                    media_buy_id=seller_id,
+                    principal_name=principal.name,
+                    details={
+                        "total_budget": total_budget,
+                        "po_number": req.po_number,
+                        "start_time": start_time.isoformat(),
+                        "end_time": end_time.isoformat(),
+                        "product_ids": req.get_product_ids(),
+                        "workflow_step_id": step.step_id,
+                        "context_id": persistent_ctx.context_id,
+                    },
+                    tenant_name=tenant.name,
+                    tenant_id=tenant.tenant_id,
+                    success=True,
+                )
+            except Exception:
+                logger.exception("Could not notify seller of media buy review %s", seller_id)
+            return submitted
 
-        # Create AdCP response with typed Package objects
-        adcp_response = CreateMediaBuySuccess.sync_success(
-            media_buy_id=response.media_buy_id,
-            message=f"Media buy {response.media_buy_id} created successfully.",
-            packages=response_packages,
-            # Read from the row the repository just wrote, not minted here. A buy that
-            # is not yet committed carries a NULL confirmed_at, and saying so is the
-            # whole point: the previous default reported "now" for it.
-            confirmed_at=persisted_confirmed_at,
-            revision=persisted_revision,
-            # preferred status; mirrors deprecated `status`. Lifecycle on
-            # the wire, from the same single source that drives valid_actions
-            # (create-media-buy-response.json;
-            # pending_creatives_to_start.yaml step create_buy_no_creatives
-            # grades media_buy_status == "pending_creatives" alongside
-            # envelope status == "completed"). Partial GH #1326.
-            media_buy_status=media_buy_status,
-            valid_actions=seller_valid_actions(media_buy_status),
-            creative_deadline=response.creative_deadline,
-            errors=property_list_unsupported_advisories(req.packages, adapter),
-            # sandbox.mdx: sellers "SHOULD include `sandbox: true` in success responses
-            # when processing a sandbox account request". Omitted, never false, for a
-            # production account: the field only ever confirms sandbox mode.
-            sandbox=identity.sandbox_echo,
-        )
+        placements: list[Placement] = []
+        try:
+            with vendor_transaction(), MediaBuyUoW(tenant.tenant_id) as completed:
+                assert completed.media_buys is not None and completed.creatives is not None
+                creative_deadline = await _traffic_booking(
+                    completed,
+                    identity,
+                    seller_id,
+                    adapters_by_connection,
+                    plans,
+                    placements,
+                    packages,
+                    carriers,
+                    owners_by_package,
+                )
+                creatives_approved = not completed.creatives.uncleared_ids(named_creative_ids, principal_id)
+                media_buy_status = _determine_media_buy_status(
+                    manual_approval_required=False,
+                    has_creatives=has_creatives,
+                    creatives_approved=creatives_approved,
+                    start_time=start_time,
+                    end_time=end_time,
+                    now=datetime.now(UTC),
+                )
+                row = completed.media_buys.confirm_initial_booking(seller_id, media_buy_status, creative_deadline)
+                adcp_response = _approved_creation_response(completed, row, sandbox=identity.sandbox_echo)
+                adcp_response.message = f"Media buy {seller_id} created successfully."
+                adcp_response.name = req.name
+                adcp_response.errors = booked_property_list_advisories(req.packages, adapters_by_product)
+                workflow = completed.join(WorkflowUoW).workflows
+                assert workflow is not None
+                workflow.record_result(step.step_id, adcp_response)
+        except Exception as cause:
+            uncertain, outstanding = uncertain_placements(cause, placements)
+            with MediaBuyUoW(tenant.tenant_id) as failed:
+                assert failed.media_buys is not None
+                if outstanding:
+                    assert failed.placements is not None
+                    retain_unreleased_placements(failed.placements, outstanding)
+                    workflows = failed.join(WorkflowUoW).workflows
+                    assert workflows is not None
+                    workflows.record_unreleased_placements(step.step_id, outstanding)
+                failed.media_buys.fail_initial_booking(seller_id, safe_to_retry=not uncertain)
+            raise
+        response_packages = adcp_response.packages
 
         # Log activity
         # Activity logging imported at module level
@@ -4136,7 +3172,7 @@ async def _create_media_buy_impl(
             activity_feed.log_media_buy(
                 tenant_id=tenant.tenant_id,
                 principal_name=principal_name,
-                media_buy_id=response.media_buy_id,
+                media_buy_id=seller_id,
                 budget=float(total_budget),
                 duration_days=duration_days,
                 action="created",
@@ -4144,21 +3180,6 @@ async def _create_media_buy_impl(
         except Exception as e:
             # Activity feed logging is non-critical, but we should log the failure
             logger.warning(f"Failed to log media buy creation to activity feed: {e}")
-
-        modified_response = adcp_response
-
-        # Link workflow step to media buy so _send_push_notifications can find the webhook URL.
-        # This MUST happen before update_workflow_step() which triggers _send_push_notifications.
-        ctx_manager.link_workflow_to_object(
-            step_id=step.step_id,
-            object_type="media_buy",
-            object_id=response.media_buy_id,
-            action="create",
-            tenant_id=tenant.tenant_id,
-        )
-
-        # Mark workflow step as completed on success (triggers _send_push_notifications)
-        ctx_manager.update_workflow_step(step.step_id, status="completed")
 
         # Send Slack notification for successful media buy creation
         try:
@@ -4190,7 +3211,7 @@ async def _create_media_buy_impl(
 
             slack_notifier.notify_media_buy_event(
                 event_type="created",
-                media_buy_id=response.media_buy_id,
+                media_buy_id=seller_id,
                 principal_name=principal_name,
                 details=success_details,
                 tenant_name=tenant.name,
@@ -4198,7 +3219,7 @@ async def _create_media_buy_impl(
                 success=True,
             )
 
-            logger.info(f"🎉 Sent success notification to Slack for media buy {response.media_buy_id}")
+            logger.info(f"🎉 Sent success notification to Slack for media buy {seller_id}")
         except Exception as e:
             logger.warning(f"⚠️ Failed to send success Slack notification: {e}")
 
@@ -4211,7 +3232,7 @@ async def _create_media_buy_impl(
             adapter_id="mcp_server",
             success=True,
             details={
-                "media_buy_id": response.media_buy_id,
+                "media_buy_id": seller_id,
                 "total_budget": total_budget,
                 "po_number": req.po_number,
                 "duration_days": (end_time_val - start_time_val).days + 1,  # Resolved from 'asap' if needed
@@ -4220,9 +3241,7 @@ async def _create_media_buy_impl(
             },
         )
 
-        modified_response.status = AdcpTaskStatus.completed.value
-        modified_response.name = req.name
-        return modified_response
+        return adcp_response
 
     except AdCPSalesAgentError as adcp_err:
         # Re-raise transport-agnostic errors (CREATIVE_UPLOAD_FAILED, etc.) without wrapping.

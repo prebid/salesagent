@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from src.adapters.mock_ad_server import MockAdServer
-from src.core.adapter_delivery import MediaBuyDeliveryInputs
+from src.core.adapter_types import Placement
 from src.core.database.repositories import DeliverySimulationConfigRepository
 from src.core.schemas import Principal
 from src.core.schemas.delivery import (
@@ -104,64 +104,37 @@ class TestFactory:
         assert row.response_payload["totals"]["impressions"] == 7777
 
 
-class TestAdapterReadsSeededRow:
-    def test_adapter_returns_seeded_response(self, bound_factory_session):
-        """MockAdServer.get_media_buy_delivery returns the seeded row verbatim."""
-        from tests.factories import DeliverySimulationConfigFactory, TenantFactory
+@pytest.mark.parametrize("seeded", [True, False], ids=["seeded", "absent"])
+def test_adapter_reports_the_callers_simulation_values(bound_factory_session, seeded):
+    from tests.factories import DeliverySimulationConfigFactory, TenantFactory
 
-        tenant = TenantFactory()
-        seeded = _seeded_response("mb_adapter", impressions=12345)
+    tenant = TenantFactory()
+    response = _seeded_response("mb_adapter", impressions=12345)
+    if seeded:
         DeliverySimulationConfigFactory(
-            tenant=tenant,
-            media_buy_id="mb_adapter",
-            response_payload=seeded.model_dump(mode="json"),
+            tenant=tenant, media_buy_id=response.media_buy_id, response_payload=response.model_dump(mode="json")
         )
-        bound_factory_session.commit()
-
-        principal = Principal(principal_id="p_int", name="Int Principal", platform_mappings={})
-        adapter = MockAdServer(
-            config={}, principal=principal, tenant_id=tenant.tenant_id, order_name_template=None, tenant_ai_config=None
-        )
-        # No in-memory entry: if the DB read failed, this would hit the random fallback.
-        adapter._media_buys = {}
-
-        row = DeliverySimulationConfigRepository(bound_factory_session, tenant.tenant_id).get("mb_adapter")
-        assert row is not None
-        inputs = MediaBuyDeliveryInputs(
-            currency="USD",
-            package_line_item_ids=(),
-            simulated_response=AdapterGetMediaBuyDeliveryResponse.model_validate(row.response_payload),
-        )
-        today = datetime(2026, 1, 5, tzinfo=UTC)
-        result = adapter.get_media_buy_delivery(
-            "mb_adapter",
-            ReportingPeriod(start=datetime(2026, 1, 1, tzinfo=UTC), end=today),
-            today,
-            delivery_inputs=inputs,
-        )
-
-        assert result.totals.impressions == 12345
-        assert result.by_package[0].package_id == "pkg_001"
-        assert result.by_package[0].impressions == 12345
-        assert result.currency == "USD"
-
-    def test_adapter_falls_through_when_no_row(self, bound_factory_session):
-        """No seeded row -> existing fallback path (empty by_package)."""
-        from tests.factories import TenantFactory
-
-        tenant = TenantFactory()
-        bound_factory_session.commit()
-
-        principal = Principal(principal_id="p_int2", name="Int Principal 2", platform_mappings={})
-        adapter = MockAdServer(
-            config={}, principal=principal, tenant_id=tenant.tenant_id, order_name_template=None, tenant_ai_config=None
-        )
-        adapter._media_buys = {}
-
-        today = datetime(2026, 1, 5, tzinfo=UTC)
-        result = adapter.get_media_buy_delivery(
-            "mb_absent", ReportingPeriod(start=datetime(2026, 1, 1, tzinfo=UTC), end=today), today, delivery_inputs=None
-        )
-
-        assert result.media_buy_id == "mb_absent"
-        assert result.by_package == []
+    reports = DeliverySimulationConfigRepository(bound_factory_session, tenant.tenant_id).reports_for(
+        [response.media_buy_id]
+    )
+    adapter = MockAdServer(
+        {},
+        Principal(principal_id="buyer", name="Buyer", platform_mappings={"mock": {"advertiser_id": "abc"}}),
+        tenant_id=tenant.tenant_id,
+        order_name_template=None,
+        tenant_ai_config=None,
+        simulation_source=reports.get,
+    )
+    adapter.connection_id = "mock-connection"
+    placed = Placement(
+        connection_id=adapter.connection_id,
+        media_buy_id=response.media_buy_id,
+        advertiser_id="abc",
+        order_id="order",
+        line_items={"pkg_001": ("line",)},
+    )
+    result = adapter.report(placed, response.reporting_period)
+    expected = 12345 if seeded else 0
+    assert (result.totals.impressions, result.rows["line"].metrics.impressions) == (expected, expected)
+    assert result.totals.spend == expected * 0.01
+    assert result.currency == response.currency

@@ -21,14 +21,33 @@ The representation is the asset the buyer sent, named in the spec's own words (A
 """
 
 from collections.abc import Mapping, Sequence
-from typing import Annotated, Any, Literal, NotRequired, TypedDict
+from typing import Annotated, Literal
 
 from adcp.types.domains.core.assets.asset_union import MarkupType as LibraryMarkupType
+from adcp.types.domains.core.macro_declaration import MacroDeclaration as LibraryMacroDeclaration
+from adcp.types.domains.core.macro_resolution_capability import (
+    MacroProcessingCapability as LibraryMacroProcessingCapability,
+)
 from pydantic import BaseModel, ConfigDict, Field
 
 _FROZEN = ConfigDict(frozen=True, extra="forbid")
 
 MediaType = Literal["image", "video", "audio"]
+
+
+class TrafficMacroAsset(BaseModel):
+    """The selected source asset and its complete declared occurrence contracts."""
+
+    model_config = _FROZEN
+
+    asset_path: str
+    declarations: tuple[LibraryMacroDeclaration, ...]
+
+
+class MacroRepresentation(BaseModel):
+    """Serving content retains its declaration provenance without changing old shapes."""
+
+    macro_asset: TrafficMacroAsset | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class TrafficSize(BaseModel):
@@ -51,7 +70,7 @@ class TrafficSizeRange(BaseModel):
     max_height: int | None = None
 
 
-class MediaRepresentation(BaseModel):
+class MediaRepresentation(MacroRepresentation):
     """A hosted image, video or audio file, served as the file."""
 
     model_config = _FROZEN
@@ -59,9 +78,12 @@ class MediaRepresentation(BaseModel):
     type: Literal["media"] = "media"
     asset_type: MediaType
     url: str
+    duration_ms: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
+    container_format: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    video_bitrate_kbps: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
 
 
-class HtmlRepresentation(BaseModel):
+class HtmlRepresentation(MacroRepresentation):
     """Inline HTML (``core/assets/html-asset.json``), served as its ``content``."""
 
     model_config = _FROZEN
@@ -70,7 +92,7 @@ class HtmlRepresentation(BaseModel):
     content: str
 
 
-class Html5BundleRepresentation(BaseModel):
+class Html5BundleRepresentation(MacroRepresentation):
     """A seller-hosted HTML5 zip bundle (``core/assets/zip-asset.json``) and its optional backup image."""
 
     model_config = _FROZEN
@@ -84,7 +106,7 @@ class Html5BundleRepresentation(BaseModel):
     bundle: bytes | None = Field(default=None, exclude=True, repr=False)
 
 
-class TagUrlRepresentation(BaseModel):
+class TagUrlRepresentation(MacroRepresentation):
     """A third-party ad-request URL the ad server invokes at impression time."""
 
     model_config = _FROZEN
@@ -93,7 +115,7 @@ class TagUrlRepresentation(BaseModel):
     url: str
 
 
-class InlineMarkupRepresentation(BaseModel):
+class InlineMarkupRepresentation(MacroRepresentation):
     """Third-party tag markup, preserved byte for byte, with its markup type."""
 
     model_config = _FROZEN
@@ -103,7 +125,7 @@ class InlineMarkupRepresentation(BaseModel):
     markup_type: LibraryMarkupType
 
 
-class PairedRedirectRepresentation(BaseModel):
+class PairedRedirectRepresentation(MacroRepresentation):
     """An ad-request URL and its click-through URL, one value: "The pair MUST NOT be split"."""
 
     model_config = _FROZEN
@@ -145,6 +167,13 @@ class CreativeToTraffic(BaseModel):
     option_size_ranges: tuple[TrafficSizeRange, ...]
     clickthrough_url: str | None = None
     impression_tracker_urls: tuple[str, ...] = ()
+    clickthrough_macro_asset: TrafficMacroAsset | None = Field(default=None, exclude_if=lambda value: value is None)
+    impression_tracker_macro_assets: tuple[TrafficMacroAsset | None, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
+    macro_resolution_capabilities: tuple[LibraryMacroProcessingCapability, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
     #: Repository-state snapshot for pre-booking/association plans, never a request or wire
     #: field. A current creative already in the ad server consumes no upload content.
     requires_upload: bool = Field(default=True, exclude=True)
@@ -153,39 +182,6 @@ class CreativeToTraffic(BaseModel):
 #: Each package's creatives as core read them for it, keyed by package id: what an adapter's
 #: pre-booking check and its booking are handed, the same value for both.
 CreativesByPackage = Mapping[str, Sequence[CreativeToTraffic]]
-
-
-class PackageAssignmentDict(TypedDict):
-    """One package a creative is assigned to, as an adapter is handed it."""
-
-    package_id: str
-    weight: int
-    # The package's line item in the ad server (package_config["platform_line_item_id"]),
-    # None for a package that has none.
-    platform_line_item_id: str | None
-    # The creative as it is trafficked on this package: read with the declaration this
-    # package's product resolved to, so it states the sizes this package accepts and no other's.
-    creative: CreativeToTraffic
-
-
-class AdapterCreativeAsset(TypedDict):
-    """One creative as ``add_creative_assets`` is handed it.
-
-    Each of ``package_assignments`` carries the creative as it is trafficked on that package.
-    ``creative`` is the first assignment's, always present, for the adapters that read one.
-    """
-
-    creative_id: str
-    creative: CreativeToTraffic
-    name: str
-    package_assignments: list[PackageAssignmentDict]
-    # A creative the ad server already holds is placed on the line items, not created again,
-    # unless its content changed since, when the ad server's copy is updated keeping its id.
-    platform_creative_id: str | None
-    platform_creative_outdated: bool
-    # The carrier's click URL, for the adapters that do not read the carrier yet.
-    click_url: str | None
-    delivery_settings: NotRequired[dict[str, Any]]
 
 
 def creative_requires_upload(platform_creative_id: str | None, platform_creative_outdated: bool) -> bool:

@@ -535,6 +535,7 @@ def sample_products(integration_db, sample_tenant):
     from src.core.database.database_session import get_db_session
     from src.core.database.models import Product
     from tests.factories import PricingOptionFactory, StoredPlacementFactory
+    from tests.factories.product import bind_booking_products
 
     with get_db_session() as session:
         products = [
@@ -607,6 +608,7 @@ def sample_products(integration_db, sample_tenant):
 
         for product in products:
             session.add(product)
+        bind_booking_products(session, sample_tenant["tenant_id"], products=products)
         session.commit()
 
         # Create pricing_options for each product (required per AdCP PR #88)
@@ -722,7 +724,9 @@ def migration_db():
     conn.close()
 
     db_url = f"postgresql://{user}:{password}@{host}:{port}/{db_name}"
-    engine = create_engine(db_url, echo=False)
+    from src.core.database.database_session import _pydantic_json_serializer
+
+    engine = create_engine(db_url, echo=False, json_serializer=_pydantic_json_serializer)
 
     yield engine, db_url
 
@@ -1193,12 +1197,8 @@ def live_media_buy_env(integration_db):
     the "a live buy that a cancellation must actually cancel" setup exists
     once rather than per file.
 
-    Yields ``(env, media_buy)``. Callers that need the transport-generic
-    dispatcher wrap the env in ``AdCPTestClient`` themselves: the env's own
-    update dispatch flattens an ``UpdateMediaBuyRequest`` and pops
-    ``canceled``/``cancellation_reason`` on the way to the wire
-    (``tests/harness/media_buy_update.py`` ``_WRAPPER_UNSUPPORTED_FIELDS``),
-    which is the harness accommodating the very defect under test.
+    Yields ``(env, media_buy)``. The raw-wire tests use ``AdCPTestClient`` to send
+    their cancellation fields through production request validation.
     """
     from datetime import timedelta
 

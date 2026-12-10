@@ -21,7 +21,7 @@ from.
 
 There is no longer a second constructor for the not-quite-envelope case.
 ``CreateMediaBuySuccess.carrier()`` was it, and it is deleted (commit ecfdd7771): an
-adapter returns ``src.adapters.base.AdapterCreateResult`` / ``AdapterUpdateResult``, so
+adapter returns ``src.core.adapter_types.Placement``, so
 every construction of a wire model IS the buyer's envelope and passes the row's values
 through ``sync_success``. A test that wants one states literal values and says why.
 """
@@ -104,7 +104,7 @@ def test_no_response_side_defaults_for_repository_owned_fields() -> None:
             "Delete the default and pass the persisted row's value at every "
             "buyer-facing construction site (sync_success). A construction that is NOT "
             "the buyer's envelope is an adapter's return, and that is a different type: "
-            "src.adapters.base.AdapterCreateResult / AdapterUpdateResult."
+            "src.core.adapter_types.Placement."
         ),
         docs_link="docs/development/structural-guards.md",
     )

@@ -75,10 +75,9 @@ def _assert_submitted_shape(envelope: dict) -> None:
 def test_adapter_manual_approval_create_emits_submitted_not_confirmed(integration_db):
     """Manual-approval branch (adapter requires approval): submitted shape on the wire."""
     with MediaBuyCreateEnv() as env:
-        _tenant, _principal, product, _pricing = env.setup_media_buy_data()
-        adapter = env.mock["adapter"].return_value
-        adapter.manual_approval_required = True
-        adapter.manual_approval_operations = ["create_media_buy"]
+        tenant, _principal, product, _pricing = env.setup_media_buy_data()
+        tenant.adapter_config.requires_booking_review = True
+        env.get_session().commit()
 
         result = env.call_impl(**_create_kwargs(product))
 

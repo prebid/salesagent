@@ -541,6 +541,15 @@ Feature: BR-UC-002 Create Media Buy
     When the Buyer Agent sends the create_media_buy request
     Then the format selection creates a completed media buy
 
+  @T-UC-002-fixed-package-pacing @extension
+  Scenario: A buyer can select an explicit pace for a fixed-budget package
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the package requests ASAP pacing
+    When the Buyer Agent sends the create_media_buy request
+    Then the completed package keeps the requested ASAP pacing
+    # create_media_buy.mdx, Package Fields (v3.2.7), offers even, asap and front_loaded.
+
   @T-UC-002-unapplied-package-member @extension
   Scenario Outline: A package field this seller does not apply is refused before any write - <member>
     Given a valid create_media_buy request
@@ -562,7 +571,6 @@ Feature: BR-UC-002 Create Media Buy
       | daily_budget_cap               |
       | end_time                       |
       | impressions                    |
-      | pacing                         |
       | start_time                     |
 
   # core/targeting.json (v3.2.7): "A fresh create/update request MUST be applied exactly or

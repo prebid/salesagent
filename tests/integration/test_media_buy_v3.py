@@ -14,7 +14,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from adcp.types import MediaBuyStatus
@@ -40,6 +40,7 @@ from src.core.schemas.account import Account
 from tests.factories import stamp_format_identity
 from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID, seed_default_account
 from tests.factories.principal import PrincipalFactory, plaintext_token_for
+from tests.factories.product import bind_booking_products
 from tests.helpers.media_buy_approval import run_approval
 from tests.integration.media_buy_helpers import (
     _get_tenant_dict,
@@ -228,6 +229,7 @@ class TestCreateMediaBuyCurrencyValidation:
                 countries=["DE"],
             )
             session.add(eur_product)
+            bind_booking_products(session, mb_tenant["tenant_id"], products=[eur_product])
             session.commit()
 
             eur_po = PricingOptionFactory.build(
@@ -371,13 +373,12 @@ class TestCreateMediaBuyManualApproval:
         the layer the obligation is about. The first pins the column, so a later change
         cannot quietly move the persisted value while the canonical one stays put.
         """
+        from src.core.resolved_identity import identity_of
         from src.core.tools._media_buy_status import resolve_canonical_status
         from src.core.tools.media_buy_create import _create_media_buy_impl
 
-        identity = _make_identity(
-            principal_id=mb_principal["principal_id"],
-            tenant_id=mb_tenant_with_approval["tenant_id"],
-            tenant=mb_tenant_with_approval,
+        identity = identity_of(
+            mb_tenant_with_approval["tenant_id"], mb_principal["principal_id"], DEFAULT_TEST_ACCOUNT_ID
         )
         req = _make_create_request(
             packages=[
@@ -482,9 +483,7 @@ class TestCreateMediaBuyAdapterAtomicity:
         req = _make_create_request()
 
         # Mock the adapter to raise an exception
-        with patch("src.core.tools.media_buy_create._execute_adapter_media_buy_creation") as mock_adapter_call:
-            mock_adapter_call.side_effect = RuntimeError("Simulated adapter failure")
-
+        with patch("src.adapters.mock_operations.execute_buy", side_effect=RuntimeError("Simulated adapter failure")):
             with pytest.raises(AdCPAdapterError):
                 await _create_media_buy_impl(req=req, identity=mb_identity)
 
@@ -869,59 +868,6 @@ class TestUpdateMediaBuyOwnership:
         # a body that distinguishes "unauthorized" from "not found".
         with pytest.raises(AdCPMediaBuyNotFoundError):
             _update_media_buy_impl(req=update_req, identity=other_identity)
-
-
-class TestUpdateMediaBuyAdapterError:
-    """UC-003 ext-o: adapter failure."""
-
-    @pytest.mark.asyncio
-    async def test_adapter_network_error(self, mb_tenant, mb_principal, mb_products, mb_identity):
-        """UC-003-AF01: adapter failure returns error.
-
-        Covers: UC-003-EXT-O-01
-        Integration equivalent of UNSPECIFIED test_adapter_network_error.
-        """
-        from src.core.tools.media_buy_create import _create_media_buy_impl
-        from src.core.tools.media_buy_update import _update_media_buy_impl
-
-        req = _make_create_request()
-        result = await _create_media_buy_impl(req=req, identity=mb_identity)
-        assert result.status == "completed"
-        media_buy_id = result.media_buy_id
-
-        # Move the buy to 'active' so 'pause' passes the state-machine gate and
-        # actually reaches the adapter — a pending_creatives buy (no creatives)
-        # rejects 'pause' with AdCPGoneError BEFORE any adapter call, so the
-        # network-failure path would never be exercised (#1417).
-        from src.core.database.repositories.uow import MediaBuyUoW
-
-        with MediaBuyUoW(mb_tenant["tenant_id"]) as uow:
-            buy = uow.media_buys.get_by_id(media_buy_id)
-            assert buy is not None
-            buy.status = "active"
-            # MediaBuyUoW auto-commits on clean exit
-
-        # Mock adapter to simulate network failure
-        with patch("src.core.tools.media_buy_update.build_adapter") as mock_get_adapter:
-            mock_adapter = MagicMock()
-            mock_adapter.update_media_buy.side_effect = ConnectionError("Simulated network failure")
-            mock_adapter.manual_approval_required = False
-            mock_adapter.manual_approval_operations = []
-            mock_get_adapter.return_value = mock_adapter
-
-            update_req = UpdateMediaBuyRequest(
-                account={"account_id": "acct_test"},
-                idempotency_key="test-idem-key-0001",
-                media_buy_id=media_buy_id,
-                paused=True,
-            )
-            # The pause path calls adapter.update_media_buy() with no local try/except
-            # and _update_media_buy_impl has no outer handler, so the adapter's
-            # ConnectionError propagates to the caller. Assert that deterministically
-            # OUTSIDE any catch-all (#1417: the prior try/except swallowed
-            # both the propagated error and the unreachable assert, making this vacuous).
-            with pytest.raises(ConnectionError, match="Simulated network failure"):
-                _update_media_buy_impl(req=update_req, identity=mb_identity)
 
 
 class TestUpdateMediaBuyMissingPackageId:

@@ -1,0 +1,128 @@
+"""Native held-creative identity preservation through actual SOAP observations.
+
+These are internal vendor receipt compatibility contracts: a legacy receipt has
+no recorded size, and a revised receipt marks the held object outdated. Neither
+is a wire shape. Public assignment/review behavior remains the existing UC006
+BDD; only the external GAM SDK is replaced here.
+"""
+
+from io import BytesIO
+from zipfile import ZipFile
+
+import pytest
+
+from src.core.adapter_types import AssignmentToTraffic, CreativeTrafficSuccess, PlanRefusal
+from src.core.traffic_carrier import Html5BundleRepresentation, TagUrlRepresentation
+from tests.harness.gam_native import NativeGamEnv
+from tests.helpers.gam_client import gam_tag_asset
+
+pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
+
+
+def _bundle_bytes(content):
+    stream = BytesIO()
+    with ZipFile(stream, "w") as archive:
+        archive.writestr("index.html", f"<html>{content}</html>")
+    return stream.getvalue()
+
+
+def _book_and_traffic(env, representation=None):
+    env.arrange()
+    placed = env.adapter.execute(env.adapter.plan(env.display_buy()))
+    package_id = next(iter(placed.line_items))
+    creative = gam_tag_asset("native-banner", size=(300, 250))
+    if representation is not None:
+        creative = creative.model_copy(update={"format_kind": "html5", "representation": representation})
+    assignment = AssignmentToTraffic(package_id=package_id, creative=creative)
+    plan = env.adapter.plan_creatives(placed, [assignment])
+    assert not isinstance(plan, PlanRefusal), plan
+    [result] = env.adapter.execute_creatives(plan)
+    assert isinstance(result.outcome, CreativeTrafficSuccess), result.outcome
+    return placed, assignment, result.outcome.platform_creatives
+
+
+def test_legacy_platform_receipt_reads_actual_size_and_reuses_vendor_creative(integration_db):
+    with NativeGamEnv() as env:
+        placed, assignment, platforms = _book_and_traffic(env)
+        [held] = env.client.created_objects[("CreativeService", "createCreatives")]
+        env.client.GetService("CreativeService").updateCreatives(
+            [
+                {**held, "name": "Historical banner before content-hash names"},
+            ]
+        )
+        legacy = tuple(platform.model_copy(update={"size": None}) for platform in platforms)
+        assignment = assignment.model_copy(update={"platform_creatives": legacy})
+        plan = env.adapter.plan_creatives(placed, [assignment])
+        assert not isinstance(plan, PlanRefusal), plan
+        [result] = env.adapter.execute_creatives(plan)
+        assert isinstance(result.outcome, CreativeTrafficSuccess), result.outcome
+        assert result.outcome.platform_creatives == platforms
+        assert len(env.client.created_objects[("CreativeService", "createCreatives")]) == 1
+
+
+@pytest.mark.parametrize("kind", ["tag", "html5"])
+def test_changed_same_size_creative_updates_held_identity_and_replay_writes_nothing(integration_db, kind):
+    with NativeGamEnv() as env:
+        initial = (
+            None
+            if kind == "tag"
+            else Html5BundleRepresentation(
+                url="https://ads.example.com/banner.zip",
+                bundle=_bundle_bytes("first"),
+            )
+        )
+        placed, assignment, platforms = _book_and_traffic(env, initial)
+        changed = (
+            TagUrlRepresentation(url="https://ads.example.com/revised.js")
+            if kind == "tag"
+            else (Html5BundleRepresentation(url="https://ads.example.com/banner.zip", bundle=_bundle_bytes("revised")))
+        )
+        revised = assignment.creative.model_copy(update={"representation": changed, "requires_upload": True})
+        assignment = assignment.model_copy(
+            update={
+                "creative": revised,
+                "platform_creatives": tuple(platform.model_copy(update={"outdated": True}) for platform in platforms),
+            }
+        )
+        plan = env.adapter.plan_creatives(placed, [assignment])
+        assert not isinstance(plan, PlanRefusal), plan
+        [result] = env.adapter.execute_creatives(plan)
+        assert isinstance(result.outcome, CreativeTrafficSuccess), result.outcome
+        assert result.outcome.platform_creatives == platforms
+        [held] = env.client.created_objects[("CreativeService", "createCreatives")]
+        if kind == "tag":
+            assert "https://ads.example.com/revised.js" in held["snippet"]
+        else:
+            assert held["html5Asset"]["assetByteArray"] == changed.bundle
+        service = env.client.GetService("CreativeService")
+        assert service.updateCreatives.call_count == 1
+        [replayed] = env.adapter.execute_creatives(plan)
+        assert replayed == result
+        assert service.updateCreatives.call_count == 1
+
+
+def test_historical_null_slot_receipt_reads_booked_line_sizes_without_recreating_creative(integration_db):
+    with NativeGamEnv() as env:
+        placed, assignment, platforms = _book_and_traffic(env)
+        historical = placed.model_copy(update={"line_item_creative_sizes": None})
+        assignment = assignment.model_copy(update={"platform_creatives": platforms})
+        plan = env.adapter.plan_creatives(historical, [assignment])
+        assert not isinstance(plan, PlanRefusal), plan
+        [result] = env.adapter.execute_creatives(plan)
+        assert isinstance(result.outcome, CreativeTrafficSuccess), result.outcome
+        assert result.outcome.platform_creatives == platforms
+        assert len(env.client.created_objects[("CreativeService", "createCreatives")]) == 1
+
+
+def test_known_empty_slot_receipt_stays_a_refusal_despite_vendor_placeholders(integration_db):
+    with NativeGamEnv() as env:
+        placed, assignment, _platforms = _book_and_traffic(env)
+        known_empty = placed.model_copy(
+            update={
+                "line_item_creative_sizes": {identity: () for ids in placed.line_items.values() for identity in ids},
+            }
+        )
+        plan = env.adapter.plan_creatives(known_empty, [assignment])
+        assert isinstance(plan, PlanRefusal)
+        assert {problem.code for problem in plan.problems} == {"CONFIGURATION_ERROR"}
+        assert len(env.client.created_objects[("CreativeService", "createCreatives")]) == 1

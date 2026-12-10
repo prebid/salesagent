@@ -52,21 +52,21 @@ the cause if either host were ever inlined back into a call site.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import requests
 
 from src.core.exceptions import AdCPSalesAgentError
-from src.core.schemas import Principal, ReportingPeriod
+from src.core.schemas import ReportingPeriod
 from src.core.security.egress.attempts import OutboundDeliveryFailed
 from src.core.security.outbound_http import OutboundError
 from tests.factories import TenantFactory, UserFactory
 from tests.harness._base import IntegrationEnv
+from tests.helpers.campaign_adapters import kevel_at, triton_at, vendor_principal
 from tests.helpers.egress_backoff import fast_backoff
 from tests.helpers.gam_client import gam_report_csv_dump, serve_gam_report, stub_gam_client
-from tests.helpers.local_http_origin import LocalOrigin, OriginResponse
+from tests.helpers.local_http_origin import LocalOrigin
 
 # Reused rather than restated: which escape hatches a case opens is one decision
 # with one home, and the backoff knob that keeps a retry case fast is the seam
@@ -102,90 +102,33 @@ class _BareEnv(IntegrationEnv):
 # ---------------------------------------------------------------------------
 
 
-def _principal(adapter: str, mappings: dict[str, Any] | None = None) -> Principal:
-    """A real ``Principal`` carrying an advertiser id for *adapter*."""
-    return Principal(
-        principal_id="test_principal",
-        name="Test Buyer",
-        platform_mappings=mappings or {adapter: {"advertiser_id": "123"}},
-    )
-
-
-def _kevel(origin: LocalOrigin):
-    """A live-mode Kevel adapter whose vendor client dials the local origin.
-
-    ``Kevel.__init__`` hardcodes ``https://api.kevel.co/v1`` and ignores
-    ``config["base_url"]``, and its ``_vendor`` is a frozen
-    ``VendorHttpClient`` built inside ``__init__`` — a post-construction
-    ``adapter.base_url = ...`` no longer reaches the dial. Swapping the whole
-    frozen client (keeping its real headers) is the only way in; Kevel's own
-    constructor logic stays untouched.
-    """
-    from src.adapters.kevel import Kevel
-    from src.adapters.vendor_http import VendorHttpClient, require_vendor
-
-    adapter = Kevel(
-        config={"network_id": "456", "api_key": "test-key"},
-        principal=_principal("kevel"),
-        tenant_id="test_tenant",
-    )
-    real_headers = require_vendor(adapter._vendor, vendor="Kevel").headers
-    adapter._vendor = VendorHttpClient(base_url=origin.base_url, headers=real_headers)
-    return adapter
-
-
 def _dry_run_kevel():
     """A dry-run Kevel adapter — constructed with no credentials at all."""
     from src.adapters.kevel import Kevel
 
-    return Kevel(config={}, principal=_principal("kevel"), tenant_id="test_tenant")
+    return Kevel(config={}, principal=vendor_principal("kevel"), tenant_id="test_tenant")
 
 
 def _dry_run_triton():
     """A dry-run Triton adapter — constructed with no credentials at all."""
     from src.adapters.triton_digital import TritonDigital
 
-    return TritonDigital(config={}, principal=_principal("triton"), tenant_id="test_tenant")
+    return TritonDigital(config={}, principal=vendor_principal("triton"), tenant_id="test_tenant")
 
 
-def _triton(origin: LocalOrigin):
-    from src.adapters.triton_digital import TritonDigital
+def _campaign_placement():
+    from src.core.adapter_types import Placement
 
-    return TritonDigital(
-        config={"base_url": origin.base_url, "auth_token": "test-token"},
-        principal=_principal("triton"),
-        tenant_id="test_tenant",
+    return Placement(
+        connection_id="route", media_buy_id="buy", advertiser_id="123", order_id="999", line_items={"package": ("321",)}
     )
 
 
 def _xandr(origin: LocalOrigin):
-    """A concrete Xandr adapter pointed at the local origin.
+    """Run Xandr's real HTTP client against the test origin."""
+    from src.adapters.xandr import XandrClient
 
-    ``XandrAdapter`` does not implement four of ``AdServerAdapter``'s abstract
-    methods, so it cannot be instantiated as shipped. The subclass supplies the
-    missing names and nothing else — none of them is on the path under test.
-    """
-    from src.adapters.xandr import XandrAdapter
-
-    class _ConcreteXandr(XandrAdapter):
-        def add_creative_assets(self, *args, **kwargs): ...
-
-        def associate_creatives(self, *args, **kwargs): ...
-
-        def check_media_buy_status(self, *args, **kwargs): ...
-
-        def update_media_buy_performance_index(self, *args, **kwargs): ...
-
-    return _ConcreteXandr(
-        config={
-            "api_endpoint": origin.base_url,
-            "username": "user",
-            "password": "pass",
-            "member_id": "789",
-        },
-        principal=_principal("xandr", {"xandr": {"advertiser_id": "123"}}),
-        tenant_id="test_tenant",
-    )
+    return XandrClient({"api_endpoint": origin.base_url, "username": "user", "password": "pass", "member_id": "789"})
 
 
 def _xandr_authenticated(origin: LocalOrigin):
@@ -210,29 +153,6 @@ def _xandr_authenticated(origin: LocalOrigin):
         headers={"Authorization": "seeded-token", "Content-Type": "application/json"},
     )
     return adapter
-
-
-def _mock_ad_server(origin: LocalOrigin):
-    """A mock adapter configured to post its HITL completion webhook at *origin*."""
-    from src.adapters.mock_ad_server import MockAdServer
-
-    principal = Principal(
-        principal_id="test_principal",
-        name="Test Buyer",
-        platform_mappings={
-            "mock": {
-                "advertiser_id": "123",
-                "hitl_config": {
-                    "enabled": True,
-                    "mode": "async",
-                    "async_settings": {"webhook_url": origin.base_url, "webhook_on_complete": True},
-                },
-            }
-        },
-    )
-    return MockAdServer(
-        config={}, principal=principal, tenant_id="test_tenant", order_name_template=None, tenant_ai_config=None
-    )
 
 
 def _broadstreet(origin: LocalOrigin):
@@ -352,39 +272,27 @@ def test_kevel_update_does_not_retry_a_failing_origin(local_origin_tls, monkeypa
     fast_backoff(monkeypatch)
     local_origin_tls.respond_with(500, body=b'{"error": "boom"}')
 
-    adapter = _kevel(local_origin_tls)
+    adapter = kevel_at(local_origin_tls)
 
     with pytest.raises(AdCPSalesAgentError) as exc_info:
-        adapter.update_media_buy(
-            media_buy_id="kevel_999",
-            action="pause_media_buy",
-            package_id=None,
-            budget=None,
-            today=_TODAY,
-            packages=(),
-        )
+        from src.core.adapter_types import Pause, UpdatePlan
+
+        plan = adapter.plan_update(_campaign_placement(), [Pause(paused=True)])
+        assert isinstance(plan, UpdatePlan)
+        adapter.execute_update(plan)
 
     assert exc_info.value.error_code == "SERVICE_UNAVAILABLE"
     assert exc_info.value.recovery == "transient"
     assert local_origin_tls.hits == 1
 
 
-def test_triton_status_check_does_not_retry_a_failing_origin(local_origin_tls, monkeypatch):
-    """A failed Triton status check costs one hit and degrades to ``unknown``.
-
-    The degradation is asserted alongside the count because it is the branch the
-    migration has to preserve: ``except requests.exceptions.RequestException``
-    narrows to ``except OutboundError``, and a miss there turns a soft
-    "unknown" into a raised error on a read path.
-    """
+def test_triton_snapshot_does_not_retry_a_failing_origin(local_origin_tls, monkeypatch):
     allow_local_origin(monkeypatch)
     fast_backoff(monkeypatch)
     local_origin_tls.respond_with(500, body=b'{"error": "boom"}')
-
-    adapter = _triton(local_origin_tls)
-    response = adapter.check_media_buy_status(media_buy_id="triton_999", today=_TODAY)
-
-    assert response.status == "unknown"
+    with pytest.raises(AdCPSalesAgentError) as caught:
+        triton_at(local_origin_tls).snapshot([_campaign_placement()])
+    assert caught.value.error_code == "SERVICE_UNAVAILABLE"
     assert local_origin_tls.hits == 1
 
 
@@ -421,18 +329,6 @@ def test_broadstreet_request_does_not_retry_a_failing_origin(local_origin_tls, m
     assert exc_info.value.recovery == "transient"
     assert isinstance(exc_info.value, OutboundDeliveryFailed)
     assert exc_info.value.details.last_status == 500
-    assert local_origin_tls.hits == 1
-
-
-def test_mock_ad_server_webhook_does_not_retry_a_failing_origin(local_origin_tls, monkeypatch):
-    """The HITL completion webhook costs one hit and never raises."""
-    allow_local_origin(monkeypatch)
-    fast_backoff(monkeypatch)
-    local_origin_tls.respond_with(500, body=b'{"error": "boom"}')
-
-    adapter = _mock_ad_server(local_origin_tls)
-    adapter._send_completion_webhook("step_1", approved=True)
-
     assert local_origin_tls.hits == 1
 
 
@@ -680,83 +576,47 @@ def test_broadstreet_report_sends_credential_and_caller_params_in_one_path(local
     assert "end_date=2026-01-31" in path
 
 
-def test_triton_status_check_reads_an_active_campaign(local_origin_tls, monkeypatch):
+def test_triton_snapshot_reads_observed_flight_impressions_and_booked_rate(local_origin_tls, monkeypatch):
     allow_local_origin(monkeypatch)
-    local_origin_tls.respond_with(200, body=b'{"active": true, "endDate": "2030-01-01T00:00:00+00:00"}')
-
-    adapter = _triton(local_origin_tls)
-    response = adapter.check_media_buy_status(media_buy_id="triton_999", today=_TODAY)
-
-    assert response.status == "active"
-    assert local_origin_tls.hits == 1
-
-
-def test_triton_delivery_report_csv_decodes_the_vendors_charset(local_origin_tls, monkeypatch):
-    """Triton's delivery-report CSV decodes using the origin's OWN Content-Type charset, not a silent guess.
-
-    ``OutboundResult.text`` (salesagent-tbrk.5) replicates
-    ``httpx.Response.text``'s charset-detection stdlib-only: the Content-Type
-    header's charset parameter when Python knows the codec, UTF-8 otherwise.
-    This is the one migrated ``.text`` read (``triton_digital.py:488``,
-    the delivery-report CSV parse) that mutation testing
-    (salesagent-16bhn.35) found had NO behavioral grader at all — the two
-    pre-existing Triton tests in this file exercise ``check_media_buy_status``,
-    which reads ``.json()``, not this CSV-report branch.
-
-    The report body is genuinely ``iso-8859-1`` (a single ``0xE9`` byte for
-    'é'), which is NOT valid UTF-8 — decoding it against the wrong charset
-    would corrupt the package name into the U+FFFD replacement character, not
-    merely look slightly off. Asserting the exact ``package_id`` string is
-    what makes this a real test of the charset-DETECTION path rather than of
-    ASCII-only bytes any decode would happen to get right.
-    """
-    allow_local_origin(monkeypatch)
-    report_url = f"{local_origin_tls.base_url}/reports/report-1.csv"
-    csv_body = "flightName,impressions,totalRevenue\r\nCafé Morning Drive,50000,1250.50\r\n".encode("iso-8859-1")
-
     local_origin_tls.respond_in_sequence(
         [
-            (200, b'{"id": "job-1"}'),
-            (200, f'{{"status": "COMPLETED", "url": "{report_url}"}}'.encode()),
-            OriginResponse(status=200, body=csv_body, content_type="text/csv; charset=iso-8859-1"),
+            (200, b'{"results":[{"id":321,"impressions":2000,"on_track_indicator":1}]}'),
+            (200, b'{"id":321,"pricing_model":"cpm","net_rate":2.5}'),
         ]
     )
+    report = triton_at(local_origin_tls).snapshot([_campaign_placement()])
+    assert report.rows["321"].impressions == 2000
+    assert report.rows["321"].spend == 5
 
-    adapter = _triton(local_origin_tls)
-    date_range = ReportingPeriod(start=_TODAY - timedelta(days=7), end=_TODAY)
 
-    result = adapter.get_media_buy_delivery(
-        media_buy_id="triton_999", date_range=date_range, today=_TODAY, delivery_inputs=None
+def test_triton_metrics_report_joins_rows_by_booked_flight_id(local_origin_tls, monkeypatch):
+    from dataclasses import replace
+
+    allow_local_origin(monkeypatch)
+    local_origin_tls.respond_with(
+        200,
+        body=b'{"length":1,"data":[[{"name":"Flight ID","exportValue":321},{"name":"Impressions","exportValue":50000},{"name":"Delivered Flight Revenue Net","exportValue":1250.5}]]}',
     )
-
-    assert local_origin_tls.hits == 3, f"expected 3 dials (submit, poll, download); origin saw {local_origin_tls.hits}"
+    adapter = triton_at(local_origin_tls)
+    adapter._metrics = replace(adapter._metrics, base_url=local_origin_tls.base_url)
+    result = adapter.report(_campaign_placement(), ReportingPeriod(start=_TODAY - timedelta(days=1), end=_TODAY))
+    assert local_origin_tls.hits == 1
+    assert urlsplit(local_origin_tls.requests[0].path).path == "/reports/query"
     assert result.totals.impressions == 50000
-    assert result.totals.spend == 1250.50
-    assert len(result.by_package) == 1
-    assert result.by_package[0].package_id == "Café Morning Drive", (
-        f"package_id decoded as {result.by_package[0].package_id!r} — a UTF-8-only decode of this "
-        "iso-8859-1 byte sequence would corrupt 'é' into the U+FFFD replacement character"
-    )
-    assert result.by_package[0].impressions == 50000
-    assert result.by_package[0].spend == 1250.50
+    assert result.rows["321"].metrics.spend == 1250.5
 
 
 def test_kevel_pause_succeeds_against_a_local_origin(local_origin_tls, monkeypatch):
+    from src.core.adapter_types import Pause, UpdatePlan
+
     allow_local_origin(monkeypatch)
-    local_origin_tls.respond_with(200, body=b'{"Id": 999, "IsActive": false}')
-
-    adapter = _kevel(local_origin_tls)
-    response = adapter.update_media_buy(
-        media_buy_id="kevel_999",
-        action="pause_media_buy",
-        package_id=None,
-        budget=None,
-        today=_TODAY,
-        packages=(),
-    )
-
-    assert response.media_buy_id == "kevel_999"
-    assert local_origin_tls.hits == 1
+    local_origin_tls.respond_in_sequence([(200, b'{"IsActive":true}'), (200, b"{}")])
+    adapter = kevel_at(local_origin_tls)
+    placed = _campaign_placement()
+    plan = adapter.plan_update(placed, [Pause(paused=True)])
+    assert isinstance(plan, UpdatePlan)
+    assert adapter.execute_update(plan) == placed
+    assert local_origin_tls.requests[-1].json() == {"IsActive": False}
 
 
 def test_xandr_make_request_returns_the_parsed_body(local_origin_tls, monkeypatch):
@@ -818,20 +678,6 @@ def test_xandr_rebuilds_its_vendor_client_when_the_token_rotates(local_origin_tl
     assert local_origin_tls.requests[2].headers.get("Authorization") is None
     assert local_origin_tls.requests[3].headers["Authorization"] == "tok-2"
     assert client_before_rotation is not client_after_rotation
-
-
-def test_mock_ad_server_webhook_posts_the_completion_payload(local_origin_tls, monkeypatch):
-    allow_local_origin(monkeypatch)
-    local_origin_tls.respond_with(200, body=b"ok")
-
-    adapter = _mock_ad_server(local_origin_tls)
-    adapter._send_completion_webhook("step_1", approved=True)
-
-    payload = local_origin_tls.last_request.json()
-    assert payload["event"] == "task_completed"
-    assert payload["step_id"] == "step_1"
-    assert payload["status"] == "completed"
-    assert local_origin_tls.hits == 1
 
 
 def test_gam_report_download_parses_the_gzipped_csv(local_origin_tls, monkeypatch):
@@ -1114,18 +960,11 @@ def test_vendor_client_refuses_post_construction_mutation():
 
 
 @pytest.mark.parametrize("build_dry_run_adapter", [_dry_run_kevel, _dry_run_triton], ids=["kevel", "triton"])
-def test_a_dry_run_adapter_holds_no_vendor_client(build_dry_run_adapter):
-    """A dry-run adapter constructs with ``_vendor is None`` — nothing to dial with.
+def test_missing_credentials_refuse_construction_before_a_vendor_dial(build_dry_run_adapter):
+    from src.core.exceptions import AdCPConfigurationError
 
-    Construction-side proof, and the half that ``require_vendor`` depends on:
-    dry-run supplies no ``api_key``/``auth_token``, so there is no credentialed
-    client to build, and the attribute must say so rather than be absent (an
-    absent attribute is the ``AttributeError`` the bare base-class annotations
-    already produce today).
-    """
-    adapter = build_dry_run_adapter()
-
-    assert adapter._vendor is None
+    with pytest.raises(AdCPConfigurationError):
+        build_dry_run_adapter()
 
 
 def test_an_unauthenticated_xandr_adapter_holds_no_vendor_client(local_origin_tls):

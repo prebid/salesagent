@@ -36,10 +36,10 @@ The two tests grade two distinct defects through the same outbound request:
    produce IDENTICAL bytes and an ASCII test proves nothing. The signing core
    serializes with the default ``ensure_ascii=True``, so only a payload carrying a
    NON-ASCII value distinguishes "signed the dict" from "sent the signed bytes".
-   That is what the accented/CJK order id below is for — it is what makes the
+   That is what the accented/CJK media buy id below is for — it is what makes the
    byte-identity assertion able to fail, not decoration. The ad server's own
    rejection text no longer reaches the buyer (``message`` is fixed text and a log
-   reference), so the non-ASCII value travels in ``order_id``; test 2 drives the
+   reference), so the non-ASCII value travels in ``media_buy_id``; test 2 drives the
    FAILURE path and also asserts the rejection text stays out of the payload.
 
 Test 2 also covers a THIRD defect this reproduction uncovered, since fixed:
@@ -87,13 +87,19 @@ import json
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
 from src.core.operator_errors import logged_failure_pattern
 from tests.harness._base import BareIntegrationEnv
+from tests.harness.gam import GamSellerMixin
 from tests.helpers.webhook_wire import CapturedWebhook, capture_outbound_webhooks
+
+
+class OrderApprovalWebhookEnv(GamSellerMixin, BareIntegrationEnv):
+    """Factory-backed seller state for a signed background completion."""
+
 
 _TENANT_ID = "tenant_approval_signing"
 _PRINCIPAL_ID = "principal_approval_signing"
@@ -111,9 +117,9 @@ _ADVERTISER = "Grüße Tōkyō Medien"
 #: The fixed text the buyer gets in ``message`` when GAM rejects the order outright.
 _NON_RETRYABLE_CONTEXT = "Order approval failed with a non-retryable error"
 
-#: The rejected order's id. Non-ASCII on purpose: it is what gives the byte-identity
+#: The rejected media buy's id. Non-ASCII on purpose: it is what gives the byte-identity
 #: assertion its power (see module docstring).
-_NON_ASCII_ORDER_ID = "gam_order_rejected_Grüße_東京"
+_NON_ASCII_MEDIA_BUY_ID = "media_buy_rejected_Grüße_東京"
 
 
 # ---------------------------------------------------------------------------
@@ -121,28 +127,30 @@ _NON_ASCII_ORDER_ID = "gam_order_rejected_Grüße_東京"
 # ---------------------------------------------------------------------------
 
 
-def _register_hmac_receiver() -> None:
+def _register_hmac_receiver(env, media_buy_id: str) -> None:
     """Seed the buyer that registered HMAC-SHA256 for this webhook URL.
 
     The GAM adapter row is what lets the approval poller reach its ad-server
     branch at all (``_run_approval_thread`` refuses to poll — and reports
-    ``GAMNotConnected`` — without a network code and credentials); the
+    ``OrderNotFound`` without a recorded placement); the
     push-notification row is the registration under test.
     """
-    from tests.factories import (
-        AdapterConfigFactory,
-        PrincipalFactory,
-        PushNotificationConfigFactory,
-        TenantFactory,
-    )
+    from src.core.adapter_types import Placement
+    from src.core.database.repositories.placement import PlacementRepository
+    from tests.factories import MediaBuyFactory, PushNotificationConfigFactory
 
-    tenant = TenantFactory(tenant_id=_TENANT_ID)
-    principal = PrincipalFactory(tenant=tenant, principal_id=_PRINCIPAL_ID)
-    AdapterConfigFactory(
-        tenant=tenant,
-        adapter_type="google_ad_manager",
-        gam_network_code="123456789",
-        gam_refresh_token="refresh-token-for-approval-signing",
+    tenant, principal = env.setup_default_data()
+    account = env.setup_default_account()
+    env.sell_through_gam(advertiser_id="123", products=[])
+    MediaBuyFactory(tenant=tenant, principal=principal, account_id=account.account_id, media_buy_id=media_buy_id)
+    PlacementRepository(env.get_session(), tenant.tenant_id).save(
+        Placement(
+            media_buy_id=media_buy_id,
+            connection_id=tenant.adapter_config.connection_id,
+            order_id="12345",
+            advertiser_id="123",
+            line_items={},
+        )
     )
     PushNotificationConfigFactory(
         tenant=tenant,
@@ -166,22 +174,20 @@ def _gam_order_approval(*, approve_raises: Exception | None) -> Iterator[None]:
     neither ``NO_FORECAST_YET`` nor ``ForecastingError`` is the non-retryable
     branch, which reports fixed text and a log reference to the buyer.
     """
-    orders_manager = MagicMock()
-    if approve_raises is None:
-        orders_manager.approve_order.return_value = True
-    else:
-        orders_manager.approve_order.side_effect = approve_raises
+    from tests.harness.gam import GAM_CLIENT_PATCH
+    from tests.helpers.gam_client import SoapObject, stub_gam_client
 
-    with (
-        patch("src.adapters.gam.client.GAMClientManager"),
-        patch("src.adapters.gam.managers.orders.GAMOrdersManager", return_value=orders_manager),
-    ):
+    client = stub_gam_client()
+    client.created_objects[("OrderService", "createOrders")] = [SoapObject(id=12345, advertiserId=123, status="DRAFT")]
+    if approve_raises is not None:
+        client.GetService("OrderService").performOrderAction.side_effect = approve_raises
+    with patch(GAM_CLIENT_PATCH["gam_client"], return_value=client):
         yield
 
 
 def _deliver_order_approval_notification(
     *,
-    order_id: str,
+    media_buy_id: str,
     approve_raises: Exception | None = None,
 ) -> CapturedWebhook:
     """Run the background approval to completion; return its outbound request."""
@@ -193,8 +199,8 @@ def _deliver_order_approval_notification(
             assert unit.sync_jobs is not None
             start_order_approval_background(
                 unit.sync_jobs,
-                order_id=order_id,
-                media_buy_id=_MEDIA_BUY_ID,
+                order_id="12345",
+                media_buy_id=media_buy_id,
                 principal_id=_PRINCIPAL_ID,
                 webhook_url=_WEBHOOK_URL,
                 max_attempts=1,
@@ -261,11 +267,11 @@ class TestOrderApprovalWebhookAuthentication:
         insertion-order encoding. What it CANNOT catch is the ``ensure_ascii``
         divergence; that is test 2's job.
         """
-        with BareIntegrationEnv(tenant_id=_TENANT_ID, principal_id=_PRINCIPAL_ID) as env:
-            _register_hmac_receiver()
-            env.get_session()
+        with OrderApprovalWebhookEnv(tenant_id=_TENANT_ID, principal_id=_PRINCIPAL_ID) as env:
+            _register_hmac_receiver(env, _MEDIA_BUY_ID)
+            env.get_session().commit()
 
-            request = _deliver_order_approval_notification(order_id="gam_order_approved_98t2")
+            request = _deliver_order_approval_notification(media_buy_id=_MEDIA_BUY_ID)
 
         payload = json.loads(request.content)
         assert payload["event"] == "order_approval_update"
@@ -278,7 +284,7 @@ class TestOrderApprovalWebhookAuthentication:
 
         The ad server rejects the order quoting the advertiser's own name; that
         text stays in the server log, and the buyer gets fixed text in ``message``.
-        The order id is non-ASCII and reaches the buyer in ``order_id``. With a
+        The media buy id is non-ASCII and reaches the buyer in ``media_buy_id``. With a
         non-ASCII value present,
         "sign the dict, POST ``json=``" and "POST the signed bytes" diverge —
         which is precisely what the receiver-side verification detects.
@@ -290,12 +296,12 @@ class TestOrderApprovalWebhookAuthentication:
         """
         gam_rejection = RuntimeError(f"Advertiser {_ADVERTISER} is not approved for programmatic guaranteed")
 
-        with BareIntegrationEnv(tenant_id=_TENANT_ID, principal_id=_PRINCIPAL_ID) as env:
-            _register_hmac_receiver()
-            env.get_session()
+        with OrderApprovalWebhookEnv(tenant_id=_TENANT_ID, principal_id=_PRINCIPAL_ID) as env:
+            _register_hmac_receiver(env, _NON_ASCII_MEDIA_BUY_ID)
+            env.get_session().commit()
 
             request = _deliver_order_approval_notification(
-                order_id=_NON_ASCII_ORDER_ID,
+                media_buy_id=_NON_ASCII_MEDIA_BUY_ID,
                 approve_raises=gam_rejection,
             )
 
@@ -312,7 +318,7 @@ class TestOrderApprovalWebhookAuthentication:
         )
         # Fidelity: the order id survives the round trip intact, and it is non-ASCII,
         # which is what makes the byte-identity assertion below able to fail.
-        assert payload["order_id"] == _NON_ASCII_ORDER_ID, f"order id mangled in transit: {payload!r}"
-        assert any(ord(char) > 127 for char in payload["order_id"])
+        assert payload["media_buy_id"] == _NON_ASCII_MEDIA_BUY_ID, f"order id mangled in transit: {payload!r}"
+        assert any(ord(char) > 127 for char in payload["media_buy_id"])
 
         _assert_signature_covers_the_bytes_sent(request)

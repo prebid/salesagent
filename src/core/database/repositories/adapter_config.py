@@ -85,13 +85,9 @@ class AdapterConfigRepository:
         return config
 
     def find_by_tenant(self) -> AdapterConfig | None:
-        """Get the adapter configuration for the tenant, or None if not configured.
-
-        Use this when absence is a normal case (e.g., checking whether a tenant
-        has been set up yet, or defaulting to mock adapter).
-        """
+        """Read a single-connection tenant; multiple connections require an explicit id."""
         stmt = select(AdapterConfig).filter_by(tenant_id=self._tenant_id)
-        return self._session.scalars(stmt).first()
+        return self._session.scalars(stmt).one_or_none()
 
     def get_adapter_type(self) -> str | None:
         """Get the adapter type string (e.g., 'google_ad_manager', 'mock'), or None.

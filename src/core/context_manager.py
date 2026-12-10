@@ -253,6 +253,21 @@ class ContextManager:
         if status and step is not None:
             self._send_push_notifications(step, status)
 
+    def notify_workflow_step(self, step_id: str, *, tenant_id: str) -> None:
+        """Notify from committed task facts, without another status/result write.
+
+        A caller-owned transaction queues this by identifier through after_commit.
+        The existing standalone read detaches the eagerly loaded notification facts.
+        """
+        step = standalone_workflow_operation(workflow_repository.load_workflow_step, step_id, tenant_id=tenant_id)
+        if step is None:
+            logger.error(
+                "Committed workflow step missing before notification",
+                extra={"step_id": step_id, "tenant_id": tenant_id},
+            )
+            return
+        self._send_push_notifications(step, step.status)
+
     def audit_workflow_step_failure(self, step_id: str, exc: Exception) -> None:
         """Mark a workflow step failed with the spec two-layer envelope as ``response_data``.
 
@@ -653,7 +668,7 @@ class ContextManager:
                     task_type=task_type_str,
                     tenant_id=derived_tenant_id,
                     principal_id=derived_principal_id,
-                    media_buy_id=None,
+                    media_buy_id=mapping.object_id if mapping.object_type == "media_buy" else None,
                     sequence_number=1,
                     notification_type=None,
                 )

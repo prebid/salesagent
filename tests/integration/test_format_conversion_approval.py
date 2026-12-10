@@ -29,6 +29,7 @@ from tests.factories import MediaPackageFactory, PricingOptionFactory
 from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID as ACCOUNT_ID
 from tests.factories.account import seed_default_account
 from tests.factories.principal import plaintext_token_for
+from tests.factories.product import bind_booking_products
 from tests.helpers.adcp_factories import create_test_db_product
 from tests.helpers.media_buy_approval import run_approval
 from tests.utils.database_helpers import bind_factories_to_session, vhost_for
@@ -43,7 +44,18 @@ def create_media_package(media_buy_id: str, package_id: str) -> None:
     """
     with get_db_session() as session, bind_factories_to_session(session):
         media_buy = session.scalars(select(MediaBuy).filter_by(media_buy_id=media_buy_id)).one()
-        MediaPackageFactory(media_buy=media_buy, package_id=package_id)
+        [term] = media_buy.raw_request["packages"]
+        product = session.get(Product, (media_buy.tenant_id, term["product_id"]))
+        [pricing] = product.pricing_options
+        bind_booking_products(session, media_buy.tenant_id, products=[product])
+        MediaPackageFactory(media_buy=media_buy, package_id=package_id, pricing_option=pricing)
+
+
+def approve_seeded_format_contract(media_buy_id: str, tenant_id: str):
+    """The older seeded buy enters seller review before the operator accepts its plan."""
+    pending = run_approval(media_buy_id, tenant_id)
+    assert pending.outcome is ApprovalOutcome.REVIEW_REQUIRED, pending.error
+    return run_approval(media_buy_id, tenant_id)
 
 
 def _assert_approval_failed(result, because: str):
@@ -260,7 +272,7 @@ class TestFormatConversionApproval:
         create_media_package(media_buy_id, "pkg_1")
 
         # Execute approval
-        result = run_approval(media_buy_id, test_tenant)
+        result = approve_seeded_format_contract(media_buy_id, test_tenant)
 
         assert result.ok, f"Approval should succeed: {result.error!r}"
 
@@ -784,7 +796,7 @@ class TestFormatConversionApproval:
         create_media_package(media_buy_id, "pkg_1")
 
         # Execute approval
-        result = run_approval(media_buy_id, test_tenant)
+        result = approve_seeded_format_contract(media_buy_id, test_tenant)
 
         assert result.ok, f"Approval should succeed: {result.error!r}"
 
@@ -1100,7 +1112,7 @@ class TestFormatConversionApproval:
         create_media_package(media_buy_id, "pkg_1")
 
         # Execute approval - should succeed
-        result = run_approval(media_buy_id, test_tenant)
+        result = approve_seeded_format_contract(media_buy_id, test_tenant)
 
         assert result.ok, f"Approval should succeed with mixed formats: {result.error!r}"
         # Success returns (True, None), so no message to check

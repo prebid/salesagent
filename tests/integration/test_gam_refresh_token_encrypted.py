@@ -28,11 +28,14 @@ def env(integration_db):
         yield env
 
 
-def _stored_column(env) -> str | None:
-    """The ``adapter_config.gam_refresh_token`` value as the database holds it."""
+def _stored_column(env, connection_id: str) -> str | None:
+    """The ``ad_server_connections.gam_refresh_token`` value as the database holds it."""
     return (
         env.get_session()
-        .execute(text("SELECT gam_refresh_token FROM adapter_config WHERE tenant_id = :tid"), {"tid": TENANT_ID})
+        .execute(
+            text("SELECT gam_refresh_token FROM ad_server_connections WHERE tenant_id = :tid AND connection_id = :cid"),
+            {"tid": TENANT_ID, "cid": connection_id},
+        )
         .scalar_one()
     )
 
@@ -57,9 +60,9 @@ def _gam_config(token: str | None) -> AdapterConfig:
 
 
 def test_the_stored_token_is_ciphertext_and_reads_back_as_the_token(env):
-    _gam_config(TOKEN)
+    row = _gam_config(TOKEN)
 
-    stored = _stored_column(env)
+    stored = _stored_column(env, row.connection_id)
     assert stored is not None
     assert TOKEN not in stored
     assert decrypt_api_key(stored) == TOKEN
@@ -67,27 +70,27 @@ def test_the_stored_token_is_ciphertext_and_reads_back_as_the_token(env):
 
 
 def test_replacing_the_token_stores_the_new_one_encrypted(env):
-    _gam_config(TOKEN)
+    row = _gam_config(TOKEN)
     replacement = "1//a-freshly-authorized-refresh-token"
 
     config = _reloaded(env)
     config.gam_refresh_token = replacement
     env.get_session().commit()
 
-    stored = _stored_column(env)
+    stored = _stored_column(env, row.connection_id)
     assert replacement not in stored
     assert decrypt_api_key(stored) == replacement
     assert _reloaded(env).gam_refresh_token == replacement
 
 
 def test_clearing_the_token_stores_null(env):
-    _gam_config(TOKEN)
+    row = _gam_config(TOKEN)
 
     config = _reloaded(env)
     config.gam_refresh_token = None
     env.get_session().commit()
 
-    assert _stored_column(env) is None
+    assert _stored_column(env, row.connection_id) is None
     assert _reloaded(env).gam_refresh_token is None
 
 

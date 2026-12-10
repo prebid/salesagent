@@ -165,20 +165,16 @@ def _create_product_via_form(
 
 
 def _set_mock_manual_approval(live_server: dict[str, str], required: bool) -> None:
-    with psycopg2.connect(live_server["postgres"]) as conn:
-        with conn.cursor() as cursor:
-            cursor.execute("SELECT tenant_id FROM tenants WHERE subdomain = %s", (TENANT_ID,))
-            tenant_row = cursor.fetchone()
-            assert tenant_row, f"Tenant {TENANT_ID} not found"
-            cursor.execute(
-                """
-                INSERT INTO adapter_config (tenant_id, adapter_type, mock_manual_approval_required)
-                VALUES (%s, 'mock', %s)
-                ON CONFLICT (tenant_id)
-                DO UPDATE SET adapter_type = 'mock', mock_manual_approval_required = EXCLUDED.mock_manual_approval_required
-                """,
-                (tenant_row[0], required),
-            )
+    base_url = live_server["admin"]
+    session = build_admin_test_session(base_url, TENANT_ID)
+    response = session.post(
+        f"{base_url}/tenant/{TENANT_ID}/settings/business-rules",
+        json={"human_review_required": required},
+        headers={"Accept": "application/json"},
+        timeout=20,
+    )
+    response.raise_for_status()
+    assert response.json()["success"]
 
 
 def _get_principal_record(live_server: dict[str, str], principal_id: str) -> tuple[str, str, str] | None:
@@ -225,7 +221,7 @@ def _get_media_buy_state(live_server: dict[str, str], media_buy_id: str) -> dict
 def restore_auto_approval(live_server):
     """Guarantee the shared ci-test tenant returns to auto-approval after the test.
 
-    _create_pending_media_buy flips mock_manual_approval_required on the shared
+    _create_pending_media_buy enables booking review on the shared
     tenant's AdapterConfig row; without this restore, every later create on the
     stack routes to the manual-approval SUBMITTED envelope (the leak class fixed
     for tests/e2e in this same change set).

@@ -576,6 +576,7 @@ class ProgrammableOriginHandler(BaseHTTPRequestHandler):
     do_GET = _serve
     do_POST = _serve
     do_PUT = _serve
+    do_PATCH = _serve
     do_DELETE = _serve
 
     def log_message(self, format, *args):  # noqa: A002 - stdlib signature

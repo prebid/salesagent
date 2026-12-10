@@ -117,20 +117,48 @@ def _make_test_snapshot() -> Any:
     )
 
 
-def _patch_adapter_with_snapshot(ctx: dict, snapshot_data: dict) -> None:
-    """Patch get_adapter to return a mock adapter with the given snapshot data."""
-    from unittest.mock import MagicMock, patch
+def _seed_snapshot_readings(ctx: dict, snapshot_data: dict, *, supported: bool = True) -> None:
+    """Store the booked placement and the readings supplied by its registered simulator."""
+    from src.core.schemas import DeliveryTotals, ReportingPeriod
+    from src.core.schemas.delivery import AdapterGetMediaBuyDeliveryResponse, AdapterPackageDelivery
+    from tests.factories import AdapterConfigFactory
+    from tests.harness._mixins import _persist_simulation_config
+    from tests.helpers.placement_reporting import seed_reporting_placement
 
-    adapter_mock = MagicMock()
-    adapter_mock.capabilities.supports_realtime_reporting = True
-    adapter_mock.get_packages_snapshot.return_value = snapshot_data
-
-    patcher = patch(
-        "src.core.tools.media_buy_list.get_adapter",
-        return_value=adapter_mock,
-    )
-    patcher.start()
-    ctx.setdefault("_patchers", []).append(patcher)
+    env = ctx["env"]
+    for buy in ctx["seeded_media_buys"].values():
+        if not supported:
+            connection = buy.tenant.adapter_config or AdapterConfigFactory(tenant=buy.tenant)
+            connection.adapter_type = "kevel"
+            connection.kevel_network_id = "123"
+            connection.kevel_api_key = "fixture-key"
+        placed = seed_reporting_placement(env.get_session(), buy)
+        if supported:
+            readings = snapshot_data.get(buy.media_buy_id, {})
+            observed = [
+                AdapterPackageDelivery(package_id=key, impressions=int(value.impressions), spend=value.spend)
+                for key, value in readings.items()
+                if value is not None
+            ]
+            now = datetime.now(UTC)
+            _persist_simulation_config(
+                env,
+                AdapterGetMediaBuyDeliveryResponse(
+                    media_buy_id=buy.media_buy_id,
+                    reporting_period=ReportingPeriod(start=now - timedelta(days=1), end=now),
+                    by_package=observed,
+                    totals=DeliveryTotals(
+                        impressions=sum(row.impressions for row in observed), spend=sum(row.spend for row in observed)
+                    ),
+                    currency="USD",
+                    expected_availability=(
+                        now + timedelta(hours=1)
+                        if placed.line_items.keys() - {p.package_id for p in observed}
+                        else None
+                    ),
+                ),
+            )
+    env._commit_factory_data()
     ctx["adapter_snapshot_data"] = snapshot_data
 
 
@@ -778,156 +806,41 @@ def given_no_snapshot_for_package(ctx: dict, pkg_id: str) -> None:
 
 
 @given("the ad platform adapter supports realtime reporting")
+@given("the ad platform adapter exists")
 def given_adapter_supports_reporting(ctx: dict) -> None:
-    """Configure the adapter mock to support realtime reporting for snapshots.
-
-    FIXME: When the harness supports full adapter capability
-    configuration, this step should also set up mock reporting endpoints that
-    return test data (impressions, spend, etc.).
-    """
-    env = ctx["env"]
-    assert "adapter" in env.mock, (
-        "Step claims 'the ad platform adapter supports realtime reporting' "
-        "but no adapter mock is configured in the test environment"
-    )
-    adapter_mock = env.mock["adapter"].return_value
-    adapter_mock.supports_realtime_reporting = True
+    _seed_snapshot_readings(ctx, {})
 
 
 @given("the ad platform adapter does not support realtime reporting")
+@given("the adapter does not support realtime reporting")
 def given_adapter_no_reporting(ctx: dict) -> None:
-    """Configure the adapter to NOT support realtime reporting."""
-    env = ctx["env"]
-    assert "adapter" in env.mock, (
-        "Step claims 'the ad platform adapter does not support realtime reporting' "
-        "but no adapter mock is configured in the test environment"
-    )
-    adapter_mock = env.mock["adapter"].return_value
-    adapter_mock.supports_realtime_reporting = False
+    _seed_snapshot_readings(ctx, {}, supported=False)
 
 
-@given(parsers.parse("the ad platform adapter exists"))
-def given_adapter_exists(ctx: dict) -> None:
-    """Confirm adapter exists (default state in harness)."""
-    env = ctx["env"]
-    assert "adapter" in env.mock, (
-        "Step claims 'the ad platform adapter exists' but no adapter mock is configured in the test environment"
-    )
-
-
-@given(parsers.parse("the adapter supports realtime reporting and data is available"))
+@given("the adapter supports realtime reporting and data is available")
 def given_adapter_reporting_with_data(ctx: dict) -> None:
-    """Adapter supports reporting AND snapshot data is available.
+    from src.core.database.repositories.media_buy import MediaBuyRepository
 
-    Patches get_adapter in the media_buy_list module to return a mock adapter
-    whose get_packages_snapshot returns realistic snapshot data keyed by the
-    packages created in earlier Given steps.
-    """
-
-    snapshot_data: dict[str, dict] = {}
-    seeded = ctx.get("seeded_media_buys", {})
-    env = ctx["env"]
-    for _label, mb_obj in seeded.items():
-        real_id = mb_obj.media_buy_id
-        if env._session is not None:
-            from sqlalchemy import select
-
-            from src.core.database.models import MediaPackage as DBMediaPackage
-
-            pkgs = env._session.scalars(select(DBMediaPackage).filter_by(media_buy_id=real_id)).all()
-            for pkg in pkgs:
-                snapshot_data.setdefault(real_id, {})[pkg.package_id] = _make_test_snapshot()
-
-    _patch_adapter_with_snapshot(ctx, snapshot_data)
+    readings = {}
+    session = ctx["env"].get_session()
+    for buy in ctx["seeded_media_buys"].values():
+        packages = MediaBuyRepository(session, buy.tenant_id).get_packages(buy.media_buy_id)
+        readings[buy.media_buy_id] = {package.package_id: _make_test_snapshot() for package in packages}
+    _seed_snapshot_readings(ctx, readings)
 
 
 @given(parsers.parse("the adapter supports realtime reporting but no data for {pkg_id}"))
 def given_adapter_reporting_no_data(ctx: dict, pkg_id: str) -> None:
-    """Adapter supports reporting but no snapshot for specified package.
-
-    Configures adapter mock to support realtime reporting but return an empty
-    snapshot dict for the media buy owning ``pkg_id``, so the package has no
-    snapshot data available.
-    """
-
-    # Build snapshot_data with the target package's media buy present but
-    # with NO entry for the specific pkg_id — simulating "no data for X".
-    snapshot_data: dict[str, dict] = {}
-    seeded = ctx.get("seeded_media_buys", {})
-    env = ctx["env"]
-    if env._session is not None:
-        from sqlalchemy import select
-
-        from src.core.database.models import MediaPackage as DBMediaPackage
-
-        pkg_row = env._session.scalars(select(DBMediaPackage).filter_by(package_id=pkg_id)).first()
-        if pkg_row:
-            # Media buy exists but has empty snapshot dict — no data for pkg_id
-            snapshot_data[pkg_row.media_buy_id] = {}
-    elif seeded:
-        # Fallback: use first seeded media buy with empty snapshot
-        first_mb = next(iter(seeded.values()))
-        snapshot_data[first_mb.media_buy_id] = {}
-
-    _patch_adapter_with_snapshot(ctx, snapshot_data)
+    buy = _find_media_buy_for_package(ctx, pkg_id)
+    _seed_snapshot_readings(ctx, {buy.media_buy_id: {}})
 
 
 @given(parsers.parse("the adapter supports reporting, data for {pkg1} but not {pkg2}"))
 def given_adapter_reporting_mixed(ctx: dict, pkg1: str, pkg2: str) -> None:
-    """Adapter supports reporting with mixed per-package snapshot availability.
-
-    Configures adapter mock so ``pkg1`` has snapshot data and ``pkg2`` does not.
-    The snapshot dict includes an entry for pkg1 but omits pkg2.
-    """
-
-    snapshot_data: dict[str, dict] = {}
-    seeded = ctx.get("seeded_media_buys", {})
-    env = ctx["env"]
-
-    # Find which media buy owns pkg1 and pkg2
-    if env._session is not None:
-        from sqlalchemy import select
-
-        from src.core.database.models import MediaPackage as DBMediaPackage
-
-        for pkg_id in (pkg1, pkg2):
-            pkg_row = env._session.scalars(select(DBMediaPackage).filter_by(package_id=pkg_id)).first()
-            if pkg_row:
-                mb_id = pkg_row.media_buy_id
-                if pkg_id == pkg1:
-                    snapshot_data.setdefault(mb_id, {})[pkg_id] = _make_test_snapshot()
-                else:
-                    # pkg2's media buy key exists but no entry for pkg2
-                    snapshot_data.setdefault(mb_id, {})
-    elif seeded:
-        first_mb = next(iter(seeded.values()))
-        snapshot_data[first_mb.media_buy_id] = {pkg1: _make_test_snapshot()}
-
-    _patch_adapter_with_snapshot(ctx, snapshot_data)
-
-
-@given(parsers.parse("the adapter does not support realtime reporting"))
-def given_adapter_no_realtime(ctx: dict) -> None:
-    """Configure adapter to NOT support realtime reporting (short form).
-
-    Patches get_adapter in the media_buy_list module so the returned adapter
-    has supports_realtime_reporting=False. Unlike the "ad platform adapter does
-    not support realtime reporting" step (which uses env.mock["adapter"]), this
-    step patches the module-level get_adapter — suitable for MediaBuyListEnv
-    which has no EXTERNAL_PATCHES.
-    """
-    from unittest.mock import MagicMock, patch
-
-    adapter_mock = MagicMock()
-    adapter_mock.capabilities.supports_realtime_reporting = False
-    adapter_mock.get_packages_snapshot.return_value = {}
-
-    patcher = patch(
-        "src.core.tools.media_buy_list.get_adapter",
-        return_value=adapter_mock,
-    )
-    patcher.start()
-    ctx.setdefault("_patchers", []).append(patcher)
+    buy = _find_media_buy_for_package(ctx, pkg1)
+    if pkg2 not in ctx["seeded_packages"]:
+        _seed_package(ctx, buy, pkg2, budget=3000.0)
+    _seed_snapshot_readings(ctx, {buy.media_buy_id: {pkg1: _make_test_snapshot()}})
 
 
 @given(parsers.parse('an authenticated principal "{principal_id}" who owns {count:d} media buys'))
@@ -1056,40 +969,12 @@ def given_principal_owns_mb_simple(ctx: dict, principal_id: str, mb_id: str) -> 
 
 @given(parsers.parse('snapshot data is available for package "{pkg_id}"'))
 def given_snapshot_available(ctx: dict, pkg_id: str) -> None:
-    """Ensure snapshot data will be returned for a specific package.
-
-    Patches get_adapter in the media_buy_list module so that the adapter
-    returns snapshot data for the specified package. If a patcher already
-    exists (from given_adapter_reporting_with_data), update its return data.
-    """
-    test_snapshot = _make_test_snapshot()
-    ctx.setdefault("expected_snapshots", {})[pkg_id] = test_snapshot
-
-    # Find the media_buy_id that owns this package
-    seeded = ctx.get("seeded_media_buys", {})
-    target_mb_id: str | None = None
-    env = ctx["env"]
-    if env._session is not None:
-        from sqlalchemy import select
-
-        from src.core.database.models import MediaPackage as DBMediaPackage
-
-        pkg_row = env._session.scalars(select(DBMediaPackage).filter_by(package_id=pkg_id)).first()
-        if pkg_row:
-            target_mb_id = pkg_row.media_buy_id
-    if target_mb_id is None and seeded:
-        first_mb = next(iter(seeded.values()))
-        target_mb_id = first_mb.media_buy_id
-
-    # Build or update snapshot_data mapping
-    snapshot_data = ctx.get("adapter_snapshot_data", {})
-    if target_mb_id:
-        snapshot_data.setdefault(target_mb_id, {})[pkg_id] = test_snapshot
-    ctx["adapter_snapshot_data"] = snapshot_data
-
-    # If no adapter patcher exists yet, create one
-    if not any(getattr(p, "attribute", "") == "get_adapter" for p in ctx.get("_patchers", [])):
-        _patch_adapter_with_snapshot(ctx, snapshot_data)
+    snapshot = _make_test_snapshot()
+    ctx.setdefault("expected_snapshots", {})[pkg_id] = snapshot
+    buy = _find_media_buy_for_package(ctx, pkg_id)
+    readings = ctx.get("adapter_snapshot_data", {})
+    readings.setdefault(buy.media_buy_id, {})[pkg_id] = snapshot
+    _seed_snapshot_readings(ctx, readings)
 
 
 # ═══════════════════════════════════════════════════════════════════════

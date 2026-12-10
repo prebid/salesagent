@@ -52,6 +52,7 @@ from pydantic import BaseModel, RootModel, TypeAdapter, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from src.core.adapter_types import Placement, SnapshotReport
 from src.core.errors.codes import AppErrorCode
 from src.core.errors.details import ConfigurationDetails, EntityRefDetails
 from src.core.resolved_identity import ResolvedIdentity
@@ -99,21 +100,20 @@ class _PackageData:
     package_config: dict | None
     budget: Decimal | None
     bid_price: Decimal | None
-    platform_line_item_id: str | None
 
 
 from adcp.types import MediaBuyStatus
 
-from src.core.adapter_delivery import CachedLineItemStats
 from src.core.database.models import CreativeAssignment, MediaBuy
 from src.core.database.repositories import MediaBuyUoW
 from src.core.database.repositories.creative import CreativeRepository
-from src.core.database.repositories.media_buy import stored_line_item_id
 from src.core.exceptions import (
     AdCPPersistedStateError,
     AdCPValidationError,
 )
 from src.core.helpers.adapter_helpers import get_adapter
+from src.core.helpers.placement_helpers import placed_connections
+from src.core.placement_reporting import package_snapshots
 from src.core.schemas import (
     ApprovalStatus,
     CreativeApproval,
@@ -122,7 +122,6 @@ from src.core.schemas import (
     GetMediaBuysPackage,
     GetMediaBuysRequest,
     GetMediaBuysResponse,
-    Snapshot,
     SnapshotUnavailableReason,
     Targeting,
 )
@@ -198,30 +197,20 @@ def _get_media_buys_impl(
         # Resolve package configs for all media buys in one batch query
         packages_by_media_buy = _fetch_packages(all_media_buy_ids, uow)
 
-        # Materialize the legacy references and cache values while this unit owns
-        # their reads. The adapter still computes snapshots only after it exits.
-        package_refs: list[tuple[str, str, str | None]] = []
-        cached_stats: tuple[CachedLineItemStats, ...] = ()
-        if req.include_snapshot:
-            package_refs = [
-                (buy.media_buy_id, pkg.package_id, pkg.platform_line_item_id)
-                for buy in target_media_buys
-                for pkg in packages_by_media_buy.get(buy.media_buy_id, [])
-            ]
-            cached_stats = uow.media_buys.snapshot_stats(
-                [line_item_id for _, _, line_item_id in package_refs if line_item_id is not None]
-            )
+        connections = placed_connections(uow, all_media_buy_ids) if req.include_snapshot else []
+        simulation_reports = uow.media_buys.simulation_reports(all_media_buy_ids) if connections else {}
 
-    # Get snapshots from adapter if requested
-    snapshot_data: dict[str, dict[str, Snapshot | None]] = {}  # media_buy_id -> package_id -> Snapshot
-    unavailable_reason: SnapshotUnavailableReason | None = None
-
-    if req.include_snapshot:
-        adapter = get_adapter(identity)
+    # Each snapshot query batches only placements on its own connection.
+    reports: list[tuple[Placement, SnapshotReport]] = []
+    unsupported: set[tuple[str, str]] = set()
+    for connection, placements in connections:
+        adapter = get_adapter(identity, connection, simulation_reports=simulation_reports)
         if adapter.capabilities.supports_realtime_reporting:
-            snapshot_data = adapter.get_packages_snapshot(package_refs, cached_stats=cached_stats)
+            report = adapter.snapshot(placements)
+            reports.extend((placed, report) for placed in placements)
         else:
-            unavailable_reason = SnapshotUnavailableReason.SNAPSHOT_UNSUPPORTED
+            unsupported.update((placed.media_buy_id, pid) for placed in placements for pid in placed.line_items)
+    snapshot_data = package_snapshots(reports, datetime.now(UTC))
 
     # Build response
     response_media_buys: list[GetMediaBuysMediaBuy] = []
@@ -246,10 +235,14 @@ def _get_media_buys_impl(
             approvals = creative_approvals_by_package.get((buy.media_buy_id, pkg_id), [])
 
             # Get snapshot for this package
-            snapshot = buy_snapshots.get(pkg_id)
+            snapshot = None if (buy.media_buy_id, pkg_id) in unsupported else buy_snapshots.get(pkg_id)
             snapshot_unavailable = None
             if req.include_snapshot and snapshot is None:
-                snapshot_unavailable = unavailable_reason or SnapshotUnavailableReason.SNAPSHOT_TEMPORARILY_UNAVAILABLE
+                snapshot_unavailable = (
+                    SnapshotUnavailableReason.SNAPSHOT_UNSUPPORTED
+                    if (buy.media_buy_id, pkg_id) in unsupported
+                    else SnapshotUnavailableReason.SNAPSHOT_TEMPORARILY_UNAVAILABLE
+                )
 
             # Materialize targeting_overlay from package_config so callers can verify
             # what was persisted. Tolerates the legacy "targeting" key for data written
@@ -649,7 +642,6 @@ def _fetch_packages(media_buy_ids: list[str], uow: MediaBuyUoW) -> dict[str, lis
                 package_config=pkg.package_config,
                 budget=pkg.budget,
                 bid_price=pkg.bid_price,
-                platform_line_item_id=stored_line_item_id(pkg),
             )
             for pkg in packages
         ]

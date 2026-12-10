@@ -36,14 +36,19 @@ webhook.
 ```mermaid
 sequenceDiagram
     participant Buyer
+    participant Seller
     participant Adapter as MockAdServer
     participant Sim as DeliverySimulator thread
     participant WDS as webhook_delivery_service
     participant EP as Webhook endpoint
 
-    Buyer->>Adapter: create_media_buy
-    Adapter->>Sim: start_simulation(media_buy_id, budget, flight dates)
-    Adapter-->>Buyer: AdapterCreateResult (the tool builds the buyer's response)
+    Buyer->>Seller: create_media_buy
+    Seller->>Adapter: plan(buy)
+    Adapter-->>Seller: plan
+    Seller->>Adapter: execute(approved plan)
+    Adapter-->>Seller: placement
+    Seller-->>Buyer: persisted buy
+    Note over Adapter,Sim: Enabled delivery simulation starts after commit
     Sim->>WDS: initial webhook (status pending, 0 impressions)
     WDS->>EP: signed POST
     loop Every update_interval_seconds until complete or stopped

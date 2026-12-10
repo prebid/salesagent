@@ -324,7 +324,7 @@ Feature: BR-UC-003 Update Media Buy
   @T-UC-003-partial-update @invariant @BR-RULE-022
   Scenario: Partial update -- omitted fields remain unchanged
     Given the tenant is configured for auto-approval
-    And the existing media buy has start_time "2026-04-01T00:00:00Z" and end_time "2026-06-30T23:59:59Z"
+    And the existing media buy has a flight from yesterday through 30 days from today
     And a valid update_media_buy request with:
     | field        | value       |
     | media_buy_id | mb_existing |
@@ -344,7 +344,7 @@ Feature: BR-UC-003 Update Media Buy
   @T-UC-003-empty-update @invariant @BR-RULE-022
   Scenario: Empty update -- no updatable fields specified
     Given the tenant is configured for auto-approval
-    And the existing media buy has start_time "2026-04-01T00:00:00Z" and end_time "2026-06-30T23:59:59Z"
+    And the existing media buy has a flight from yesterday through 30 days from today
     And a valid update_media_buy request with:
     | field        | value       |
     | media_buy_id | mb_existing |

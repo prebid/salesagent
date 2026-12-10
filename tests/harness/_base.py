@@ -74,6 +74,7 @@ INVALID_TOKEN = "invalid-token-harness"
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
+    from src.core.database.models import AuditLog
     from src.core.resolved_identity import PublicIdentity, ResolvedIdentity
     from tests.harness.transport import E2EConfig, Transport, TransportResult
     from tests.helpers.signing import SignatureRealization
@@ -3379,11 +3380,8 @@ class BaseTestEnv:
         wire observable and production violates it (see that step's removal note in
         tests/bdd/steps/generic/then_success.py), so this property currently has no
         caller. It is kept here, at the base, because the original reasoning holds for
-        any future one: Five env classes in
-        ``tests/harness/`` extend ``BaseTestEnv`` directly (the ``*_unit.py`` variants of
-        ProductEnv / DeliveryPollEnv / WebhookEnv / CircuitBreakerEnv, plus
-        MediaBuyUpdateEnv), and on ``IntegrationEnv`` this property was an
-        ``AttributeError`` waiting for the first route that sent one of them through the
+        any future one: unit environments extend BaseTestEnv directly, so a property
+        declared only on IntegrationEnv would be missing when a route sent them through this
         step. Here every env has it.
 
         The e2e branch needs ``get_audit_logs``, which only ``IntegrationEnv`` can offer,
@@ -3642,6 +3640,16 @@ class IntegrationEnv(BaseTestEnv):
         """
         return self._tenant_id
 
+    @property
+    def principal_id(self) -> str | None:
+        """The principal this env presents on the wire — public so tests never read ``env._principal_id``.
+
+        The sibling of :attr:`tenant_id`: a step that seeds the caller's Principal row, or
+        checks a persisted row names the caller, reads it here so it follows the env's
+        default and any ``switch_principal`` instead of restating a literal.
+        """
+        return self._principal_id
+
     def get_session(self) -> Session:
         """Return the env-bound SQLAlchemy session for read-back assertions.
 
@@ -3681,7 +3689,7 @@ class IntegrationEnv(BaseTestEnv):
         stmt = select(WorkflowStep).join(WorkflowStep.context).where(Context.tenant_id == self._tenant_id)
         return list(self.get_session().scalars(stmt).all())
 
-    def get_audit_logs(self, operation_substring: str | None = None) -> list:
+    def get_audit_logs(self, operation_substring: str | None = None, *, operation: str | None = None) -> list[AuditLog]:
         """``AuditLog`` rows this tenant accumulated, oldest first.
 
         The audit trail is a DATABASE table by design -- "the database is the audit
@@ -3703,7 +3711,11 @@ class IntegrationEnv(BaseTestEnv):
 
         ``operation_substring`` matches against ``AuditLog.operation``, which production
         stores adapter-prefixed (``AdCP.list_creatives``), so a caller naming the bare
-        tool name still matches.
+        tool name still matches -- and so does ``AdCP.list_creatives_failure``.
+        ``operation`` is the exact match: the bare tool name after the adapter prefix,
+        so ``operation="policy_check"`` returns ``AdCP.policy_check`` rows and not
+        ``AdCP.policy_check_failure`` ones. A caller that needs one operation passes it
+        here instead of narrowing the result again.
         """
         from sqlalchemy import select
 
@@ -3712,10 +3724,12 @@ class IntegrationEnv(BaseTestEnv):
         session = self.get_session()
         session.expire_all()
         stmt = select(AuditLog).filter_by(tenant_id=self._tenant_id).order_by(AuditLog.timestamp)
+        if operation is not None:
+            stmt = stmt.where(AuditLog.operation.endswith(f".{operation}", autoescape=True))
         rows = list(session.scalars(stmt).all())
         if operation_substring is None:
             return rows
-        return [row for row in rows if operation_substring in (row.operation or "")]
+        return [row for row in rows if operation_substring in row.operation]
 
     def get_rest_client(self) -> Any:
         """Return the FastAPI TestClient. NO auth dependency override.

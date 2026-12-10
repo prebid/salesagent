@@ -29,6 +29,7 @@ from tests.factories.webhook import PushNotificationConfigRequestFactory
 from tests.factories.workflow import WorkflowStepFactory
 from tests.harness.media_buy_create_update_list import MediaBuyTransactionEnv
 from tests.harness.transport import Transport
+from tests.helpers.placement_reporting import seed_reporting_placement
 from tests.helpers.tls_material import start_tls_origin
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -41,6 +42,7 @@ def update_env(integration_db):
         env.setup_default_account()
         env.setup_product_chain(tenant, product_id=FIXTURE_PRODUCT_ID)
         buy = MediaBuyFactory(tenant=tenant, principal=principal, status="active", revision=7)
+        seed_reporting_placement(env.get_session(), buy)
         env._commit_factory_data()  # noqa: SLF001 — publish factory setup to controller connections
         package = env.query(MediaPackage, media_buy_id=buy.media_buy_id)[0]
         env.webhook_receiver = start_tls_origin(env._guard, "workflow result webhook receiver")

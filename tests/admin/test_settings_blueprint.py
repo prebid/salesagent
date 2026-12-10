@@ -400,6 +400,28 @@ class TestGeneralSettingsVirtualHostTaken:
         assert refreshed.virtual_host == own_host
 
 
+def test_business_rules_write_the_booking_policy_for_each_connection(client, factory_session):
+    from src.core.database.repositories.connection import ConnectionRepository
+    from tests.factories import AdapterConfigFactory
+
+    tenant = TenantFactory(human_review_required=False)
+    first, second = AdapterConfigFactory.create_batch(2, tenant=tenant)
+    _auth_session(client, tenant.tenant_id)
+    policy = ConnectionRepository(factory_session, tenant.tenant_id)
+    for required in (True, False):
+        response = client.post(
+            f"/tenant/{tenant.tenant_id}/settings/business-rules",
+            json={"human_review_required": required},
+            headers={"Accept": "application/json"},
+        )
+        assert response.status_code == 200 and response.json["success"]
+        factory_session.expire_all()
+        assert tenant.human_review_required is required
+        assert all(
+            policy.requires_review([row.connection_id], "create_media_buy") is required for row in (first, second)
+        )
+
+
 class TestGeneralSettingsLeavesOtherSectionsAlone:
     """POST /tenant/<id>/settings/general must not touch flags its form does not carry.
 

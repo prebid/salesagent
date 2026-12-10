@@ -1,33 +1,27 @@
-"""Background order approval polling service for GAM.
-
-GAM requires time (0-120 seconds) to run inventory forecasting before an order
-can be approved. This service polls GAM in the background and notifies via webhook
-when approval completes or fails.
-"""
+"""Retry a booked connection’s pending activation and notify its owner of the recorded outcome."""
 
 from __future__ import annotations
 
 import logging
 import threading
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from sqlalchemy import select
 
+from src.core.adapter_types import ActivationPending
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SyncJob
 from src.core.database.repositories.sync_job import SyncJobRepository
-from src.core.operator_errors import GAMNotConnected, safe_error_message
+from src.core.operator_errors import OrderNotFound, safe_error_message
 from src.core.security.webhook_egress import deliver_webhook
 from src.core.signing.outbound import delivery_signer_for_tenant
 from src.core.thread_registry import ThreadRegistry
 from src.core.webhook_validator import webhook_url_for_log
 from src.core.webhooks.delivery import WebhookDeliveryOutcome
 from src.services.sync_jobs import record_sync_failure
-
-if TYPE_CHECKING:
-    from src.adapters.gam.managers.orders import GAMOrdersManager
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +31,7 @@ logger = logging.getLogger(__name__)
 _active_approvals = ThreadRegistry()
 
 # The parallel stop-signal dict, the same dual-dict shape delivery_simulator.py
-# and gam/managers/reporting.py already use and that ThreadRegistry's own
+# and reporting workers already use and that ThreadRegistry's own
 # docstring sanctions. Without it the registry could observe a thread but never
 # stop one: the retry path below sleeps 2**attempt behind HTTP POSTs that time
 # out after 10 s, so a started approval outlived the request that began it by
@@ -93,11 +87,13 @@ def start_order_approval_background(
     webhook_url: str | None = None,
     max_attempts: int = 12,
     poll_interval_seconds: int = 10,
+    *,
+    connection_id: str | None = None,
 ) -> str:
     """Record approval work in the caller's transaction; start polling only after commit.
 
     Args:
-        order_id: GAM order ID to approve
+        order_id: Recorded order ID to approve
         media_buy_id: Associated media buy ID
         sync_jobs: The caller's joined, tenant-scoped job repository.
         principal_id: Principal identifier
@@ -112,7 +108,12 @@ def start_order_approval_background(
         ValueError: If an approval is already running for this order
     """
     tenant_id = sync_jobs.tenant_id
-    existing = sync_jobs.find_running("order_approval", order_id=order_id)
+    target = sync_jobs.activation_connection(media_buy_id, order_id, connection_id)
+    if target is not None:
+        connection_id, adapter_type = target
+    else:
+        adapter_type = "unresolved"
+    existing = sync_jobs.find_running("order_approval", order_id=order_id, connection_id=connection_id)
     if existing is not None:
         raise ValueError(f"Approval already running for order {order_id}: {existing.sync_id}")
 
@@ -120,12 +121,13 @@ def start_order_approval_background(
     sync_jobs.create(
         approval_id,
         "order_approval",
-        adapter_type="google_ad_manager",
+        adapter_type=adapter_type,
         status="running",
         triggered_by="order_creation",
         triggered_by_id=media_buy_id,
         progress={
             "order_id": order_id,
+            "connection_id": connection_id,
             "media_buy_id": media_buy_id,
             "principal_id": principal_id,
             "webhook_url": webhook_url,
@@ -144,8 +146,9 @@ def start_order_approval_background(
             webhook_url,
             max_attempts,
             poll_interval_seconds,
+            connection_id,
         ),
-        label="start GAM order approval polling",
+        label="start placement activation polling",
     )
     return approval_id
 
@@ -159,6 +162,7 @@ def _start_approval_thread(
     webhook_url: str | None,
     max_attempts: int,
     poll_interval_seconds: int,
+    connection_id: str | None,
 ) -> None:
     """Release the recorded job after its owner commits and closes."""
     # Reserve the stop signal BEFORE starting the thread, so a cancel racing the
@@ -183,6 +187,7 @@ def _start_approval_thread(
             max_attempts,
             poll_interval_seconds,
             stop_signal,
+            connection_id,
         ),
         daemon=True,
         name=f"approval-{approval_id}",
@@ -204,40 +209,39 @@ def _run_approval_thread(
     max_attempts: int,
     poll_interval_seconds: int,
     stop_signal: threading.Event,
+    connection_id: str | None = None,
 ):
-    """Run the actual approval polling in a background thread.
-
-    This function runs in a separate thread and polls GAM every 10 seconds
-    for up to 2 minutes (12 attempts) to approve the order. Updates the SyncJob
-    record as it progresses.
-    """
+    """Retry activation on the order's recorded connection until it reaches a terminal state."""
     cancelled = False
     try:
         if cancelled := stop_signal.is_set():
             return
         logger.info(f"[{approval_id}] Starting order approval polling for order {order_id}")
 
-        # Import here to avoid circular dependencies
-        from src.adapters.gam.client import GAMClientManager
-        from src.adapters.gam.managers.orders import GAMOrdersManager
+        from src.adapters import decode_connection_config
+        from src.core.database.repositories.uow import MediaBuyUoW
+        from src.core.helpers.adapter_helpers import get_adapter
+        from src.core.resolved_identity import identity_of
+        from src.core.tools._adapter_booking import activate_placements
+        from src.core.validation_helpers import run_async_in_sync_context
 
-        # Get adapter config via repository
-        with get_db_session() as db:
-            from src.core.database.repositories.adapter_config import AdapterConfigRepository
-
-            try:
-                adapter_config = AdapterConfigRepository(db, tenant_id).require_gam_config()
-            except GAMNotConnected:
-                _mark_approval_failed(
-                    approval_id, GAMNotConnected.MESSAGE, webhook_url, tenant_id, principal_id, media_buy_id
-                )
-                return
-            client_manager = GAMClientManager.for_adapter_config(adapter_config)
-
-        orders_manager = GAMOrdersManager(client_manager)
+        if connection_id is None:
+            raise OrderNotFound()
+        with MediaBuyUoW(tenant_id) as unit:
+            assert unit.media_buys is not None and unit.connections is not None and unit.placements is not None
+            placement = unit.placements.get(media_buy_id, connection_id)
+            if placement is None or placement.order_id != order_id:
+                raise OrderNotFound()
+            buy = unit.media_buys.get_by_id_or_raise(media_buy_id)
+            if buy.principal_id != principal_id:
+                raise ValueError("Approval owner does not match the recorded buy")
+            account_id = buy.account_id
+            connection = unit.connections.get_snapshot(connection_id, decode_config=decode_connection_config)
+        identity = identity_of(tenant_id, principal_id, account_id)
+        adapter = get_adapter(identity, connection)
 
         cancelled = _poll_order_approval(
-            orders_manager,
+            lambda: run_async_in_sync_context(activate_placements((placement,), {placement.connection_id: adapter})),
             approval_id,
             order_id,
             media_buy_id,
@@ -249,6 +253,8 @@ def _run_approval_thread(
             stop_signal,
         )
 
+    except OrderNotFound:
+        _mark_approval_failed(approval_id, OrderNotFound.MESSAGE, webhook_url, tenant_id, principal_id, media_buy_id)
     except Exception as e:
         _mark_approval_failed(
             approval_id,
@@ -272,7 +278,7 @@ def _run_approval_thread(
 
 
 def _poll_order_approval(
-    orders_manager: GAMOrdersManager,
+    activate: Callable[[], None],
     approval_id: str,
     order_id: str,
     media_buy_id: str,
@@ -284,7 +290,6 @@ def _poll_order_approval(
     stop_signal: threading.Event,
 ) -> bool:
     """Poll until a terminal result; return True only for a cooperative cancel."""
-    # Poll GAM approval endpoint
     for attempt in range(1, max_attempts + 1):
         if stop_signal.is_set():
             return True
@@ -295,43 +300,25 @@ def _poll_order_approval(
 
             logger.info(f"[{approval_id}] Approval attempt {attempt}/{max_attempts} for order {order_id}")
 
-            # Attempt approval
-            success = orders_manager.approve_order(order_id, max_retries=1)
-
-            if success:
-                # Approval succeeded
-                _mark_approval_complete(
-                    approval_id,
-                    {
-                        "order_id": order_id,
-                        "media_buy_id": media_buy_id,
-                        "attempts": attempt,
-                        "duration_seconds": attempt * poll_interval_seconds,
-                    },
-                    webhook_url,
-                    tenant_id,
-                    principal_id,
-                    media_buy_id,
-                )
-                logger.info(f"[{approval_id}] Order {order_id} approved after {attempt} attempts")
-                return False
-
-            # Check if we should retry
-            if attempt < max_attempts:
-                logger.info(f"[{approval_id}] Approval not ready yet, waiting {poll_interval_seconds}s before retry")
-            else:
-                # Max attempts reached
-                error_msg = f"Order approval failed after {max_attempts} attempts (2 minutes). GAM forecasting may still be in progress."
-                _mark_approval_failed(approval_id, error_msg, webhook_url, tenant_id, principal_id, media_buy_id)
-                return False
+            activate()
+            _mark_approval_complete(
+                approval_id,
+                {
+                    "order_id": order_id,
+                    "media_buy_id": media_buy_id,
+                    "attempts": attempt,
+                    "duration_seconds": attempt * poll_interval_seconds,
+                },
+                webhook_url,
+                tenant_id,
+                principal_id,
+                media_buy_id,
+            )
+            logger.info(f"[{approval_id}] Order {order_id} approved after {attempt} attempts")
+            return False
 
         except Exception as e:
-            # The text is read to classify the failure only: the stored message and the
-            # buyer's webhook carry fixed text and a log reference, never GAM's text.
-            error_str = str(e)
-
-            # Check for non-retryable errors
-            if "NO_FORECAST_YET" not in error_str and "ForecastingError" not in error_str:
+            if not isinstance(e, ActivationPending):
                 # Non-retryable error
                 _mark_approval_failed(
                     approval_id,
@@ -345,7 +332,7 @@ def _poll_order_approval(
 
             # Retryable error - continue polling
             if attempt < max_attempts:
-                logger.warning(f"[{approval_id}] Retryable error: {error_str}, will retry")
+                logger.warning("[%s] Approval temporarily unavailable on attempt %d", approval_id, attempt)
             else:
                 # Max attempts reached
                 _mark_approval_failed(
@@ -690,7 +677,7 @@ def _send_approval_webhook(
         media_buy_id: Media buy identifier
         status: Approval status (approved, failed)
         message: Status message
-        order_id: GAM order ID (if available)
+        order_id: Recorded order ID (if available)
         attempts: Number of polling attempts (if available)
         stop_signal: The approval's cancel Event, when one is running. Checked
             before the delivery is handed to the egress seam; None means

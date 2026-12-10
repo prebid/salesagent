@@ -182,10 +182,14 @@ def build_property_list_unsupported_advisories(
     if capability_supported or not packages:
         return []
 
+    return _property_list_advisories([(package, False) for package in packages])
+
+
+def _property_list_advisories(package_support: list[tuple[Any, bool]]) -> list[Error]:
     advisories: list[Error] = []
-    for index, package in enumerate(packages):
+    for index, (package, supported) in enumerate(package_support):
         overlay = getattr(package, "targeting_overlay", None)
-        if overlay is None or getattr(overlay, "property_list", None) is None:
+        if supported or overlay is None or getattr(overlay, "property_list", None) is None:
             continue
         advisories.append(
             # message, suggestion and recovery all come from CODE_TABLE via the
@@ -216,6 +220,19 @@ def property_list_unsupported_advisories(
     """
     advisories = build_property_list_unsupported_advisories(packages, supports_property_list_filtering(adapter))
     return advisories or None
+
+
+def booked_property_list_advisories(packages, adapters_by_product) -> list[Error] | None:
+    """Keep request positions when each package has its own selected adapter."""
+    return (
+        _property_list_advisories(
+            [
+                (package, supports_property_list_filtering(adapters_by_product[package.product_id]))
+                for package in packages
+            ]
+        )
+        or None
+    )
 
 
 def validate_property_targeting_allowed(

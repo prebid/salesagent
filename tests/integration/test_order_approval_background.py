@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session as SASession
 
 from src.core.database.models import SyncJob
 from src.core.database.repositories.uow import SyncJobUoW
-from src.core.operator_errors import GAMNotConnected
+from src.core.operator_errors import OrderNotFound
 from src.services.order_approval_service import (
     get_approval_status,
     start_order_approval_background,
@@ -96,6 +96,24 @@ def approval_worker_env(integration_db):
     with ApprovalWorkerEnv() as env:
         _tenant, principal = env.setup_default_data()
         env.sell_through_gam(advertiser_id="123", products=[])
+        from src.core.adapter_types import Placement
+        from src.core.database.repositories.placement import PlacementRepository
+        from tests.factories import MediaBuyFactory
+
+        account = env.setup_default_account()
+        buy = MediaBuyFactory(
+            tenant=_tenant, principal=principal, account_id=account.account_id, media_buy_id="mb_registry"
+        )
+        PlacementRepository(env.get_session(), _tenant.tenant_id).save(
+            Placement(
+                media_buy_id=buy.media_buy_id,
+                connection_id=_tenant.adapter_config.connection_id,
+                order_id="12345",
+                advertiser_id="123",
+                line_items={},
+            )
+        )
+        env.get_session().commit()
         yield env, principal
 
 
@@ -117,6 +135,9 @@ def test_real_approval_worker_registry_duplicate_and_cancellation(approval_worke
     with env.held_approval(principal.principal_id, approve=approve) as (approval_id, worker, release):
         assert approval_id in get_active_approvals()
         assert is_approval_running(approval_id)
+        job = env.get_one(SyncJob, sync_id=approval_id)
+        assert job.adapter_type == "google_ad_manager"
+        assert job.progress["connection_id"] == env.setup_default_data()[0].adapter_config.connection_id
         assert env.get_one(SyncJob, sync_id=approval_id).status == "running"
         with SyncJobUoW(env.tenant_id) as duplicate, pytest.raises(ValueError, match="Approval already running"):
             start_order_approval_background(
@@ -132,13 +153,13 @@ def test_real_approval_worker_registry_duplicate_and_cancellation(approval_worke
         assert not worker.is_alive(), "cancel did not stop the real worker at its retry boundary"
         assert not is_approval_running(approval_id)
         assert get_approval_stop_signal(approval_id) is None
-        env.mock["gam_client"].return_value.GetService("OrderService").performOrderAction.assert_called_once_with(
-            {"xsi_type": "ApproveAndOverbookOrders"},
-            {
-                "query": "WHERE id = :orderId LIMIT 500 OFFSET 0",
-                "values": [{"key": "orderId", "value": {"value": 12345, "xsi_type": "NumberValue"}}],
-            },
-        )
+        [vendor_call] = env.mock["gam_client"].return_value.GetService("OrderService").performOrderAction.call_args_list
+        action, statement = vendor_call.args
+        assert action == {"xsi_type": "ApproveAndOverbookOrders"}
+        assert {entry["key"]: int(entry["value"]["value"]) for entry in statement["values"]} == {
+            "id": 12345,
+            "advertiserId": 123,
+        }
         env.get_session().expire_all()
         finished = env.get_one(SyncJob, sync_id=approval_id)
         assert finished.status == ("completed" if approve else "failed")
@@ -155,6 +176,35 @@ def test_real_approval_worker_registry_duplicate_and_cancellation(approval_worke
             assert not retry_worker.is_alive()
             env.get_session().expire_all()
             assert env.get_one(SyncJob, sync_id=retry_id).status == "completed"
+
+
+def test_activation_job_uses_the_named_connection_for_an_order_id_shared_by_two_servers(approval_worker_env):
+    from src.core.database.repositories.placement import PlacementRepository
+    from tests.factories import AdapterConfigFactory
+
+    env, principal = approval_worker_env
+    tenant, _ = env.setup_default_data()
+    first = tenant.adapter_config
+    second = AdapterConfigFactory(tenant=tenant, adapter_type="mock")
+    placements = PlacementRepository(env.get_session(), tenant.tenant_id)
+    original = placements.get("mb_registry", first.connection_id)
+    assert original is not None
+    placements.save(original.model_copy(update={"connection_id": second.connection_id, "line_items": {}}))
+    env.get_session().commit()
+    with SyncJobUoW(tenant.tenant_id) as unit:
+        job_id = start_order_approval_background(
+            unit.sync_jobs,
+            order_id=original.order_id,
+            media_buy_id=original.media_buy_id,
+            connection_id=second.connection_id,
+            principal_id=principal.principal_id,
+        )
+    _join_worker(job_id, require_found=False)
+    env.get_session().expire_all()
+    job = env.get_one(SyncJob, sync_id=job_id)
+    assert job.status == "completed", job.error_message
+    assert (job.adapter_type, job.progress["connection_id"]) == ("mock", second.connection_id)
+    env.mock["gam_client"].return_value.GetService("OrderService").performOrderAction.assert_not_called()
 
 
 def test_presignalled_worker_records_cancellation_without_contacting_google(approval_worker_env):
@@ -294,7 +344,7 @@ def test_start_approval_persists_job_then_worker_marks_it_failed_without_gam_con
 
     # Terminal state, reached through the real AdapterConfigRepository lookup.
     assert status["status"] == "failed"
-    assert status["error_message"] == GAMNotConnected.MESSAGE
+    assert status["error_message"] == OrderNotFound.MESSAGE
     assert status["completed_at"] is not None
 
     # Tracking payload production wrote at INSERT time; the worker never rewrites it.
@@ -308,7 +358,7 @@ def test_start_approval_persists_job_then_worker_marks_it_failed_without_gam_con
     job = approval_env.session.scalars(select(SyncJob).where(SyncJob.sync_id == approval_id)).one()
     assert job.tenant_id == approval_env.tenant_id
     assert job.sync_type == "order_approval"
-    assert job.adapter_type == "google_ad_manager"
+    assert job.adapter_type == "unresolved"
     assert job.triggered_by == "order_creation"
     assert job.triggered_by_id == "mb_123"
 

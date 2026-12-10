@@ -70,7 +70,7 @@ class DeliveryPollEnv(DeliveryDispatchMixin, DeliveryPollMixin, BaseTestEnv):
         self._configure_adapter_mock()
 
         # Packages: the rows add_buy registers.
-        serve_package_rows(self._uow_instance.media_buys, self._packages)
+        serve_package_rows(self._uow_instance, self._packages)
 
         # Circuit breaker: CLOSED. A bare MagicMock return value is TRUTHY, so leaving it
         # unset runs every test in this env with the breaker OPEN — which rewrites an

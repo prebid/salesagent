@@ -119,6 +119,7 @@ def _run_sync_with_mode(sync_mode, mocks):
             # get_by_tenant which may be called multiple times, plus any
             # incremental sync last-sync lookup returns adapter_config harmlessly)
             result.first.return_value = mock_adapter_config
+            result.one_or_none.return_value = mock_adapter_config
         return result
 
     scalar_return = 0 if sync_mode == "incremental" else None

@@ -179,7 +179,7 @@ The server supports two invocation patterns for maximum flexibility:
 **Available AdCP Skills:**
 - `get_products` - Browse available advertising products
 - `create_media_buy` - Create advertising campaigns
-- `add_creative_assets` - Upload and associate creatives
+- `sync_creatives` - Upload and associate creatives
 - `approve_creative` - Review and approve creatives (admin)
 - `get_media_buy_status` - Check campaign status
 - `optimize_media_buy` - Optimize campaign performance

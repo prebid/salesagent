@@ -91,14 +91,7 @@ class TestCreativeQueryTenantIsolation:
         )
 
     def test_execute_approved_creative_lookup_scopes_by_tenant(self):
-        """execute_approved_media_buy must load Creative via CreativeRepository.
-
-        Originally this pinned an inline tenant-filtered select(). The lookup
-        now routes through CreativeRepository.get_by_ids (tenant_id pinned in
-        the constructor, principal_id required) — the centralized form of the
-        same isolation fix. An
-        inline select(Creative) reappearing here is a regression.
-        """
+        """The approval uses the same scoped creative validation as immediate booking."""
         selects = _extract_select_calls_in_function(
             "src/core/tools/media_buy_create.py",
             "execute_approved_media_buy",
@@ -110,9 +103,9 @@ class TestCreativeQueryTenantIsolation:
             f"{[s['lineno'] for s in creative_selects]} — Creative loads must go "
             f"through CreativeRepository.get_by_ids (/)."
         )
-        assert _function_calls_repo_get_by_ids("src/core/tools/media_buy_create.py", "execute_approved_media_buy"), (
-            "execute_approved_media_buy must load creatives via CreativeRepository(...).get_by_ids()."
-        )
+        assert _function_calls_repo_get_by_ids(
+            "src/core/tools/_creative_trafficking.py", "_validate_creatives_before_adapter_call"
+        ), "Booking must load the principal's creatives from the tenant-scoped repository."
 
     def test_get_creative_with_latest_review_scopes_by_tenant(self):
         """get_creative_with_latest_review must accept and filter by tenant_id.

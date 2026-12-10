@@ -1,100 +1,31 @@
-"""Regression (PR1399 R3): GAM auto-config must normalize a guaranteed product's
-delivery_type to its enum *value*, not str(Enum).
+"""GAM booking defaults follow the product’s stored delivery type and declared size when the seller binds it."""
 
-src/core/tools/media_buy_create.py auto-generates a default GAM
-implementation_config when a product is missing one. It derives the
-``delivery_type`` string and passes it to
-``GAMProductConfigService.generate_default_config``, which branches on
-``delivery_type == "guaranteed"``. ``Product.delivery_type`` is a plain
-``DeliveryType`` enum, so ``str(delivery_type)`` yields
-``"DeliveryType.guaranteed"`` -- the equality fails and a GUARANTEED product
-silently gets the NON_GUARANTEED (PRICE_PRIORITY) config. The fix routes the
-value through ``enum_value()``.
-
-This drives the real ``_create_media_buy_impl`` GAM auto-config path and calls
-through to the real config generator; only the captured arguments/output are
-asserted.
-"""
-
-from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 
-from src.adapters.google_ad_manager import GoogleAdManager
-from src.core.schemas import CreateMediaBuyRequest
-from src.services.gam_product_config_service import GAMProductConfigService
-from tests.factories import PricingOptionFactory, ProductFactory
-from tests.factories.core import PropertyTagFactory
+from src.core.database.repositories.product import ProductRepository
+from tests.factories import AdapterConfigFactory, ProductFactory
 from tests.harness.media_buy_create import MediaBuyCreateEnv
 
-_TENANT_ID = "gam-autocfg-tenant"
-_PRINCIPAL_ID = "gam-autocfg-principal"
-
-#: The canonical creative agent a stored legacy reference is namespaced to. Spelled here
-#: rather than imported from ``format_resolver`` so the fixture states the row's own shape
-#: instead of deriving it from the code under test.
 _CREATIVE_AGENT = "https://creative.adcontextprotocol.org"
 
 
-def _future(days: int) -> str:
-    return (datetime.now(UTC) + timedelta(days=days)).isoformat()
-
-
-def _make_request(product_id: str) -> CreateMediaBuyRequest:
-    return CreateMediaBuyRequest(
-        account={"account_id": "acct_test"},
-        brand={"domain": "testbrand.com"},
-        start_time=_future(1),
-        end_time=_future(8),
-        packages=[{"product_id": product_id, "budget": 5000.0, "pricing_option_id": "cpm_usd_fixed"}],
-        idempotency_key=f"gam-autoconfig-{product_id}",
-    )
-
-
 def _auto_configure(product_id: str, **product_columns: Any) -> dict[str, Any]:
-    """Buy a guaranteed GAM product that has no implementation_config; return what was seeded.
-
-    The spy CALLS THROUGH to the real generator, so ``config`` is the genuine seeded
-    document and not a mock's answer, and ``delivery_type`` is the string the call site
-    handed it. *product_columns* set the product's two format arms.
-
-    No ``human_review_required=`` kwarg: it only ever seeded an in-memory tenant override,
-    and this env's ``call_impl`` dispatches at ``invoke_tool``, so the REAL resolver loads
-    the tenant from its row. The kwarg agreed with the row
-    (``TenantFactory.human_review_required = False``) purely by accident, so it decided
-    nothing; the row is the one source.
-    """
-    real_generate = GAMProductConfigService.generate_default_config
-    captured: dict[str, Any] = {}
-
-    def _spy(delivery_type, formats=None, *, format_options=None):
-        config = real_generate(delivery_type, formats=formats, format_options=format_options)
-        captured["delivery_type"] = delivery_type
-        captured["config"] = config
-        return config
-
-    with MediaBuyCreateEnv(tenant_id=_TENANT_ID, principal_id=_PRINCIPAL_ID) as env:
-        tenant, _principal = env.setup_default_data()
-        PropertyTagFactory(tenant=tenant, tag_id="all_inventory", name="All Inventory")
+    with MediaBuyCreateEnv() as env:
+        tenant, _ = env.setup_default_data()
+        connection = AdapterConfigFactory(tenant=tenant, adapter_type="google_ad_manager")
         product = ProductFactory(
             tenant=tenant,
             product_id=product_id,
             delivery_type="guaranteed",
-            implementation_config=None,  # force the auto-config branch
+            implementation_config=None,
             **product_columns,
         )
-        PricingOptionFactory(product=product, pricing_model="cpm", currency="USD", is_fixed=True)
-
-        # Enter the GAM auto-config branch (guarded by adapter class name).
-        env.mock["adapter"].return_value.__class__ = GoogleAdManager
-
-        with patch.object(GAMProductConfigService, "generate_default_config", side_effect=_spy):
-            env.call_impl(req=_make_request(product_id))
-
-    assert captured, "GAM auto-config branch did not run -- generate_default_config was never called"
-    return captured
+        catalog = ProductRepository(env.get_session(), tenant.tenant_id)
+        catalog.add_connection(product.product_id, connection.connection_id)
+        env.get_session().commit()
+        return catalog.connection_inputs([product.product_id])[product.product_id].documents[connection.connection_id]
 
 
 def _placeholder(width: int, height: int) -> dict[str, Any]:
@@ -117,9 +48,8 @@ class TestGAMAutoConfigDeliveryTypeNormalization:
         captured = _auto_configure("prod_guar")
 
         # The bug passes str(DeliveryType.guaranteed) == 'DeliveryType.guaranteed'.
-        assert captured["delivery_type"] == "guaranteed"
         # ... which makes generate_default_config fall through to non_guaranteed.
-        assert captured["config"]["line_item_type"] == "STANDARD"
+        assert captured["line_item_type"] == "STANDARD"
 
     def test_canonical_autoconfig_seeds_the_declared_size(self, integration_db):
         """The auto-config path hands the product's CANONICAL arm to the seeder.
@@ -144,7 +74,7 @@ class TestGAMAutoConfigDeliveryTypeNormalization:
             format_ids=None,
         )
 
-        assert captured["config"]["creative_placeholders"] == [_placeholder(970, 250)]
+        assert captured["creative_placeholders"] == [_placeholder(970, 250)]
 
     def test_legacy_only_autoconfig_seeds_the_size_the_arm_encodes(self, integration_db):
         """The DEPRECATED arm still reaches the seeder on the buyer's path.
@@ -182,7 +112,7 @@ class TestGAMAutoConfigDeliveryTypeNormalization:
             format_options=None,
         )
 
-        assert captured["config"]["creative_placeholders"] == [_placeholder(728, 90)]
+        assert captured["creative_placeholders"] == [_placeholder(728, 90)]
 
     def test_legacy_only_autoconfig_seeds_the_size_the_entry_stores(self, integration_db):
         """A stored legacy entry's own width and height reach the seeder (salesagent-rlirf).
@@ -206,4 +136,4 @@ class TestGAMAutoConfigDeliveryTypeNormalization:
             format_options=None,
         )
 
-        assert captured["config"]["creative_placeholders"] == [_placeholder(970, 250)]
+        assert captured["creative_placeholders"] == [_placeholder(970, 250)]

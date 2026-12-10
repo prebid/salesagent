@@ -15,8 +15,7 @@ via a per-file cap dict that can only shrink (same ratcheting convention as
 ``test_architecture_no_value_error_in_impl`` and ``.duplication-baseline``).
 New behavioral files with mock constructions fail immediately; existing files
 that drop below their cap force it down (no silent regression). The intent is to
-keep the harness migration's gains and steer remaining mocks toward env fluent
-helpers — e.g. ``MediaBuyUpdateEnv.set_media_buy`` / ``set_currency_limit``
+grade seller behavior through the harness’s configured dependencies
 instead of locally built mock MediaBuy / CurrencyLimit objects.
 
 Only ``test_*_behavioral.py`` files are scanned; other test files legitimately
@@ -41,7 +40,7 @@ BEHAVIORAL_MOCK_CONSTRUCTION_CAP: dict[str, int] = {
     # answers every unstubbed attribute with a truthy child, so it graded the mock.
     # 26 -> 20: the six tests of ``_validate_and_convert_format_ids`` deleted with it. No
     # production path called it; the package format selector gate refuses those references.
-    "tests/integration/test_create_media_buy_behavioral.py": 17,
+    "tests/integration/test_create_media_buy_behavioral.py": 16,
     "tests/integration/test_delivery_poll_behavioral.py": 2,
     "tests/integration/test_delivery_webhook_behavioral.py": 0,
     # 44 -> 40: TestAdapterSupportAnnotation deleted (it graded a field no model declares).
@@ -60,11 +59,6 @@ BEHAVIORAL_MOCK_CONSTRUCTION_CAP: dict[str, int] = {
     # 2 -> 1: the webhook delivery path owns its connection and the retry-loop
     # test builds a real QueuedWebhook instead of mocking a config object.
     "tests/unit/test_delivery_service_behavioral.py": 1,
-    # 103 -> 88: fifteen hand-rolled ``MagicMock()`` package rows replaced by
-    # ``stub_package_row``, which derives the attribute set from
-    # ``MediaPackage.__table__.columns`` instead of setting the two attributes each site
-    # happened to need.
-    "tests/unit/test_update_media_buy_behavioral.py": 64,
 }
 
 # unittest.mock construction callables counted as hand-rolled mocking.

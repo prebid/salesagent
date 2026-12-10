@@ -6,21 +6,18 @@ Each test exercises the actual code path to verify correct behavior.
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from src.core.schemas import (
-    AdapterGetMediaBuyDeliveryResponse,
-    AdapterPackageDelivery,
-    DeliveryTotals,
     GetProductsRequest,
-    ReportingPeriod,
 )
 from tests.factories.media_buy import request_package
 from tests.factories.principal import PrincipalFactory
 from tests.harness._mock_uow import delivery_mock_uow
+from tests.helpers.placement_reporting import delivery_report
 
 
 class TestDeliveryLoopErrorHandling:
@@ -80,12 +77,12 @@ class TestDeliveryLoopErrorHandling:
         # reads off it is typed, and a MagicMock attribute fails that validation — which
         # would fail the GOOD buy too and make this test green for the wrong reason.
         adapter = MagicMock()
-        adapter.get_media_buy_delivery.return_value = AdapterGetMediaBuyDeliveryResponse(
+        adapter.report.return_value = delivery_report(
             media_buy_id="mb_good",
-            reporting_period=ReportingPeriod(start=datetime.now(UTC) - timedelta(days=5), end=datetime.now(UTC)),
-            totals=DeliveryTotals(impressions=1000, spend=50.0),
-            by_package=[AdapterPackageDelivery(package_id="pkg1", impressions=1000, spend=50.0)],
-            currency="USD",
+            impressions=1000,
+            spend=50.0,
+            clicks=None,
+            packages=[{"package_id": "pkg1", "impressions": 1000, "spend": 50.0}],
         )
 
         mock_uow = delivery_mock_uow(target_buys)

@@ -69,10 +69,12 @@ from typing import Any
 
 import httpx
 import pytest
+from bs4 import BeautifulSoup
 
 from tests.e2e._signing_e2e import (
     a2a_data_part,
     assert_a2a_task_did_not_fail,
+    authenticated_admin_session,
     ca_verified_ssl_context,
     declaring_tenant_provisioner,
     fetch_capabilities,
@@ -232,6 +234,18 @@ async def _fire_one_delivery(client: httpx.AsyncClient, callback_url: str) -> No
         client, _a2a_send_message("create_media_buy", parameters), leg="create_media_buy", token=_BUYER_TOKEN
     )
     assert_a2a_task_did_not_fail(result, leg="create_media_buy")
+    result_payload = _adcp_payload(result)
+    assert result_payload.get("status") == "submitted" and result_payload.get("task_id"), result
+    base_url = str(client.base_url).rstrip("/")
+    with authenticated_admin_session(base_url, _TENANT_ID) as admin:
+        page = admin.get(f"{base_url}/tenant/{_TENANT_ID}/workflows", timeout=30)
+        page.raise_for_status()
+        pending = BeautifulSoup(page.content, "html.parser").select('a[title="Review and Approve"]')
+        assert len(pending) == 1, f"Expected one pending buy for the signing tenant, got {len(pending)}"
+        decision = admin.post(
+            f"{base_url}{pending[0]['href']}", data={"action": "approve"}, allow_redirects=False, timeout=30
+        )
+        assert decision.is_redirect, f"The seller approval returned {decision.status_code}: {decision.text[:400]}"
 
 
 async def _discover_product_and_pricing(client: httpx.AsyncClient) -> tuple[str, str]:

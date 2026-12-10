@@ -29,6 +29,10 @@ from adcp.types.domains.core.assets.asset_union import DisplayTagAsset as Librar
 from adcp.types.domains.core.assets.asset_union import HtmlAsset as LibraryHtmlAsset
 from adcp.types.domains.core.assets.asset_union import UrlAsset as LibraryUrlAsset
 from adcp.types.domains.core.assets.asset_union import ZipAsset as LibraryZipAsset
+from adcp.types.domains.core.macro_declaration import MacroDeclaration as LibraryMacroDeclaration
+from adcp.types.domains.core.macro_resolution_capability import (
+    MacroProcessingCapability as LibraryMacroProcessingCapability,
+)
 from pydantic import TypeAdapter, ValidationError
 
 from src.core.format_satisfaction import (
@@ -38,12 +42,7 @@ from src.core.format_satisfaction import (
     declared_slots_by_kind,
     size_mode,
 )
-from src.core.helpers.creative_helpers import (
-    _read_media_assets,
-    extract_click_url,
-    extract_impression_tracker_url,
-    url_asset_identification,
-)
+from src.core.helpers.creative_helpers import _read_media_assets, identified_url_asset
 from src.core.traffic_carrier import (
     CreativeToTraffic,
     Html5BundleRepresentation,
@@ -54,6 +53,7 @@ from src.core.traffic_carrier import (
     PairedRedirectRepresentation,
     Representation,
     TagUrlRepresentation,
+    TrafficMacroAsset,
     TrafficSize,
     TrafficSizeRange,
 )
@@ -106,11 +106,20 @@ def read_creative_to_traffic(
             the product must refuse rather than pass nothing.
     """
     data = dict(creative_data)
-    assets = _assets(data)
+    asset_prefix = "/assets"
     option_sizes, option_size_ranges = _declared_sizes(declarations, format_spec)
     sizes, size_ranges = option_sizes, option_size_ranges
+    if format_spec is not None and getattr(format_spec, "output_format_ids", None):
+        output = data.get("output_format")
+        if isinstance(output, Mapping) and (output_assets := _assets(output)):
+            # Every serving fact must come from the same generated document.
+            # The outer URL and dimensions may describe only an old preview.
+            data = {**data, "assets": dict(output_assets), "url": None}
+            asset_prefix = "/output_format/assets"
+            format_spec = None
+    assets = _assets(data)
     try:
-        representation = _representation(data, assets, kind, format_spec, declarations)
+        representation = _representation(data, assets, kind, format_spec, declarations, asset_prefix)
     except ValidationError:
         # A stored asset that does not fit its pinned schema, a member missing or a
         # markup_type outside the pinned enum, carries nothing an adapter can serve.
@@ -119,13 +128,21 @@ def read_creative_to_traffic(
         return TrafficRefusal(creative_id, TrafficRefusalReason.NO_SERVING_CONTENT)
 
     if isinstance(representation, MediaRepresentation):
-        _url, width, height, owes_dimensions, _type = _read_media_assets(data, format_spec, kind, declarations)
+        _url, width, height, owes_dimensions, _type, _duration, _container, _bitrate = _read_media_assets(
+            data, format_spec, kind, declarations
+        )
         if width and height:
             sizes, size_ranges = (TrafficSize(width=width, height=height),), ()
-        elif not sizes and owes_dimensions:
+        elif owes_dimensions and (representation.asset_type == "video" or not sizes):
             return TrafficRefusal(creative_id, TrafficRefusalReason.NO_DIMENSIONS)
 
-    impression_tracker = extract_impression_tracker_url(data, format_spec)
+    click = (
+        None
+        if isinstance(representation, PairedRedirectRepresentation)
+        else identified_url_asset(data, format_spec, "clickthrough")
+    )
+    tracker = identified_url_asset(data, format_spec, "tracker_pixel")
+    tracker_macro_asset = _selected_macro_asset(tracker, asset_prefix)
     return CreativeToTraffic(
         creative_id=creative_id,
         format_kind=kind,
@@ -134,12 +151,15 @@ def read_creative_to_traffic(
         size_ranges=size_ranges,
         option_sizes=option_sizes,
         option_size_ranges=option_size_ranges,
-        clickthrough_url=(
-            None
-            if isinstance(representation, PairedRedirectRepresentation)
-            else extract_click_url(data, format_spec, apply_macro_substitution=False)
+        clickthrough_url=str(click[1]["url"]) if click else None,
+        clickthrough_macro_asset=_selected_macro_asset(click, asset_prefix),
+        impression_tracker_urls=(str(tracker[1]["url"]),) if tracker else (),
+        impression_tracker_macro_assets=(tracker_macro_asset,) if tracker_macro_asset else (),
+        macro_resolution_capabilities=tuple(
+            LibraryMacroProcessingCapability.model_validate(capability, from_attributes=True)
+            for declaration in declarations
+            for capability in getattr(declaration, "macro_resolution_capabilities", None) or ()
         ),
-        impression_tracker_urls=(impression_tracker,) if impression_tracker else (),
     )
 
 
@@ -149,86 +169,107 @@ def _representation(
     kind: str,
     format_spec: Any | None,
     declarations: Sequence[Any],
+    asset_prefix: str,
 ) -> Representation | None:
     """The representation the buyer sent, most specific first; ``None`` when there is none."""
     if format_spec is not None and getattr(format_spec, "output_format_ids", None):
-        return _generated(data, kind, declarations)
+        return _generated(data, kind)
 
-    if isinstance(tag := _parsed_first(assets, "display_tag"), LibraryDisplayTagAsset):
-        return _display_tag(tag)
-    if isinstance(bundle := _parsed_first(assets, "zip"), LibraryZipAsset):
-        return Html5BundleRepresentation(url=str(bundle.url), backup_image_url=_backup_image_url(assets, bundle))
-    if isinstance(html := _parsed_first(assets, "html"), LibraryHtmlAsset):
-        return HtmlRepresentation(content=html.content) if html.content else None
-    if ad_request_url := _ad_request_url(data, assets, format_spec):
-        return TagUrlRepresentation(url=ad_request_url)
+    for asset_type in ("display_tag", "zip", "html"):
+        if selected := _parsed_first(assets, asset_type):
+            return _asset_representation(selected[0], selected[1], assets, asset_prefix)
+    if ad_request := identified_url_asset(data, format_spec, "ad_request"):
+        if isinstance(url_asset := _ASSET.validate_python(ad_request[1]), LibraryUrlAsset):
+            return TagUrlRepresentation(
+                url=str(url_asset.url), macro_asset=_macro_asset(ad_request[0], url_asset, asset_prefix)
+            )
     if kind in _NON_MEDIA_KINDS:
         # The kind is served as markup, a bundle or a tag, and the creative carries none of
         # them. Its root ``url`` is not a substitute: for these kinds sync wrote the creative
         # agent's preview page there.
         return None
 
-    url, _width, _height, _owes_dimensions, url_asset_type = _read_media_assets(data, format_spec, kind, declarations)
+    (
+        url,
+        _width,
+        _height,
+        _owes_dimensions,
+        url_asset_type,
+        duration_ms,
+        container_format,
+        video_bitrate_kbps,
+    ) = _read_media_assets(data, format_spec, kind, declarations)
     if not url:
         return None
-    return MediaRepresentation(asset_type=_media_asset_type(url_asset_type, kind, declarations), url=str(url))
+    return MediaRepresentation(
+        asset_type=_media_asset_type(url_asset_type, kind, declarations),
+        url=str(url),
+        duration_ms=duration_ms,
+        container_format=container_format,
+        video_bitrate_kbps=video_bitrate_kbps,
+    )
+
+
+def _asset_representation(
+    asset_id: str, asset: LibraryAssetVariant, assets: Mapping[str, Mapping[str, Any]], prefix: str
+) -> Representation | None:
+    if isinstance(asset, LibraryDisplayTagAsset):
+        return _display_tag(asset, _macro_asset(asset_id, asset.root, prefix))
+    if isinstance(asset, LibraryZipAsset):
+        return Html5BundleRepresentation(url=str(asset.url), backup_image_url=_backup_image_url(assets, asset))
+    if isinstance(asset, LibraryHtmlAsset) and asset.content:
+        return HtmlRepresentation(content=asset.content, macro_asset=_macro_asset(asset_id, asset, prefix))
+    return None
 
 
 #: Kinds whose serving content is never a plain media file.
 _NON_MEDIA_KINDS = frozenset({"display_tag", "html5"})
 
 
-def _display_tag(tag: LibraryDisplayTagAsset) -> Representation:
+def _display_tag(tag: LibraryDisplayTagAsset, macro_asset: TrafficMacroAsset | None) -> Representation:
     """One parsed ``display_tag`` asset as its delivery type's arm."""
     asset = tag.root
     if asset.delivery_type == "tag_url":
-        return TagUrlRepresentation(url=str(asset.url))
+        return TagUrlRepresentation(url=str(asset.url), macro_asset=macro_asset)
     if asset.delivery_type == "inline_markup":
-        return InlineMarkupRepresentation(markup=asset.markup, markup_type=asset.markup_type)
+        return InlineMarkupRepresentation(markup=asset.markup, markup_type=asset.markup_type, macro_asset=macro_asset)
     return PairedRedirectRepresentation(
-        ad_request_url=str(asset.ad_request_url), clickthrough_url=str(asset.clickthrough_url)
+        ad_request_url=str(asset.ad_request_url), clickthrough_url=str(asset.clickthrough_url), macro_asset=macro_asset
     )
 
 
-def _ad_request_url(
-    data: dict[str, Any], assets: Mapping[str, Mapping[str, Any]], format_spec: Any | None
-) -> str | None:
-    """A legacy ``tag_url``: a url asset the url-asset ladder identifies as an ``ad_request``.
-
-    Nothing else reads as one, not even a url asset in the display_tag kind's ``tag_url`` slot
-    that states no ``url_type``. AdCP 3.2.7 ``core/assets/url-asset.json``: "third_party_tracker
-    and display ad requests have no safe fallback. When neither ``url_type`` nor a format-side
-    role is available, receivers MUST NOT silently pick a mechanism." ``docs/creative/
-    asset-types.mdx``: "Display ad-request URLs also have no role-based fallback. Declare
-    ``url_type: "ad_request"`` explicitly." The slot's "MUST use ``url_type: ad_request``"
-    (``formats/canonical/display_tag.json``) obliges the sender, not the receiver.
-    """
-    mechanisms, _unidentified = url_asset_identification(data, format_spec)
-    for asset_id, asset in assets.items():
-        if asset.get("asset_type") != "url" or mechanisms.get(asset_id) != "ad_request":
-            continue
-        if isinstance(url_asset := _ASSET.validate_python(asset), LibraryUrlAsset):
-            return str(url_asset.url)
-    return None
+def _macro_asset(asset_id: str, asset: Any, prefix: str) -> TrafficMacroAsset | None:
+    """Retain the selected source's pointer and typed declarations, never a URL-based guess."""
+    declarations = getattr(asset, "macro_declarations", None)
+    if not declarations:
+        return None
+    escaped_id = asset_id.replace("~", "~0").replace("/", "~1")
+    return TrafficMacroAsset(
+        asset_path=f"{prefix}/{escaped_id}",
+        declarations=tuple(
+            LibraryMacroDeclaration.model_validate(declaration, from_attributes=True) for declaration in declarations
+        ),
+    )
 
 
-def _generated(data: dict[str, Any], kind: str, declarations: Sequence[Any]) -> Representation | None:
-    """A generative creative's build output, read as a synced manifest would be.
+def _selected_macro_asset(selected: tuple[str, dict[str, Any]] | None, prefix: str) -> TrafficMacroAsset | None:
+    if selected is None or not selected[1].get("macro_declarations"):
+        return None
+    return _macro_asset(selected[0], _ASSET.validate_python(selected[1]), prefix)
 
-    What ``build_creative`` produced is what is served, never a preview. Build output that
-    carries assets goes through the same ladder as a buyer's manifest. Output that is only a
-    URL (``output_format.url``, as sync stores it) names no asset type, so it is read as a file
+
+def _generated(data: dict[str, Any], kind: str) -> Representation | None:
+    """A generative creative's URL-only build output.
+
+    Asset documents are selected once by ``read_creative_to_traffic`` before any
+    representation or dimensions are read. Output that is only a URL
+    (``output_format.url``, as sync stores it) names no asset type, so it is read as a file
     only for a kind whose serving content IS a file; for any other kind a bare URL says nothing
     about how to serve it. A creative with no build output has nothing to serve yet.
     """
     output = data.get("output_format")
     if not isinstance(output, Mapping):
         return None
-    output_assets = _assets(output)
-    if output_assets:
-        return _representation(
-            {**data, "assets": dict(output_assets), "url": None}, output_assets, kind, None, declarations
-        )
     url = output.get("url")
     media_type = _required_media_type(kind)
     if not url or media_type is None:
@@ -279,7 +320,7 @@ def _backup_image_url(assets: Mapping[str, Mapping[str, Any]], bundle: LibraryZi
     return str(bundle.backup_image_url) if bundle.backup_image_url else None
 
 
-def _parsed_first(assets: Mapping[str, Mapping[str, Any]], asset_type: str) -> LibraryAssetVariant | None:
+def _parsed_first(assets: Mapping[str, Mapping[str, Any]], asset_type: str) -> tuple[str, LibraryAssetVariant] | None:
     """The first asset of *asset_type*, in asset-id order so two reads of one creative agree, parsed.
 
     Raises:
@@ -288,7 +329,7 @@ def _parsed_first(assets: Mapping[str, Mapping[str, Any]], asset_type: str) -> L
     """
     for asset_id in sorted(assets):
         if assets[asset_id].get("asset_type") == asset_type:
-            return _ASSET.validate_python(assets[asset_id])
+            return asset_id, _ASSET.validate_python(assets[asset_id])
     return None
 
 

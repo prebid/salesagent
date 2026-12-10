@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from urllib.parse import parse_qs, urlsplit
 
+from sqlalchemy import select
+
 from tests.harness.admin_client import BROWSER_PAGE_HEADERS
 from tests.helpers.admin_session import tenant_user_session
 
@@ -63,7 +65,7 @@ def persisted(session, tenant_id: str) -> tuple[str, bool, str | None]:
     from src.core.database.models import AdapterConfig, Tenant
 
     session.expire_all()
-    adapter_config = session.get(AdapterConfig, tenant_id)
+    adapter_config = session.scalars(select(AdapterConfig).filter_by(tenant_id=tenant_id)).one_or_none()
     return (
         session.get(Tenant, tenant_id).ad_server,
         adapter_config is not None,

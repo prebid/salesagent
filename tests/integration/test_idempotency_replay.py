@@ -353,7 +353,7 @@ class TestErrorsAreNeverCached:
             # ``.media_buy_id`` off it and raised AttributeError -- caught by the tool's
             # catch-all and reported as an adapter failure, so the test passed while grading
             # a defensive branch reacting to an impossible value.
-            adapter.create_media_buy.side_effect = AdCPRateLimitError(retry_after=30)
+            adapter.execute.side_effect = AdCPRateLimitError(retry_after=30)
             now = datetime.now(UTC)
             # ONE outcome, pinned. This was a try/except that accepted either a failed
             # result or a raised error as "both valid emission shapes" -- a When that cannot
@@ -428,12 +428,12 @@ class TestErrorsAreNeverCached:
             # deployment produces. ``AdCPAdapterError`` was then reached only because
             # production's success-path log line read ``.media_buy_id`` off it, raised
             # AttributeError, and the tool's catch-all relabelled that as an adapter fault.
-            adapter.create_media_buy.side_effect = AdCPRateLimitError(retry_after=30)
+            adapter.execute.side_effect = AdCPRateLimitError(retry_after=30)
             with raises_adcp(AdCPRateLimitError):
                 env.call_impl(**dict(kwargs))
 
             # Restore the happy-path adapter and retry the SAME key + same payload.
-            adapter.create_media_buy.side_effect = adapter._original_create_side_effect
+            adapter.execute.side_effect = adapter._original_create_side_effect
             second = env.call_impl(**dict(kwargs))
 
         assert isinstance(second, CreateMediaBuySuccess), f"retry must re-execute, got {second}"

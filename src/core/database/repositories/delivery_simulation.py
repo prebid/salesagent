@@ -11,12 +11,14 @@ boundary.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src.core.database.models import DeliverySimulationConfig
+from src.core.schemas.delivery import AdapterGetMediaBuyDeliveryResponse
 
 
 class DeliverySimulationConfigRepository:
@@ -46,6 +48,20 @@ class DeliverySimulationConfigRepository:
             DeliverySimulationConfig.media_buy_id == media_buy_id,
         )
         return self._session.scalars(stmt).first()
+
+    def reports_for(self, media_buy_ids: Collection[str]) -> dict[str, AdapterGetMediaBuyDeliveryResponse]:
+        """Detach available reports before the caller releases its unit of work."""
+        if not media_buy_ids:
+            return {}
+        rows = self._session.scalars(
+            select(DeliverySimulationConfig).where(
+                DeliverySimulationConfig.tenant_id == self._tenant_id,
+                DeliverySimulationConfig.media_buy_id.in_(media_buy_ids),
+            )
+        )
+        return {
+            row.media_buy_id: AdapterGetMediaBuyDeliveryResponse.model_validate(row.response_payload) for row in rows
+        }
 
     def upsert(self, media_buy_id: str, response_payload: dict[str, Any]) -> DeliverySimulationConfig:
         """Create or update the delivery config for a media buy.

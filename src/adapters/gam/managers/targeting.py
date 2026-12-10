@@ -8,13 +8,17 @@ and geo mapping operations for Google Ad Manager campaigns.
 import csv
 import json
 import logging
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from src.core.schemas import AnyTargeting
 
 from adcp.types.domains.enums.metro_system import MetroAreaSystem
 from pydantic import ValidationError
 
-from src.adapters.gam_implementation_config_schema import CustomTargeting
+from src.adapters.gam_implementation_config_schema import CustomTargeting, NamedCustomTargetingValue
 from src.core.errors.details import CapabilityRefusalDetails
 from src.core.exceptions import (
     AdCPAdapterError,
@@ -38,6 +42,76 @@ logger = logging.getLogger(__name__)
 #: any network. Google's published geo target file carries no DMA rows, so the ids are
 #: computed from the accepted Nielsen codes rather than stored.
 GAM_DMA_ID_OFFSET = 200000
+
+
+_REFUSED_POSTAL_FIELDS = ("geo_postal_areas", "geo_postal_areas_exclude")
+
+
+_REFUSED_TECHNOLOGY_CONTENT_FIELDS = {
+    "device_type_any_of": "device_form_factors",
+    "device_platform": "device_form_factors",
+    "os_any_of": "os_any_of",
+    "browser_any_of": "browser_any_of",
+    "content_cat_any_of": "content_cat_any_of",
+    "keywords_any_of": "keywords_any_of",
+}
+
+
+_REFUSED_AUDIENCE_FIELDS = ("audiences_any_of", "signals")
+
+
+REFUSED_TARGETING_FIELDS = frozenset(
+    (*_REFUSED_POSTAL_FIELDS, *_REFUSED_TECHNOLOGY_CONTENT_FIELDS, *_REFUSED_AUDIENCE_FIELDS)
+)
+
+
+_MEDIA_TYPE_ENVIRONMENTS = {"video": "VIDEO_PLAYER", "display": "BROWSER", "native": "BROWSER"}
+
+
+def media_type_environment(targeting_overlay: "AnyTargeting") -> str | None:
+    """Validate the existing media constraint and project its GAM environment."""
+    values = targeting_overlay.media_type_any_of
+    if not values:
+        return None
+    if len(values) > 1:
+        raise AdCPCapabilityNotSupportedError(
+            details=CapabilityRefusalDetails(capability="media_type_any_of", rejected_value=values)
+        )
+    media_type = values[0]
+    if media_type not in _MEDIA_TYPE_ENVIRONMENTS:
+        raise AdCPCapabilityNotSupportedError(
+            details=CapabilityRefusalDetails(
+                capability="media_type", rejected_value=media_type, accepted_values=sorted(_MEDIA_TYPE_ENVIRONMENTS)
+            )
+        )
+    return _MEDIA_TYPE_ENVIRONMENTS[media_type]
+
+
+def refuse_technology_content_targeting(targeting_overlay: "AnyTargeting") -> None:
+    """The unsupported technology/content policy shared with the GAM-like simulator."""
+    for capability, attribute in _REFUSED_TECHNOLOGY_CONTENT_FIELDS.items():
+        if getattr(targeting_overlay, capability) and (values := getattr(targeting_overlay, attribute)):
+            raise AdCPCapabilityNotSupportedError(
+                details=CapabilityRefusalDetails(capability=capability, rejected_value=values)
+            )
+
+
+def refuse_unsupported_targeting(targeting_overlay: "AnyTargeting") -> str | None:
+    """Refuse structural constraints before geo/custom work; return the media environment.
+
+    Structural refusals precede geo/custom errors even when both are invalid, so
+    planning, approval preflight and rendering apply the same pure policy.
+    """
+    for capability in _REFUSED_POSTAL_FIELDS:
+        if getattr(targeting_overlay, capability):
+            raise AdCPCapabilityNotSupportedError(details=CapabilityRefusalDetails(capability=capability))
+    refuse_technology_content_targeting(targeting_overlay)
+    audiences = [value for field in _REFUSED_AUDIENCE_FIELDS for value in (getattr(targeting_overlay, field) or [])]
+    if audiences:
+        raise AdCPCapabilityNotSupportedError(
+            details=CapabilityRefusalDetails(capability="audiences", rejected_value=audiences)
+        )
+    return media_type_environment(targeting_overlay)
 
 
 def _only(matches: list[dict[str, str]], what: str) -> dict[str, str]:
@@ -157,7 +231,7 @@ class GAMTargetingManager:
         self.axe_exclude_key: str | None = None
         self.axe_macro_key: str | None = None
         self.custom_targeting_key_ids: dict[str, str] = {}  # Maps key names → GAM key IDs
-        if targeting_config:
+        if targeting_config is not None:
             # Use pre-loaded config (eliminates adapter→DB circular dependency)
             self.axe_include_key = targeting_config.get("axe_include_key")
             self.axe_exclude_key = targeting_config.get("axe_exclude_key")
@@ -444,13 +518,23 @@ class GAMTargetingManager:
         except ValidationError as exc:
             raise AdCPValidationError(internal_detail=exc) from exc
 
-    def _custom_targeting_entry(self, custom_targeting: CustomTargeting) -> dict[str, Any]:
+    def _custom_targeting_entry(
+        self,
+        custom_targeting: CustomTargeting,
+        *,
+        resolve_value: Callable[[str, str], int | NamedCustomTargetingValue] | None = None,
+    ) -> dict[str, Any]:
         """``{"customTargeting": <GAM tree>}``, or nothing when there is no custom targeting."""
         if not custom_targeting.branches:
             return {}
-        return {"customTargeting": self._render_custom_targeting(custom_targeting)}
+        return {"customTargeting": self._render_custom_targeting(custom_targeting, resolve_value=resolve_value)}
 
-    def _render_custom_targeting(self, custom_targeting: CustomTargeting) -> dict[str, Any]:
+    def _render_custom_targeting(
+        self,
+        custom_targeting: CustomTargeting,
+        *,
+        resolve_value: Callable[[str, str], int | NamedCustomTargetingValue] | None = None,
+    ) -> dict[str, Any]:
         """The GAM tree for ``custom_targeting``: an OR set of AND sets of ``CustomCriteria``.
 
         The one place a value name becomes a GAM value ID. A name and the ID it resolves to
@@ -472,7 +556,9 @@ class GAMTargetingManager:
                                 dict.fromkeys(
                                     value
                                     if isinstance(value, int)
-                                    else self._get_or_create_custom_targeting_value(str(criterion.key_id), value)
+                                    else (resolve_value or self._get_or_create_custom_targeting_value)(
+                                        str(criterion.key_id), value
+                                    )
                                     for value in criterion.values
                                 )
                             ),
@@ -578,7 +664,11 @@ class GAMTargetingManager:
         return geo_targeting
 
     def build_targeting(
-        self, targeting_overlay, product_custom_targeting: CustomTargeting | None = None
+        self,
+        targeting_overlay,
+        product_custom_targeting: CustomTargeting | None = None,
+        *,
+        resolve_value: Callable[[str, str], int | NamedCustomTargetingValue] | None = None,
     ) -> dict[str, Any]:
         """Build GAM targeting criteria from AdCP targeting.
 
@@ -595,114 +685,25 @@ class GAMTargetingManager:
         """
         product_custom_targeting = product_custom_targeting or CustomTargeting()
         if not targeting_overlay:
-            return self._custom_targeting_entry(product_custom_targeting)
+            return self._custom_targeting_entry(product_custom_targeting, resolve_value=resolve_value)
 
+        environment_type = refuse_unsupported_targeting(targeting_overlay)
         gam_targeting: dict[str, Any] = {}
-
-        # Postal code targeting not implemented in static mapping - fail loudly.
-        # The capability NAME travels as structured detail; the buyer-facing sentence is
-        # the code's own.
-        if targeting_overlay.geo_postal_areas:
-            raise AdCPCapabilityNotSupportedError(details=CapabilityRefusalDetails(capability="geo_postal_areas"))
-        if targeting_overlay.geo_postal_areas_exclude:
-            raise AdCPCapabilityNotSupportedError(
-                details=CapabilityRefusalDetails(capability="geo_postal_areas_exclude")
-            )
 
         geo_targeting = self._translate_geo(targeting_overlay)
         if geo_targeting:
             gam_targeting["geoTargeting"] = geo_targeting
 
-        # Technology/Device targeting - NOT SUPPORTED, MUST FAIL LOUDLY. Named by the
-        # field the buyer actually sent: the seller extension, or the spec's device_platform.
-        if targeting_overlay.device_form_factors:
-            raise AdCPCapabilityNotSupportedError(
-                details=CapabilityRefusalDetails(
-                    capability="device_type_any_of" if targeting_overlay.device_type_any_of else "device_platform",
-                    rejected_value=targeting_overlay.device_form_factors,
-                )
-            )
-
-        if targeting_overlay.os_any_of:
-            raise AdCPCapabilityNotSupportedError(
-                details=CapabilityRefusalDetails(capability="os_any_of", rejected_value=targeting_overlay.os_any_of)
-            )
-
-        if targeting_overlay.browser_any_of:
-            raise AdCPCapabilityNotSupportedError(
-                details=CapabilityRefusalDetails(
-                    capability="browser_any_of", rejected_value=targeting_overlay.browser_any_of
-                )
-            )
-
-        # Content targeting - NOT SUPPORTED, MUST FAIL LOUDLY
-        if targeting_overlay.content_cat_any_of:
-            raise AdCPCapabilityNotSupportedError(
-                details=CapabilityRefusalDetails(
-                    capability="content_cat_any_of", rejected_value=targeting_overlay.content_cat_any_of
-                )
-            )
-
-        if targeting_overlay.keywords_any_of:
-            raise AdCPCapabilityNotSupportedError(
-                details=CapabilityRefusalDetails(
-                    capability="keywords_any_of", rejected_value=targeting_overlay.keywords_any_of
-                )
-            )
-
         gam_targeting.update(
-            self._custom_targeting_entry(self._buyer_custom_targeting(targeting_overlay) & product_custom_targeting)
+            self._custom_targeting_entry(
+                self._buyer_custom_targeting(targeting_overlay) & product_custom_targeting, resolve_value=resolve_value
+            )
         )
 
-        # Audience segment targeting
-        # Map AdCP audiences_any_of and signals to GAM audience segment IDs
-        if targeting_overlay.audiences_any_of or targeting_overlay.signals:
-            # Note: This requires GAM audience segment ID mapping configured per tenant
-            # For now, we fail loudly to indicate it's not fully implemented
-            audience_list = []
-            if targeting_overlay.audiences_any_of:
-                audience_list.extend(targeting_overlay.audiences_any_of)
-            if targeting_overlay.signals:
-                audience_list.extend(targeting_overlay.signals)
-
-            raise AdCPCapabilityNotSupportedError(
-                details=CapabilityRefusalDetails(capability="audiences", rejected_value=audience_list)
-            )
-
-        # Media type targeting - map to GAM environmentType
-        # This should be set on line items, not in targeting dict
-        # We'll store it for the line item creation logic to use
-        if targeting_overlay.media_type_any_of:
-            # Validate only one media type (GAM line items have single environmentType)
-            if len(targeting_overlay.media_type_any_of) > 1:
-                raise AdCPCapabilityNotSupportedError(
-                    details=CapabilityRefusalDetails(
-                        capability="media_type_any_of", rejected_value=targeting_overlay.media_type_any_of
-                    )
-                )
-
-            media_type = targeting_overlay.media_type_any_of[0]
-            # Map AdCP media types to GAM environmentType
-            media_type_map = {
-                "video": "VIDEO_PLAYER",
-                "display": "BROWSER",
-                "native": "BROWSER",
-                # audio and dooh not directly supported by GAM
-            }
-
-            if media_type in media_type_map:
-                # Store for line item creation - will be picked up by orders manager
-                environment_type = media_type_map[media_type]
-                gam_targeting["_media_type_environment"] = environment_type
-                logger.info(f"Media type '{media_type}' mapped to GAM environmentType: {environment_type}")
-            else:
-                raise AdCPCapabilityNotSupportedError(
-                    details=CapabilityRefusalDetails(
-                        capability="media_type",
-                        rejected_value=media_type,
-                        accepted_values=sorted(media_type_map),
-                    )
-                )
+        if environment_type is not None:
+            # The orders manager writes environmentType on the line item.
+            gam_targeting["_media_type_environment"] = environment_type
+            logger.info(f"Media type mapped to GAM environmentType: {environment_type}")
 
         logger.info(f"Applying GAM targeting: {list(gam_targeting.keys())}")
         return gam_targeting

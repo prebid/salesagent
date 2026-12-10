@@ -20,8 +20,7 @@ service                       list accessor        membership accessor    match 
 ============================  ===================  =====================  ==========
 background_sync_service       get_active_syncs     is_sync_running        exact
 order_approval_service        get_active_approvals is_approval_running    exact
-background_approval_service   get_active_          is_approval_task_      substring
-                              approval_tasks       running
+composite registry            list_active          contains_substring     substring
 ============================  ===================  =====================  ==========
 
 The dual-dict sites (``delivery_simulator``, ``gam/reporting``) carry a
@@ -46,7 +45,7 @@ from dataclasses import dataclass
 import pytest
 
 from src.core.thread_registry import ThreadRegistry
-from src.services import background_approval_service, background_sync_service, order_approval_service
+from src.services import background_sync_service, order_approval_service
 
 from ._thread_registry_helpers import dead_thread, live_thread, release
 
@@ -57,7 +56,7 @@ class ReaperCase:
 
     ``key_for`` maps a logical id to the registry key the service stores. For
     exact-match services it is the identity; for the substring-match
-    background_approval service the production key is
+    registry case the key is
     ``approval_{order_id}_{workflow_step_id}`` while the membership accessor
     is queried with just ``order_id``.
     """
@@ -70,6 +69,8 @@ class ReaperCase:
     query_for: Callable[[str], str]
     substring: bool
 
+
+_composite_registry = ThreadRegistry()
 
 CASES: list[ReaperCase] = [
     ReaperCase(
@@ -91,10 +92,10 @@ CASES: list[ReaperCase] = [
         substring=False,
     ),
     ReaperCase(
-        id="background_approval_service",
-        registry=background_approval_service._active_approval_tasks,
-        list_active=background_approval_service.get_active_approval_tasks,
-        is_running=background_approval_service.is_approval_task_running,
+        id="composite_registry",
+        registry=_composite_registry,
+        list_active=_composite_registry.list_active,
+        is_running=_composite_registry.contains_substring,
         # Production thread_id is approval_{order_id}_{workflow_step_id};
         # the accessor matches on the order_id substring.
         key_for=lambda order_id: f"approval_{order_id}_step1",
@@ -229,7 +230,7 @@ def test_reaper_handles_mixed_state(case: ReaperCase) -> None:
 
 # ---------------------------------------------------------------------------
 # Scenario 7 (substring services only): the substring-match membership
-# accessor still works after reaping. background_approval_service stores
+# accessor still works after reaping. the composite registry stores
 # ``approval_{order_id}_{workflow_step_id}`` and queries by the order_id
 # substring (``any(order_id in tid for tid in reg)`` semantics).
 # ---------------------------------------------------------------------------

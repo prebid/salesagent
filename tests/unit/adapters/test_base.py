@@ -5,8 +5,7 @@ import pytest
 from pydantic import ValidationError
 
 from src.adapters.base import AdapterCreateRequest
-from src.adapters.mock_ad_server import MockAdServer
-from src.core.schemas import CreateMediaBuyRequest, FormatId, MediaPackage, PackageRequest, Principal
+from src.core.schemas import CreateMediaBuyRequest, FormatId, PackageRequest
 
 pytestmark = pytest.mark.unit
 
@@ -17,82 +16,6 @@ DEFAULT_AGENT_URL = "https://creative.adcontextprotocol.org"
 def make_format_id(format_id: str) -> FormatId:
     """Helper to create FormatId objects with default agent URL."""
     return FormatId(agent_url=DEFAULT_AGENT_URL, id=format_id)
-
-
-@pytest.fixture
-def sample_packages():
-    """A fixture to create a sample list of media packages for use in tests."""
-    return [
-        MediaPackage(
-            package_id="pkg_1",
-            name="Guaranteed Banner",
-            delivery_type="guaranteed",
-            cpm=15.0,
-            impressions=333333,  # 5000 budget / 15 CPM * 1000
-            budget=5000.0,  # Budget as float in MediaPackage (internal adapter format)
-            format_ids=[
-                make_format_id("display_300x250"),
-                make_format_id("display_728x90"),
-            ],
-        )
-    ]
-
-
-def test_mock_ad_server_create_media_buy(sample_packages, mocker):
-    """
-    Tests that the MockAdServer correctly creates a media buy
-    when a create_media_buy request is received.
-    """
-    # Arrange
-    principal = Principal(
-        principal_id="test_principal",
-        name="Test Principal",
-        platform_mappings={"mock": {"advertiser_id": "test_advertiser"}},
-    )
-
-    # No tenant patch: the adapter is given its tenant_id, and the ambient tenant
-    # ContextVar an adapter used to read is deleted.
-    adapter = MockAdServer({}, principal, tenant_id="test_tenant", order_name_template=None, tenant_ai_config=None)
-    start_time = datetime.now(UTC)
-    end_time = start_time + timedelta(days=30)
-
-    # The carrier, built as the tool builds it from a one-package 5000 request.
-    request = AdapterCreateRequest.from_buyer_request(
-        CreateMediaBuyRequest(
-            account={"account_id": "acct_test"},
-            brand={"domain": "sports.example.com"},  # Required per AdCP spec
-            idempotency_key="unit-test-key-mockbase-0001",
-            packages=[
-                PackageRequest(
-                    product_id="pkg_1",
-                    budget=5000.0,
-                    pricing_option_id="test_pricing",
-                    format_ids=[
-                        make_format_id("display_300x250"),
-                        make_format_id("display_728x90"),
-                    ],
-                )
-            ],
-            start_time=start_time,
-            end_time=end_time,
-            po_number="PO-12345",
-        )
-    )
-
-    # Act
-    response = adapter.create_media_buy(
-        request=request, packages=sample_packages, start_time=start_time, end_time=end_time, product_inputs={}
-    )
-
-    # Assert
-    assert response.media_buy_id == "buy_PO-12345"
-
-    # Check the internal state of the mock server
-    internal_buy = adapter._media_buys.get("buy_PO-12345")
-    assert internal_buy is not None
-    assert internal_buy["total_budget"] == 5000
-    assert len(internal_buy["packages"]) == 1
-    assert internal_buy["packages"][0].package_id == "pkg_1"
 
 
 class TestAdapterCreateRequestCarriesOnlyWhatAdaptersRead:
@@ -132,8 +55,7 @@ class TestAdapterCreateRequestCarriesOnlyWhatAdaptersRead:
         assert carrier.total_budget == Decimal("4500.0")
         assert carrier.po_number == "PO-999"
         assert carrier.brand.domain == "sports.example.com"
-        # A request from a buyer has not been through the approval queue.
-        assert carrier.already_approved is False
+        assert set(type(carrier).model_fields) == {"brand", "po_number", "total_budget"}
 
     def test_both_sources_project_to_the_same_carrier(self):
         """A buyer's request and the ROW that persisted it produce the same carrier.
@@ -144,10 +66,6 @@ class TestAdapterCreateRequestCarriesOnlyWhatAdaptersRead:
         ``MediaBuyRepository.create_from_request`` writes it, which is why the dump is
         taken here rather than typed out.
 
-        The assertion walks ``_buyer_supplied_fields()`` instead of naming fields,
-        because a typed list is what failed: the replay used to hand-build its carrier
-        and omitted ``push_notification_config``, so GAM's background order-approval
-        webhook had no target and a buy approved off the queue never told the buyer.
         """
         req = CreateMediaBuyRequest(
             account={"account_id": "acct_test"},
@@ -181,9 +99,7 @@ class TestAdapterCreateRequestCarriesOnlyWhatAdaptersRead:
             assert getattr(from_row, name) == getattr(from_request, name), name
 
         assert from_row.total_budget == from_request.total_budget == Decimal("2500.0")
-        # The one field the two sources are MEANT to disagree on.
-        assert from_request.already_approved is False
-        assert from_row.already_approved is True
+        assert from_request == from_row
 
     def test_a_field_no_adapter_reads_is_refused_at_construction(self):
         """``extra="forbid"``: the replay cannot smuggle a request-only field through.

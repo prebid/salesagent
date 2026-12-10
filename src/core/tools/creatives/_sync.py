@@ -344,8 +344,7 @@ def sync_creatives(
                         update_result, needs_approval = _update_existing_creative(
                             creative=creative,
                             existing_creative=existing_creative,
-                            creative_repo=creative_repo,
-                            media_buys=uow.media_buys,
+                            uow=uow,
                             format_value=format_value,
                             tenant=tenant,
                             webhook_url=webhook_url,

@@ -7,15 +7,11 @@ These tests verify the AdCP 2.5 creative management changes:
 4. update_media_buy with creative_assignments (weight updates)
 """
 
-from unittest.mock import MagicMock, patch
-
 import pytest
 from pydantic import ValidationError
 
 from src.core.schemas import Creative, FormatId, SyncCreativesRequest
 from tests.factories.creative_asset import build_assets, image_spec, make_creative_asset_request
-from tests.factories.principal import PrincipalFactory
-from tests.helpers.creative_test_helpers import creative_payload, sync_creatives_request
 
 
 class TestSyncCreativesCreativeIdsFilter:
@@ -41,51 +37,6 @@ class TestSyncCreativesCreativeIdsFilter:
 
         assert request.creative_ids == ["creative_1"]
         assert request.creatives[0].creative_id == "creative_1"
-
-    @patch("src.core.tools.creatives._sync.CreativeUoW")
-    def test_sync_creatives_filters_by_creative_ids(self, mock_uow_cls):
-        """Test _sync_creatives_impl filters creatives by creative_ids."""
-        from src.core.tools.creatives._sync import _sync_creatives_impl
-
-        identity = PrincipalFactory.make_identity(
-            principal_id="principal_1",
-            tenant_id="tenant_1",
-            tenant={"tenant_id": "tenant_1", "adapter_type": "mock"},
-        )
-        # Mock UoW with creative repo
-        mock_uow = MagicMock()
-        mock_creative_repo = MagicMock()
-        mock_creative_repo.get_provenance_policies.return_value = []
-        mock_creative_repo.get_by_id.return_value = None  # No existing creatives
-        mock_uow.creatives = mock_creative_repo
-        mock_uow_cls.return_value.__enter__.return_value = mock_uow
-        mock_uow_cls.return_value.__exit__.return_value = None
-
-        # Create multiple creatives
-        # ``assets`` is spec-REQUIRED (core/creative-asset.json); these items omitted it and
-        # only cleared validation because they went straight into _impl. The subject here is
-        # the creative_ids filter, so the items are completed rather than the filter graded
-        # against a payload the request boundary refuses.
-        creatives = [
-            creative_payload(
-                creative_id=f"creative_{n}",
-                name=f"Creative {n}",
-                format_id={"agent_url": "https://creative.adcontextprotocol.org", "id": "display"},
-            )
-            for n in (1, 2, 3)
-        ]
-
-        # Sync with creative_ids filter - should only process creative_1 and creative_3
-        response = _sync_creatives_impl(
-            req=sync_creatives_request(creatives=creatives, creative_ids=["creative_1", "creative_3"], dry_run=True),
-            identity=identity,
-        )
-
-        # Should only have 2 creatives in response (filtered)
-        assert len(response.creatives) == 2
-        synced_ids = {r.creative_id for r in response.creatives}
-        assert synced_ids == {"creative_1", "creative_3"}
-        assert "creative_2" not in synced_ids
 
 
 class TestListCreativesPluralFilters:
@@ -134,13 +85,12 @@ class TestUpdateMediaBuyCreativeAssignments:
         columns = {c.name for c in CreativeAssignment.__table__.columns}
         assert "weight" in columns, "CreativeAssignment should have weight column"
 
-    def test_creative_assignment_weight_default(self):
-        """Verify CreativeAssignment weight defaults to 100."""
+    def test_creative_assignment_weight_can_be_omitted(self):
+        """An omitted SDK weight remains unspecified in the stored assignment."""
         from src.core.database.models import CreativeAssignment
 
-        # Check default value
         weight_column = CreativeAssignment.__table__.columns["weight"]
-        assert weight_column.default.arg == 100, "Default weight should be 100"
+        assert weight_column.nullable and weight_column.default is None
 
     def test_creative_assignment_model_has_placement_ids(self):
         """Verify CreativeAssignment database model has placement_ids column (adcp#208)."""

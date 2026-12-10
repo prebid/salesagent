@@ -1091,14 +1091,14 @@ class AdminAccountEnv:
         (``AdapterConfig.config_json["test_behavior"]``, ``mock_ad_server._read_test_behavior``),
         so both admin transports reach the same failure.
         """
-        from tests.factories import AdapterConfigFactory
+        from src.core.database.repositories.connection import ConnectionRepository
 
         with self._approval_seeding() as session:
-            tenant = session.get(Tenant, tenant_id)
-            assert tenant is not None, f"no tenant {tenant_id!r}"
-            AdapterConfigFactory(
-                tenant=tenant, adapter_type="mock", config_json={"test_behavior": {"fail_on_create": True}}
-            )
+            connections = ConnectionRepository(session, tenant_id)
+            (connection_id,) = connections.configured_adapters()
+            row = connections.get_row(connection_id)
+            config = row.config_json or {}
+            row.config_json = {**config, "test_behavior": {**config.get("test_behavior", {}), "fail_on_create": True}}
 
     def approve_workflow_step(self, pending: PendingApproval) -> AdminResponse:
         """Approve the buy's approval step as the workflow review page's script does with fetch()."""

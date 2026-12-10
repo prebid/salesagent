@@ -21,8 +21,6 @@ def test_is_gam_tenant_via_ad_server():
         subdomain="test",
         ad_server="google_ad_manager",
     )
-    # No adapter_config set
-    tenant.adapter_config = None
 
     assert tenant.is_gam_tenant is True
 
@@ -35,7 +33,6 @@ def test_is_not_gam_tenant_mock_adapter():
         subdomain="test",
         ad_server="mock",
     )
-    tenant.adapter_config = None
 
     assert tenant.is_gam_tenant is False
 
@@ -48,7 +45,6 @@ def test_is_not_gam_tenant_kevel_adapter():
         subdomain="test",
         ad_server="kevel",
     )
-    tenant.adapter_config = None
 
     assert tenant.is_gam_tenant is False
 
@@ -61,7 +57,6 @@ def test_is_not_gam_tenant_no_adapter_configured():
         subdomain="test",
         ad_server=None,
     )
-    tenant.adapter_config = None
 
     assert tenant.is_gam_tenant is False
 
@@ -74,7 +69,6 @@ def test_is_not_gam_tenant_empty_ad_server():
         subdomain="test",
         ad_server="",
     )
-    tenant.adapter_config = None
 
     assert tenant.is_gam_tenant is False
 

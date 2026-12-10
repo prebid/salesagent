@@ -22,10 +22,10 @@
 #
 # The scheduled dates are fixed and lie in the future until 2035.
 #
-# The seller asks the network for its zone before it creates anything in GAM. When GAM refuses
-# that lookup, the buyer reads the code the seller's GAM fault classification assigns, from the
-# pinned enums/error-code.json (CONFIGURATION_ERROR: the seller's deployment is misconfigured,
-# terminal; RATE_LIMITED: transient), and GAM holds no order or line item for the buy.
+# The seller resolves its network facts at onboarding. A booking with a missing
+# persisted zone/currency refuses CONFIGURATION_ERROR before writes. Network/user
+# discovery errors are graded at their admin endpoint (BR-ADMIN-OPERATOR-REFUSALS
+# T-ADMIN-REFUSAL-044), including the original quota refusal.
 #
 # Transports: a2a, mcp and rest. On e2e the tenant
 # sells on the GAM network the environment configures, and each GAM Then reads it back
@@ -107,17 +107,19 @@ Feature: A Google Ad Manager seller books the buyer's flight in the network's ti
       | daily goal after start   | 4      | non-guaranteed | cpm_usd_auction           | cpm       |         | 1.00  | {"primary_goal_type": "DAILY"} | 560    | 4.00 | immediately            | PRICE_PRIORITY | 12       | CPM      | 4000000   | DAILY    | 12727 |
 
   @T-UC-002-local-gam-flight-zone-refused @extension
-  Scenario Outline: A network that refuses to name its time zone gets no order, and the buyer reads the classified fault
+  Scenario Outline: A missing persisted network fact refuses booking before vendor writes - <setting>
     Given a valid create_media_buy request
     And the start_time is 2035-01-15T15:00:00Z
     And the end_time is 2035-01-31T23:59:59Z
     And the account exists and is active
-    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", on a network that refuses to name its time zone with "<fault>"
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    And the seller has no persisted GAM "<setting>" setting
     When the Buyer Agent sends the create_media_buy request
-    Then the response contains error code <code>
+    Then the response contains error code CONFIGURATION_ERROR
+    And the response error field is <setting>
     And Google Ad Manager received no order and no line item
 
     Examples:
-      | fault                                           | code                |
-      | AuthenticationError.NETWORK_API_ACCESS_DISABLED | CONFIGURATION_ERROR |
-      | QuotaError.EXCEEDED_QUOTA                       | RATE_LIMITED        |
+      | setting               |
+      | network_time_zone     |
+      | network_currency_code |

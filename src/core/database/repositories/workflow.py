@@ -16,10 +16,10 @@ handles commit/rollback at the boundary.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from typing import cast as type_cast
 
 from pydantic import BaseModel
@@ -29,10 +29,13 @@ from sqlalchemy.orm import Session, selectinload
 
 from src.core.database.jsonb_append import jsonb_list_append
 from src.core.database.models import Context as DBContext
-from src.core.database.models import ObjectWorkflowMapping, Principal, WorkflowStep
+from src.core.database.models import MediaBuy, ObjectWorkflowMapping, Principal, WorkflowStep
 from src.core.database.repositories.base import Repository
 from src.core.errors.details import EntityRefDetails
 from src.core.operator_errors import WorkflowStepNotFound
+
+if TYPE_CHECKING:
+    from src.core.adapter_types import Placement
 
 
 def workflow_result_data(response_obj: BaseModel, request_obj: BaseModel | None = None) -> dict[str, Any]:
@@ -55,6 +58,18 @@ def update_activity(session: Session, context_id: str) -> None:
         context.last_activity_at = datetime.now(UTC)
 
 
+def load_workflow_step(session: Session, step_id: str, *, tenant_id: str | None = None) -> WorkflowStep | None:
+    """Load the context and business mappings used to publish the committed result."""
+    stmt = (
+        select(WorkflowStep)
+        .filter_by(step_id=step_id)
+        .options(selectinload(WorkflowStep.object_mappings), selectinload(WorkflowStep.context))
+    )
+    if tenant_id:
+        stmt = stmt.join(DBContext).where(DBContext.tenant_id == tenant_id)
+    return session.scalars(stmt).first()
+
+
 def update_workflow_step(
     session: Session,
     step_id: str,
@@ -68,14 +83,7 @@ def update_workflow_step(
     """Update and load the values the manager's post-commit notifier consumes."""
     if isinstance(response_data, BaseModel):
         response_data = response_data.model_dump(mode="json")
-    stmt = (
-        select(WorkflowStep)
-        .filter_by(step_id=step_id)
-        .options(selectinload(WorkflowStep.object_mappings), selectinload(WorkflowStep.context))
-    )
-    if tenant_id:
-        stmt = stmt.join(DBContext).where(DBContext.tenant_id == tenant_id)
-    step = session.scalars(stmt).first()
+    step = load_workflow_step(session, step_id, tenant_id=tenant_id)
     if step is None:
         return None
     if status:
@@ -592,6 +600,39 @@ class WorkflowRepository(Repository):
     # ObjectWorkflowMapping reads
     # ------------------------------------------------------------------
 
+    def record_unreleased_placements(self, step_id: str, outstanding: Sequence[Placement]) -> None:
+        """Keep all uncertain vendor IDs, including conflicting orders for the same connection."""
+        step = self.get_by_step_id_or_raise(step_id)
+        step.transaction_details = {
+            **(step.transaction_details or {}),
+            "unreleased_placements": [placement.model_dump(mode="json") for placement in outstanding],
+        }
+
+    def get_booking_approval(
+        self, media_buy_id: str, principal_id: str, *, account_id: str | None = None
+    ) -> WorkflowStep | None:
+        """The create approval mapped to this buy, independent of later updates and activation tasks."""
+        statement = (
+            select(WorkflowStep)
+            .join(DBContext, WorkflowStep.context_id == DBContext.context_id)
+            .join(ObjectWorkflowMapping, ObjectWorkflowMapping.step_id == WorkflowStep.step_id)
+            .where(
+                DBContext.tenant_id == self._tenant_id,
+                DBContext.principal_id == principal_id,
+                WorkflowStep.tool_name == "create_media_buy",
+                ObjectWorkflowMapping.object_type == "media_buy",
+                ObjectWorkflowMapping.object_id == media_buy_id,
+                ObjectWorkflowMapping.action == "create",
+            )
+        )
+        if account_id is not None:
+            statement = statement.join(MediaBuy, MediaBuy.media_buy_id == ObjectWorkflowMapping.object_id).where(
+                MediaBuy.tenant_id == self._tenant_id,
+                MediaBuy.principal_id == principal_id,
+                MediaBuy.account_id == account_id,
+            )
+        return self._session.scalars(statement).unique().one_or_none()
+
     def get_latest_mapping_for_object(self, object_type: str, object_id: str) -> ObjectWorkflowMapping | None:
         """Get the most recent workflow mapping for a specific object within the tenant."""
         return self._session.scalars(
@@ -814,6 +855,7 @@ class WorkflowRepository(Repository):
         error_message: str | None = None,
         add_comment: dict[str, str] | None = None,
         request_obj: BaseModel | None = None,
+        transaction_details: dict[str, Any] | None = None,
     ) -> None:
         """Store an initial result on the caller's transaction, without emitting a webhook.
 
@@ -829,6 +871,7 @@ class WorkflowRepository(Repository):
             error_message=error_message,
             add_comment=add_comment,
             tenant_id=self._tenant_id,
+            transaction_details=transaction_details,
         )
 
     def update_status(

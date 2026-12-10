@@ -5,16 +5,6 @@ never registers a step, mirroring ``_account_resolution.py``. Home for the
 principal-switch shared by every "authenticated as principal" Given/When across
 use cases (UC-018 isolation; UC-003 error + update).
 
-**Live coverage.** Only UC-018 (``test_uc018_list_creatives``) exercises this
-helper at runtime today. The UC-003 callers (``uc003_update_media_buy`` and
-``uc003_ext_error_scenarios``) are currently **dormant**: neither step module is
-registered in ``tests/bdd/conftest.py`` ``pytest_plugins`` and UC-003 is not wired
-into the BDD harness, so every UC-003 update scenario auto-xfails (verified: 0
-passed / 1404 xfailed). Those sites are converted to this shared helper anyway so
-they are correct-by-construction when UC-003 is later activated — but the DRY edit
-there is uncovered until then. Wiring UC-003 into the harness (registering the step
-modules + mapping ``MediaBuyUpdateEnv`` in ``_detect_uc`` / ``_harness_env``) remains
-a follow-up.
 """
 
 from __future__ import annotations

@@ -109,11 +109,8 @@ INTEGRATION_SESSION_ADD_ALLOWLIST = {
     ("tests/integration/conftest.py", "sample_principal"),
     ("tests/integration/conftest.py", "sample_products"),
     # tests/integration/test_adapter_factory.py
-    ("tests/integration/test_adapter_factory.py", "setup_adapters"),
     # tests/integration/test_gam_adapter_auth.py — no AdapterConfigFactory exists yet
     # FIXME(#2133): migrate to factory when AdapterConfigFactory is created
-    ("tests/integration/test_gam_adapter_auth.py", "oauth_tenant"),
-    ("tests/integration/test_gam_adapter_auth.py", "sa_tenant"),
     # tests/integration/test_adapter_config_repository.py — same: no AdapterConfigFactory
     # FIXME(#2133): migrate to factory when AdapterConfigFactory is created
     ("tests/integration/test_adapter_config_repository.py", "_tenants"),
@@ -265,8 +262,6 @@ INTEGRATION_SESSION_ADD_ALLOWLIST = {
     ("tests/integration/test_media_buy_v3.py", "mb_creatives"),
     ("tests/integration/test_media_buy_v3.py", "test_unsupported_currency_rejected"),
     ("tests/integration/test_media_buy_v3.py", "test_ownership_mismatch_rejected"),
-    # tests/integration/test_mock_ai_per_creative.py
-    ("tests/integration/test_mock_ai_per_creative.py", "mock_adapter"),
     # tests/integration/test_pricing_models_integration.py
     ("tests/integration/test_pricing_models_integration.py", "setup_tenant_with_pricing_products"),
     # tests/integration/test_product_delete_with_pricing.py
@@ -339,9 +334,6 @@ INTEGRATION_SESSION_ADD_ALLOWLIST = {
     # tests/integration/test_tenant_utils.py
     ("tests/integration/test_tenant_utils.py", "test_serialize_tenant_json_fields_are_deserialized"),
     ("tests/integration/test_tenant_utils.py", "test_serialize_tenant_nullable_fields_have_defaults"),
-    # tests/integration/test_update_media_buy_persistence.py
-    ("tests/integration/test_update_media_buy_persistence.py", "test_tenant_setup"),
-    ("tests/integration/test_update_media_buy_persistence.py", "test_update_media_buy_with_database_persisted_buy"),
     # tests/integration/test_workflow_lifecycle.py
     ("tests/integration/test_workflow_lifecycle.py", "setup"),
     # tests/integration/conftest.py
@@ -403,7 +395,6 @@ INTEGRATION_SESSION_ADD_ALLOWLIST = {
     ("tests/integration/test_creative_formats_aggregation.py", "test_broadstreet_formats_merged_with_agent_formats"),
     ("tests/integration/test_creative_formats_aggregation.py", "test_broadstreet_formats_are_non_standard"),
     # tests/integration/test_creative_formats_validation_a.py
-    ("tests/integration/test_creative_formats_validation_a.py", "test_broadstreet_formats_merged_into_response"),
     ("tests/integration/test_creative_formats_validation_a.py", "test_broadstreet_formats_have_correct_structure"),
     ("tests/integration/test_creative_formats_validation_a.py", "test_non_broadstreet_adapter_no_extra_formats"),
     # tests/integration/test_dynamic_products.py
@@ -657,7 +648,6 @@ GET_DB_SESSION_IN_TESTS_ALLOWLIST: set[tuple[str, str]] = {
     ("tests/integration/test_adapter_config_repository.py", "test_has_gam_credentials_oauth"),
     ("tests/integration/test_adapter_config_repository.py", "test_has_gam_credentials_service_account"),
     ("tests/integration/test_adapter_config_repository.py", "test_update_custom_targeting_keys_raises_when_missing"),
-    ("tests/integration/test_adapter_factory.py", "setup_adapters"),
     ("tests/integration/test_admin_ui_data_validation.py", "_bind_factories_for_sizes"),
     ("tests/integration/test_admin_ui_data_validation.py", "test_dashboard_media_buy_count_accurate"),
     ("tests/integration/test_admin_ui_data_validation.py", "test_inventory_browser_no_duplicate_ad_units"),
@@ -692,7 +682,6 @@ GET_DB_SESSION_IN_TESTS_ALLOWLIST: set[tuple[str, str]] = {
     ("tests/integration/test_creative_formats_aggregation.py", "test_broadstreet_formats_are_non_standard"),
     ("tests/integration/test_creative_formats_aggregation.py", "test_broadstreet_formats_merged_with_agent_formats"),
     ("tests/integration/test_creative_formats_validation_a.py", "test_broadstreet_formats_have_correct_structure"),
-    ("tests/integration/test_creative_formats_validation_a.py", "test_broadstreet_formats_merged_into_response"),
     ("tests/integration/test_creative_formats_validation_a.py", "test_non_broadstreet_adapter_no_extra_formats"),
     ("tests/integration/test_creative_lifecycle_mcp.py", "setup_test_data"),
     ("tests/integration/test_creative_lifecycle_mcp.py", "test_create_media_buy_with_creative_ids"),
@@ -817,17 +806,9 @@ GET_DB_SESSION_IN_TESTS_ALLOWLIST: set[tuple[str, str]] = {
     ("tests/integration/test_dynamic_products.py", "test_tenant_filter_scoping"),
     ("tests/integration/test_dynamic_products_integration.py", "test_archives_expired_variant"),
     ("tests/integration/test_dynamic_products_integration.py", "test_templates_with_signals_creates_variants"),
-    ("tests/integration/test_execute_approved_platform_ids.py", "test_empty_platform_line_item_ids_dict"),
-    (
-        "tests/integration/test_execute_approved_platform_ids.py",
-        "test_manual_approval_enriches_concept_and_is_filterable",
-    ),
-    ("tests/integration/test_execute_approved_platform_ids.py", "test_multiple_packages_all_persisted"),
     # Re-keyed, not added: same pre-existing violation under the test's current name.
     # This allowlist is keyed on the test NAME, so a rename has to re-point the entry in
     # the same change or the stale-entry check fires.
-    ("tests/integration/test_execute_approved_platform_ids.py", "test_omitted_platform_line_item_ids"),
-    ("tests/integration/test_execute_approved_platform_ids.py", "test_platform_line_item_ids_persisted_after_approval"),
     ("tests/integration/test_format_conversion_approval.py", "create_media_package"),
     ("tests/integration/test_format_conversion_approval.py", "test_currency_limit"),
     ("tests/integration/test_format_conversion_approval.py", "test_empty_formats_list_fails"),
@@ -843,11 +824,6 @@ GET_DB_SESSION_IN_TESTS_ALLOWLIST: set[tuple[str, str]] = {
     ("tests/integration/test_format_conversion_approval.py", "test_tenant"),
     ("tests/integration/test_format_conversion_approval.py", "test_valid_format_id_dict_conversion"),
     ("tests/integration/test_format_conversion_approval.py", "test_valid_format_reference_dict_conversion"),
-    ("tests/integration/test_gam_adapter_auth.py", "oauth_tenant"),
-    ("tests/integration/test_gam_adapter_auth.py", "sa_tenant"),
-    ("tests/integration/test_gam_adapter_auth.py", "test_oauth_config_includes_refresh_token"),
-    ("tests/integration/test_gam_adapter_auth.py", "test_sa_config_includes_service_account_json"),
-    ("tests/integration/test_gam_adapter_auth.py", "test_sa_tenant_config_dict_has_correct_keys"),
     ("tests/integration/test_gam_automation_focused.py", "test_product_automation_config_parsing"),
     ("tests/integration/test_gam_automation_focused.py", "test_tenant_data"),
     ("tests/integration/test_gam_pricing_models_integration.py", "setup_gam_tenant_with_all_pricing_models"),
@@ -990,7 +966,6 @@ GET_DB_SESSION_IN_TESTS_ALLOWLIST: set[tuple[str, str]] = {
     ("tests/integration/test_media_buy_v3.py", "test_unsupported_currency_rejected"),
     ("tests/integration/test_minimum_spend_validation.py", "setup_test_data"),
     ("tests/integration/test_minimum_spend_validation.py", "test_no_minimum_when_not_set"),
-    ("tests/integration/test_mock_ai_per_creative.py", "mock_adapter"),
     ("tests/integration/test_pricing_helpers.py", "test_auto_generated_product_id"),
     ("tests/integration/test_pricing_helpers.py", "test_create_auction_product"),
     ("tests/integration/test_pricing_helpers.py", "test_create_flat_rate_product"),
@@ -1106,8 +1081,6 @@ GET_DB_SESSION_IN_TESTS_ALLOWLIST: set[tuple[str, str]] = {
     ("tests/integration/test_tenant_settings_comprehensive.py", "test_database_queries"),
     ("tests/integration/test_tenant_utils.py", "test_serialize_tenant_json_fields_are_deserialized"),
     ("tests/integration/test_tenant_utils.py", "test_serialize_tenant_nullable_fields_have_defaults"),
-    ("tests/integration/test_update_media_buy_persistence.py", "test_tenant_setup"),
-    ("tests/integration/test_update_media_buy_persistence.py", "test_update_media_buy_with_database_persisted_buy"),
     ("tests/integration/test_workflow_approval.py", "test_approve_workflow_step"),
     ("tests/integration/test_workflow_approval.py", "test_create_approval_workflow"),
     ("tests/integration/test_workflow_approval.py", "test_get_pending_approvals"),

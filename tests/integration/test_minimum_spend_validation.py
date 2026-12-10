@@ -67,6 +67,7 @@ from src.core.tenant_context import TenantContext
 from src.core.tools.media_buy_create import _create_media_buy_impl
 from tests.factories import AccountFactory, AdvertisingPolicyFactory, PricingOptionFactory, PrincipalFactory
 from tests.factories.principal import plaintext_token_for
+from tests.factories.product import bind_booking_products
 from tests.helpers.adcp_factories import create_test_package_request
 from tests.integration.conftest import create_test_product_with_pricing, get_pricing_option_id
 
@@ -287,6 +288,7 @@ class TestMinimumSpendValidation:
             )
             session.add(auth_config)
 
+            bind_booking_products(session, tenant.tenant_id)
             session.commit()
 
             # No ambient tenant to seed: the tenant reaches the implementation on the

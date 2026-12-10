@@ -16,6 +16,10 @@ from __future__ import annotations
 
 import logging
 
+from adcp.types.domains.core.macro_resolution_capability import (
+    MacroProcessingCapability as LibraryMacroProcessingCapability,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -154,3 +158,69 @@ def substitute_tracking_urls(tracking_urls: list[str]) -> list[str]:
         List of URLs with macros substituted
     """
     return [substitute_macros(url) for url in tracking_urls]
+
+
+# A declaration, native target, and advertised resolver share this SDK identity.
+RESOLVER_IDENTITY_FIELDS = (
+    "dialect",
+    "dialect_namespace",
+    "dialect_revision",
+    "dialect_semantic",
+    "mapping_status",
+    "universal_semantic",
+    "performed_by",
+)
+
+
+def gam_macro_capabilities() -> tuple[LibraryMacroProcessingCapability, ...]:
+    """The backed declaration tuples used by BOTH discovery and trafficking.
+
+    Google replaces its cachebuster and creative-size tokens at serving time.
+    The namespace's immutable mapping revision is the SHA256 of the reviewed
+    answer/2376981 snapshot; neither token spelling nor the legacy map above
+    authorizes a declared operation. Only the exact none/depth-zero profiles
+    below are backed here; click escaping profiles are not inferred from names.
+    """
+    return (
+        *_macro_capability_pair("CACHEBUSTER", "CACHEBUSTER", "%%CACHEBUSTER%%"),
+        *_macro_capability_pair("AD_WIDTH", "WIDTH", "%%WIDTH%%"),
+    )
+
+
+def _macro_capability_pair(
+    universal_semantic: str, native_semantic: str, native_token: str
+) -> tuple[LibraryMacroProcessingCapability, ...]:
+    """One seller translation and its exact downstream GAM resolver contract."""
+    target = {
+        "token": native_token,
+        "dialect": "vendor",
+        "dialect_namespace": "https://support.google.com/admanager/answer/2376981",
+        "dialect_revision": "sha256:5a1913d1459d53856aebe2f9e3339b1af74e9b86b20572a5f52651e0d196ccc2",
+        "dialect_semantic": native_semantic,
+        "mapping_status": "verified_universal",
+        "universal_semantic": universal_semantic,
+        "next_operation": "resolve_value",
+        "performed_by": "source_ad_server",
+        "encoding": {"kind": "none", "depth": 0},
+    }
+    source = LibraryMacroProcessingCapability.model_validate(
+        {
+            "dialect": "adcp",
+            "dialect_semantic": universal_semantic,
+            "mapping_status": "verified_universal",
+            "universal_semantic": universal_semantic,
+            "operation": "translate_to_native",
+            "performed_by": "seller",
+            "supported_contexts": ["url_query_value"],
+            "translation_target": target,
+        }
+    )
+    native = LibraryMacroProcessingCapability.model_validate(
+        {
+            **{name: target[name] for name in RESOLVER_IDENTITY_FIELDS},
+            "operation": "resolve_value",
+            "supported_contexts": ["url_query_value"],
+            "supported_encodings": [target["encoding"]],
+        }
+    )
+    return source, native

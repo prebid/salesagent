@@ -60,7 +60,6 @@ from tests.harness.delivery_webhook import WebhookEnv
 
 # Media buy envs
 from tests.harness.media_buy_create import MediaBuyCreateEnv
-from tests.harness.media_buy_update import MediaBuyUpdateEnv
 
 # Order approval env
 from tests.harness.order_approval_webhook import OrderApprovalWebhookEnv
@@ -96,7 +95,6 @@ __all__ = [
     "WebhookEnv",
     # Media buy envs
     "MediaBuyCreateEnv",
-    "MediaBuyUpdateEnv",
     # Order approval env
     "OrderApprovalWebhookEnv",
     # Product env

@@ -401,7 +401,7 @@ class TestInvalidDateRangeDoesNotFetchDeliveryData:
                 )
 
             # Verify adapter's delivery method was never called (no data fetched)
-            env.mock["adapter"].return_value.get_media_buy_delivery.assert_not_called()
+            env.mock["adapter"].return_value.report.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -434,6 +434,7 @@ class TestAdapterUnavailableReturnsAdapterError:
                 end_date=date(2030, 12, 31),
             )
 
+            env.book_for_reporting("mb_001")
             env.set_adapter_error(ConnectionError("Connection refused"))
 
             result = env.call_impl(media_buy_ids=["mb_001"])
@@ -472,6 +473,7 @@ class TestAdapterInternalServerErrorReturnsAdapterError:
                 end_date=date(2030, 12, 31),
             )
 
+            env.book_for_reporting("mb_001")
             env.set_adapter_error(RuntimeError("500 Internal Server Error"))
 
             result = env.call_impl(media_buy_ids=["mb_001"])
@@ -516,6 +518,7 @@ class TestAdapterFailureAuditTrail:
                 media_buy_id="mb_fail",
             )
 
+            env.book_for_reporting("mb_fail")
             env.set_adapter_error(RuntimeError("GAM API timeout"))
 
             with patch("src.core.tools.media_buy_delivery.logger") as mock_logger:
@@ -560,6 +563,7 @@ class TestAdapterErrorNoStateMutation:
                 media_buy_id="mb_err",
             )
 
+            env.book_for_reporting("mb_err")
             env.set_adapter_error(RuntimeError("GAM API timeout"))
 
             result = env.call_impl(

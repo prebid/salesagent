@@ -12,9 +12,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tests.harness.transport import TransportResult
+
+if TYPE_CHECKING:
+    from src.core.database.models import AuditLog
 
 
 class _WireMissing:
@@ -831,38 +834,62 @@ def assert_audit_logged(ctx: dict, *, operation_substring: str = "create_media_b
     assert logs, f"Expected audit_logs entry containing '{operation_substring}' for tenant {env._tenant_id}"
 
 
+def sole_audit_row(ctx: dict, operation: str) -> AuditLog:
+    """The one audit row for the tool *operation* this scenario's request wrote.
+
+    Matches on the bare tool name after the adapter prefix (``AdCP.get_products``)
+    through ``env.get_audit_logs(operation=...)``, so an ``<operation>_failure`` row
+    is never returned. Exactly one row, so a foreign one cannot satisfy it either; it
+    must carry a timestamp and name the principal the env presented on the wire.
+    """
+    env = ctx["env"]
+    rows: list[AuditLog] = env.get_audit_logs(operation=operation)
+    assert len(rows) == 1, f"Expected one .{operation} audit row, got {[(r.operation, r.details) for r in rows]}"
+    row = rows[0]
+    assert row.timestamp is not None, f"{row.operation} audit row has no timestamp"
+    assert row.principal_id == env.principal_id, (
+        f"{row.operation} audit row names principal {row.principal_id!r}, not the caller {env.principal_id!r}"
+    )
+    return row
+
+
+def _assert_create_audited(ctx: dict, carries: Callable[[AuditLog], object], what: str) -> None:
+    """Assert the audit trail holds a pending-approval row, or a successful create row that ``carries``.
+
+    The one rule both create_media_buy audit Thens share: a pending-approval row stands
+    in for the create row, since the adapter is not called until approval.
+    """
+    env = ctx["env"]
+    found = bool(env.get_audit_logs(operation_substring="pending_approval")) or any(
+        log.success is True and carries(log) for log in env.get_audit_logs(operation="create_media_buy")
+    )
+    assert found, (
+        f"Expected audit entry for {what}, found: {[(log.operation, log.success) for log in env.get_audit_logs()]}"
+    )
+
+
 def assert_audit_approval_logged(ctx: dict) -> None:
     """Assert the persisted audit trail records the approval decision.
 
     Either the pending-approval entry, or the successful create entry carrying the
     created media buy's id -- the auto-approved decision.
     """
-    env = ctx["env"]
-    logs = env.get_audit_logs()
-    found = any("pending_approval" in (log.operation or "") for log in logs) or any(
-        (log.operation or "").endswith(".create_media_buy")
-        and log.success is True
-        and "media_buy_id" in (log.details or {})
-        for log in logs
-    )
-    assert found, f"Expected audit entry for approval decision, found: {[(log.operation, log.success) for log in logs]}"
+    _assert_create_audited(ctx, lambda log: "media_buy_id" in (log.details or {}), "approval decision")
 
 
 def assert_audit_adapter_logged(ctx: dict) -> None:
-    """Assert the persisted audit trail records the adapter execution.
-
-    If the media buy went to pending_approval, the adapter was not called — that's
-    correct behavior, and the pending entry is what the trail carries instead.
-    """
+    """Grade the seller decision and the booking receipts against the returned buy or task."""
     env = ctx["env"]
-    logs = env.get_audit_logs()
-    for log in logs:
-        op = log.operation or ""
-        if op.endswith(".create_media_buy") and log.success is True and log.details:
-            return
-        if "pending_approval" in op:
-            return
-    raise AssertionError(
-        f"Expected audit entry for adapter execution or pending_approval, "
-        f"found: {[(log.operation, log.success) for log in logs]}"
-    )
+    response = ctx["result"].require_wire()
+    receipts = [row for row in env.get_audit_logs("adapter.execute") if row.operation == "adapter.execute"]
+    if response["status"] == "submitted":
+        [decision] = env.get_audit_logs("create_media_buy_pending_approval")
+        assert decision.success and decision.details["workflow_step_id"] == response["task_id"]
+        assert not receipts, "a booking executed while seller approval was outstanding"
+    else:
+        assert response["status"] == "completed"
+        assert receipts, "a completed buy has no booking execution receipt"
+        assert all(
+            row.success and row.details["media_buy_id"] == response["media_buy_id"] and row.details["plan_hash"]
+            for row in receipts
+        )

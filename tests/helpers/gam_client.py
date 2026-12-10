@@ -27,11 +27,13 @@ import csv
 import gzip
 import io
 import itertools
+import re
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+from googleads import ad_manager
 from googleads.errors import GoogleAdsServerFault
 from zeep import xsd
 
@@ -39,7 +41,7 @@ from src.adapters.gam.utils.formatters import format_datetime_for_gam
 from src.adapters.google_ad_manager import GoogleAdManager
 from src.core.schemas import Principal
 from src.core.security.egress.response import OutboundResult
-from src.core.traffic_carrier import AdapterCreativeAsset, CreativeToTraffic, TagUrlRepresentation, TrafficSize
+from src.core.traffic_carrier import CreativeToTraffic, TagUrlRepresentation, TrafficSize
 
 
 class SoapObject(dict):
@@ -52,22 +54,32 @@ class SoapObject(dict):
             raise AttributeError(name) from exc
 
 
+# The status each line item action leaves a line item in (LineItemService.performLineItemAction).
+_LINE_ITEM_ACTION_STATUS = {"PauseLineItems": "PAUSED", "ResumeLineItems": "READY"}
+
+
 def _bound(statement: Mapping[str, Any]) -> dict[str, str]:
     """The bind variables of a PQL *statement* GAM was sent, by name, each value as text."""
-    return {v["key"]: str(v["value"]["value"]) for v in statement.get("values") or []}
+    columns = {
+        parameter: field
+        for field, parameter in re.findall(r"(\w+)\s*(?:=|LIKE)\s*:(\w+)", statement.get("query", ""), re.IGNORECASE)
+    }
+    return {columns.get(v["key"], v["key"]): str(v["value"]["value"]) for v in statement.get("values") or []}
 
 
-def _update_held(held: list[SoapObject], objects: list[Any], *, readonly: tuple[str, ...] = ()) -> list[SoapObject]:
+def _update_held(
+    held: list[SoapObject], objects: list[Any], *, readonly: tuple[str, ...] = (), identity: tuple[str, ...] = ("id",)
+) -> list[SoapObject]:
     """GAM's ``update*``: each sent object replaces the one *held* under its ``id``, except its *readonly* fields.
 
     A *readonly* field keeps the value the network holds, or stays absent, whatever was sent.
 
     An id the network does not hold raises ``gam_fault``. Each answer is a copy.
     """
-    by_id = {str(item["id"]): item for item in held}
+    by_id = {tuple(str(item[field]) for field in identity): item for item in held}
     answered = []
     for obj in objects:
-        item = by_id.get(str(obj["id"]))
+        item = by_id.get(tuple(str(obj[field]) for field in identity))
         if item is None:
             raise gam_fault("CommonError.NOT_FOUND")
         kept = {key: item[key] for key in readonly if key in item}
@@ -88,30 +100,17 @@ def gam_line_item(name: str, *, item_id: str = "1001", sizes: tuple[tuple[int, i
     )
 
 
-def gam_tag_asset(
-    creative_id: str, *, line_item_id: str = "1001", package_id: str = "test_package", size: tuple[int, int] = (728, 90)
-) -> AdapterCreativeAsset:
-    """One creative as core hands ``add_creative_assets`` it: a display_tag tag URL fixed at *size*, on one line item."""
+def gam_tag_asset(creative_id: str, *, size: tuple[int, int] = (728, 90)) -> CreativeToTraffic:
+    """A fixed-size display-tag creative for the native GAM planner."""
     width, height = size
     sizes = (TrafficSize(width=width, height=height),)
-    carrier = CreativeToTraffic(
+    return CreativeToTraffic(
         creative_id=creative_id,
         format_kind="display_tag",
         representation=TagUrlRepresentation(url=f"https://ads.example.com/{creative_id}.js"),
         sizes=sizes,
         option_sizes=sizes,
         option_size_ranges=(),
-    )
-    return AdapterCreativeAsset(
-        creative_id=creative_id,
-        creative=carrier,
-        name=f"Creative {creative_id}",
-        package_assignments=[
-            {"package_id": package_id, "weight": 100, "platform_line_item_id": line_item_id, "creative": carrier}
-        ],
-        platform_creative_id=None,
-        platform_creative_outdated=False,
-        click_url=None,
     )
 
 
@@ -158,6 +157,7 @@ GAM_CREATE_METHODS: frozenset[tuple[str, str]] = frozenset(
 #: so a test that does not state a zone cannot pass by matching a hard-coded label or an
 #: unconverted UTC wall clock.
 STAND_IN_NETWORK_TIME_ZONE = "America/Los_Angeles"
+STAND_IN_NETWORK_CURRENCY = "USD"
 
 #: The GAM user the stand-in client signs in as when a test states none.
 STAND_IN_CURRENT_USER_ID = "2000009"
@@ -173,6 +173,8 @@ def stub_gam_client(
     line_items: tuple[SoapObject, ...] | list[SoapObject] = (),
     network_time_zone: str = STAND_IN_NETWORK_TIME_ZONE,
     network_fault: str | None = None,
+    primary_currency: str = STAND_IN_NETWORK_CURRENCY,
+    secondary_currencies: Sequence[str] = (),
     current_user_id: str = STAND_IN_CURRENT_USER_ID,
     current_user_fault: str | None = None,
     custom_targeting_values: dict[tuple[int, str], int] | None = None,
@@ -208,6 +210,18 @@ def stub_gam_client(
     * ``LineItemService.updateLineItems`` replaces each sent line item's fields on the one it holds by ``id``
       (an id it does not hold raises ``gam_fault``), except ``status``:
       ``LineItemSummary.status`` is "readonly" (Ad Manager API v202608).
+    * ``LineItemService.performLineItemAction`` is the way a line item's ``status`` changes:
+      ``PauseLineItems`` sets PAUSED and ``ResumeLineItems`` sets READY on the held line item
+      whose ``id`` the statement binds (``lineItemId``), and it answers ``numChanges``, the
+      count it changed (0 for a line item already in that status, or one it does not hold).
+      On a line item the network created in an order no approval action has approved, it
+      raises ``LineItemOperationError.NOT_APPLICABLE``, as GAM does for a draft order
+      (observed 2026-12-03). A seeded line item names no order and takes the action.
+      Ceiling: it reads only ``lineItemId``, knows only these two actions (another raises
+      ``KeyError``), and does not model the other refusals a real network makes, such as
+      ``ResumeLineItems`` on a line item with no active creative. A scenario can state a
+      refusal in ``client.line_item_action_faults``, keyed by (action type, line item id);
+      the external SOAP call then raises that reason through ``gam_fault``.
     * ``OrderService.performOrderAction`` answers ``numChanges: 1``, so the adapter's
       in-request approval takes its success branch (``approve_order``). An approval action
       (``ApproveOrders``, ``ApproveAndOverbookOrders``) sets ``status`` APPROVED on the order it
@@ -253,16 +267,31 @@ def stub_gam_client(
     created: dict[tuple[str, str], list[SoapObject]] = {}
     client = MagicMock()
     client.line_items = list(line_items)
+    client.orders = []
     client.refused_line_items = {}
+    client.line_item_action_faults = {}
     client.creative_update_fault = None
+    client.creative_update_fault_after_write = None
 
     def _creates(service: str, method: str) -> Callable[..., list[SoapObject]]:
         def _answer(objects: list[Any], *_args: Any, **_kwargs: Any) -> list[SoapObject]:
             answered = [SoapObject(obj, id=next(ids)) for obj in objects]
+            for row in answered:
+                if method == "createOrders":
+                    row.update(status="DRAFT", isArchived=False)
+                elif method == "createLineItemCreativeAssociations":
+                    row.update(status="ACTIVE")
+                elif method == "createLineItems":
+                    row.update(status="DRAFT", isArchived=False)
+                    if row.get("startDateTimeType") == "IMMEDIATELY":
+                        row["startDateTime"] = format_datetime_for_gam(datetime.now(UTC), network_time_zone)
             created.setdefault((service, method), []).extend(answered)
             return answered
 
         return _answer
+
+    def _held_orders() -> list[SoapObject]:
+        return [*client.orders, *created.get(("OrderService", "createOrders"), [])]
 
     def _held_line_items() -> list[SoapObject]:
         return [*client.line_items, *created.get(("LineItemService", "createLineItems"), [])]
@@ -270,17 +299,77 @@ def stub_gam_client(
     def _update_line_items(objects: list[Any], *_args: Any, **_kwargs: Any) -> list[SoapObject]:
         return _update_held(_held_line_items(), objects, readonly=("status",))
 
+    def _in_an_unapproved_order(line_item: SoapObject) -> bool:
+        orders = _held_orders()
+        return "orderId" in line_item and not any(
+            str(order["id"]) == str(line_item["orderId"]) and order.get("status") == "APPROVED" for order in orders
+        )
+
+    def _matches_bound(row: SoapObject, key: str, value: str, statement: Mapping[str, Any]) -> bool:
+        held = row.get(key, row.get("id") if key == "lineItemId" else None)
+        if key == "name" and re.search(r"\bname\s+LIKE\s+:", statement.get("query", ""), re.IGNORECASE):
+            pattern = re.escape(value).replace("%", ".*").replace("_", ".")
+            return isinstance(held, str) and re.fullmatch(pattern, held) is not None
+        return str(held) == value
+
+    def _scoped(rows: Sequence[SoapObject], statement: Mapping[str, Any]) -> list[SoapObject]:
+        bindings = _bound(statement)
+        return [
+            row for row in rows if all(_matches_bound(row, key, value, statement) for key, value in bindings.items())
+        ]
+
+    def _page(rows: Sequence[SoapObject], statement: Mapping[str, Any]) -> SoapObject:
+        matched = _scoped(rows, statement)
+        return SoapObject(totalResultSetSize=len(matched), results=[SoapObject(row) for row in matched])
+
+    def _line_item_action(action: Mapping[str, Any], statement: Mapping[str, Any], *_a: Any, **_k: Any) -> SoapObject:
+        action_name = action["xsi_type"]
+        bindings = _bound(statement)
+        line_item_id = bindings.get("id", bindings.get("lineItemId"))
+        fault = client.line_item_action_faults.get((action_name, line_item_id))
+        if fault is not None:
+            raise gam_fault(fault)
+        named = _scoped(_held_line_items(), statement)
+        if action_name in {"ArchiveLineItems", "UnarchiveLineItems"}:
+            field, wanted = "isArchived", action_name == "ArchiveLineItems"
+        else:
+            field, wanted = "status", _LINE_ITEM_ACTION_STATUS[action_name]
+            if any(_in_an_unapproved_order(item) for item in named):
+                raise gam_fault("LineItemOperationError.NOT_APPLICABLE")
+        changed = [item for item in named if item.get(field) != wanted]
+        for item in changed:
+            item[field] = wanted
+        return SoapObject(numChanges=len(changed))
+
     approval_faults = iter(order_approval_faults)
 
     def _order_action(action: Mapping[str, Any], statement: Mapping[str, Any], *_a: Any, **_k: Any) -> SoapObject:
-        if action["xsi_type"] in ("ApproveOrders", "ApproveAndOverbookOrders"):
+        action_name = action["xsi_type"]
+        if action_name in ("ApproveOrders", "ApproveAndOverbookOrders"):
             if (fault := next(approval_faults, None)) is not None:
                 raise gam_fault(fault)
-            bound = _bound(statement)
-            for order in created.get(("OrderService", "createOrders"), []):
-                if str(order["id"]) == bound.get("orderId"):
-                    order["status"] = "APPROVED"
-        return SoapObject(numChanges=1)
+            field, wanted = "status", "APPROVED"
+        elif action_name == "DisapproveOrders":
+            field, wanted = "status", "DISAPPROVED"
+        elif action_name in {"ArchiveOrders", "UnarchiveOrders"}:
+            field, wanted = "isArchived", action_name == "ArchiveOrders"
+        else:
+            raise ValueError(f"Unknown order action {action_name}")
+        bound = _bound(statement)
+        if "orderId" in bound:
+            bound["id"] = bound.pop("orderId")
+        changed = [
+            row
+            for row in _held_orders()
+            if all(str(row.get(key)) == value for key, value in bound.items()) and row.get(field) != wanted
+        ]
+        for row in changed:
+            row[field] = wanted
+            if action_name == "DisapproveOrders":
+                for item in _held_line_items():
+                    if str(item.get("orderId")) == str(row["id"]):
+                        item["status"] = "DISAPPROVED"
+        return SoapObject(numChanges=len(changed))
 
     def _read_back(line_item: SoapObject) -> SoapObject:
         """A created line item as GAM answers for it: its placeholders in another order than written.
@@ -297,19 +386,22 @@ def stub_gam_client(
     services: dict[str, MagicMock] = {
         "LineItemService": MagicMock(
             getLineItemsByStatement=MagicMock(
-                side_effect=lambda *_args: SoapObject(
-                    results=[
-                        *(SoapObject(item) for item in client.line_items),
-                        *(_read_back(item) for item in created.get(("LineItemService", "createLineItems"), [])),
-                    ]
-                )
+                side_effect=lambda statement, *_args: _page([_read_back(row) for row in _held_line_items()], statement)
             ),
             updateLineItems=MagicMock(side_effect=_update_line_items),
+            performLineItemAction=MagicMock(side_effect=_line_item_action),
         ),
-        "OrderService": MagicMock(performOrderAction=MagicMock(side_effect=_order_action)),
+        "OrderService": MagicMock(
+            performOrderAction=MagicMock(side_effect=_order_action),
+            getOrdersByStatement=MagicMock(side_effect=lambda statement, *_args: _page(_held_orders(), statement)),
+        ),
         "NetworkService": MagicMock(
             getCurrentNetwork=MagicMock(
-                return_value=SoapObject(timeZone=network_time_zone),
+                return_value=SoapObject(
+                    timeZone=network_time_zone,
+                    currencyCode=primary_currency,
+                    secondaryCurrencyCodes=list(secondary_currencies),
+                ),
                 side_effect=None if network_fault is None else gam_fault(network_fault),
             ),
             getAllNetworks=MagicMock(return_value=list(all_networks)),
@@ -341,11 +433,19 @@ def stub_gam_client(
         if client.creative_update_fault is not None:
             raise gam_fault(client.creative_update_fault)
         stamp = format_datetime_for_gam(first_update + timedelta(seconds=next(updates)), network_time_zone)
-        return _update_held(
+        answered = _update_held(
             created.setdefault(("CreativeService", "createCreatives"), []),
             [{**obj, "lastModifiedDateTime": stamp} for obj in objects],
         )
+        if client.creative_update_fault_after_write is not None:
+            reason = client.creative_update_fault_after_write
+            client.creative_update_fault_after_write = None
+            raise gam_fault(reason)
+        return answered
 
+    services["CreativeService"].getCreativesByStatement = MagicMock(
+        side_effect=lambda statement, *_args: _page(created.get(("CreativeService", "createCreatives"), []), statement)
+    )
     services["CreativeService"].updateCreatives = MagicMock(side_effect=_update_creatives)
     lica = "LineItemCreativeAssociationService"
     _associate = _creates(lica, "createLineItemCreativeAssociations")
@@ -362,20 +462,23 @@ def stub_gam_client(
     _serving = {"ActivateLineItemCreativeAssociations": "ACTIVE", "DeactivateLineItemCreativeAssociations": "INACTIVE"}
 
     def _association_action(action: Mapping[str, Any], statement: Mapping[str, Any], *_a: Any, **_k: Any) -> SoapObject:
-        creative_id = _bound(statement)["creativeId"]
-        held = [
-            a
-            for a in created.get((lica, "createLineItemCreativeAssociations"), [])
-            if str(a["creativeId"]) == creative_id
-        ]
+        held = _scoped(created.get((lica, "createLineItemCreativeAssociations"), []), statement)
         for association in held:
             association["status"] = _serving[action["xsi_type"]]
         return SoapObject(numChanges=len(held))
 
+    services[lica].updateLineItemCreativeAssociations = MagicMock(
+        side_effect=lambda objects, *_args: _update_held(
+            created.get((lica, "createLineItemCreativeAssociations"), []),
+            objects,
+            readonly=("id", "status"),
+            identity=("lineItemId", "creativeId"),
+        )
+    )
     services[lica].performLineItemCreativeAssociationAction = MagicMock(side_effect=_association_action)
     services[lica].getLineItemCreativeAssociationsByStatement = MagicMock(
-        side_effect=lambda *_args: SoapObject(
-            results=list(created.get((lica, "createLineItemCreativeAssociations"), []))
+        side_effect=lambda statement, *_args: _page(
+            created.get((lica, "createLineItemCreativeAssociations"), []), statement
         )
     )
 
@@ -399,6 +502,7 @@ def stub_gam_client_manager(
     client_manager = MagicMock()
     client_manager.get_client.return_value = client
     client_manager.get_service.side_effect = client.GetService
+    client_manager.get_statement_builder.side_effect = ad_manager.StatementBuilder
     return client_manager
 
 

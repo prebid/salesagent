@@ -1,20 +1,16 @@
 """Unit tests for Broadstreet adapter."""
 
-from datetime import UTC, datetime, timedelta
-from decimal import Decimal
-from types import SimpleNamespace
+from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
 from adcp.types.canonical_creative import CanonicalFormatKind
 
-from src.adapters.base import AdapterCreateRequest, AdapterUpdateResult
 from src.adapters.broadstreet import BroadstreetAdapter
 from src.adapters.broadstreet.config_schema import BROADSTREET_TEMPLATES
-from src.core.database.repositories.media_buy import stored_package_of
-from src.core.exceptions import AdCPConfigurationError
-from src.core.schemas import FormatId, MediaPackage
-from src.core.stored_package import StoredPackage
+from src.core.adapter_types import Activate, Budget, Pause, Placement, PlanRefusal, UpdatePlan
+from src.core.exceptions import AdCPAdapterError, AdCPConfigurationError, AdCPInternalError
+from src.core.schemas import ReportingPeriod
 from tests.helpers.broadstreet_client import stub_broadstreet_client, zone_payload
 
 
@@ -50,6 +46,7 @@ def _adapter_over_vendor(mock_principal, mock_config, *, client=None):
             principal=mock_principal,
             tenant_id="test_tenant",
         )
+    adapter.connection_id = "route"
     return adapter, stub
 
 
@@ -72,46 +69,19 @@ class TestBroadstreetAdapterInit:
 
         assert adapter.adapter_name == "broadstreet"
 
-    def test_init_uses_principal_advertiser_id(self, mock_principal, mock_config):
-        """Test adapter uses advertiser ID from principal platform_mappings."""
-        adapter = BroadstreetAdapter(
-            config=mock_config,
-            principal=mock_principal,
-            tenant_id="test_tenant",
-        )
+    def test_catalog_only_connection_needs_no_advertiser(self, mock_principal, mock_config):
+        mock_principal.get_adapter_id = lambda _: None
+        mock_config.pop("default_advertiser_id")
+        adapter, vendor = _adapter_over_vendor(mock_principal, mock_config)
+        assert list(adapter.sync_catalog()) == []
+        vendor.get_zones.assert_called_once_with()
 
-        assert adapter.advertiser_id == "adv_456"
-
-    def test_init_falls_back_to_default_advertiser(self, mock_config):
-        """Test adapter falls back to default advertiser when principal has none."""
-        principal = MagicMock()
-        principal.name = "Test Advertiser"
-        principal.principal_id = "principal_123"
-        principal.platform_mappings = {}
-        principal.get_adapter_id = lambda adapter: None
-
-        adapter = BroadstreetAdapter(
-            config=mock_config,
-            principal=principal,
-            tenant_id="test_tenant",
-        )
-
-        assert adapter.advertiser_id == "adv_default"
-
-    def test_init_raises_without_advertiser_id(self):
-        """Test adapter raises error when no advertiser ID available and not dry run."""
-        principal = MagicMock()
-        principal.name = "Test Advertiser"
-        principal.principal_id = "principal_123"
-        principal.platform_mappings = {}
-        principal.get_adapter_id = lambda adapter: None
-
-        from src.core.exceptions import AdCPConfigurationError
-
-        config = {"network_id": "net_123", "api_key": "test_key"}
-
-        with pytest.raises(AdCPConfigurationError) as exc_info:
-            BroadstreetAdapter(config=config, principal=principal, tenant_id="test_tenant")
+    @pytest.mark.parametrize("required", ["network_id", "api_key"])
+    def test_missing_vendor_credential_identifies_the_field(self, mock_principal, mock_config, required):
+        mock_config.pop(required)
+        with pytest.raises(AdCPConfigurationError) as error:
+            _adapter_over_vendor(mock_principal, mock_config)
+        assert error.value.field == required
 
 
 class TestBroadstreetAdapterCapabilities:
@@ -140,8 +110,8 @@ class TestBroadstreetAdapterCapabilities:
 
         caps = adapter.get_targeting_capabilities()
 
-        # Broadstreet has limited geo targeting
-        assert caps.geo_countries is True
+        # Zone selection belongs to the product. Buyer geo overlays are refused.
+        assert caps.geo_countries is False
         assert caps.geo_regions is False
         assert caps.nielsen_dma is False
 
@@ -156,391 +126,86 @@ class TestBroadstreetAdapterCapabilities:
         assert "display" in adapter.default_channels
 
 
-class TestBroadstreetAdapterCreateMediaBuy:
-    """Tests for create_media_buy method.
-
-    ``test_create_media_buy_dry_run`` stood here and asserted a campaign was created
-    with a ``bs_`` media buy id. It is deleted because THE PATH IT ASSERTED CANNOT RUN.
-
-    ``create_media_buy`` reads each package's zone configuration as
-    ``getattr(package, "implementation_config", None) or {}``, but ``MediaPackage`` —
-    the only type the tool ever hands an adapter — declares no such field and is
-    ``extra="forbid"``, so the attribute is absent and cannot even be assigned. Zone
-    ids are therefore always empty and the method always raises
-    ``AdCPValidationError``; measured, with a real ``MediaPackage``, in this worktree.
-    The old test passed only because ``MagicMock(spec=MediaPackage)`` let it invent the
-    field (``spec`` restricts reads, not writes), so the buy it placed was one no buyer
-    can ask for. GAM, by contrast, reads ``implementation_config`` off the Product row.
-
-    Reported as a production bug rather than repaired here. Until it is fixed, the one
-    test below is the whole of the create path's real behaviour.
-    """
-
-    def test_create_media_buy_fails_without_zones(self, mock_principal, mock_config):
-        """Test create_media_buy fails when no zones configured.
-
-        NOTE: this currently passes for a wider reason than it names — see the class
-        docstring. Production cannot read zone config off a package at all, so this
-        raise happens for EVERY package, not only for one with no zones configured.
-        """
-        from src.core.exceptions import AdCPValidationError
-
-        adapter, client = _adapter_over_vendor(mock_principal, mock_config)
-
-        start_time = datetime.now(UTC)
-        end_time = start_time + timedelta(days=30)
-
-        # A real package and a real carrier — the shapes production passes. The old
-        # version built both as MagicMocks and set implementation_config on the
-        # package, which is the field the class docstring is about.
-        package = MediaPackage(
-            package_id="pkg_1",
-            name="Test Package",
-            delivery_type="guaranteed",
-            cpm=5.0,
-            impressions=100000,
-            product_id="prod_1",
-            budget=10000.0,
-            format_ids=[FormatId(agent_url="https://test.com", id="display_300x250")],
-        )
-
-        with pytest.raises(AdCPValidationError) as exc_info:
-            adapter.create_media_buy(
-                request=AdapterCreateRequest(po_number="PO-001", total_budget=Decimal("10000")),
-                packages=[package],
-                start_time=start_time,
-                end_time=end_time,
-                product_inputs={},
-            )
-
-        assert exc_info.value.error_code == "VALIDATION_ERROR"
-        assert exc_info.value.details.product_id == "prod_1"
-        # Nothing was placed: the refusal happens before Broadstreet is called.
-        client.create_campaign.assert_not_called()
-
-
-class TestBroadstreetAdapterCreatives:
-    """Tests for creative management methods."""
-
-    def test_add_creative_assets(self, mock_principal, mock_config):
-        """Each asset becomes an advertisement in Broadstreet, typed from its content."""
-        adapter, client = _adapter_over_vendor(mock_principal, mock_config)
-
-        assets = [
-            {
-                "creative_id": "creative_1",
-                "name": "Test Banner",
-                "format": "display",
-                "media_url": "https://example.com/banner.jpg",
-            },
-            {"creative_id": "creative_2", "name": "Test HTML", "format": "html", "html": "<div>Test Ad</div>"},
-        ]
-
-        results = adapter.add_creative_assets(
-            media_buy_id="bs_12345",
-            assets=assets,
-            today=datetime.now(UTC),
-        )
-
-        # One vendor create per asset, each carrying the ad type the content implies
-        assert [(call.kwargs["name"], call.kwargs["ad_type"]) for call in client.create_advertisement.mock_calls] == [
-            ("Test Banner", "static"),
-            ("Test HTML", "html"),
-        ]
-        assert [(r.creative_id, r.status) for r in results] == [
-            ("creative_1", "approved"),
-            ("creative_2", "approved"),
-        ]
-
-    def test_associate_creatives_is_declined_for_every_pair(self, mock_principal, mock_config):
-        """Broadstreet cannot associate without a campaign, and says so per pair.
-
-        The old assertion was ``status == "success"`` for all four pairs, which was the
-        dry-run branch's answer. Production associates NOTHING: a placement needs a
-        campaign id, which this signature does not carry, so every pair comes back
-        ``skipped`` with the reason. That is the real behaviour and it is asserted here
-        rather than the invented success — but see the report: a declined capability
-        that returns a status instead of raising is a quiet failure by this repo's own
-        rule, and no caller is obliged to read the field.
-        """
-        adapter, client = _adapter_over_vendor(mock_principal, mock_config)
-
-        results = adapter.associate_creatives(
-            line_item_ids=["zone_1", "zone_2"],
-            platform_creative_ids=["ad_1", "ad_2"],
-        )
-
-        assert [(r["line_item_id"], r["creative_id"], r["status"]) for r in results] == [
-            ("zone_1", "ad_1", "skipped"),
-            ("zone_1", "ad_2", "skipped"),
-            ("zone_2", "ad_1", "skipped"),
-            ("zone_2", "ad_2", "skipped"),
-        ]
-        assert all("campaign context" in r["message"] for r in results)
-        client.create_placement.assert_not_called()
-
-
-def _stored_package(package_id="pkg_1", ad_ids=None) -> StoredPackage:
-    """A stored package as the update tool passes it (``packages=``), read by the repository's projection."""
-    config = {"broadstreet_advertisement_ids": ad_ids or ["ad_100", "ad_200"]}
-    return stored_package_of(SimpleNamespace(package_id=package_id, package_config=config, budget=None))
-
-
-class TestBroadstreetAdapterUpdates:
-    """Tests for update methods."""
-
-    def test_update_media_buy_pause(self, mock_principal, mock_config):
-        """A campaign pause deactivates every advertisement of every package, in Broadstreet.
-
-        ``active: 0`` on each ad IS the pause — Broadstreet has no campaign-level
-        switch — so that is what this asserts. The old version asserted
-        ``isinstance(result, UpdateMediaBuySuccess)``, a buyer-facing model adapters no
-        longer return, and nothing about the vendor.
-        """
-        adapter, client = _adapter_over_vendor(mock_principal, mock_config)
-
-        packages = [_stored_package(ad_ids=["ad_100", "ad_200"])]
-
-        result = adapter.update_media_buy(
-            media_buy_id="bs_12345",
-            action="pause_media_buy",
-            package_id=None,
-            budget=None,
-            today=datetime.now(UTC),
-            packages=packages,
-        )
-
-        assert isinstance(result, AdapterUpdateResult)
-        assert len(result.affected_packages) == 1
-        assert result.affected_packages[0].paused is True
-        assert {
-            (call.kwargs["advertisement_id"], call.kwargs["params"]["active"])
-            for call in client.update_advertisement.mock_calls
-        } == {("ad_100", 0), ("ad_200", 0)}
-
-    def test_update_media_buy_resume(self, mock_principal, mock_config):
-        """A resume reactivates the same advertisements — ``active: 1`` on each."""
-        adapter, client = _adapter_over_vendor(mock_principal, mock_config)
-
-        packages = [_stored_package(ad_ids=["ad_100", "ad_200"])]
-
-        result = adapter.update_media_buy(
-            media_buy_id="bs_12345",
-            action="resume_media_buy",
-            package_id=None,
-            budget=None,
-            today=datetime.now(UTC),
-            packages=packages,
-        )
-
-        assert isinstance(result, AdapterUpdateResult)
-        assert len(result.affected_packages) == 1
-        assert result.affected_packages[0].paused is False
-        assert {
-            (call.kwargs["advertisement_id"], call.kwargs["params"]["active"])
-            for call in client.update_advertisement.mock_calls
-        } == {("ad_100", 1), ("ad_200", 1)}
-
-    def test_update_media_buy_pause_no_packages(self, mock_principal, mock_config):
-        """Test pause returns error when no packages found in DB."""
-        adapter = BroadstreetAdapter(
-            config=mock_config,
-            principal=mock_principal,
-            tenant_id="test_tenant",
-        )
-
-        from src.core.exceptions import AdCPPackageNotFoundError
-
-        with pytest.raises(AdCPPackageNotFoundError) as exc_info:
-            adapter.update_media_buy(
-                media_buy_id="bs_12345",
-                action="pause_media_buy",
-                package_id=None,
-                budget=None,
-                today=datetime.now(UTC),
-                packages=(),
-            )
-        assert exc_info.value.error_code == "PACKAGE_NOT_FOUND"
-
-    def test_update_media_buy_pause_package(self, mock_principal, mock_config):
-        """A package pause deactivates only that package's advertisements."""
-        adapter, client = _adapter_over_vendor(mock_principal, mock_config)
-
-        packages = [_stored_package(package_id="pkg_1", ad_ids=["ad_100"])]
-
-        result = adapter.update_media_buy(
-            media_buy_id="bs_12345",
-            action="pause_package",
-            package_id="pkg_1",
-            budget=None,
-            today=datetime.now(UTC),
-            packages=packages,
-        )
-
-        assert isinstance(result, AdapterUpdateResult)
-        assert result.affected_packages[0].package_id == "pkg_1"
-        assert result.affected_packages[0].paused is True
-        client.update_advertisement.assert_called_once_with(
-            advertiser_id="adv_456", advertisement_id="ad_100", params={"active": 0}
-        )
-
-    def test_update_media_buy_unsupported_action(self, mock_principal, mock_config):
-        """Test update with unsupported action returns error without DB call."""
-        adapter = BroadstreetAdapter(
-            config=mock_config,
-            principal=mock_principal,
-            tenant_id="test_tenant",
-        )
-
-        from src.core.exceptions import AdCPCapabilityNotSupportedError
-
-        with pytest.raises(AdCPCapabilityNotSupportedError) as exc_info:
-            adapter.update_media_buy(
-                media_buy_id="bs_12345",
-                action="UNSUPPORTED_ACTION",
-                package_id=None,
-                budget=None,
-                today=datetime.now(UTC),
-                packages=(),
-            )
-        assert exc_info.value.error_code == "UNSUPPORTED_FEATURE"
-
-    def test_check_media_buy_status_dry_run(self, mock_principal, mock_config):
-        """Test checking media buy status in dry-run mode."""
-        adapter = BroadstreetAdapter(
-            config=mock_config,
-            principal=mock_principal,
-            tenant_id="test_tenant",
-        )
-
-        result = adapter.check_media_buy_status(
-            media_buy_id="bs_12345",
-            today=datetime.now(UTC),
-        )
-
-        assert result.media_buy_id == "bs_12345"
-        assert result.status == "active"
-
-
-class TestBroadstreetAdapterBulkUpdateRaiseSites:
-    """Drive the AdCPBulkUpdateError (PARTIAL_FAILURE) raise sites in update_media_buy.
-
-    test_typed_error_wire_codes.py pins the class -> SERVICE_UNAVAILABLE wire
-    mapping; here the production pause path is driven end-to-end (non-dry-run, so
-    the real ``_toggle_advertisements`` runs and collects failed IDs) so removing
-    the ``raise`` or swapping it to a parent fails the test. The PARTIAL_FAILURE
-    internal code asserted is the taxonomy carried as class identity.
-    """
-
-    @staticmethod
-    def _build_live_adapter(mock_principal, mock_config):
-        """A non-dry-run adapter whose Broadstreet client is a no-network mock.
-
-        ``update_advertisement`` raises so the real ``_toggle_advertisements``
-        appends the ad to its ``failed`` list, which is what the production
-        ``update_media_buy`` checks before raising AdCPBulkUpdateError.
-        """
-        with patch("src.adapters.broadstreet.adapter.BroadstreetClient") as mock_client_cls:
-            mock_client = MagicMock()
-            mock_client.update_advertisement.side_effect = RuntimeError("Broadstreet API 500")
-            mock_client_cls.return_value = mock_client
-            adapter = BroadstreetAdapter(
-                config=mock_config,
-                principal=mock_principal,
-                tenant_id="test_tenant",
-            )
-        return adapter
-
-    def test_pause_media_buy_advertisement_failure_raises_bulk_update_error(self, mock_principal, mock_config):
-        """Campaign-level pause where every advertisement toggle fails raises
-        AdCPBulkUpdateError (PARTIAL_FAILURE)."""
-        from src.core.exceptions import AdCPBulkUpdateError
-
-        adapter = self._build_live_adapter(mock_principal, mock_config)
-        packages = [_stored_package(ad_ids=["ad_100"])]
-
-        with pytest.raises(AdCPBulkUpdateError) as exc_info:
-            adapter.update_media_buy(
-                media_buy_id="bs_12345",
-                action="pause_media_buy",
-                package_id=None,
-                budget=None,
-                today=datetime.now(UTC),
-                packages=packages,
-            )
-
-        assert exc_info.value.error_code == "PARTIAL_FAILURE"
-
-    def test_pause_package_advertisement_failure_raises_bulk_update_error(self, mock_principal, mock_config):
-        """Package-level pause where the advertisement toggle fails raises
-        AdCPBulkUpdateError (PARTIAL_FAILURE)."""
-        from src.core.exceptions import AdCPBulkUpdateError
-
-        adapter = self._build_live_adapter(mock_principal, mock_config)
-        packages = [_stored_package(package_id="pkg_1", ad_ids=["ad_100"])]
-
-        with pytest.raises(AdCPBulkUpdateError) as exc_info:
-            adapter.update_media_buy(
-                media_buy_id="bs_12345",
-                action="pause_package",
-                package_id="pkg_1",
-                budget=None,
-                today=datetime.now(UTC),
-                packages=packages,
-            )
-
-        assert exc_info.value.error_code == "PARTIAL_FAILURE"
-
-
-class TestBroadstreetAdapterDelivery:
-    """Tests for delivery reporting."""
-
-    def test_get_media_buy_delivery_dry_run(self, mock_principal, mock_config):
-        """Test getting delivery data in dry-run mode."""
-        adapter = BroadstreetAdapter(
-            config=mock_config,
-            principal=mock_principal,
-            tenant_id="test_tenant",
-        )
-
-        from src.core.schemas import ReportingPeriod
-
-        date_range = ReportingPeriod(
-            start=datetime.now(UTC) - timedelta(days=7),
-            end=datetime.now(UTC),
-        )
-
-        result = adapter.get_media_buy_delivery(
-            media_buy_id="bs_12345", date_range=date_range, today=datetime.now(UTC), delivery_inputs=None
-        )
-
-        assert result.media_buy_id == "bs_12345"
-        assert result.totals is not None
-        # Dry run should return simulated data
-        assert result.totals.impressions >= 0
-
-
-class TestBroadstreetAdapterInventory:
-    """Tests for inventory operations."""
-
-    @pytest.mark.asyncio
-    async def test_get_available_inventory(self, mock_principal, mock_config):
-        """The network's zones are what the adapter offers as inventory."""
-        adapter, _ = _adapter_over_vendor(
-            mock_principal,
-            mock_config,
-            client=stub_broadstreet_client(
-                zones=[
-                    zone_payload("zone_1", "Top Banner", width=728, height=90),
-                    zone_payload("zone_2", "Sidebar", width=300, height=250),
-                ]
-            ),
-        )
-
-        result = await adapter.get_available_inventory()
-
-        assert [zone["zone_id"] for zone in result["zones"]] == ["zone_1", "zone_2"]
-        assert "creative_specs" in result
+def _placed():
+    return Placement(
+        connection_id="route",
+        media_buy_id="buy",
+        advertiser_id="booked-advertiser",
+        order_id="vendor-order",
+        line_items={"first": (), "second": ()},
+    )
+
+
+def test_native_catalog_returns_the_networks_actual_zones(mock_principal, mock_config):
+    adapter, _ = _adapter_over_vendor(
+        mock_principal,
+        mock_config,
+        client=stub_broadstreet_client(zones=[zone_payload("z1", "Banner"), zone_payload("z2", "Sidebar")]),
+    )
+    assert [(entry.kind, entry.object_id, entry.name) for entry in adapter.sync_catalog()] == [
+        ("zone", "z1", "Banner"),
+        ("zone", "z2", "Sidebar"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("change", "before", "after"),
+    [(Pause(paused=True), False, True), (Pause(paused=False), True, False), (Activate(), True, False)],
+)
+def test_native_pause_resume_and_activation_write_the_stored_campaign(
+    mock_principal, mock_config, change, before, after
+):
+    adapter, vendor = _adapter_over_vendor(mock_principal, mock_config)
+    placed = _placed()
+    plan = adapter.plan_update(placed, [change])
+    assert isinstance(plan, UpdatePlan)
+    assert vendor.mock_calls == []
+    vendor.get_campaign.return_value = {"id": placed.order_id, "paused": before}
+    assert adapter.execute_update(plan) == placed
+    vendor.update_campaign.assert_called_once_with("vendor-order", {"paused": after})
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        (Pause(package_id="absent", paused=True), "PACKAGE_NOT_FOUND"),
+        (Pause(package_id="first", paused=True), "UNSUPPORTED_FEATURE"),
+        (Budget(package_id="first", budget=10, volume=100), "UNSUPPORTED_FEATURE"),
+    ],
+)
+def test_package_change_cannot_act_on_a_sibling_campaign(mock_principal, mock_config, change, code):
+    adapter, vendor = _adapter_over_vendor(mock_principal, mock_config)
+    plan = adapter.plan_update(_placed(), [change])
+    assert isinstance(plan, PlanRefusal)
+    assert [problem.code for problem in plan.problems] == [code]
+    assert vendor.mock_calls == []
+
+
+@pytest.mark.parametrize("restore", ["confirmed", "refused", "lost_response"])
+def test_response_lost_after_pause_reconciles_serving_state(mock_principal, mock_config, restore):
+    adapter, vendor = _adapter_over_vendor(mock_principal, mock_config)
+    placed = _placed()
+    campaign = {"paused": False}
+    vendor.get_campaign.side_effect = lambda _: campaign.copy()
+
+    def update(campaign_id, values):
+        assert campaign_id == placed.order_id
+        if values["paused"]:
+            campaign.update(values)
+            raise AdCPAdapterError()
+        if restore == "refused":
+            raise AdCPAdapterError()
+        campaign.update(values)
+        if restore == "lost_response":
+            raise AdCPAdapterError()
+        return campaign.copy()
+
+    vendor.update_campaign.side_effect = update
+    plan = adapter.plan_update(placed, [Pause(paused=True)])
+    assert isinstance(plan, UpdatePlan)
+    with pytest.raises(AdCPInternalError if restore == "refused" else AdCPAdapterError):
+        adapter.execute_update(plan)
+    assert campaign["paused"] is (restore == "refused")
 
 
 class TestBroadstreetAdapterCreativeFormats:
@@ -625,3 +290,131 @@ class TestBroadstreetAdapterCreativeFormats:
         assert by_id["front_image"] == "image"
         assert by_id["front_caption"] == "text"
         assert by_id["click_url"] == "url"
+
+
+def test_native_broadstreet_reports_unavailable_creative_traffic_before_vendor_writes(mock_principal, mock_config):
+    from src.core.adapter_types import AssignmentToTraffic
+
+    adapter, vendor = _adapter_over_vendor(mock_principal, mock_config)
+    placed = _placed()
+    from src.core.traffic_carrier import CreativeToTraffic, HtmlRepresentation
+
+    carrier = CreativeToTraffic(
+        creative_id="cr",
+        format_kind="html",
+        representation=HtmlRepresentation(content="<b>ad</b>"),
+        option_sizes=(),
+        option_size_ranges=(),
+    )
+    assignment = AssignmentToTraffic(package_id="first", creative=carrier)
+    refused = adapter.plan_creatives(placed, [assignment])
+    assert isinstance(refused, PlanRefusal)
+    assert [(problem.code, problem.subject_id) for problem in refused.problems] == [("UNSUPPORTED_FEATURE", "cr")]
+    assert vendor.mock_calls == []
+
+
+@pytest.mark.parametrize(
+    ("settings", "review"),
+    [
+        ({}, True),
+        ({"automation_mode": "manual"}, True),
+        ({"automation_mode": "confirmation_required"}, True),
+        ({"automation_mode": "automatic"}, False),
+    ],
+)
+def test_product_mode_requires_seller_review(settings, review):
+    from src.adapters.broadstreet.schemas import BroadstreetProductConfig
+
+    assert BroadstreetProductConfig(**settings).requires_booking_review is review
+
+
+def _buy(zones: list[str]):
+    from src.adapters.broadstreet.schemas import BroadstreetProductConfig
+    from src.core.adapter_types import BuyToPlace, PackagePricing, PackageToPlace
+    from tests.factories.product import PricingOptionRequestFactory
+
+    package = PackageToPlace(
+        package_id="one",
+        product_id="product",
+        name="Sidebar",
+        delivery_type="guaranteed",
+        product_config=BroadstreetProductConfig(targeted_zone_ids=zones),
+        pricing=PackagePricing(option=PricingOptionRequestFactory.build()),
+        budget=40,
+        unit_cost=5,
+        volume=8000,
+    )
+    return BuyToPlace(
+        media_buy_id="buy",
+        connection_id="route",
+        advertiser_id="booked-advertiser",
+        currency="USD",
+        total_budget=40,
+        start_time=datetime(2027, 1, 1, tzinfo=UTC),
+        end_time=datetime(2027, 2, 1, tzinfo=UTC),
+        packages=(package,),
+    )
+
+
+def test_native_broadstreet_refuses_an_unconfigured_zone_before_booking(mock_principal, mock_config):
+    adapter, vendor = _adapter_over_vendor(mock_principal, mock_config)
+    plan = adapter.plan(_buy([]))
+    assert isinstance(plan, PlanRefusal)
+    assert [(p.code, p.field, p.subject_id) for p in plan.problems] == [
+        ("CONFIGURATION_ERROR", "targeted_zone_ids", "product")
+    ]
+    assert vendor.mock_calls == []
+
+
+@pytest.mark.parametrize("timestamp", [{}, {"created_at": "unavailable"}, {"created_at": "2026-02-01T10:00:00"}])
+def test_native_broadstreet_creates_a_paused_campaign_once_and_keeps_zone_ids_out_of_booked_lines(
+    mock_principal, mock_config, timestamp
+):
+    from src.adapters.broadstreet.operations import CampaignPlan
+
+    adapter, vendor = _adapter_over_vendor(mock_principal, mock_config)
+    buy = _buy(["zone"])
+    plan = adapter.plan(buy)
+    assert isinstance(plan, CampaignPlan)
+    assert vendor.mock_calls == []
+    vendor.list_campaigns.side_effect = [[], [{"name": plan.name, "id": 0, **timestamp}]]
+    vendor.create_campaign.return_value = {"id": 0, **timestamp}
+    placed = adapter.execute(plan)
+    assert (placed.order_id, placed.line_items) == ("0", {"one": ()})
+    assert placed.creative_deadline is None
+    assert adapter.execute(plan) == placed
+    vendor.create_campaign.assert_called_once_with(
+        "booked-advertiser", plan.name, buy.start_time.isoformat(), buy.end_time.isoformat(), paused=True
+    )
+
+
+def test_campaign_without_placements_has_no_vendor_snapshot_rows(mock_principal, mock_config):
+    adapter, vendor = _adapter_over_vendor(mock_principal, mock_config)
+    placed = _placed().model_copy(update={"line_items": {"unassigned": ()}})
+    assert adapter.snapshot([placed]).rows == {}
+    assert vendor.mock_calls == []
+
+
+def test_native_broadstreet_keeps_campaign_and_placement_metrics_separate(mock_principal, mock_config):
+    adapter, vendor = _adapter_over_vendor(mock_principal, mock_config)
+    placed = Placement(
+        connection_id="route",
+        media_buy_id="buy",
+        advertiser_id="booked-advertiser",
+        order_id="campaign",
+        line_items={"package": ("two",)},
+    )
+    vendor.campaign_records.return_value = {
+        "currency": "EUR",
+        "records": [
+            {"placement_id": "two", "impressions": 3, "spend": 1.5},
+            {"placement_id": "two", "impressions": 3, "spend": 1.5},
+            {"placement_id": "other", "impressions": 8, "spend": 4},
+        ],
+    }
+    period = ReportingPeriod(start=datetime(2027, 1, 1, tzinfo=UTC), end=datetime(2027, 1, 2, tzinfo=UTC))
+    result = adapter.report(placed, period)
+    assert result.totals.impressions == 14
+    assert {key: (row.metrics.impressions, row.metrics.spend) for key, row in result.rows.items()} == {"two": (6, 3)}
+    assert result.currency == "EUR"
+    vendor.campaign_records.assert_called_once_with("campaign", "2027-01-01", "2027-01-02")

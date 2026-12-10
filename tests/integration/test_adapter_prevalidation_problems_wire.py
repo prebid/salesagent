@@ -92,7 +92,7 @@ def test_unsupported_pricing_reaches_the_buyer_as_structured_problems(integratio
         # An INDEXED pointer (packages[0].pricing_option_id), built by
         # package_field_path -- the shape the pinned contract grades, and the only one
         # that says WHICH package on a multi-package request.
-        pricing = [p for p in problems if str(p.get("field", "")).endswith(".pricing_option_id")]
+        pricing = [p for p in problems if p.get("field") == "packages[0].pricing_option_id"]
         assert pricing, f"[{transport.value}] no problem names the pricing field: {problems}"
         problem = pricing[0]
 

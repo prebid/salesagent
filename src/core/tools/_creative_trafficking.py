@@ -566,16 +566,35 @@ def _adapter_refusal(
     were classified over follow the order the creatives were read in.
     """
     index_of = {package.package_id: index for index, package in enumerate(named_packages)}
+    from src.core.validation_helpers import package_field_path
+
+    details = {}
+    if (
+        len(problems) == 1
+        and problems[0].code == ErrorCode.UNSUPPORTED_FEATURE
+        and problems[0].subject_type == "package"
+    ):
+        details["capability"] = problems[0].field
+    problems = [
+        problem.model_copy(update={"field": package_field_path(problem.field, index_of[problem.package_id])})
+        if problem.code != ErrorCode.CONFIGURATION_ERROR
+        and problem.subject_type == "package"
+        and problem.package_id is not None
+        and problem.package_id in index_of
+        and problem.field
+        else problem
+        for problem in problems
+    ]
     named_at = [
         (index, _creative_position(named_packages[index], p.subject_id), p.subject_id)
         for p in problems
         if p.subject_type == "creative" and p.subject_id and (index := index_of.get(p.package_id or "")) is not None
     ]
-    field = None
+    field = next((p.field for p in problems if p.subject_type == "package"), None)
     if named_at:
         index, _position, creative_id = min(named_at)
         field = _creative_path(named_packages, index, creative_id)
-    return problems_refusal(problems, field=field)
+    return problems_refusal(problems, field=field, **details)
 
 
 async def _with_html5_bundles(

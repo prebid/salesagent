@@ -8,7 +8,7 @@ per-asset ``status="failed"`` — never the CREATIVE_REJECTED / correctable
 family the pinned spec (v3.1.1 enums/error-code.json) assigns to creative
 rejections.
 
-Scope: ``creatives*.py`` modules under ``src/adapters``. Creative-input
+Scope: ``creative*.py`` modules under ``src/adapters``. Creative-input
 rejections raise ``AdCPCreativeRejectedError`` (or another typed ``AdCPSalesAgentError``
 for a different family); internal invariants raise ``AssertionError``.
 Sibling guard: ``test_guards_adapter_capability_raise`` covers the
@@ -42,7 +42,7 @@ def _scan_source_text(rel_path: str, text: str) -> list[tuple[str, str, int]]:
 
 
 def _creative_modules() -> list[Path]:
-    return sorted(p for p in (REPO_ROOT / "src" / "adapters").rglob("creatives*.py"))
+    return sorted(p for p in (REPO_ROOT / "src" / "adapters").rglob("creative*.py"))
 
 
 def _scan() -> list[tuple[str, str, int]]:
@@ -55,8 +55,9 @@ def _scan() -> list[tuple[str, str, int]]:
 
 class TestCreativeInputRaiseGuard:
     def test_scope_is_nonempty(self):
-        """The glob must keep matching the GAM creatives manager (guard not vacuous)."""
-        assert any("gam/managers/creatives.py" in p.as_posix() for p in _creative_modules())
+        """Both native GAM creative stages must stay inside the guard."""
+        paths = {rel(path, REPO_ROOT) for path in _creative_modules()}
+        assert {"src/adapters/gam/creative_plan.py", "src/adapters/gam/creative_execution.py"} <= paths
 
     def test_no_bare_raises_in_adapter_creative_modules(self):
         violations = [v for v in _scan() if (v[0], v[1]) not in ALLOWLIST]
@@ -92,7 +93,7 @@ class TestGuardMetaTests:
 
     def test_would_be_missed_reraise_documented(self):
         """Known limitation: a bare ``raise`` (re-raise) and raises OUTSIDE
-        creatives*.py modules are out of scope — the capability-raise sibling
+        creative*.py modules are out of scope — the capability-raise sibling
         guard and reviewers own those residuals."""
         src = "raise\n"
         assert _scan_source_text("x.py", src) == []

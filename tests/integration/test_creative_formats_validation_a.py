@@ -40,19 +40,13 @@ class TestAdapterFormatsViaA2A:
         real Broadstreet template formats (with assets, as the adapter defines them)
         alongside the standard creative agent format the product also declares.
         """
-        from src.core.database.database_session import get_db_session
-        from src.core.database.models import AdapterConfig
+        from tests.factories import AdapterConfigFactory
 
         with CreativeFormatsEnv() as env:
-            TenantFactory(tenant_id="test_tenant")
-
-            with get_db_session() as session:
-                config = AdapterConfig(
-                    tenant_id="test_tenant",
-                    adapter_type="broadstreet",
-                )
-                session.add(config)
-                session.commit()
+            tenant = env.ensure_tenant()
+            AdapterConfigFactory(tenant=tenant, adapter_type="broadstreet")
+            AdapterConfigFactory(tenant=tenant, adapter_type="broadstreet")
+            AdapterConfigFactory(tenant=tenant, adapter_type="mock")
 
             from src.core.schemas import Format
 
@@ -66,7 +60,11 @@ class TestAdapterFormatsViaA2A:
                 is_standard=True,
             )
             env.set_registry_formats([standard_format])
-            env.declare_formats([standard_format.format_id, *env.adapter_served_format_ids()])
+            template_ids = [
+                FormatId(agent_url=f"broadstreet://{tenant.tenant_id}", id=f"broadstreet_{key}")
+                for key in BROADSTREET_TEMPLATES
+            ]
+            env.declare_formats([standard_format.format_id, *template_ids])
 
             response = env.call_a2a()
 
@@ -198,6 +196,24 @@ class TestAdapterFormatsViaA2A:
         assert [f.format_id.id for f in response.formats] == ["display_300x250"], (
             "a Broadstreet template no product declares reached the compatibility list"
         )
+
+
+def test_format_catalogue_preserves_booking_transaction_and_tenant_scope(integration_db):
+    from src.core.database.repositories.uow import MediaBuyUoW
+    from src.core.helpers.adapter_helpers import adapter_served_creative_formats
+    from tests.factories import AdapterConfigFactory
+
+    with CreativeFormatsEnv() as env:
+        tenant = env.ensure_tenant()
+        connection = AdapterConfigFactory(tenant=tenant, adapter_type="mock")
+        AdapterConfigFactory(tenant=env.ensure_tenant("other-seller"), adapter_type="broadstreet")
+        tenant_id, connection_id = tenant.tenant_id, connection.connection_id
+
+        with MediaBuyUoW(tenant_id) as booking:
+            assert booking.connections is not None
+            before = booking.connections.get_row(connection_id)
+            assert adapter_served_creative_formats(tenant_id) == []
+            assert booking.connections.get_row(connection_id) is before
 
 
 class TestInvalidFormatCategoryEnum:

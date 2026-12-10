@@ -42,6 +42,7 @@ def mock_all_external_dependencies():
     # ``resolve_tenant_adapter_type`` already falls back from.
     mock_first_result.adapter_type = None
     mock_session.scalars.return_value.first.return_value = mock_first_result
+    mock_session.scalars.return_value.one_or_none.return_value = None
 
     with patch("src.core.database.database_session.get_db_session") as mock_db:
         mock_db.return_value = mock_session
@@ -221,6 +222,7 @@ def scalars_by_entity():
             row = by_entity.get(stmt.column_descriptions[0].get("entity"))
             result = MagicMock()
             result.first.return_value = row
+            result.one_or_none.return_value = row
             result.all.return_value = [] if row is None else [row]
             return result
 

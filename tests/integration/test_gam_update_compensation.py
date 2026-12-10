@@ -12,7 +12,10 @@ Only Google's SOAP service can refuse; controllers, adapters and PostgreSQL are 
 """
 
 import pytest
+from sqlalchemy import event, text
+from sqlalchemy.orm import Session
 
+from src.core.database.models import MediaBuy
 from tests.harness.gam_update_compensation import GamUpdateCompensationEnv
 from tests.harness.transport import Transport
 
@@ -47,3 +50,35 @@ def test_failed_gam_budget_restoration_reports_internal_error_and_actual_residua
         assert "GAM restoration" not in wire
         env.assert_failed_budget_restoration_state()
         env.assert_failed_restoration_log(caplog.text)
+
+
+def test_gam_changes_restored_when_postgres_refuses_the_seller_commit(integration_db):
+    """Only a real commit can detect this PostgreSQL deferred foreign-key violation."""
+    with GamUpdateCompensationEnv() as env:
+        update = env.prepare_budget_update()
+        observed_goals = []
+
+        def defer_foreign_key_failure(session):
+            if not any(
+                isinstance(row, MediaBuy) and row.media_buy_id == update["media_buy_id"]
+                for row in session.identity_map.values()
+            ):
+                return
+            observed_goals.extend(item["primaryGoal"]["units"] for item in env._vendor_state())
+            session.execute(
+                text(
+                    "CREATE TEMP TABLE seller_commit_probe (id int PRIMARY KEY, parent_id int "
+                    "REFERENCES seller_commit_probe(id) DEFERRABLE INITIALLY DEFERRED) ON COMMIT DROP"
+                )
+            )
+            session.execute(text("INSERT INTO seller_commit_probe VALUES (1, 2)"))
+
+        event.listen(Session, "before_commit", defer_foreign_key_failure)
+        try:
+            result = env.call_via(Transport.REST, **update)
+        finally:
+            event.remove(Session, "before_commit", defer_foreign_key_failure)
+        result.assert_wire_error("INTERNAL_ERROR", recovery="transient")
+        assert observed_goals == [1_200_000, 1_400_000]
+        assert env._seller_state() == env._before_seller
+        assert env._vendor_state() == env._before_vendor

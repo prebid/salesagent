@@ -58,13 +58,18 @@ from tests.factories.creative_asset import (
     text_spec,
     url_spec,
 )
-from tests.helpers.gam_client import gam_delivery_row
+from tests.helpers.gam_client import _bound, gam_delivery_row
+
+
+@given(parsers.parse('the seller has no persisted GAM "{field}" setting'))
+def given_missing_gam_onboarding_fact(ctx: dict, field: str) -> None:
+    ctx["env"].clear_gam_onboarding_fact(field)
 
 
 @given(
     parsers.re(
         r'the seller sells through Google Ad Manager (?:as trafficker "(?P<trafficker_id>[^"]+)"'
-        r"|with no trafficker set) on ad unit "
+        r"|with the signed-in user selected at onboarding) on ad unit "
         r'"(?P<ad_unit_id>[^"]+)", and the buyer is its advertiser "(?P<advertiser_id>[^"]+)"'
         r'(?:, on a network (?:in time zone "(?P<network_time_zone>[^"]+)"'
         r'|that refuses to name its time zone with "(?P<network_fault>[^"]+)"'
@@ -98,7 +103,7 @@ def given_seller_sells_through_gam(
     gets one here, with the default pricing option, so its booked buys are on a product the
     seller sells.
 
-    "With no trafficker set" is a seller whose GAM configuration names no trafficker.
+    The signed-in user is resolved at onboarding, then persisted as the connection’s trafficker.
 
     The optional network clause states the GAM network's own time zone, or the ``ApiError``
     reason with which the network refuses to name it; or the GAM user the seller signs in
@@ -138,6 +143,14 @@ def given_seller_sells_through_gam(
             else None
         ),
     )
+
+
+@given(parsers.parse("the stored GAM product settings contain '{settings}'"))
+@when(parsers.parse("the stored GAM product settings contain '{settings}'"))
+def stored_gam_product_settings(ctx: dict, settings: str) -> None:
+    from tests.bdd.steps.generic.given_media_buy import scenario_products
+
+    ctx["env"].store_gam_product_residue(scenario_products(ctx).values(), json.loads(settings))
 
 
 @given(parsers.re(r"the seller's (?P<delivery>guaranteed|non-guaranteed) products? (?:has|have) pricing options:"))
@@ -547,14 +560,14 @@ def given_pending_buy_without_pricing_info(ctx: dict) -> None:
 
 @when(parsers.parse("{days:d} days pass before the seller approves the media buy"))
 def when_days_pass_before_approval(ctx: dict, days: int) -> None:
-    """Move the awaiting buy's stored flight back, which is what the days passing does to it."""
-    ctx["env"].move_pending_flight_back(days)
+    """Record the time elapsed since the buyer submitted the original flight for approval."""
+    ctx["approval_delay_days"] = days
 
 
 @when("the seller approves the media buy")
 def when_seller_approves_media_buy(ctx: dict) -> None:
     """The seller approves the one buy awaiting approval, as every Admin UI approval route does."""
-    ctx["approval_result"] = ctx["env"].approve_pending_media_buy()
+    ctx["approval_result"] = ctx["env"].approve_pending_media_buy(days_later=ctx.get("approval_delay_days", 0))
 
 
 @when(
@@ -730,13 +743,18 @@ def given_buyer_set_package_paused(ctx: dict, state: str, package: str) -> None:
 @given(
     parsers.re(
         r"the buyer holds a buy (?P<held>awaiting the seller's approval|the seller approved and holds for its "
-        r'creatives), not booked in Google Ad Manager, with package "(?P<package>[^"]+)"$'
+        r'creatives), not booked in Google Ad Manager, with package "(?P<package>[^"]+)"'
+        r'(?: awaiting creative "(?P<creative_id>[^"]+)")?$'
     )
 )
-def given_buyer_holds_unbooked_buy(ctx: dict, held: str, package: str) -> None:
+def given_buyer_holds_unbooked_buy(ctx: dict, held: str, package: str, creative_id: str | None) -> None:
     """A buy not booked yet, awaiting the seller or already approved: its one package is no line item yet."""
     status = "pending_approval" if held == "awaiting the seller's approval" else "pending_creatives"
-    ctx["env"].hold_unbooked_buy(package_id=package, product=ctx["default_product"], status=status)
+    wire = ctx["env"].hold_unbooked_buy(
+        product=ctx["default_product"], status=status, transport=ctx["transport"], creative_id=creative_id,
+    )
+    [reported] = wire["packages"]
+    ctx.setdefault("gam_package_aliases", {})[package] = reported["package_id"]
 
 
 def _image_creative(creative_id: str, url: str) -> dict[str, Any]:
@@ -770,7 +788,8 @@ def given_buyer_syncs_image_creative(
     """
     ctx["creatives"] = [_image_creative(creative_id, url)]
     if packages is not None:
-        ctx["assignments"] = {creative_id: comma_list(packages)}
+        aliases = ctx.get("gam_package_aliases", {})
+        ctx["assignments"] = {creative_id: [aliases.get(package, package) for package in comma_list(packages)]}
     if weight is not None:
         for package in ctx["assignments"][creative_id]:
             _ask_assignment_terms(ctx, creative_id, package, weight=int(weight))
@@ -835,6 +854,18 @@ def when_buyer_references_library_creative(ctx: dict, creative_id: str, packages
 def given_gam_refuses_association(ctx: dict, line_item: str, reason: str) -> None:
     """GAM refuses this one line item's associations with a SOAP fault, and takes the others."""
     ctx["env"].refuse_gam_association(line_item, reason)
+
+
+@given(parsers.parse('Google Ad Manager accepts associations on line item "{line_item}" again'))
+def given_gam_accepts_association_again(ctx: dict, line_item: str) -> None:
+    """The previously refusing external line item takes its next association."""
+    ctx["env"].refuse_gam_association(line_item, None)
+
+
+@given(parsers.parse('Google Ad Manager loses the response after updating that creative with "{reason}"'))
+def given_gam_loses_creative_update_response(ctx: dict, reason: str) -> None:
+    """The external update applies once before its response is lost; subsequent restoration calls work."""
+    ctx["env"].refuse_gam_creative_updates(reason, after_write=True)
 
 
 @given(parsers.parse('Google Ad Manager refuses to update creatives with "{reason}"'))
@@ -955,21 +986,21 @@ def then_gam_created_image_creatives(ctx: dict, advertiser_id: str, urls: str) -
 
 @then(
     parsers.re(
-        r'Google Ad Manager created one third-party creative for advertiser "(?P<advertiser_id>\d+)" whose snippet is '
+        r'Google Ad Manager created (?:one third-party creative|(?P<count>\d+) third-party creatives) for advertiser "(?P<advertiser_id>\d+)" whose snippet is '
         r"(?:\"(?P<double_quoted>[^\"]+)\"|'(?P<single_quoted>[^']+)') and which names no image URL$"
     )
 )
 def then_gam_created_one_third_party_creative(
-    ctx: dict, advertiser_id: str, double_quoted: str | None, single_quoted: str | None
+    ctx: dict, advertiser_id: str, double_quoted: str | None, single_quoted: str | None, count: str | None
 ) -> None:
-    """GAM holds exactly one creative from this scenario: the markup itself, not a picture of a page.
+    """GAM holds exactly the stated number of creatives: the markup itself, never a picture of a page.
 
     The snippet is quoted with whichever quote it does not contain, and compared byte for byte.
     """
     # Byte equality, macro tokens included: core/assets/display-tag-asset.json:17 at
     # adcp@8d1d3244b, "Tokens remain byte-preserved until the resolver named by each
     # declaration substitutes them."
-    _assert_creatives_created(ctx, [("ThirdPartyCreative", advertiser_id, None, double_quoted or single_quoted)])
+    _assert_creatives_created(ctx, [("ThirdPartyCreative", advertiser_id, None, double_quoted or single_quoted)] * int(count or "1"))
 
 
 @then(parsers.parse('Google Ad Manager tracks that creative\'s impressions at exactly "{urls}"'))
@@ -1035,6 +1066,50 @@ def then_gam_created_creative_at_size(ctx: dict, width: str, height: str) -> Non
     sizes = [c.get("size") for c in _creatives_created(ctx)]
     expected = [{"width": int(width), "height": int(height)}]
     assert sizes == expected, f"expected GAM to create one creative at {expected}; it created sizes {sizes}"
+
+
+@then("Google Ad Manager holds these distinct creative variants on their own serving line items")
+def then_gam_holds_distinct_creative_variants(ctx: dict, datatable: list[list[str]]) -> None:
+    """RFC2529 §4: distinct vendor IDs per size, actual serving associations, and no size overrides."""
+    expected = []
+    for row in table_rows(datatable):
+        line_id = row.get("line_item")
+        if line_id == "created":
+            line_id = str(_line_item_created(ctx)["id"])
+        elif line_id is None:
+            line_id = str(_line_item_for(ctx, row["product"])["id"])
+        expected.append((line_id, parse_sizes(row["size"])[0]))
+    creatives = _creatives_created(ctx)
+    by_id = {str(creative["id"]): creative for creative in creatives}
+    assert len(creatives) == len(by_id) == len(expected), (creatives, expected)
+    assert _size_counts([creative["size"] for creative in creatives]) == _size_counts([size for _, size in expected])
+    held = _licas_created(ctx)
+    assert {str(row["creativeId"]) for row in held} == set(by_id)
+    assert all(not row.get("sizes") and row.get("status", "ACTIVE") == "ACTIVE" for row in held), held
+    actual = [(str(row["lineItemId"]), by_id[str(row["creativeId"])]["size"]) for row in held]
+    _assert_holds_exactly(
+        [(line, size["width"], size["height"]) for line, size in actual],
+        [(line, size["width"], size["height"]) for line, size in expected], "the per-size serving associations",
+    )
+
+
+@then(parsers.parse(
+    'creative "{creative_id}" reports package "{failed_package}" in assignment_errors and package "{successful_package}" in assigned_to'
+))
+def then_gam_reports_partial_assignment(
+    ctx: dict, creative_id: str, failed_package: str, successful_package: str,
+) -> None:
+    """The actual wire result identifies exactly the refused and successful package independently."""
+    entry = wire_entry(ctx, "creatives", creative_id=creative_id)
+    assert set(entry.get("assignment_errors") or {}) == {failed_package}, entry
+    assert entry.get("assigned_to") == [successful_package], entry
+
+
+@then(parsers.parse('creative "{creative_id}" is assigned to the held package "{package}"'))
+def then_creative_assigned_to_held_package(ctx: dict, creative_id: str, package: str) -> None:
+    """The wire assignment uses the seller package ID returned by the real create."""
+    entry = wire_entry(ctx, "creatives", creative_id=creative_id)
+    assert entry.get("assigned_to") == [ctx["gam_package_aliases"][package]], entry
 
 
 @then(
@@ -1119,6 +1194,14 @@ def then_gam_holds_one_creative(ctx: dict, url: str) -> None:
     ctx["gam_creative_last_read"] = _modification_of(held)
 
 
+@then(parsers.parse('Google Ad Manager holds that same creative showing "{url}"'))
+def then_gam_holds_same_identity_showing(ctx: dict, url: str) -> None:
+    """Read the prior vendor ID and current content; a restoration legitimately changes its timestamp."""
+    (held,) = _creatives_created(ctx)
+    prior_id = ctx["gam_creative_last_read"][0]
+    assert (str(held["id"]), held.get("imageUrl")) == (prior_id, url), held
+
+
 def _modification_of(creative: Mapping[str, Any]) -> tuple[str, Any, Any]:
     """(id, ``lastModifiedDateTime``, image URL) of a GAM creative: what an update would change.
 
@@ -1170,7 +1253,7 @@ def then_gam_serving_actions(ctx: dict) -> None:
     """GAM received exactly a deactivate and then an activate of the associations of the one creative it created."""
     (creative,) = _creatives_created(ctx)
     sent = [
-        (action["xsi_type"], [v["value"]["value"] for v in statement["values"] if v["key"] == "creativeId"])
+        (action["xsi_type"], [int(_bound(statement)["creativeId"])])
         for action, statement in ctx["env"].gam_actions_performed(
             "LineItemCreativeAssociationService", "performLineItemCreativeAssociationAction"
         )

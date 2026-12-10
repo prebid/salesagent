@@ -19,6 +19,7 @@ import pytest
 from adcp.types import MediaBuyStatus
 from pydantic import RootModel
 
+from src.core.adapter_types import SnapshotReport
 from src.core.exceptions import AdCPPersistedStateError
 from src.core.schemas import (
     ApprovalStatus,
@@ -38,6 +39,7 @@ from src.core.tools.media_buy_list import (
     _map_creative_status,
     _resolve_status_filter,
 )
+from tests.helpers.placement_reporting import booked_placement
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -125,7 +127,6 @@ def make_package(
     pkg.budget = budget
     pkg.bid_price = bid_price
     pkg.package_config = package_config or {}
-    pkg.platform_line_item_id = pkg.package_config.get("platform_line_item_id")
     return pkg
 
 
@@ -394,6 +395,9 @@ def patched_internals():
         patch("src.core.tools.media_buy_list._fetch_creative_approvals") as m_approvals,
     ):
         m_approvals.return_value = {}
+        m_uow.return_value.__enter__.return_value.placements.list_for_buy.side_effect = lambda key: [
+            booked_placement(key, (row.package_id for row in m_packages.return_value.get(key, [])), "test-connection")
+        ]
         yield SimpleNamespace(
             uow=m_uow,
             buys=m_buys,
@@ -444,25 +448,25 @@ class TestGetMediaBuysImpl:
     # by the transport-blind auth scenarios rather than once per tool.
 
     def test_snapshot_not_requested_when_false(self, patched_internals):
-        """When include_snapshot=False, adapter.get_packages_snapshot not called."""
+        """When include_snapshot=False, adapter.snapshot not called."""
         buy = make_media_buy(start_date=date(2020, 1, 1), end_date=date(2099, 12, 31))
         patched_internals.buys.return_value = [buy]
         patched_internals.packages.return_value = {"buy_1": [make_package()]}
 
         mock_adapter = MagicMock()
         mock_adapter.capabilities.supports_realtime_reporting = True
-        mock_adapter.get_packages_snapshot = MagicMock()
+        mock_adapter.snapshot = MagicMock()
 
         with patch("src.core.tools.media_buy_list.get_adapter", return_value=mock_adapter):
             req = self._make_request()
             _get_media_buys_impl(req.model_copy(update={"include_snapshot": False}), identity=make_identity())
 
-        mock_adapter.get_packages_snapshot.assert_not_called()
+        mock_adapter.snapshot.assert_not_called()
 
     def test_snapshot_requested_calls_adapter(self, patched_internals):
-        """When include_snapshot=True, adapter.get_packages_snapshot is called."""
+        """When include_snapshot=True, adapter.snapshot is called."""
         buy = make_media_buy(start_date=date(2020, 1, 1), end_date=date(2099, 12, 31))
-        pkg = make_package(package_config={"platform_line_item_id": "li_123"})
+        pkg = make_package()
         patched_internals.buys.return_value = [buy]
         patched_internals.packages.return_value = {"buy_1": [pkg]}
 
@@ -475,22 +479,20 @@ class TestGetMediaBuysImpl:
         )
         mock_adapter = MagicMock()
         mock_adapter.capabilities.supports_realtime_reporting = True
-        mock_adapter.get_packages_snapshot.return_value = {"buy_1": {"pkg_1": snapshot}}
+        placed = booked_placement("buy_1", ["pkg_1"], "test-connection")
+        mock_adapter.snapshot.return_value = SnapshotReport(rows={placed.line_items["pkg_1"][0]: snapshot})
 
         with patch("src.core.tools.media_buy_list.get_adapter", return_value=mock_adapter):
             req = self._make_request()
             response = _get_media_buys_impl(req.model_copy(update={"include_snapshot": True}), identity=make_identity())
 
-        mock_adapter.get_packages_snapshot.assert_called_once()
-        # The package_refs passed should include the platform_line_item_id
-        call_args = mock_adapter.get_packages_snapshot.call_args[0][0]
-        assert any("li_123" in ref for ref in call_args)
+        mock_adapter.snapshot.assert_called_once_with([placed])
 
         # Response should contain the snapshot
-        assert response.media_buys[0].packages[0].snapshot is not None
+        assert response.media_buys[0].packages[0].snapshot == snapshot
 
     def test_snapshot_unavailable_when_adapter_lacks_support(self, patched_internals):
-        """When include_snapshot=True but adapter lacks get_packages_snapshot, mark as unsupported."""
+        """When include_snapshot=True but adapter lacks snapshot, mark as unsupported."""
         buy = make_media_buy(start_date=date(2020, 1, 1), end_date=date(2099, 12, 31))
         pkg = make_package()
         patched_internals.buys.return_value = [buy]

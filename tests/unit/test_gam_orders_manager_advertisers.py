@@ -37,12 +37,7 @@ class TestGetAdvertisers:
     @pytest.fixture
     def orders_manager(self, mock_client_manager):
         """Create GAM Orders Manager with mocked dependencies."""
-        manager = GAMOrdersManager(
-            client_manager=mock_client_manager,
-            advertiser_id="test_advertiser",
-            trafficker_id="test_trafficker",
-        )
-        return manager
+        return GAMOrdersManager(client_manager=mock_client_manager)
 
     def test_get_advertisers_default_behavior(self, orders_manager, mock_client_manager):
         """Test default behavior: fetch first page with limit."""

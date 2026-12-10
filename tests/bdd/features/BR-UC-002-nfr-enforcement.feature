@@ -66,6 +66,7 @@ Feature: BR-UC-002 NFR Enforcement (restructured)
   Scenario: High-value pending media buy (>$10k) alerts the Seller
     Given the tenant requires manual approval
     And a valid create_media_buy request with total budget 15000
+    And the pricing option configuration is fixed_price=20
     And the account exists and is active
     And the Seller observes high-value audit alerts
     When the Buyer Agent sends the create_media_buy request

@@ -6,18 +6,44 @@ import argparse
 import json
 import os
 import sys
-from dataclasses import replace
+import uuid
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from functools import cached_property
 from pathlib import Path
 from typing import Any
 
-from src.adapters.base import AdapterCreateRequest, AdapterCreateResult
-from src.adapters.google_ad_manager import GoogleAdManager
-from src.core.adapter_product import LegacyProductInputs
-from src.core.schemas import MediaPackage, Principal, Targeting, TargetingInput
-from src.core.stored_package import StoredPackage
-from tests.factories.request import CreateMediaBuyRequestFactory, PackageRequestFactory
+from pydantic import Field, SecretStr
+
+from src.adapters.gam.client import GAMClientManager, safe_get
+from src.adapters.gam.connection_config import GAMConnectionConfig
+from src.adapters.gam_implementation_config_schema import GAMProductConfig
+from src.core.adapter_transaction import vendor_transaction
+from src.core.adapter_types import (
+    AdServerConnection,
+    BuyToPlace,
+    Cancel,
+    PackagePricing,
+    PackageToPlace,
+    Pause,
+    Placement,
+    PlanRefusal,
+)
+from src.core.helpers.adapter_helpers import get_adapter
+from src.core.schemas import Targeting
+from src.core.tools._adapter_booking import activate_placements, plan_booking
+from src.core.validation_helpers import run_async_in_sync_context
+from tests.factories.principal import PrincipalFactory
+from tests.factories.product import PricingOptionRequestFactory
+
+
+class _SmokeConnection(GAMConnectionConfig):
+    """The manual CLI receives its execution credential directly from its operator."""
+
+    refresh_token: SecretStr = Field(exclude=True, repr=False)
+
+    def execution_credential(self) -> tuple[str, str]:
+        return "refresh_token", self.refresh_token.get_secret_value()
 
 
 class GAMAutomationTester:
@@ -36,31 +62,30 @@ class GAMAutomationTester:
         self.advertiser_id = advertiser_id
         self.trafficker_id = trafficker_id
         self.ad_unit_id = ad_unit_id
-        self.created_orders: list[str] = []
+        self.created_orders: list[Placement] = []
         self.gam_config = {"network_code": network_code, "refresh_token": refresh_token, "trafficker_id": trafficker_id}
 
     @cached_property
-    def adapter(self) -> GoogleAdManager:
-        principal = Principal(
+    def adapter(self):
+        identity = PrincipalFactory.make_identity(
             principal_id="gam_smoke_buyer",
-            name="GAM manual smoke",
+            tenant_id="gam_manual_smoke",
             platform_mappings={"google_ad_manager": {"advertiser_id": self.advertiser_id}},
         )
-        return GoogleAdManager(
-            config=self.gam_config,
-            principal=principal,
-            network_code=self.network_code,
-            advertiser_id=self.advertiser_id,
-            trafficker_id=self.trafficker_id,
-            tenant_id="gam_manual_smoke",
-            targeting_config={
-                "axe_include_key": None,
-                "axe_exclude_key": None,
-                "axe_macro_key": None,
-                "custom_targeting_keys": {},
-            },
-            tenant_ai_config=None,
+        self.connection_id = f"manual-gam-{self.network_code}"
+        network = GAMClientManager(self.gam_config, self.network_code).get_service("NetworkService").getCurrentNetwork()
+        connection = AdServerConnection(
+            tenant_id=identity.tenant_id,
+            connection_id=self.connection_id,
+            adapter_key="google_ad_manager",
+            config=_SmokeConnection(
+                **self.gam_config,
+                network_time_zone=network["timeZone"],
+                network_currency_code=network["currencyCode"],
+                secondary_currency_codes=safe_get(network, "secondaryCurrencyCodes") or [],
+            ),
         )
+        return get_adapter(identity, connection)
 
     def book_package(
         self,
@@ -70,124 +95,78 @@ class GAMAutomationTester:
         targeting_overlay: Targeting | None = None,
         budget: float = 1.0,
         cpm: float = 1.0,
-    ) -> tuple[AdapterCreateResult, StoredPackage]:
-        """Book one in-memory product, with the same current inputs for both scripts."""
+    ) -> Placement:
         if not self.ad_unit_id:
             raise ValueError("An explicitly designated test ad unit is required")
+        adapter = self.adapter
         start = datetime.now(UTC) + timedelta(hours=1)
-        end = start + timedelta(days=1)
-        requested = PackageRequestFactory.build(
-            product_id=package_id,
-            budget=budget,
-            targeting_overlay=(
-                TargetingInput.model_validate(targeting_overlay, from_attributes=True)
-                if targeting_overlay is not None
-                else None
-            ),
-        )
-        buyer_request = CreateMediaBuyRequestFactory.build(
-            po_number=f"GAM-SMOKE-{package_id}-{start.timestamp()}",
-            packages=[requested],
-            start_time=start,
-            end_time=end,
-        )
-        package = MediaPackage(
+        package = PackageToPlace[GAMProductConfig](
             package_id=package_id,
             product_id=package_id,
             name=f"GAM smoke {package_id}",
             delivery_type=delivery_type,
-            impressions=int(budget / cpm * 1000),
-            cpm=cpm,
-            format_ids=[],
+            budget=Decimal(str(budget)),
+            unit_cost=Decimal(str(cpm)),
+            volume=int(budget / cpm * 1000),
             targeting_overlay=targeting_overlay,
-        )
-        inputs = LegacyProductInputs(
-            package_id,
-            delivery_type,
-            {
-                "targeted_ad_unit_ids": [self.ad_unit_id],
-                "creative_placeholders": [{"width": 300, "height": 250}],
-                "line_item_type": "STANDARD" if delivery_type == "guaranteed" else "PRICE_PRIORITY",
-            },
-        )
-        result = self.adapter.create_media_buy(
-            AdapterCreateRequest.from_buyer_request(buyer_request),
-            [package],
-            start,
-            end,
-            package_pricing_info={
-                package_id: {
-                    "pricing_model": "cpm",
-                    "rate": cpm,
-                    "currency": "USD",
-                    "is_fixed": True,
-                    "bid_price": None,
+            pricing=PackagePricing(option=PricingOptionRequestFactory.build(fixed_price=cpm)),
+            product_config=GAMProductConfig.model_validate(
+                {
+                    "targeted_ad_unit_ids": [self.ad_unit_id],
+                    "creative_placeholders": [{"width": 300, "height": 250}],
+                    "line_item_type": "STANDARD" if delivery_type == "guaranteed" else "PRICE_PRIORITY",
                 }
-            },
-            product_inputs={package_id: inputs},
+            ),
         )
-        # Register a returned order before inspecting its package mapping, so cleanup
-        # still owns it if that mapping is incomplete.
-        self.created_orders.append(result.media_buy_id)
-        stored = StoredPackage(
-            package_id=package_id,
-            platform_line_item_id=result.platform_line_item_ids.get(package_id),
-            pricing_model="cpm",
+        buy = BuyToPlace[GAMProductConfig](
+            media_buy_id=f"gam-smoke-{uuid.uuid4().hex}",
+            connection_id=self.connection_id,
+            advertiser_id=self.advertiser_id,
             currency="USD",
-            paused=False,
-            product_id=package_id,
-            budget=budget,
+            total_budget=package.budget,
+            start_time=start,
+            end_time=start + timedelta(days=1),
+            packages=(package,),
         )
-        assert [p.package_id for p in result.packages] == [package_id]
-        assert stored.platform_line_item_id, "GAM returned no line-item ID for the booked package"
-        return result, stored
+        with vendor_transaction():
+            placed = adapter.execute(plan_booking(adapter, buy))
+            self.created_orders.append(placed)
+            assert placed.line_items[package_id], "GAM returned no line-item ID for the booked package"
+            run_async_in_sync_context(
+                activate_placements([placed], {placed.connection_id: adapter}, wait_for_activation=True)
+            )
+        return placed
 
     def test_automatic_activation(self) -> dict[str, Any]:
-        """Book a non-guaranteed package; approval/polling facts are not a wire status."""
-        result, _ = self.book_package("non_guaranteed")
-        assert not result.requires_activation_approval
-        return {
-            "test": "non_guaranteed_booking",
-            "success": True,
-            "order_id": result.media_buy_id,
-            "requires_order_approval_polling": result.requires_order_approval_polling,
-        }
+        placed = self.book_package("non_guaranteed")
+        return {"test": "non_guaranteed_booking", "success": True, "order_id": placed.order_id}
 
     def test_guaranteed_activation_requirement(self) -> dict[str, Any]:
-        """The adapter reports a requirement; the core owns its workflow rows."""
-        result, _ = self.book_package("guaranteed", delivery_type="guaranteed")
-        assert result.requires_activation_approval
-        return {"test": "guaranteed_activation_requirement", "success": True, "order_id": result.media_buy_id}
+        placed = self.book_package("guaranteed", delivery_type="guaranteed")
+        return {"test": "guaranteed_booking", "success": True, "order_id": placed.order_id}
+
+    def _apply(self, placement, change):
+        plan = self.adapter.plan_update(placement, (change,))
+        if isinstance(plan, PlanRefusal):
+            raise ValueError(f"GAM refused {change.kind} on {placement.order_id}: {plan.problems}")
+        return self.adapter.execute_update(plan)
 
     def test_lifecycle_pause_resume(self) -> dict[str, Any]:
-        result, package = self.book_package("lifecycle")
+        placed = self.book_package("lifecycle")
         for paused in (True, False):
-            updated = self.adapter.update_media_buy(
-                result.media_buy_id,
-                "pause_media_buy" if paused else "resume_media_buy",
-                None,
-                None,
-                datetime.now(UTC),
-                packages=[package],
-            )
-            assert updated.media_buy_id == result.media_buy_id
-            assert [(p.package_id, p.paused) for p in updated.affected_packages] == [(package.package_id, paused)]
-            package = replace(package, paused=paused)
-        return {"test": "pause_resume", "success": True, "order_id": result.media_buy_id}
+            result = self._apply(placed, Pause(paused=paused))
+            assert result.order_id == placed.order_id
+        return {"test": "pause_resume", "success": True, "order_id": placed.order_id}
 
     def cleanup_gam_orders(self) -> bool:
-        """Archive only returned orders; a failed cleanup is a failed smoke run."""
         failed = []
-        for order_id in self.created_orders:
+        for placed in self.created_orders:
             try:
-                if not self.adapter.archive_order(order_id):
-                    failed.append(order_id)
+                self._apply(placed, Cancel())
             except Exception as exc:
-                print(f"Cleanup failed for order {order_id}: {exc}")
-                failed.append(order_id)
+                print(f"Cleanup failed for order {placed.order_id}: {exc}")
+                failed.append(placed)
         self.created_orders = failed
-        if failed:
-            print(f"Archive these test orders manually: {failed}")
         return not failed
 
     def run_all_tests(self) -> list[dict[str, Any]]:
@@ -261,16 +240,16 @@ class SupportedTargetingTester:
         return values
 
     def test_key_value_targeting(self) -> str:
-        result, _ = self.smoke.book_package(
+        result = self.smoke.book_package(
             "custom_keys",
             targeting_overlay=Targeting(custom={"gam": {"key_values": self._custom_values()}}),
             budget=2.0,
             cpm=2.0,
         )
-        return result.media_buy_id
+        return result.order_id
 
     def test_combined_supported(self) -> str:
-        result, _ = self.smoke.book_package(
+        result = self.smoke.book_package(
             "geo_custom_keys",
             targeting_overlay=Targeting(
                 geo_countries=["US"],
@@ -280,7 +259,7 @@ class SupportedTargetingTester:
             budget=3.0,
             cpm=3.0,
         )
-        return result.media_buy_id
+        return result.order_id
 
     def run_all_tests(self) -> bool:
         passed = True

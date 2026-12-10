@@ -20,11 +20,6 @@ pytestmark = pytest.mark.unit
 class TestBaseSchemas:
     """Tests for base schema classes."""
 
-    def test_base_connection_config_defaults(self):
-        """BaseConnectionConfig should have sensible defaults."""
-        config = BaseConnectionConfig()
-        assert config.manual_approval_required is False
-
     def test_base_connection_config_forbids_extra_fields(self):
         """BaseConnectionConfig should reject unknown fields."""
         with pytest.raises(ValidationError) as exc_info:
@@ -42,12 +37,12 @@ class TestMockSchemas:
     def test_mock_connection_config_defaults(self):
         """MockConnectionConfig should have expected defaults."""
         config = MockConnectionConfig()
-        assert config.manual_approval_required is False
+        assert config.test_behavior == {}
 
     def test_mock_connection_config_custom_values(self):
         """MockConnectionConfig should accept custom values."""
-        config = MockConnectionConfig(manual_approval_required=True)
-        assert config.manual_approval_required is True
+        config = MockConnectionConfig(test_behavior={"fail_on_create": True})
+        assert config.test_behavior == {"fail_on_create": True}
 
     def test_mock_product_config_defaults(self):
         """MockProductConfig should have simulation defaults."""
@@ -60,9 +55,9 @@ class TestMockSchemas:
 
     def test_mock_product_config_validation(self):
         """MockProductConfig should validate field constraints."""
-        # fill_rate must be between 0 and 1
+        # Historic operator percentages and fractional inputs are both supported, bounded at 100.
         with pytest.raises(ValidationError):
-            MockProductConfig(fill_rate=1.5)
+            MockProductConfig(fill_rate=100.1)
 
         with pytest.raises(ValidationError):
             MockProductConfig(fill_rate=-0.1)
@@ -163,7 +158,7 @@ class TestSchemaJsonSerialization:
         schema = MockConnectionConfig.model_json_schema()
         assert schema["type"] == "object"
         assert "properties" in schema
-        assert "manual_approval_required" in schema["properties"]
+        assert "test_behavior" in schema["properties"]
 
     def test_mock_product_config_json_schema(self):
         """MockProductConfig should generate valid JSON schema."""
@@ -174,11 +169,16 @@ class TestSchemaJsonSerialization:
         # Check that constraints are in schema
         fill_rate_schema = schema["properties"]["fill_rate"]
         assert fill_rate_schema.get("minimum") == 0.0
-        assert fill_rate_schema.get("maximum") == 1.0
+        assert fill_rate_schema.get("maximum") == 100
 
     def test_schema_descriptions_present(self):
         """Schema fields should have descriptions."""
         schema = MockConnectionConfig.model_json_schema()
-        approval_schema = schema["properties"]["manual_approval_required"]
+        approval_schema = schema["properties"]["test_behavior"]
         assert "description" in approval_schema
         assert len(approval_schema["description"]) > 0
+
+
+@pytest.mark.parametrize("fill_rate", [0, 0.85, 1, 1.5, 85, 100])
+def test_historic_mock_fill_rate_inputs_are_preserved_without_scale_guessing(fill_rate):
+    assert MockProductConfig(fill_rate=fill_rate).fill_rate == fill_rate

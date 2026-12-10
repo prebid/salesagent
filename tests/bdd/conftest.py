@@ -426,16 +426,6 @@ def pytest_configure(config: pytest.Config) -> None:
 # These tags correspond to features not yet implemented in production code.
 # Each xfail has a FIXME pointing to the work needed.
 
-#: The tenant arm of BR-RULE-017 on update_media_buy, for every route that holds a
-#: tenant-only approval scenario or row: the scenario in _XFAIL_TAGS, the boundary row in
-#: _SELECTIVE_XFAIL, and the partition and boundary outline rows in _UC002_UC003_LEDGER.
-_UPDATE_TENANT_REVIEW_DIVERGENCE = (
-    "update_media_buy consults only the adapter's manual_approval_required, never "
-    "tenant.human_review_required, which create_media_buy treats as authoritative, so a "
-    "tenant-only review answers completed where submitted is owed; create and update "
-    "disagree — prebid/salesagent#2483"
-)
-
 _XFAIL_TAGS: dict[str, str] = {
     # ── Wired by this sweep; they FAIL, and that failure is the finding. ──
     # These three scenarios were dormant on main (routed to the uc003/uc006
@@ -513,10 +503,6 @@ _XFAIL_TAGS: dict[str, str] = {
         "ad server's add_creative_assets, which create_media_buy does; create and update "
         "disagree — prebid/salesagent#2483"
     ),
-    # The tenant arm of BR-RULE-017. Its Given now sets the tenant flag alone (see
-    # given_tenant_human_review_flag), so the scenario grades the tenant column; before, the
-    # Given also raised the adapter's flag and the pass rode the adapter arm.
-    "T-UC-003-approval-tenant": _UPDATE_TENANT_REVIEW_DIVERGENCE,
     # Graduated: T-UC-003-ext-u (new_packages refused UNSUPPORTED_FEATURE). XPASS(strict) on
     # a2a, mcp, rest and e2e_rest in box run innet_291026_0131. Inspected per
     # .claude/rules/workflows/xpass-graduation.md: the scenario states the full obligation
@@ -1578,18 +1564,6 @@ _SELECTIVE_XFAIL: list[tuple[str, set[str], str]] = [
     # bdd_e2e run sa-0a76f566 (test-results/innet_120826_1349) has all 7 rows of both outlines
     # PASSING on e2e_rest, 0 failed. tests/bdd/e2e_rest_known_failures.txt carries no UC-010
     # entry for either outline, so nothing to graduate there.
-    # ── create_media_buy and update_media_buy disagree (#2483), one row ──
-    # The tenant row of the submitted-envelope boundary outline. Its Given
-    # (given_approval_configuration) delegates to given_tenant_human_review_flag, which sets
-    # the tenant flag alone since @T-UC-003-approval-tenant was routed above; before, it also
-    # raised the adapter's flag and the row passed on the adapter arm. The adapter row of the
-    # same outline still passes, so the entry names the one row. Strict on all four
-    # transports; it graduates (XPASS strict) when #2483 lands.
-    (
-        "T-UC-003-bva-approval-workflow",
-        {"tenant flag true (submitted task envelope)"},
-        _UPDATE_TENANT_REVIEW_DIVERGENCE,
-    ),
 ]
 
 
@@ -2139,7 +2113,6 @@ _UC002_UC003_LEDGER: tuple[_CatchallXfail, ...] = (
         "T-UC-002-v31-planned-delivery-with-governance",
         _dormant('given a valid create_media_buy request with plan_id "<>"'),
     ),
-    _X("T-UC-003-boundary-approval-workflow", _UPDATE_TENANT_REVIEW_DIVERGENCE, rows=("tenant flag true (pending)",)),
     _X(
         "T-UC-003-bva-billing-eligibility",
         _LEDGER_INVOICE_RECIPIENT,
@@ -2148,7 +2121,6 @@ _UC002_UC003_LEDGER: tuple[_CatchallXfail, ...] = (
     _X("T-UC-003-cancel-package", _LEDGER_NO_PACKAGE_CANCEL),
     _X("T-UC-003-new-packages-add", _LEDGER_NO_ADD_PACKAGES),
     _X("T-UC-003-new-packages-duplicate", _LEDGER_NO_ADD_PACKAGES),
-    _X("T-UC-003-partition-approval-workflow", _UPDATE_TENANT_REVIEW_DIVERGENCE, rows=("pending_human_review",)),
     _X("T-UC-003-storyboard-creative-fate-after-cancellation", _dormant("given a media buy has been canceled")),
 )
 
@@ -2353,8 +2325,6 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
         #   _submitted_wire_dict (loud failure if wire_response missing on non-IMPL).
         # - T-UC-003-approval-tenant → GRADUATE — BR-RULE-017 INV-2: same real-wire path;
         #   status "submitted" asserted on the typed payload parsed from the live wire.
-        #   That pass rode the adapter flag its Given also raised; with the Given setting the
-        #   tenant flag alone it is xfailed in _XFAIL_TAGS against #2483 on every transport.
         # - T-UC-003-approval-adapter → GRADUATE — BR-RULE-017 INV-3: same real-wire path;
         #   the last_a2a_task guard is Transport.A2A-gated and inert on e2e_rest.
         # No UC-003 entries remain in e2e_rest_known_failures.txt — no sibling conflict.
@@ -2804,25 +2774,14 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
                 )
                 break  # One xfail per scenario is sufficient
 
-        # FIXME(production-gap bead): UC-003 ext-n insufficient
-        # privileges. Storyboard BR-UC-003-ext-n grounds an ADMIN-only adapter gate
-        # (e.g. GAM guaranteed-item activation) that emits the canonical
-        # PERMISSION_DENIED (pinned enum @04f59d2d5; reconciled from the prose's
-        # non-canonical "insufficient_privileges" in adcp-req BR-UC-003 impl-coverage).
-        # Production has NO privilege gate on update, and the AdCP buyer protocol has
-        # no principal-role concept (roles live on the admin-UI User model, not
-        # Principal). The fields-less ext-n request also short-circuits through the
-        # empty-update INVALID_REQUEST path before any adapter call. The step now
-        # branches the real update adapter with a canonical PERMISSION_DENIED rejection,
-        # so this strict xfail flips to a wire-asserted pass the moment production
-        # gates admin-only update actions. Strict: fails loudly when that lands.
+        # The local storyboard expects an admin-only refusal. It sends only a buy ID,
+        # and the pinned update task's action vocabulary defines no such buyer operation.
+        # Keep the wire grade visible until the scenario identifies the privileged action.
         if "T-UC-003-ext-n" in marker_names:
             item.add_marker(
                 pytest.mark.xfail(
-                    reason="production gap: no admin-only privilege gate on update_media_buy; "
-                    "AdCP buyers have no principal-role concept and the fields-less request "
-                    "short-circuits via empty-update INVALID_REQUEST before any adapter call "
-                    "(canonical target: PERMISSION_DENIED)",
+                    reason="ext-n specifies no admin-only buyer action for its fields-less update request, "
+                    "whose wire outcome the storyboard grades as PERMISSION_DENIED",
                     strict=True,
                 )
             )
@@ -4298,9 +4257,6 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             # a2a, mcp and rest. Same correction as the two status-filter outlines: the
             # obligation is the pin's schema-constraint code, not a STATUS_FILTER_* code
             # the protocol never declared.
-            # inv-153-3/4/5 moved to _UC019_SNAPSHOT_HARNESS_GAP_TAGS (#1721 M4):
-            # they were mislabeled here as production gaps but actually fail on the
-            # Given (no adapter mock in this harness), never reaching graded behavior.
             # Sandbox mode (response echo) — not implemented
             "T-UC-019-sandbox-happy",
             # Graduated (6szx): T-UC-019-sandbox-validation — BR-RULE-209 INV-7:
@@ -4348,31 +4304,7 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             # transports this module collects; its total absence of [rest] is a
             # module-wide parametrize-time gap filed separately.
         }
-        # Snapshot scenarios (main-snapshot, inv-153-3/4/5): given_adapter_supports_reporting /
-        # given_adapter_no_reporting assert "adapter" in env.mock, but MediaBuyListEnv
-        # (the UC-019 harness) deliberately runs get_media_buys against a real DB with
-        # NO adapter mock at all ("list is a pure read" — see the UC-019 harness comment).
-        # This is a TEST-HARNESS gap (the snapshot Given can never succeed), not a
-        # production behavior gap -- was mislabeled "spec-production gap" (#1721 M4
-        # dormancy tripwire caught it: the scenarios fail on the Given, before ever
-        # reaching the production code the reason claimed was ungraded).
-        _UC019_SNAPSHOT_HARNESS_GAP_TAGS: set[str] = {
-            "T-UC-019-main-snapshot",
-            "T-UC-019-inv-153-3",
-            "T-UC-019-inv-153-4",
-            "T-UC-019-inv-153-5",
-        }
-        if marker_names & _UC019_SNAPSHOT_HARNESS_GAP_TAGS:
-            item.add_marker(
-                pytest.mark.xfail(
-                    reason="UC-019 test-harness gap: MediaBuyListEnv wires no adapter mock "
-                    "(get_media_buys list is a pure DB read), so the snapshot Given steps "
-                    "(given_adapter_supports_reporting / given_adapter_no_reporting) cannot "
-                    "configure anything and fail before reaching the graded behavior — FIXME",
-                    strict=False,
-                )
-            )
-        elif marker_names & _UC019_XFAIL_TAGS:
+        if marker_names & _UC019_XFAIL_TAGS:
             item.add_marker(
                 pytest.mark.xfail(
                     reason="UC-019 spec-production gap — feature not yet implemented",
@@ -4467,18 +4399,6 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             # and xpasses on all three transports: get-media-buys-request.json gives the
             # array branch minItems 1, so [] fails the schema. "all seven" grades and
             # passes as before.
-            # Snapshot: not-requested variant fails (include_snapshot=false path)
-            (
-                "T-UC-019-partition-snapshot",
-                {"snapshot_not_requested"},
-                "UC-019: snapshot_not_requested path not implemented",
-            ),
-            # Snapshot boundary: omitted/false/mixed variants fail
-            (
-                "T-UC-019-boundary-snapshot",
-                {"include_snapshot omitted", "include_snapshot explicitly false", "mixed"},
-                "UC-019: snapshot boundary omitted/false/mixed paths not implemented",
-            ),
             # Graduated: identity_missing (impl/a2a/mcp) — only missing_principal_id
             # and principal_not_found still fail.
             (
@@ -4546,11 +4466,6 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
         # effective end in the future, so the live scheduler cannot complete
         # the seed and mask a resolver regression (GH #2503).
         if is_e2e_rest and any(t.startswith("T-UC-019") for t in marker_names):
-            _UC019_E2E_MOCK_TAGS: set[str] = {
-                # Adapter mock (get_adapter patch) has no effect in Docker.
-                "T-UC-019-partition-snapshot",
-                "T-UC-019-boundary-snapshot",
-            }
             if marker_names & _UC019_E2E_SUITE_DB_SEED_TAGS:
                 item.add_marker(
                     pytest.mark.xfail(
@@ -4559,24 +4474,6 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
                             "the live server reads its own DB, so the seeded buys are invisible. "
                             "Needs realize_e2e seeding, not a production change."
                         ),
-                        strict=False,
-                    )
-                )
-            _UC019_E2E_MOCK_GRADUATED = {
-                ("T-UC-019-partition-snapshot", "supported_but_unavailable"),
-                # Only "snapshot null" passes on e2e_rest: Docker's mock adapter
-                # has no test media buy data, so get_packages_snapshot returns None,
-                # and production maps that to SNAPSHOT_TEMPORARILY_UNAVAILABLE —
-                # matching the expected outcome. Other variants FAIL because:
-                # - "snapshot returned"/"all packages" expect real snapshot data
-                # - "does not support" expects UNSUPPORTED but mock says supported=True
-                ("T-UC-019-boundary-snapshot", "snapshot null"),
-            }
-            _mock_graduated = any(tag in marker_names and substr in nodeid for tag, substr in _UC019_E2E_MOCK_GRADUATED)
-            if marker_names & _UC019_E2E_MOCK_TAGS and not _mock_graduated:
-                item.add_marker(
-                    pytest.mark.xfail(
-                        reason="e2e_rest: adapter mock has no effect in Docker — snapshot data not controllable",
                         strict=False,
                     )
                 )
@@ -5963,7 +5860,9 @@ def ctx(request: pytest.FixtureRequest, e2e_stack) -> Generator[dict, None, None
                 pass  # already stopped
 
 
-def _setup_existing_media_buy(ctx: dict, env: object, tenant: object, principal: object, product: object) -> None:
+def _setup_existing_media_buy(
+    ctx: dict, env: object, tenant: object, principal: object, product: object, pricing_option: object
+) -> None:
     """Create an existing media buy + package for UC-003 update scenarios.
 
     Seeds the database with a committed media buy and one package, then
@@ -5972,7 +5871,8 @@ def _setup_existing_media_buy(ctx: dict, env: object, tenant: object, principal:
     """
     from datetime import UTC, datetime, timedelta
 
-    from tests.factories import MediaBuyFactory, MediaPackageFactory
+    from tests.factories import MediaBuyFactory
+    from tests.harness.media_buy_dual import seed_booked_update_package
 
     mb = MediaBuyFactory(
         tenant=tenant,
@@ -5982,15 +5882,7 @@ def _setup_existing_media_buy(ctx: dict, env: object, tenant: object, principal:
         start_time=datetime.now(UTC),
         end_time=datetime.now(UTC) + timedelta(days=30),
     )
-    pkg = MediaPackageFactory(
-        media_buy=mb,
-        package_config={
-            "package_id": "pkg_001",
-            "product_id": product.product_id,
-            "budget": 5000.0,
-        },
-    )
-    env._commit_factory_data()
+    pkg = seed_booked_update_package(env, mb, product, pricing_option)
     ctx["existing_media_buy"] = mb
     ctx["existing_package"] = pkg
     # Register Gherkin label → real package_id mapping (see uc003 _register_package)
@@ -6049,7 +5941,7 @@ def _seed_uc003_storyboard_generic_client(ctx: dict, env: object) -> None:
     chain, so a minimal ``Product`` row is created here purely to satisfy
     ``_setup_existing_media_buy``'s package_config.product_id.
     """
-    from tests.factories import ProductFactory
+    from tests.factories.product import priced_product
 
     tenant, principal = env.setup_default_data()
     # And the ACCOUNT, with this principal's access to it. update-media-buy-request.json
@@ -6057,11 +5949,11 @@ def _seed_uc003_storyboard_generic_client(ctx: dict, env: object) -> None:
     # than accepting and dropping it, so an unseeded account comes back as
     # PERMISSION_DENIED before the scenario reaches what it grades.
     env.setup_default_account()
-    product = ProductFactory(tenant=tenant)
+    product, (option,) = priced_product(tenant)
     # ctx["client"] is built once by _run_env_route for every row (B8).
     ctx["tenant"] = tenant
     ctx["principal"] = principal
-    _setup_existing_media_buy(ctx, env, tenant, principal, product)
+    _setup_existing_media_buy(ctx, env, tenant, principal, product, option)
 
 
 def _build_uc003_storyboard_generic_client_env(e2e_config: object | None) -> AbstractContextManager:
@@ -6295,7 +6187,9 @@ def _seed_update_account_ref(ctx: dict, env: object) -> None:
 def _seed_update_with_existing_buy(ctx: dict, env: object) -> None:
     """The chain plus an existing media buy + package for UC-003 update scenarios."""
     _seed_media_buy_chain(ctx, env)
-    _setup_existing_media_buy(ctx, env, ctx["tenant"], ctx["principal"], ctx["default_product"])
+    _setup_existing_media_buy(
+        ctx, env, ctx["tenant"], ctx["principal"], ctx["default_product"], ctx["default_pricing_option"]
+    )
     env._seeded_media_buy_id = ctx["existing_media_buy"].media_buy_id
     _seed_update_account_ref(ctx, env)
 
@@ -6303,6 +6197,7 @@ def _seed_update_with_existing_buy(ctx: dict, env: object) -> None:
 def _seed_update_with_mb_existing(ctx: dict, env: object) -> None:
     """The chain plus a standalone MediaBuy carrying the literal Background id."""
     from tests.factories import MediaBuyFactory
+    from tests.helpers.placement_reporting import seed_reporting_placement
 
     _seed_media_buy_chain(ctx, env)
     existing_media_buy = MediaBuyFactory(
@@ -6311,6 +6206,7 @@ def _seed_update_with_mb_existing(ctx: dict, env: object) -> None:
         media_buy_id="mb_existing",
         status="active",
     )
+    seed_reporting_placement(env.get_session(), existing_media_buy)
     env._commit_factory_data()
     env._seeded_media_buy_id = "mb_existing"
     ctx["existing_media_buy"] = existing_media_buy

@@ -62,6 +62,7 @@ from ._assets import (
 if TYPE_CHECKING:
     from src.core.database.repositories.creative import CreativeRepository
     from src.core.database.repositories.media_buy import MediaBuyRepository
+    from src.core.database.repositories.uow import CreativeUoW
     from src.core.schemas import Format
 
 logger = logging.getLogger(__name__)
@@ -729,27 +730,10 @@ def _refuse_change_in_active_delivery(media_buys: MediaBuyRepository, creative_i
             )
 
 
-def _hold_at_ad_server_after_commit(
-    creative_repo: CreativeRepository, tenant_id: str, principal_id: str, ad_server_creative_id: str
-) -> None:
-    """Queue the ad server hold of a creative under review for when this sync commits (a dry_run never does)."""
-
-    def _hold() -> None:
-        from src.core.tools.media_buy_create import hold_creative_at_ad_server
-
-        # structural-guard: nested-unit-of-work - after_commit runs this once the unit that committed has closed
-        hold_creative_at_ad_server(
-            tenant_id=tenant_id, principal_id=principal_id, ad_server_creative_id=ad_server_creative_id
-        )
-
-    creative_repo.after_commit(_hold, label="creative_review_ad_server_hold")
-
-
 def _update_existing_creative(
     creative: CreativeAsset,
     existing_creative: Any,
-    creative_repo: CreativeRepository,
-    media_buys: MediaBuyRepository,
+    uow: CreativeUoW,
     format_value: Any,
     tenant: TenantContext,
     webhook_url: str | None,
@@ -767,8 +751,7 @@ def _update_existing_creative(
     Args:
         creative: CreativeAsset model from the sync payload.
         existing_creative: Existing DBCreative model to update (mutated in-place).
-        creative_repo: CreativeRepository for DB operations (flush, update_data).
-        media_buys: MediaBuyRepository, for the buys the creative is assigned to.
+        uow: The creative sync transaction that owns this revision and its deferred effects.
         format_value: Validated FormatId from Creative schema.
         tenant: The tenant; its approval_mode routes review (``_apply_approval_mode``).
         webhook_url: Push notification webhook URL for AI review callbacks.
@@ -780,6 +763,8 @@ def _update_existing_creative(
     Returns:
         Tuple of (SyncCreativeResult, needs_approval).
     """
+    creative_repo = uow.creatives
+    assert creative_repo is not None and uow.media_buys is not None
     # Update updated_at timestamp
     now = datetime.now(UTC)
     existing_creative.updated_at = now
@@ -789,6 +774,28 @@ def _update_existing_creative(
     # the identical comparison against the state an earlier entry previewed, which
     # is the only way the two branches can agree — see build_update_sync_result.
     prior = PriorCreativeState.from_row(existing_creative)
+
+    creative_format = creative.format_id
+
+    # Store creative properties in data field
+    # Full upsert semantics (replace all data, not merge)
+    url = _extract_url_from_assets(creative)
+    data = _build_creative_data(creative, url)
+    # The buyer's own upsert values, COPIED out before the creative agent below can
+    # back-fill any of them. From here on `data` is the persistence document only: it is
+    # what gets written to the row, and `submitted` is what change detection reads. Taking
+    # the snapshot here -- above the agent block, on the one line that builds the buyer's
+    # document -- is what makes the preview branch and the live branch report the same
+    # `changes` by construction instead of by a residual-divergence note.
+    submitted = SubmittedUpsertFields.submitted_by(data)
+    changes = update_changes(creative, prior, incoming_identity, submitted)
+    enters_review = prior.enters_review(creative, changes)
+    from src.core.tools._creative_delivery import defer_booked_creative_holds, retain_platform_creatives
+
+    if enters_review:
+        _refuse_change_in_active_delivery(uow.media_buys, existing_creative.creative_id, principal_id)
+        if not tenant.auto_approves_creatives:
+            defer_booked_creative_holds(uow, existing_creative)
 
     # Upsert mode: update provided fields. Assignment stays guarded on `is not
     # None`; the comparison that decides whether `name` counts as changed lives in
@@ -805,34 +812,7 @@ def _update_existing_creative(
     if incoming_identity != prior.identity:
         creative_repo.set_identity(existing_creative, incoming_identity)
 
-    creative_format = creative.format_id
-
-    # Store creative properties in data field
-    # Full upsert semantics (replace all data, not merge)
-    url = _extract_url_from_assets(creative)
-    data = _build_creative_data(creative, url)
-    # The ad server's id for the creative is the seller's record, not the buyer's content: a
-    # re-sync keeps it, so the creative is not created in the ad server a second time. It and
-    # whether the ad server still holds older content are carried over here until they have a
-    # seller-owned home outside this document (#2430).
-    for ad_server_key in ("ad_server_creative_id", "ad_server_creative_outdated"):
-        if ad_server_key in (existing_creative.data or {}):
-            data[ad_server_key] = existing_creative.data[ad_server_key]
-
-    # The buyer's own upsert values, COPIED out before the creative agent below can
-    # back-fill any of them. From here on `data` is the persistence document only: it is
-    # what gets written to the row, and `submitted` is what change detection reads. Taking
-    # the snapshot here -- above the agent block, on the one line that builds the buyer's
-    # document -- is what makes the preview branch and the live branch report the same
-    # `changes` by construction instead of by a residual-divergence note.
-    submitted = SubmittedUpsertFields.submitted_by(data)
-    changes = update_changes(creative, prior, incoming_identity, submitted)
-    enters_review = prior.enters_review(creative, changes)
-    if enters_review:
-        _refuse_change_in_active_delivery(media_buys, existing_creative.creative_id, principal_id)
-        # The next push of the creative, once it is approved, updates what the ad server holds.
-        if "ad_server_creative_id" in data:
-            data["ad_server_creative_outdated"] = True
+    retain_platform_creatives(existing_creative.data or {}, data, revised=enters_review)
 
     # CHANGED CONTENT ENTERS REVIEW; AN UNCHANGED OR METADATA-ONLY RESYNC KEEPS ITS REVIEW
     # STATE. Decided on the content part of the one change list the result reports.
@@ -858,10 +838,6 @@ def _update_existing_creative(
         if enters_review
         else False
     )
-    if needs_approval and "ad_server_creative_id" in data:
-        # The ad server holds the old content; it must not serve it while this one is reviewed.
-        _hold_at_ad_server_after_commit(creative_repo, tenant.tenant_id, principal_id, data["ad_server_creative_id"])
-
     # ALWAYS validate updates with creative agent
     format_obj = _dialled_format_for(creative, incoming_identity, all_formats)
     if format_obj is not None:

@@ -1605,8 +1605,7 @@ class CreateMediaBuySuccess(AlwaysIncludeFieldsMixin, AdCPCreateMediaBuySuccess,
 
     # There is deliberately no second constructor with placeholder ``confirmed_at`` /
     # ``revision``: an adapter does not return this class. It returns
-    # ``src.adapters.base.AdapterCreateResult``, a plain model the tool reads and never
-    # serializes, so every construction of THIS class is the buyer's envelope and must
+    # ``src.core.adapter_types.Placement``, a receipt the seller persists, so every construction of THIS class is the buyer's envelope and must
     # pass the row's values.
 
     # Non-fatal advisories — see class docstring for the spec basis.
@@ -1761,7 +1760,7 @@ class UpdateMediaBuySuccess(NestedModelSerializerMixin, AdCPUpdateMediaBuySucces
     #
     # Mirrors CreateMediaBuySuccess: the buyer's envelope uses sync_success() and passes
     # the row's value. An adapter never constructs this class; it returns
-    # ``src.adapters.base.AdapterUpdateResult``.
+    # ``src.core.adapter_types.Placement``.
     #
     # revision is INHERITED, for the same reason as CreateMediaBuySuccess: the bare
     # redeclaration dropped the parent's Ge(ge=1) and added nothing.

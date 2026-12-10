@@ -28,12 +28,12 @@ class TestAdapterConfigAPI:
         config_class = schemas.connection_config
 
         # Valid config
-        valid = config_class(manual_approval_required=True)
-        assert valid.manual_approval_required is True
+        valid = config_class(test_behavior={"fail_on_create": True})
+        assert valid.test_behavior == {"fail_on_create": True}
 
         # Defaults
         default = config_class()
-        assert default.manual_approval_required is False
+        assert default.test_behavior == {}
 
     def test_mock_capabilities(self):
         """Mock adapter should declare its capabilities."""

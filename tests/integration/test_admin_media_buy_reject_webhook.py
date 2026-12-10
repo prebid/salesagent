@@ -39,7 +39,7 @@ def make_pending_media_buy(integration_db):
     Builds (via factories + ContextManager production APIs — no session.add in the
     test body) a tenant + principal, a pending_approval media buy, an active
     PushNotificationConfig at WEBHOOK_URL, and a tenant-scoped approval workflow step
-    whose ObjectWorkflowMapping ties it to the media buy with action "reject". All rows
+    whose ObjectWorkflowMapping ties it to the media buy with action "create". All rows
     are committed (factories persist on commit; ContextManager commits its own writes)
     so the Flask route's separate get_db_session() sees them.
 
@@ -78,7 +78,10 @@ def make_pending_media_buy(integration_db):
         # can reconstruct and re-execute the stored raw_request (the approve
         # webhook test drives the full adapter-execution branch).
         product = ProductFactory(tenant=tenant, product_id="prod_reject_wh")
-        PricingOptionFactory(product=product)
+        from tests.factories.product import bind_booking_products
+
+        pricing = PricingOptionFactory(product=product)
+        bind_booking_products(session, tenant.tenant_id, products=[product])
         now = datetime.now(UTC)
         media_buy = MediaBuyFactory(
             tenant=tenant,
@@ -101,8 +104,8 @@ def make_pending_media_buy(integration_db):
         # buy's MediaPackage records ("No packages found" aborts before the webhook).
         # Its budget and package_config come from the raw_request package, as the
         # pending writer writes them.
-        MediaPackageFactory(media_buy=media_buy, package_id="pkg_reject_wh_1")
-        PushNotificationConfigFactory(
+        MediaPackageFactory(media_buy=media_buy, package_id="pkg_reject_wh_1", pricing_option=pricing)
+        registration = PushNotificationConfigFactory(
             tenant=tenant,
             principal=principal,
             url=WEBHOOK_URL,
@@ -111,7 +114,7 @@ def make_pending_media_buy(integration_db):
 
         # Tenant-scoped approval workflow step + object mapping (production API).
         request_data = {
-            "push_notification_config": {"url": WEBHOOK_URL},
+            "push_notification_config": {"url": WEBHOOK_URL, "operation_id": registration.operation_id},
         }
         if request_data_context is not None:
             request_data["context"] = request_data_context
@@ -131,10 +134,16 @@ def make_pending_media_buy(integration_db):
                 {
                     "object_type": "media_buy",
                     "object_id": media_buy.media_buy_id,
-                    "action": "reject",
+                    "action": "create",
                 }
             ],
         )
+
+        from src.core.tools.media_buy_create import ApprovalOutcome
+        from tests.helpers.media_buy_approval import run_approval
+
+        reviewed = run_approval(media_buy.media_buy_id, tenant.tenant_id)
+        assert reviewed.outcome is ApprovalOutcome.REVIEW_REQUIRED, reviewed.error
 
         return {
             "tenant_id": tenant.tenant_id,
@@ -167,7 +176,7 @@ def webhook_capture():
 
     Single shared capture (hoisted from per-test copies — PR #1567 round-3 nit):
     ``captured["payload"]``/``["task"]`` are set atomically by the side_effect
-    (no split assert_called_once() + call_args inspection); ``captured["service"]``
+    (no split assert_called_once() + call_args inspection); ``captured["send"]``
     exposes the mock for call-signature assertions.
 
     ``task`` is a typed ``WebhookTaskContext``, not the loose ``metadata`` dict this
@@ -182,19 +191,11 @@ def webhook_capture():
         captured["payload"] = payload
         captured["task"] = task
 
-    # A REAL service with only the wire call stubbed. The route dispatches through
-    # notify() now (salesagent-pldmk.39), and notify() on a MagicMock returns a
-    # MagicMock that asyncio.run refuses -- the route would swallow that as a failed
-    # send and this guard would assert against an empty capture. With the real
-    # object, notify() builds the payload for real and _capture still sees exactly
-    # what reaches the wire.
-    mock_service = ProtocolWebhookService()
-    mock_service.send_notification = AsyncMock(side_effect=_capture)  # type: ignore[method-assign]
-    captured["service"] = mock_service
-    with patch(
-        "src.admin.blueprints.operations.get_protocol_webhook_service",
-        return_value=mock_service,
-    ):
+    # Approval is dispatched after the booking commits. Rejection comes directly
+    # from the admin decision. Capture both at the same outbound service method.
+    with patch.object(ProtocolWebhookService, "send_notification", new_callable=AsyncMock) as send:
+        send.side_effect = _capture
+        captured["send"] = send
         yield captured
 
 
@@ -246,7 +247,7 @@ class TestAdminMediaBuyRejectWebhook:
         # The real guard: the webhook actually fired with the rejected media buy's envelope.
         # Pre-fix, the raw-type construction raises before this call, so it is never made.
         # metadata.task_type echoes the workflow step's tool_name ("create_media_buy").
-        webhook_capture["service"].send_notification.assert_called_once_with(
+        webhook_capture["send"].assert_called_once_with(
             push_notification_config=ANY,
             payload=ANY,
             # The typed context carries the audit identifiers the webhook service

@@ -1494,11 +1494,10 @@ def _seed_existing_assignment(
         creative=creative,
         media_buy=media_buy,
         package_id=package.package_id,
-        weight=50,  # non-default so the upsert sets weight=100 proving update ran
+        weight=50,  # The subsequent request replaces the explicit weight with equal rotation.
     )
     env._commit_factory_data()
     ctx["existing_assignment_id"] = existing_assignment.assignment_id
-    ctx["existing_assignment_weight_before"] = 50
     ctx["idempotent_package_id"] = package.package_id
     ctx["assignments"] = {creative_id: [package.package_id]}
 
@@ -1977,7 +1976,7 @@ def then_assignment_created_with_weight(ctx: dict, weight: int) -> None:
 
 @then("the existing assignment should be updated")
 def then_existing_assignment_updated(ctx: dict) -> None:
-    """Assert the pre-existing CreativeAssignment row was updated (weight set to 100)."""
+    """The same assignment now uses the requested equal rotation."""
     from sqlalchemy import select
 
     from src.core.database.models import CreativeAssignment
@@ -1990,10 +1989,7 @@ def then_existing_assignment_updated(ctx: dict) -> None:
             select(CreativeAssignment).filter_by(tenant_id=tenant_id, assignment_id=assignment_id)
         ).first()
         assert updated is not None, f"Existing assignment {assignment_id} disappeared after sync"
-        assert updated.weight == 100, (
-            f"Idempotent upsert should set weight=100, but weight is {updated.weight} "
-            f"(was {ctx['existing_assignment_weight_before']} before sync)"
-        )
+        assert updated.weight is None, f"The unweighted upsert retained a weight of {updated.weight}"
 
 
 @then("the existing assignment should be updated (not duplicated)")
@@ -2036,10 +2032,7 @@ def then_existing_assignment_updated_not_duplicated(ctx: dict) -> None:
             f"Expected same assignment_id {assignment_id}, got {updated.assignment_id} "
             f"(a new row was created instead of updating)"
         )
-        assert updated.weight == 100, (
-            f"Idempotent upsert should set weight=100, but weight is {updated.weight} "
-            f"(was {ctx['existing_assignment_weight_before']} before sync)"
-        )
+        assert updated.weight is None, f"The unweighted upsert retained a weight of {updated.weight}"
 
 
 @then(parsers.parse('that package\'s media buy status should remain "{expected_status}"'))
@@ -6260,13 +6253,9 @@ def given_assignments_three_packages_mixed(ctx: dict) -> None:
 
 @then("the assignment should use equal rotation")
 def then_assignment_equal_rotation(ctx: dict) -> None:
-    """weight omitted: "the creative receives equal rotation with other unweighted creatives".
-
-    Every unweighted assignment is persisted with the same default, 100 -- one value for
-    all of them is what equal rotation means, so the default is what this reads.
-    """
+    """An omitted weight places the creative in the unweighted rotation group."""
     assignment = _get_assignment_from_db(ctx)
-    assert assignment.weight == 100, f"Expected the equal-rotation default weight 100, got {assignment.weight}"
+    assert assignment.weight is None, f"Expected an unweighted assignment, got weight {assignment.weight}"
 
 
 @then("the assignment should be created")

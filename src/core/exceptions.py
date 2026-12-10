@@ -1897,7 +1897,7 @@ def problems_refusal(
 
     A check classifies what it refuses as ``ErrorProblem`` values -- a creative manifest's
     shortfalls (``format_satisfaction.creative_refusal``), an ad server's pre-booking refusals
-    (``AdServerAdapter.validate_media_buy_request``) -- and this picks the class, so the choice
+    (``AdServerAdapter.plan``) -- and this picks the class, so the choice
     exists once, for core and for every adapter:
 
     * Problems that are all about creatives take the class of the code they all share:
@@ -1908,7 +1908,8 @@ def problems_refusal(
       more specific standard code" and "Producers SHOULD prefer a specific creative code
       whenever one applies" (enums/error-code.json). A refusal mixing kinds takes the generic
       code, and each ``problems[]`` entry still carries the specific code of its own shortfall.
-    * Problems about anything else (a package's pricing model, the flight) are
+    * A shared configuration or unsupported-feature code also applies to package and
+      connection problems. Other noncreative problems (a pricing model, the flight) are
       ``VALIDATION_ERROR``, "violates business rules beyond schema validation", with every
       problem listed.
 
@@ -1927,6 +1928,28 @@ def problems_refusal(
     listed = list(problems) or None
     codes = {problem.code for problem in problems}
     common = next(iter(codes)) if len(codes) == 1 else None
+    if common == ErrorCode.CONFIGURATION_ERROR:
+        return AdCPConfigurationError(
+            details=ConfigurationDetails(**values, problems=listed), field=field or problems[0].field
+        )
+    # A rejected pricing selection is a package validation failure. Keep the
+    # adapter's more specific code, pointer and accepted models on each problem.
+    if common == ErrorCode.UNSUPPORTED_FEATURE and all(
+        problem.subject_type == "package"
+        and (problem.field or "").rsplit(".", 1)[-1] in {"pricing_option_id", "pricing_model"}
+        for problem in problems
+    ):
+        return AdCPValidationError(details=ValidationDetails(problems=listed), field=field)
+    if common == ErrorCode.UNSUPPORTED_FEATURE:
+        if len(problems) == 1:
+            problem = problems[0]
+            values.setdefault("rejected_value", problem.rejected_value)
+            values.setdefault("accepted_values", problem.accepted_values)
+            if problem.subject_type != "creative":
+                values.setdefault("capability", problem.field)
+        return AdCPCapabilityNotSupportedError(
+            details=CapabilityRefusalDetails(**values, problems=listed), field=field or problems[0].field
+        )
     if not all(problem.subject_type == "creative" for problem in problems):
         return AdCPValidationError(details=ValidationDetails(problems=listed, **values), field=field)
     if common == ErrorCode.CREATIVE_VALUE_NOT_ALLOWED:
@@ -1937,10 +1960,6 @@ def problems_refusal(
             ),
             field=offending.field,
         )
-    if common == ErrorCode.CONFIGURATION_ERROR:
-        return AdCPConfigurationError(details=ConfigurationDetails(**values, problems=listed), field=field)
-    if common == ErrorCode.UNSUPPORTED_FEATURE:
-        return AdCPCapabilityNotSupportedError(details=CapabilityRefusalDetails(**values, problems=listed), field=field)
     details = CreativeManifestDetails(**values, problems=listed)
     if common == ErrorCode.CREATIVE_SIZE_MISMATCH:
         return AdCPCreativeSizeMismatchError(details=details, field=field)

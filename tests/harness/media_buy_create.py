@@ -22,11 +22,10 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import MagicMock
 
-from src.adapters.base import AdapterCreateResult, ResponsePackage
-from src.adapters.mock_ad_server import MockAdServer
+from src.adapters.mock_ad_server import MockAdServer, MockConnectionConfig
 from src.core.schemas import CreateMediaBuyRequest, Principal
 from src.core.schemas._base import CreateMediaBuyResult
-from tests.factories.mint import mint, mint_id
+from tests.factories.mint import mint
 from tests.harness._base import IntegrationEnv, json_safe
 from tests.harness._realize import realize_e2e
 from tests.harness.admin_client import AdminOperatorMixin
@@ -36,6 +35,8 @@ from tests.harness.publisher_authorization import PublisherAdagentsMixin
 from tests.harness.transport import DeliverResult
 
 if TYPE_CHECKING:
+    from src.core.adapter_types import AdServerConnection, Placement, Plan
+    from src.core.resolved_identity import ResolvedIdentity
     from src.core.tools.media_buy_create import ApprovalResult
 
 # Sentinel for missing-key tests: pass idempotency_key=OMIT_IDEMPOTENCY_KEY to send a
@@ -71,42 +72,26 @@ def _live_ad_server_on_the_live_stack(self: MediaBuyCreateEnv, adapter_type: str
     self._write_adapter_config(adapter_type)
 
 
-#: Audit operation the Mock adapter writes, one row per creative push, as
-#: ``"<adapter_name>.<operation>"`` — so the lookup below is a substring match.
-_CREATIVE_PUSH_OPERATION = "add_creative_assets"
+def _live_booking_currency(env: MediaBuyCreateEnv, currency: str, *, supported: bool) -> str:
+    """Choose from the network whose readback the seller stored during onboarding."""
+    network = env._configured_network()
+    available = (network.currency_code, *network.secondary_currencies)
+    if supported:
+        return currency if currency in available else next(iter(network.secondary_currencies), network.currency_code)
+    assert currency not in available, f"the network supports {currency}, contrary to this scenario's precondition"
+    return currency
 
-#: Audit operation ``MockAdServer`` writes once per ``create_media_buy`` it is handed.
-_ADAPTER_CREATE_OPERATION = "create_media_buy"
+
+def _live_seller_audit_alerts(env: MediaBuyCreateEnv) -> Callable[[], list[dict]]:
+    from tests.e2e._webhook_capture import delivery_url_for, register_capture_key
+
+    key, received = register_capture_key()
+    env.configure_tenant_field("slack_audit_webhook_url", delivery_url_for(key))
+    return lambda: list(received)
 
 
 def _adapter_operation_receipts(self: MediaBuyCreateEnv, operation: str) -> list[dict[str, Any]]:
-    """The ``details`` of every audit row the server's ad server wrote for *operation*.
-
-    THE ONE e2e READBACK, parameterised by the operation rather than copied per seam. Over
-    e2e_rest the adapter runs inside the server container, so a mock read in this process
-    would report nothing on every branch — which is worse than no evidence, because a
-    scenario asserting something did NOT happen would pass vacuously.
-
-    What the server leaves behind is a row. ``MockAdServer`` calls
-    ``audit_logger.log_operation(...)`` in production code for this operation,
-    on its own session, committed before the create response returns — so the receipt exists
-    by the time a Then runs, with no polling. (Same seam shape as
-    ``_e2e_slack_notified_creatives``: the server's durable trace, not the test rig's mock.)
-
-    THE RECORD IS THE CALL, not its success: ``log_operation`` runs before the work can
-    raise, exactly as an in-process ``call_args_list`` records a call whatever it returned.
-    The two branches therefore mean the same thing.
-
-    ``expire_all`` first, and ordered by ``log_id``: the server committed through its own
-    session, so rows written since this session last read are otherwise served from the
-    identity map, and ``find_by_operation`` imposes no order of its own.
-
-    ONLY THE AD SERVER'S OWN ROWS ARE RECEIPTS. The tool audits itself as
-    ``AdCP.create_media_buy`` and a failed call is audited again as
-    ``<TRANSPORT>.create_media_buy`` (``src/core/tool_error_logging.py``), so a bare
-    substring match would count that bookkeeping as an ad-server call. The adapter writes
-    under its own ``adapter_name`` (``AdServerAdapter.__init__``), which is the prefix kept.
-    """
+    """Read the seller's durable receipts at the configured adapter execution boundary."""
     from src.core.database.repositories.audit_log import AuditLogRepository
 
     session = self.get_session()
@@ -114,14 +99,9 @@ def _adapter_operation_receipts(self: MediaBuyCreateEnv, operation: str) -> list
     rows = [
         row
         for row in AuditLogRepository(session, self.tenant_id).find_by_operation(operation)
-        if (row.operation or "").startswith(f"{MockAdServer.adapter_name}.")
+        if row.operation == f"adapter.{operation}"
     ]
     return [row.details or {} for row in sorted(rows, key=lambda r: r.log_id)]
-
-
-def _adapter_create_receipts_on_the_live_stack(self: MediaBuyCreateEnv) -> int:
-    """How many media buys the SERVER's ad server was handed, read off its receipts."""
-    return len(_adapter_operation_receipts(self, _ADAPTER_CREATE_OPERATION))
 
 
 def _inject_create_failure_on_the_live_stack(self: MediaBuyCreateEnv, error: Exception, **behavior: Any) -> None:
@@ -136,38 +116,31 @@ def _inject_create_failure_on_the_live_stack(self: MediaBuyCreateEnv, error: Exc
     set_adapter_test_behavior(self, self.tenant_id, fail_on_create=True, manual_approval_required=False, **behavior)
 
 
-def _uploaded_assets_from_the_audit_trail(self: MediaBuyCreateEnv) -> list[dict[str, Any]]:
-    """The assets the SERVER's ad server was handed, read off the receipt it wrote.
-
-    Over e2e_rest the adapter runs inside the server container, so the mock the in-process
-    branch reads lives in the wrong process and would report an empty list on every branch —
-    which is worse than no evidence, because a scenario asserting that something was NOT
-    sent would pass vacuously.
-
-    What the server leaves behind is a row. ``MockAdServer._add_creative_assets_immediate``
-    calls ``audit_logger.log_operation(operation="add_creative_assets", ...)`` in production
-    code, on its own session, committed before the create response returns — so the receipt
-    exists by the time a Then runs, with no polling. That audit record carries the asset
-    dicts AS HANDED, which is why both branches of this seam return the same shape and one
-    assertion can read either. (Same seam shape as
-    ``_e2e_slack_notified_creatives``: the server's durable trace, not the test rig's mock.)
-
-    THE RECORD IS THE CALL, not its success. ``log_operation`` runs before the
-    media-buy-exists check raises, exactly as the in-process ``call_args_list`` records a
-    call whatever it returned. The two branches therefore mean the same thing.
-
-    That audit record carries the asset dicts AS HANDED, which is why both branches of this
-    seam return the same shape and one assertion can read either.
-
-    ONLY THE IMMEDIATE AND SYNC-DELAY MODES write it. ``_add_creative_assets_async`` parks
-    the request on a workflow step and audits nothing, so a scenario driving the async
-    upload mode needs its own seam rather than a widened one here — which path ran is part
-    of what such a scenario would be asserting.
-    """
-    uploaded: list[dict[str, Any]] = []
-    for details in _adapter_operation_receipts(self, _CREATIVE_PUSH_OPERATION):
-        uploaded.extend(details.get("assets") or [])
-    return uploaded
+def _uploaded_assets(assignments: list[dict[str, Any]], line_items: dict[str, list[str]]) -> list[dict[str, Any]]:
+    """Represent the submitted creative once with its per-package delivery terms."""
+    assets: dict[str, dict[str, Any]] = {}
+    for assignment in assignments:
+        creative = assignment["creative"]
+        package = assignment["package_id"]
+        asset = assets.setdefault(
+            creative["creative_id"],
+            {
+                "creative_id": creative["creative_id"],
+                "creative": creative,
+                "click_url": creative.get("clickthrough_url"),
+                "package_assignments": [],
+            },
+        )
+        for line_id in line_items[package]:
+            asset["package_assignments"].append(
+                {
+                    "package_id": package,
+                    "weight": assignment["weight"],
+                    "platform_line_item_id": line_id,
+                    "creative": creative,
+                }
+            )
+    return list(assets.values())
 
 
 def _restore_creative_ids(req: CreateMediaBuyRequest, flat: dict[str, Any]) -> None:
@@ -236,17 +209,7 @@ class MediaBuyCreateEnv(
         Returns (tenant, principal, product, pricing_option).
         """
 
-        # Seed the tenant as auto-approve (human_review_required=False). The
-        # in-process transports never hit the tenant approval gate because this
-        # env's mocked adapter sets manual_approval_operations=[] — but the live
-        # e2e_rest server has no patches and reads the REAL tenant row, where
-        # the column defaults to True, routing every create to the submitted
-        # (manual-approval) envelope instead of completing it. Seeding False
-        # makes the live server's gate state match what every other transport
-        # already grades (#1418 class; #1417/#1537 scenarios re-triaged after
-        # the adcp-6.6 merge). Scenarios that grade the approval path flip it
-        # explicitly via the "tenant requires manual approval" Given (which
-        # commits the change to the shared DB).
+        # These fixtures book automatically unless the scenario requests seller review.
         tenant, principal = self.setup_default_data(human_review_required=False)
         # And the ACCOUNT, with this principal's access to it. Both
         # create-media-buy-request.json and update-media-buy-request.json list ``account``
@@ -301,6 +264,7 @@ class MediaBuyCreateEnv(
         *,
         product_id: str = "prod_1",
         currency: str = "USD",
+        connection_id: str | None = None,
         with_pricing: bool = True,
         format_ids: list[dict[str, str]] | None = None,
         delivery_type: str = "non_guaranteed",
@@ -315,7 +279,7 @@ class MediaBuyCreateEnv(
         is ``None`` when ``with_pricing=False``.
         """
         from tests.factories.core import PropertyTagFactory
-        from tests.factories.product import priced_product
+        from tests.factories.product import bind_booking_products, priced_product
 
         if not getattr(self, "_seeded_all_inventory_tag", False):
             PropertyTagFactory(tenant=tenant, tag_id="all_inventory", name="All Inventory")
@@ -344,6 +308,8 @@ class MediaBuyCreateEnv(
                 for terms in (pricing_options if with_pricing else ())
             ],
         )
+        bind_booking_products(self.get_session(), tenant.tenant_id, products=[product], connection_id=connection_id)
+        self._commit_factory_data()
         return product, options[0] if options else None
 
     def _persist_product_format_ids(self, product_id: str, format_ids: list[dict[str, str]]) -> None:
@@ -450,109 +416,71 @@ class MediaBuyCreateEnv(
             [PersistedMediaBuyStatus.PENDING_APPROVAL]
         )
 
-    def move_pending_flight_back(self, days: int) -> None:
-        """Move the flight of the one media buy awaiting approval *days* into the past."""
-        (media_buy,) = self.media_buys_awaiting_approval()
-        shift = timedelta(days=days)
-        media_buy.start_date -= shift
-        media_buy.end_date -= shift
-        media_buy.start_time -= shift
-        media_buy.end_time -= shift
-        self.get_session().commit()
-
-    def approve_pending_media_buy(self) -> ApprovalResult:
+    def approve_pending_media_buy(self, *, days_later: int = 0) -> ApprovalResult:
         """Approve the one media buy of this env's tenant that awaits approval, as an Admin UI route does.
 
         Every admin approval route calls ``execute_approved_media_buy``; ``run_approval`` is
         the one spelling of that call in tests. Raises ``RuntimeError`` unless exactly one
         buy awaits approval.
         """
+        from contextlib import ExitStack
+        from datetime import UTC
+        from unittest.mock import patch
+
         from tests.helpers.media_buy_approval import run_approval
 
         pending = self.media_buys_awaiting_approval()
         if len(pending) != 1:
             raise RuntimeError(f"expected exactly one media buy awaiting approval; found {len(pending)}")
-        return run_approval(pending[0].media_buy_id, self._tenant_id)
+        approved_at = datetime.now(UTC) + timedelta(days=days_later)
+        with ExitStack() as clocks:
+            if days_later:
+                # The two consumers of wall time during approval see the later instant.
+                # A process-wide freeze also dates the real Google credential into the future.
+                for module in ("src.core.tools.media_buy_create", "src.adapters.google_ad_manager"):
+                    clock = clocks.enter_context(patch(f"{module}.datetime", wraps=datetime))
+                    clock.now.return_value = approved_at
+            return run_approval(pending[0].media_buy_id, self._tenant_id, approved_at=approved_at)
 
     def _configure_mocks(self) -> None:
         """Set up happy-path defaults for external mocks."""
-        # Adapter: mock create_media_buy — the side_effect returns one response
-        # package per package the tool handed it, echoing each package_id.
-        mock_adapter = MagicMock()
-
-        def _adapter_create_response(*args: Any, **kwargs: Any) -> AdapterCreateResult:
-            """Stand in for an ad server's ``create_media_buy`` return.
-
-            The carrier type is the adapter contract, not a wire model: an adapter
-            has no row to read ``confirmed_at`` / ``revision`` from, and
-            ``AdapterCreateResult`` simply does not declare them, so the fake cannot
-            speak for fields it is not entitled to. It carries exactly what the tool
-            reads off an adapter — ``media_buy_id``, and each package's
-            ``package_id`` and ``paused``.
-
-            The seller has already minted a ``package_id`` per requested package by
-            the time the adapter is called, and every real adapter echoes it back
-            through ``AdServerAdapter._build_package_responses``. So this echoes it
-            too, one response package per requested package, which is what keeps
-            the tool's positional ``req.packages[i] -> response.packages[i]`` walk
-            lined up.
-
-            ``paused`` is read off the CARRIER for the same reason, and that is what
-            makes it gradeable. ``Package.SELLER_DECIDED`` names ``paused``, so the tool
-            does not echo the request — it reports what the ad server answered. A real
-            adapter answers from ``MediaPackage.paused`` (every one of them through
-            ``AdServerAdapter._build_package_responses``), so this answers from the same
-            place. A seller that fails to put the buyer's ask on the carrier gets
-            ``False`` back here, exactly as it would from a real ad server.
-            """
-            # The tool calls adapter.create_media_buy(request, packages, ...)
-            # positionally, so the MediaPackage list arrives as args[1].
-            media_packages = kwargs.get("packages") or (args[1] if len(args) > 1 else None) or []
-
-            return AdapterCreateResult(
-                media_buy_id=mint_id("mb"),
-                packages=[ResponsePackage(package_id=pkg.package_id, paused=pkg.paused) for pkg in media_packages],
-                creative_deadline=self._reported_creative_deadline,
-            )
-
-        mock_adapter.create_media_buy.side_effect = _adapter_create_response
-        # Save original side_effect so Given steps can restore it after error injection
-        mock_adapter._original_create_side_effect = _adapter_create_response
-        # The pre-creation check is the REAL mock ad server's, not a constant. It is a
-        # production step: ``_create_media_buy_impl`` asks the adapter for its problems and
-        # refuses with VALIDATION_ERROR when there are any, and the e2e_rest server runs
-        # ``MockAdServer`` unpatched. A ``return_value = None`` here answered "no problems"
-        # for every request, so the three in-process transports accepted creates the live
-        # seller refuses -- a CPA package among them, which ``get_supported_pricing_models``
-        # does not list. Only the ad-server CALLS are faked; the seller's own rules are not.
-        # The check reads nothing off the principal or the config, so the env's own ids
-        # and an empty config are all it needs.
-        mock_adapter.validate_media_buy_request.side_effect = MockAdServer(
+        simulator = MockAdServer(
             config={},
             principal=Principal(principal_id=self._principal_id, name=self._principal_id, platform_mappings={}),
             tenant_id=self._tenant_id,
             order_name_template=None,
             tenant_ai_config=None,
-        ).validate_media_buy_request
-        mock_adapter.add_creative_assets.return_value = None
+        )
 
-        # The approval replay and the retroactive push upload through the creatives manager
-        # and read its answer: a creative it reports no status for is a failed push, which
-        # the seller is told about. A real manager answers one status per asset, "approved"
-        # when it took it (GAMCreativesManager.add_creative_assets), so this one does too.
-        def _creatives_manager_statuses(media_buy_id: str, assets: list[dict[str, Any]], today: Any) -> list[Any]:
-            from src.core.schemas import AssetStatus
+        def execute(plan: Plan) -> Placement:
+            placement = simulator.execute(plan)
+            if self._reported_creative_deadline is not None:
+                return placement.model_copy(update={"creative_deadline": self._reported_creative_deadline})
+            return placement
 
-            return [AssetStatus(creative_id=asset["creative_id"], status="approved") for asset in assets]
+        adapter = MagicMock(wraps=simulator)
+        adapter.capabilities = simulator.capabilities
+        adapter._original_create_side_effect = execute
+        adapter.execute.side_effect = execute
 
-        mock_adapter.creatives_manager.add_creative_assets.side_effect = _creatives_manager_statuses
-        mock_adapter.associate_creatives.return_value = None
-        mock_adapter.manual_approval_required = False
-        mock_adapter.manual_approval_operations = []
-        # What the mock ad server declares, not a MagicMock answering truthy for every flag:
-        # core reads the adapter's capabilities to decide what it does before booking.
-        mock_adapter.capabilities = MockAdServer.capabilities
-        self.mock["adapter"].return_value = mock_adapter
+        def bind(identity: ResolvedIdentity, connection: AdServerConnection):
+            from src.core.helpers.adapter_helpers import get_adapter
+
+            if hasattr(simulator, "connection_id") and simulator.connection_id != connection.connection_id:
+                return get_adapter(identity, connection)
+            if isinstance(connection.config, MockConnectionConfig):
+                # Approval must hash the same configured plan the buyer's server reviewed.
+                adapter.plan.side_effect = get_adapter(identity, connection).plan
+            simulator.connection_id = connection.connection_id
+            simulator.advertiser_id = (
+                identity.account.account_id
+                if identity.in_sandbox and identity.account
+                else identity.principal.get_adapter_id(connection.adapter_key)
+            )
+            return adapter
+
+        self.mock["adapter"].return_value = adapter
+        self.mock["adapter"].side_effect = bind
 
         # The audit logger is NOT patched: it is our own code, and the audit trail it writes
         # (the audit_logs table) is what the audit scenarios grade on every transport --
@@ -629,76 +557,37 @@ class MediaBuyCreateEnv(
             self._seed_named_account_ref(kwargs["account"])
         return kwargs
 
-    @realize_e2e(_uploaded_assets_from_the_audit_trail)
+    @realize_e2e(_live_booking_currency)
+    def booking_currency(self, currency: str, *, supported: bool) -> str:
+        """Configure the stand-in GAM network and its seller-side currency settings."""
+        secondary = [currency] if supported else []
+        self._configure_gam_client(primary_currency="USD", secondary_currencies=secondary)
+        tenant, _ = self.setup_default_data()
+        tenant.adapter_config.gam_network_currency = "USD"
+        tenant.adapter_config.gam_secondary_currencies = secondary
+        self._commit_factory_data()
+        return currency
+
+    @realize_e2e(_live_seller_audit_alerts)
+    def observe_seller_audit_alerts(self) -> Callable[[], list[dict]]:
+        """Return the Slack payloads delivered to a receiver reserved for this tenant."""
+        from tests.helpers.tls_material import start_tls_origin
+
+        receiver = start_tls_origin(self._guard, "seller audit alert receiver")
+        self.configure_tenant_field("slack_audit_webhook_url", receiver.base_url)
+        return lambda: [request.json() for request in receiver.requests]
+
     def uploaded_adapter_assets(self) -> list[dict[str, Any]]:
-        """The asset dicts the create or update path handed the ad server, in :meth:`adapter_mocks` order.
-
-        A NAMED SEAM instead of a step reaching into ``env.mock``: the escape-hatch guard
-        refuses that reach in a step because it "works in-process, cannot work on e2e_rest,
-        and is declarable nowhere". Declaring it here is what gives it a fourth-transport
-        answer -- :func:`_uploaded_assets_from_the_audit_trail` reads the receipt the
-        server's own ad server wrote -- rather than an ``e2e_unsupported`` row in a pinned
-        allowlist that may only shrink.
-
-        What a scenario asks of this is what the ad server RECEIVED, which for several
-        fields is the only place they are observable at all: the click destination appears
-        in no response the buyer sees, which is precisely why dropping it is silent.
-
-        Reads ``adapter.add_creative_assets``, the spelling the SYNCHRONOUS create path
-        uses. The approval and retroactive-push paths go through
-        ``adapter.creatives_manager.add_creative_assets`` instead; a scenario wanting those
-        needs its own seam rather than a widened one here, because which path ran is part of
-        what it is asserting.
-
-        Every adapter in :meth:`adapter_mocks` is read: an upload the update path makes lands
-        on the update module's adapter and nowhere else, so reading only the create module's
-        would report an empty list for every update. The order is NOT newest-last across
-        adapters: each adapter's calls are in call order, and the adapters follow
-        :meth:`adapter_mocks`, so every create-module upload precedes every update-module one
-        whenever they happened. A Then reading ``[-1]`` gets the newest update upload in a
-        scenario that updates, and the newest create upload in one that only creates.
-        """
-        return self._assets_handed_to(lambda adapter: adapter.add_creative_assets)
+        """The assignments actually passed to each connection's creative executor."""
+        return [
+            asset
+            for details in _adapter_operation_receipts(self, "execute_creatives")
+            for asset in _uploaded_assets(details["assignments"], details["line_items"])
+        ]
 
     def creative_manager_assets(self) -> list[dict[str, Any]]:
-        """The asset dicts the approval replay and the retroactive push handed the ad server.
-
-        Both reach it through ``adapter.creatives_manager.add_creative_assets``
-        (``execute_approved_media_buy`` and ``push_creative_to_existing_buy``), not the
-        ``adapter.add_creative_assets`` the synchronous create path calls, so this is a seam
-        of its own rather than a widened :meth:`uploaded_adapter_assets`: which path ran is
-        what a scenario reading it asserts.
-
-        NO SEPARATE e2e REALIZATION, because none is needed and none exists. Both paths are
-        operator actions, and the steps that take them run them IN THIS PROCESS on every
-        transport: the seller's approval of a buy is ``run_approval`` and the seller's
-        approval of a creative is the Admin UI route through the in-process
-        :class:`AdminClient` (``approve_creative_as_seller``), each with this env's adapter
-        patch in force and production's engine pointed at the live server's database. So the
-        call lands on this mock over e2e_rest too. The server leaves no trace to read
-        instead: ``MockAdServer`` has no ``creatives_manager``, so a server-side approval
-        replay skips the upload ("Adapter does not support creative upload") and a
-        server-side push returns that refusal, writing nothing.
-        """
-        return self._assets_handed_to(lambda adapter: adapter.creatives_manager.add_creative_assets)
-
-    def _assets_handed_to(self, upload: Callable[[MagicMock], MagicMock]) -> list[dict[str, Any]]:
-        """Every asset dict passed to *upload* on each adapter of :meth:`adapter_mocks`, in call order.
-
-        Each asset as the persistence edge projects it (``pydantic_core.to_jsonable_python``
-        with the ``fallback=str`` of ``database_session._pydantic_json_serializer``), so a
-        typed value an asset carries reads here exactly as the e2e branch reads it back off
-        the audit row's JSONType column, and one assertion grades both. The projection is the
-        harness's: production hands the adapter the typed value and never dumps it.
-        """
-        from pydantic_core import to_jsonable_python
-
-        uploaded: list[dict[str, Any]] = []
-        for adapter in self.adapter_mocks():
-            for call in upload(adapter).call_args_list:
-                assets = call.args[1] if len(call.args) > 1 else call.kwargs.get("assets")
-                uploaded.extend(to_jsonable_python(asset, fallback=str) for asset in assets or [])
-        return uploaded
+        """Approval and immediate booking use the same creative executor."""
+        return self.uploaded_adapter_assets()
 
     def adapter_mocks(self) -> list[MagicMock]:
         """Every ad-server adapter this env patches, one entry per production ``get_adapter``.
@@ -728,21 +617,9 @@ class MediaBuyCreateEnv(
         """
         self._reported_creative_deadline = deadline
 
-    @realize_e2e(_adapter_create_receipts_on_the_live_stack)
     def adapter_create_calls(self) -> int:
-        """How many times the create path handed the ad server a media buy.
-
-        The fourth-transport answer is the receipt the server's ``MockAdServer`` writes per
-        ``create_media_buy`` it is handed, for the reason ``uploaded_adapter_assets`` reads
-        one: a mock in this process cannot see a call made in the server container, so a
-        scenario asserting the ad server was NOT reached would pass vacuously over e2e_rest.
-
-        One asymmetry, so a caller does not lean on it: ``MockAdServer`` raises a
-        ``test_behavior`` fault BEFORE it writes the receipt, so after ``fail_adapter_create``
-        the live count is 0 where the in-process count is 1. Count only creates that reached
-        the ad server unfaulted.
-        """
-        return int(self.mock["adapter"].return_value.create_media_buy.call_count)
+        """Count calls that reached the configured booking executor, including refusals."""
+        return len(_adapter_operation_receipts(self, "execute"))
 
     @realize_e2e(_inject_create_failure_on_the_live_stack)
     def fail_adapter_create(self, error: Exception, **behavior: Any) -> None:
@@ -751,7 +628,7 @@ class MediaBuyCreateEnv(
         *behavior* is the same fault spelled in ``MockAdServer``'s ``test_behavior`` knobs,
         which is how the live stack's real adapter is told to raise it.
         """
-        self.mock["adapter"].return_value.create_media_buy.side_effect = error
+        self.mock["adapter"].return_value.execute.side_effect = error
 
     @realize_e2e(_live_ad_server_on_the_live_stack)
     def run_ad_server(self, adapter_type: str) -> None:

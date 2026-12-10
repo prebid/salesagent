@@ -5,7 +5,6 @@ This package contains the manager classes that handle specific business logic ar
 
 - orders: Order creation, management, and status handling
 - line_items: Line item creation, modification, and targeting
-- creatives: Creative management, validation, and upload
 - targeting: Targeting translation and validation
 - inventory: Inventory discovery, ad unit management, and placement operations
 - sync: Synchronization coordination between GAM and database
@@ -13,7 +12,6 @@ This package contains the manager classes that handle specific business logic ar
 - reporting: Delivery reporting and webhook notifications
 """
 
-from .creatives import GAMCreativesManager
 from .inventory import GAMInventoryManager
 from .orders import GAMOrdersManager
 from .reporting import GAMReportingManager
@@ -23,7 +21,6 @@ from .workflow import GAMWorkflowManager
 
 __all__ = [
     "GAMOrdersManager",
-    "GAMCreativesManager",
     "GAMTargetingManager",
     "GAMInventoryManager",
     "GAMSyncManager",

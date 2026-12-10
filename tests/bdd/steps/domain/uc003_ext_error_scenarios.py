@@ -19,50 +19,6 @@ from tests.bdd.steps.domain.uc003_update_media_buy import (
 )
 from tests.bdd.steps.generic._auth import authenticate_env_as
 
-
-def _inject_privilege_error(ctx: dict) -> None:
-    """Branch the adapter to refuse an admin-only update with PERMISSION_DENIED.
-
-    Storyboard BR-UC-003-ext-n grounds the privilege check at the ADAPTER
-    (step 9b: "Adapter checks admin privilege requirement — operation requires
-    admin, principal is not admin"), not at a Principal/buyer role in our DB
-    (the AdCP buyer protocol has no principal-role concept — roles belong to the
-    admin-UI ``User`` model). The pinned error-code enum @04f59d2d5 has no
-    ``INSUFFICIENT_PRIVILEGES``; the canonical reconciliation is
-    ``PERMISSION_DENIED`` (adcp-req BR-UC-003 impl-coverage), recovery
-    correctable, with a buyer-facing "privileges" suggestion.
-
-    So we branch the method production actually calls during update
-    (``adapter.update_media_buy``) with the canonical rejection. This makes the
-    test wire-ready: the instant production gates admin-only actions and lets
-    the adapter rejection surface on the wire, the strict xfail in conftest
-    (T-UC-003-ext-n) flips to a real PERMISSION_DENIED pass. Today production
-    short-circuits the fields-less ext-n request through the empty-update path
-    and never reaches the adapter — hence the documented production gap.
-    """
-    from src.core.exceptions import AdCPAuthorizationError
-
-    env = ctx["env"]
-    # MediaBuyDualEnv keys the UPDATE adapter under "update_adapter" (the create
-    # adapter is "adapter" and is never used by the update path). Inject into the
-    # update adapter's update_media_buy — the method production invokes during
-    # the adapter execution step (media_buy_update.py:628/692/760) — NOT
-    # validate_media_buy_request, which the update path never calls.
-    mock_adapter = env.mock["update_adapter"].return_value
-    # The CLASS that names PERMISSION_DENIED, not the code named on the base. This read
-    # "no typed subclass models it, so synthesize the code" and that was simply untrue --
-    # AdCPAuthorizationError has carried ``_code = PERMISSION_DENIED`` all along
-    # (exceptions.py). Naming a code on the base is the one way to put a code on the wire
-    # with no class bound to it, so a fixture doing it either hides an absent class or,
-    # here, an unchecked claim that one is absent.
-    #
-    # No details either: ``suggestion`` is a read-only property over CODE_TABLE, so the
-    # ``details={"suggestion": ...}`` block this used to carry reached nothing -- a details
-    # block is a declared ErrorDetails subclass and none of them has a suggestion field.
-    error = AdCPAuthorizationError()
-    mock_adapter.update_media_buy.side_effect = error
-
-
 # ═══════════════════════════════════════════════════════════════════════
 # GIVEN steps — authentication / principal overrides
 # ═══════════════════════════════════════════════════════════════════════
@@ -580,48 +536,14 @@ def given_product_no_placement_targeting(ctx: dict) -> None:
 
 @given("the Buyer does not have admin privileges")
 def given_buyer_no_admin(ctx: dict) -> None:
-    """Mark the buyer as non-admin.
-
-    The AdCP buyer protocol has NO principal-role concept: the ``Principal``
-    ORM model (src/core/database/models.py:536) carries no ``role`` column —
-    roles (admin/manager/viewer) belong to the admin-UI ``User`` model. The
-    storyboard BR-UC-003-ext-n places the admin gate at the ADAPTER (e.g.
-    activating guaranteed items in GAM requires an admin account), not on the
-    buyer principal. So "non-admin buyer" is recorded as scenario intent in ctx
-    and enforced via the adapter rejection (``_inject_privilege_error``), not by
-    mutating a non-existent ``principal.role`` attribute.
-    """
-    ctx["buyer_is_admin"] = False
-
-    # If update already requires admin, branch the adapter privilege error now
-    if ctx.get("update_requires_admin"):
-        _inject_privilege_error(ctx)
+    """The scenario authenticates a buyer principal. Its request carries no admin action."""
+    assert ctx["principal"].principal_id == ctx["env"].identity.principal.principal_id
 
 
 @given("the update operation requires admin privileges")
-def given_update_requires_admin(ctx: dict) -> None:
-    """Configure the environment so the update operation requires admin.
-
-    Combined with 'Buyer does not have admin', the update should be rejected
-    with insufficient privileges. Injects a privilege-check error into the
-    adapter's validate_media_buy_request so the operation actually fails.
-    """
-    ctx["update_requires_admin"] = True
-
-    # If buyer is already marked non-admin, inject the privilege error now
-    if not ctx.get("buyer_is_admin", True):
-        _inject_privilege_error(ctx)
-
-    # Post-condition: if both flags are set, verify injection actually happened.
-    # This catches the case where step ordering left the env unconfigured.
-    if ctx.get("update_requires_admin") and not ctx.get("buyer_is_admin", True):
-        env = ctx["env"]
-        mock_adapter = env.mock["update_adapter"].return_value
-        assert mock_adapter.update_media_buy.side_effect is not None, (
-            "Both 'update_requires_admin' and 'buyer_is_admin=False' are set, "
-            "but update_adapter.update_media_buy.side_effect was not injected — "
-            "the privilege error will not fire during the When step"
-        )
+def given_update_requires_admin(record_property) -> None:
+    """The storyboard's fields-less request has no seller-defined admin operation."""
+    record_property("storyboard_gap", "The fields-less ext-n request identifies no admin-only buyer action.")
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -670,37 +592,10 @@ def given_media_buy_uncancellable(ctx: dict) -> None:
 
 @given("the ad server adapter returns an error during update")
 def given_adapter_error_during_update(ctx: dict) -> None:
-    """Configure the mock adapter to return an error when processing updates.
+    """Make the registered Mock ad server refuse an update on every transport."""
+    from tests.bdd.steps.generic.given_media_buy import set_update_adapter_outcome
 
-    Injects an error into the adapter's update-related methods. Production code
-    calls adapter methods during update_media_buy_impl — this simulates ad server
-    failure.
-    """
-    from src.core.exceptions import AdCPAdapterError
-
-    env = ctx["env"]
-    mock_adapter = env.mock["adapter"].return_value
-    # "retryable" was never a recovery classification — the pinned vocabulary is
-    # transient / correctable / terminal — and it reached the wire verbatim because
-    # the kwarg was a free string. AdCPAdapterError's wire code SERVICE_UNAVAILABLE
-    # is pinned transient, which is what this scenario always meant.
-    # No details, for the same reason recovery is absent — see the PERMISSION_DENIED step.
-    error = AdCPAdapterError()
-    # Inject into all adapter methods that update_media_buy_impl might call.
-    # Production calls adapter.update_media_buy() for the actual update,
-    # and may call validate_media_buy_request() beforehand.
-    mock_adapter.validate_media_buy_request.side_effect = error
-    mock_adapter.update_media_buy.side_effect = error
-    # Store original for potential recovery
-    mock_adapter._original_validate_side_effect = None
-    # Also write to DB so Docker adapter raises the same error
-    tenant = ctx.get("tenant")
-    if tenant is not None:
-        from tests.factories.core import set_adapter_test_behavior
-
-        set_adapter_test_behavior(
-            env, tenant.tenant_id, fail_on_update=True, error_message="Ad server returned error during update"
-        )
+    set_update_adapter_outcome(ctx, refused=True)
 
 
 # ═══════════════════════════════════════════════════════════════════════

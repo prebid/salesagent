@@ -8,7 +8,7 @@ script tag calling it; a paired redirect, an ImageRedirectCreative; an html5 bun
 Html5Creative. A GAM creative has one size and one type for life ... a size that matches none
 is refused at plan time, with no default."
 
-GAM facts are Ad Manager API v202608 (googleads 51.0.0 defaults to it):
+GAM facts are Ad Manager API v202602 (googleads 49.0.0 defaults to it):
 
 * ``LineItemCreativeAssociation.sizes``: "Overrides the value set for Creative.size, which
   allows the creative to be served to ad units that would otherwise not be compatible for its
@@ -16,9 +16,9 @@ GAM facts are Ad Manager API v202608 (googleads 51.0.0 defaults to it):
 * ``Html5Creative`` requires ``advertiserId``, ``name``, ``size`` and ``html5Asset``; the
   asset's ``assetByteArray`` "must be a zip bundle" and its ``fileName`` "must have a zip
   extension". It is not a ``HasDestinationUrlCreative``, so it has no ``destinationUrl``.
-* An ``ImageRedirectCreative`` needs a ``destinationUrl``. The v202608 reference says
+* An ``ImageRedirectCreative`` needs a ``destinationUrl``. The v202602 reference says
   ``HasDestinationUrlCreative.destinationUrl`` "is required unless the destinationUrlType is set
-  to DestinationUrlType.NONE", but the v202602 test network, probed on 2026-11-20 with one
+  to DestinationUrlType.NONE", but the configured test network, probed on 2026-11-20 with one
   300x250 image and no click-through per call, refused every variant: ``destinationUrlType``
   NONE with ``CreativeError.DESTINATION_URL_TYPE_NOT_SUPPORTED @ [0].destinationUrlType``;
   neither field, CLICK_TO_WEB with no URL, and an empty ``destinationUrl`` each with
@@ -35,11 +35,19 @@ from __future__ import annotations
 
 import html
 from collections.abc import Iterable, Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from enum import StrEnum
+from hashlib import sha256
 from typing import Any
 
-from src.adapters.gam.utils.macros import substitute_macros, substitute_tracking_urls
+from adcp.types.domains.core.macro_resolution_result import MacroResolutionResult as LibraryMacroResolutionResult
+from adcp.types.domains.core.placement_ref import PlacementReference as LibraryPlacementReference
+from pydantic import BaseModel, ConfigDict, Field
+
+from src.adapters.gam.macro_processing import plan_creative_macros
+from src.adapters.gam.utils.macros import substitute_macros
+from src.core.adapter_types import AssignmentToTraffic, CreativePlan, Placement, PlanRefusal
 from src.core.errors.codes import ErrorCode, ErrorCodeT
 from src.core.errors.details import ErrorProblem
 from src.core.traffic_carrier import (
@@ -50,6 +58,7 @@ from src.core.traffic_carrier import (
     MediaRepresentation,
     PairedRedirectRepresentation,
     TagUrlRepresentation,
+    TrafficMacroAsset,
     TrafficSize,
     TrafficSizeRange,
 )
@@ -67,13 +76,75 @@ class GamCreativePlan:
 
     creative: dict[str, Any]
     lica_sizes: tuple[dict[str, int], ...] = ()
+    macro_assets: tuple[TrafficMacroAsset, ...] = ()
+    macro_resolution_results: tuple[LibraryMacroResolutionResult, ...] = ()
+
+
+class GAMCreativeIntent(CreativePlan):
+    """One exact-sized creative to create, or a trusted current object to reuse.
+
+    Upload bytes stay out of JSON; their digest binds the executable content to
+    approval through the shared Plan hash. The payload omits assetByteArray.
+    """
+
+    creative_id: str
+    creative: dict[str, Any]
+    macro_assets: tuple[TrafficMacroAsset, ...] = Field(default=(), exclude_if=lambda value: not value)
+    macro_resolution_results: tuple[LibraryMacroResolutionResult, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
+    platform_creative_id: str | None = None
+    update_existing: bool = Field(default=False, exclude_if=lambda value: not value)
+    bundle_sha256: str | None = None
+    bundle: bytes | None = Field(default=None, exclude=True, repr=False)
+
+
+class GAMCreativeAssociationIntent(BaseModel):
+    """A per-line target, without a size override or reconciliation claim.
+
+    C7 resolves placement_refs against prepared product routing and reconciles
+    existing associations. This pure stage only carries those authored inputs.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    package_id: str
+    line_item_id: str
+    creative_index: int
+    weight: float | None = None
+    placement_refs: tuple[LibraryPlacementReference, ...] = ()
+    serving: bool
+
+
+class GAMCreativePlan(CreativePlan):
+    """Unactivated RFC #2529 §4 content/size decisions from supplied booked facts.
+
+    Scope and per-size platform facts are caller-proven. No vendor lookup,
+    hidden adapter state, admitted-size fallback or clock participates here.
+    """
+
+    connection_id: str
+    media_buy_id: str
+    advertiser_id: str
+    order_id: str
+    creatives: tuple[GAMCreativeIntent, ...]
+    associations: tuple[GAMCreativeAssociationIntent, ...]
 
 
 class GamRefusalReason(StrEnum):
     """Why a creative has no GAM creative."""
 
+    MACRO_RESOLUTION_FAILED = "macro_resolution_failed"
+    """A required exact declared occurrence is unsupported or ambiguous."""
+
     NOT_TRAFFICKED = "not_trafficked"
     """Its kind or representation is one this seller does not traffic through GAM."""
+
+    MISSING_VIDEO_METADATA = "missing_video_metadata"
+    """The selected hosted file does not establish a required video fact."""
+
+    UNSUPPORTED_VIDEO_METADATA = "unsupported_video_metadata"
+    """A selected hosted-file property has no supported GAM translation."""
 
     NO_PLACEHOLDER = "no_placeholder"
     """Its line items state no creative size at all."""
@@ -86,6 +157,9 @@ class GamRefusalReason(StrEnum):
 
     NO_CLICKTHROUGH = "no_clickthrough"
     """It is an image with no click-through, which a GAM image creative requires."""
+
+    MISSING_BUNDLE = "missing_bundle"
+    """A new HTML5 variant requires core-fetched upload bytes, which are absent."""
 
     @property
     def code(self) -> ErrorCodeT:
@@ -104,8 +178,14 @@ class GamRefusalReason(StrEnum):
           does not provide one ... Recovery: correctable (add the required destination URL and
           resubmit the creative)" -- an image, whose GAM creative needs a click-through.
         """
-        if self is GamRefusalReason.NOT_TRAFFICKED:
+        if self is GamRefusalReason.MACRO_RESOLUTION_FAILED:
+            return ErrorCode.MACRO_RESOLUTION_FAILED
+        if self in (GamRefusalReason.NOT_TRAFFICKED, GamRefusalReason.UNSUPPORTED_VIDEO_METADATA):
             return ErrorCode.UNSUPPORTED_FEATURE
+        if self is GamRefusalReason.MISSING_VIDEO_METADATA:
+            # Pinned enums/error-code.json: buyer-correctable creative validation
+            # without a more specific standard creative code.
+            return ErrorCode.CREATIVE_VALIDATION_FAILED_GENERIC
         if self is GamRefusalReason.NO_CLICKTHROUGH:
             return ErrorCode.CREATIVE_MISSING_CLICK_URL
         if self is GamRefusalReason.NO_MATCHING_SIZE:
@@ -123,6 +203,8 @@ class GamCreativeRefusal:
     rejected_value: str | list[str] | None = None
     #: The sizes the option accepts that the line items take, for a size refusal.
     accepted_values: tuple[str, ...] = ()
+    field: str | None = None
+    macro_resolution_results: tuple[LibraryMacroResolutionResult, ...] = ()
 
     def problem(self, package_id: str | None = None) -> ErrorProblem:
         """The refusal as the problem it is: its creative, the package it is refused on, and its code.
@@ -136,6 +218,7 @@ class GamCreativeRefusal:
             subject_type="creative",
             subject_id=self.creative_id,
             package_id=package_id,
+            field=self.field,
             rejected_value=None if configuration else self.rejected_value,
             accepted_values=list(self.accepted_values) or None,
         )
@@ -150,11 +233,134 @@ def placeholder_sizes(placeholders: Iterable[Any]) -> tuple[TrafficSize, ...]:
     run 025d613f wrote [300x600, 728x90] and read [728x90, 300x600]), so a plan reading arrival
     order could approve one size and create another. Both plan through this order.
     """
-    sizes = {
+    sizes = (
         TrafficSize(width=int(placeholder["size"]["width"]), height=int(placeholder["size"]["height"]))
         for placeholder in placeholders
-    }
-    return tuple(sorted(sizes, key=lambda size: (size.width, size.height)))
+    )
+    return _canonical_sizes(sizes)
+
+
+def _canonical_sizes(sizes: Iterable[TrafficSize]) -> tuple[TrafficSize, ...]:
+    return tuple(sorted(set(sizes), key=lambda size: (size.width, size.height)))
+
+
+def plan_gam_creatives(placed: Placement, assignments: Sequence[AssignmentToTraffic]) -> GAMCreativePlan | PlanRefusal:
+    """Plan each package against its actual booked slots, refusing before writes.
+
+    This is the pure first consumer of supplied Placement slot facts, not the
+    complete read/reconcile operation or the routed legacy adapter override.
+    Equivalent content/size/reuse decisions share an intent across line items.
+    """
+    creatives: list[GAMCreativeIntent] = []
+    associations: list[GAMCreativeAssociationIntent] = []
+    indices: dict[str, int] = {}
+    problems: list[ErrorProblem] = []
+    for assignment in assignments:
+        line_ids = placed.line_items.get(assignment.package_id)
+        if line_ids is None:
+            problems.append(
+                ErrorProblem(
+                    code=ErrorCode.PACKAGE_NOT_FOUND,
+                    subject_type="creative",
+                    subject_id=assignment.creative.creative_id,
+                    package_id=assignment.package_id,
+                )
+            )
+            continue
+        if not line_ids:
+            problems.append(
+                GamCreativeRefusal(assignment.creative.creative_id, GamRefusalReason.NO_PLACEHOLDER).problem(
+                    assignment.package_id
+                )
+            )
+        for line_id in line_ids:
+            slots = (
+                placed.line_item_creative_sizes.get(line_id) if placed.line_item_creative_sizes is not None else None
+            )
+            variants = _line_creative_intents(assignment, slots)
+            if isinstance(variants, GamCreativeRefusal):
+                problems.append(variants.problem(assignment.package_id))
+                continue
+            for intent in variants:
+                key = intent.content_hash
+                if key not in indices:
+                    indices[key] = len(creatives)
+                    creatives.append(intent)
+                associations.append(
+                    GAMCreativeAssociationIntent(
+                        package_id=assignment.package_id,
+                        line_item_id=line_id,
+                        creative_index=indices[key],
+                        weight=assignment.weight,
+                        placement_refs=deepcopy(assignment.placement_refs),
+                        serving=assignment.serving,
+                    )
+                )
+    return (
+        PlanRefusal(problems=tuple(problems))
+        if problems
+        else GAMCreativePlan(
+            connection_id=placed.connection_id,
+            media_buy_id=placed.media_buy_id,
+            advertiser_id=placed.advertiser_id,
+            order_id=placed.order_id,
+            creatives=tuple(creatives),
+            associations=tuple(associations),
+        )
+    )
+
+
+def _line_creative_intents(
+    assignment: AssignmentToTraffic, slots: Sequence[TrafficSize] | None
+) -> tuple[GAMCreativeIntent, ...] | GamCreativeRefusal:
+    ctt = assignment.creative
+    if not slots:
+        return GamCreativeRefusal(ctt.creative_id, GamRefusalReason.NO_PLACEHOLDER)
+    candidates = _candidate_sizes(ctt, slots)
+    if isinstance(candidates, GamCreativeRefusal):
+        return candidates
+    intents = []
+    for size in _canonical_sizes(candidates):
+        intent = _creative_intent(assignment, size)
+        if isinstance(intent, GamCreativeRefusal):
+            return intent
+        intents.append(intent)
+    return tuple(intents)
+
+
+def _creative_intent(assignment: AssignmentToTraffic, size: TrafficSize) -> GAMCreativeIntent | GamCreativeRefusal:
+    ctt = assignment.creative
+    candidates = sorted(
+        (creative for creative in assignment.platform_creatives if creative.size == size),
+        key=lambda creative: (creative.outdated, creative.platform_creative_id),
+    )
+    existing = candidates[0] if candidates else None
+    platform_id = existing.platform_creative_id if existing is not None else None
+    update_existing = existing is not None and existing.outdated
+    upload_content = platform_id is None or update_existing
+    representation = ctt.representation
+    bundle = None
+    if isinstance(representation, Html5BundleRepresentation) and upload_content:
+        bundle = representation.bundle
+        if bundle is None:
+            return GamCreativeRefusal(ctt.creative_id, GamRefusalReason.MISSING_BUNDLE)
+    plan = plan_gam_creative(ctt, (size,), upload_content=upload_content)
+    if isinstance(plan, GamCreativeRefusal):
+        return plan
+    if bundle is not None:
+        # The singular renderer allocates this payload; neither the carrier nor
+        # another intent owns it. Bytes live separately with their hashed digest.
+        plan.creative["html5Asset"].pop("assetByteArray")
+    return GAMCreativeIntent(
+        creative_id=ctt.creative_id,
+        creative=plan.creative,
+        macro_assets=plan.macro_assets,
+        macro_resolution_results=plan.macro_resolution_results,
+        platform_creative_id=platform_id,
+        update_existing=update_existing,
+        bundle=bundle,
+        bundle_sha256=sha256(bundle).hexdigest() if bundle is not None else None,
+    )
 
 
 def plan_gam_creative(
@@ -173,15 +379,26 @@ def plan_gam_creative(
     refusal: there is no default size.
     """
     representation = ctt.representation
-    if gam_format_family(ctt.format_kind) != "display" or (
-        isinstance(representation, MediaRepresentation) and representation.asset_type != "image"
+    hosted_video = (
+        gam_format_family(ctt.format_kind) == "video"
+        and isinstance(representation, MediaRepresentation)
+        and representation.asset_type == "video"
+    )
+    if not hosted_video and (
+        gam_format_family(ctt.format_kind) != "display"
+        or (isinstance(representation, MediaRepresentation) and representation.asset_type != "image")
     ):
-        # Only the display family is planned. A native kind is a GAM native style over a
-        # creative template (#2446); audio has no GAM creative; video needs a duration
-        # (VideoRedirectCreative), which the carrier does not hold; a kind GAM has no family for
-        # names no GAM creative type.
+        # A native kind is a GAM native style over a creative template (PR #2445);
+        # audio and tag-delivered video have no
+        # supported rendering here. Hosted video carries its file metadata.
         return GamCreativeRefusal(ctt.creative_id, GamRefusalReason.NOT_TRAFFICKED, ctt.format_kind)
 
+    ctt, macro_results = plan_creative_macros(ctt)
+    if any(result.required and result.status in ("unsupported", "ambiguous") for result in macro_results):
+        return GamCreativeRefusal(
+            ctt.creative_id, GamRefusalReason.MACRO_RESOLUTION_FAILED, macro_resolution_results=macro_results
+        )
+    representation = ctt.representation
     sizes = _candidate_sizes(ctt, placeholder_sizes)
     if isinstance(sizes, GamCreativeRefusal):
         return sizes
@@ -189,14 +406,8 @@ def plan_gam_creative(
     lica_sizes = candidates if others else ()
 
     creative: dict[str, Any] = {"size": size}
-    if isinstance(representation, InlineMarkupRepresentation):
-        creative.update(xsi_type="ThirdPartyCreative", snippet=representation.markup)
-    elif isinstance(representation, HtmlRepresentation):
-        creative.update(xsi_type="ThirdPartyCreative", snippet=representation.content)
-    elif isinstance(representation, TagUrlRepresentation):
-        creative.update(
-            xsi_type="ThirdPartyCreative", snippet=f'<script src="{html.escape(representation.url)}"></script>'
-        )
+    if isinstance(representation, (InlineMarkupRepresentation, HtmlRepresentation, TagUrlRepresentation)):
+        creative.update(xsi_type="ThirdPartyCreative", snippet=_third_party_snippet(representation))
     elif isinstance(representation, PairedRedirectRepresentation):
         # The pair travels as one value: neither URL is rewritten.
         creative.update(
@@ -210,18 +421,108 @@ def plan_gam_creative(
                 ctt.creative_id, representation, ctt.requires_upload if upload_content is None else upload_content
             )
         )
-    elif not ctt.clickthrough_url:
-        return GamCreativeRefusal(ctt.creative_id, GamRefusalReason.NO_CLICKTHROUGH)
     else:
-        creative.update(
-            xsi_type="ImageRedirectCreative",
-            imageUrl=representation.url,
-            destinationUrl=substitute_macros(ctt.clickthrough_url),
-        )
+        media = _media_creative(ctt, representation)
+        if isinstance(media, GamCreativeRefusal):
+            return media
+        creative.update(media)
 
     if ctt.impression_tracker_urls:
-        creative["thirdPartyImpressionTrackingUrls"] = substitute_tracking_urls(list(ctt.impression_tracker_urls))
-    return GamCreativePlan(creative=creative, lica_sizes=lica_sizes)
+        creative["thirdPartyImpressionTrackingUrls"] = [
+            url
+            if index < len(ctt.impression_tracker_macro_assets) and ctt.impression_tracker_macro_assets[index]
+            else substitute_macros(url)
+            for index, url in enumerate(ctt.impression_tracker_urls)
+        ]
+    macro_assets = tuple(
+        asset.model_copy(deep=True)
+        for asset in (representation.macro_asset, ctt.clickthrough_macro_asset, *ctt.impression_tracker_macro_assets)
+        if asset is not None
+    )
+    return GamCreativePlan(
+        creative=creative,
+        lica_sizes=lica_sizes,
+        macro_assets=macro_assets,
+        macro_resolution_results=tuple(result.model_copy(deep=True) for result in macro_results),
+    )
+
+
+def _third_party_snippet(
+    representation: InlineMarkupRepresentation | HtmlRepresentation | TagUrlRepresentation,
+) -> str:
+    """The buyer's markup verbatim, or the existing escaped script wrapper for a URL."""
+    if isinstance(representation, InlineMarkupRepresentation):
+        return representation.markup
+    if isinstance(representation, HtmlRepresentation):
+        return representation.content
+    return f'<script src="{html.escape(representation.url)}"></script>'
+
+
+def _media_creative(ctt: CreativeToTraffic, representation: MediaRepresentation) -> dict[str, Any] | GamCreativeRefusal:
+    creative = (
+        _video_creative(ctt, representation)
+        if representation.asset_type == "video"
+        else {"xsi_type": "ImageRedirectCreative", "imageUrl": representation.url}
+    )
+    if isinstance(creative, GamCreativeRefusal):
+        return creative
+    if ctt.clickthrough_url:
+        creative["destinationUrl"] = (
+            ctt.clickthrough_url if ctt.clickthrough_macro_asset else substitute_macros(ctt.clickthrough_url)
+        )
+    elif representation.asset_type == "video":
+        creative["destinationUrlType"] = "NONE"
+    else:
+        return GamCreativeRefusal(ctt.creative_id, GamRefusalReason.NO_CLICKTHROUGH)
+    return creative
+
+
+def _video_creative(ctt: CreativeToTraffic, representation: MediaRepresentation) -> dict[str, Any] | GamCreativeRefusal:
+    """The selected file's metadata, without size, MIME, duration or bitrate guesses.
+
+    v202602 VideoMetadata: NOT_SCALABLE means the creative should not be scaled;
+    PROGRESSIVE means progressive download. Only the declared concrete containers
+    below are supported. Both GAM duration fields take milliseconds (#2579).
+    The selected video's bitrate is already in kbps.
+    """
+    duration, bitrate = representation.duration_ms, representation.video_bitrate_kbps
+    for field, value in (("duration_ms", duration), ("video_bitrate_kbps", bitrate)):
+        if value is None or value > 2**31 - 1:  # GAM metadata fields are xsd:int.
+            return GamCreativeRefusal(ctt.creative_id, GamRefusalReason.MISSING_VIDEO_METADATA, field=field)
+    container = representation.container_format
+    if not container:
+        return GamCreativeRefusal(ctt.creative_id, GamRefusalReason.MISSING_VIDEO_METADATA, field="container_format")
+    mime = {"mp4": "VIDEO_MP4", "webm": "VIDEO_WEBM", "mov": "VIDEO_QUICKTIME"}.get(container.casefold())
+    if mime is None:
+        return GamCreativeRefusal(
+            ctt.creative_id, GamRefusalReason.UNSUPPORTED_VIDEO_METADATA, container, field="container_format"
+        )
+    if len(ctt.sizes) != 1 or ctt.size_ranges:
+        return GamCreativeRefusal(ctt.creative_id, GamRefusalReason.MISSING_VIDEO_METADATA, field="width")
+    if ctt.impression_tracker_urls:
+        # BaseVideoCreative uses event-keyed trackingUrls, not the display field
+        # emitted below. No unsupported display tracking is sent to the SDK.
+        return GamCreativeRefusal(
+            ctt.creative_id, GamRefusalReason.UNSUPPORTED_VIDEO_METADATA, field="impression_tracker_urls"
+        )
+    size = ctt.sizes[0]
+    return {
+        "xsi_type": "VideoRedirectCreative",
+        "duration": duration,
+        "videoAssets": [
+            {
+                "redirectUrl": representation.url,
+                "metadata": {
+                    "duration": duration,
+                    "bitRate": bitrate,
+                    "size": {"width": size.width, "height": size.height},
+                    "scalableType": "NOT_SCALABLE",
+                    "mimeType": mime,
+                    "deliveryType": "PROGRESSIVE",
+                },
+            }
+        ],
+    }
 
 
 def _html5_creative(
@@ -246,7 +547,7 @@ def plan_or_refuse(
 
     The one planning call, per line item: the pre-booking check (``GoogleAdManager.validate_media_buy_request``)
     makes it against the placeholders the line item will be created with, and the upload
-    (``GAMCreativesManager.add_creative_assets``) against the ones GAM holds, so the plan the
+    (``plan_creatives``) against the ones GAM holds, so the plan the
     check approved is the plan the upload executes. A refusal is the problem it is, naming
     *package_id*; core builds the error (``exceptions.problems_refusal``).
     """

@@ -14,6 +14,7 @@ from tests.harness._realize import realize_e2e
 from tests.harness.media_buy_create_update_list import MediaBuyTransactionEnv
 from tests.harness.transport import Transport
 from tests.helpers.gam_client import _bound, gam_fault
+from tests.helpers.placement_reporting import booked_package_items
 
 
 def _archive_on_configured_network(self, archived):
@@ -43,6 +44,15 @@ class GamUpdateCompensationEnv(MediaBuyTransactionEnv):
 
     def prepare_later_budget_refusal(self, *, archived=False, fail_restoration=False, lose_second_response=False):
         """GAM accepts the first budget; the second is refused externally."""
+        update = self.prepare_budget_update(archived=archived)
+        self._lose_second_response = lose_second_response
+        self._fail_restoration = fail_restoration
+        self._arrange_later_refusal(archived)
+        self._before_vendor = deepcopy(self._vendor_state())
+        return update
+
+    def prepare_budget_update(self, *, archived=False):
+        """Book two real seller packages and capture their original GAM state."""
         tenant, _principal = self.setup_default_data(human_review_required=False)
         self.setup_default_account()
         products_and_pricing = [
@@ -64,6 +74,7 @@ class GamUpdateCompensationEnv(MediaBuyTransactionEnv):
                         product_id=product.product_id,
                         pricing_option_id=pricing.pricing_option_id,
                         budget=1000.0 if archived else 5000.0,
+                        pacing="asap",
                     )
                     for product, pricing in products_and_pricing
                 ],
@@ -75,7 +86,8 @@ class GamUpdateCompensationEnv(MediaBuyTransactionEnv):
         packages = sorted(self.query(MediaPackage, media_buy_id=media_buy_id), key=lambda row: row.package_id)
         assert len(packages) == 2
         package_ids = [row.package_id for row in packages]
-        line_item_ids = [str(row.package_config["platform_line_item_id"]) for row in packages]
+        booked = booked_package_items(self.get_session(), self.tenant_id, media_buy_id)
+        line_item_ids = [booked[package_id] for package_id in package_ids]
 
         def seller_state():
             self.get_session().expire_all()
@@ -89,9 +101,6 @@ class GamUpdateCompensationEnv(MediaBuyTransactionEnv):
         self._before_seller = seller_state()
         self._line_item_ids = line_item_ids
         self._expected_first_goal = 300_000 if archived else 1_200_000
-        self._lose_second_response = lose_second_response
-        self._fail_restoration = fail_restoration
-        self._arrange_later_refusal(archived)
         self._before_vendor = deepcopy(self._vendor_state())
         return UpdateMediaBuyRequestFactory.payload(
             account=account,
