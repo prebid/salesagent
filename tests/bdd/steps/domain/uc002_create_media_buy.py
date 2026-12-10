@@ -822,6 +822,7 @@ def given_request_natural_key_sandbox(ctx: dict) -> None:
 # ═══════════════════════════════════════════════════════════════════════
 
 
+@when("the Buyer Agent submits the buy with both geographic restrictions")
 @when("the Buyer Agent sends the create_media_buy request")
 @when("the Buyer Agent sends create_media_buy with the unworkable measurement_terms")
 def when_send_create_media_buy(ctx: dict) -> None:

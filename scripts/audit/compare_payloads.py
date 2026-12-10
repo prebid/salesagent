@@ -74,6 +74,11 @@ _TRANSPORT_TOKEN = re.compile(r"\[(a2a|mcp|rest|e2e_rest|impl)(?=[\]-])")
 #: failing. Out of its glob is out of its way.
 PAYLOAD_SUBDIR = "payloads"
 
+# Absence is not a payload value: a literal "<absent>" must remain distinguishable.
+ABSENT = object()
+type ValuePath = tuple[str | int, ...]
+type ValueDifference = tuple[ValuePath, Any, Any]
+
 
 def load(artifact: pathlib.Path) -> tuple[dict[str, Any], dict[str, list[Any]]]:
     """``(run scope, nodeid -> dispatched payloads)`` for one artifact."""
@@ -179,7 +184,7 @@ def compare(baseline_dir: pathlib.Path, new_dir: pathlib.Path, artifact: str) ->
             unmatched.append(nodeid)
 
     pairs = [(n, n) for n in shared] + list(resolved.items())
-    changed = sorted(o for o, n in pairs if old[o] != now[n])
+    changed = sorted(o for o, n in pairs if value_differences(old[o], now[n]))
 
     print(
         f"  baseline {len(old):6}   new {len(now):6}   compared {len(pairs):6}   "
@@ -223,32 +228,50 @@ def _describe(before: list[Any], after: list[Any]) -> list[str]:
         return [f"dispatch COUNT {len(before)} -> {len(after)}"]
     lines: list[str] = []
     for index, (b, a) in enumerate(zip(before, after, strict=True)):
-        if b == a:
-            continue
         for path, was, now in _leaf_diffs(b, a):
-            lines.append(f"dispatch[{index}] {path}: {was!r:.60} -> {now!r:.60}")
+            lines.append(f"dispatch[{index}] {path}: {_display_value(was):.60} -> {_display_value(now):.60}")
     return lines or ["(structures differ)"]
 
 
+def _display_value(value: Any) -> str:
+    return "<absent>" if value is ABSENT else repr(value)
+
+
 def _leaf_diffs(before: Any, after: Any, path: str = "") -> list[tuple[str, Any, Any]]:
-    """Every differing leaf, as ``(dotted path, before, after)``."""
-    if isinstance(before, dict) and isinstance(after, dict):
-        diffs: list[tuple[str, Any, Any]] = []
-        for key in sorted(before.keys() | after.keys()):
-            here = f"{path}.{key}" if path else key
-            if key not in before:
-                diffs.append((here, "<absent>", after[key]))
-            elif key not in after:
-                diffs.append((here, before[key], "<absent>"))
+    """Legacy dotted-path presentation of the shared strict differences."""
+    diffs: list[tuple[str, Any, Any]] = []
+    for components, was, now in value_differences(before, after):
+        here = path
+        for component in components:
+            if isinstance(component, int):
+                here += f"[{component}]"
             else:
-                diffs.extend(_leaf_diffs(before[key], after[key], here))
+                here = f"{here}.{component}" if here else component
+        diffs.append((here or "<root>", was, now))
+    return diffs
+
+
+def value_differences(before: Any, after: Any, path: ValuePath = ()) -> list[ValueDifference]:
+    """Strict scalar/type/presence differences with unambiguous field/index paths.
+
+    Dictionary fields are unordered; list and tuple positions are retained. The
+    ABSENT singleton marks missing fields or positions without aliasing literals.
+    Dictionary storage subclasses do not invent schema subtypes: callers retain
+    those as explicit fields in the compared values.
+    """
+    if isinstance(before, dict) and isinstance(after, dict):
+        diffs: list[ValueDifference] = []
+        for key in sorted(before.keys() | after.keys()):
+            diffs.extend(value_differences(before.get(key, ABSENT), after.get(key, ABSENT), (*path, key)))
         return diffs
-    if isinstance(before, list) and isinstance(after, list) and len(before) == len(after):
+    if type(before) is type(after) and isinstance(before, (list, tuple)):
         diffs = []
-        for index, (b, a) in enumerate(zip(before, after, strict=True)):
-            diffs.extend(_leaf_diffs(b, a, f"{path}[{index}]"))
+        for index in range(max(len(before), len(after))):
+            was = before[index] if index < len(before) else ABSENT
+            now = after[index] if index < len(after) else ABSENT
+            diffs.extend(value_differences(was, now, (*path, index)))
         return diffs
-    return [] if before == after else [(path or "<root>", before, after)]
+    return [] if type(before) is type(after) and before == after else [(path, before, after)]
 
 
 def main(argv: list[str] | None = None) -> int:

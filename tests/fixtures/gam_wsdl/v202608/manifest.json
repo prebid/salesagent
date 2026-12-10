@@ -1,0 +1,102 @@
+{
+  "version": "v202608",
+  "source_kind": "Public WSDL metadata archive; no authenticated SOAP",
+  "files": [
+    {
+      "service": "OrderService",
+      "version": "v202608",
+      "url": "https://ads.google.com/apis/ads/publisher/v202608/OrderService?wsdl",
+      "path": "OrderService.wsdl",
+      "bytes": 303884,
+      "sha256": "fad539d86feb799060d27578b23a15121e899caf747602b87ca54eb4397de7dc",
+      "source_bytes": 420502,
+      "source_sha256": "14d7c54da983c822cd7814bc3fdcca7459988d9f0db5c7f95f945f1e320c37c1",
+      "target_namespace": "https://www.google.com/apis/ads/publisher/v202608",
+      "imports": []
+    },
+    {
+      "service": "LineItemService",
+      "version": "v202608",
+      "url": "https://ads.google.com/apis/ads/publisher/v202608/LineItemService?wsdl",
+      "path": "LineItemService.wsdl",
+      "bytes": 479608,
+      "sha256": "b4fb176b55579aa081c53b7d75687907707a8ea1af1d886a249acf00c12394f6",
+      "source_bytes": 651778,
+      "source_sha256": "064a368161bcd7dfea499b0da3151ad60bf7d3a068d573210ccda561caa74404",
+      "target_namespace": "https://www.google.com/apis/ads/publisher/v202608",
+      "imports": []
+    },
+    {
+      "service": "CreativeService",
+      "version": "v202608",
+      "url": "https://ads.google.com/apis/ads/publisher/v202608/CreativeService?wsdl",
+      "path": "CreativeService.wsdl",
+      "bytes": 303467,
+      "sha256": "fcdb8bba3cda7fa8fbd7d91299a199aebd55058338296aa26d32f265f00829a7",
+      "source_bytes": 424677,
+      "source_sha256": "77c1414ac18d2783ce04291a696d5e15c5be81af340666363cd47e75e7c55504",
+      "target_namespace": "https://www.google.com/apis/ads/publisher/v202608",
+      "imports": []
+    },
+    {
+      "service": "LineItemCreativeAssociationService",
+      "version": "v202608",
+      "url": "https://ads.google.com/apis/ads/publisher/v202608/LineItemCreativeAssociationService?wsdl",
+      "path": "LineItemCreativeAssociationService.wsdl",
+      "bytes": 224659,
+      "sha256": "344554f522907bd68112be04735f36c23e49368cd6fe66b77db18881886aa76e",
+      "source_bytes": 309721,
+      "source_sha256": "b614edf39dcd67c1886c655c4d3e6d81c57ef7d8b7a6644ffec2ff21332e7e9d",
+      "target_namespace": "https://www.google.com/apis/ads/publisher/v202608",
+      "imports": []
+    },
+    {
+      "service": "NetworkService",
+      "version": "v202608",
+      "url": "https://ads.google.com/apis/ads/publisher/v202608/NetworkService?wsdl",
+      "path": "NetworkService.wsdl",
+      "bytes": 86972,
+      "sha256": "5e654dce42a7e0cb4ec9b290bfc565eea6efce88f24a531c70c55e9fe60db446",
+      "source_bytes": 119588,
+      "source_sha256": "763d9b8098d1ff2413e37dad62036306fdced79ce976c758886a2d85de99a161",
+      "target_namespace": "https://www.google.com/apis/ads/publisher/v202608",
+      "imports": []
+    },
+    {
+      "service": "UserService",
+      "version": "v202608",
+      "url": "https://ads.google.com/apis/ads/publisher/v202608/UserService?wsdl",
+      "path": "UserService.wsdl",
+      "bytes": 95361,
+      "sha256": "c6589ba63548f00812538d4ca095a68a29073ec2678fb84ff1ca2dacc34898f0",
+      "source_bytes": 130463,
+      "source_sha256": "643beb0439e3720a1421d2a2d1f9408911e3bc89ca5617fbb175472bdd45cb20",
+      "target_namespace": "https://www.google.com/apis/ads/publisher/v202608",
+      "imports": []
+    },
+    {
+      "service": "CustomTargetingService",
+      "version": "v202608",
+      "url": "https://ads.google.com/apis/ads/publisher/v202608/CustomTargetingService?wsdl",
+      "path": "CustomTargetingService.wsdl",
+      "bytes": 126484,
+      "sha256": "1238ef490023522114ff28b8b44ba3cac10109ca2771eb9647b0ff92fc74cffa",
+      "source_bytes": 169526,
+      "source_sha256": "321a17e89817b456c0732babbcca9638e913840ce81f6c411c23e09d23abbf2f",
+      "target_namespace": "https://www.google.com/apis/ads/publisher/v202608",
+      "imports": []
+    },
+    {
+      "service": "ReportService",
+      "version": "v202608",
+      "url": "https://ads.google.com/apis/ads/publisher/v202608/ReportService?wsdl",
+      "path": "ReportService.wsdl",
+      "bytes": 405553,
+      "sha256": "872156636cec12752cd2075d1f3600ca2842e21db21973c68871d702b4e17efe",
+      "source_bytes": 517101,
+      "source_sha256": "9ea2bf1f8f47c84a65916111b0f4978875f85dd402f490c322b8de028e6a0815",
+      "target_namespace": "https://www.google.com/apis/ads/publisher/v202608",
+      "imports": []
+    }
+  ]
+}

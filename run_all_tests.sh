@@ -374,6 +374,9 @@ export BDD_LIVENESS_SESSIONS="${BDD_LIVENESS_SESSIONS:-/app/$RESULTS_DIR/livenes
 # reports in $RESULTS_DIR, so a report written anywhere else is a suite that reported
 # nothing.
 export SUITE_REPORT_DIR="/app/$RESULTS_DIR"
+# Rootless application writers share only this artifact directory, never a uid override.
+mkdir -p "$RESULTS_DIR/gam-capture"
+chmod 2777 "$RESULTS_DIR/gam-capture"
 
 dc() { docker compose -f "$COMPOSE_FILE" -p "$COMPOSE_PROJECT_NAME" --profile runner "$@"; }
 
@@ -710,7 +713,8 @@ if [ "${E2E_WORKERS:-0}" -gt 0 ] 2>/dev/null; then
         psql_admin_try "DROP DATABASE IF EXISTS adcp_gw$i"
         psql_admin "CREATE DATABASE adcp_gw$i TEMPLATE adcp_e2e_template"
         dc run -d --no-deps --name "${COMPOSE_PROJECT_NAME}-server-gw$i" \
-            -e DATABASE_URL="$_admin/adcp_gw$i?sslmode=disable" adcp-server >/dev/null
+            -e DATABASE_URL="$_admin/adcp_gw$i?sslmode=disable" \
+            -e GAM_CAPTURE_WRITER_ID="gw$i" adcp-server >/dev/null
         # Per-worker TLS sidecar (salesagent-tgzb). The DOTTED CONTAINER NAME is
         # the entire mechanism: `docker compose run` has no --network-alias, so
         # the container's own name is the only DNS label we control. Docker's

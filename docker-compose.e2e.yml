@@ -74,6 +74,11 @@ services:
     # HOME: /tmp below is kept: harmless once the baked uid 1001 (which does have
     # a passwd entry) is back, and removing it is a separate change.
     environment: &adcp-server-env
+      # Test-owned native SOAP observer; inactive until a fixture publishes control.
+      # The runner derives this directory before Compose, including per-worker children.
+      SUITE_REPORT_DIR: "${SUITE_REPORT_DIR:-}"
+      PYTHONPATH: /app/tests/fixtures/gam_capture_bootstrap:/app
+      GAM_CAPTURE_WRITER_ID: primary
       # A raw numeric uid has no /etc/passwd entry, so HOME would default to "/"
       # (unwritable). Same reason the `tests` service sets this.
       HOME: /tmp
@@ -367,6 +372,7 @@ services:
         condition: service_healthy
     environment:
       <<: *adcp-server-env
+      GAM_CAPTURE_WRITER_ID: storyboard
       # A GRADING deployment, which is NOT the same thing as a production one — and the two
       # used to be spelled with the same variable.
       #

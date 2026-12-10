@@ -11,13 +11,19 @@ failed preflight. The live checks run where the network is configured.
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
 from unittest.mock import MagicMock
 
 import pytest
 
 from scripts.gam_prerequisites_check import SKIPPED, check_suite_network
 from src.adapters.gam.utils.health_check import GAMHealthChecker, HealthStatus
+from tests._collection_manifest import unpublished_env
+from tests.harness.gam_network import NO_GAM_NETWORK
 from tests.helpers.bash_stubs import run_bash_with_stubs
+from tests.helpers.gam_contract import CASES
 from tests.unit._run_all_tests_helpers import REPO_ROOT, RUNNER
 
 _GAM_SETTINGS = (
@@ -34,6 +40,36 @@ _GAM_SETTINGS = (
 def unconfigured(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in _GAM_SETTINGS:
         monkeypatch.delenv(name, raising=False)
+
+
+def test_fork_job_declares_every_configured_vendor_case_unsupported(unconfigured: None, tmp_path) -> None:
+    """Collect the real live module with its protected marker, using a fork's empty configuration."""
+    junit = tmp_path / "vendor-contracts.xml"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            str(REPO_ROOT / "tests/e2e/test_gam_contract.py"),
+            "-m",
+            "requires_gam",
+            f"--junitxml={junit}",
+        ],
+        cwd=tmp_path,
+        env=unpublished_env(),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    rows = ET.parse(junit).findall(".//testcase")
+    expected = {f"test_configured_vendor_contract[{case.id}]" for case in CASES}
+    expected.update(f"test_reference_profile_is_independently_readable[{entity}]" for entity in ("user", "network"))
+    assert {row.attrib["name"] for row in rows} == expected
+    for row in rows:
+        disposition = row.find("skipped")
+        assert disposition is not None, row.attrib["name"]
+        assert disposition.attrib == {"type": "pytest.xfail", "message": NO_GAM_NETWORK}
 
 
 def _configure(monkeypatch: pytest.MonkeyPatch, tmp_path, *names: str) -> None:

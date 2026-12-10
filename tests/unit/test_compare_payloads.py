@@ -24,7 +24,15 @@ from typing import Any
 
 import pytest
 
-from scripts.audit.compare_payloads import PAYLOAD_SUBDIR, _strip_transport, main
+from scripts.audit.compare_payloads import (
+    ABSENT,
+    PAYLOAD_SUBDIR,
+    _describe,
+    _leaf_diffs,
+    _strip_transport,
+    main,
+    value_differences,
+)
 
 #: No ``collected`` key: ``_write`` derives it from the rows unless a test states
 #: one, which is how the "unfinished run" case says what it means.
@@ -164,3 +172,56 @@ def test_the_same_narrow_scope_on_both_sides_compares(runs: tuple[Path, Path]) -
     _write(before, {"t::a[e2e_rest]": [{"x": 1}]}, scope=scope)
     _write(after, {"t::a[e2e_rest]": [{"x": 1}]}, scope=scope)
     assert main([str(before), str(after)]) == 0
+
+
+@pytest.mark.parametrize(("before", "after"), [(False, 0), (True, 1), (1, 1.0)])
+def test_scalar_type_changes_are_differences(before: object, after: object) -> None:
+    assert _leaf_diffs({"value": before}, {"value": after}) == [("value", before, after)]
+
+
+def test_absence_cannot_alias_a_literal_marker() -> None:
+    ((path, missing, literal),) = _leaf_diffs({}, {"value": "<absent>"})
+    assert path == "value"
+    assert literal == "<absent>"
+    assert missing != literal
+
+
+def test_unequal_arrays_report_changed_and_missing_indices() -> None:
+    differences = _leaf_diffs({"items": [{"notes": "before"}, 2]}, {"items": [{"notes": "after"}]})
+    assert [path for path, _, _ in differences] == ["items[0].notes", "items[1]"]
+    assert differences[0] == ("items[0].notes", "before", "after")
+    assert differences[1][1] == 2
+    assert differences[1][2] is not None
+
+
+def test_describe_includes_scalar_type_changes() -> None:
+    assert _describe([{"enabled": False}], [{"enabled": 0}]) == ["dispatch[0] enabled: False -> 0"]
+
+
+def test_value_paths_distinguish_literal_keys_from_nested_fields() -> None:
+    assert value_differences({"a.b": 0, "a": {"b": False}}, {"a.b": 1, "a": {"b": 0}}) == [
+        (("a", "b"), False, 0),
+        (("a.b",), 0, 1),
+    ]
+
+
+@pytest.mark.parametrize("value", [None, [], {}])
+def test_missing_is_distinct_from_present_empty_values(value: object) -> None:
+    assert value_differences({}, {"value": value}) == [(("value",), ABSENT, value)]
+    assert value_differences({"value": value}, {}) == [(("value",), value, ABSENT)]
+
+
+def test_value_comparison_preserves_array_order() -> None:
+    assert value_differences([1, 2], [2, 1]) == [((0,), 1, 2), ((1,), 2, 1)]
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "expected"),
+    [
+        ([{}], [{"value": None}], ["dispatch[0] value: <absent> -> None"]),
+        ([{}], [{"value": "<absent>"}], ["dispatch[0] value: <absent> -> '<absent>'"]),
+        ([{}, {}], [{}], ["dispatch COUNT 2 -> 1"]),
+    ],
+)
+def test_describe_keeps_existing_message_format(before: list[Any], after: list[Any], expected: list[str]) -> None:
+    assert _describe(before, after) == expected

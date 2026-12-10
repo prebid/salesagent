@@ -54,7 +54,7 @@ def _create_test_tenant_and_principal(ad_server: str | None = None) -> tuple[str
                 tenant_id=tenant_id,
                 adapter_type="google_ad_manager",
                 gam_network_code="123456",
-                gam_trafficker_id="gam_traffic_456",
+                gam_trafficker_id="456",
                 gam_refresh_token="test_refresh_token",
             )
             session.add(adapter_config)

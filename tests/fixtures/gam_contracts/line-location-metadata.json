@@ -1,0 +1,46 @@
+{
+  "200501": {
+    "canonicalParentId": 2840,
+    "displayName": "New York NY",
+    "type": "DMA_REGION"
+  },
+  "200803": {
+    "canonicalParentId": 21137,
+    "displayName": "Los Angeles CA",
+    "type": "DMA_REGION"
+  },
+  "20341": {
+    "canonicalParentId": 2826,
+    "displayName": "Northern Ireland",
+    "type": "PROVINCE"
+  },
+  "20342": {
+    "canonicalParentId": 2826,
+    "displayName": "Scotland",
+    "type": "PROVINCE"
+  },
+  "20343": {
+    "canonicalParentId": 2826,
+    "displayName": "Wales",
+    "type": "PROVINCE"
+  },
+  "21133": {
+    "canonicalParentId": 2840,
+    "displayName": "Alabama",
+    "type": "STATE"
+  },
+  "21167": {
+    "canonicalParentId": 2840,
+    "displayName": "New York",
+    "type": "STATE"
+  },
+  "21176": {
+    "canonicalParentId": 2840,
+    "displayName": "Texas",
+    "type": "STATE"
+  },
+  "2840": {
+    "displayName": "United States",
+    "type": "COUNTRY"
+  }
+}

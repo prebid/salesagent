@@ -1032,8 +1032,8 @@ def then_gam_created_one_html5_creative(ctx: dict, advertiser_id: str) -> None:
 @then(parsers.re(r"Google Ad Manager created that creative at size (?P<width>\d+)x(?P<height>\d+)$"))
 def then_gam_created_creative_at_size(ctx: dict, width: str, height: str) -> None:
     """The one creative GAM created has this ``size``: GAM keeps a creative's size for life."""
-    sizes = [c.get("size") for c in _creatives_created(ctx)]
-    expected = [{"width": int(width), "height": int(height)}]
+    sizes = _size_counts([c["size"] for c in _creatives_created(ctx)])
+    expected = _size_counts([{"width": int(width), "height": int(height)}])
     assert sizes == expected, f"expected GAM to create one creative at {expected}; it created sizes {sizes}"
 
 
@@ -1062,9 +1062,9 @@ def then_gam_associated_with_size_override(ctx: dict, sizes: str | None) -> None
     assert held == expected, f"expected GAM to hold {expected}; it holds {held}"
 
 
-def _size_counts(sizes: list[Any]) -> Counter[tuple[int, int]]:
-    """Each (width, height) of *sizes*, counted: the sizes as a multiset."""
-    return Counter((int(size["width"]), int(size["height"])) for size in sizes)
+def _size_counts(sizes: list[Any]) -> Counter[tuple[int, int, bool]]:
+    """Count pixel sizes and aspect ratios separately, preserving repeated sizes."""
+    return Counter((int(size["width"]), int(size["height"]), size.get("isAspectRatio", False)) for size in sizes)
 
 
 @then(
@@ -1088,11 +1088,11 @@ def then_gam_serves_creative_on_package_line_item_at(
     (creative,) = _creatives_created(ctx)
     line_item_id = line_item or str(_line_item_for(ctx, str(product_id))["id"])
     served = [
-        list(a.get("sizes") or [creative["size"]])
+        _size_counts(a.get("sizes") or [creative["size"]])
         for a in _licas_created(ctx)
         if (str(a["creativeId"]), str(a["lineItemId"])) == (str(creative["id"]), line_item_id)
     ]
-    assert served == [parse_sizes(sizes)], (
+    assert served == [_size_counts(parse_sizes(sizes))], (
         f"expected creative {creative['id']} to serve at {sizes} on line item {line_item_id}; GAM serves it at {served}"
     )
 
