@@ -1011,6 +1011,8 @@ _NESTED_PYTEST_MODULES: frozenset[str] = frozenset(
         "test_collection_is_side_effect_free",
         # Two seeded `pytest <one bdd module> --collect-only` subprocesses.
         "test_guards_bdd_strict_xfail_representative",
+        # The real configured vendor contract module with an empty GAM configuration.
+        "test_gam_suite_network_preflight",
         # A nested `pytest -n 2` run of a generated suite, as a subprocess.
         "test_xdist_report_serialization",
     }

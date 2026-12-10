@@ -92,7 +92,7 @@ def setup_gam_tenant_with_all_pricing_models(integration_db):
             tenant_id="test_gam_pricing_tenant",
             name="GAM Pricing Test Publisher",
             subdomain="gam-pricing-test",
-            trafficker_id="gam_traffic_456",
+            trafficker_id="456",
         )
 
         # Add currency limit

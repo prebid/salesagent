@@ -64,6 +64,10 @@ def find_pre_311_creative_seeds(tree: ast.Module) -> list[int]:
     lines: list[int] = []
     for node in ast.walk(tree):
         keys = _keys_of(node)
+        # Vendor SOAP creatives carry name/snippet too. An AdCP identity still
+        # makes a hybrid payload a legacy seed; ast.walk also grades nested dicts.
+        if {"xsi_type", "advertiserId"} <= keys and "creative_id" not in keys:
+            continue
         if len(keys & CREATIVE_KEYS) >= MIN_CREATIVE_KEYS and keys & PRE_311_KEYS:
             lines.append(node.lineno)
     return lines
@@ -153,3 +157,29 @@ def test_negative_control_a_non_creative_dict_carrying_duration_is_not_flagged()
     two-key floor is imported from the census rather than relaxed here.
     """
     assert not find_pre_311_creative_seeds(ast.parse('x = {"duration": 30, "codec": "h264"}\n'))
+
+
+@pytest.mark.arch_guard
+def test_negative_control_explicit_vendor_creative_is_not_an_adcp_builder() -> None:
+    """SOAP creative names/snippets describe vendor input, not a legacy AdCP creative."""
+    source = 'x = {"xsi_type": "ThirdPartyCreative", "advertiserId": 123, "name": "vendor tag", "snippet": "<div/>"}\n'
+    assert not find_pre_311_creative_seeds(ast.parse(source))
+
+
+@pytest.mark.arch_guard
+def test_vendor_markers_do_not_hide_hybrid_or_nested_legacy_adcp_creatives() -> None:
+    """An AdCP identity or nested legacy payload still makes the detector fire."""
+    assert_detector_catches_ast_snippets(
+        find_pre_311_creative_seeds,
+        snippets={
+            "hybrid AdCP identity": (
+                'x = {"xsi_type": "ThirdPartyCreative", "advertiserId": 123, '
+                '"creative_id": "c1", "name": "hybrid", "snippet": "<div/>"}\n'
+            ),
+            "nested legacy AdCP creative": (
+                'x = {"xsi_type": "ThirdPartyCreative", "advertiserId": 123, '
+                '"name": "vendor tag", "snippet": "<div/>", '
+                '"nested": {"creative_id": "c1", "name": "legacy", "snippet": "<div/>"}}\n'
+            ),
+        },
+    )

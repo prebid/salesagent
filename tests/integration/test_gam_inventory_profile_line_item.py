@@ -68,4 +68,4 @@ def test_profile_product_books_profile_inventory_with_its_own_line_item_settings
 
     # The profile's inventory, and nothing of the product's own ad unit; the product's line
     # item type.
-    assert line_items == [({"targetedPlacements": [{"placementId": _PROFILE_PLACEMENT_ID}]}, "BULK")]
+    assert line_items == [({"targetedPlacementIds": [int(_PROFILE_PLACEMENT_ID)]}, "BULK")]

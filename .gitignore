@@ -185,6 +185,7 @@ docs/TRANSFORMATION_PRESENTATION.md
 
 # cassini run record, rewritten by every test slice — never a repo artifact
 manifest.json
+!tests/fixtures/gam_wsdl/*/manifest.json
 
 # ...but a vendored conformance-vector MANIFEST.json IS a repo artifact: it carries
 # the sha256 pins that tests/unit/test_adcp_conformance_vectors_pin.py grades the

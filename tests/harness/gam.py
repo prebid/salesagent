@@ -573,8 +573,11 @@ class GamSellerMixin:
         item id, creative size) of *line_items*; the stand-in network holds each line item,
         accepting creatives of its size.
         """
-        from tests.helpers.gam_client import gam_line_item
+        from tests.helpers.gam_client import SoapObject, gam_line_item
 
+        client = self.mock["gam_client"].return_value
+        if not any(str(order["id"]) == order_id for order in client.orders):
+            client.orders.append(SoapObject(id=order_id, name=f"booked {order_id}", status="DRAFT"))
         media_buy = self.book_at_ad_server(
             line_items={package_id: line_item_id for package_id, line_item_id, _ in line_items},
             order_id=order_id,
@@ -584,7 +587,7 @@ class GamSellerMixin:
         )
         for package_id, line_item_id, size in line_items:
             self.mock["gam_client"].return_value.line_items.append(
-                gam_line_item(package_id, item_id=line_item_id, sizes=(size,))
+                gam_line_item(package_id, item_id=line_item_id, sizes=(size,), order_id=order_id)
             )
         return media_buy
 
@@ -754,6 +757,9 @@ class GamSellerMixin:
     )
     def refuse_gam_association(self, line_item_id: str, reason: str) -> None:
         """The stand-in GAM network refuses creative associations on *line_item_id*, with this ``ApiError`` reason."""
+        from tests.helpers.gam_client import gam_fault
+
+        gam_fault(reason, service="LineItemCreativeAssociationService")
         self.mock["gam_client"].return_value.refused_line_items[line_item_id] = reason
 
     @realize_e2e(
@@ -761,6 +767,10 @@ class GamSellerMixin:
     )
     def refuse_gam_creative_updates(self, reason: str | None) -> None:
         """The stand-in GAM network refuses creative updates with this ``ApiError`` reason; None takes them again."""
+        from tests.helpers.gam_client import gam_fault
+
+        if reason is not None:
+            gam_fault(reason, service="CreativeService")
         self.mock["gam_client"].return_value.creative_update_fault = reason
 
     @realize_e2e(
@@ -771,7 +781,7 @@ class GamSellerMixin:
         from tests.helpers.gam_client import gam_fault
 
         line_items = self.mock["gam_client"].return_value.GetService("LineItemService")
-        line_items.getLineItemsByStatement.side_effect = gam_fault(reason)
+        line_items.getLineItemsByStatement.side_effect = gam_fault(reason, service="LineItemService")
 
     def _reach_the_bundle_host(self) -> None:
         """This process may fetch the buyer's bundle host: it trusts the shared test CA and opens the private-range hatch.
@@ -873,13 +883,16 @@ class GamSellerMixin:
     @realize_e2e(_read_a_line_item_on_the_configured_network)
     def gam_line_item(self, line_item_id: str) -> Mapping[str, Any]:
         """The line item the stand-in GAM network holds as *line_item_id*, as it holds it now."""
-        (held,) = [
-            item
-            for item in self.mock["gam_client"]
+        from googleads import ad_manager
+
+        statement = (
+            ad_manager.StatementBuilder().Where("id = :lineItemId").WithBindVariable("lineItemId", int(line_item_id))
+        )
+        (held,) = (
+            self.mock["gam_client"]
             .return_value.GetService("LineItemService")
-            .getLineItemsByStatement(None)["results"]
-            if str(item.get("id")) == line_item_id
-        ]
+            .getLineItemsByStatement(statement.ToStatement())["results"]
+        )
         return held
 
     @realize_e2e(_hold_on_the_configured_network)

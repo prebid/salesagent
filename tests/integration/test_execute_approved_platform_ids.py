@@ -461,7 +461,9 @@ class TestExecuteApprovedEnrichesSellerConcept:
         # The adapter reaches GAM on construction, so the client manager is a stand-in
         # serving the one line item this order has.
         gam = build_gam_adapter(
-            stub_gam_client_manager(line_items=[gam_line_item("test_package", sizes=((970, 250),))]),
+            stub_gam_client_manager(
+                line_items=[gam_line_item("test_package", sizes=((970, 250),), order_id=gam_order_id)]
+            ),
             tenant_id=tenant_id,
         )
         # The order's line item accepts the carrier's 970x250, so the producer plans it. This
