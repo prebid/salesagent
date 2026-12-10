@@ -61,6 +61,15 @@ if TYPE_CHECKING:
     from tests.e2e._scripted_llm import ScriptedFailure
 
 
+def scripted_ranking_reason(product_id: str) -> str:
+    """The reason the scripted ranking model gives for *product_id*, distinct per product.
+
+    get_products serves it as the product's ``brief_relevance``, so a Then can grade that each
+    product carries its own ranker's explanation rather than one shared string.
+    """
+    return f"scripted reason for {product_id}"
+
+
 class ProductEnv(PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin, ProductMixin, IntegrationEnv):
     """Integration test environment for _get_products_impl.
 
@@ -275,7 +284,7 @@ class ProductEnv(PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin,
 
         prefix = self._scripted_prompt_prefix()
         rankings = [
-            {"product_id": product_id, "relevance_score": score, "reason": "scripted by set_ranking_scores"}
+            {"product_id": product_id, "relevance_score": score, "reason": scripted_ranking_reason(product_id)}
             for product_id, score in self._scripted_scores.items()
         ]
         scores = {"output": {"rankings": rankings}, "require_text": prefix}
@@ -416,7 +425,7 @@ class ProductEnv(PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin,
                 )
             return ProductRankingResult(
                 rankings=[
-                    ProductRanking(product_id=pid, relevance_score=score, reason="scripted by set_ranking_scores")
+                    ProductRanking(product_id=pid, relevance_score=score, reason=scripted_ranking_reason(pid))
                     for pid, score in self._scripted_scores.items()
                 ]
             )
