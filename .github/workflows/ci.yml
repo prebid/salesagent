@@ -242,7 +242,9 @@ jobs:
     # build and three workers: 17m to a healthy stack, 26m of pytest, 43m in all.
     timeout-minutes: 75
     strategy:
-      fail-fast: false
+      # On a pull request one failed group cancels the others (see the
+      # cancel-run-on-* jobs below). Pushes keep every group's result.
+      fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
         include:
           - group: creative
@@ -716,7 +718,9 @@ jobs:
   bdd-tests-shard:
     name: BDD Tests (Shard ${{ matrix.shard }}/${{ strategy.job-total }})
     strategy:
-      fail-fast: false
+      # On a pull request one failed shard cancels the others (see the
+      # cancel-run-on-* jobs below). Pushes keep every shard's result.
+      fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
         shard: [1, 2, 3, 4]
     runs-on: ubuntu-latest
@@ -872,6 +876,87 @@ jobs:
         with:
           paths: tests/collection/
           extra_args: --timeout=300
+
+  # Fail fast on pull requests. When the BDD shards, an Integration group or
+  # Admin UI Tests fail, the job for it cancels the rest of the run, which frees
+  # the runners the other suites hold. A pull request that fails one of these
+  # cannot merge anyway, and the author fixes the first failure before seeing
+  # the next. These three are the suites that fail most often and early enough
+  # to leave much of the run still going; E2E and BDD In-Network usually finish
+  # last, so there is little left to cancel when they fail.
+  #
+  # Pull requests only: a push to main or develop, a release commit's run and a
+  # manual dispatch always finish, so every result is kept. And only pull
+  # requests from a branch of this repository: a fork pull request's token is
+  # read-only whatever this file asks for, so cancelling would fail. For those
+  # the matrices' fail-fast above still stops the sibling shards.
+  #
+  # The cancelling step, with its own pull-request-only guard, is shared in
+  # .github/actions/_cancel-run; each job here only names its suite.
+  #
+  # Each job is skipped unless its suite failed, so it takes no runner on a
+  # passing run. `needs` waits for every row of a matrix, which is why the
+  # matrices fail fast on pull requests: the first failed row then finishes the
+  # matrix at once.
+  cancel-run-on-bdd-failure:
+    name: Cancel run (BDD shard failed)
+    needs: bdd-tests-shard
+    if: failure() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write # cancel this run; nothing else in the workflow gets it
+      contents: read # check out .github/actions for the shared step
+    timeout-minutes: 5
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+          disable-sudo-and-containers: true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions
+      - uses: ./.github/actions/_cancel-run
+
+  cancel-run-on-integration-failure:
+    name: Cancel run (Integration failed)
+    needs: integration-tests
+    if: failure() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write # cancel this run; nothing else in the workflow gets it
+      contents: read # check out .github/actions for the shared step
+    timeout-minutes: 5
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+          disable-sudo-and-containers: true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions
+      - uses: ./.github/actions/_cancel-run
+
+  cancel-run-on-admin-ui-failure:
+    name: Cancel run (Admin UI Tests failed)
+    needs: admin-ui-tests
+    if: failure() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write # cancel this run; nothing else in the workflow gets it
+      contents: read # check out .github/actions for the shared step
+    timeout-minutes: 5
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+          disable-sudo-and-containers: true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions
+      - uses: ./.github/actions/_cancel-run
 
   migration-roundtrip:
     name: Migration Roundtrip
