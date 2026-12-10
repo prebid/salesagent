@@ -27,6 +27,7 @@ import csv
 import gzip
 import io
 import itertools
+import re
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -57,17 +58,23 @@ def _bound(statement: Mapping[str, Any]) -> dict[str, str]:
     return {v["key"]: str(v["value"]["value"]) for v in statement.get("values") or []}
 
 
-def _update_held(held: list[SoapObject], objects: list[Any], *, readonly: tuple[str, ...] = ()) -> list[SoapObject]:
+def _update_held(
+    held: list[SoapObject], objects: list[Any], *, readonly: tuple[str, ...] = (), key_fields: tuple[str, ...] = ("id",)
+) -> list[SoapObject]:
     """GAM's ``update*``: each sent object replaces the one *held* under its ``id``, except its *readonly* fields.
 
     A *readonly* field keeps the value the network holds, or stays absent, whatever was sent.
 
     An id the network does not hold raises ``gam_fault``. Each answer is a copy.
     """
-    by_id = {str(item["id"]): item for item in held}
+
+    def key(item: Mapping[str, Any]) -> tuple[str, ...]:
+        return tuple(str(item[field]) for field in key_fields)
+
+    by_id = {key(item): item for item in held}
     answered = []
     for obj in objects:
-        item = by_id.get(str(obj["id"]))
+        item = by_id.get(key(obj))
         if item is None:
             raise gam_fault("CommonError.NOT_FOUND")
         kept = {key: item[key] for key in readonly if key in item}
@@ -235,12 +242,13 @@ def stub_gam_client(
       ``creativeId``; an association it has not acted on carries no status, which GAM reads as
       ACTIVE at creation. Ceiling: it reads the one bind variable and no other PQL.
     * ``LineItemCreativeAssociationService.getLineItemCreativeAssociationsByStatement``
-      answers the associations the network created, read at call time.
+      answers matching creativeId associations read at call time, one per page with
+      startIndex/totalResultSetSize and the requested OFFSET. Each row is a copy.
 
     Ceilings:
 
-    * ``getLineItemsByStatement`` and ``getLineItemCreativeAssociationsByStatement`` answer
-      every line item and every association the network holds; they do not evaluate PQL.
+    * ``getLineItemsByStatement`` answers every held line item, without evaluating PQL.
+      Association reads evaluate the creativeId bind and OFFSET, not arbitrary PQL.
     * A test must not drive the adapter's background approval path
       (``google_ad_manager.py`` starts it when the in-request approval fails): its daemon
       thread polls for minutes and can construct a client after the test has released the
@@ -349,6 +357,11 @@ def stub_gam_client(
             reason = client.refused_line_items.get(str(obj["lineItemId"]))
             if reason is not None:
                 raise gam_fault(reason)
+            if any(
+                str(held["creativeId"]) == str(obj["creativeId"]) and str(held["lineItemId"]) == str(obj["lineItemId"])
+                for held in created.get((lica, "createLineItemCreativeAssociations"), [])
+            ):
+                raise gam_fault("UniqueError")
         return _associate(objects, *args, **kwargs)
 
     services[lica].createLineItemCreativeAssociations = MagicMock(side_effect=_associate_unless_refused)
@@ -367,9 +380,33 @@ def stub_gam_client(
         return SoapObject(numChanges=len(held))
 
     services[lica].performLineItemCreativeAssociationAction = MagicMock(side_effect=_association_action)
-    services[lica].getLineItemCreativeAssociationsByStatement = MagicMock(
-        side_effect=lambda *_args: SoapObject(
-            results=list(created.get((lica, "createLineItemCreativeAssociations"), []))
+
+    def _association_page(statement: Mapping[str, Any]) -> SoapObject:
+        creative_id = _bound(statement).get("creativeId")
+        held = [
+            item
+            for item in created.get((lica, "createLineItemCreativeAssociations"), [])
+            if creative_id is None or str(item["creativeId"]) == creative_id
+        ]
+        query = statement.get("query", "")
+        offset_match = re.search(r"\bOFFSET (\d+)", query)
+        offset = int(offset_match[1]) if offset_match else 0
+        # Short pages deliberately require reading totalResultSetSize, not assuming
+        # that fewer rows than the requested maximum means the result is complete.
+        return SoapObject(
+            results=[SoapObject(item) for item in held[offset : offset + 1]],
+            startIndex=offset,
+            totalResultSetSize=len(held),
+        )
+
+    services[lica].getLineItemCreativeAssociationsByStatement = MagicMock(side_effect=_association_page)
+
+    services[lica].updateLineItemCreativeAssociations = MagicMock(
+        side_effect=lambda objects: _update_held(
+            created.get((lica, "createLineItemCreativeAssociations"), []),
+            objects,
+            readonly=("status", "stats"),
+            key_fields=("creativeId", "lineItemId"),
         )
     )
 

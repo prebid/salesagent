@@ -96,6 +96,7 @@ def _package_assignments_by_creative(
     one asset carrying all its packages, whichever path pushes it.
     """
     line_items = {p.package_id: stored_line_item_id(p) for p in packages}
+    placement_bindings = {p.package_id: (p.package_config or {}).get("platform_placement_targeting") for p in packages}
     by_creative: dict[str, list[PackageAssignmentDict]] = {}
     for a in assignments:
         by_creative.setdefault(a.creative_id, []).append(
@@ -104,6 +105,8 @@ def _package_assignments_by_creative(
                 "weight": a.weight,
                 "platform_line_item_id": line_items[a.package_id],
                 "creative": carriers[(a.package_id, a.creative_id)],
+                "placement_ids": list(a.placement_ids) if a.placement_ids is not None else None,
+                "platform_placement_targeting": placement_bindings[a.package_id],
             }
         )
     return by_creative
@@ -361,6 +364,7 @@ def _requested_package(
     pricing_info: dict[str, Any] | None,
     paused: bool,
     product_arms: tuple[list[Any], list[Any]],
+    product_placements: Sequence[dict[str, Any]],
 ) -> RequestedPackage:
     """What one package's row records, on either create path.
 
@@ -387,6 +391,14 @@ def _requested_package(
         booked_format_contract=None
         if snapshots
         else booked_contract_record(format_contract(format_options=format_options, format_ids=format_ids)),
+        # This seller does not apply placement_selection. Only the product's fixed
+        # included placements are therefore known to have been purchased. Keep their
+        # identities at booking, never resolve a later creative against discovery.
+        booked_placements=[
+            {key: placement[key] for key in ("placement_id", "publisher_domain") if placement.get(key) is not None}
+            for placement in product_placements
+            if placement.get("mode") == "included"
+        ],
     )
 
 
@@ -711,10 +723,13 @@ def _persist_adapter_package_ids(
     media_buy_id: str,
     platform_order_id: str,
     platform_line_item_ids: dict[str, str] | None = None,
+    platform_placement_targeting: dict[str, dict[str, str]] | None = None,
     log_label: str = "",
 ) -> None:
     """Write platform_order_id (and optional line-item IDs) to all packages for a buy."""
     from sqlalchemy.orm import attributes
+
+    placement_bindings = platform_placement_targeting or {}
 
     prefix = f"[{log_label}] " if log_label else ""
     all_pkgs = {p.package_id: p for p in media_buy_repo.get_packages(media_buy_id)}
@@ -752,6 +767,10 @@ def _persist_adapter_package_ids(
                 )
                 continue
             li_pkg.package_config["platform_line_item_id"] = new_li
+            if pkg_id in placement_bindings:
+                # Like the line-item id, a booked binding is fill-once. A later
+                # discovery edit must not rewrite a purchase's routing.
+                li_pkg.package_config.setdefault("platform_placement_targeting", dict(placement_bindings[pkg_id]))
             attributes.flag_modified(li_pkg, "package_config")
             logger.info(f"{prefix}Updated package {pkg_id} with platform_line_item_id: {line_item_id}")
         else:
@@ -1384,6 +1403,7 @@ def execute_approved_media_buy(
                         media_buy_id=media_buy_id,
                         platform_order_id=str(order_id),
                         platform_line_item_ids=response.platform_line_item_ids or None,
+                        platform_placement_targeting=response.platform_placement_targeting or None,
                         log_label="APPROVAL",
                     )
             else:
@@ -3189,6 +3209,7 @@ async def _create_media_buy_impl(
                     pricing_info=package_pricing_info_by_index.get(idx),
                     paused=bool(req_pkg.paused),
                     product_arms=declared_format_arms[req_pkg.product_id],
+                    product_placements=declared_inventory[req_pkg.product_id][0],
                 )
                 for idx, (minted_id, req_pkg) in enumerate(zip(minted_package_ids, req.packages, strict=True))
             ]
@@ -3777,6 +3798,7 @@ async def _create_media_buy_impl(
                 pricing_info=package_pricing_info.get(resp_package.package_id),
                 paused=bool(resp_package.paused),
                 product_arms=declared_format_arms[req_pkg.product_id],
+                product_placements=declared_inventory[req_pkg.product_id][0],
             )
             for req_pkg, resp_package, snapshots in zip(
                 req.packages, response.packages, format_snapshots_by_index, strict=True
@@ -3837,6 +3859,7 @@ async def _create_media_buy_impl(
                         media_buy_id=response.media_buy_id,
                         platform_order_id=str(response.media_buy_id),
                         platform_line_item_ids=response.platform_line_item_ids or None,
+                        platform_placement_targeting=response.platform_placement_targeting or None,
                         log_label="CREATE",
                     )
                 # Read the two columns the REPOSITORY owns, inside the UoW while the

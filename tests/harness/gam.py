@@ -821,6 +821,11 @@ class GamSellerMixin:
             creative.status = "pending_review"
             creative.updated_at = datetime.now(UTC)
 
+    def configure_gam_placement_targeting(self, product: Any, rules: list[dict[str, Any]]) -> None:
+        """Change this product's declared GAM rules without onboarding its inventory again."""
+        product.implementation_config = {**(product.implementation_config or {}), "placement_targeting": rules}
+        self._commit_factory_data()
+
     @realize_e2e(_a_network_asset_is_held)
     def gam_asset_is_the_bundle(self, asset: Mapping[str, Any], bundle: bytes) -> bool:
         """Whether GAM's *asset* of a creative is *bundle*: the stand-in holds the bytes the seller sent."""

@@ -166,6 +166,8 @@ class PackageAssignmentDict(TypedDict):
     # The creative as it is trafficked on this package: read with the declaration this
     # package's product resolved to, so it states the sizes this package accepts and no other's.
     creative: CreativeToTraffic
+    placement_ids: NotRequired[list[str] | None]
+    platform_placement_targeting: NotRequired[Mapping[str, str] | None]
 
 
 class AdapterCreativeAsset(TypedDict):

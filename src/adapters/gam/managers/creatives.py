@@ -10,11 +10,17 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from src.core.errors.details import ErrorProblem
-from src.core.exceptions import AdCPSalesAgentError, problems_refusal
+from src.core.errors.details import CapabilityRefusalDetails, ErrorProblem
+from src.core.exceptions import (
+    AdCPCapabilityNotSupportedError,
+    AdCPConfigurationError,
+    AdCPSalesAgentError,
+    problems_refusal,
+)
 from src.core.schemas import AssetStatus
 from src.core.traffic_carrier import AdapterCreativeAsset, PackageAssignmentDict, creative_requires_upload
 
+from ..client import iter_gam_results
 from ..creative_plan import (
     GamCreativePlan,
     GamCreativeRefusal,
@@ -58,22 +64,27 @@ def _assigned_line_items(
 
 
 def _placement_targeting_name(
-    asset: Mapping[str, Any], placement_targeting_map: dict[str, str] | None
+    placement_ids: Sequence[str] | None,
+    placement_targeting_map: Mapping[str, str] | None,
+    *,
+    field: str = "placement_refs",
 ) -> tuple[str | None, str | None]:
-    """(targetingName, the placement id it is for) of an asset's creative-level placement targeting (adcp#208)."""
-    assignment_placement_ids = asset.get("placement_ids", [])
-    if not (assignment_placement_ids and placement_targeting_map):
+    """The one GAM targeting name representing this package assignment's route.
+
+    LICA has one targetingName. Several placements must share that binding or be
+    refused, never reduced to their first entry (core/creative-assignment.json).
+    Missing booked bindings are seller configuration, not permission to serve wider.
+    """
+    if not placement_ids:
         return None, None
-    # Use first placement_id - GAM LICA only supports one targetingName per association
-    first_placement_id = assignment_placement_ids[0]
-    if first_placement_id not in placement_targeting_map:
-        return None, first_placement_id
-    if len(assignment_placement_ids) > 1:
-        logger.warning(
-            f"Creative has {len(assignment_placement_ids)} placement_ids but GAM LICA "
-            f"only supports one targetingName. Using first: {first_placement_id}"
+    if not placement_targeting_map or any(not placement_targeting_map.get(pid) for pid in placement_ids):
+        raise AdCPConfigurationError(field="placement_targeting")
+    names = {placement_targeting_map[pid] for pid in placement_ids}
+    if len(names) != 1:
+        raise AdCPCapabilityNotSupportedError(
+            details=CapabilityRefusalDetails(capability="placement_refs"), field=field
         )
-    return placement_targeting_map[first_placement_id], first_placement_id
+    return names.pop(), ", ".join(placement_ids)
 
 
 class GAMCreativesManager:
@@ -159,7 +170,7 @@ class GAMCreativesManager:
                 # is read-only after creation, so a changed size is not expected to take effect.
                 # Each package's carrier on its own line item, so a creative on two packages
                 # serves on each at the sizes that package's product accepts, never their union.
-                plans = self._plans_by_line_item(asset, creative_placeholders)
+                plans = self._plans_by_line_item(asset, creative_placeholders, placement_targeting_map)
                 plan = next(iter(plans.values()))
                 gam_creative_id = asset.get("platform_creative_id")
                 if creative_requires_upload(
@@ -239,7 +250,9 @@ class GAMCreativesManager:
 
     @staticmethod
     def _plans_by_line_item(
-        asset: AdapterCreativeAsset, creative_placeholders: Mapping[str, list]
+        asset: AdapterCreativeAsset,
+        creative_placeholders: Mapping[str, list],
+        placement_targeting_map: Mapping[str, str] | None = None,
     ) -> dict[str, GamCreativePlan]:
         """Per line item *asset* is assigned to, its package's carrier planned on that line item; raises the refusal.
 
@@ -248,8 +261,13 @@ class GAMCreativesManager:
         the pre-booking check's (``plan_or_refuse``); every line item's refusal rides one
         error, which core builds (``problems_refusal``): this manager picks no error class.
         """
-        plans = {
-            line_item_id: plan_or_refuse(
+        plans: dict[str, GamCreativePlan | ErrorProblem] = {}
+        for line_item_id, assignment in _assigned_line_items(asset["package_assignments"]):
+            # Refuse routing before a creative is created or its content is updated.
+            _placement_targeting_name(
+                assignment.get("placement_ids"), assignment.get("platform_placement_targeting", placement_targeting_map)
+            )
+            plans[line_item_id] = plan_or_refuse(
                 assignment["creative"],
                 creative_placeholders.get(line_item_id, []),
                 assignment["package_id"],
@@ -257,8 +275,6 @@ class GAMCreativesManager:
                     asset.get("platform_creative_id"), bool(asset.get("platform_creative_outdated"))
                 ),
             )
-            for line_item_id, assignment in _assigned_line_items(asset["package_assignments"])
-        }
         if not plans:
             # No assigned package has a line item, so no line item states a size.
             raise problems_refusal(
@@ -434,26 +450,37 @@ class GAMCreativesManager:
         # A creative GAM held before this call may already be on some of these line items:
         # GAM is asked, and only the missing associations are created. The statement names
         # the creative and the line item is matched here, as strings, because GAM ids arrive
-        # as numbers or strings. Ceiling: one page, the statement builder's default limit
-        # (500). An association past it is not seen, its create is sent again, and the asset
-        # comes back failed; a creative on more line items than that needs paging. An
-        # inactive association counts as held.
-        held: set[tuple[str, str]] = set()
+        # as numbers or strings. Read every page before creating or changing any association.
+        # An inactive association counts as held.
+        held: dict[tuple[str, str], Any] = {}
         if asset.get("platform_creative_id"):
             statement = (
                 self.client_manager.get_statement_builder()
                 .Where("creativeId = :creativeId")
                 .WithBindVariable("creativeId", int(gam_creative_id))
+                .OrderBy("lineItemId", ascending=True)
             )
-            page = lica_service.getLineItemCreativeAssociationsByStatement(statement.ToStatement())
-            held = {(str(a["creativeId"]), str(a["lineItemId"])) for a in getattr(page, "results", None) or []}
+            held = {
+                (str(a["creativeId"]), str(a["lineItemId"])): a
+                for a in iter_gam_results(lica_service.getLineItemCreativeAssociationsByStatement, statement)
+            }
 
-        for line_item_id, weight in _line_item_weights(asset.get("package_assignments", [])):
-            if (str(gam_creative_id), line_item_id) in held:
-                logger.info(f"Creative {gam_creative_id} is already on line item {line_item_id}")
+        for line_item_id, assignment in _assigned_line_items(asset.get("package_assignments", [])):
+            weight = assignment.get("weight", 100)
+            targeting_name, routed_placements = _placement_targeting_name(
+                assignment.get("placement_ids"), assignment.get("platform_placement_targeting", placement_targeting_map)
+            )
+            existing = held.get((str(gam_creative_id), line_item_id))
+            if existing is not None:
+                # Read/modify/write the actual association, preserving its other
+                # writable fields and serving state. None removes a prior route.
+                if (getattr(existing, "targetingName", None) or None) != targeting_name:
+                    existing["targetingName"] = targeting_name
+                    lica_service.updateLineItemCreativeAssociations([existing])
+                    logger.info(f"Updated routing for creative {gam_creative_id} on line item {line_item_id}")
+                else:
+                    logger.info(f"Creative {gam_creative_id} is already on line item {line_item_id}")
                 continue
-
-            targeting_name, first_placement_id = _placement_targeting_name(asset, placement_targeting_map)
 
             # Create Line Item Creative Association (weight support + adcp#208 placement targeting)
             association: dict[str, Any] = {
@@ -473,7 +500,7 @@ class GAMCreativesManager:
             # This links the LICA to a creativeTargetings rule defined on the line item
             if targeting_name:
                 association["targetingName"] = targeting_name
-                logger.info(f"Setting targetingName '{targeting_name}' for LICA (placement: {first_placement_id})")
+                logger.info(f"Setting targetingName '{targeting_name}' for LICA (placements: {routed_placements})")
 
             try:
                 lica_service.createLineItemCreativeAssociations([association])
