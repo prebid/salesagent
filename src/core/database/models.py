@@ -34,14 +34,18 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    event,
     text,
 )
+from sqlalchemy.exc import MultipleResultsFound
 from sqlalchemy.orm import DeclarativeBase, Mapped, backref, mapped_column, relationship, validates
 from sqlalchemy.sql import func
 
+from src.core.adapter_product import PublishedOffer
 from src.core.billing_policy import BILLING_PARTY_VALUES
 from src.core.credentials import hash_token, mint_token, token_prefix
 from src.core.database.json_type import JSONType
+from src.core.database.product_version_ddl import install_after_create
 from src.core.errors.details import ConfigurationDetails
 from src.core.exceptions import AdCPConfigurationError, AdCPPersistedStateError
 from src.core.http_utils import canonical_publisher_domain, is_publisher_domain
@@ -71,6 +75,9 @@ class Base(DeclarativeBase):
     """Base class for all SQLAlchemy models using SQLAlchemy 2.0 declarative style."""
 
     pass
+
+
+event.listen(Base.metadata, "after_create", install_after_create)
 
 
 class Tenant(Base, JSONValidatorMixin):
@@ -236,12 +243,19 @@ class Tenant(Base, JSONValidatorMixin):
     audit_logs = relationship("AuditLog", back_populates="tenant", cascade="all, delete-orphan")
     strategies = relationship("Strategy", back_populates="tenant", cascade="all, delete-orphan", overlaps="strategies")
     currency_limits = relationship("CurrencyLimit", back_populates="tenant", cascade="all, delete-orphan")
-    adapter_config = relationship(
+    connections: Mapped[list["AdapterConfig"]] = relationship(
         "AdapterConfig",
         back_populates="tenant",
-        uselist=False,
         cascade="all, delete-orphan",
     )
+
+    @property
+    def adapter_config(self) -> "AdapterConfig | None":
+        """Legacy sole-connection access; multiple connections require an explicit ID."""
+        if len(self.connections) > 1:
+            raise MultipleResultsFound("A connection_id is required for a tenant with multiple connections")
+        return self.connections[0] if self.connections else None
+
     creative_agents = relationship(
         "CreativeAgent",
         back_populates="tenant",
@@ -369,15 +383,9 @@ class Tenant(Base, JSONValidatorMixin):
         Returns:
             bool: True if tenant is using GAM, False otherwise
         """
-        # Check legacy ad_server field
-        if self.ad_server == "google_ad_manager":
-            return True
+        from src.adapters.onboarding import is_gam_adapter
 
-        # Check adapter_config relationship
-        if self.adapter_config and self.adapter_config.adapter_type == "google_ad_manager":
-            return True
-
-        return False
+        return is_gam_adapter(self.ad_server) or any(is_gam_adapter(row.adapter_type) for row in self.connections)
 
 
 # There is no CreativeFormat model and no formats table: creative formats are fetched from
@@ -393,6 +401,8 @@ class Product(Base, JSONValidatorMixin):
         primary_key=True,
     )
     product_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    published_version_id: Mapped[int | None] = mapped_column(BigInteger)
+    published_version: Mapped["ProductVersion"] = relationship(viewonly=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     # THE TWO HALVES of a product's format declaration. core/product.json's root anyOf has
@@ -532,6 +542,9 @@ class Product(Base, JSONValidatorMixin):
     # This avoids triggering the prevent_empty_pricing_options constraint
     # Use passive_deletes=True to tell SQLAlchemy to rely on database CASCADE
     pricing_options = relationship("PricingOption", back_populates="product", passive_deletes=True)
+    connection_memberships: Mapped[list["ProductConnection"]] = relationship(
+        back_populates="product", cascade="all, delete-orphan", passive_deletes=True
+    )
     # The publishers the product sells, one selector per row (core/product.json
     # publisher_properties). A linked inventory profile's selections replace these
     # (:attr:`publisher_selection_rows`).
@@ -638,8 +651,103 @@ class Product(Base, JSONValidatorMixin):
         return self.implementation_config or {}
 
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "product_id", "published_version_id"],
+            ["product_versions.tenant_id", "product_versions.product_id", "product_versions.version_id"],
+            name="fk_product_published_version",
+        ),
         Index("idx_products_tenant", "tenant_id"),
         CheckConstraint(PLACEMENTS_ARE_EXPLICIT_SQL, name=PLACEMENTS_ARE_EXPLICIT_CHECK),
+    )
+
+
+class ProductVersion(Base):
+    """The immutable terms and connection mappings for one publication of an offer."""
+
+    __tablename__ = "product_versions"
+
+    version_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[str] = mapped_column(String(50), ForeignKey("tenants.tenant_id", ondelete="CASCADE"))
+    product_id: Mapped[str] = mapped_column(String(100))
+    terms: Mapped[PublishedOffer] = mapped_column(JSONType(model=PublishedOffer), nullable=False)
+
+    @property
+    def name(self) -> str:
+        return self.terms.product["name"]
+
+    @property
+    def delivery_type(self) -> str:
+        return self.terms.product["delivery_type"]
+
+    @property
+    def property_targeting_allowed(self) -> bool:
+        return self.terms.product["property_targeting_allowed"]
+
+    @property
+    def pricing_options(self) -> list["PricingOption"]:
+        return [PricingOption(**terms) for terms in self.terms.pricing_options]
+
+    @property
+    def placements(self) -> list[dict]:
+        return self.terms.product.get("placements") or []
+
+    @property
+    def stored_publisher_properties(self) -> list[dict]:
+        return self.terms.publisher_properties
+
+    @property
+    def format_contract(self) -> "FormatContract":
+        from types import SimpleNamespace
+
+        from src.core.format_resolver import linked_format_contract
+        from src.core.publisher_format_catalog import PublisherOption
+
+        options = {
+            (row["publisher_domain"], row["format_option_id"]): PublisherOption(
+                row["publisher_domain"],
+                row["format_option_id"],
+                row["declaration"],
+                frozenset(row["applies_to_property_ids"] or ()),
+                frozenset(row["applies_to_property_tags"] or ()),
+            )
+            for row in self.terms.publisher_formats
+        }
+        profile = self.terms.profile
+        return linked_format_contract(
+            profile=SimpleNamespace(**profile) if profile is not None else None,
+            format_options=self.terms.product.get("format_options"),
+            format_ids=self.terms.product.get("format_ids"),
+            publisher_options=options,
+        )
+
+    __table_args__ = (UniqueConstraint("tenant_id", "product_id", "version_id", name="uq_published_product_version"),)
+
+
+class ProductConnection(Base):
+    """The ad server and configuration this product is sold through."""
+
+    __tablename__ = "product_connections"
+
+    tenant_id: Mapped[str] = mapped_column(String(50), primary_key=True)
+    product_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    connection_id: Mapped[str] = mapped_column(String(50), primary_key=True)
+    config_document: Mapped[dict[str, Any]] = mapped_column(JSONType, nullable=False)
+    requires_review: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    product: Mapped[Product] = relationship(back_populates="connection_memberships")
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "product_id"],
+            ["products.tenant_id", "products.product_id"],
+            name="fk_product_connections_product",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "connection_id"],
+            ["ad_server_connections.tenant_id", "ad_server_connections.connection_id"],
+            name="fk_product_connections_connection",
+            ondelete="CASCADE",
+        ),
     )
 
 
@@ -1898,12 +2006,15 @@ def usable_client_email(key_data: object) -> str | None:
 
 
 class AdapterConfig(Base):
-    __tablename__ = "adapter_config"
+    __tablename__ = "ad_server_connections"
+
+    connection_id: Mapped[str] = mapped_column(String(50), primary_key=True, default=lambda: uuid4().hex)
 
     tenant_id: Mapped[str] = mapped_column(
         String(50),
         ForeignKey("tenants.tenant_id", ondelete="CASCADE"),
-        primary_key=True,
+        nullable=False,
+        index=True,
     )
     adapter_type: Mapped[str] = mapped_column(String(50), nullable=False)
 
@@ -2001,9 +2112,12 @@ class AdapterConfig(Base):
     )
 
     # Relationships
-    tenant = relationship("Tenant", back_populates="adapter_config")
+    tenant = relationship("Tenant", back_populates="connections")
 
-    __table_args__ = (Index("idx_adapter_config_type", "adapter_type"),)
+    __table_args__ = (
+        Index("idx_adapter_config_type", "adapter_type"),
+        UniqueConstraint("tenant_id", "connection_id", name="uq_connections_tenant_id"),
+    )
 
     @property
     def gam_service_account_json(self) -> str | None:

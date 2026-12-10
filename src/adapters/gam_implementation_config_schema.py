@@ -8,13 +8,14 @@ Based on analysis of Prebid Line Item Manager patterns.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     BaseModel,
     BeforeValidator,
     ConfigDict,
     Field,
+    JsonValue,
     StrictBool,
     StrictInt,
     StrictStr,
@@ -22,6 +23,9 @@ from pydantic import (
     field_serializer,
     field_validator,
 )
+
+from src.core.adapter_product import ProductAuthoringInputs
+from src.core.adapter_types import ProductConfig
 
 
 class CreativePlaceholder(BaseModel):
@@ -298,7 +302,7 @@ class GamBookingSettings(BaseModel):
         return custom_targeting.to_stored()
 
 
-class GAMImplementationConfig(GamBookingSettings):
+class _GAMProductTemplate(GamBookingSettings):
     """
     Complete configuration for creating GAM line items.
     This config is stored in the products table implementation_config field.
@@ -312,16 +316,16 @@ class GAMImplementationConfig(GamBookingSettings):
     applied_team_ids: list[int] = Field(default_factory=list, description="GAM team IDs for access control")
 
     # Line item basic settings
-    line_item_type: str = Field("STANDARD", description="Type: STANDARD, SPONSORSHIP, NETWORK, HOUSE, PRICE_PRIORITY")
-    priority: int = Field(
-        8, description="Priority level (1-16, lower number = higher priority). Standard is 8, Deals are 4-6"
-    )
+    line_item_type: str | None = Field(None, description="Configured GAM type; absent lets pricing select it")
+    priority: int | None = Field(None, description="Stored priority setting")
 
     # Delivery settings
     creative_rotation_type: str = Field(
         "EVEN", description="How to rotate creatives: EVEN, OPTIMIZED, MANUAL, SEQUENTIAL"
     )
-    delivery_rate_type: str = Field("EVENLY", description="Delivery pacing: EVENLY, FRONTLOADED, AS_FAST_AS_POSSIBLE")
+    delivery_rate_type: str | None = Field(
+        None, description="Delivery pacing: EVENLY, FRONTLOADED, AS_FAST_AS_POSSIBLE"
+    )
 
     # Pricing and goals
     cost_type: str = Field("CPM", description="Pricing model: CPM, CPC, CPD, CPA")
@@ -379,15 +383,23 @@ class GAMImplementationConfig(GamBookingSettings):
         description="Automation mode for non-guaranteed line item types: 'automatic' (instant activation), 'confirmation_required' (human approval then auto-activation), 'manual' (human handles all steps)",
     )
 
+    @classmethod
+    def _accepted_line_item_types(cls) -> frozenset[str]:
+        return frozenset({"STANDARD", "SPONSORSHIP", "NETWORK", "HOUSE", "PRICE_PRIORITY"})
+
     @field_validator("line_item_type")
     def validate_line_item_type(cls, v):
-        valid_types = {"STANDARD", "SPONSORSHIP", "NETWORK", "HOUSE", "PRICE_PRIORITY"}
+        if v is None:
+            return v
+        valid_types = cls._accepted_line_item_types()
         if v not in valid_types:
             raise ValueError(f"Invalid line_item_type. Must be one of: {valid_types}")
         return v
 
     @field_validator("priority")
     def validate_priority(cls, v):
+        if v is None:
+            return v
         if not 1 <= v <= 16:
             raise ValueError("Priority must be between 1 and 16")
         return v
@@ -443,3 +455,48 @@ EXAMPLE_VIDEO_CONFIG = {
     "companion_delivery_option": "OPTIONAL",
     "include_descendants": True,
 }
+
+
+def apply_inventory_selection(
+    config: dict[str, Any], inventory: dict[str, list[str]], *, removed_kind: str | None = None
+) -> dict[str, Any]:
+    """Translate resolved catalog identifiers into the GAM targeting document."""
+    values = dict(config)
+    for kind, field in (("ad_unit", "targeted_ad_unit_ids"), ("placement", "targeted_placement_ids")):
+        if ids := inventory.get(kind):
+            values[field] = ids
+        elif kind == removed_kind:
+            values.pop(field, None)
+    return values
+
+
+class GAMProductConfig(_GAMProductTemplate, ProductConfig):
+    """Detached GAM product facts; pricing and advertiser binding belong to the caller."""
+
+    supported_format_types: tuple[Literal["display", "video", "native"], ...] = ("display", "video", "native")
+    format_overrides: dict[str, dict[str, JsonValue]] = Field(default_factory=dict)
+
+    @classmethod
+    def from_product_terms(cls, values: dict[str, Any], product: ProductAuthoringInputs) -> Self:
+        from src.services.gam_product_config_service import GAMProductConfigService
+
+        if product.seed_defaults:
+            defaults = GAMProductConfigService.generate_default_config(
+                product.delivery_type, product.format_ids, format_options=product.format_options
+            )
+            values = {**defaults, **values}
+        return cls.model_validate(apply_inventory_selection(values, product.inventory))
+
+    @classmethod
+    def _accepted_line_item_types(cls) -> frozenset[str]:
+        from src.adapters.gam.pricing_compatibility import PricingCompatibility
+
+        return frozenset(PricingCompatibility.COMPATIBILITY_MATRIX)
+
+
+class GAMImplementationConfig(_GAMProductTemplate):
+    """Existing product authoring defaults; execution uses GAMProductConfig."""
+
+    line_item_type: str = Field("STANDARD", description="Type: STANDARD, SPONSORSHIP, NETWORK, HOUSE, PRICE_PRIORITY")
+    priority: int = Field(8, description="Priority level (1-16, lower number = higher priority)")
+    delivery_rate_type: str = Field("EVENLY", description="Delivery pacing: EVENLY, FRONTLOADED, AS_FAST_AS_POSSIBLE")

@@ -2,7 +2,7 @@ import logging
 import random
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 logger = logging.getLogger(__name__)
 
@@ -112,14 +112,33 @@ class MockConnectionConfig(BaseConnectionConfig):
     """
 
 
+class MockDeliverySimulation(BaseProductConfig):
+    enabled: bool = False
+    time_acceleration: int = Field(default=3600, ge=1, le=86400)
+    update_interval_seconds: float = Field(default=1, ge=0.1, le=60)
+
+
 class MockProductConfig(BaseProductConfig):
-    """Product config for Mock adapter simulation parameters."""
+    """The simulator's stored authoring formats, including historical percent UI inputs.
+
+    Fractional ``viewability``/``scenario`` and percent ``viewability_rate``/``test_mode``
+    remain distinct fields. No scale is silently guessed or rewritten at this boundary.
+    """
 
     daily_impressions: int = Field(default=10000, ge=0)
-    fill_rate: float = Field(default=0.85, ge=0.0, le=1.0)
-    ctr: float = Field(default=0.02, ge=0.0, le=1.0)
-    viewability: float = Field(default=0.65, ge=0.0, le=1.0)
-    scenario: str = Field(default="normal")
+    fill_rate: float = Field(default=0.85, ge=0, le=100)
+    ctr: float = Field(default=0.02, ge=0, le=100)
+    viewability: float = Field(default=0.65, ge=0, le=1)
+    viewability_rate: float | None = Field(default=None, ge=0, le=100)
+    scenario: Literal["normal", "high_demand", "degraded", "outage"] = "normal"
+    test_mode: Literal["normal", "high_demand", "degraded", "outage"] | None = None
+    latency_ms: int = Field(default=50, ge=0, le=60000)
+    error_rate: float = Field(default=0.1, ge=0, le=100)
+    price_variance: float = Field(default=10, ge=0, le=100)
+    seasonal_factor: float = Field(default=1, ge=0.1, le=10)
+    delivery_simulation: MockDeliverySimulation = Field(default_factory=MockDeliverySimulation)
+    verbose_logging: bool = False
+    predictable_ids: bool = False
 
 
 class MockAdServer(AdServerAdapter):

@@ -98,9 +98,9 @@ class TestAdapterConfigValidation:
         valid = MockProductConfig(fill_rate=0.5, ctr=0.05, viewability=0.7)
         assert valid.fill_rate == 0.5
 
-        # Invalid: fill_rate > 1
+        # Invalid: fill_rate > 100
         with pytest.raises(ValidationError):
-            MockProductConfig(fill_rate=1.5)
+            MockProductConfig(fill_rate=100.1)
 
         # Invalid: negative impressions
         with pytest.raises(ValidationError):

@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from sqlalchemy import inspect
 
-from src.core.database.models import Account, Base, Creative, MediaBuy, Principal, Product, Tenant
+from src.core.database.models import Account, Base, Creative, MediaBuy, PricingOption, Principal, Product, Tenant
 from tests.factories import (
     AccountFactory,
     AgentAccountAccessFactory,
@@ -109,7 +109,12 @@ NAMED_BY_ID = {
 def test_a_parent_named_by_id_is_not_built(world, call):
     before = _rows(world)
     row = call(world)
-    assert _rows(world) - before == {_key(row)}
+    expected = {_key(row)}
+    if isinstance(row, PricingOption):
+        # The price change publishes a version of its specified parent product.
+        world.env.get_session().refresh(world.product, ["published_version_id", "published_version"])
+        expected.add(_key(world.product.published_version))
+    assert _rows(world) - before == expected
 
 
 #: Calls the factory refuses before it writes a row, each with its refusal: a parent named by

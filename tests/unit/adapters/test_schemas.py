@@ -60,9 +60,9 @@ class TestMockSchemas:
 
     def test_mock_product_config_validation(self):
         """MockProductConfig should validate field constraints."""
-        # fill_rate must be between 0 and 1
+        # fill_rate must be between 0 and 100
         with pytest.raises(ValidationError):
-            MockProductConfig(fill_rate=1.5)
+            MockProductConfig(fill_rate=100.1)
 
         with pytest.raises(ValidationError):
             MockProductConfig(fill_rate=-0.1)
@@ -174,7 +174,7 @@ class TestSchemaJsonSerialization:
         # Check that constraints are in schema
         fill_rate_schema = schema["properties"]["fill_rate"]
         assert fill_rate_schema.get("minimum") == 0.0
-        assert fill_rate_schema.get("maximum") == 1.0
+        assert fill_rate_schema.get("maximum") == 100
 
     def test_schema_descriptions_present(self):
         """Schema fields should have descriptions."""
@@ -182,3 +182,8 @@ class TestSchemaJsonSerialization:
         approval_schema = schema["properties"]["manual_approval_required"]
         assert "description" in approval_schema
         assert len(approval_schema["description"]) > 0
+
+
+@pytest.mark.parametrize("fill_rate", [0, 0.85, 1, 1.5, 85, 100])
+def test_historic_mock_fill_rate_inputs_are_preserved_without_scale_guessing(fill_rate):
+    assert MockProductConfig(fill_rate=fill_rate).fill_rate == fill_rate

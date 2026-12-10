@@ -86,7 +86,7 @@ def get_tenant_config_from_db(tenant_id):
             adapter_type = adapter_obj.adapter_type
 
             # Build the legacy JSON structure for backward compatibility
-            adapter_config = {adapter_type: {"enabled": True}}
+            adapter_config: dict[str, dict[str, bool | str]] = {adapter_type: {"enabled": True}}
 
             # Add adapter-specific fields
             if adapter_type == "google_ad_manager":

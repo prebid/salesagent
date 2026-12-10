@@ -1,7 +1,7 @@
 import logging
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import JsonValue
 
@@ -10,6 +10,7 @@ from src.adapters.base import (
     AdapterCreateResult,
     AdapterUpdateResult,
     AdServerAdapter,
+    BaseProductConfig,
     CreativeEngineAdapter,
     StoredPackage,
 )
@@ -27,12 +28,21 @@ from src.core.security.outbound_http import OperatorEndpoint, OutboundError, sen
 from src.core.traffic_carrier import CreativesByPackage
 
 
+class TritonProductConfig(BaseProductConfig):
+    """Seller-authorized TAP inventory settings for this flight."""
+
+    positions: tuple[Literal["preroll", "midroll", "postroll"], ...] = ()
+    delivery_methods: tuple[Literal["live", "podcast", "ondemand"], ...] = ()
+    priority: Literal[3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 15, 16] = 8
+
+
 class TritonDigital(AdServerAdapter):
     """
     Adapter for interacting with the Triton Digital TAP API.
     """
 
     adapter_name = "triton"
+    product_config_class = TritonProductConfig
 
     # Triton Digital specializes in streaming_audio and podcast advertising
     # V3 channel names: audio → streaming_audio

@@ -118,7 +118,12 @@ def onboard_gam(
         else {}
     )
     tenant.ad_server = "google_ad_manager"
-    return AdapterConfigFactory(tenant=tenant, gam_trafficker_id=trafficker_id, **network_columns, **names)
+    settings = {**network_columns, **names, "gam_trafficker_id": trafficker_id}
+    if (connection := tenant.adapter_config) is None:
+        return AdapterConfigFactory(tenant=tenant, **settings)
+    for name, value in settings.items():
+        setattr(connection, name, value)
+    return connection
 
 
 def seed_setup_checklist_rows(session: Any, tenant: Any) -> None:
