@@ -25,6 +25,7 @@ from src.core.database.database_session import get_db_session
 from src.core.database.models import Tenant, UserRole
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.uow import TenantConfigUoW
+from src.core.helpers.adapter_helpers import seller_connections, tenant_connection
 from src.core.operator_errors import ConnectionTestFailed, StateConflict, best_effort_call
 from src.services.ai.factory import tenant_ai_enabled
 from src.services.setup_checklist_service import SetupChecklistService
@@ -94,6 +95,8 @@ def dashboard(tenant_id):
         "tenant_dashboard.html",
         tenant=tenant,
         tenant_id=tenant_id,
+        # The seller's ad servers, one adapter type per connection, for the header.
+        ad_servers=sorted({connection.adapter_type for connection in seller_connections(tenant_id)}),
         # Legacy template variables (calculated by service)
         active_campaigns=metrics["live_buys"],
         total_spend=metrics["total_revenue"],
@@ -155,20 +158,13 @@ def tenant_settings(tenant_id, section=None):
             flash("Tenant not found", "error")
             return redirect(url_for("core.index"))
 
-        # Get adapter config
-        adapter_config_obj = tenant.adapter_config
-
-        # Get active adapter - this was missing!
-        active_adapter = None
-        if tenant.ad_server:
-            active_adapter = tenant.ad_server
-        elif adapter_config_obj and adapter_config_obj.adapter_type:
-            active_adapter = adapter_config_obj.adapter_type
+        # The tenant's connection the page configures, or None while it has chosen no ad server:
+        # then the page offers the adapters, and choosing one creates the connection.
+        adapter_config_obj = tenant_connection(tenant_id, session=db_session)
+        active_adapter = adapter_config_obj.adapter_type if adapter_config_obj else None
 
         # Get OAuth status for GAM
-        oauth_configured = False
-        if adapter_config_obj and adapter_config_obj.adapter_type == "google_ad_manager":
-            oauth_configured = bool(adapter_config_obj._gam_refresh_token)
+        oauth_configured = active_adapter == "google_ad_manager" and bool(adapter_config_obj._gam_refresh_token)
 
         # Check if GAM OAuth credentials are configured
         gam_oauth_configured = get_settings().auth.gam_oauth_configured
@@ -222,9 +218,10 @@ def tenant_settings(tenant_id, section=None):
                     last_sync_time = last_updated.strftime("%b %d, %Y at %I:%M %p")
 
         # Convert adapter_config to dict format for template compatibility
-        adapter_config_dict = {}
-        if adapter_config_obj:
-            adapter_config_dict = {
+        adapter_config_dict = (
+            {}
+            if adapter_config_obj is None
+            else {
                 "network_code": adapter_config_obj.gam_network_code or "",
                 # Whether one is stored, never the token: the page must not be able to render it
                 "refresh_token": bool(adapter_config_obj._gam_refresh_token),
@@ -235,6 +232,7 @@ def tenant_settings(tenant_id, section=None):
                 "secondary_currencies": adapter_config_obj.gam_secondary_currencies or [],
                 "network_timezone": adapter_config_obj.gam_network_timezone or "",
             }
+        )
 
         # Get environment info for URL generation
         runtime = get_settings().runtime
@@ -321,6 +319,7 @@ def tenant_settings(tenant_id, section=None):
             tenant_id=tenant_id,
             section=section or "general",
             active_adapter=active_adapter,
+            connection=adapter_config_obj,
             adapter_config=adapter_config_dict,  # Use dict format
             oauth_configured=oauth_configured,
             gam_oauth_configured=gam_oauth_configured,  # Environment check for GAM OAuth

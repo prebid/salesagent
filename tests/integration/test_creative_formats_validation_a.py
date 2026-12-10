@@ -35,24 +35,13 @@ class TestAdapterFormatsViaA2A:
     def test_broadstreet_formats_merged_into_response(self, integration_db):
         """UC-005-MAIN-REST-02: declared Broadstreet adapter formats are merged into the A2A response.
 
-        When a tenant has adapter_type='broadstreet' in AdapterConfig and its product
+        When a tenant's connection has adapter_type='broadstreet' and its product
         declares the adapter's templates, the list_creative_formats response includes all 8
         real Broadstreet template formats (with assets, as the adapter defines them)
         alongside the standard creative agent format the product also declares.
         """
-        from src.core.database.database_session import get_db_session
-        from src.core.database.models import AdapterConfig
-
         with CreativeFormatsEnv() as env:
-            TenantFactory(tenant_id="test_tenant")
-
-            with get_db_session() as session:
-                config = AdapterConfig(
-                    tenant_id="test_tenant",
-                    adapter_type="broadstreet",
-                )
-                session.add(config)
-                session.commit()
+            TenantFactory(tenant_id="test_tenant", connection__adapter_type="broadstreet")
 
             from src.core.schemas import Format
 
@@ -98,19 +87,8 @@ class TestAdapterFormatsViaA2A:
         Each Broadstreet format should have a valid FormatId with agent_url,
         a name, type=display, is_standard=False, and non-empty assets list.
         """
-        from src.core.database.database_session import get_db_session
-        from src.core.database.models import AdapterConfig
-
         with CreativeFormatsEnv() as env:
-            TenantFactory(tenant_id="test_tenant")
-
-            with get_db_session() as session:
-                config = AdapterConfig(
-                    tenant_id="test_tenant",
-                    adapter_type="broadstreet",
-                )
-                session.add(config)
-                session.commit()
+            TenantFactory(tenant_id="test_tenant", connection__adapter_type="broadstreet")
 
             env.set_registry_formats([])
             env.declare_formats(env.adapter_served_format_ids())
@@ -139,19 +117,8 @@ class TestAdapterFormatsViaA2A:
         When the adapter_type is not 'broadstreet', no adapter-specific
         formats should be merged into the response.
         """
-        from src.core.database.database_session import get_db_session
-        from src.core.database.models import AdapterConfig
-
         with CreativeFormatsEnv() as env:
-            TenantFactory(tenant_id="test_tenant")
-
-            with get_db_session() as session:
-                config = AdapterConfig(
-                    tenant_id="test_tenant",
-                    adapter_type="mock",
-                )
-                session.add(config)
-                session.commit()
+            TenantFactory(tenant_id="test_tenant", connection__adapter_type="mock")
 
             from src.core.schemas import Format
 
@@ -182,10 +149,9 @@ class TestAdapterFormatsViaA2A:
         not listed, while the standard format the product declares is.
         """
         from src.core.schemas import Format
-        from tests.factories import AdapterConfigFactory
 
         with CreativeFormatsEnv() as env:
-            AdapterConfigFactory(tenant=TenantFactory(tenant_id="test_tenant"), adapter_type="broadstreet")
+            TenantFactory(tenant_id="test_tenant", connection__adapter_type="broadstreet")
 
             standard_format = Format(
                 format_id=FormatId(agent_url="https://creative.adcontextprotocol.org", id="display_300x250"),

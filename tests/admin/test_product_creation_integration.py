@@ -12,11 +12,12 @@ from src.admin.app import create_app
 app = create_app()
 from src.core.database.database_session import get_db_session
 from src.core.database.models import PricingOption, Product, Tenant
+from tests.factories.core import tenant_connection
 from tests.integration.conftest import (
     add_required_setup_data,
     create_test_product_with_pricing,
 )
-from tests.utils.database_helpers import create_tenant_with_timestamps
+from tests.utils.database_helpers import add_connection, create_tenant_with_timestamps
 
 #: How base.html renders a flashed error, the one way a page shows the operator a failure it did not answer
 #: with an error status.
@@ -85,7 +86,6 @@ def test_tenant(integration_db):
             tenant_id="test_product_tenant",
             name="Test Product Tenant",
             subdomain="test-product",
-            ad_server="mock",
             enable_axe_signals=True,
             auto_approve_format_ids=[],  # Formats now come from creative agents, not local database
             human_review_required=False,
@@ -93,6 +93,7 @@ def test_tenant(integration_db):
             is_active=True,
         )
         session.add(tenant)
+        add_connection(session, tenant.tenant_id)
         session.commit()
 
         # Add required setup data (CurrencyLimit, PropertyTag)
@@ -279,6 +280,7 @@ def test_add_product_postgresql_validation(client, test_tenant):
             # This should fail if we try to insert double-encoded JSON
             bad_product = Product(
                 tenant_id="test_product_tenant",
+                connection_id=tenant_connection("test_product_tenant", session).connection_id,
                 product_id="test_bad_json",
                 name="Bad JSON Product",
                 format_ids='"[{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250"}]"',  # Double-encoded string

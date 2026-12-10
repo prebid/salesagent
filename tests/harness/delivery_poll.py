@@ -151,7 +151,7 @@ class DeliveryPollEnv(GamSellerMixin, DeliveryDispatchMixin, DeliveryPollMixin, 
         return self._deliver_delivery_a2a(**kwargs)
 
     EXTERNAL_PATCHES = {
-        "adapter": "src.core.tools.media_buy_delivery.get_adapter",
+        "adapter": "src.core.helpers.adapter_helpers.get_adapter",
         **GAM_CLIENT_PATCH,
     }
     REST_ENDPOINT = DeliveryDispatchMixin.DELIVERY_REST_ENDPOINT

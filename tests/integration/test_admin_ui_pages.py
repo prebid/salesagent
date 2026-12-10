@@ -7,7 +7,7 @@ Uses the integration_db fixture which provides a real PostgreSQL database.
 import pytest
 
 from tests.fixtures import TenantFactory
-from tests.utils.database_helpers import create_tenant_with_timestamps
+from tests.utils.database_helpers import add_connection, create_tenant_with_timestamps
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -152,7 +152,6 @@ class TestTenantIsolation:
                 name=tenant1_data["name"],
                 subdomain=tenant1_data["subdomain"],
                 is_active=True,
-                ad_server="mock",
                 auto_approve_format_ids=[],
                 human_review_required=False,
             )
@@ -161,12 +160,13 @@ class TestTenantIsolation:
                 name=tenant2_data["name"],
                 subdomain=tenant2_data["subdomain"],
                 is_active=True,
-                ad_server="mock",
                 auto_approve_format_ids=[],
                 human_review_required=False,
             )
             session.add(tenant1)
+            add_connection(session, tenant1.tenant_id)
             session.add(tenant2)
+            add_connection(session, tenant2.tenant_id)
             session.commit()
 
         # Super admin should be able to access both (may redirect but should work)

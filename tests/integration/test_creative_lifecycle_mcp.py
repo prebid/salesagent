@@ -44,7 +44,7 @@ from tests.factories.creative_asset import build_assets, format_manifest, image_
 from tests.factories.principal import plaintext_token_for
 from tests.helpers.credentials import credential_headers
 from tests.helpers.envelope_assertions import raises_adcp
-from tests.utils.database_helpers import create_tenant_with_timestamps, get_utc_now
+from tests.utils.database_helpers import add_connection, create_tenant_with_timestamps, get_utc_now
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -214,7 +214,6 @@ class TestCreativeLifecycleMCP:
                 name="Creative Test Tenant",
                 subdomain="creative-test",
                 is_active=True,
-                ad_server="mock",
                 enable_axe_signals=True,
                 authorized_emails=[],
                 authorized_domains=[],
@@ -223,6 +222,7 @@ class TestCreativeLifecycleMCP:
                 approval_mode="auto-approve",  # Auto-approve creatives to avoid workflow blocking
             )
             session.add(tenant)
+            connection = add_connection(session, "creative_test")
 
             # Add currency limit for USD
             from src.core.database.models import CurrencyLimit
@@ -301,6 +301,7 @@ class TestCreativeLifecycleMCP:
             seed_verified_website(session, "creative_test", "test.com")
             test_product = DBProduct(
                 tenant_id="creative_test",
+                connection_id=connection.connection_id,
                 product_id="prod_1",
                 name="Test Product",
                 description="Test product for creative lifecycle test",

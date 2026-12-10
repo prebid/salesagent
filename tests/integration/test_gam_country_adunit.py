@@ -278,9 +278,11 @@ if __name__ == "__main__":
     print()
     print("API Usage Examples:")
     print("# Get country breakdown:")
-    print("curl 'http://localhost:8001/api/tenant/{tenant_id}/gam/reporting/countries?date_range=this_month'")
+    print(
+        "curl 'http://localhost:8001/api/tenant/{tenant_id}/connections/{connection_id}/gam/reporting/countries?date_range=this_month'"
+    )
     print()
     print("# Get ad unit breakdown:")
     print(
-        "curl 'http://localhost:8001/api/tenant/{tenant_id}/gam/reporting/ad-units?date_range=this_month&country=United%20States'"
+        "curl 'http://localhost:8001/api/tenant/{tenant_id}/connections/{connection_id}/gam/reporting/ad-units?date_range=this_month&country=United%20States'"
     )

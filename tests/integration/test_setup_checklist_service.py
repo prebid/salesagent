@@ -9,7 +9,6 @@ from sqlalchemy import select
 
 from scripts.setup.seed_products import seed_verified_website
 from src.core.database.models import (
-    AdapterConfig,
     CurrencyLimit,
     GAMInventory,
     Principal,
@@ -34,6 +33,7 @@ from tests.helpers.environ import isolated_environ
 from tests.helpers.settings_injection import ADMIN_UI_AI_CONFIG, KEYLESS_AI_CONFIG, PlatformAICredential
 from tests.helpers.setup_checklist import checklist_on_both_paths, checklist_task_on_both_paths
 from tests.helpers.signing import deployment_kek
+from tests.utils.database_helpers import add_connection
 
 pytestmark = pytest.mark.requires_db
 
@@ -67,12 +67,13 @@ def setup_minimal_tenant(integration_db, test_tenant_id):
             # Required (NOT NULL) and UNIQUE; derived from the tenant_id so sibling
             # fixtures in this module stay distinct.
             virtual_host=f"{test_tenant_id}.adcp.test",
-            ad_server=None,  # Not configured
             created_at=now,
             updated_at=now,
             is_active=True,
         )
         db_session.add(tenant)
+        # The mock connection a new tenant starts on: no real ad server configured
+        add_connection(db_session, test_tenant_id)
         db_session.commit()
 
     yield tenant
@@ -116,7 +117,6 @@ def setup_complete_tenant(integration_db, test_tenant_id):
             name="Complete Tenant",
             subdomain="complete",
             virtual_host=f"{test_tenant_id}.adcp.test",
-            ad_server="google_ad_manager",
             human_review_required=True,
             auto_approve_format_ids=["display_300x250"],
             slack_webhook_url="https://hooks.slack.com/test",
@@ -129,7 +129,7 @@ def setup_complete_tenant(integration_db, test_tenant_id):
             is_active=True,
         )
         db_session.add(tenant)
-        db_session.flush()  # Ensure tenant is created before adding auth config
+        connection = add_connection(db_session, test_tenant_id, adapter_type="google_ad_manager")
 
         # Add SSO configuration (required for complete setup)
         auth_config = TenantAuthConfig(
@@ -155,6 +155,7 @@ def setup_complete_tenant(integration_db, test_tenant_id):
         # Add product
         product = create_test_db_product(
             tenant_id=test_tenant_id,
+            connection_id=connection.connection_id,
             product_id="prod_1",
             name="Test Product",
             description="Test",
@@ -230,8 +231,10 @@ class TestSetupChecklistService:
 
     def test_minimal_tenant_incomplete_setup(self, integration_db, setup_minimal_tenant, test_tenant_id):
         """Test that minimal tenant shows critical tasks incomplete."""
-        service = SetupChecklistService(test_tenant_id)
-        status = service.get_setup_status()
+        # A production deployment, where the mock connection is no configured ad server.
+        with isolated_environ():
+            service = SetupChecklistService(test_tenant_id)
+            status = service.get_setup_status()
 
         # Should have low progress
         assert status["progress_percent"] < 50
@@ -239,7 +242,7 @@ class TestSetupChecklistService:
 
         # Check critical tasks are incomplete
         # Note: Currency limits, inventory sync, products, and principals only appear
-        # after ad server is configured. A minimal tenant (ad_server=None) won't have these tasks.
+        # after ad server is configured. A minimal tenant (on the mock connection) won't have these tasks.
         # In single-tenant mode (default), SSO is critical.
         critical = {task["key"]: task for task in status["critical"]}
         assert not critical["ad_server_connected"]["is_complete"]
@@ -309,12 +312,12 @@ class TestSetupChecklistService:
                 name="Partial Tenant",
                 subdomain="partial",
                 virtual_host=f"{test_tenant_id}.adcp.test",
-                ad_server="mock",
                 created_at=now,
                 updated_at=now,
                 is_active=True,
             )
             db_session.add(tenant)
+            add_connection(db_session, test_tenant_id)
 
             # Add 2 out of 4 critical items (currency + property)
             currency = CurrencyLimit(
@@ -376,18 +379,18 @@ class TestSetupChecklistService:
         with get_db_session() as db_session:
             now = datetime.now(UTC)
 
-            # Tenant 1: Minimal setup (no ad server, no products)
+            # Tenant 1: Minimal setup (the mock connection a new tenant starts on, no products)
             tenant1 = Tenant(
                 tenant_id=tenant_ids[0],
                 name="Bulk Test Tenant 1",
                 subdomain="bulk1",
                 virtual_host=f"{tenant_ids[0]}.adcp.test",
-                ad_server=None,
                 created_at=now,
                 updated_at=now,
                 is_active=True,
             )
             db_session.add(tenant1)
+            add_connection(db_session, tenant_ids[0])
 
             # Tenant 2: Partial setup (ad server configured, has products)
             tenant2 = Tenant(
@@ -395,12 +398,12 @@ class TestSetupChecklistService:
                 name="Bulk Test Tenant 2",
                 subdomain="bulk2",
                 virtual_host=f"{tenant_ids[1]}.adcp.test",
-                ad_server="mock",
                 created_at=now,
                 updated_at=now,
                 is_active=True,
             )
             db_session.add(tenant2)
+            connection2 = add_connection(db_session, tenant_ids[1])
 
             # Add currency and product for tenant 2
             from tests.fixtures.factories import PrincipalFactory
@@ -413,6 +416,7 @@ class TestSetupChecklistService:
             # Use create_test_db_product factory
             product2 = create_test_db_product(
                 tenant_id=tenant_ids[1],
+                connection_id=connection2.connection_id,
                 product_id="bulk_product_2",
                 name="Test Product",
                 format_ids=[{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250"}],
@@ -425,7 +429,6 @@ class TestSetupChecklistService:
                 name="Bulk Test Tenant 3",
                 subdomain="bulk3",
                 virtual_host=f"{tenant_ids[2]}.adcp.test",
-                ad_server="mock",  # Mock adapter is accepted in test environments
                 created_at=now,
                 updated_at=now,
                 is_active=True,
@@ -440,15 +443,15 @@ class TestSetupChecklistService:
             )
             db_session.add(currency3)
 
-            # Add adapter config with AXE keys for tenant 3 (recommended for complete setup)
-            adapter_config3 = AdapterConfig(
-                tenant_id=tenant_ids[2],
-                adapter_type="mock",
+            # A mock connection (accepted in test environments, ADCP_TESTING=true) with AXE keys
+            # (recommended for complete setup)
+            connection3 = add_connection(
+                db_session,
+                tenant_ids[2],
                 axe_include_key="axe_include_segment",
                 axe_exclude_key="axe_exclude_segment",
                 axe_macro_key="axe_macro_segment",
             )
-            db_session.add(adapter_config3)
 
             # Add SSO config for tenant 3 (makes it fully configured)
             # Set auth_setup_mode to False to simulate production-ready auth
@@ -468,6 +471,7 @@ class TestSetupChecklistService:
             # Use create_test_db_product factory
             product3 = create_test_db_product(
                 tenant_id=tenant_ids[2],
+                connection_id=connection3.connection_id,
                 product_id="bulk_product_3",
                 name="Test Product",
                 format_ids=[{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250"}],
@@ -514,9 +518,19 @@ class TestSetupChecklistService:
         assert len(statuses) == 3
         assert set(statuses.keys()) == set(tenant_ids)
 
-        # Verify tenant 1 has low progress (minimal setup)
+        # Verify tenant 1 (minimal setup) has only its ad server: the mock connection, which
+        # counts as configured in this testing deployment and needs no inventory sync
         status1 = statuses[tenant_ids[0]]
-        assert status1["progress_percent"] < 30
+        assert {task["key"]: task["is_complete"] for task in status1["critical"]} == {
+            "ad_server_connected": True,
+            "sso_configuration": False,
+            "currency_limits": False,
+            "authorized_properties": False,
+            "inventory_synced": True,
+            "products_created": False,
+            "principals_created": False,
+            "advertising_policy": False,
+        }
         assert not status1["ready_for_orders"]
 
         # Verify tenant 2 has some progress (mock adapter is not considered fully configured,
@@ -724,12 +738,13 @@ class TestTaskDetails:
                 name="Test",
                 subdomain="test",
                 virtual_host=f"{test_tenant_id}.adcp.test",
-                ad_server="google_ad_manager",  # Real ad server so currency task appears
                 created_at=now,
                 updated_at=now,
                 is_active=True,
             )
             db_session.add(tenant)
+            # Real ad server so currency task appears
+            add_connection(db_session, test_tenant_id, adapter_type="google_ad_manager")
 
             # Add 2 currencies
             for currency_code in ["USD", "EUR"]:
@@ -769,12 +784,12 @@ class TestTaskDetails:
                 name="Test",
                 subdomain="test_sso_opt",
                 virtual_host=f"{test_tenant_id}.adcp.test",
-                ad_server="mock",
                 created_at=now,
                 updated_at=now,
                 is_active=True,
             )
             db_session.add(tenant)
+            add_connection(db_session, test_tenant_id)
             db_session.commit()
 
         # In multi-tenant mode, SSO is optional
@@ -804,14 +819,13 @@ class TestTaskDetails:
                 name="Multi-tenant Publisher",
                 subdomain="test_mtp",
                 virtual_host=f"{test_tenant_id}.adcp.test",
-                ad_server="mock",
                 advertising_policy=AdvertisingPolicyFactory(enabled=False),  # Policy saved (#2698)
                 created_at=now,
                 updated_at=now,
                 is_active=True,
             )
             db_session.add(tenant)
-            db_session.flush()
+            connection = add_connection(db_session, test_tenant_id)
 
             # Add required items to complete critical tasks (SSO is NOT required in multi-tenant mode)
             currency = CurrencyLimit(
@@ -827,6 +841,7 @@ class TestTaskDetails:
 
             product = create_test_db_product(
                 tenant_id=test_tenant_id,
+                connection_id=connection.connection_id,
                 product_id="prod_1",
                 name="Test Product",
                 description="Test",

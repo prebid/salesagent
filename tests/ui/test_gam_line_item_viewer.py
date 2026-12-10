@@ -52,11 +52,10 @@ CREATIVE_PLACEHOLDERS = [{"size": {"width": 300, "height": 250}, "expectedCreati
 @pytest.fixture
 def tenant_with_a_stored_line_item(server_seeding, server_tenant):
     """A tenant of its own (``server_tenant``) with an admin and one stored line item and order; the tenant's id."""
-    from tests.factories import AdapterConfigFactory, GAMLineItemFactory, GAMOrderFactory, UserFactory
+    from tests.factories import GAMLineItemFactory, GAMOrderFactory, UserFactory
 
     with server_seeding():
         tenant = server_tenant("ui_line_item")
-        AdapterConfigFactory(tenant=tenant, adapter_type="mock")
         UserFactory(tenant=tenant, email=ADMIN_EMAIL, role="admin")
         GAMOrderFactory(tenant=tenant, order_id=ORDER_ID, name=ORDER_NAME, advertiser_name=ADVERTISER_NAME)
         GAMLineItemFactory(

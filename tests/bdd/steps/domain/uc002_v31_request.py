@@ -48,6 +48,8 @@ def _seed_prior_buy_under_key(ctx: dict, *, created_at: datetime) -> None:
         idempotency_key=key,
         status="active",
         created_at=created_at,
+        # The request's own product, which the env prices; a bare copy here would shadow it.
+        booked_products=False,
     )
     env._commit_factory_data()
 

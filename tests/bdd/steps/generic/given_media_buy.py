@@ -342,7 +342,7 @@ def given_tenant_review_only(ctx: dict) -> None:
     The sentence names one input, so it sets one: ``tenant.human_review_required``. The
     adapter is left as a real adapter with its own flag off -- ``manual_approval_required``
     false, and the operations a real adapter gates by default -- on the in-process mocks and
-    on the live server's AdapterConfig alike. Approval then follows the tenant column alone,
+    on the live server's AdServerConnection alike. Approval then follows the tenant column alone,
     so a seller that ignored it would complete the buy. The BR-RULE-080 approval outlines'
     tenant rows reach it too, which isolates the tenant arm of the create approval gate
     (``tenant.human_review_required OR adapter.manual_approval_required``, then
@@ -1315,9 +1315,9 @@ def _setup_ad_server_currencies(ctx: dict, currency: str, *, secondary: list[str
     """A tenant that accepts ``currency`` but whose ad-server network is USD-primary.
 
     ``currency`` goes into the tenant's CurrencyLimit table so the tenant gate passes and
-    the ad-server gate (``AdapterConfig.gam_network_currency`` plus
+    the ad-server gate (``AdServerConnection.gam_network_currency`` plus
     ``gam_secondary_currencies``) is the one graded. ``secondary`` lists the network's
-    enabled secondary currencies. Written through the AdapterConfig upsert the e2e server
+    enabled secondary currencies. Written through the AdServerConnection upsert the e2e server
     reads as well.
     """
     from tests.factories.core import set_adapter_type

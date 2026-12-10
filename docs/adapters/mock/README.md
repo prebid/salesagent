@@ -210,7 +210,7 @@ with a random reason from `rejection_reasons`.
 ## Failure injection from the database
 
 Containerized tests cannot patch an in-process mock, so BDD Given steps
-persist failure injection into the `adapter_config` table's `config_json`
+persist failure injection into the `ad_server_connections` table's `config_json`
 under a `test_behavior` key. The adapter factory passes it to the adapter it
 builds for each request, and the next matching operation raises a typed error:
 
@@ -263,9 +263,9 @@ containerized stack the e2e suites drive.
 
 Mock adapter configuration lives in three places.
 
-### Adapter configuration (per tenant)
+### Adapter configuration (per connection)
 
-The `adapter_config` table row with `adapter_type = 'mock'` carries:
+The `ad_server_connections` row with `adapter_type = 'mock'` carries:
 
 - `mock_manual_approval_required` — routes operations through manual approval.
   It is the whole of the mock adapter's connection configuration; the
@@ -321,14 +321,14 @@ validation, production, and anything adapter-specific — see
 
 ### The tenant does not use the mock adapter
 
-Check which adapter the tenant selects — `adapter_config.adapter_type` is the
-source of truth, with `tenants.ad_server` as fallback:
+A product books on the adapter of its connection, and the connection's `adapter_type` is the
+only store of it. Check the tenant's products' connections:
 
 ```bash
 docker compose exec postgres psql -U adcp_user -d adcp \
-  -c "SELECT t.tenant_id, t.ad_server, a.adapter_type
-      FROM tenants t LEFT JOIN adapter_config a USING (tenant_id)
-      WHERE t.tenant_id = 'your-tenant';"
+  -c "SELECT p.product_id, c.connection_id, c.adapter_type
+      FROM products p JOIN ad_server_connections c USING (tenant_id, connection_id)
+      WHERE p.tenant_id = 'your-tenant';"
 ```
 
 ### Targeting fails with a capability error

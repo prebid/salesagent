@@ -21,8 +21,10 @@ from src.core.database.models import Tenant as TenantModel
 from src.core.schemas import Product as ProductSchema
 from src.core.tools.products import get_product_catalog
 from tests.factories import PricingOptionFactory
+from tests.factories.core import tenant_connection
 from tests.factories.principal import plaintext_token_for
 from tests.factories.product import default_publisher_selections
+from tests.utils.database_helpers import add_connection
 
 
 @pytest.mark.requires_db
@@ -39,11 +41,11 @@ def test_get_product_catalog_loads_pricing_options(integration_db):
             subdomain=f"test-{unique_id}",  # Use hyphens, not underscores
             virtual_host=f"test-{unique_id}.example.com",  # Valid domain per AdCP pattern
             is_active=True,
-            ad_server="mock",
             created_at=now,
             updated_at=now,
         )
         session.add(tenant)
+        add_connection(session, tenant.tenant_id)
         session.commit()
 
         # Create test principal
@@ -63,6 +65,7 @@ def test_get_product_catalog_loads_pricing_options(integration_db):
         # Create a product with pricing options
         product = ProductModel(
             tenant_id=tenant.tenant_id,
+            connection_id=tenant_connection(tenant.tenant_id, session).connection_id,
             product_id="test-product-with-pricing",
             name="Test Product",
             description="Test description",
@@ -118,16 +121,17 @@ def test_product_query_with_eager_loading(integration_db):
             subdomain=f"test-{unique_id}",
             virtual_host=f"test-{unique_id}.example.com",
             is_active=True,
-            ad_server="mock",
             created_at=now,
             updated_at=now,
         )
         session.add(tenant)
+        add_connection(session, tenant.tenant_id)
         session.commit()
 
         # Create a product with pricing options
         product = ProductModel(
             tenant_id=tenant.tenant_id,
+            connection_id=tenant_connection(tenant.tenant_id, session).connection_id,
             product_id="test-eager-load",
             name="Test Eager Load",
             description="Test description",
@@ -195,16 +199,17 @@ def test_product_without_eager_loading_fails_validation(integration_db):
             subdomain=f"test-{unique_id}",
             virtual_host=f"test-{unique_id}.example.com",
             is_active=True,
-            ad_server="mock",
             created_at=now,
             updated_at=now,
         )
         session.add(tenant)
+        add_connection(session, tenant.tenant_id)
         session.commit()
 
         # Create a product with pricing options
         product = ProductModel(
             tenant_id=tenant.tenant_id,
+            connection_id=tenant_connection(tenant.tenant_id, session).connection_id,
             product_id="test-no-eager-load",
             name="Test No Eager Load",
             description="Test description",
@@ -340,11 +345,11 @@ def test_create_media_buy_loads_pricing_options(integration_db):
             subdomain=f"test-{unique_id}",
             virtual_host=f"test-{unique_id}.example.com",
             is_active=True,
-            ad_server="mock",
             created_at=now,
             updated_at=now,
         )
         session.add(tenant)
+        add_connection(session, tenant.tenant_id)
         session.commit()
 
         # Create test principal
@@ -361,6 +366,7 @@ def test_create_media_buy_loads_pricing_options(integration_db):
         # Create a product with pricing options
         product = ProductModel(
             tenant_id=tenant.tenant_id,
+            connection_id=tenant_connection(tenant.tenant_id, session).connection_id,
             product_id="test-cmb-pricing",
             name="Test CMB Product",
             description="Test description",

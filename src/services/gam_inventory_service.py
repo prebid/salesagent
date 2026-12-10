@@ -306,14 +306,15 @@ class GAMInventoryService:
         # Flush remaining
         self._flush_batch(to_insert, to_update)
 
-    def _update_adapter_config_targeting_keys(self, tenant_id: str):
-        """Update adapter_config.custom_targeting_keys from gam_inventory table.
+    def _update_connection_targeting_keys(self, tenant_id: str, connection_id: str):
+        """Store the synced connection's custom targeting key ids from the gam_inventory table.
 
         This ensures GAMTargetingManager.resolve_custom_targeting_key_id()
         can find the key name → GAM ID mapping needed for Media Buy approval.
 
         Args:
-            tenant_id: Tenant ID to update
+            tenant_id: Tenant the connection belongs to
+            connection_id: The synced GAM connection
         """
         try:
             # Build mapping from gam_inventory table
@@ -327,14 +328,12 @@ class GAMInventoryService:
             key_mapping = {row.name: row.inventory_id for row in results}
 
             if key_mapping:
-                # Update adapter_config via repository
-                from src.core.database.repositories.adapter_config import AdapterConfigRepository
+                from src.core.database.repositories.ad_server_connection import ConnectionRepository
 
-                adapter_repo = AdapterConfigRepository(self.db, tenant_id)
-                adapter_repo.update_custom_targeting_keys(key_mapping)
+                ConnectionRepository(self.db, tenant_id).update_custom_targeting_keys(connection_id, key_mapping)
                 self.db.commit()
                 logger.info(
-                    f"Updated adapter_config.custom_targeting_keys with {len(key_mapping)} keys for tenant {tenant_id}"
+                    f"Updated custom_targeting_keys with {len(key_mapping)} keys for connection {connection_id}"
                 )
             else:
                 logger.info(f"No custom targeting keys found in gam_inventory for tenant {tenant_id}")

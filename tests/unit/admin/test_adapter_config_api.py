@@ -8,7 +8,7 @@ pytestmark = pytest.mark.unit
 
 
 class TestAdapterConfigAPI:
-    """Tests for /api/adapter-config endpoint."""
+    """Tests for the schemas behind /api/tenant/<tenant_id>/connections/<connection_id>/adapter-config."""
 
     def test_get_adapter_schemas_mock(self):
         """Should return schemas for mock adapter."""

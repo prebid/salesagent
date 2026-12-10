@@ -16,11 +16,12 @@ from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant, User
 from src.core.database.repositories import TenantLookupRepository
 from src.core.database.repositories.principal import PrincipalRepository
+from src.core.helpers.adapter_helpers import tenant_connection
 from src.services.tenant_provisioning import (
     CurrencyLimitSetup,
     TenantSetup,
-    build_adapter_config,
     build_admin_user,
+    build_connection,
     build_currency_limits,
     build_tenant,
 )
@@ -174,7 +175,9 @@ def provision_tenant():
 
     # Get form data
     publisher_name = request.form.get("publisher_name", "").strip()
-    adapter_type = request.form.get("adapter", "mock").strip()
+    # The ad server the publisher chose; a request naming none creates the tenant with no
+    # connection, never one on the mock.
+    adapter_type = request.form.get("adapter", "").strip() or None
 
     # Validation
     wildcard_domain = _self_serve_wildcard_domain()
@@ -250,10 +253,10 @@ def provision_tenant():
         # The user-facing subdomain race is answered in tenant_management_api.
         db_session.add(new_tenant)  # structural-guard: uniqueness-index-verdict - generated ids, no user race
 
-        # Create adapter configuration
-        adapter_config = build_adapter_config(tenant_setup, now=now)
-
-        db_session.add(adapter_config)
+        # Create the tenant's ad-server connection, when the publisher chose an ad server
+        connection = build_connection(tenant_setup, now=now) if adapter_type else None
+        if connection is not None:
+            db_session.add(connection)
 
         # Create default currency limit (USD with $10,000 daily budget)
         currency_limit = build_currency_limits(tenant_id, tenant_setup.currency_limits)[0]
@@ -321,7 +324,14 @@ def provision_tenant():
         # credential is readable by anyone who holds the cookie. So there is no
         # flash, no session stash and no redirect: rendering here is what keeps the
         # credential in the response body alone.
-        return render_template("signup_complete.html", tenant=new_tenant, api_token=demo_token)
+        # The connection as stored, read back on this session: the one built above may have left
+        # the session with a savepoint's snapshot (resolve_or_write) and cannot reload after commit.
+        return render_template(
+            "signup_complete.html",
+            tenant=new_tenant,
+            connection=tenant_connection(tenant_id, session=db_session),
+            api_token=demo_token,
+        )
 
 
 @public_bp.route("/signup/complete")
@@ -339,5 +349,8 @@ def signup_complete():
         if not tenant:
             flash("Tenant not found", "error")
             return redirect(url_for("public.landing"))
+        # The connection the page offers to connect to GAM, or None while the tenant has
+        # chosen no ad server.
+        connection = tenant_connection(tenant_id, session=db_session)
 
-    return render_template("signup_complete.html", tenant=tenant)
+    return render_template("signup_complete.html", tenant=tenant, connection=connection)

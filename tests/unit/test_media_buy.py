@@ -24,7 +24,7 @@ import pytest
 from pydantic import ValidationError
 
 from src.adapters.base import AdapterCreateRequest, AdapterUpdateResult
-from src.core.database.models import CreativeAssignment
+from src.core.database.models import AdServerConnection, CreativeAssignment
 from src.core.database.repositories.product import OfferedProduct
 from src.core.errors.details import EntityRefDetails
 from src.core.exceptions import (
@@ -69,7 +69,7 @@ from tests.factories.media_buy import (
 )
 from tests.factories.principal import PrincipalFactory
 from tests.factories.product import PricingOptionFactory
-from tests.harness._mock_uow import delivery_mock_uow
+from tests.harness._mock_uow import delivery_mock_uow, serve_the_tenant_connection
 from tests.helpers.media_buy_row_stubs import stub_package_row
 from tests.helpers.unit_identity import fabricated_account_identity
 
@@ -526,6 +526,10 @@ class TestCreateMediaBuyValidation:
 
         mock_uow = MagicMock()
         mock_uow.list_offered.return_value = [OfferedProduct(product, [])]
+        # The product's connection, a mock ad server, as the tenant's stored one.
+        mock_uow.connections.get_many.return_value = [
+            AdServerConnection(connection_id="conn_1", tenant_id=identity.tenant_id, adapter_type="mock")
+        ]
         mock_uow.idempotency_attempts.find_by_key.return_value = None  # keyed create probe -> miss
         mock_uow.idempotency_attempts.count_inserts_since.return_value = (0, None)
         mock_uow.idempotency_attempts.count_active.return_value = (0, None)
@@ -1163,18 +1167,19 @@ class TestCreateMediaBuyAdapterInteraction:
         # DTO through one of its two constructors — nothing builds one by hand — and the
         # function takes the one ResolvedIdentity rather than a loose principal, so the
         # tenant and the principal cannot be handed over as a mismatched pair.
-        with patch("src.core.tools.media_buy_create.get_adapter", return_value=mock_adapter):
-            with pytest.raises(RuntimeError, match="GAM API timeout"):
-                _execute_adapter_media_buy_creation(
-                    request=AdapterCreateRequest.from_buyer_request(_make_request()),
-                    packages=[],
-                    start_time=datetime.now(UTC),
-                    end_time=datetime.now(UTC) + timedelta(days=7),
-                    package_pricing_info={},
-                    identity=_make_identity(),
-                    carriers={},
-                    named_packages=[],
-                )
+        # The adapter is the caller's, built from the buy's products' connection (get_adapter).
+        with pytest.raises(RuntimeError, match="GAM API timeout"):
+            _execute_adapter_media_buy_creation(
+                request=AdapterCreateRequest.from_buyer_request(_make_request()),
+                packages=[],
+                start_time=datetime.now(UTC),
+                end_time=datetime.now(UTC) + timedelta(days=7),
+                package_pricing_info={},
+                identity=_make_identity(),
+                adapter=mock_adapter,
+                carriers={},
+                named_packages=[],
+            )
 
     # test_dry_run_skips_adapter (UC-002-AD03 / UC-002-MAIN-19) is REMOVED. It drove
     # _create_media_buy_impl with an identity whose testing context said dry_run=True and
@@ -1423,7 +1428,7 @@ class TestUpdateMediaBuyMainFlow:
             patch("src.core.database.database_session.get_db_session") as mock_db_inner,
             patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
             patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
+            patch("src.core.tools.media_buy_update.get_adapter") as mock_adapter,
         ):
             ctx_mgr = MagicMock()
             ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
@@ -1504,7 +1509,7 @@ class TestUpdateMediaBuyPauseResume:
             patch("src.core.tools.media_buy_update.MediaBuyUoW") as mock_uow_cls,
             patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
             patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
+            patch("src.core.tools.media_buy_update.get_adapter") as mock_adapter,
         ):
             ctx_mgr = MagicMock()
             ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
@@ -1572,7 +1577,7 @@ class TestUpdateMediaBuyPauseResume:
             patch("src.core.tools.media_buy_update.MediaBuyUoW") as mock_uow_cls,
             patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
             patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
+            patch("src.core.tools.media_buy_update.get_adapter") as mock_adapter,
         ):
             ctx_mgr = MagicMock()
             ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
@@ -1639,7 +1644,7 @@ class TestUpdateMediaBuyPauseResume:
             patch("src.core.tools.media_buy_update.MediaBuyUoW") as mock_uow_cls,
             patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
             patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
+            patch("src.core.tools.media_buy_update.get_adapter") as mock_adapter,
         ):
             ctx_mgr = MagicMock()
             ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
@@ -1733,7 +1738,7 @@ class TestUpdateMediaBuyTiming:
             patch("src.core.tools.media_buy_update.MediaBuyUoW") as mock_uow_cls,
             patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
             patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
+            patch("src.core.tools.media_buy_update.get_adapter") as mock_adapter,
         ):
             ctx_mgr = MagicMock()
             ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
@@ -1807,7 +1812,7 @@ class TestUpdateMediaBuyTiming:
             patch("src.core.database.database_session.get_db_session") as mock_db_inner,
             patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
             patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
+            patch("src.core.tools.media_buy_update.get_adapter") as mock_adapter,
         ):
             ctx_mgr = MagicMock()
             ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
@@ -1898,7 +1903,7 @@ class TestUpdateMediaBuyCreativeIds:
             patch("src.core.database.database_session.get_db_session") as mock_db_inner,
             patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
             patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
+            patch("src.core.tools.media_buy_update.get_adapter") as mock_adapter,
         ):
             ctx_mgr = MagicMock()
             ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
@@ -1981,7 +1986,7 @@ class TestUpdateMediaBuyCreativeIds:
             patch("src.core.database.database_session.get_db_session") as mock_db_inner,
             patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
             patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
+            patch("src.core.tools.media_buy_update.get_adapter") as mock_adapter,
         ):
             ctx_mgr = MagicMock()
             ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
@@ -2064,7 +2069,7 @@ class TestUpdateMediaBuyCreativeIds:
             patch("src.core.database.database_session.get_db_session") as mock_db_inner,
             patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
             patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
+            patch("src.core.tools.media_buy_update.get_adapter") as mock_adapter,
         ):
             ctx_mgr = MagicMock()
             ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
@@ -2162,7 +2167,7 @@ class TestUpdateMediaBuyCreativeIds:
             patch("src.core.database.database_session.get_db_session") as mock_db_inner,
             patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
             patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
+            patch("src.core.tools.media_buy_update.get_adapter") as mock_adapter,
         ):
             ctx_mgr = MagicMock()
             ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
@@ -2404,7 +2409,7 @@ class TestUpdateMediaBuyManualApproval:
             patch("src.core.tools.media_buy_update.MediaBuyUoW") as mock_uow_cls,
             patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
             patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
+            patch("src.core.tools.media_buy_update.get_adapter") as mock_adapter,
         ):
             ctx_mgr = MagicMock()
             ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
@@ -2476,7 +2481,7 @@ class TestUpdateMediaBuyManualApproval:
             patch("src.core.tools.media_buy_update.MediaBuyUoW") as mock_uow_cls,
             patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
             patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
+            patch("src.core.tools.media_buy_update.get_adapter") as mock_adapter,
         ):
             ctx_mgr = MagicMock()
             ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
@@ -2606,7 +2611,7 @@ class TestUpdateMediaBuyAdapterFailure:
             patch("src.core.tools.media_buy_update.MediaBuyUoW") as mock_uow_cls,
             patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
             patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
+            patch("src.core.tools.media_buy_update.get_adapter") as mock_adapter,
         ):
             ctx_mgr = MagicMock()
             ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
@@ -2692,7 +2697,7 @@ class TestUpdateMediaBuyAdapterFailure:
             patch("src.core.database.database_session.get_db_session") as mock_db_inner,
             patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
             patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
+            patch("src.core.tools.media_buy_update.get_adapter") as mock_adapter,
         ):
             ctx_mgr = MagicMock()
             ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
@@ -2789,7 +2794,7 @@ class TestDeliveryImplSingleBuy:
 
         _PATCH = "src.core.tools.media_buy_delivery"
         with (
-            patch(f"{_PATCH}.get_adapter", return_value=adapter_mock),
+            patch("src.core.helpers.adapter_helpers.get_adapter", return_value=adapter_mock),
             patch(f"{_PATCH}._get_target_media_buys", return_value=[("mb_1", buy)]),
             patch(f"{_PATCH}.MediaBuyUoW") as mock_uow_cls,
             # ``get_max_sequence_number() -> int``: a mocked UoW hands the repository a
@@ -2841,7 +2846,7 @@ class TestDeliveryImplSingleBuy:
 
         _PATCH = "src.core.tools.media_buy_delivery"
         with (
-            patch(f"{_PATCH}.get_adapter", return_value=adapter_mock),
+            patch("src.core.helpers.adapter_helpers.get_adapter", return_value=adapter_mock),
             patch(f"{_PATCH}._get_target_media_buys", return_value=[("mb_1", buy)]),
             patch(f"{_PATCH}.MediaBuyUoW") as mock_uow_cls,
             # ``get_max_sequence_number() -> int``: a mocked UoW hands the repository a
@@ -2901,7 +2906,7 @@ class TestDeliveryImplSingleBuy:
 
         _PATCH = "src.core.tools.media_buy_delivery"
         with (
-            patch(f"{_PATCH}.get_adapter", return_value=adapter_mock),
+            patch("src.core.helpers.adapter_helpers.get_adapter", return_value=adapter_mock),
             patch(
                 f"{_PATCH}._get_target_media_buys",
                 return_value=[("mb_1", buy1), ("mb_2", buy2)],
@@ -2969,7 +2974,7 @@ class TestDeliveryImplSingleBuy:
 
         _PATCH = "src.core.tools.media_buy_delivery"
         with (
-            patch(f"{_PATCH}.get_adapter", return_value=adapter_mock),
+            patch("src.core.helpers.adapter_helpers.get_adapter", return_value=adapter_mock),
             patch(
                 f"{_PATCH}._get_target_media_buys",
                 return_value=[("mb_1", buy1), ("mb_2", buy2)],
@@ -3015,7 +3020,7 @@ class TestDeliveryImplStatusFilter:
 
         _PATCH = "src.core.tools.media_buy_delivery"
         with (
-            patch(f"{_PATCH}.get_adapter", return_value=adapter_mock),
+            patch("src.core.helpers.adapter_helpers.get_adapter", return_value=adapter_mock),
             patch(f"{_PATCH}._get_target_media_buys", return_value=[]) as mock_get_buys,
             patch(f"{_PATCH}.MediaBuyUoW") as mock_uow_cls,
             # ``get_max_sequence_number() -> int``: a mocked UoW hands the repository a
@@ -3029,6 +3034,7 @@ class TestDeliveryImplStatusFilter:
             mock_uow_inst.__enter__ = MagicMock(return_value=mock_uow_inst)
             mock_uow_inst.__exit__ = MagicMock(return_value=False)
             mock_uow_inst.media_buys = MagicMock()
+            serve_the_tenant_connection(mock_uow_inst, mock_uow_inst.media_buys)
             mock_uow_cls.return_value = mock_uow_inst
             mock_delivery_repo_cls.return_value.get_max_sequence_number.return_value = 0
 
@@ -3060,7 +3066,7 @@ class TestDeliveryImplStatusFilter:
 
         _PATCH = "src.core.tools.media_buy_delivery"
         with (
-            patch(f"{_PATCH}.get_adapter", return_value=adapter_mock),
+            patch("src.core.helpers.adapter_helpers.get_adapter", return_value=adapter_mock),
             # No buys match the status filter — returns empty, not error
             patch(f"{_PATCH}._get_target_media_buys", return_value=[]),
             patch(f"{_PATCH}.MediaBuyUoW") as mock_uow_cls,
@@ -3075,6 +3081,7 @@ class TestDeliveryImplStatusFilter:
             mock_uow_inst.__enter__ = MagicMock(return_value=mock_uow_inst)
             mock_uow_inst.__exit__ = MagicMock(return_value=False)
             mock_uow_inst.media_buys = MagicMock()
+            serve_the_tenant_connection(mock_uow_inst, mock_uow_inst.media_buys)
             mock_uow_cls.return_value = mock_uow_inst
             mock_delivery_repo_cls.return_value.get_max_sequence_number.return_value = 0
 
@@ -3106,7 +3113,7 @@ class TestDeliveryImplDateRange:
 
         _PATCH = "src.core.tools.media_buy_delivery"
         with (
-            patch(f"{_PATCH}.get_adapter", return_value=adapter_mock),
+            patch("src.core.helpers.adapter_helpers.get_adapter", return_value=adapter_mock),
             patch(f"{_PATCH}._get_target_media_buys", return_value=[]),
             patch(f"{_PATCH}.MediaBuyUoW") as mock_uow_cls,
             # ``get_max_sequence_number() -> int``: a mocked UoW hands the repository a
@@ -3120,6 +3127,7 @@ class TestDeliveryImplDateRange:
             mock_uow_inst.__enter__ = MagicMock(return_value=mock_uow_inst)
             mock_uow_inst.__exit__ = MagicMock(return_value=False)
             mock_uow_inst.media_buys = MagicMock()
+            serve_the_tenant_connection(mock_uow_inst, mock_uow_inst.media_buys)
             mock_uow_cls.return_value = mock_uow_inst
             mock_delivery_repo_cls.return_value.get_max_sequence_number.return_value = 0
 
@@ -3153,7 +3161,7 @@ class TestDeliveryImplDateRange:
 
         _PATCH = "src.core.tools.media_buy_delivery"
         with (
-            patch(f"{_PATCH}.get_adapter", return_value=adapter_mock),
+            patch("src.core.helpers.adapter_helpers.get_adapter", return_value=adapter_mock),
             patch(f"{_PATCH}._get_target_media_buys", return_value=[]),
             patch(f"{_PATCH}.MediaBuyUoW") as mock_uow_cls,
             # ``get_max_sequence_number() -> int``: a mocked UoW hands the repository a
@@ -3167,6 +3175,7 @@ class TestDeliveryImplDateRange:
             mock_uow_inst.__enter__ = MagicMock(return_value=mock_uow_inst)
             mock_uow_inst.__exit__ = MagicMock(return_value=False)
             mock_uow_inst.media_buys = MagicMock()
+            serve_the_tenant_connection(mock_uow_inst, mock_uow_inst.media_buys)
             mock_uow_cls.return_value = mock_uow_inst
             mock_delivery_repo_cls.return_value.get_max_sequence_number.return_value = 0
 
@@ -3192,7 +3201,7 @@ class TestDeliveryImplDateRange:
         identity = _make_identity()
 
         with (
-            patch("src.core.tools.media_buy_delivery.get_adapter") as mock_adapter,
+            patch("src.core.helpers.adapter_helpers.get_adapter") as mock_adapter,
         ):
             mock_adapter.return_value = MagicMock()
 
@@ -3232,7 +3241,7 @@ class TestDeliveryImplErrors:
 
         _PATCH = "src.core.tools.media_buy_delivery"
         with (
-            patch(f"{_PATCH}.get_adapter", return_value=adapter_mock),
+            patch("src.core.helpers.adapter_helpers.get_adapter", return_value=adapter_mock),
             patch(f"{_PATCH}._get_target_media_buys", return_value=[("mb_1", buy)]),
             patch(f"{_PATCH}.MediaBuyUoW") as mock_uow_cls,
             # ``get_max_sequence_number() -> int``: a mocked UoW hands the repository a
@@ -3246,6 +3255,7 @@ class TestDeliveryImplErrors:
             mock_uow_inst.__enter__ = MagicMock(return_value=mock_uow_inst)
             mock_uow_inst.__exit__ = MagicMock(return_value=False)
             mock_uow_inst.media_buys = MagicMock()
+            serve_the_tenant_connection(mock_uow_inst, mock_uow_inst.media_buys)
             mock_uow_cls.return_value = mock_uow_inst
             mock_delivery_repo_cls.return_value.get_max_sequence_number.return_value = 0
 
@@ -3272,7 +3282,7 @@ class TestDeliveryImplErrors:
 
         _PATCH = "src.core.tools.media_buy_delivery"
         with (
-            patch(f"{_PATCH}.get_adapter", return_value=adapter_mock),
+            patch("src.core.helpers.adapter_helpers.get_adapter", return_value=adapter_mock),
             patch(f"{_PATCH}._get_target_media_buys", return_value=[]),
             patch(f"{_PATCH}.MediaBuyUoW") as mock_uow_cls,
             # ``get_max_sequence_number() -> int``: a mocked UoW hands the repository a
@@ -3286,6 +3296,7 @@ class TestDeliveryImplErrors:
             mock_uow_inst.__enter__ = MagicMock(return_value=mock_uow_inst)
             mock_uow_inst.__exit__ = MagicMock(return_value=False)
             mock_uow_inst.media_buys = MagicMock()
+            serve_the_tenant_connection(mock_uow_inst, mock_uow_inst.media_buys)
             mock_uow_cls.return_value = mock_uow_inst
             mock_delivery_repo_cls.return_value.get_max_sequence_number.return_value = 0
 

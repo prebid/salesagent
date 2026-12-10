@@ -39,6 +39,7 @@ from src.core.schemas import (
 from src.core.schemas.account import Account
 from tests.factories import stamp_format_identity
 from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID, seed_default_account
+from tests.factories.core import tenant_connection
 from tests.factories.principal import PrincipalFactory, plaintext_token_for
 from tests.helpers.media_buy_approval import run_approval
 from tests.integration.media_buy_helpers import (
@@ -217,6 +218,7 @@ class TestCreateMediaBuyCurrencyValidation:
         with get_db_session() as session:
             eur_product = Product(
                 tenant_id=mb_tenant["tenant_id"],
+                connection_id=tenant_connection(mb_tenant["tenant_id"], session).connection_id,
                 product_id="eur_display",
                 name="EUR Display Ads",
                 description="Display ads priced in EUR",
@@ -902,7 +904,7 @@ class TestUpdateMediaBuyAdapterError:
             # MediaBuyUoW auto-commits on clean exit
 
         # Mock adapter to simulate network failure
-        with patch("src.core.tools.media_buy_update.build_adapter") as mock_get_adapter:
+        with patch("src.core.tools.media_buy_update.get_adapter") as mock_get_adapter:
             mock_adapter = MagicMock()
             mock_adapter.update_media_buy.side_effect = ConnectionError("Simulated network failure")
             mock_adapter.manual_approval_required = False

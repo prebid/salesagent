@@ -57,9 +57,9 @@ Each table has the following columns:
 | Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/adapters/mock/config/<tenant_id>/<product_id>` | GET, POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `adapters.mock_config` |
-| `/api/tenant/<tenant_id>/adapter-config` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.ADMIN)` | `update_adapter_config` | `adapters.save_adapter_config` |
 | `/api/tenant/<tenant_id>/adapters/broadstreet/test-connection` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `adapters.test_broadstreet_connection` |
-| `/api/tenant/<tenant_id>/adapters/broadstreet/zones` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `adapters.list_broadstreet_zones` |
+| `/api/tenant/<tenant_id>/connections/<connection_id>/adapter-config` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.ADMIN)` | `update_adapter_config` | `adapters.save_adapter_config` |
+| `/api/tenant/<tenant_id>/connections/<connection_id>/adapters/broadstreet/zones` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `adapters.list_broadstreet_zones` |
 
 ## `src/admin/blueprints/api.py`
 
@@ -76,7 +76,7 @@ Each table has the following columns:
 
 | Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
-| `/auth/gam/authorize/<tenant_id>` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.ADMIN)` | - | `auth.gam_authorize` |
+| `/auth/gam/authorize/<tenant_id>/<connection_id>` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.ADMIN)` | - | `auth.gam_authorize` |
 | `/auth/gam/callback` | GET | none | - | `auth.gam_callback` |
 | `/auth/google` | GET | none | - | `auth.google_auth` |
 | `/auth/google/callback` | GET | none | - | `auth.google_callback` |
@@ -144,44 +144,44 @@ Each table has the following columns:
 
 | Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
-| `/tenant/<tenant_id>/gam/api/custom-targeting-keys` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `gam.get_gam_custom_targeting_keys` |
+| `/tenant/<tenant_id>/connections/<connection_id>/gam/api/custom-targeting-keys` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `gam.get_gam_custom_targeting_keys` |
+| `/tenant/<tenant_id>/connections/<connection_id>/gam/configure` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.ADMIN)` | `configure_gam` | `gam.configure_gam` |
+| `/tenant/<tenant_id>/connections/<connection_id>/gam/create-service-account` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.ADMIN)` | `create_gam_service_account` | `gam.create_service_account` |
+| `/tenant/<tenant_id>/connections/<connection_id>/gam/detect-network` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `detect_gam_network` | `gam.detect_gam_network` |
+| `/tenant/<tenant_id>/connections/<connection_id>/gam/get-service-account-email` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `gam.get_service_account_email` |
+| `/tenant/<tenant_id>/connections/<connection_id>/gam/test-connection` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `test_gam_connection` | `gam.test_gam_connection` |
 | `/tenant/<tenant_id>/gam/api/line-item/<line_item_id>` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `gam.get_gam_line_item_api` |
-| `/tenant/<tenant_id>/gam/configure` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.ADMIN)` | `configure_gam` | `gam.configure_gam` |
-| `/tenant/<tenant_id>/gam/create-service-account` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.ADMIN)` | `create_gam_service_account` | `gam.create_service_account` |
-| `/tenant/<tenant_id>/gam/detect-network` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `detect_gam_network` | `gam.detect_gam_network` |
-| `/tenant/<tenant_id>/gam/get-service-account-email` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `gam.get_service_account_email` |
 | `/tenant/<tenant_id>/gam/line-item/<line_item_id>` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `gam.view_gam_line_item` |
 | `/tenant/<tenant_id>/gam/reset-stuck-sync` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `reset_stuck_gam_sync` | `gam.reset_stuck_sync` |
 | `/tenant/<tenant_id>/gam/sync-status/<sync_id>` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `gam.get_sync_status` |
 | `/tenant/<tenant_id>/gam/sync-status/latest` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `gam.get_latest_sync_status` |
-| `/tenant/<tenant_id>/gam/test-connection` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `test_gam_connection` | `gam.test_gam_connection` |
 
 ## `src/admin/blueprints/gam_reporting_api.py`
 
 | Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
-| `/api/tenant/<tenant_id>/gam/reporting` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `gam_reporting_api.get_gam_reporting` |
-| `/api/tenant/<tenant_id>/gam/reporting/ad-units` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `gam_reporting_api.get_ad_unit_breakdown` |
-| `/api/tenant/<tenant_id>/gam/reporting/advertiser/<advertiser_id>/summary` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `gam_reporting_api.get_advertiser_summary` |
-| `/api/tenant/<tenant_id>/gam/reporting/countries` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `gam_reporting_api.get_country_breakdown` |
-| `/api/tenant/<tenant_id>/principals/<principal_id>/gam/reporting` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `gam_reporting_api.get_principal_reporting` |
-| `/api/tenant/<tenant_id>/principals/<principal_id>/gam/reporting/summary` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `gam_reporting_api.get_principal_summary` |
+| `/api/tenant/<tenant_id>/connections/<connection_id>/gam/reporting` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `gam_reporting_api.get_gam_reporting` |
+| `/api/tenant/<tenant_id>/connections/<connection_id>/gam/reporting/ad-units` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `gam_reporting_api.get_ad_unit_breakdown` |
+| `/api/tenant/<tenant_id>/connections/<connection_id>/gam/reporting/advertiser/<advertiser_id>/summary` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `gam_reporting_api.get_advertiser_summary` |
+| `/api/tenant/<tenant_id>/connections/<connection_id>/gam/reporting/countries` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `gam_reporting_api.get_country_breakdown` |
+| `/api/tenant/<tenant_id>/connections/<connection_id>/principals/<principal_id>/gam/reporting` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `gam_reporting_api.get_principal_reporting` |
+| `/api/tenant/<tenant_id>/connections/<connection_id>/principals/<principal_id>/gam/reporting/summary` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `gam_reporting_api.get_principal_summary` |
 
 ## `src/admin/blueprints/inventory.py`
 
 | Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
+| `/api/tenant/<tenant_id>/connections/<connection_id>/inventory/sync` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `sync_inventory` | `inventory.sync_inventory` |
+| `/api/tenant/<tenant_id>/connections/<connection_id>/sync/orders` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `sync_orders` | `inventory.sync_orders` |
+| `/api/tenant/<tenant_id>/connections/<connection_id>/targeting/values/<key_id>` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `inventory.get_targeting_values` |
 | `/api/tenant/<tenant_id>/inventory-list` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `inventory.get_inventory_list` |
 | `/api/tenant/<tenant_id>/inventory-stats` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `inventory.get_inventory_stats` |
 | `/api/tenant/<tenant_id>/inventory/sizes` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `inventory.get_inventory_sizes` |
-| `/api/tenant/<tenant_id>/inventory/sync` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `sync_inventory` | `inventory.sync_inventory` |
 | `/api/tenant/<tenant_id>/inventory/tree` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `inventory.get_inventory_tree` |
 | `/api/tenant/<tenant_id>/orders` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `inventory.get_orders` |
 | `/api/tenant/<tenant_id>/orders/<order_id>` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `inventory.get_order_details` |
 | `/api/tenant/<tenant_id>/sync-status` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `inventory.get_sync_status` |
-| `/api/tenant/<tenant_id>/sync/orders` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `sync_orders` | `inventory.sync_orders` |
 | `/api/tenant/<tenant_id>/targeting/all` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `inventory.get_targeting_data` |
-| `/api/tenant/<tenant_id>/targeting/values/<key_id>` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `inventory.get_targeting_values` |
 | `/tenant/<tenant_id>/analyze-ad-server` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `inventory.analyze_ad_server_inventory` |
 | `/tenant/<tenant_id>/check-inventory-sync` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `inventory.check_inventory_sync` |
 | `/tenant/<tenant_id>/inventory` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `inventory.inventory_browser` |
@@ -235,9 +235,9 @@ Each table has the following columns:
 
 | Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
-| `/tenant/<tenant_id>/api/gam/get-advertisers` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `get_gam_advertisers` | `principals.get_gam_advertisers` |
 | `/tenant/<tenant_id>/api/principal/<principal_id>/config` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `principals.get_principal_config` |
 | `/tenant/<tenant_id>/api/principal/<principal_id>/testing-config` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `save_testing_config` | `principals.save_testing_config` |
+| `/tenant/<tenant_id>/connections/<connection_id>/api/gam/get-advertisers` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `get_gam_advertisers` | `principals.get_gam_advertisers` |
 | `/tenant/<tenant_id>/principal/<principal_id>` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `principals.get_principal` |
 | `/tenant/<tenant_id>/principal/<principal_id>/rotate-token` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.ADMIN)` | `rotate_principal_token` | `principals.rotate_token` |
 | `/tenant/<tenant_id>/principal/<principal_id>/update_mappings` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `update_mappings` | `principals.update_mappings` |
@@ -300,7 +300,6 @@ Each table has the following columns:
 | `/settings` | GET | `src.admin.utils.helpers.require_auth(admin_only=True)` | - | `tenant_management_settings.tenant_management_settings` |
 | `/settings/update` | POST | `src.admin.utils.helpers.require_auth(admin_only=True)` | - | `tenant_management_settings.update_admin_settings` |
 | `/tenant/<tenant_id>/settings/access/test` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `test_domain_access` | `settings.test_domain_access` |
-| `/tenant/<tenant_id>/settings/adapter` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.ADMIN)` | `update_adapter` | `settings.update_adapter` |
 | `/tenant/<tenant_id>/settings/ai` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.ADMIN)` | `update_ai` | `settings.update_ai` |
 | `/tenant/<tenant_id>/settings/ai/models` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `settings.get_ai_models` |
 | `/tenant/<tenant_id>/settings/ai/test` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `settings.test_ai_connection` |
@@ -309,6 +308,8 @@ Each table has the following columns:
 | `/tenant/<tenant_id>/settings/approximated-token` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `settings.get_approximated_token` |
 | `/tenant/<tenant_id>/settings/approximated-unregister-domain` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.ADMIN)` | `unregister_approximated_domain` | `settings.unregister_approximated_domain` |
 | `/tenant/<tenant_id>/settings/business-rules` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `update_business_rules` | `settings.update_business_rules` |
+| `/tenant/<tenant_id>/settings/connections` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.ADMIN)` | `create_connection` | `settings.create_connection` |
+| `/tenant/<tenant_id>/settings/connections/<connection_id>/adapter` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.ADMIN)` | `update_adapter` | `settings.update_adapter` |
 | `/tenant/<tenant_id>/settings/domains/add` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.ADMIN)` | `add_authorized_domain` | `settings.add_authorized_domain` |
 | `/tenant/<tenant_id>/settings/domains/remove` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.ADMIN)` | `remove_authorized_domain` | `settings.remove_authorized_domain` |
 | `/tenant/<tenant_id>/settings/emails/add` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.ADMIN)` | `add_authorized_email` | `settings.add_authorized_email` |
@@ -380,12 +381,12 @@ Each table has the following columns:
 | `/api/sync/history/<tenant_id>` | GET | `src.admin.auth_helpers.require_api_key_auth(setting='sync_api_key', config_key='api_key', header='X-API-Key')` | - | `sync_api.get_sync_history` |
 | `/api/sync/stats` | GET | `src.admin.auth_helpers.require_api_key_auth(setting='sync_api_key', config_key='api_key', header='X-API-Key')` | - | `sync_api.get_sync_stats` |
 | `/api/sync/status/<sync_id>` | GET | `src.admin.auth_helpers.require_api_key_auth(setting='sync_api_key', config_key='api_key', header='X-API-Key')` | - | `sync_api.get_sync_status` |
+| `/api/sync/tenant/<tenant_id>/connections/<connection_id>/orders/sync` | POST | `src.admin.auth_helpers.require_api_key_auth(setting='sync_api_key', config_key='api_key', header='X-API-Key')` | - | `sync_api.sync_tenant_orders` |
 | `/api/sync/tenant/<tenant_id>/line-items` | GET | `src.admin.auth_helpers.require_api_key_auth(setting='sync_api_key', config_key='api_key', header='X-API-Key')` | - | `sync_api.get_tenant_line_items` |
 | `/api/sync/tenant/<tenant_id>/orders` | GET | `src.admin.auth_helpers.require_api_key_auth(setting='sync_api_key', config_key='api_key', header='X-API-Key')` | - | `sync_api.get_tenant_orders` |
 | `/api/sync/tenant/<tenant_id>/orders/<order_id>` | GET | `src.admin.auth_helpers.require_api_key_auth(setting='sync_api_key', config_key='api_key', header='X-API-Key')` | - | `sync_api.get_order_details` |
-| `/api/sync/tenant/<tenant_id>/orders/sync` | POST | `src.admin.auth_helpers.require_api_key_auth(setting='sync_api_key', config_key='api_key', header='X-API-Key')` | - | `sync_api.sync_tenant_orders` |
 | `/api/sync/tenants` | GET | `src.admin.auth_helpers.require_api_key_auth(setting='sync_api_key', config_key='api_key', header='X-API-Key')` | - | `sync_api.list_tenants` |
-| `/api/sync/trigger/<tenant_id>` | POST | `src.admin.auth_helpers.require_api_key_auth(setting='sync_api_key', config_key='api_key', header='X-API-Key')` | - | `sync_api.trigger_sync` |
+| `/api/sync/trigger/<tenant_id>/<connection_id>` | POST | `src.admin.auth_helpers.require_api_key_auth(setting='sync_api_key', config_key='api_key', header='X-API-Key')` | - | `sync_api.trigger_sync` |
 
 ## `src/admin/tenant_management_api.py`
 

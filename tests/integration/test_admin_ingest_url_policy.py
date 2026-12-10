@@ -354,7 +354,7 @@ def test_create_tenant_refuses_blocked_webhook_url(field, label, management_api_
             # one is refused for that instead — with a 400 and no echo, which is what
             # the sibling test below asserts, so it would have passed vacuously.
             "virtual_host": "refusedtenant.adcp.test",
-            "ad_server": "mock",
+            "connection": {"adapter_type": "mock"},
             field: METADATA_URL,
         },
     )
@@ -386,7 +386,7 @@ def test_create_tenant_refusal_does_not_echo_the_reason(management_api_client, m
             # one is refused for that instead — with a 400 and no echo, which is what
             # the sibling test below asserts, so it would have passed vacuously.
             "virtual_host": "refusedtenant.adcp.test",
-            "ad_server": "mock",
+            "connection": {"adapter_type": "mock"},
             "slack_webhook_url": METADATA_URL,
         },
     )

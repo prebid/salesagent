@@ -2,7 +2,8 @@
 
 Factories: TenantFactory, CurrencyLimitFactory, PropertyTagFactory
 Base: ParentRowsFactory, whose ParentRow declarations build a parent only when no key names it
-Helpers: set_adapter_test_behavior (persist adapter test-behavior to AdapterConfig),
+Helpers: tenant_connection / configure_connection (read and write a tenant's one AdServerConnection),
+set_adapter_type / set_adapter_test_behavior (the same, for a BDD env),
 get_or_create (idempotent factory seeding for shared-DB e2e_rest scenarios),
 seed_property_tag_selection (the property-tag rows the admin product form requires)
 """
@@ -18,7 +19,7 @@ import factory
 from factory import LazyAttribute, RelatedFactory, Sequence, SubFactory
 
 from src.core.database.models import (
-    AdapterConfig,
+    AdServerConnection,
     CreativeAgent,
     CurrencyLimit,
     GAMInventory,
@@ -109,7 +110,8 @@ class ParentRow(factory.Maybe):
     one beside the parent. :class:`ParentRowsFactory` fills the keys, and each derived column the
     caller left unset, from a parent the factory built or the caller passed.
 
-    *within* names the sibling parent whose tenant a row built here goes in.
+    *within* names the sibling parent whose tenant a row built here goes in. *overrides* go to
+    the parent factory when it builds one.
     """
 
     def __init__(
@@ -119,6 +121,7 @@ class ParentRow(factory.Maybe):
         *,
         within: str | None = None,
         derived: Mapping[str, Callable[[Any], Any]] | None = None,
+        **overrides: Any,
     ) -> None:
         routing = (
             {} if within is None else {"tenant": LazyAttribute(lambda o: _tenant_of(getattr(o.factory_parent, within)))}
@@ -126,7 +129,7 @@ class ParentRow(factory.Maybe):
         super().__init__(
             LazyAttribute(lambda o: self.named(lambda key: getattr(o, key, None))),
             yes_declaration=None,
-            no_declaration=SubFactory(parent, **routing),
+            no_declaration=SubFactory(parent, **routing, **overrides),
         )
         self.keys = keys
         self.within = within
@@ -251,7 +254,6 @@ class TenantFactory(factory.alchemy.SQLAlchemyModelFactory):
     virtual_host = Sequence(lambda n: f"vhost-{n:04d}.example.com")
     is_active = True
     billing_plan = "standard"
-    ad_server = "mock"
     # Auto-approval by default: the Tenant model's column default is True
     # (production-safe), but factory tenants back tests whose success paths
     # assume a synchronous create_media_buy. The live e2e server reads this ROW
@@ -281,7 +283,7 @@ class TenantFactory(factory.alchemy.SQLAlchemyModelFactory):
         Pass **overrides for domain fields (approval_mode, gemini_api_key, etc).
         """
         # Overrides win over the defaults rather than colliding with them. Spelling the
-        # defaults as keyword arguments meant passing name= or ad_server=
+        # defaults as keyword arguments meant passing name= or virtual_host=
         # raised "got multiple values for keyword argument", so a caller holding a whole
         # tenant dict could not hand it over — which is what made ``tenant={...}`` a dead
         # end at every call site.
@@ -293,7 +295,6 @@ class TenantFactory(factory.alchemy.SQLAlchemyModelFactory):
                 # from the tenant_id here so two contexts built in one test differ, the way
                 # the ORM factory's Sequence does.
                 "virtual_host": tenant_virtual_host(tenant_id),
-                "ad_server": "mock",
                 "advertising_policy": AdvertisingPolicyFactory(enabled=False),
                 **overrides,
             }
@@ -302,6 +303,15 @@ class TenantFactory(factory.alchemy.SQLAlchemyModelFactory):
     # Auto-create required CurrencyLimit (USD) for budget validation
     currency_usd = RelatedFactory(
         "tests.factories.core.CurrencyLimitFactory",
+        factory_related_name="tenant",
+    )
+    #: The tenant's ad-server connection, which every product names (RFC #2529 §3). Test data
+    #: chooses the mock ad server unless it says otherwise: another adapter is
+    #: ``TenantFactory(connection__adapter_type="google_ad_manager", connection__...=...)``,
+    #: and ``TenantFactory(connection=None)`` is a tenant that has chosen no ad server and has
+    #: no connection. A tenant that already exists is reconfigured with :func:`configure_connection`.
+    connection = RelatedFactory(
+        "tests.factories.core.AdServerConnectionFactory",
         factory_related_name="tenant",
     )
 
@@ -339,14 +349,21 @@ class CurrencyLimitFactory(factory.alchemy.SQLAlchemyModelFactory):
     min_package_budget = Decimal("100.00")
 
 
-class AdapterConfigFactory(factory.alchemy.SQLAlchemyModelFactory):
+class AdServerConnectionFactory(ParentRowsFactory):
+    """A tenant's ad-server connection; ``connection_id`` is the model's generated default.
+
+    ``TenantFactory`` builds one for every tenant (its ``connection``), so call this for a
+    tenant built without it (``TenantFactory(connection=None)``) or by hand. A tenant has one
+    connection until #2892.
+    """
+
     class Meta:
-        model = AdapterConfig
+        model = AdServerConnection
         sqlalchemy_session = None
         sqlalchemy_session_persistence = "commit"
 
-    tenant = SubFactory(TenantFactory)
-    tenant_id = LazyAttribute(lambda o: o.tenant.tenant_id)
+    #: A tenant built here gets no default connection: this row is its connection.
+    tenant = ParentRow(("tenant_id",), TenantFactory, connection=None)
     adapter_type = "mock"
 
 
@@ -511,55 +528,65 @@ class SignalsAgentFactory(factory.alchemy.SQLAlchemyModelFactory):
     timeout = 30
 
 
-def set_adapter_type(env: Any, tenant_id: str, adapter_type: str) -> AdapterConfig:
-    """Point a tenant's ``AdapterConfig`` at *adapter_type* (BDD/E2E support).
+def tenant_connection(tenant_id: str, session: Any = None) -> AdServerConnection:
+    """The one ad-server connection of *tenant_id*, read on *session* or the factories' session.
 
-    ``resolve_tenant_adapter_type`` reads this column as the authoritative adapter
-    for a tenant, so writing a name outside ``ADAPTER_REGISTRY`` reproduces an
-    ordinary operator misconfiguration: ``get_adapter_class`` refuses it with
-    ``AdCPConfigurationError``. That is a real production state, which is why the
-    capability-degradation scenarios use it instead of a fault-injection flag.
-
-    Factory-based upsert -- no raw model construction in step bodies.
+    A tenant has at most one connection until #2892; a factory tenant gets it from
+    ``TenantFactory.connection``.
     """
-    session = env.get_session()
-    row = session.get(AdapterConfig, tenant_id)
-    if row is None:
-        row = AdapterConfigFactory(tenant=session.get(Tenant, tenant_id), adapter_type=adapter_type)
-    else:
-        row.adapter_type = adapter_type
-    env._commit_factory_data()
+    from sqlalchemy import select
+
+    session = session if session is not None else AdServerConnectionFactory._meta.sqlalchemy_session
+    return session.scalars(select(AdServerConnection).filter_by(tenant_id=tenant_id)).one()
+
+
+def configure_connection(tenant_id: str, session: Any = None, **columns: Any) -> AdServerConnection:
+    """Write *columns* onto *tenant_id*'s connection and commit, on *session* or the factories' session.
+
+    For a tenant that already exists; a new one takes its connection's columns as
+    ``TenantFactory(connection__<column>=...)``.
+    """
+    session = session if session is not None else AdServerConnectionFactory._meta.sqlalchemy_session
+    row = tenant_connection(tenant_id, session)
+    for column, value in columns.items():
+        setattr(row, column, value)
+    session.commit()
     return row
 
 
-def set_adapter_test_behavior(env: Any, tenant_id: str, **behavior: Any) -> AdapterConfig:
-    """Upsert the mock-adapter ``test_behavior`` for a tenant (BDD/E2E support).
+def set_adapter_type(env: Any, tenant_id: str, adapter_type: str) -> AdServerConnection:
+    """Point a tenant's connection at *adapter_type* (BDD/E2E support).
+
+    ``get_adapter`` and ``seller_adapter_classes`` read the connection's ``adapter_type`` as
+    the tenant's adapter, so writing a name outside ``ADAPTER_REGISTRY`` reproduces an
+    ordinary operator misconfiguration: ``get_adapter_class`` refuses it with
+    ``AdCPConfigurationError``. That is a real production state, which is why the
+    capability-degradation scenarios use it instead of a fault-injection flag.
+    """
+    return configure_connection(tenant_id, env.get_session(), adapter_type=adapter_type)
+
+
+def set_adapter_test_behavior(env: Any, tenant_id: str, **behavior: Any) -> AdServerConnection:
+    """Merge the mock-adapter ``test_behavior`` into a tenant's connection (BDD/E2E support).
 
     The Docker-hosted mock adapter reads injected behavior — ``manual_approval_required``,
     ``fail_on_create``, ``fail_on_update``, ``fail_on_update_action``, ``error_message``, ``error_details``,
     ``recovery``, ``reject_on_create``/``rejection_reason`` — from
-    ``AdapterConfig.config_json["test_behavior"]`` (see
+    ``AdServerConnection.config_json["test_behavior"]`` (see
     ``adapter_helpers._simulating_adapter_config``). In-process transports use the env's
     MagicMock adapter directly and ignore this row; it exists so the same BDD Given
     steps also drive the real adapter over E2E.
-
-    Merges ``behavior`` into any existing ``test_behavior``. Factory-based upsert —
-    no raw model construction in step bodies.
     """
     session = env.get_session()
-    row = session.get(AdapterConfig, tenant_id)
-    if row is None:
-        tenant = session.get(Tenant, tenant_id)
-        row = AdapterConfigFactory(tenant=tenant, adapter_type="mock")
+    row = tenant_connection(tenant_id, session)
     config = dict(row.config_json or {})
     test_behavior = dict(config.get("test_behavior", {}))
     test_behavior.update(behavior)
     config["test_behavior"] = test_behavior
-    row.config_json = config
+    columns: dict[str, Any] = {"config_json": config}
     if "manual_approval_required" in behavior:
         # Mirror to the typed column — adapter_helpers reads
-        # AdapterConfig.mock_manual_approval_required when constructing the
+        # AdServerConnection.mock_manual_approval_required when constructing the
         # real mock adapter from config (the E2E manual-approval read path).
-        row.mock_manual_approval_required = bool(behavior["manual_approval_required"])
-    env._commit_factory_data()
-    return row
+        columns["mock_manual_approval_required"] = bool(behavior["manual_approval_required"])
+    return configure_connection(tenant_id, session, **columns)

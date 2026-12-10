@@ -8,44 +8,6 @@ from unittest.mock import Mock
 
 from adcp.types import LegacyProductFilters as ProductFilters
 
-from src.adapters import get_adapter_default_channels
-
-
-class TestAdapterDefaultChannels:
-    """Test the adapter default channels mapping."""
-
-    def test_gam_supports_display_olv_social(self):
-        """Test that GAM adapter supports display, olv (online video), and social."""
-        channels = get_adapter_default_channels("google_ad_manager")
-        assert "display" in channels
-        assert "olv" in channels  # V3: video → olv
-        assert "social" in channels  # V3: native → social
-
-    def test_kevel_supports_social_retail_media(self):
-        """Test that Kevel adapter supports social and retail_media."""
-        channels = get_adapter_default_channels("kevel")
-        assert "social" in channels  # V3: native → social
-        assert "retail_media" in channels  # V3: retail → retail_media
-
-    def test_triton_supports_streaming_audio_podcast(self):
-        """Test that Triton adapter supports streaming_audio and podcast."""
-        channels = get_adapter_default_channels("triton")
-        assert "streaming_audio" in channels  # V3: audio → streaming_audio
-        assert "podcast" in channels
-
-    def test_mock_supports_all_common_channels(self):
-        """Test that mock adapter supports all common channels for testing."""
-        channels = get_adapter_default_channels("mock")
-        assert "display" in channels
-        assert "olv" in channels  # V3: video → olv
-        assert "streaming_audio" in channels  # V3: audio → streaming_audio
-        assert "social" in channels  # V3: native → social
-
-    def test_unknown_adapter_returns_empty_list(self):
-        """Test that unknown adapter type returns empty list."""
-        channels = get_adapter_default_channels("unknown_adapter")
-        assert channels == []
-
 
 class TestNewProductFiltersLogic:
     """Test the new filter logic in get_products."""
@@ -132,29 +94,6 @@ class TestNewProductFiltersLogic:
 
         matches = bool(product_channels.intersection(request_channels)) if product_channels else True
         assert matches is False
-
-    def test_channels_filter_with_adapter_defaults(self):
-        """Test that products without channels use adapter default channels.
-
-        When a product has no channels set, the filter should check against
-        the adapter's default channels. A GAM product without channels will
-        match display/olv/social requests but not streaming_audio/podcast.
-        """
-        product = self._create_mock_product(
-            product_id="test_product",
-            channels=None,  # No channels - uses adapter defaults
-        )
-
-        # For GAM adapter, default channels are display, olv, social (V3)
-        gam_defaults = set(get_adapter_default_channels("google_ad_manager"))
-        request_display = {"display"}
-        request_streaming_audio = {"streaming_audio"}  # V3: audio → streaming_audio
-
-        # Display request should match GAM defaults
-        assert request_display.intersection(gam_defaults)
-
-        # streaming_audio request should NOT match GAM defaults
-        assert not request_streaming_audio.intersection(gam_defaults)
 
     def test_channels_filter_multiple_channels(self):
         """Test that channel filter matches when product's channels overlap with request."""

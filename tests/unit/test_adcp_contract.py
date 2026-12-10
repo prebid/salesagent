@@ -14,6 +14,7 @@ from decimal import Decimal
 import pytest
 from adcp.types import CreativePolicy
 
+from src.adapters.base import AdServerAdapter
 from src.core.database.models import (
     Principal as PrincipalModel,
 )  # Need both for contract test
@@ -750,7 +751,7 @@ class TestAdCPContract:
 
         # Conversion should fail naming the declaration, not one arm of it
         with pytest.raises(ValueError, match="declares no creative format"):
-            convert_product_model_to_schema(product_model, publisher_properties=[])
+            convert_product_model_to_schema(product_model, adapter_class=AdServerAdapter, publisher_properties=[])
 
         # WHAT THIS TEST DELIBERATELY DOES NOT GRADE, so nobody mistakes it for sufficient:
         # that the canonical arm ALONE is accepted. These two assertions pass equally under

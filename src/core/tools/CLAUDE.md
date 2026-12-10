@@ -37,7 +37,7 @@ Root [CLAUDE.md](../../../CLAUDE.md) pattern 10 summarizes.
 A production path here must not read `adcp_testing`, and
 `.ast-grep/rules/test-flag-never-reaches-production.yml` fails the build on it. A behavior
 that needs to differ under test needs a **real input** a deployment can set — a tenant
-column, an `AdapterConfig` row, a settings field — which the test then seeds like any other
+column, an `AdServerConnection` row, a settings field — which the test then seeds like any other
 state. Root [CLAUDE.md](../../../CLAUDE.md) pattern 11 carries the reasoning.
 
 ## The seam

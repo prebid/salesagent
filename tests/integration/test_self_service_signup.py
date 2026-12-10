@@ -19,10 +19,11 @@ from sqlalchemy import select
 
 from src.core.credentials import hash_token
 from src.core.database.database_session import get_db_session
-from src.core.database.models import AdapterConfig, CurrencyLimit, Tenant, User
+from src.core.database.models import AdServerConnection, CurrencyLimit, Tenant, User
 from src.core.database.repositories.principal import PrincipalRepository
 from tests.harness._base import IntegrationEnv
 from tests.helpers.admin_session import tenant_user_session
+from tests.utils.database_helpers import add_connection
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -41,7 +42,9 @@ def _provisioned_tenant_id(response) -> str:
     assert response.status_code == 200, (
         f"expected the completion page rendered in the POST response, got {response.status_code}"
     )
-    ids = set(_UUID_RE.findall(response.data.decode()))
+    # The dashboard link's tenant id: the page also names the tenant's connection, whose id is a
+    # uuid too (the GAM authorize link).
+    ids = set(re.findall(rf"/tenant/({_UUID_RE.pattern})", response.data.decode()))
     assert len(ids) == 1, f"expected exactly one tenant id on the completion page, found {sorted(ids)}"
     return ids.pop()
 
@@ -177,14 +180,15 @@ class TestSelfServiceSignupFlow:
             tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
             assert tenant is not None
             assert tenant.name == "Test Publisher"
-            assert tenant.ad_server == "mock"
             assert tenant.is_active is True
             # Subdomain should be 8-char hex (first 8 chars of UUID)
             assert tenant.subdomain is not None
             assert len(tenant.subdomain) == 8
 
-            # Verify adapter config
-            adapter_config = db_session.scalars(select(AdapterConfig).filter_by(tenant_id=tenant.tenant_id)).first()
+            # Verify the ad-server connection, the one store of the tenant's ad server
+            adapter_config = db_session.scalars(
+                select(AdServerConnection).filter_by(tenant_id=tenant.tenant_id)
+            ).first()
             assert adapter_config is not None
             assert adapter_config.adapter_type == "mock"
 
@@ -233,9 +237,10 @@ class TestSelfServiceSignupFlow:
         with get_db_session() as db_session:
             tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
             assert tenant is not None
-            assert tenant.ad_server == "kevel"
 
-            adapter_config = db_session.scalars(select(AdapterConfig).filter_by(tenant_id=tenant.tenant_id)).first()
+            adapter_config = db_session.scalars(
+                select(AdServerConnection).filter_by(tenant_id=tenant.tenant_id)
+            ).first()
             assert adapter_config is not None
             assert adapter_config.adapter_type == "kevel"
             assert adapter_config.kevel_network_id == "12345"
@@ -270,9 +275,10 @@ class TestSelfServiceSignupFlow:
         with get_db_session() as db_session:
             tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
             assert tenant is not None
-            assert tenant.ad_server == "google_ad_manager"
 
-            adapter_config = db_session.scalars(select(AdapterConfig).filter_by(tenant_id=tenant.tenant_id)).first()
+            adapter_config = db_session.scalars(
+                select(AdServerConnection).filter_by(tenant_id=tenant.tenant_id)
+            ).first()
             assert adapter_config is not None
             assert adapter_config.adapter_type == "google_ad_manager"
             # Refresh token should be empty (to be configured later)
@@ -313,7 +319,9 @@ class TestSelfServiceSignupFlow:
 
             # Cleanup
             user = db_session.scalars(select(User).filter_by(tenant_id=tenant.tenant_id)).first()
-            adapter_config = db_session.scalars(select(AdapterConfig).filter_by(tenant_id=tenant.tenant_id)).first()
+            adapter_config = db_session.scalars(
+                select(AdServerConnection).filter_by(tenant_id=tenant.tenant_id)
+            ).first()
             if user:
                 db_session.delete(user)
             if adapter_config:
@@ -360,7 +368,9 @@ class TestSelfServiceSignupFlow:
             # Cleanup
             for tenant in [tenant1, tenant2]:
                 user = db_session.scalars(select(User).filter_by(tenant_id=tenant.tenant_id)).first()
-                adapter_config = db_session.scalars(select(AdapterConfig).filter_by(tenant_id=tenant.tenant_id)).first()
+                adapter_config = db_session.scalars(
+                    select(AdServerConnection).filter_by(tenant_id=tenant.tenant_id)
+                ).first()
                 if user:
                     db_session.delete(user)
                 if adapter_config:
@@ -377,7 +387,6 @@ class TestSelfServiceSignupFlow:
                 name="Completion Test Publisher",
                 subdomain="completiontest",
                 virtual_host="completiontest.adcp.test",
-                ad_server="mock",
                 is_active=True,
                 billing_plan="standard",
                 created_at=datetime.now(UTC),
@@ -396,6 +405,7 @@ class TestSelfServiceSignupFlow:
                 )
             )
             db_session.add(test_tenant)
+            add_connection(db_session, "completiontest")
             db_session.commit()
 
         try:
@@ -542,7 +552,9 @@ class TestSelfServiceSignupFlow:
             tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
             if tenant:
                 user = db_session.scalars(select(User).filter_by(tenant_id=tenant.tenant_id)).first()
-                adapter_config = db_session.scalars(select(AdapterConfig).filter_by(tenant_id=tenant.tenant_id)).first()
+                adapter_config = db_session.scalars(
+                    select(AdServerConnection).filter_by(tenant_id=tenant.tenant_id)
+                ).first()
                 if user:
                     db_session.delete(user)
                 if adapter_config:

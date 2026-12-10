@@ -18,7 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src.core.database.database_session import get_db_session
-from src.core.database.models import Creative, CreativeAssignment, GAMLineItem, GAMOrder, MediaBuy, Tenant
+from src.core.database.models import Creative, CreativeAssignment, GAMLineItem, GAMOrder, MediaBuy
 from src.core.database.repositories import MediaBuyRepository
 
 logger = logging.getLogger(__name__)
@@ -158,10 +158,18 @@ class MediaBuyReadinessService:
             gam_line_items_total = 0
             gam_line_items_ready = 0
 
-            # Determine if tenant uses GAM
-            tenant_stmt = select(Tenant).filter_by(tenant_id=tenant_id)
-            tenant = session.scalars(tenant_stmt).first()
-            if tenant and hasattr(tenant, "ad_server") and tenant.ad_server == "google_ad_manager":
+            # Whether the buy books on GAM: its products' connection. A buy with no package yet
+            # books nowhere.
+            from src.core.database.repositories.ad_server_connection import ConnectionRepository
+            from src.core.helpers.adapter_helpers import connection_of
+
+            buy_products = MediaBuyRepository(session, tenant_id).products_of([media_buy_id])
+            on_gam = (
+                bool(buy_products)
+                and connection_of(tenant_id, buy_products, ConnectionRepository(session, tenant_id)).adapter_type
+                == "google_ad_manager"
+            )
+            if on_gam:
                 # Check if we have GAM order data for this media buy
                 order_stmt = select(GAMOrder).filter_by(tenant_id=tenant_id, order_id=media_buy_id)
                 gam_order = session.scalars(order_stmt).first()

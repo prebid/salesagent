@@ -118,6 +118,7 @@ pytest_plugins = [
     "tests.bdd.steps.domain.uc_get_products_format_options",
     "tests.bdd.steps.domain.uc_get_products_format_id_filter",
     "tests.bdd.steps.domain.uc_get_products_canonical_format_filters",
+    "tests.bdd.steps.domain.ad_server_connection",
     "tests.bdd.steps.domain.uc_format_satisfaction",
     "tests.bdd.steps.domain.egress_ssrf",
     "tests.bdd.steps.domain.local_constraint_relaxations",
@@ -867,7 +868,7 @@ _XFAIL_TAGS: dict[str, str] = {
     # adapter that never saw the channels. Verified by running the split scenario
     # against PRISTINE source in a separate worktree: identical failure, so it is
     # pre-existing and not caused by #1721's changes.
-    # The fix is the AdapterConfig.test_behavior write-through — owned by this
+    # The fix is the AdServerConnection.test_behavior write-through — owned by this
     # plan's Lane E step 2, tracked as #1871 — NOT a production defect.
     # SPLIT (#1721): the scenario's one SPEC-blocked assert no longer sits here. Its single undeliverable
     # assert -- media_buy.reporting_delivery_methods -- moved to its own scenario,
@@ -6845,6 +6846,24 @@ ENV_ROUTES: list[EnvRoute] = [
         tag="local-buy-readback",
         when=lambda m: any(t.startswith(("T-UC-002-local-initial-status-", "T-UC-004-local-gam-readback-")) for t in m),
         env_builder=_build_media_buy_create_list_env,
+        seed=_seed_buy_readback,
+    ),
+    # local-ad-server-connection (#2890): the products' connection chooses the adapter. The
+    # get_products scenarios read which adapter's defaults a product inherits; the buy
+    # scenarios create a buy on the tenant's real adapter, point the connection at an adapter
+    # the seller cannot build, and read the refusal. Their identity tags are not T-UC-<n>, so
+    # detect_uc returns None and without these rows they would xfail at fixture setup.
+    EnvRoute(
+        tag="ad-server-connection-defaults",
+        when=lambda m: "connection_product_defaults" in m,
+        env_builder=_build_product_env,
+    ),
+    EnvRoute(
+        tag="ad-server-connection-buy",
+        when=lambda m: "connection_buy" in m,
+        env_builder=_env(
+            "tests.harness.media_buy_create_update_list.MediaBuyCreateUpdateListEnv", principal_id="buyer-001"
+        ),
         seed=_seed_buy_readback,
     ),
     # ── @tenantid (local tenant-identification-routes feature) ──────────────

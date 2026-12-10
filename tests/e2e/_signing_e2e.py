@@ -394,7 +394,7 @@ def _seed_buying_surface(env: Any, tenant: Any, *, access_token: str) -> None:
     # not be (#1845).
     product = ProductFactory(tenant=tenant)
     PricingOptionFactory(product=product)
-    # Creates the mock AdapterConfig row and pins approval in one call — e2e shares one
+    # Creates the mock AdServerConnection row and pins approval in one call — e2e shares one
     # database and pytest-randomly reorders, so leftover approval state is not something
     # a delivery-dependent module can trust.
     set_adapter_test_behavior(env, tenant.tenant_id, manual_approval_required=False)

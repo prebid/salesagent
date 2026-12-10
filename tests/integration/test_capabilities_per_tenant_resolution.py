@@ -5,7 +5,7 @@ from REAL per-tenant production state, read on the ordinary path -- never from a
 test-only control surface in ``src/``.
 
 That invariant replaced one written the other way. salesagent-689e made
-``AdapterConfig.config_json["test_behavior"]`` the per-tenant fault-injection seam
+``AdServerConnection.config_json["test_behavior"]`` the per-tenant fault-injection seam
 and had ``src/core/helpers/adapter_helpers.py`` read it to override the seller's
 channels, targeting and availability; a1b79d22d deleted those three reads as the
 testing-hook channel they were, and prebid/salesagent#1891 asks whether this repo

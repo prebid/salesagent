@@ -36,7 +36,7 @@ from scripts.setup.setup_tenant import (
     create_tenant,
 )
 from src.core.credentials import hash_token
-from src.core.database.models import AdapterConfig, CurrencyLimit, PricingOption, Product, Tenant, User
+from src.core.database.models import AdServerConnection, CurrencyLimit, PricingOption, Product, Tenant, User
 from src.core.database.repositories.principal_lookup import find_principal_by_token_hash
 from src.services.tenant_provisioning import CurrencyLimitSetup
 from tests.factories import TenantFactory
@@ -47,7 +47,7 @@ from tests.helpers.envelope_assertions import assert_envelope_shape
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
 #: Every table a tenant-creating command may write to, counted before and after a refused run.
-_COUNTED = (Tenant, AdapterConfig, CurrencyLimit, User, Product, PricingOption)
+_COUNTED = (Tenant, AdServerConnection, CurrencyLimit, User, Product, PricingOption)
 
 
 def _counts(session) -> dict[str, int]:
@@ -58,6 +58,7 @@ def _counts(session) -> dict[str, int]:
 def test_setup_tenant_creates_exactly_what_it_says(bound_factory_session):
     setup = TenantSetup(
         name="Acme Publisher",
+        adapter="mock",
         virtual_host="acme.adcp.test",
         tenant_id="acme",
         admin_email="Ops@Acme.example",
@@ -69,24 +70,19 @@ def test_setup_tenant_creates_exactly_what_it_says(bound_factory_session):
     session = bound_factory_session
     assert _counts(session) == {
         "Tenant": 1,
-        "AdapterConfig": 1,
+        "AdServerConnection": 1,
         "CurrencyLimit": len(DEFAULT_CURRENCIES),
         "User": 1,
         "Product": 0,
         "PricingOption": 0,
     }
     tenant = session.get(Tenant, "acme")
-    assert (tenant.name, tenant.subdomain, tenant.virtual_host, tenant.ad_server) == (
-        "Acme Publisher",
-        "acme",
-        "acme.adcp.test",
-        "mock",
-    )
+    assert (tenant.name, tenant.subdomain, tenant.virtual_host) == ("Acme Publisher", "acme", "acme.adcp.test")
     assert tenant.advertising_policy is None
     # Lists, not JSON-encoded strings: the old script passed json.dumps() to JSONType columns.
     assert tenant.authorized_emails == ["ops@acme.example"]
     assert tenant.authorized_domains == ["acme.example"]
-    assert session.scalars(select(AdapterConfig.adapter_type).filter_by(tenant_id="acme")).all() == ["mock"]
+    assert session.scalars(select(AdServerConnection.adapter_type).filter_by(tenant_id="acme")).all() == ["mock"]
     assert sorted(session.scalars(select(CurrencyLimit.currency_code).filter_by(tenant_id="acme"))) == sorted(
         DEFAULT_CURRENCIES
     )
@@ -103,6 +99,7 @@ def test_explicit_provisioning_preserves_the_callers_seed_configuration(bound_fa
     """Fixed CI credentials and caller-specific flags/budgets survive shared row construction."""
     setup = TenantSetup(
         name="Seeded Publisher",
+        adapter="mock",
         tenant_id="seeded",
         virtual_host="seeded.adcp.test",
         principal_token="explicit-seed-credential",
@@ -136,14 +133,14 @@ def test_explicit_provisioning_preserves_the_callers_seed_configuration(bound_fa
 @pytest.mark.parametrize(
     "second",
     [
-        TenantSetup(name="Again", virtual_host="other.adcp.test", tenant_id="acme"),
-        TenantSetup(name="Again", virtual_host="other.adcp.test", tenant_id="acme2", subdomain="acme"),
-        TenantSetup(name="Again", virtual_host="ACME.adcp.test:8443", tenant_id="acme2"),
+        TenantSetup(name="Again", virtual_host="other.adcp.test", tenant_id="acme", adapter="mock"),
+        TenantSetup(name="Again", virtual_host="other.adcp.test", tenant_id="acme2", subdomain="acme", adapter="mock"),
+        TenantSetup(name="Again", virtual_host="ACME.adcp.test:8443", tenant_id="acme2", adapter="mock"),
     ],
     ids=["same-id", "same-subdomain", "same-host"],
 )
 def test_setup_tenant_refuses_a_taken_key_and_writes_nothing(bound_factory_session, second):
-    create_tenant(TenantSetup(name="Acme", virtual_host="acme.adcp.test", tenant_id="acme"))
+    create_tenant(TenantSetup(name="Acme", virtual_host="acme.adcp.test", tenant_id="acme", adapter="mock"))
     before = _counts(bound_factory_session)
 
     with pytest.raises(TenantAlreadyExistsError):
@@ -184,7 +181,9 @@ def test_the_demo_tenant_answers_a_buyer_with_the_printed_token(bound_factory_se
     session = bound_factory_session
     session.expire_all()
     tenant = session.get(Tenant, DEMO_TENANT_ID)
-    assert tenant.ad_server == "mock"
+    assert session.scalars(select(AdServerConnection.adapter_type).filter_by(tenant_id=DEMO_TENANT_ID)).all() == [
+        "mock"
+    ]
     assert tenant.advertising_policy == unchecked_advertising_policy()
     assert sorted(session.scalars(select(Product.product_id).filter_by(tenant_id=DEMO_TENANT_ID))) == sorted(
         p["product_id"] for p in DEMO_PRODUCTS
@@ -216,7 +215,7 @@ def test_the_single_tenant_admin_entry_reaches_the_tenant_setup_created(bound_fa
     The request's host (the test client's ``localhost``) names no tenant, so this grades the
     fallback to the one active tenant, and that its sign-in page exists rather than 404ing.
     """
-    create_tenant(TenantSetup(name="Acme", virtual_host="acme.adcp.test", tenant_id="acme"))
+    create_tenant(TenantSetup(name="Acme", virtual_host="acme.adcp.test", tenant_id="acme", adapter="mock"))
 
     entry = single_tenant_admin.get("/admin/")
     assert entry.status_code == 302, entry.text
@@ -235,7 +234,9 @@ def test_the_single_tenant_admin_entry_without_one_tenant_goes_to_sign_in(
 ):
     """No tenant to name: ``/admin/`` sends the visitor to sign in, where a super admin creates one."""
     for i in range(tenants):
-        create_tenant(TenantSetup(name=f"Seller {i}", virtual_host=f"seller{i}.adcp.test", tenant_id=f"seller{i}"))
+        create_tenant(
+            TenantSetup(name=f"Seller {i}", virtual_host=f"seller{i}.adcp.test", tenant_id=f"seller{i}", adapter="mock")
+        )
 
     entry = single_tenant_admin.get("/admin/")
     assert entry.status_code == 302, entry.text

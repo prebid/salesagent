@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from src.core.database.database_session import get_db_session
 from src.core.database.models import InventoryProfile, InventoryProfilePublisherSelection, Product
+from tests.factories.core import tenant_connection
 from tests.factories.product import authorized_refs
 from tests.factories.publisher import held_selections
 from tests.helpers.adcp_factories import create_test_db_product
@@ -57,6 +58,7 @@ def test_updating_profile_formats_affects_all_products(integration_db, sample_te
         for i in range(3):
             product = create_test_db_product(
                 tenant_id=sample_tenant["tenant_id"],
+                connection_id=tenant_connection(sample_tenant["tenant_id"], session).connection_id,
                 product_id=f"test_product_formats_{i}",
                 name=f"Test Product {i}",
                 description=f"Product {i} with inventory profile",
@@ -146,6 +148,7 @@ def test_updating_profile_inventory_affects_product_implementation_config(integr
         for i in range(2):
             product = create_test_db_product(
                 tenant_id=sample_tenant["tenant_id"],
+                connection_id=tenant_connection(sample_tenant["tenant_id"], session).connection_id,
                 product_id=f"test_product_inventory_{i}",
                 name=f"Test Product Inventory {i}",
                 description=f"Product {i} with inventory profile",
@@ -234,6 +237,7 @@ def test_updating_profile_properties_affects_all_products(integration_db, sample
         for i in range(3):
             product = create_test_db_product(
                 tenant_id=tenant_id,
+                connection_id=tenant_connection(tenant_id, session).connection_id,
                 product_id=f"test_product_props_{i}",
                 name=f"Test Product Props {i}",
                 description=f"Product {i} with inventory profile",

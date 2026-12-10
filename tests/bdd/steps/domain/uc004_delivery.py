@@ -480,7 +480,8 @@ def given_catalog_reprices_package_option(ctx: dict, pkg_id: str, pricing_model:
     """
     from decimal import Decimal
 
-    from tests.factories.product import priced_product
+    from tests.factories import PricingOptionFactory
+    from tests.factories.product import booked_product, priced_product
 
     package = _seeded_package(ctx, pkg_id)
     option = {
@@ -490,7 +491,8 @@ def given_catalog_reprices_package_option(ctx: dict, pkg_id: str, pricing_model:
         "is_fixed": True,
         "rate": Decimal(str(rate)),
     }
-    priced_product(ctx["db_tenant"], product_id=package.package_config["product_id"], pricing_options=[option])
+    # The package's own product exists: the buy booked it. Its catalog gains the option.
+    PricingOptionFactory(product=booked_product(ctx["db_tenant"], package.package_config["product_id"]), **option)
     priced_product(ctx["db_tenant"], pricing_options=[option])
 
 

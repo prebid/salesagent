@@ -327,7 +327,7 @@ raise AdCPBudgetExceededError(details=BudgetDetails(requested_budget="500", budg
 
 ### 11. Test flags never reach production behavior
 
-**A production path that branches on `adcp_testing` is a bug.** Give the behavior a real input (a tenant column, an `AdapterConfig` row, a settings field) and let the test seed it. The same binds the test side — see [tests/CLAUDE.md](tests/CLAUDE.md) § Which kind of test.
+**A production path that branches on `adcp_testing` is a bug.** Give the behavior a real input (a tenant column, an `AdServerConnection` row, a settings field) and let the test seed it. The same binds the test side — see [tests/CLAUDE.md](tests/CLAUDE.md) § Which kind of test.
 
 **Enforced by:** `.ast-grep/rules/test-flag-never-reaches-production.yml` + `test_test_flag_properties_only_shrink.py` (GH #2255).
 
@@ -460,7 +460,8 @@ every variable — read it before touching credentials or auth configuration.
 
 ## Adapter support
 
-Adapters are registered in `src/adapters/__init__.py` and selected per tenant.
+Adapters are registered in `src/adapters/__init__.py`. Each product names one of its tenant's
+ad-server connections, and `src/core/helpers/adapter_helpers.py` builds the adapter from it.
 Registry keys: `gam`/`google_ad_manager`, `broadstreet`, `kevel`, `triton`/`triton_digital`, `mock`.
 Maturity varies — GAM is by far the most complete. (`creative_engine` in the
 registry is a creative-processing base class, not an ad-server adapter.)

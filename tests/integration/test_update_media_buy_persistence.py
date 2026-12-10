@@ -10,11 +10,11 @@ the in-memory dictionary.
 from datetime import date, timedelta
 
 import pytest
+from sqlalchemy import select
 
 from src.core.database.database_session import get_db_session
 from src.core.database.models import (
     CurrencyLimit,
-    MediaBuy,
     Tenant,
 )
 from src.core.database.models import (
@@ -25,8 +25,9 @@ from src.core.resolved_identity import AccountIdentity
 from src.core.schemas import UpdateMediaBuyRequest, UpdateMediaBuyResponse, UpdateMediaBuyResult
 from src.core.schemas.account import Account
 from src.core.tools.media_buy_update import _update_media_buy_impl
+from tests.factories import MediaBuyFactory
 from tests.factories.principal import PrincipalFactory, plaintext_token_for
-from tests.utils.database_helpers import vhost_for
+from tests.utils.database_helpers import add_connection, vhost_for
 
 # Note: _verify_principal is now internal to _update_media_buy_impl
 # Tests that used _verify_principal directly will need to test through the public API
@@ -61,12 +62,12 @@ def test_tenant_setup(integration_db):
             name="Test Update Persist Tenant",
             subdomain="test-update-persist",
             virtual_host=vhost_for(tenant_id),
-            ad_server="mock",
             is_active=True,
             human_review_required=False,
             auto_approve_format_ids=[],
         )
         session.add(tenant)
+        add_connection(session, tenant_id)
 
         # Create principal
         principal = ModelPrincipal.with_token(
@@ -88,53 +89,44 @@ def test_tenant_setup(integration_db):
 
         session.commit()
 
-    yield {
+    # No cleanup: integration_db drops this test's database with everything in it.
+    return {
         "tenant_id": tenant_id,
         "principal_id": principal_id,
         "token": token,
     }
 
-    # Cleanup
-    with get_db_session() as session:
-        session.query(MediaBuy).filter_by(tenant_id=tenant_id).delete()
-        session.query(CurrencyLimit).filter_by(tenant_id=tenant_id).delete()
-        session.query(ModelPrincipal).filter_by(tenant_id=tenant_id).delete()
-        session.query(Tenant).filter_by(tenant_id=tenant_id).delete()
-        session.commit()
-
 
 @pytest.mark.requires_db
-def test_update_media_buy_with_database_persisted_buy(test_tenant_setup):
+def test_update_media_buy_with_database_persisted_buy(test_tenant_setup, bound_factory_session):
     """Test update_media_buy works with database-persisted media buy.
 
     This is the main integration test that verifies the fix for the original issue.
     """
     tenant_id = test_tenant_setup["tenant_id"]
     principal_id = test_tenant_setup["principal_id"]
-    token = test_tenant_setup["token"]
 
-    # Create media buy directly in database (bypassing in-memory dict)
+    # Create media buy directly in database (bypassing in-memory dict). Through the factory,
+    # so the buy carries the package production writes and the product it books, whose
+    # connection the update reaches its adapter through.
     media_buy_id = "buy_integration_test_001"
     today = date.today()
-
-    with get_db_session() as session:
-        media_buy = MediaBuy(
-            tenant_id=tenant_id,
-            principal_id=principal_id,
-            media_buy_id=media_buy_id,
-            order_name="Test Order",
-            advertiser_name="Test Advertiser",
-            status="active",
-            start_date=today,
-            end_date=today + timedelta(days=30),
-            start_time=today,
-            end_time=today + timedelta(days=30),
-            budget=1000.0,
-            currency="USD",
-            raw_request={},
-        )
-        session.add(media_buy)
-        session.commit()
+    MediaBuyFactory(
+        tenant=bound_factory_session.get(Tenant, tenant_id),
+        principal=bound_factory_session.scalars(
+            select(ModelPrincipal).filter_by(tenant_id=tenant_id, principal_id=principal_id)
+        ).one(),
+        media_buy_id=media_buy_id,
+        order_name="Test Order",
+        advertiser_name="Test Advertiser",
+        status="active",
+        start_date=today,
+        end_date=today + timedelta(days=30),
+        start_time=today,
+        end_time=today + timedelta(days=30),
+        budget=1000.0,
+        currency="USD",
+    )
 
     # No ambient tenant to set: the tenant travels on the identity.
     identity = _make_identity(tenant_id, principal_id)

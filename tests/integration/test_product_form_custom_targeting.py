@@ -33,7 +33,7 @@ IMAGE_300X250 = json.dumps([{"format_kind": "image", "params": {"width": 300, "h
 
 @pytest.fixture
 def gam_tenant(bound_factory_session):
-    return TenantFactory(tenant_id=TENANT_ID, ad_server="google_ad_manager")
+    return TenantFactory(tenant_id=TENANT_ID, connection__adapter_type="google_ad_manager")
 
 
 def _stored_products() -> dict[str, dict]:

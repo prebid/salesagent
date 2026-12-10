@@ -17,6 +17,7 @@ from tests.integration.conftest import (
     create_flat_rate_product,
     create_test_product_with_pricing,
 )
+from tests.utils.database_helpers import add_connection
 
 
 @pytest.mark.requires_db
@@ -35,6 +36,7 @@ class TestPricingHelpers:
                 virtual_host="test-tenant.adcp.test",
             )
             session.add(tenant)
+            add_connection(session, tenant.tenant_id)
             session.commit()
 
             # Create product with CPM pricing using helper
@@ -73,6 +75,7 @@ class TestPricingHelpers:
                 virtual_host="test-tenant.adcp.test",
             )
             session.add(tenant)
+            add_connection(session, tenant.tenant_id)
             session.commit()
 
             # Create auction product using helper
@@ -105,6 +108,7 @@ class TestPricingHelpers:
                 virtual_host="test-tenant.adcp.test",
             )
             session.add(tenant)
+            add_connection(session, tenant.tenant_id)
             session.commit()
 
             # Create flat-rate product using helper
@@ -136,6 +140,7 @@ class TestPricingHelpers:
                 virtual_host="test-tenant.adcp.test",
             )
             session.add(tenant)
+            add_connection(session, tenant.tenant_id)
             session.commit()
 
             # Create product without specifying product_id
@@ -165,6 +170,7 @@ class TestPricingHelpers:
                 virtual_host="test-tenant.adcp.test",
             )
             session.add(tenant)
+            add_connection(session, tenant.tenant_id)
             session.commit()
 
             # Create multiple products

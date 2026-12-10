@@ -14,10 +14,36 @@ Eliminates the 7-line boilerplate repeated 49 times in test_delivery_behavioral.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from typing import Any
 from unittest.mock import MagicMock
 
+from src.core.database.models import AdServerConnection
 from tests.factories.media_buy import package_rows_for
+
+#: The one ad-server connection of the tenant a mocked unit of work stands in for.
+UNIT_CONNECTION_ID = "unit_connection"
+
+
+@dataclass(frozen=True)
+class BookedProduct:
+    """A product a mocked buy books: what ``adapter_helpers.connection_of`` reads off a product row."""
+
+    tenant_id: str = "unit_tenant"
+    connection_id: str = UNIT_CONNECTION_ID
+
+
+def serve_the_tenant_connection(uow: MagicMock, repo: MagicMock) -> None:
+    """Every buy of the mocked repo books one product on the tenant's one connection, a mock ad server.
+
+    ``get_adapter`` and ``get_adapters`` build a buy's adapter from the connection its products
+    sit on (``MediaBuyRepository.products_of``, ``uow.connections``); a bare MagicMock names no
+    product, which production refuses with ``CONFIGURATION_ERROR``.
+    """
+    repo.products_of.return_value = [BookedProduct()]
+    uow.connections.get_many.return_value = [
+        AdServerConnection(connection_id=UNIT_CONNECTION_ID, tenant_id=BookedProduct.tenant_id, adapter_type="mock")
+    ]
 
 
 def wire_effect_boundary(repo: MagicMock, *, preview: bool = False) -> None:
@@ -77,6 +103,7 @@ def make_mock_uow(
         mock_repo.get_packages.return_value = []
         wire_effect_boundary(mock_repo)
         mock_uow.media_buys = mock_repo
+        serve_the_tenant_connection(mock_uow, mock_repo)
 
     # Idempotency cache defaults to a MISS — idempotency_key is required on
     # create requests, so the probe runs on every create; a bare MagicMock would

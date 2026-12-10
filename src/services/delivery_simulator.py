@@ -74,7 +74,7 @@ class DeliverySimulator:
             from sqlalchemy import select
 
             from src.core.database.database_session import get_db_session
-            from src.core.database.models import MediaBuy, Product, PushNotificationConfig, Tenant
+            from src.core.database.models import MediaBuy, Product, PushNotificationConfig
 
             logger.info("🔄 Checking for active media buys to restart simulations...")
 
@@ -122,14 +122,12 @@ class DeliverySimulator:
                     if not product:
                         continue
 
-                    # Get tenant to check adapter type (adapter is configured at tenant level, not product level)
-                    tenant_stmt = select(Tenant).where(Tenant.tenant_id == media_buy.tenant_id)
-                    tenant = session.scalars(tenant_stmt).first()
-                    if not tenant:
-                        continue
+                    # Only restart for a buy whose product sits on a mock connection (simulations
+                    # only run with the mock adapter).
+                    from src.core.database.repositories.ad_server_connection import ConnectionRepository
 
-                    # Only restart for mock adapter tenants (simulations only run with mock adapter)
-                    if tenant.ad_server != "mock":
+                    connection = ConnectionRepository(session, media_buy.tenant_id).get(product.connection_id)
+                    if connection.adapter_type != "mock":
                         continue
 
                     # Get simulation config from product

@@ -59,8 +59,8 @@ def _live_ad_server_on_the_live_stack(self: MediaBuyCreateEnv, adapter_type: str
 
     The live server runs with no patches, so the half of the in-process method that
     hands the adapter decision back to production has nothing to undo there — the
-    decision was never taken away. The ``adapter_config`` row is written through the
-    same factory, against the shared database the live server reads, so the tenant
+    decision was never taken away. The tenant's connection is written on the env's
+    session, against the shared database the live server reads, so the tenant
     this env minted genuinely runs *adapter_type* on both sides.
 
     Declared rather than left to the in-process branch: without it the in-process
@@ -128,7 +128,7 @@ def _inject_create_failure_on_the_live_stack(self: MediaBuyCreateEnv, error: Exc
     """Realize ``fail_adapter_create`` on the live stack: the ``test_behavior`` row.
 
     The live server runs the real ``MockAdServer``, which reads injected faults from
-    ``AdapterConfig.config_json["test_behavior"]``. *error* is the in-process carrier and has
+    ``AdServerConnection.config_json["test_behavior"]``. *error* is the in-process carrier and has
     no meaning in another process; *behavior* names the same fault in the adapter's knobs.
     """
     from tests.factories.core import set_adapter_test_behavior
@@ -759,8 +759,8 @@ class MediaBuyCreateEnv(
 
         Two halves, and the second is the reason this is not just a factory call.
 
-        1. The ``adapter_config`` row, so ``resolve_tenant_adapter_type`` answers
-           *adapter_type* instead of the ``tenant.ad_server`` default. For
+        1. The tenant's connection, so ``get_adapter`` builds *adapter_type* for its
+           products instead of the default mock connection's. For
            ``google_ad_manager`` a network code goes with it: without one,
            selection refuses at its own ``network_code is required`` check and the
            scenario would grade a half-configured tenant rather than a reachable
@@ -805,18 +805,18 @@ class MediaBuyCreateEnv(
         return self.get_session().scalars(stmt).one()
 
     def _write_adapter_config(self, adapter_type: str) -> None:
-        """The ``adapter_config`` row naming *adapter_type*, committed."""
-        from tests.factories import AdapterConfigFactory
+        """Point the tenant's connection at *adapter_type*, committed."""
+        from tests.factories.core import configure_connection
 
-        tenant, _principal = self.setup_default_data()
-        AdapterConfigFactory(
-            tenant=tenant,
+        self.setup_default_data()
+        configure_connection(
+            self._tenant_id,
+            self.get_session(),
             adapter_type=adapter_type,
             # Only read on the GAM branch; harmless on the others, and spelling it
             # unconditionally keeps one call site rather than a per-adapter kwargs dict.
             gam_network_code="123456789",
         )
-        self._commit_factory_data()
 
     def _default_account_id(self) -> str:
         """The seeded account's id, or a literal when there is no DB bound.

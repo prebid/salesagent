@@ -17,8 +17,9 @@ from src.core.database.models import (
     PropertyTag,
     Tenant,
 )
+from tests.factories.core import tenant_connection
 from tests.factories.publisher import held_selections
-from tests.utils.database_helpers import seed_tenant_with_product_prerequisites, vhost_for
+from tests.utils.database_helpers import add_connection, seed_tenant_with_product_prerequisites, vhost_for
 
 
 @pytest.mark.requires_db
@@ -34,7 +35,7 @@ def test_create_product_with_inventory_profile(integration_db):
         # The tenant and the two rows a product cannot exist without (CLAUDE.md's chain:
         # Tenant -> USD CurrencyLimit -> "all_inventory" PropertyTag).
         seed_tenant_with_product_prerequisites(
-            session, tenant_id, subdomain="test-profile", ad_server="mock", billing_plan="basic", is_active=True
+            session, tenant_id, subdomain="test-profile", billing_plan="basic", is_active=True
         )
 
         # Create inventory profile (using proper ADCP agent URL)
@@ -70,6 +71,7 @@ def test_create_product_with_inventory_profile(integration_db):
         product = Product(
             product_id="test_prod_with_profile",
             tenant_id=tenant_id,
+            connection_id=tenant_connection(tenant_id, session).connection_id,
             name="Test Product",
             description="Test product with profile",
             inventory_profile_id=profile_id,
@@ -108,7 +110,6 @@ def test_product_creation_validates_profile_belongs_to_tenant(integration_db):
             name="Tenant 1",
             subdomain="tenant1",
             virtual_host=vhost_for(tenant1_id),
-            ad_server="mock",
             billing_plan="basic",
             is_active=True,
         )
@@ -117,7 +118,6 @@ def test_product_creation_validates_profile_belongs_to_tenant(integration_db):
             name="Tenant 2",
             subdomain="tenant2",
             virtual_host=vhost_for(tenant2_id),
-            ad_server="mock",
             billing_plan="basic",
             is_active=True,
         )
@@ -125,6 +125,7 @@ def test_product_creation_validates_profile_belongs_to_tenant(integration_db):
 
         # Create setup data for both tenants
         for tid in [tenant1_id, tenant2_id]:
+            add_connection(session, tid)
             currency_limit = CurrencyLimit(
                 tenant_id=tid,
                 currency_code="USD",

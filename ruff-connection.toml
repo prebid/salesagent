@@ -1,0 +1,39 @@
+# CONNECTION import bans: one module chooses the ad-server connection, and builds the adapter,
+# for every adapter call (RFC #2529 §3, #2890).
+#
+# Run as its own line in `make quality-ci`, beside the other import-ban configs:
+#
+#     uv run ruff check --config ruff-connection.toml --no-respect-gitignore src/ scripts/
+#
+# WHY A FOURTH CONFIG. ruff's per-file-ignores exempt a RULE per path, and every ban is the same
+# rule (TID251), so an exemption covers every ban in its config. ruff-ownership.toml exempts the
+# whole admin tree and the scripts; these bans exempt only the module, the repositories and the
+# adapters package, so they need their own config.
+#
+# What is banned is the CHOICE: the reads that enumerate a tenant's connections, and the
+# constructors and class lookup of the adapters. Everything else asks
+# src/core/helpers/adapter_helpers.py: get_adapter(identity, products) for buyer and buy work,
+# catalog_adapter(connection) for operator catalog work, seller_connections and
+# seller_adapter_classes for seller-wide answers, operator_connection for a connection a route
+# names. Reading or writing a connection BY ID through ConnectionRepository is not a choice and
+# is not banned.
+
+[lint]
+select = ["TID251"]
+
+[lint.per-file-ignores]
+"src/core/helpers/adapter_helpers.py" = ["TID251"]
+"src/core/database/repositories/**" = ["TID251"]
+"src/adapters/**" = ["TID251"]
+
+[lint.flake8-tidy-imports.banned-api]
+"src.core.database.repositories.ad_server_connection.read_connections".msg = "Choosing a connection is adapter_helpers' job: use get_adapter, connection_of or operator_connection."
+"src.core.database.repositories.ad_server_connection.read_tenant_connections".msg = "Enumerating a tenant's connections is adapter_helpers' job: use seller_connections or seller_adapter_classes."
+"src.core.database.repositories.ad_server_connection.list_tenant_connections".msg = "Enumerating a tenant's connections is adapter_helpers' job: use seller_connections or seller_adapter_classes."
+"src.core.database.repositories.ad_server_connection.list_gam_connections".msg = "Enumerating GAM connections is adapter_helpers' job: use gam_connections."
+"src.adapters.get_adapter_class".msg = "An adapter class comes from a connection: use seller_adapter_classes."
+"src.adapters.google_ad_manager.GoogleAdManager".msg = "Adapters are built by adapter_helpers alone: use get_adapter or catalog_adapter."
+"src.adapters.kevel.Kevel".msg = "Adapters are built by adapter_helpers alone: use get_adapter."
+"src.adapters.triton_digital.TritonDigital".msg = "Adapters are built by adapter_helpers alone: use get_adapter."
+"src.adapters.mock_ad_server.MockAdServer".msg = "Adapters are built by adapter_helpers alone: use get_adapter."
+"src.adapters.broadstreet.BroadstreetAdapter".msg = "Adapters are built by adapter_helpers alone; Broadstreet is not built from a connection yet (#2523)."

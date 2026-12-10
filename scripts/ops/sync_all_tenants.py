@@ -15,13 +15,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
-from src.core.database.models import AdapterConfig, Tenant
+from src.core.helpers.adapter_helpers import gam_connections
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
 
 #: The sync API's trigger route (the blueprint is registered at /api/sync in src/admin/app.py).
-SYNC_TRIGGER_PATH = "/api/sync/trigger/{tenant_id}"
+SYNC_TRIGGER_PATH = "/api/sync/trigger/{tenant_id}/{connection_id}"
 
 
 def sync_all_gam_tenants():
@@ -32,19 +32,11 @@ def sync_all_gam_tenants():
         logger.error("SYNC_API_KEY is not set; the scheduled sync cannot authenticate")
         sys.exit(1)
 
-    # Get all GAM tenants from database using ORM
+    # Every connected GAM network of an active tenant, as plain ids for after the session closes
     with get_db_session() as session:
-        tenants = (
-            session.query(Tenant, AdapterConfig)
-            .join(AdapterConfig, Tenant.tenant_id == AdapterConfig.tenant_id)
-            .filter(
-                Tenant.ad_server == "google_ad_manager",
-                Tenant.is_active,
-                AdapterConfig.gam_network_code.isnot(None),
-                AdapterConfig._gam_refresh_token.isnot(None),
-            )
-            .all()
-        )
+        tenants = [
+            (tenant.tenant_id, tenant.name, connection.connection_id) for tenant, connection in gam_connections(session)
+        ]
 
     if not tenants:
         logger.info("No GAM tenants found to sync")
@@ -53,16 +45,13 @@ def sync_all_gam_tenants():
     logger.info(f"Found {len(tenants)} GAM tenants to sync")
 
     # Sync each tenant
-    for tenant, _adapter_config in tenants:
-        tenant_id = tenant.tenant_id
-        tenant_name = tenant.name
-
+    for tenant_id, tenant_name, connection_id in tenants:
         logger.info(f"Syncing tenant: {tenant_name} ({tenant_id})")
 
         try:
             # Call sync API
             response = requests.post(
-                f"http://localhost:{get_settings().runtime.adcp_sales_port}{SYNC_TRIGGER_PATH.format(tenant_id=tenant_id)}",
+                f"http://localhost:{get_settings().runtime.adcp_sales_port}{SYNC_TRIGGER_PATH.format(tenant_id=tenant_id, connection_id=connection_id)}",
                 headers={"X-API-Key": api_key},
                 json={"sync_type": "full"},
                 timeout=300,  # 5 minute timeout per tenant

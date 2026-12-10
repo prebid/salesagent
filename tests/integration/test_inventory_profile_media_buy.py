@@ -25,6 +25,7 @@ from src.core.schemas import CreateMediaBuyRequest
 from src.core.tools.media_buy_create import _create_media_buy_impl
 from tests.factories import PricingOptionFactory
 from tests.factories.account import seed_default_account
+from tests.factories.core import tenant_connection
 from tests.factories.principal import plaintext_token_for
 from tests.factories.publisher import held_selections
 from tests.helpers.adcp_factories import create_test_db_product, create_test_package_request
@@ -99,6 +100,7 @@ async def test_create_media_buy_with_profile_based_product(sample_tenant):
 
         product = create_test_db_product(
             tenant_id=sample_tenant["tenant_id"],
+            connection_id=tenant_connection(sample_tenant["tenant_id"], session).connection_id,
             product_id="test_product_media_buy",
             name="Profile-Based Product",
             description="Product using inventory profile",
@@ -206,6 +208,7 @@ async def test_create_media_buy_with_profile_formats(sample_tenant):
 
         product = create_test_db_product(
             tenant_id=sample_tenant["tenant_id"],
+            connection_id=tenant_connection(sample_tenant["tenant_id"], session).connection_id,
             product_id="test_product_format_validation",
             name="Format Validation Product",
             description="Product using inventory profile",
@@ -306,6 +309,7 @@ async def test_multiple_products_same_profile_in_media_buy(sample_tenant):
         for i in range(3):
             product = create_test_db_product(
                 tenant_id=sample_tenant["tenant_id"],
+                connection_id=tenant_connection(sample_tenant["tenant_id"], session).connection_id,
                 product_id=f"test_product_shared_{i}",
                 name=f"Shared Profile Product {i}",
                 description=f"Product {i} sharing profile",
@@ -414,6 +418,7 @@ async def test_media_buy_reflects_profile_updates(sample_tenant):
 
         product = create_test_db_product(
             tenant_id=sample_tenant["tenant_id"],
+            connection_id=tenant_connection(sample_tenant["tenant_id"], session).connection_id,
             product_id="test_product_updates",
             name="Product with Updatable Profile",
             description="Product using updatable profile",

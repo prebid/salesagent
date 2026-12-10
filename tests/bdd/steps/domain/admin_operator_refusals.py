@@ -174,9 +174,9 @@ def when_detect_gam_network(ctx: dict, token: str) -> None:
     ctx["admin_page"] = _env(ctx).detect_gam_network(_other_tenant_id(ctx), token)
 
 
-@when("the settings page saves that tenant's adapter without naming one")
-def when_save_adapter_without_naming_one(ctx: dict) -> None:
-    ctx["admin_page"] = _env(ctx).post_adapter_update(_other_tenant_id(ctx), {})
+@when("the settings page creates that tenant's ad server connection without naming an adapter")
+def when_create_connection_without_naming_an_adapter(ctx: dict) -> None:
+    ctx["admin_page"] = _env(ctx).create_connection(_other_tenant_id(ctx), {})
 
 
 @when(parsers.parse('the sync API is asked for a "{sync_type}" sync of that tenant'))
@@ -192,6 +192,15 @@ def when_start_inventory_sync(ctx: dict) -> None:
 @when("the settings page creates a GAM service account")
 def when_create_gam_service_account(ctx: dict) -> None:
     ctx["admin_page"] = _env(ctx).create_gam_service_account()
+
+
+#: A connection id no tenant has.
+_ABSENT_CONNECTION_ID = "bdd_absent_connection"
+
+
+@when("the settings page creates a GAM service account for a connection the tenant does not have")
+def when_create_gam_service_account_for_absent_connection(ctx: dict) -> None:
+    ctx["admin_page"] = _env(ctx).create_gam_service_account(connection_id=_ABSENT_CONNECTION_ID)
 
 
 @when(parsers.parse('the adapter settings save a "{adapter_type}" config with "{key}" set to "{value}"'))
@@ -372,7 +381,10 @@ def when_add_domain_without_naming_one(ctx: dict) -> None:
 @when("the settings page saves that tenant's GAM configuration with:")
 def when_save_gam_configuration(ctx: dict, datatable: list) -> None:
     body = _submitted(ctx, datatable)
-    ctx["admin_page"] = _env(ctx).fetch_tenant_route(_other_tenant_id(ctx), "gam/configure", body)
+    env, tenant_id = _env(ctx), _other_tenant_id(ctx)
+    ctx["admin_page"] = env.fetch_tenant_route(
+        tenant_id, f"connections/{env.connection_id(tenant_id)}/gam/configure", body
+    )
 
 
 @then("the JSON details are:")
@@ -446,14 +458,19 @@ def when_detect_named_gam_network(ctx: dict, network_code: str, token: str) -> N
 
 @when(parsers.parse('the settings page tests that tenant\'s GAM connection with the refresh token "{token}"'))
 def when_test_gam_connection_with_refresh_token(ctx: dict, token: str) -> None:
-    body = {"auth_method": "oauth", "refresh_token": token}
-    ctx["admin_page"] = _env(ctx).fetch_tenant_route(_other_tenant_id(ctx), "gam/test-connection", body)
+    _test_gam_connection(ctx, {"auth_method": "oauth", "refresh_token": token})
 
 
 @when("the settings page tests that tenant's GAM connection with its service account")
 def when_test_gam_connection_with_service_account(ctx: dict) -> None:
-    body = {"auth_method": "service_account"}
-    ctx["admin_page"] = _env(ctx).fetch_tenant_route(_other_tenant_id(ctx), "gam/test-connection", body)
+    _test_gam_connection(ctx, {"auth_method": "service_account"})
+
+
+def _test_gam_connection(ctx: dict, body: dict[str, str]) -> None:
+    """POST *body* to the other tenant's GAM connection test, as the settings page does with fetch()."""
+    env, tenant_id = _env(ctx), _other_tenant_id(ctx)
+    path = f"connections/{env.connection_id(tenant_id)}/gam/test-connection"
+    ctx["admin_page"] = env.fetch_tenant_route(tenant_id, path, body)
 
 
 @then(parsers.parse('the JSON details are the logged failure "{context}" with a reference'))
@@ -490,27 +507,49 @@ def given_another_tenant_on_gam_without_credentials(ctx: dict) -> None:
 
 
 #: For each request that needs the tenant's GAM connection, as a page's script sends it:
-#: (method, path, JSON body). ``{tenant}`` is the scenario's other tenant.
+#: (method, path, JSON body). ``{tenant}`` is the scenario's other tenant and ``{connection}``
+#: its connection.
 _GAM_REQUESTS: dict[str, tuple[str, str, dict[str, str] | None]] = {
-    "the GAM custom targeting keys": ("get", "/tenant/{tenant}/gam/api/custom-targeting-keys", None),
-    "an orders sync": ("post", "/api/tenant/{tenant}/sync/orders", {}),
-    "an inventory sync": ("post", "/api/tenant/{tenant}/inventory/sync", {"mode": "incremental"}),
-    "the GAM advertisers": ("post", "/tenant/{tenant}/api/gam/get-advertisers", {}),
-    "the GAM reporting": ("get", "/api/tenant/{tenant}/gam/reporting?date_range=today", None),
-    "an advertiser's GAM summary": (
+    "the GAM custom targeting keys": (
         "get",
-        "/api/tenant/{tenant}/gam/reporting/advertiser/1001/summary?date_range=today",
+        "/tenant/{tenant}/connections/{connection}/gam/api/custom-targeting-keys",
         None,
     ),
-    "the GAM country breakdown": ("get", "/api/tenant/{tenant}/gam/reporting/countries?date_range=today", None),
-    "the GAM ad unit breakdown": ("get", "/api/tenant/{tenant}/gam/reporting/ad-units?date_range=today", None),
+    "an orders sync": ("post", "/api/tenant/{tenant}/connections/{connection}/sync/orders", {}),
+    "an inventory sync": (
+        "post",
+        "/api/tenant/{tenant}/connections/{connection}/inventory/sync",
+        {"mode": "incremental"},
+    ),
+    "the GAM advertisers": ("post", "/tenant/{tenant}/connections/{connection}/api/gam/get-advertisers", {}),
+    "the GAM reporting": (
+        "get",
+        "/api/tenant/{tenant}/connections/{connection}/gam/reporting?date_range=today",
+        None,
+    ),
+    "an advertiser's GAM summary": (
+        "get",
+        "/api/tenant/{tenant}/connections/{connection}/gam/reporting/advertiser/1001/summary?date_range=today",
+        None,
+    ),
+    "the GAM country breakdown": (
+        "get",
+        "/api/tenant/{tenant}/connections/{connection}/gam/reporting/countries?date_range=today",
+        None,
+    ),
+    "the GAM ad unit breakdown": (
+        "get",
+        "/api/tenant/{tenant}/connections/{connection}/gam/reporting/ad-units?date_range=today",
+        None,
+    ),
 }
 
 
 @when(parsers.parse("a page's script asks for {request} of that tenant"))
 def when_script_asks_for_gam_request(ctx: dict, request: str) -> None:
     method, path, body = _GAM_REQUESTS[request]
-    ctx["admin_page"] = _env(ctx).fetch(method, path.format(tenant=_other_tenant_id(ctx)), body)
+    env = _env(ctx)
+    ctx["admin_page"] = env.fetch(method, env.connection_path(path, _other_tenant_id(ctx)), body)
 
 
 @when(parsers.re(r"the sync API is asked for (?P<sync>an inventory sync|an orders sync) of that tenant"))

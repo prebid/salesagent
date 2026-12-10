@@ -226,7 +226,7 @@ def restore_auto_approval(live_server):
     """Guarantee the shared ci-test tenant returns to auto-approval after the test.
 
     _create_pending_media_buy flips mock_manual_approval_required on the shared
-    tenant's AdapterConfig row; without this restore, every later create on the
+    tenant's AdServerConnection row; without this restore, every later create on the
     stack routes to the manual-approval SUBMITTED envelope (the leak class fixed
     for tests/e2e in this same change set).
     """

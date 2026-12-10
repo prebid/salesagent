@@ -25,6 +25,7 @@ from src.core.database.models import (
 from src.core.database.repositories.delivery import DeliveryRepository
 from src.core.webhooks.delivery import WebhookDeliveryOutcome, WebhookTaskContext
 from tests.factories.principal import plaintext_token_for
+from tests.utils.database_helpers import add_connection
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -56,9 +57,9 @@ def tenant_a(integration_db):
             subdomain="del-a",
             virtual_host="del-a.adcp.test",
             is_active=True,
-            ad_server="mock",
         )
         session.add(tenant)
+        add_connection(session, tenant_id)
         session.commit()
     yield tenant_id
     _cleanup_tenant(tenant_id)
@@ -75,9 +76,9 @@ def tenant_b(integration_db):
             subdomain="del-b",
             virtual_host="del-b.adcp.test",
             is_active=True,
-            ad_server="mock",
         )
         session.add(tenant)
+        add_connection(session, tenant_id)
         session.commit()
     yield tenant_id
     _cleanup_tenant(tenant_id)

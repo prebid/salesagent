@@ -16,7 +16,7 @@ Two directions, both enforced:
   tracked.
 
 GH #2255 owns emptying it. Each entry needs a real input instead -- a tenant column, an
-AdapterConfig row, a settings field a deployment can set -- and then the tests seed that
+AdServerConnection row, a settings field a deployment can set -- and then the tests seed that
 input like any other state.
 """
 
@@ -70,7 +70,7 @@ def test_no_new_property_reads_the_test_flag() -> None:
     assert not added, (
         f"These properties in src/core/config.py newly read the test flag: {sorted(added)}.\n"
         "Production behavior must not branch on whether a suite is running. Give the behavior a "
-        "real input a deployment can set -- a tenant column, an AdapterConfig row, a settings "
+        "real input a deployment can set -- a tenant column, an AdServerConnection row, a settings "
         "field -- and let the test seed it (CLAUDE.md pattern 11, GH #2255)."
     )
 

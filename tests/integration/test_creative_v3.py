@@ -33,6 +33,7 @@ from src.core.database.models import (
 )
 from src.core.database.models import Product as DBProduct
 from src.core.schemas import CreativeStatusEnum, SyncCreativesRequest, SyncCreativesResponse
+from tests.factories.core import tenant_connection
 from tests.factories.creative import DEFAULT_CREATIVE_AGENT_URL
 from tests.factories.creative_asset import named_format_assets
 from tests.factories.media_buy import booked_on
@@ -40,7 +41,7 @@ from tests.factories.principal import plaintext_token_for
 from tests.harness.creative_sync import RealRegistryCreativeSyncEnv
 from tests.helpers.credentials import credential_headers
 from tests.helpers.envelope_assertions import raises_adcp
-from tests.utils.database_helpers import create_tenant_with_timestamps
+from tests.utils.database_helpers import add_connection, create_tenant_with_timestamps
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -164,10 +165,10 @@ class TestCrossPrincipalIsolation:
                 name="Isolation Test Tenant",
                 subdomain="iso-test",
                 is_active=True,
-                ad_server="mock",
                 approval_mode="auto-approve",
             )
             session.add(tenant)
+            add_connection(session, self.TENANT_ID)
             session.add(
                 CurrencyLimit(
                     tenant_id=self.TENANT_ID,
@@ -399,10 +400,10 @@ class TestBatchSync:
                 name="Batch Test Tenant",
                 subdomain="batch-test",
                 is_active=True,
-                ad_server="mock",
                 approval_mode="auto-approve",
             )
             session.add(tenant)
+            add_connection(session, self.TENANT_ID)
             session.add(
                 CurrencyLimit(
                     tenant_id=self.TENANT_ID,
@@ -525,10 +526,10 @@ class TestFormatCompatibility:
                 name="Format Compat Tenant",
                 subdomain="fmt-compat-test",
                 is_active=True,
-                ad_server="mock",
                 approval_mode="auto-approve",
             )
             session.add(tenant)
+            add_connection(session, self.TENANT_ID)
             session.add(
                 CurrencyLimit(
                     tenant_id=self.TENANT_ID,
@@ -549,6 +550,7 @@ class TestFormatCompatibility:
             # Product that only supports a video format
             product = DBProduct(
                 tenant_id=self.TENANT_ID,
+                connection_id=tenant_connection(self.TENANT_ID, session).connection_id,
                 product_id="prod_video_only",
                 name="Video Only Product",
                 description="Only supports video",
@@ -660,10 +662,10 @@ class TestMediaBuyStatusTransition:
                 name="MB Status Tenant",
                 subdomain="mb-status-test",
                 is_active=True,
-                ad_server="mock",
                 approval_mode="auto-approve",
             )
             session.add(tenant)
+            add_connection(session, self.TENANT_ID)
             session.add(
                 CurrencyLimit(
                     tenant_id=self.TENANT_ID,
@@ -684,6 +686,7 @@ class TestMediaBuyStatusTransition:
             # Product matching the creative format
             product = DBProduct(
                 tenant_id=self.TENANT_ID,
+                connection_id=tenant_connection(self.TENANT_ID, session).connection_id,
                 product_id="prod_display",
                 name="Display Product",
                 description="Supports display creatives",

@@ -23,6 +23,7 @@ from src.core.database.models import (
     ProductPublisherSelection,
     Tenant,
 )
+from tests.factories.core import tenant_connection
 from tests.factories.publisher import held_selections
 
 
@@ -35,16 +36,16 @@ class TestInventoryProfileTransitions:
     def tenant(self, integration_db):
         """Create test tenant. Returns tenant_id string."""
         with get_db_session() as session:
-            from tests.utils.database_helpers import create_tenant_with_timestamps
+            from tests.utils.database_helpers import add_connection, create_tenant_with_timestamps
 
             tenant = create_tenant_with_timestamps(
                 tenant_id="test_transitions",
                 name="Inventory Profile Transitions Test",
                 subdomain="transitions",
-                ad_server="mock",
                 is_active=True,
             )
             session.add(tenant)
+            add_connection(session, tenant.tenant_id)
             session.commit()
             tenant_id = tenant.tenant_id
 
@@ -153,6 +154,7 @@ class TestInventoryProfileTransitions:
         with get_db_session() as session:
             product = Product(
                 tenant_id=tenant_id,
+                connection_id=tenant_connection(tenant_id, session).connection_id,
                 product_id=product_id,
                 name=name,
                 publisher_selections=held_selections(session, ProductPublisherSelection, tenant_id, selectors),

@@ -17,7 +17,6 @@ from adcp.types.legacy import LegacyProduct as LibraryProduct
 # its only use: standard_formats_only's isinstance(str | dict | FormatId) chain, which was
 # guarding against shapes a converted product cannot hold. One fewer library type imported
 # past its local subclass, which is what that FIXME asked for.
-from src.adapters import get_adapter_default_channels
 from src.core.audit_logger import get_audit_logger
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import CapabilityRefusalDetails, ErrorDetails, PolicyViolationDetails
@@ -41,6 +40,7 @@ from src.core.format_resolver import (
 )
 from src.core.format_satisfaction import accepts_legacy_reference
 from src.core.helpers import enum_value
+from src.core.helpers.adapter_helpers import seller_adapter_classes
 from src.core.helpers.channel_helpers import effective_channel_names
 from src.core.logging_config import log_safe
 from src.core.resolved_identity import PublicIdentity
@@ -401,8 +401,10 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
             details=PolicyViolationDetails(violated_rules=policy_result.restrictions or [])
         )
 
-    # Resolve adapter type for delivery_measurement defaults
-    tenant_adapter_type = tenant.ad_server
+    # Each product's defaults (delivery_measurement, channels) are its connection's adapter's.
+    # Read before the unit below opens, in a session of its own. A connection naming an adapter
+    # type outside the registry refuses the request (CONFIGURATION_ERROR).
+    adapter_classes = seller_adapter_classes(tenant.tenant_id)
 
     # Query products via repository (tenant-scoped)
     from src.core.database.repositories.uow import ProductUoW
@@ -414,12 +416,19 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
 
         # Convert the offered database Product models to AdCP Product schema
         products = []
+        # Each product's adapter default channels, for the channels filter below.
+        default_channels_by_product: dict[str, list[str]] = {}
         for offered in uow.list_offered():
             product_obj = offered.product
             try:
                 validated_product = convert_product_model_to_schema(
-                    product_obj, adapter_type=tenant_adapter_type, publisher_properties=offered.publisher_properties
+                    product_obj,
+                    adapter_class=adapter_classes[product_obj.connection_id],
+                    publisher_properties=offered.publisher_properties,
                 )
+                default_channels_by_product[product_obj.product_id] = adapter_classes[
+                    product_obj.connection_id
+                ].default_channels
                 products.append(validated_product)
                 logger.debug(f"Successfully converted product {product_obj.product_id}")
             except AdCPSalesAgentError:
@@ -514,10 +523,13 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
                 products.append(
                     convert_product_model_to_schema(
                         offered_variant.product,
-                        adapter_type=tenant_adapter_type,
+                        adapter_class=adapter_classes[offered_variant.product.connection_id],
                         publisher_properties=offered_variant.publisher_properties,
                     )
                 )
+                default_channels_by_product[offered_variant.product.product_id] = adapter_classes[
+                    offered_variant.product.connection_id
+                ].default_channels
 
             logger.info(f"[GET_PRODUCTS] Added {len(dynamic_variants)} dynamic product variants")
     except (ImportError, RuntimeError, OSError) as e:
@@ -722,9 +734,9 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
             if req.filters.channels:
                 # The one rule (channel_helpers), shared with the portfolio summary
                 # get_adcp_capabilities builds: declared channels if the product has
-                # any, the tenant adapter's defaults otherwise.
+                # any, its connection's adapter's defaults otherwise.
                 product_channels = effective_channel_names(
-                    product.channels, adapter_defaults=get_adapter_default_channels(tenant.ad_server)
+                    product.channels, adapter_defaults=default_channels_by_product[product.product_id]
                 )
 
                 # Extract channel values from filter (enum values)
@@ -939,8 +951,14 @@ def get_product_catalog(tenant_id: str) -> list[Product]:
     """
     from src.core.database.repositories.uow import ProductUoW
 
+    # Read before the unit opens: it reads the connections in a session of its own.
+    adapter_classes = seller_adapter_classes(tenant_id)
     with ProductUoW(tenant_id) as uow:
         return [
-            convert_product_model_to_schema(offered.product, publisher_properties=offered.publisher_properties)
+            convert_product_model_to_schema(
+                offered.product,
+                adapter_class=adapter_classes[offered.product.connection_id],
+                publisher_properties=offered.publisher_properties,
+            )
             for offered in uow.list_offered()
         ]

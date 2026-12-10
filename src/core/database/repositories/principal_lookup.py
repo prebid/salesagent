@@ -1,7 +1,7 @@
 """Cross-tenant principal reads outside the tenant-scoped ``PrincipalRepository``: the
 CI seed's token check and the bulk setup checklist.
 
-Module-level reads -- like ``adapter_config.read_adapter_config`` -- rather than a
+Module-level reads -- like ``ad_server_connection.read_connections`` -- rather than a
 class, because each is one query with no CRUD to group it with. The activity-feed
 name lookup that used to live here is gone: the identity carries the principal the
 resolver loaded, name included.

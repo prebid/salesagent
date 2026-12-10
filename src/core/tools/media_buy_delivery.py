@@ -82,7 +82,7 @@ PLATFORM_DEFAULT_ATTRIBUTION_MODEL = AttributionModel.last_touch
 from src.core.database.models import MediaBuy
 from src.core.database.repositories import MediaBuyRepository, MediaBuyUoW
 from src.core.database.repositories.delivery import POLL_SEQUENCE_TASK_TYPE, DeliveryRepository
-from src.core.helpers.adapter_helpers import get_adapter
+from src.core.helpers.adapter_helpers import get_adapters
 from src.core.resolved_identity import ResolvedIdentity, identity_of
 from src.core.schemas import (
     AggregatedTotals,
@@ -183,7 +183,6 @@ def get_media_buy_delivery(
     """
     principal_id = identity.principal.principal_id
     tenant = identity.tenant
-    adapter = get_adapter(identity)
 
     # Determine reporting period
     if req.start_date and req.end_date:
@@ -212,6 +211,14 @@ def get_media_buy_delivery(
         repo = uow.media_buys
 
         target_media_buys = _get_target_media_buys(req, principal_id, repo, reference_date)
+        # Each buy's adapter is its products' connection's, built before the per-buy loop: a
+        # connection the seller cannot build refuses the request rather than degrading one buy.
+        assert uow.connections is not None
+        adapters = get_adapters(
+            identity,
+            {buy_id: repo.products_of([buy_id]) for buy_id, _ in target_media_buys},
+            connections=uow.connections,
+        )
 
         # Diff requested IDs vs found IDs to report missing ones
         not_found_errors: list[Error] = []
@@ -313,7 +320,7 @@ def get_media_buy_delivery(
                 # Call adapter to get per-package delivery metrics
                 # Note: Mock adapter returns simulated data, GAM adapter returns real data from Reporting API
                 try:
-                    adapter_response = adapter.get_media_buy_delivery(
+                    adapter_response = adapters[media_buy_id].get_media_buy_delivery(
                         media_buy_id=media_buy_id,
                         date_range=reporting_period,
                         today=end_dt,

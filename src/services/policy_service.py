@@ -309,6 +309,10 @@ class PolicyService:
             ValidationError: If any validation fails
             ValueError: If tenant not found
         """
+        from src.core.helpers.adapter_helpers import seller_uses_gam
+
+        # Read before the session below opens: it reads the connections in a session of its own.
+        is_gam_seller = seller_uses_gam(tenant_id)
         with get_db_session() as session:
             # Get tenant
             stmt = select(Tenant).filter_by(tenant_id=tenant_id)
@@ -331,7 +335,7 @@ class PolicyService:
             if "measurement_providers" in updates:
                 try:
                     PolicyService.validate_measurement_providers(
-                        updates["measurement_providers"], is_gam_tenant=tenant.is_gam_tenant
+                        updates["measurement_providers"], is_gam_tenant=is_gam_seller
                     )
                 except ValidationError as e:
                     validation_errors.update(e.errors)

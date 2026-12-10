@@ -16,17 +16,17 @@ from scripts.setup.seed_products import whole_publisher_selections
 from src.adapters.gam_reporting_service import ReportingData
 from src.core.database.database_session import get_db_session
 from src.core.database.models import (
-    AdapterConfig,
     MediaBuy,
     Principal,
     Product,
     Tenant,
 )
 from src.services.delivery_webhook_scheduler import DeliveryWebhookScheduler
-from tests.factories import PricingOptionFactory
+from tests.factories import MediaPackageFactory, PricingOptionFactory
+from tests.factories.core import tenant_connection
 from tests.factories.principal import plaintext_token_for
 from tests.factories.webhook import ReportingWebhookRequestFactory
-from tests.utils.database_helpers import vhost_for
+from tests.utils.database_helpers import add_connection, bind_factories_to_session, vhost_for
 
 
 def _create_test_tenant_and_principal(ad_server: str | None = None) -> tuple[str, str]:
@@ -39,7 +39,6 @@ def _create_test_tenant_and_principal(ad_server: str | None = None) -> tuple[str
             name="Integration Tenant",
             subdomain="gam-pricing-test",
             virtual_host=vhost_for(tenant_id),
-            ad_server="ad_server",
         )
         principal = Principal.with_token(
             plaintext_token_for(principal_id),
@@ -49,18 +48,19 @@ def _create_test_tenant_and_principal(ad_server: str | None = None) -> tuple[str
             platform_mappings={"mock": {"advertiser_id": "adv_123"}},
         )
 
+        session.add(tenant)
+        session.add(principal)
         if ad_server == "google_ad_manager":
-            adapter_config = AdapterConfig(
-                tenant_id=tenant_id,
+            add_connection(
+                session,
+                tenant_id,
                 adapter_type="google_ad_manager",
                 gam_network_code="123456",
                 gam_trafficker_id="gam_traffic_456",
                 gam_refresh_token="test_refresh_token",
             )
-            session.add(adapter_config)
-
-        session.add(tenant)
-        session.add(principal)
+        else:
+            add_connection(session, tenant_id)
         session.commit()
 
     return tenant_id, principal_id
@@ -89,6 +89,7 @@ def _create_basic_media_buy_with_webhook(
     with get_db_session() as session:
         product = Product(
             tenant_id=tenant_id,
+            connection_id=tenant_connection(tenant_id, session).connection_id,
             product_id=product_id,
             name="My demo product",
             description="This is demo product for testing",
@@ -154,6 +155,11 @@ def _create_basic_media_buy_with_webhook(
         session.add(pricing_option)
         session.add(media_buy)
         session.commit()
+
+        # The package's row, which create writes beside the request: the buy reaches its
+        # adapter through the products its package rows book (``products_of``).
+        with bind_factories_to_session(session):
+            MediaPackageFactory(media_buy=media_buy, package_id="pkg_integration", pricing_option=pricing_option)
 
     return media_buy_id
 

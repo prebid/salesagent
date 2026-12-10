@@ -45,7 +45,7 @@ class DeliveryPollEnv(DeliveryDispatchMixin, DeliveryPollMixin, BaseTestEnv):
     MODULE = "src.core.tools.media_buy_delivery"
     EXTERNAL_PATCHES = {
         "uow": f"{MODULE}.MediaBuyUoW",
-        "adapter": f"{MODULE}.get_adapter",
+        "adapter": "src.core.helpers.adapter_helpers.get_adapter",
         "circuit_open": f"{MODULE}._is_circuit_breaker_open",
         "delivery_repo": f"{MODULE}.DeliveryRepository",
     }

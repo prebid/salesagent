@@ -3672,7 +3672,7 @@ def then_no_legacy_formats_to_provide(ctx: dict) -> None:
 # The Given "the tenant requires manual approval" is the SHARED generic step
 # (steps/generic/given_media_buy.py): it flips the tenant column, configures the env's
 # adapter mocks' manual_approval_operations (production needs both), and writes the
-# AdapterConfig row so the Docker-hosted adapter reads the same state over e2e_rest. Not
+# AdServerConnection row so the Docker-hosted adapter reads the same state over e2e_rest. Not
 # re-implemented here -- one spelling of "this tenant reviews by hand".
 
 

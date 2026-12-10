@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import pytest
 
+from tests.factories.core import tenant_connection
 from tests.helpers.admin_session import admin_blueprint_app
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -35,16 +36,17 @@ BAD_IMPORT_MARKER = "gam_orders_service"
 
 @pytest.fixture
 def seeded_tenant(integration_db):
-    """A committed tenant (+ GAM adapter config) for the sync routes to read."""
-    from tests.factories import AdapterConfigFactory, TenantFactory
+    """A committed tenant (+ GAM connection) for the sync routes to read."""
+    from tests.factories import TenantFactory
     from tests.harness._base import IntegrationEnv
 
     with IntegrationEnv() as env:
-        tenant = TenantFactory(tenant_id=TENANT_ID, name="Sync API GAM Import", subdomain="syncapigamimport")
-        AdapterConfigFactory(
-            tenant=tenant,
-            adapter_type="google_ad_manager",
-            gam_network_code="123456",
+        TenantFactory(
+            tenant_id=TENANT_ID,
+            name="Sync API GAM Import",
+            subdomain="syncapigamimport",
+            connection__adapter_type="google_ad_manager",
+            connection__gam_network_code="123456",
         )
         yield env
 
@@ -116,7 +118,7 @@ class TestGetTenantLineItems:
 
 
 class TestSyncTenantOrders:
-    """POST /tenant/<id>/orders/sync -- cannot complete without real GAM credentials.
+    """POST /tenant/<id>/connections/<connection_id>/orders/sync -- cannot complete without real GAM credentials.
 
     Only the specific regression is graded: the failure must no longer be
     caused by a missing ``gam_orders_service`` module. It is legitimate for
@@ -124,8 +126,9 @@ class TestSyncTenantOrders:
     in a test environment).
     """
 
-    def test_route_fails_for_gam_auth_not_a_missing_module_error(self, sync_api_client):
-        response = _post(sync_api_client, f"/tenant/{TENANT_ID}/orders/sync")
+    def test_route_fails_for_gam_auth_not_a_missing_module_error(self, sync_api_client, seeded_tenant):
+        connection_id = tenant_connection(TENANT_ID, seeded_tenant.get_session()).connection_id
+        response = _post(sync_api_client, f"/tenant/{TENANT_ID}/connections/{connection_id}/orders/sync")
 
         body = response.get_json()
         assert BAD_IMPORT_MARKER not in str(body), f"import still broken: {body}"

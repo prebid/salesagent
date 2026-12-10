@@ -2,6 +2,7 @@
 
 import json
 import logging
+import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -93,7 +94,6 @@ class Tenant(Base, JSONValidatorMixin):
     billing_contact: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
     # New columns from migration
-    ad_server: Mapped[str | None] = mapped_column(String(50), nullable=True)
     # NOTE: currency_code, max_daily_budget, min_product_spend moved to currency_limits table
     enable_axe_signals: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     authorized_emails: Mapped[list[str] | None] = mapped_column(JSONType, nullable=True)
@@ -236,12 +236,9 @@ class Tenant(Base, JSONValidatorMixin):
     audit_logs = relationship("AuditLog", back_populates="tenant", cascade="all, delete-orphan")
     strategies = relationship("Strategy", back_populates="tenant", cascade="all, delete-orphan", overlaps="strategies")
     currency_limits = relationship("CurrencyLimit", back_populates="tenant", cascade="all, delete-orphan")
-    adapter_config = relationship(
-        "AdapterConfig",
-        back_populates="tenant",
-        uselist=False,
-        cascade="all, delete-orphan",
-    )
+    # No relationship to the tenant's ad-server connections: choosing among them is
+    # src/core/helpers/adapter_helpers.py's job alone (RFC #2529 §3). The foreign key's
+    # ON DELETE CASCADE removes them with the tenant.
     creative_agents = relationship(
         "CreativeAgent",
         back_populates="tenant",
@@ -358,26 +355,6 @@ class Tenant(Base, JSONValidatorMixin):
         from src.core.agent_identity import canonical_agent_url
 
         return canonical_agent_url(self)
-
-    @property
-    def is_gam_tenant(self) -> bool:
-        """Check if this tenant is using Google Ad Manager adapter.
-
-        Checks both legacy ad_server field and current adapter_config.adapter_type.
-        This is the single source of truth for GAM tenant detection.
-
-        Returns:
-            bool: True if tenant is using GAM, False otherwise
-        """
-        # Check legacy ad_server field
-        if self.ad_server == "google_ad_manager":
-            return True
-
-        # Check adapter_config relationship
-        if self.adapter_config and self.adapter_config.adapter_type == "google_ad_manager":
-            return True
-
-        return False
 
 
 # There is no CreativeFormat model and no formats table: creative formats are fetched from
@@ -523,6 +500,10 @@ class Product(Base, JSONValidatorMixin):
     # NULL or empty means visible to all principals (default)
     allowed_principal_ids: Mapped[list[str] | None] = mapped_column(JSONType, nullable=True)
 
+    # The product's one ad-server connection (RFC #2529 §3). The foreign key spans
+    # (tenant_id, connection_id), so a product cannot name another tenant's connection.
+    connection_id: Mapped[str] = mapped_column(String(100), nullable=False)
+
     # Relationships
     # load_on_pending: a product built in a session reads its tenant's publishers' format
     # catalogs (``format_contract``) before its first flush.
@@ -639,6 +620,12 @@ class Product(Base, JSONValidatorMixin):
 
     __table_args__ = (
         Index("idx_products_tenant", "tenant_id"),
+        Index("idx_products_connection", "tenant_id", "connection_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "connection_id"],
+            ["ad_server_connections.tenant_id", "ad_server_connections.connection_id"],
+            name="fk_products_connection",
+        ),
         CheckConstraint(PLACEMENTS_ARE_EXPLICIT_SQL, name=PLACEMENTS_ARE_EXPLICIT_CHECK),
     )
 
@@ -1884,7 +1871,7 @@ SuperadminConfig = TenantManagementConfig
 def usable_client_email(key_data: object) -> str | None:
     """The key document's ``client_email`` if it is a usable address, stripped; else ``None``.
 
-    The single rule both the ``AdapterConfig.gam_service_account_json`` setter and the admin-UI
+    The single rule both the ``AdServerConnection.gam_service_account_json`` setter and the admin-UI
     validator (``_service_account_key_issue``) apply, so the email the setter stores and the one
     the validator accepts cannot disagree: a non-blank string, stripped. Anything else -- absent,
     blank, null, non-string, or a document that is not a JSON object -- is ``None``.
@@ -1897,13 +1884,21 @@ def usable_client_email(key_data: object) -> str | None:
     return None
 
 
-class AdapterConfig(Base):
-    __tablename__ = "adapter_config"
+class AdServerConnection(Base):
+    """One configured ad server of a tenant: the adapter type, network and credentials.
 
+    RFC #2529 §3 "Connections and placements". The connection is the only store of the
+    adapter type, and each product names exactly one connection. ``tenant_id`` is unique
+    until #2892 keys the GAM catalog tables by connection.
+    """
+
+    __tablename__ = "ad_server_connections"
+
+    connection_id: Mapped[str] = mapped_column(String(100), primary_key=True, default=lambda: str(uuid.uuid4()))
     tenant_id: Mapped[str] = mapped_column(
         String(50),
         ForeignKey("tenants.tenant_id", ondelete="CASCADE"),
-        primary_key=True,
+        nullable=False,
     )
     adapter_type: Mapped[str] = mapped_column(String(50), nullable=False)
 
@@ -2001,9 +1996,13 @@ class AdapterConfig(Base):
     )
 
     # Relationships
-    tenant = relationship("Tenant", back_populates="adapter_config")
+    tenant = relationship("Tenant")
 
-    __table_args__ = (Index("idx_adapter_config_type", "adapter_type"),)
+    __table_args__ = (
+        Index("idx_ad_server_connections_type", "adapter_type"),
+        UniqueConstraint("tenant_id", name="uq_ad_server_connections_tenant"),
+        UniqueConstraint("tenant_id", "connection_id", name="uq_ad_server_connections_tenant_connection"),
+    )
 
     @property
     def gam_service_account_json(self) -> str | None:

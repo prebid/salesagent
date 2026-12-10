@@ -216,7 +216,9 @@ def given_buyer_has_another_active_buy(ctx: dict) -> None:
     """
     from tests.factories import MediaBuyFactory
 
-    MediaBuyFactory(tenant=ctx["tenant"], principal=ctx["principal"], status="active")
+    # Never read through an adapter, so it books no product of its own: the factory's default
+    # product id is the scenario's, which the scenario prices itself.
+    MediaBuyFactory(tenant=ctx["tenant"], principal=ctx["principal"], status="active", booked_products=False)
 
 
 def _line_item_for(ctx: dict, product_id: str) -> Any:
@@ -512,11 +514,10 @@ def given_gam_sells_product_with_formats(
 
 @given(parsers.parse('the seller\'s ad server is now "{adapter_type}", which takes no creatives from the seller'))
 def given_seller_ad_server_takes_no_creatives(ctx: dict, adapter_type: str) -> None:
-    """The tenant's adapter becomes *adapter_type*; its packages keep the line item ids they store."""
-    tenant = ctx["tenant"]
-    tenant.ad_server = adapter_type
-    tenant.adapter_config.adapter_type = adapter_type
-    ctx["env"]._commit_factory_data()
+    """The tenant's connection becomes *adapter_type*; its packages keep the line item ids they store."""
+    from tests.factories.core import set_adapter_type
+
+    set_adapter_type(ctx["env"], ctx["tenant"].tenant_id, adapter_type)
 
 
 @given("a media buy awaits the seller's approval with one package on the product, stored without its pricing_info")

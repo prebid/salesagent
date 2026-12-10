@@ -1,7 +1,7 @@
 """Integration tests for TenantConfigRepository.
 
-Verifies that the repository correctly queries the Tenant row and AdapterConfig
-models with tenant scoping against real PostgreSQL.
+Verifies that the repository correctly queries the Tenant row with tenant scoping
+against real PostgreSQL. The tenant's ad-server connections are ``ConnectionRepository``'s.
 
 """
 
@@ -9,7 +9,7 @@ import pytest
 from cryptography.fernet import Fernet
 
 from src.core.database.repositories.tenant_config import TenantConfigRepository
-from tests.factories import AdapterConfigFactory, TenantFactory
+from tests.factories import TenantFactory
 from tests.harness._base import IntegrationEnv
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -24,32 +24,6 @@ class _RepoEnv(IntegrationEnv):
         """Expose session for direct repository construction."""
         self._commit_factory_data()
         return self._session
-
-
-class TestGetAdapterConfig:
-    """get_adapter_config returns the adapter config row for the tenant."""
-
-    def test_returns_config(self, integration_db):
-        with _RepoEnv() as env:
-            tenant = TenantFactory(tenant_id="tcr_ac")
-            AdapterConfigFactory(tenant=tenant, adapter_type="broadstreet")
-
-            session = env.get_session()
-            repo = TenantConfigRepository(session, "tcr_ac")
-            config = repo.get_adapter_config()
-
-        assert config is not None
-        assert config.adapter_type == "broadstreet"
-
-    def test_returns_none_when_missing(self, integration_db):
-        with _RepoEnv() as env:
-            TenantFactory(tenant_id="tcr_no_config")
-
-            session = env.get_session()
-            repo = TenantConfigRepository(session, "tcr_no_config")
-            config = repo.get_adapter_config()
-
-        assert config is None
 
 
 class TestUpdateTenantProvesEveryKeyNamesAWritableAttribute:

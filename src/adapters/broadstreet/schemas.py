@@ -11,7 +11,7 @@ from src.adapters.base import BaseConnectionConfig, BaseProductConfig
 class BroadstreetConnectionConfig(BaseConnectionConfig):
     """Connection configuration for Broadstreet API.
 
-    Stored in AdapterConfig.config_json at the tenant level.
+    Stored in AdServerConnection.config_json at the tenant level.
     """
 
     network_id: str = Field(

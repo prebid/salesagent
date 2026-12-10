@@ -1,7 +1,7 @@
 """Integration test for custom targeting values endpoint.
 
-This test validates that the /api/tenant/{id}/targeting/values/{key_id} endpoint
-correctly queries GAM in real-time to fetch custom targeting values.
+This test validates that the /api/tenant/{id}/connections/{connection_id}/targeting/values/{key_id}
+endpoint correctly queries GAM in real-time to fetch custom targeting values.
 """
 
 from unittest.mock import ANY, call, patch
@@ -9,7 +9,8 @@ from unittest.mock import ANY, call, patch
 import pytest
 
 from src.core.operator_errors import GAMNotConnected
-from tests.factories import AdapterConfigFactory, GAMInventoryFactory, TenantFactory
+from tests.factories import GAMInventoryFactory, TenantFactory
+from tests.factories.core import tenant_connection
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -17,12 +18,10 @@ pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 @pytest.fixture
 def gam_custom_targeting_key(bound_factory_session):
     """A GAM tenant with OAuth credentials and one synced custom targeting key."""
-    tenant = TenantFactory(ad_server="google_ad_manager")
-    AdapterConfigFactory(
-        tenant=tenant,
-        adapter_type="google_ad_manager",
-        gam_network_code="123456",
-        gam_refresh_token="test_refresh_token",
+    tenant = TenantFactory(
+        connection__adapter_type="google_ad_manager",
+        connection__gam_network_code="123456",
+        connection__gam_refresh_token="test_refresh_token",
     )
     key = GAMInventoryFactory(
         tenant=tenant,
@@ -42,11 +41,13 @@ def gam_discovery():
 
 
 def _values_url(tenant_id, key_id):
-    return f"/api/tenant/{tenant_id}/targeting/values/{key_id}"
+    """The values route of *key_id* on the tenant's one ad-server connection."""
+    connection_id = tenant_connection(tenant_id).connection_id
+    return f"/api/tenant/{tenant_id}/connections/{connection_id}/targeting/values/{key_id}"
 
 
 def test_get_targeting_values_endpoint(authenticated_admin_session, gam_custom_targeting_key, gam_discovery):
-    """Test /api/tenant/{id}/targeting/values/{key_id} queries GAM and returns values."""
+    """Test the targeting values route queries GAM and returns values."""
     from src.adapters.gam_inventory_discovery import CustomTargetingValue
 
     tenant, key = gam_custom_targeting_key

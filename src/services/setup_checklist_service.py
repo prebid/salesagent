@@ -6,6 +6,7 @@ to help new users understand what they need to do before taking their first orde
 
 import logging
 import time
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any, NoReturn
 
@@ -14,6 +15,7 @@ from sqlalchemy import func, select
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import (
+    AdServerConnection,
     CurrencyLimit,
     GAMInventory,
     Product,
@@ -29,6 +31,7 @@ from src.core.database.repositories.publisher import (
 from src.core.database.repositories.signing_key import SigningKeyRepository
 from src.core.database.repositories.tenant_counts import count_by_tenant
 from src.core.database.repositories.tenant_lookup import TenantLookupRepository
+from src.core.helpers.adapter_helpers import seller_connections
 from src.core.schemas.advertising_policy import AdvertisingPolicy
 from src.core.signing.posture import KeyBacking, signing_key_backed
 from src.services.ai.config import SellerAIConfig, TenantAIConfig
@@ -55,6 +58,44 @@ def _mock_adapter_config_state() -> tuple[bool, str]:
     if get_settings().mock_adapter_counts_as_configured:
         return True, "Mock adapter configured (test mode)"
     return False, "Mock adapter - Configure a real ad server for production"
+
+
+def _ad_server_state(connections: Sequence[AdServerConnection]) -> tuple[bool, str]:
+    """Whether every one of the seller's ad-server connections is configured, and the details shown.
+
+    Seller-wide: one entry per connection, joined. A seller with no connection has no ad server.
+    """
+    if not connections:
+        return False, "No ad server configured"
+    states = [_connection_state(connection.adapter_type) for connection in connections]
+    return all(configured for configured, _ in states), "; ".join(details for _, details in states)
+
+
+def _connection_state(adapter_type: str) -> tuple[bool, str]:
+    """Whether a connection of *adapter_type* counts as configured, and its details."""
+    if adapter_type == "google_ad_manager":
+        # GAM counts as configured once selected; the operator tests the connection to verify it.
+        return True, "GAM configured - Test connection to verify"
+    if adapter_type == "mock":
+        return _mock_adapter_config_state()
+    if adapter_type in ["kevel", "triton"]:
+        return True, f"{adapter_type} adapter configured"
+    # Unknown adapter type - show warning but don't block
+    return True, f"{adapter_type} adapter - verify configuration"
+
+
+def _ad_server_label(connections: Sequence[AdServerConnection]) -> str:
+    """The seller's adapter types, for the checklist's text: one per connection type, sorted."""
+    return ", ".join(sorted({connection.adapter_type for connection in connections}))
+
+
+def _uses_gam(connections: Sequence[AdServerConnection]) -> bool:
+    return any(connection.adapter_type == "google_ad_manager" for connection in connections)
+
+
+def _only_per_product_adapters(connections: Sequence[AdServerConnection]) -> bool:
+    """Whether every connection's adapter configures inventory per product (Kevel, Triton)."""
+    return all(connection.adapter_type in ["kevel", "triton"] for connection in connections)
 
 
 def _is_multi_tenant_mode() -> bool:
@@ -271,6 +312,7 @@ class SetupChecklistService:
                 service = SetupChecklistService(tenant_id)
                 status = service._build_status_from_data(
                     tenant=tenant,
+                    connections=seller_connections(tenant_id, session=session),
                     currency_count=currency_counts.get(tenant_id, 0),
                     budget_limit_count=budget_limit_counts.get(tenant_id, 0),
                     authorized=authorized_counts.get(tenant_id, NO_PUBLISHERS),
@@ -342,6 +384,7 @@ class SetupChecklistService:
     def _build_status_from_data(
         self,
         tenant: Tenant,
+        connections: Sequence[AdServerConnection],
         currency_count: int,
         budget_limit_count: int,
         authorized: AuthorizedCounts,
@@ -354,6 +397,7 @@ class SetupChecklistService:
 
         Args:
             tenant: Tenant object
+            connections: The tenant's ad-server connections (``seller_connections``)
             currency_count: Number of currency limits
             budget_limit_count: Number of currency limits with budget controls
             authorized: What the tenant's publishers' stored files authorize now
@@ -369,13 +413,14 @@ class SetupChecklistService:
         # Build tasks using pre-fetched counts (no session queries)
         critical_tasks = self._build_critical_tasks(
             tenant,
+            connections,
             currency_count,
             authorized,
             gam_inventory_count,
             product_count,
             principal_count,
         )
-        recommended_tasks = self._build_recommended_tasks(tenant, budget_limit_count, currency_count)
+        recommended_tasks = self._build_recommended_tasks(tenant, connections, budget_limit_count, currency_count)
         optional_tasks = self._build_optional_tasks(tenant, currency_count, key_backing)
 
         # Calculate progress
@@ -403,34 +448,8 @@ class SetupChecklistService:
 
         # 1. Ad Server FULLY CONFIGURED - CRITICAL BLOCKER
         # This is the most important task - nothing else can be done until ad server works
-        ad_server_selected = tenant.ad_server is not None and tenant.ad_server != ""
-
-        # For GAM, check that it's fully configured with OAuth credentials
-        ad_server_fully_configured = False
-        config_details = "No ad server configured"
-
-        if ad_server_selected:
-            if tenant.is_gam_tenant:
-                # Check if GAM has OAuth tokens (indicates successful authentication)
-                # GAM config is stored in the adapter_config table, not directly on tenant
-                # For now, just check if adapter is selected
-                has_credentials = True  # Assume configured if GAM is selected
-                ad_server_fully_configured = has_credentials
-
-                if has_credentials:
-                    config_details = "GAM configured - Test connection to verify"
-                else:
-                    config_details = "GAM selected but not authenticated - Complete OAuth flow and test connection"
-            elif tenant.ad_server == "mock":
-                ad_server_fully_configured, config_details = _mock_adapter_config_state()
-            elif tenant.ad_server in ["kevel", "triton"]:
-                # Other adapters (Kevel, Triton) - assume configured once selected
-                ad_server_fully_configured = True
-                config_details = f"{tenant.ad_server} adapter configured"
-            else:
-                # Unknown adapter type - show warning but don't block
-                ad_server_fully_configured = True
-                config_details = f"{tenant.ad_server} adapter - verify configuration"
+        connections = seller_connections(self.tenant_id, session=session)
+        ad_server_fully_configured, config_details = _ad_server_state(connections)
 
         tasks.append(
             SetupTask(
@@ -494,7 +513,7 @@ class SetupChecklistService:
 
         # 4. Inventory Synced - Only show after ad server is configured
         if ad_server_fully_configured:
-            if tenant.is_gam_tenant:
+            if _uses_gam(connections):
                 # GAM requires syncing inventory from Google Ad Manager
                 stmt = select(func.count()).select_from(GAMInventory).where(GAMInventory.tenant_id == self.tenant_id)
                 inventory_count = session.scalar(stmt) or 0
@@ -515,16 +534,16 @@ class SetupChecklistService:
                         details=inventory_details,
                     )
                 )
-            elif tenant.ad_server in ["kevel", "triton"]:
+            elif _only_per_product_adapters(connections):
                 # Kevel and Triton adapters - mark as complete (inventory configured per product)
                 tasks.append(
                     SetupTask(
                         key="inventory_synced",
                         name="Inventory Configuration",
-                        description=f"{tenant.ad_server.title()} adapter - inventory configured per product",
+                        description=f"{_ad_server_label(connections).title()} adapter - inventory configured per product",
                         is_complete=True,
                         action_url=None,
-                        details=f"{tenant.ad_server.title()} adapter configures inventory targeting at product level",
+                        details=f"{_ad_server_label(connections).title()} adapter configures inventory targeting at product level",
                     )
                 )
             else:
@@ -536,7 +555,7 @@ class SetupChecklistService:
                         description="Inventory configuration - check adapter documentation",
                         is_complete=True,
                         action_url=None,
-                        details=f"{tenant.ad_server} adapter - verify inventory configuration requirements",
+                        details=f"{_ad_server_label(connections)} adapter - verify inventory configuration requirements",
                     )
                 )
 
@@ -582,6 +601,7 @@ class SetupChecklistService:
     def _check_recommended_tasks(self, session, tenant: Tenant) -> list[SetupTask]:
         """Check recommended tasks for better experience."""
         tasks = []
+        connections = seller_connections(self.tenant_id, session=session)
 
         # 1. Tenant Name (important for branding)
         # Default names that indicate user hasn't customized
@@ -662,35 +682,7 @@ class SetupChecklistService:
         # 4. AXE Segment Keys Configuration (RECOMMENDED - part of AdCP spec)
         # AXE (Audience Exchange) targeting is part of the AdCP protocol specification
         # This is recommended but not required - media buys can be created without AXE targeting
-        adapter_config = tenant.adapter_config
-        has_axe_include = bool(adapter_config and adapter_config.axe_include_key)
-        has_axe_exclude = bool(adapter_config and adapter_config.axe_exclude_key)
-        has_axe_macro = bool(adapter_config and adapter_config.axe_macro_key)
-        # All three keys should be configured for full AdCP compliance
-        axe_keys_configured = has_axe_include and has_axe_exclude and has_axe_macro
-
-        axe_details = []
-        if has_axe_include:
-            axe_details.append(f"Include: {adapter_config.axe_include_key}")
-        if has_axe_exclude:
-            axe_details.append(f"Exclude: {adapter_config.axe_exclude_key}")
-        if has_axe_macro:
-            axe_details.append(f"Macro: {adapter_config.axe_macro_key}")
-
-        tasks.append(
-            SetupTask(
-                key="axe_segment_keys",
-                name="AXE Segment Keys",
-                description="Configure custom targeting keys for AXE audience segments (recommended for AdCP compliance)",
-                is_complete=axe_keys_configured,
-                action_url=f"/tenant/{self.tenant_id}/targeting",
-                details=(
-                    ", ".join(axe_details)
-                    if axe_keys_configured
-                    else f"Configure all three keys: include, exclude, macro ({len(axe_details)}/3 configured)"
-                ),
-            )
-        )
+        tasks.append(self._axe_task(connections))
 
         # 5. Slack Integration
         slack_webhook = tenant.slack_webhook_url
@@ -807,9 +799,36 @@ class SetupChecklistService:
             details=details,
         )
 
+    def _axe_task(self, connections: Sequence[AdServerConnection]) -> SetupTask:
+        """The AXE segment keys task: complete when every connection names all three keys."""
+        keys = {
+            label: [value for connection in connections if (value := getattr(connection, attr))]
+            for label, attr in (
+                ("Include", "axe_include_key"),
+                ("Exclude", "axe_exclude_key"),
+                ("Macro", "axe_macro_key"),
+            )
+        }
+        # All three keys should be configured for full AdCP compliance
+        axe_keys_configured = bool(connections) and all(len(values) == len(connections) for values in keys.values())
+        axe_details = [f"{label}: {', '.join(values)}" for label, values in keys.items() if values]
+        return SetupTask(
+            key="axe_segment_keys",
+            name="AXE Segment Keys",
+            description="Configure custom targeting keys for AXE audience segments (recommended for AdCP compliance)",
+            is_complete=axe_keys_configured,
+            action_url=f"/tenant/{self.tenant_id}/targeting",
+            details=(
+                ", ".join(axe_details)
+                if axe_keys_configured
+                else f"Configure all three keys: include, exclude, macro ({len(axe_details)}/3 configured)"
+            ),
+        )
+
     def _build_critical_tasks(
         self,
         tenant: Tenant,
+        connections: Sequence[AdServerConnection],
         currency_count: int,
         authorized: AuthorizedCounts,
         gam_inventory_count: int,
@@ -820,22 +839,7 @@ class SetupChecklistService:
         tasks = []
 
         # 1. Ad Server Configuration
-        ad_server_selected = tenant.ad_server is not None and tenant.ad_server != ""
-        ad_server_fully_configured = False
-        config_details = "No ad server configured"
-
-        if ad_server_selected:
-            if tenant.is_gam_tenant:
-                ad_server_fully_configured = True
-                config_details = "GAM configured - Test connection to verify"
-            elif tenant.ad_server == "mock":
-                ad_server_fully_configured, config_details = _mock_adapter_config_state()
-            elif tenant.ad_server in ["kevel", "triton"]:
-                ad_server_fully_configured = True
-                config_details = f"{tenant.ad_server} adapter configured"
-            else:
-                ad_server_fully_configured = True
-                config_details = f"{tenant.ad_server} adapter - verify configuration"
+        ad_server_fully_configured, config_details = _ad_server_state(connections)
 
         tasks.append(
             SetupTask(
@@ -892,7 +896,7 @@ class SetupChecklistService:
 
         # 4. Inventory Synced - Only show after ad server is configured
         if ad_server_fully_configured:
-            if tenant.is_gam_tenant:
+            if _uses_gam(connections):
                 inventory_synced = gam_inventory_count > 0
                 tasks.append(
                     SetupTask(
@@ -908,15 +912,15 @@ class SetupChecklistService:
                         ),
                     )
                 )
-            elif tenant.ad_server in ["kevel", "triton"]:
+            elif _only_per_product_adapters(connections):
                 tasks.append(
                     SetupTask(
                         key="inventory_synced",
                         name="Inventory Configuration",
-                        description=f"{tenant.ad_server.title()} adapter - inventory configured per product",
+                        description=f"{_ad_server_label(connections).title()} adapter - inventory configured per product",
                         is_complete=True,
                         action_url=None,
-                        details=f"{tenant.ad_server.title()} adapter configures inventory targeting at product level",
+                        details=f"{_ad_server_label(connections).title()} adapter configures inventory targeting at product level",
                     )
                 )
             else:
@@ -924,10 +928,10 @@ class SetupChecklistService:
                     SetupTask(
                         key="inventory_synced",
                         name="Inventory Configuration",
-                        description=f"{tenant.ad_server} adapter - inventory configured per product",
+                        description=f"{_ad_server_label(connections)} adapter - inventory configured per product",
                         is_complete=True,
                         action_url=None,
-                        details=f"{tenant.ad_server} adapter configures inventory targeting at product level",
+                        details=f"{_ad_server_label(connections)} adapter configures inventory targeting at product level",
                     )
                 )
 
@@ -965,7 +969,9 @@ class SetupChecklistService:
 
         return tasks
 
-    def _build_recommended_tasks(self, tenant: Tenant, budget_limit_count: int, currency_count: int) -> list[SetupTask]:
+    def _build_recommended_tasks(
+        self, tenant: Tenant, connections: Sequence[AdServerConnection], budget_limit_count: int, currency_count: int
+    ) -> list[SetupTask]:
         """Build recommended tasks from pre-fetched data (no session queries)."""
         tasks = []
 
@@ -1037,35 +1043,7 @@ class SetupChecklistService:
         # 4. AXE Segment Keys Configuration (RECOMMENDED - part of AdCP spec)
         # AXE (Audience Exchange) targeting is part of the AdCP protocol specification
         # This is recommended but not required - media buys can be created without AXE targeting
-        adapter_config = tenant.adapter_config
-        has_axe_include = bool(adapter_config and adapter_config.axe_include_key)
-        has_axe_exclude = bool(adapter_config and adapter_config.axe_exclude_key)
-        has_axe_macro = bool(adapter_config and adapter_config.axe_macro_key)
-        # All three keys should be configured for full AdCP compliance
-        axe_keys_configured = has_axe_include and has_axe_exclude and has_axe_macro
-
-        axe_details = []
-        if has_axe_include:
-            axe_details.append(f"Include: {adapter_config.axe_include_key}")
-        if has_axe_exclude:
-            axe_details.append(f"Exclude: {adapter_config.axe_exclude_key}")
-        if has_axe_macro:
-            axe_details.append(f"Macro: {adapter_config.axe_macro_key}")
-
-        tasks.append(
-            SetupTask(
-                key="axe_segment_keys",
-                name="AXE Segment Keys",
-                description="Configure custom targeting keys for AXE audience segments (recommended for AdCP compliance)",
-                is_complete=axe_keys_configured,
-                action_url=f"/tenant/{self.tenant_id}/targeting",
-                details=(
-                    ", ".join(axe_details)
-                    if axe_keys_configured
-                    else f"Configure all three keys: include, exclude, macro ({len(axe_details)}/3 configured)"
-                ),
-            )
-        )
+        tasks.append(self._axe_task(connections))
 
         # 5. Slack Integration
         slack_configured = bool(tenant.slack_webhook_url)

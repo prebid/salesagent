@@ -9,7 +9,9 @@ from sqlalchemy.orm import attributes
 
 from scripts.setup.seed_products import whole_publisher_selections
 from src.core.database.models import Product
+from tests.factories.core import tenant_connection
 from tests.helpers.adcp_factories import create_test_product
+from tests.utils.database_helpers import add_connection
 
 
 @pytest.fixture
@@ -28,7 +30,7 @@ def sample_product(integration_db):
             virtual_host="test-tenant.adcp.test",
         )
         session.add(tenant)
-        session.flush()
+        add_connection(session, "test_tenant")
 
         # Use factory to create product with proper ADCP format_ids
         product_data = create_test_product(
@@ -41,6 +43,7 @@ def sample_product(integration_db):
         # Convert to database model
         product = Product(
             tenant_id="test_tenant",
+            connection_id=tenant_connection("test_tenant", session).connection_id,
             product_id=product_data.product_id,
             name=product_data.name,
             description=product_data.description,

@@ -30,6 +30,7 @@ from src.core.tenant_context import TenantContext
 from tests.factories import AccountFactory
 from tests.factories.principal import PrincipalFactory, plaintext_token_for
 from tests.integration.conftest import add_required_setup_data, create_test_product_with_pricing
+from tests.utils.database_helpers import add_connection
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db, pytest.mark.asyncio]
 
@@ -76,7 +77,6 @@ class TestCreateMediaBuyV24Format:
                 subdomain="testv24",
                 # Required (NOT NULL) and UNIQUE. Nothing routes to this host; it exists to satisfy the column.
                 virtual_host="test-tenant-v24.adcp.test",
-                ad_server="mock",
                 is_active=True,
                 human_review_required=False,
                 created_at=now,
@@ -85,6 +85,7 @@ class TestCreateMediaBuyV24Format:
                 authorized_emails=[],
             )
             session.add(tenant)
+            add_connection(session, tenant.tenant_id)
             session.flush()  # Flush so add_required_setup_data can find the tenant
 
             # Create principal

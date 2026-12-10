@@ -12,6 +12,7 @@ sys.path.insert(0, str(project_root))
 from adcp.types import DeliveryType as LibraryDeliveryType
 from adcp.types import PricingModel as LibraryPricingModel
 
+from src.core.database.repositories.ad_server_connection import ConnectionRepository
 from src.services.tenant_provisioning import (
     CurrencyLimitSetup,
     ProductSpec,
@@ -287,6 +288,9 @@ def init_db_ci():
                 try:
                     session.commit()  # Commit tenant FIRST
                     print(f"Created tenant (ID: {tenant_id})")
+                    # Its ad-server connection: the CI stacks sell on the mock adapter, by choice.
+                    ConnectionRepository(session, tenant_id).create("mock")
+                    session.commit()
 
                     # Verify tenant was created with is_active=True
                     stmt_verify = select(Tenant).filter_by(tenant_id=tenant_id)
@@ -607,6 +611,9 @@ def init_db_ci():
                 )
                 iso_session.add(iso_tenant)
                 try:
+                    iso_session.commit()
+                    # Its ad-server connection: the isolation tenant sells on the mock adapter, by choice.
+                    ConnectionRepository(iso_session, iso_tenant_id).create("mock")
                     iso_session.commit()
                     print(f"  ✓ Created isolation tenant (ID: {iso_tenant_id})")
                 except Exception as e:

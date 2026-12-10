@@ -137,6 +137,8 @@
 <script>
 let currentOrders = [];
 const tenantId = {{ tenant_id|tojson }};
+// The tenant's ad-server connection the page's sync and GAM reads act on (one until #2892).
+const connectionId = {{ (connection.connection_id if connection else none)|tojson }};
 
 // Load orders on page load
 document.addEventListener('DOMContentLoaded', function() {
@@ -469,7 +471,7 @@ function syncOrders() {
         headers['X-API-Key'] = apiKey;
     }
 
-    fetch(`${scriptRoot}/api/tenant/${tenantId}/sync/orders`, {
+    fetch(`${scriptRoot}/api/tenant/${tenantId}/connections/${connectionId}/sync/orders`, {
         method: 'POST',
         credentials: 'same-origin',  // Include session cookies
         headers: headers

@@ -88,7 +88,7 @@ function saveBroadstreetConfig() {
         return;
     }
 
-    fetch(scriptRoot + '/api/tenant/' + tenantId + '/adapter-config', {
+    fetch(scriptRoot + '/api/tenant/' + tenantId + '/connections/' + {{ connection.connection_id|tojson }} + '/adapter-config', {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json'

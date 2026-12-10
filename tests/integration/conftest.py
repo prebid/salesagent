@@ -28,12 +28,13 @@ admin_app = create_app()
 from src.core.database.database_session import get_db_session
 from src.core.database.models import MediaBuy, MediaPackage, ProductPublisherSelection, Tenant
 from tests.factories import AdvertisingPolicyFactory
+from tests.factories.core import tenant_connection
 from tests.fixtures import TenantFactory
 from tests.helpers.local_http_origin import run_local_origin
 from tests.helpers.local_mcp_origin import MCPOrigin, run_mcp_origin
 from tests.helpers.tls_material import load_gen_test_tls, server_ssl_context
 from tests.integration.migration_helpers import parse_postgres_url
-from tests.utils.database_helpers import vhost_for
+from tests.utils.database_helpers import add_connection, vhost_for
 
 # ---------------------------------------------------------------------------
 # Shared test helpers for media buy repository tests
@@ -247,7 +248,6 @@ def test_tenant_with_data(integration_db):
             # routes to it by Host — these fixtures address the tenant directly.
             virtual_host=vhost_for(tenant_data["tenant_id"]),
             is_active=tenant_data["is_active"],
-            ad_server="mock",  # Mock adapter is accepted in test environments (ADCP_TESTING=true)
             auth_setup_mode=False,  # Disable setup mode for production-ready auth
             auto_approve_format_ids=[],  # JSONType expects list, not json.dumps()
             human_review_required=False,
@@ -261,6 +261,10 @@ def test_tenant_with_data(integration_db):
 
         # Add all required setup data for tests to pass setup checklist validation
         tenant_id = tenant_data["tenant_id"]
+
+        # The tenant's ad-server connection, which every product names (mock is accepted in
+        # test environments)
+        add_connection(db_session, tenant_id)
 
         # CurrencyLimit (required for budget validation)
         currency_limit = CurrencyLimit(
@@ -286,7 +290,7 @@ def test_tenant_with_data(integration_db):
         seed_verified_website(db_session, tenant_id, "fixture-default.psatest.com", name="Fixture Default Property")
 
         # Principal (required for setup completion)
-        # Include both kevel and mock mappings to support ad_server="kevel" (which is production-ready)
+        # Include both kevel and mock mappings to support a kevel connection (which is production-ready)
         # with_token, not access_token=: the row keeps sha256 plus a display prefix,
         # so the plaintext is an ARGUMENT to the constructor rather than a column.
         principal = Principal.with_token(
@@ -374,7 +378,6 @@ def sample_tenant(integration_db):
             subdomain="test",
             virtual_host="test-tenant.adcp.test",
             is_active=True,
-            ad_server="mock",  # Mock adapter is accepted in test environments (ADCP_TESTING=true)
             auth_setup_mode=False,  # Disable setup mode for production-ready auth
             enable_axe_signals=True,
             authorized_emails=["test@example.com"],
@@ -386,6 +389,9 @@ def sample_tenant(integration_db):
             updated_at=now,
         )
         session.add(tenant)
+        # The tenant's ad-server connection, which every product names (mock is accepted in
+        # test environments)
+        add_connection(session, tenant.tenant_id)
         session.commit()
 
         # Add required CurrencyLimit (required for media buys)
@@ -534,9 +540,11 @@ def sample_products(integration_db, sample_tenant):
     from tests.factories import PricingOptionFactory, StoredPlacementFactory
 
     with get_db_session() as session:
+        connection_id = tenant_connection(sample_tenant["tenant_id"], session).connection_id
         products = [
             Product(
                 tenant_id=sample_tenant["tenant_id"],
+                connection_id=connection_id,
                 product_id="guaranteed_display",
                 name="Guaranteed Display Ads",
                 description="Premium guaranteed display advertising",
@@ -583,6 +591,7 @@ def sample_products(integration_db, sample_tenant):
             ),
             Product(
                 tenant_id=sample_tenant["tenant_id"],
+                connection_id=connection_id,
                 product_id="non_guaranteed_video",
                 name="Non-Guaranteed Video",
                 description="Programmatic video advertising",
@@ -853,6 +862,7 @@ def create_test_product_with_pricing(
             "templates_available": False,
         }
 
+    product_kwargs.setdefault("connection_id", tenant_connection(tenant_id, session).connection_id)
     product = Product(
         tenant_id=tenant_id,
         product_id=product_id,
@@ -952,6 +962,7 @@ def add_required_setup_data(session, tenant_id: str):
     from sqlalchemy.orm import attributes
 
     from src.core.database.models import (
+        AdServerConnection,
         CurrencyLimit,
         GAMInventory,
         Principal,
@@ -967,12 +978,14 @@ def add_required_setup_data(session, tenant_id: str):
             tenant.authorized_emails = ["test@example.com"]
             attributes.flag_modified(tenant, "authorized_emails")
         tenant.auth_setup_mode = False
-        if tenant.ad_server is None:
-            tenant.ad_server = "mock"
         # A tenant with no saved policy fails the advertising_policy task (#2698).
         if tenant.advertising_policy is None:
             tenant.advertising_policy = AdvertisingPolicyFactory(enabled=False)
         session.flush()
+
+    # The tenant's ad-server connection, which every product names
+    if not session.scalars(select(AdServerConnection).filter_by(tenant_id=tenant_id)).first():
+        add_connection(session, tenant_id)
 
     # TenantAuthConfig
     stmt_auth_config = select(TenantAuthConfig).filter_by(tenant_id=tenant_id)
@@ -1103,7 +1116,6 @@ def seed_error_test_tenant(
         tenant_id=tenant_id,
         name=tenant_name,
         subdomain=subdomain,
-        ad_server="mock",
         human_review_required=False,
         is_active=True,
     )

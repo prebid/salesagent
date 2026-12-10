@@ -62,9 +62,7 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/adapters/gam/managers/sync.py", "get_sync_stats"),
     ("src/adapters/gam/managers/sync.py", "get_sync_status"),
     ("src/adapters/gam/managers/sync.py", "needs_sync"),
-    ("src/adapters/gam/managers/targeting.py", "_load_axe_keys"),
-    ("src/adapters/gam/managers/targeting.py", "_load_custom_targeting_key_ids"),
-    # sync_custom_targeting_keys removed — uses AdapterConfigRepository
+    # sync_custom_targeting_keys removed — uses ConnectionRepository
     ("src/adapters/google_ad_manager.py", "create_media_buy"),
     ("src/adapters/google_ad_manager.py", "get_packages_snapshot"),
     ("src/adapters/xandr.py", "_create_human_task"),
@@ -73,8 +71,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/admin/app.py", "inject_context"),
     # ── Admin blueprints ──
     ("src/admin/blueprints/activity_stream.py", "get_recent_activities"),
-    ("src/admin/blueprints/adapters.py", "list_broadstreet_zones"),
-    ("src/admin/blueprints/adapters.py", "save_adapter_config"),
     ("src/admin/blueprints/api.py", "get_tenant_products"),
     ("src/admin/blueprints/auth.py", "gam_authorize"),
     ("src/admin/blueprints/auth.py", "gam_callback"),
@@ -101,8 +97,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/admin/blueprints/creative_agents.py", "test_creative_agent"),
     ("src/admin/blueprints/gam.py", "configure_gam"),
     ("src/admin/blueprints/gam.py", "get_latest_sync_status"),
-    ("src/admin/blueprints/gam.py", "test_gam_connection"),
-    ("src/admin/blueprints/inventory.py", "analyze_ad_server_inventory"),
     ("src/admin/blueprints/inventory.py", "check_inventory_sync"),
     ("src/admin/blueprints/inventory.py", "get_inventory_list"),
     ("src/admin/blueprints/inventory.py", "get_inventory_sizes"),
@@ -149,7 +143,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/admin/blueprints/public.py", "provision_tenant"),
     ("src/admin/blueprints/public.py", "signup_complete"),
     ("src/admin/blueprints/settings.py", "test_ai_connection"),
-    ("src/admin/blueprints/settings.py", "update_adapter"),
     ("src/admin/blueprints/settings.py", "update_ai"),
     ("src/admin/blueprints/settings.py", "update_business_rules"),
     ("src/admin/blueprints/settings.py", "update_general"),
@@ -224,8 +217,7 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/core/database/queries.py", "get_creative_with_latest_review"),
     ("src/core/database/queries.py", "get_creatives_needing_human_review"),
     ("src/core/database/queries.py", "get_recent_reviews"),
-    # adapter_helpers.py removed — now uses AdapterConfigRepository
-    ("src/core/tenant_status.py", "get_tenant_status"),
+    # adapter_helpers.py removed — now uses ConnectionRepository
     ("src/core/tenant_status.py", "is_tenant_ad_server_configured"),
     # ── Core tools ──
     ("src/core/tools/media_buy_create.py", "_create_media_buy_impl"),
@@ -243,7 +235,7 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/services/auth_config_service.py", "is_oidc_config_valid"),
     ("src/services/auth_config_service.py", "mark_oidc_verified"),
     ("src/services/auth_config_service.py", "save_oidc_config"),
-    # _run_approval_polling_thread removed — uses AdapterConfigRepository
+    # _run_approval_polling_thread removed — uses ConnectionRepository
     ("src/services/background_sync_service.py", "_run_sync_thread"),
     ("src/services/background_sync_service.py", "_update_sync_progress"),
     ("src/services/delivery_simulator.py", "restart_active_simulations"),
@@ -251,7 +243,7 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/services/dynamic_pricing_service.py", "_calculate_product_pricing"),
     ("src/services/dynamic_products.py", "archive_expired_variants"),
     ("src/services/format_metrics_service.py", "_process_and_store_metrics"),
-    # _update_adapter_config_targeting_keys removed — uses AdapterConfigRepository
+    # _update_adapter_config_targeting_keys removed — uses ConnectionRepository
     ("src/services/gam_inventory_service.py", "_upsert_inventory_item"),
     ("src/services/gam_inventory_service.py", "get_ad_unit_tree"),
     ("src/services/gam_inventory_service.py", "get_all_targeting_data"),
@@ -265,11 +257,8 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/services/gam_orders_service.py", "get_line_items"),
     ("src/services/gam_orders_service.py", "get_order_details"),
     ("src/services/gam_orders_service.py", "get_orders"),
-    ("src/services/gcp_service_account_service.py", "create_service_account_for_tenant"),
-    ("src/services/gcp_service_account_service.py", "delete_service_account"),
-    ("src/services/gcp_service_account_service.py", "get_service_account_email"),
     ("src/services/media_buy_status_scheduler.py", "_are_creatives_approved"),
-    # _run_approval_thread removed — uses AdapterConfigRepository (salesagent-zj9)
+    # _run_approval_thread removed — uses ConnectionRepository (salesagent-zj9)
     # _send_approval_webhook removed — auth lookup moved to _build_approval_webhook_headers
     # which routes through PushNotificationConfigRepository (C901 ratchet fix)
     ("src/services/order_approval_service.py", "_update_approval_progress"),

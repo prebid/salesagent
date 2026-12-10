@@ -2630,7 +2630,7 @@ result = await client.tools.get_products(brief="video ads")</pre>
      data-mcp-port="{{ mcp_port }}"
      data-is-production="{% if is_production %}true{% else %}false{% endif %}"
      data-virtual-host="{{ tenant.virtual_host }}"
-     data-tenant-ad-server="{{ tenant.ad_server if tenant.ad_server else '' }}"
+     data-connection-id="{{ connection.connection_id if connection else '' }}"
      style="display: none;">
 </div>
 

@@ -83,6 +83,7 @@ def start_order_approval_background(
     order_id: str,
     media_buy_id: str,
     tenant_id: str,
+    connection_id: str,
     principal_id: str,
     webhook_url: str | None = None,
     max_attempts: int = 12,
@@ -94,6 +95,7 @@ def start_order_approval_background(
         order_id: GAM order ID to approve
         media_buy_id: Associated media buy ID
         tenant_id: Tenant identifier
+        connection_id: The GAM connection the order was booked on
         principal_id: Principal identifier
         webhook_url: Optional webhook URL to notify on completion
         max_attempts: Maximum polling attempts (default: 12 = 2 minutes)
@@ -157,6 +159,7 @@ def start_order_approval_background(
             order_id,
             media_buy_id,
             tenant_id,
+            connection_id,
             principal_id,
             webhook_url,
             max_attempts,
@@ -179,6 +182,7 @@ def _run_approval_thread(
     order_id: str,
     media_buy_id: str,
     tenant_id: str,
+    connection_id: str,
     principal_id: str,
     webhook_url: str | None,
     max_attempts: int,
@@ -197,18 +201,17 @@ def _run_approval_thread(
         from src.adapters.gam.client import GAMClientManager
         from src.adapters.gam.managers.orders import GAMOrdersManager
 
-        # Get adapter config via repository
-        with get_db_session() as db:
-            from src.core.database.repositories.adapter_config import AdapterConfigRepository
+        # The GAM connection the order was booked on, named by the adapter that booked it.
+        from src.core.helpers.adapter_helpers import operator_connection, require_gam
 
-            try:
-                adapter_config = AdapterConfigRepository(db, tenant_id).require_gam_config()
-            except GAMNotConnected:
-                _mark_approval_failed(
-                    approval_id, GAMNotConnected.MESSAGE, webhook_url, tenant_id, principal_id, media_buy_id
-                )
-                return
-            client_manager = GAMClientManager.for_adapter_config(adapter_config)
+        try:
+            connection = require_gam(operator_connection(tenant_id, connection_id))
+        except GAMNotConnected:
+            _mark_approval_failed(
+                approval_id, GAMNotConnected.MESSAGE, webhook_url, tenant_id, principal_id, media_buy_id
+            )
+            return
+        client_manager = GAMClientManager.for_adapter_config(connection)
 
         orders_manager = GAMOrdersManager(client_manager)
 

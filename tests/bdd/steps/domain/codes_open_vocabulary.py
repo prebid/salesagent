@@ -44,7 +44,7 @@ def given_seller_will_reject(ctx: dict) -> None:
     shape as the "ad server adapter returns an error" Given.
 
     E2E_REST: the live server has no patches and runs the REAL mock adapter inside Docker,
-    reachable only through ``AdapterConfig.config_json["test_behavior"]`` — the sanctioned
+    reachable only through ``AdServerConnection.config_json["test_behavior"]`` — the sanctioned
     cross-transport channel (``set_adapter_test_behavior``), which exists precisely "so the
     same BDD Given steps also drive the real adapter over E2E". A bespoke poke at the
     principal's platform_mappings would bypass that layer AND be inert: the adapter's

@@ -71,12 +71,15 @@ def _seller_tenant(session, ai_config, gemini_api_key, order_name_template="{aut
 _SANDBOX_ACCOUNT = Account(account_id="acc_sandbox_naming", name="Sandbox Account", status="active", sandbox=True)
 
 
-def _adapter_for(tenant, principal, account: Account | None = None):
+def _adapter_for(tenant, principal, account: Account | None = None, product=None):
     """The adapter production builds for this caller: ``get_adapter`` on the loaded identity.
 
     ``account`` is the account the request named, carried on the identity as the resolver
-    builds it.
+    builds it. The adapter is the connection's of the product the buy books: *product*, or a
+    product of the tenant's.
     """
+    from tests.factories import ProductFactory
+
     identity = PrincipalFactory.make_identity(
         tenant=TenantContext.from_orm_model(tenant),
         principal_id=principal.principal_id,
@@ -84,7 +87,7 @@ def _adapter_for(tenant, principal, account: Account | None = None):
     )
     if account is not None:
         identity = PrincipalFactory.make_account_identity(identity, account)
-    return get_adapter(identity)
+    return get_adapter(identity, [product if product is not None else ProductFactory(tenant=tenant)])
 
 
 def _package() -> MediaPackage:
@@ -182,12 +185,11 @@ def test_a_defect_in_the_naming_path_fails_the_buy(bound_factory_session):
 
 
 def _sandbox_seller(session, ai_config, gemini_api_key, order_name_template="{auto_name}", *, manual_approval=False):
-    """A seller tenant whose ``AdapterConfig`` row the sandbox branch reads, which refuses a tenant without one."""
-    from tests.factories import AdapterConfigFactory
+    """A seller tenant whose mock connection the sandbox branch reads, with its approval posture."""
+    from tests.factories.core import configure_connection
 
     tenant = _seller_tenant(session, ai_config, gemini_api_key, order_name_template)
-    AdapterConfigFactory(tenant=tenant, adapter_type="mock", mock_manual_approval_required=manual_approval)
-    session.commit()
+    configure_connection(tenant.tenant_id, session, adapter_type="mock", mock_manual_approval_required=manual_approval)
     return tenant
 
 
@@ -227,7 +229,7 @@ def test_a_sandbox_account_never_takes_the_platform_key_for_unusable_seller_ai(b
 
 
 def test_a_sandbox_account_keeps_the_tenants_approval_posture(bound_factory_session):
-    """The sandbox adapter still takes its configuration from the tenant's ``AdapterConfig`` row.
+    """The sandbox adapter still takes its configuration from the tenant's ``AdServerConnection`` row.
 
     Naming is not the only thing the sandbox branch hands the mock adapter: a seller that
     requires manual approval keeps requiring it for a sandbox request.
@@ -246,18 +248,20 @@ def _create_gam_buy(session, ai_config, gemini_api_key, *, manual_approval: bool
     reads it before naming the order and refuses a product without ad units. Its pricing
     option is a real row too, projected into ``package_pricing_info`` by the same helper the
     create path uses, because the line items GAM gets after the order need a rate. The
-    adapter is the one ``get_adapter`` builds from the tenant's ``AdapterConfig`` row, which
+    adapter is the one ``get_adapter`` builds from the tenant's ``AdServerConnection`` row, which
     carries the GAM order-name template.
 
     Returns the adapter's result, the model-call mock, and the GAM client stand-in, whose
     ``OrderService.createOrders`` records what the adapter sent to GAM.
     """
     from src.core.helpers.pricing_helpers import pricing_info_for
-    from tests.factories import AdapterConfigFactory, PricingOptionFactory, ProductFactory
+    from tests.factories import PricingOptionFactory, ProductFactory
+    from tests.factories.core import configure_connection
 
     tenant = _seller_tenant(session, ai_config, gemini_api_key)
-    AdapterConfigFactory(
-        tenant=tenant,
+    configure_connection(
+        tenant.tenant_id,
+        session,
         adapter_type="google_ad_manager",
         gam_network_code="123456",
         gam_refresh_token="test_token",
@@ -280,7 +284,7 @@ def _create_gam_buy(session, ai_config, gemini_api_key, *, manual_approval: bool
 
     gam_client = stub_gam_client_manager()
     with patch("src.adapters.google_ad_manager.GAMClientManager", return_value=gam_client):
-        adapter = _adapter_for(tenant, principal)
+        adapter = _adapter_for(tenant, principal, product=product)
 
     with _model_call() as model_call:
         result = adapter.create_media_buy(

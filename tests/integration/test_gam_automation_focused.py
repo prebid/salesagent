@@ -17,7 +17,7 @@ from src.core.database.database_session import get_db_session
 from src.core.database.models import Product, Tenant
 from src.core.schemas import FormatId, MediaPackage, Principal
 from tests.integration.conftest import create_test_product_with_pricing
-from tests.utils.database_helpers import vhost_for
+from tests.utils.database_helpers import add_connection, vhost_for
 
 # Default agent URL for creating FormatId objects
 DEFAULT_AGENT_URL = "https://creative.adcontextprotocol.org"
@@ -68,7 +68,7 @@ class TestGAMProductConfiguration:
                 updated_at=datetime.now(),
             )
             db_session.add(test_tenant)
-            db_session.flush()
+            add_connection(db_session, tenant_id)
 
             # Non-guaranteed product with automatic activation
             product_auto = create_test_product_with_pricing(

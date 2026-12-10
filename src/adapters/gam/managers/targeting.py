@@ -137,108 +137,38 @@ class GAMTargetingManager:
         self,
         tenant_id: str,
         gam_client: Any | None = None,
-        targeting_config: dict[str, Any] | None = None,
+        *,
+        connection_id: str,
+        targeting_config: dict[str, Any],
     ):
         """Initialize targeting manager.
 
         Args:
-            tenant_id: Tenant ID for loading adapter configuration
-            gam_client: Optional GAM client for syncing custom targeting keys
-            targeting_config: Pre-loaded targeting config from AdapterConfigRepository.
-                If provided, skips DB queries. Dict keys: axe_include_key,
+            tenant_id: The tenant the connection belongs to.
+            gam_client: Optional GAM client for syncing custom targeting keys.
+            connection_id: The ad-server connection whose custom targeting keys a sync stores.
+            targeting_config: The connection's targeting config
+                (``ConnectionRepository.get_gam_targeting_config``). Keys: axe_include_key,
                 axe_exclude_key, axe_macro_key, custom_targeting_keys.
         """
         self.tenant_id = tenant_id
+        self.connection_id = connection_id
         self.gam_client = gam_client
         # Load and check the geo data now, so a broken data file refuses the adapter at
         # construction rather than at the first geo overlay.
         self.geo_country_map, self.geo_region_map, self.geo_metro_map = _load_gam_geo_locations()
-        self.axe_include_key: str | None = None
-        self.axe_exclude_key: str | None = None
-        self.axe_macro_key: str | None = None
-        self.custom_targeting_key_ids: dict[str, str] = {}  # Maps key names → GAM key IDs
-        if targeting_config:
-            # Use pre-loaded config (eliminates adapter→DB circular dependency)
-            self.axe_include_key = targeting_config.get("axe_include_key")
-            self.axe_exclude_key = targeting_config.get("axe_exclude_key")
-            self.axe_macro_key = targeting_config.get("axe_macro_key")
-            self.custom_targeting_key_ids = targeting_config.get("custom_targeting_keys", {})
-            logger.info(
-                f"Loaded AXE keys for tenant {tenant_id} from injected config: "
-                f"include={self.axe_include_key}, exclude={self.axe_exclude_key}, macro={self.axe_macro_key}"
-            )
-            logger.info(
-                f"Loaded {len(self.custom_targeting_key_ids)} custom targeting key IDs for tenant {tenant_id} from injected config"
-            )
-        else:
-            # Fallback: load from DB (backward compat for callers that don't pass config)
-            self._load_axe_keys()
-            self._load_custom_targeting_key_ids()
-
-    def _load_axe_keys(self):
-        """Load tenant-specific AXE configuration from database.
-
-        Per AdCP spec, three separate keys are required:
-        - axe_include_key: For axe_include_segment targeting
-        - axe_exclude_key: For axe_exclude_segment targeting
-        - axe_macro_key: For creative macro substitution
-
-        These are adapter-agnostic and work with all ad server adapters.
-        """
-        from sqlalchemy import select
-
-        from src.core.database.database_session import get_db_session
-        from src.core.database.models import AdapterConfig
-
-        try:
-            with get_db_session() as session:
-                stmt = select(AdapterConfig).filter_by(tenant_id=self.tenant_id)
-                adapter_config = session.scalars(stmt).first()
-
-                if adapter_config:
-                    self.axe_include_key = adapter_config.axe_include_key
-                    self.axe_exclude_key = adapter_config.axe_exclude_key
-                    self.axe_macro_key = adapter_config.axe_macro_key
-
-                    logger.info(
-                        f"Loaded AXE keys for tenant {self.tenant_id}: "
-                        f"include={self.axe_include_key}, "
-                        f"exclude={self.axe_exclude_key}, "
-                        f"macro={self.axe_macro_key}"
-                    )
-                else:
-                    logger.warning(f"No adapter config found for tenant {self.tenant_id}")
-        except Exception as e:
-            logger.warning(f"Failed to load AXE keys from config: {e}")
-
-    def _load_custom_targeting_key_ids(self):
-        """Load custom targeting key ID mappings from database.
-
-        This loads the cached mapping of key names → GAM key IDs from adapter_config.custom_targeting_keys.
-        The mapping must be synced from GAM using sync_custom_targeting_keys() before use.
-        """
-        from sqlalchemy import select
-
-        from src.core.database.database_session import get_db_session
-        from src.core.database.models import AdapterConfig
-
-        try:
-            with get_db_session() as session:
-                stmt = select(AdapterConfig).filter_by(tenant_id=self.tenant_id)
-                adapter_config = session.scalars(stmt).first()
-
-                if adapter_config and adapter_config.custom_targeting_keys:
-                    self.custom_targeting_key_ids = adapter_config.custom_targeting_keys
-                    logger.info(
-                        f"Loaded {len(self.custom_targeting_key_ids)} custom targeting key ID mappings for tenant {self.tenant_id}"
-                    )
-                else:
-                    logger.warning(
-                        f"No custom targeting key mappings found for tenant {self.tenant_id}. "
-                        "Run sync_custom_targeting_keys() to fetch from GAM."
-                    )
-        except Exception as e:
-            logger.warning(f"Failed to load custom targeting key IDs: {e}")
+        self.axe_include_key: str | None = targeting_config.get("axe_include_key")
+        self.axe_exclude_key: str | None = targeting_config.get("axe_exclude_key")
+        self.axe_macro_key: str | None = targeting_config.get("axe_macro_key")
+        # Maps key names → GAM key IDs
+        self.custom_targeting_key_ids: dict[str, str] = targeting_config.get("custom_targeting_keys", {})
+        logger.info(
+            f"Loaded AXE keys for tenant {tenant_id} from injected config: "
+            f"include={self.axe_include_key}, exclude={self.axe_exclude_key}, macro={self.axe_macro_key}"
+        )
+        logger.info(
+            f"Loaded {len(self.custom_targeting_key_ids)} custom targeting key IDs for tenant {tenant_id} from injected config"
+        )
 
     def sync_custom_targeting_keys(self) -> dict[str, Any]:
         """Sync custom targeting keys from GAM and store in database.
@@ -292,12 +222,14 @@ class GAMTargetingManager:
                     break
 
             # Store mapping in database via repository
+            # FIXME(#2647): the adapter writes its own connection row; core should persist it.
             from src.core.database.database_session import get_db_session
-            from src.core.database.repositories.adapter_config import AdapterConfigRepository
+            from src.core.database.repositories.ad_server_connection import ConnectionRepository
 
             with get_db_session() as session:
-                repo = AdapterConfigRepository(session, self.tenant_id)
-                repo.update_custom_targeting_keys(key_name_to_id)
+                ConnectionRepository(session, self.tenant_id).update_custom_targeting_keys(
+                    self.connection_id, key_name_to_id
+                )
                 session.commit()
 
                 # Update in-memory cache

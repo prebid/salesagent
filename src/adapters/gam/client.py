@@ -16,7 +16,7 @@ from src.core.exceptions import AdCPConfigurationError
 from src.core.operator_errors import UpstreamFailure, safe_error_message
 
 if TYPE_CHECKING:
-    from src.core.database.models import AdapterConfig
+    from src.core.database.models import AdServerConnection
 
 from .auth import GAMAuthManager
 from .utils.error_handler import GAM_CALL_ERRORS as _GAM_CALL_ERRORS
@@ -142,12 +142,12 @@ class GAMClientManager:
         self._health_checker: GAMHealthChecker | None = None
 
     @classmethod
-    def for_adapter_config(cls, adapter_config: "AdapterConfig") -> "GAMClientManager":
+    def for_adapter_config(cls, adapter_config: "AdServerConnection") -> "GAMClientManager":
         """The client manager for a tenant's stored GAM connection, OAuth or service account.
 
-        The one way to build a GAM client from an ``AdapterConfig``: its credentials are
+        The one way to build a GAM client from an ``AdServerConnection``: its credentials are
         chosen by ``build_gam_config_from_adapter``. Pass a config that
-        ``AdapterConfigRepository.require_gam_config`` returned.
+        ``ConnectionRepository.require_gam`` or ``adapter_helpers.require_gam`` returned.
         """
         from src.adapters.gam import build_gam_config_from_adapter
 

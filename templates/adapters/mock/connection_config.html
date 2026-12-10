@@ -50,7 +50,7 @@ function saveMockConfig() {
         manual_approval_required: document.getElementById('mock_manual_approval_required').checked
     };
 
-    fetch(scriptRoot + '/api/adapter-config', {
+    fetch(scriptRoot + '/api/tenant/' + {{ tenant_id|tojson }} + '/connections/' + {{ connection.connection_id|tojson }} + '/adapter-config', {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json'

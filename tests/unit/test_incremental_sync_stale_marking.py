@@ -11,7 +11,10 @@ from unittest.mock import MagicMock, patch
 # database_session.get_db_session with its blanket mock: the sync module and the unit of
 # work it opens must bind the real one, which draws from the stand-in below. Imported
 # under that fixture instead, they bind the blanket mock, whose adapter config names no
-# adapter, and the sync stops at "GAM not configured" before it writes anything.
+# adapter, and the sync stops at "GAM not configured" before it writes anything. The
+# connection read imports ``get_db_session`` when it runs, so the test restores the real one
+# for it.
+from src.core.database.database_session import get_db_session as _real_get_db_session
 from src.services.background_sync_service import _run_sync_thread
 
 
@@ -95,6 +98,7 @@ def _run_sync_with_mode(sync_mode, mocks):
     """
     mock_tenant = MagicMock()
     mock_adapter_config = MagicMock()
+    mock_adapter_config.connection_id = "test-connection"
     mock_adapter_config.adapter_type = "google_ad_manager"
     mock_adapter_config.gam_network_code = "12345"
     mock_adapter_config.gam_auth_method = "oauth"
@@ -115,10 +119,10 @@ def _run_sync_with_mode(sync_mode, mocks):
             # First call: Tenant lookup
             result.first.return_value = mock_tenant
         else:
-            # All subsequent calls: return adapter_config (covers repository's
-            # get_by_tenant which may be called multiple times, plus any
-            # incremental sync last-sync lookup returns adapter_config harmlessly)
+            # All subsequent calls: return the connection (the connection read, iterated,
+            # plus any incremental sync last-sync lookup returns it harmlessly)
             result.first.return_value = mock_adapter_config
+            result.__iter__.side_effect = lambda: iter([mock_adapter_config])
         return result
 
     scalar_return = 0 if sync_mode == "incremental" else None
@@ -131,6 +135,7 @@ def _run_sync_with_mode(sync_mode, mocks):
                 "src.core.database.database_session.get_scoped_session",
                 return_value=mock_scoped_session,
             ),
+            patch("src.core.database.database_session.get_db_session", _real_get_db_session),
             patch(
                 "src.adapters.gam_inventory_discovery.GAMInventoryDiscovery",
                 return_value=mocks["discovery"],
@@ -142,6 +147,7 @@ def _run_sync_with_mode(sync_mode, mocks):
         ):
             _run_sync_thread(
                 tenant_id="test-tenant",
+                connection_id="test-connection",
                 sync_id=f"sync-{sync_mode}",
                 sync_mode=sync_mode,
                 sync_types=None,

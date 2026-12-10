@@ -49,6 +49,7 @@ class SyncAlreadyRunning(StateConflict):
 
 def start_inventory_sync_background(
     tenant_id: str,
+    connection_id: str,
     sync_mode: str = "incremental",
     sync_types: list[str] | None = None,
     custom_targeting_limit: int | None = None,
@@ -59,6 +60,7 @@ def start_inventory_sync_background(
 
     Args:
         tenant_id: Tenant ID to sync
+        connection_id: The tenant's GAM connection whose inventory is synced
         sync_mode: "full" (delete all and resync) or "incremental" (only sync changed items since last successful sync)
         sync_types: Optional list of inventory types to sync
         custom_targeting_limit: Optional limit on custom targeting values
@@ -73,9 +75,9 @@ def start_inventory_sync_background(
 
     # Create sync job record
     with SyncJobUoW(tenant_id) as uow:
-        assert uow.sync_jobs is not None and uow.adapter_config is not None
-        # Get adapter type for the tenant via repository
-        adapter_type = uow.adapter_config.get_adapter_type() or "mock"
+        assert uow.sync_jobs is not None and uow.connections is not None
+        # The adapter type the job records is the synced connection's.
+        adapter_type = uow.connections.get(connection_id).adapter_type
 
         # Check if sync already running
         existing_sync = uow.sync_jobs.find_running("inventory")
@@ -128,7 +130,7 @@ def start_inventory_sync_background(
     # Start background thread
     thread = threading.Thread(
         target=_run_sync_thread,
-        args=(tenant_id, sync_id, sync_mode, sync_types, custom_targeting_limit, audience_segment_limit),
+        args=(tenant_id, connection_id, sync_id, sync_mode, sync_types, custom_targeting_limit, audience_segment_limit),
         daemon=True,
         name=f"sync-{sync_id}",
     )
@@ -143,6 +145,7 @@ def start_inventory_sync_background(
 
 def _run_sync_thread(
     tenant_id: str,
+    connection_id: str,
     sync_id: str,
     sync_mode: str,
     sync_types: list[str] | None,
@@ -178,22 +181,20 @@ def _run_sync_thread(
         from src.adapters.gam.client import GAMClientManager
         from src.adapters.gam_inventory_discovery import GAMInventoryDiscovery
         from src.core.database.models import Tenant
+        from src.core.helpers.adapter_helpers import operator_connection, require_gam
         from src.services.gam_inventory_service import GAMInventoryService
 
-        # Get tenant and adapter config (fresh session per thread)
+        # Get the tenant (fresh session per thread), then its GAM connection
         with get_db_session() as db:
             tenant = db.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
             if not tenant:
                 raise SyncFailed(sync_id, "Tenant not found")
 
-            from src.core.database.repositories.adapter_config import AdapterConfigRepository
-
-            try:
-                adapter_config = AdapterConfigRepository(db, tenant_id).require_gam_config()
-            except GAMNotConnected as e:
-                raise SyncFailed(sync_id, GAMNotConnected.MESSAGE) from e
-
-            client = GAMClientManager.for_adapter_config(adapter_config).get_client()
+        try:
+            connection = require_gam(operator_connection(tenant_id, connection_id))
+        except GAMNotConnected as e:
+            raise SyncFailed(sync_id, GAMNotConnected.MESSAGE) from e
+        client = GAMClientManager.for_adapter_config(connection).get_client()
 
         # Get last successful sync time for incremental mode
         last_sync_time = None
@@ -306,7 +307,7 @@ def _run_sync_thread(
 
             # Also update adapter_config.custom_targeting_keys for GAMTargetingManager
             # This mapping is used by resolve_custom_targeting_key_id() during Media Buy approval
-            inventory_service._update_adapter_config_targeting_keys(tenant_id)
+            inventory_service._update_connection_targeting_keys(tenant_id, connection_id)
             logger.info(f"[{sync_id}] Updated adapter_config targeting key mapping")
 
             # Phase 5: Audience Segments (fetch → write → clear memory)

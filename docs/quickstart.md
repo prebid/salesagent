@@ -145,7 +145,7 @@ With `--profile demo`, the `demo-setup` service creates this tenant on an empty 
 |---|---|
 | Tenant id | `demo` |
 | Name | Demo Sales Agent |
-| Adapter | Mock (`ad_server=mock`), which simulates an ad server |
+| Adapter | A mock ad-server connection, which simulates an ad server |
 | `virtual_host` | `localhost:8000` (`localhost:$CONDUCTOR_PORT` when that is set) |
 | Currencies | USD, EUR and GBP |
 | Catalogue | one publisher (`psatest.com`, stored without fetching its `adagents.json`) and two sample products |
@@ -194,12 +194,12 @@ first step, set **Custom Domain** to `localhost:8000`, the host where you open t
 
 ### Creating a tenant from the command line
 
-`scripts/setup/setup_tenant.py` creates a tenant with the mock adapter, USD/EUR/GBP
-currency limits and one advertiser, and prints that advertiser's token once, with the next
-steps:
+`scripts/setup/setup_tenant.py` creates a tenant with an ad-server connection of the adapter
+`--adapter` names (required), USD/EUR/GBP currency limits and one advertiser, and prints that
+advertiser's token once, with the next steps:
 
 ```bash
-docker compose exec adcp-server python -m scripts.setup.setup_tenant "Acme Publisher"   --tenant-id acme --virtual-host acme.localhost:8000
+docker compose exec adcp-server python -m scripts.setup.setup_tenant "Acme Publisher"   --tenant-id acme --virtual-host acme.localhost:8000 --adapter mock
 ```
 
 `--virtual-host` is required and must be unique across tenants, port aside; so must the

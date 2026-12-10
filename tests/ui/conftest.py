@@ -111,7 +111,9 @@ def _ensure_test_auth_enabled(server_db_url):
     from scripts.setup.setup_tenant import TenantAlreadyExistsError, TenantSetup, create_tenant
 
     try:
-        create_tenant(TenantSetup(name="UI Default", tenant_id="default", virtual_host="ui-default.adcp.test"))
+        create_tenant(
+            TenantSetup(name="UI Default", tenant_id="default", virtual_host="ui-default.adcp.test", adapter="mock")
+        )
     except TenantAlreadyExistsError:
         pass  # a previous session created it; the check below still runs
 
@@ -125,7 +127,9 @@ def _ensure_test_auth_enabled(server_db_url):
             )
         conn.execute(text("UPDATE tenants SET auth_setup_mode = true WHERE tenant_id = 'default'"))
         # Configure as GAM tenant so inventory tree UI paths are exercised
-        conn.execute(text("UPDATE tenants SET ad_server = 'google_ad_manager' WHERE tenant_id = 'default'"))
+        conn.execute(
+            text("UPDATE ad_server_connections SET adapter_type = 'google_ad_manager' WHERE tenant_id = 'default'")
+        )
         # Seed one ad unit so inventory_synced=True and Browse Ad Units is enabled
         conn.execute(
             text(

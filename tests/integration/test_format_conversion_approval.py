@@ -28,10 +28,11 @@ from src.core.tools.media_buy_create import ApprovalOutcome
 from tests.factories import MediaPackageFactory, PricingOptionFactory
 from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID as ACCOUNT_ID
 from tests.factories.account import seed_default_account
+from tests.factories.core import tenant_connection
 from tests.factories.principal import plaintext_token_for
 from tests.helpers.adcp_factories import create_test_db_product
 from tests.helpers.media_buy_approval import run_approval
-from tests.utils.database_helpers import bind_factories_to_session, vhost_for
+from tests.utils.database_helpers import add_connection, bind_factories_to_session, vhost_for
 
 
 def create_media_package(media_buy_id: str, package_id: str) -> None:
@@ -80,10 +81,9 @@ def test_tenant(integration_db):
             subdomain="formattest",
             virtual_host=vhost_for(tenant_id),
             is_active=True,
-            ad_server="mock",
         )
         session.add(tenant)
-        session.commit()
+        add_connection(session, tenant_id)
 
     yield tenant_id
 
@@ -199,6 +199,7 @@ class TestFormatConversionApproval:
             # Create product with FormatReference-style dict (has format_id field)
             product = create_test_db_product(
                 tenant_id=test_tenant,
+                connection_id=tenant_connection(test_tenant, session).connection_id,
                 product_id=product_id,
                 name="Format Reference Product",
                 description="Product with FormatReference format",
@@ -303,6 +304,7 @@ class TestFormatConversionApproval:
             # Create product with invalid format (no agent_url)
             product = create_test_db_product(
                 tenant_id=test_tenant,
+                connection_id=tenant_connection(test_tenant, session).connection_id,
                 product_id=product_id,
                 name="Invalid Format Product",
                 description="Product with missing agent_url",
@@ -407,6 +409,7 @@ class TestFormatConversionApproval:
             # Create product with empty agent_url
             product = create_test_db_product(
                 tenant_id=test_tenant,
+                connection_id=tenant_connection(test_tenant, session).connection_id,
                 product_id=product_id,
                 name="Empty Agent URL Product",
                 description="Product with empty agent_url",
@@ -511,6 +514,7 @@ class TestFormatConversionApproval:
             # Create product with invalid URL scheme
             product = create_test_db_product(
                 tenant_id=test_tenant,
+                connection_id=tenant_connection(test_tenant, session).connection_id,
                 product_id=product_id,
                 name="Invalid URL Product",
                 description="Product with non-HTTP URL",
@@ -618,6 +622,7 @@ class TestFormatConversionApproval:
             # Create product with missing format_id
             product = create_test_db_product(
                 tenant_id=test_tenant,
+                connection_id=tenant_connection(test_tenant, session).connection_id,
                 product_id=product_id,
                 name="No Format ID Product",
                 description="Product with missing format_id",
@@ -723,6 +728,7 @@ class TestFormatConversionApproval:
             # Create product with FormatId-style dict (has 'id' field, not 'format_id')
             product = create_test_db_product(
                 tenant_id=test_tenant,
+                connection_id=tenant_connection(test_tenant, session).connection_id,
                 product_id=product_id,
                 name="Format ID Product",
                 description="Product with FormatId format",
@@ -825,6 +831,7 @@ class TestFormatConversionApproval:
             # Create product with dict missing both id fields
             product = create_test_db_product(
                 tenant_id=test_tenant,
+                connection_id=tenant_connection(test_tenant, session).connection_id,
                 product_id=product_id,
                 name="Missing ID Product",
                 description="Product with dict missing both id fields",
@@ -929,6 +936,7 @@ class TestFormatConversionApproval:
             # Create product with empty formats list
             product = create_test_db_product(
                 tenant_id=test_tenant,
+                connection_id=tenant_connection(test_tenant, session).connection_id,
                 product_id=product_id,
                 name="Empty Formats Product",
                 description="Product with no formats",
@@ -1028,6 +1036,7 @@ class TestFormatConversionApproval:
             # Create product with multiple format types
             product = create_test_db_product(
                 tenant_id=test_tenant,
+                connection_id=tenant_connection(test_tenant, session).connection_id,
                 product_id=product_id,
                 name="Mixed Formats Product",
                 description="Product with different format styles",
@@ -1142,6 +1151,7 @@ class TestFormatConversionApproval:
             # Create product with invalid format type (string instead of dict)
             product = create_test_db_product(
                 tenant_id=test_tenant,
+                connection_id=tenant_connection(test_tenant, session).connection_id,
                 product_id=product_id,
                 name="Invalid Type Product",
                 description="Product with string format (should be dict)",

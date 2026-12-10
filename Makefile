@@ -23,6 +23,7 @@ quality-ci:
 	uv run ruff check --config ruff-egress.toml --ignore-noqa --no-respect-gitignore src/ scripts/
 	uv run ruff check --config ruff-boundary.toml --no-respect-gitignore src/ scripts/
 	uv run ruff check --config ruff-ownership.toml --no-respect-gitignore src/ scripts/
+	uv run ruff check --config ruff-connection.toml --no-respect-gitignore src/ scripts/
 	uv run ruff check --config ruff-serialization.toml --no-respect-gitignore src/ scripts/
 	uv run ruff check --config ruff-environment.toml --no-respect-gitignore src/ scripts/
 	# Structural rules, for the checks ruff cannot express. TID251 bans imports and

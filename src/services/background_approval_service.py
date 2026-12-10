@@ -11,7 +11,6 @@ import threading
 import time
 from datetime import UTC, datetime
 
-from src.core.database.database_session import get_db_session
 from src.core.database.repositories import MediaBuyUoW, WorkflowUoW
 from src.core.operator_errors import GAMNotConnected, safe_error_message
 from src.core.thread_registry import ThreadRegistry
@@ -26,6 +25,7 @@ _active_approval_tasks = ThreadRegistry()
 
 def start_order_approval_polling(
     tenant_id: str,
+    connection_id: str,
     order_id: str,
     workflow_step_id: str,
     polling_interval_seconds: int = 30,
@@ -36,6 +36,7 @@ def start_order_approval_polling(
 
     Args:
         tenant_id: Tenant ID for the order
+        connection_id: The GAM connection the order was booked on
         order_id: GAM order ID to approve
         workflow_step_id: Workflow step ID for tracking
         polling_interval_seconds: Seconds between polling attempts (default: 30)
@@ -51,7 +52,14 @@ def start_order_approval_polling(
     # Start background thread
     thread = threading.Thread(
         target=_run_approval_polling_thread,
-        args=(tenant_id, order_id, workflow_step_id, polling_interval_seconds, max_polling_duration_minutes),
+        args=(
+            tenant_id,
+            connection_id,
+            order_id,
+            workflow_step_id,
+            polling_interval_seconds,
+            max_polling_duration_minutes,
+        ),
         daemon=True,
         name=f"approval-{workflow_step_id}",
     )
@@ -64,6 +72,7 @@ def start_order_approval_polling(
 
 def _run_approval_polling_thread(
     tenant_id: str,
+    connection_id: str,
     order_id: str,
     workflow_step_id: str,
     polling_interval_seconds: int,
@@ -93,11 +102,11 @@ def _run_approval_polling_thread(
 
         orders_manager = None
         try:
-            with get_db_session() as db:
-                from src.core.database.repositories.adapter_config import AdapterConfigRepository
+            from src.core.helpers.adapter_helpers import operator_connection, require_gam
 
-                adapter_config = AdapterConfigRepository(db, tenant_id).require_gam_config()
-                client_manager = GAMClientManager.for_adapter_config(adapter_config)
+            client_manager = GAMClientManager.for_adapter_config(
+                require_gam(operator_connection(tenant_id, connection_id))
+            )
 
             orders_manager = GAMOrdersManager(client_manager)
 

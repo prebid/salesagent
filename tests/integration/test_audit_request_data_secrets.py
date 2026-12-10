@@ -17,6 +17,7 @@ import pytest
 from flask import Flask
 
 from src.core.database.models import AuditLog, UserRole
+from tests.factories.core import tenant_connection
 from tests.helpers.admin_session import tenant_user_session
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -44,6 +45,11 @@ def _admin(app):
     return client
 
 
+def _connection_id(env):
+    """The tenant's one ad-server connection, which the adapter routes name."""
+    return tenant_connection(TENANT_ID, env.get_session()).connection_id
+
+
 def _audit_details(env, operation):
     env.get_session().expire_all()
     (row,) = env.query(AuditLog, tenant_id=TENANT_ID, operation=operation)
@@ -62,7 +68,9 @@ def test_only_declared_fields_reach_the_row_whatever_the_rest_are_called(tenant_
         "config": {"network_id": "12345", "api_key": KEY, "manual_approval_required": False},
         "innocuous_note": "note-" + KEY,  # an undeclared field no name rule would flag
     }
-    response = _admin(test_admin_app).post(f"/api/tenant/{TENANT_ID}/adapter-config", json=body)
+    response = _admin(test_admin_app).post(
+        f"/api/tenant/{TENANT_ID}/connections/{_connection_id(env)}/adapter-config", json=body
+    )
     assert response.status_code == 200, response.get_data(as_text=True)[:500]
 
     details = _audit_details(env, "AdminUI.update_adapter_config")
@@ -96,7 +104,8 @@ def test_update_adapter_logs_no_refresh_token(tenant_env, test_admin_app, caplog
     env, _ = tenant_env
     with caplog.at_level(logging.INFO):
         _admin(test_admin_app).post(
-            f"/tenant/{TENANT_ID}/settings/adapter", json={"adapter": "google_ad_manager", "gam_refresh_token": KEY}
+            f"/tenant/{TENANT_ID}/settings/connections/{_connection_id(env)}/adapter",
+            json={"adapter": "google_ad_manager", "gam_refresh_token": KEY},
         )
     assert KEY[-16:] not in caplog.text
     assert KEY[-16:] not in _all_audit_text(env)
@@ -106,7 +115,7 @@ def test_configure_gam_stores_no_service_account_key(tenant_env, test_admin_app)
     env, _ = tenant_env
     service_account = json.dumps({"type": "service_account", "project_id": "p", "private_key_id": KEY})
     _admin(test_admin_app).post(
-        f"/tenant/{TENANT_ID}/gam/configure",
+        f"/tenant/{TENANT_ID}/connections/{_connection_id(env)}/gam/configure",
         json={"auth_method": "service_account", "network_code": "123", "service_account_json": service_account},
     )
     assert env.query(AuditLog, tenant_id=TENANT_ID, operation="AdminUI.configure_gam"), "no audit row: graded nothing"

@@ -17,7 +17,8 @@ import pytest
 from sqlalchemy import select
 
 from src.core.config import get_settings
-from src.core.database.models import AdapterConfig
+from src.core.database.models import AdServerConnection
+from tests.factories.core import tenant_connection
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -36,20 +37,20 @@ NETWORK = {
 @pytest.fixture
 def gam_tenant(integration_db):
     """A tenant whose GAM adapter has a stored OAuth refresh token."""
-    from tests.factories import AdapterConfigFactory, TenantFactory
+    from tests.factories import TenantFactory
     from tests.harness._base import IntegrationEnv
 
     with IntegrationEnv() as env:
-        # ad_server selects the settings page's adapter template (the factory default is "mock")
-        tenant = TenantFactory(
-            tenant_id=TENANT_ID, name="GAM Write Only", subdomain="gamwriteonly", ad_server="google_ad_manager"
-        )
-        AdapterConfigFactory(
-            tenant=tenant,
-            adapter_type="google_ad_manager",
-            gam_auth_method="oauth",
-            gam_refresh_token=STORED_TOKEN,
-            gam_network_code=NETWORK["networkCode"],
+        # The connection's adapter type selects the settings page's adapter template (the
+        # factory default is "mock")
+        TenantFactory(
+            tenant_id=TENANT_ID,
+            name="GAM Write Only",
+            subdomain="gamwriteonly",
+            connection__adapter_type="google_ad_manager",
+            connection__gam_auth_method="oauth",
+            connection__gam_refresh_token=STORED_TOKEN,
+            connection__gam_network_code=NETWORK["networkCode"],
         )
         yield env
 
@@ -81,6 +82,11 @@ def google(gam_tenant, authenticated_admin_client):
         yield oauth_client
 
 
+def _gam_route(action: str) -> str:
+    """The tenant's connection's GAM *action* route."""
+    return f"/tenant/{TENANT_ID}/connections/{tenant_connection(TENANT_ID).connection_id}/gam/{action}"
+
+
 def _token_google_was_given(oauth_client: MagicMock) -> str:
     return oauth_client.call_args.kwargs["refresh_token"]
 
@@ -95,36 +101,34 @@ def test_the_settings_page_never_contains_the_stored_token(gam_tenant, authentic
 
 def test_a_service_account_tenant_never_falls_back_to_a_stored_token(gam_tenant, google, authenticated_admin_client):
     session = gam_tenant.get_session()
-    config = session.scalars(select(AdapterConfig).filter_by(tenant_id=TENANT_ID)).one()
+    config = session.scalars(select(AdServerConnection).filter_by(tenant_id=TENANT_ID)).one()
     config.gam_auth_method = "service_account"
     session.commit()
 
-    response = authenticated_admin_client.post(f"/tenant/{TENANT_ID}/gam/detect-network", json={"refresh_token": ""})
+    response = authenticated_admin_client.post(_gam_route("detect-network"), json={"refresh_token": ""})
     assert response.status_code == 400
     google.assert_not_called()
 
 
 def test_detect_network_with_a_blank_token_uses_the_stored_one(google, authenticated_admin_client):
-    response = authenticated_admin_client.post(f"/tenant/{TENANT_ID}/gam/detect-network", json={"refresh_token": ""})
+    response = authenticated_admin_client.post(_gam_route("detect-network"), json={"refresh_token": ""})
     assert response.status_code == 200, response.get_json()
     assert _token_google_was_given(google) == STORED_TOKEN
 
 
 def test_detect_network_prefers_a_presented_token(google, authenticated_admin_client):
-    response = authenticated_admin_client.post(
-        f"/tenant/{TENANT_ID}/gam/detect-network", json={"refresh_token": PRESENTED_TOKEN}
-    )
+    response = authenticated_admin_client.post(_gam_route("detect-network"), json={"refresh_token": PRESENTED_TOKEN})
     assert response.status_code == 200, response.get_json()
     assert _token_google_was_given(google) == PRESENTED_TOKEN
 
 
 def test_configure_with_a_blank_token_keeps_the_stored_one(gam_tenant, google, authenticated_admin_client):
     response = authenticated_admin_client.post(
-        f"/tenant/{TENANT_ID}/gam/configure",
+        _gam_route("configure"),
         json={"auth_method": "oauth", "network_code": NETWORK["networkCode"], "refresh_token": ""},
     )
     assert response.status_code == 200, response.get_json()
     session = gam_tenant.get_session()
     session.expire_all()
-    stored = session.scalars(select(AdapterConfig).filter_by(tenant_id=TENANT_ID)).one()
+    stored = session.scalars(select(AdServerConnection).filter_by(tenant_id=TENANT_ID)).one()
     assert stored.gam_refresh_token == STORED_TOKEN

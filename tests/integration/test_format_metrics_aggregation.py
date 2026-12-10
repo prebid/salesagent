@@ -2,7 +2,7 @@
 
 The job's tenant query once required a stored OAuth refresh token, so a tenant on a
 service account was never listed: the job skipped it and reported nothing. It now lists
-tenants by the rule ``require_gam_config`` refuses by (``list_gam_connected_tenants``).
+tenants by the rule ``require_gam`` refuses by (``list_gam_connections``).
 
 This runs the cron entry point, ``scripts/ops/aggregate_format_metrics.py``, for a tenant
 whose only credential is a service account. The account's token endpoint is a local

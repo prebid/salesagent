@@ -35,14 +35,20 @@ class TestGAMTenantSetup:
     own arity check and passes whatever the adapter does.
     """
 
-    def test_admin_ui_network_detection_endpoint(self):
+    def test_admin_ui_network_detection_endpoint(self, bound_factory_session):
         """
         Test the Admin UI endpoint for detecting network code from refresh token.
 
         This tests the OAuth → network code detection flow through the
-        POST /tenant/<tenant_id>/gam/detect-network endpoint.
+        POST /tenant/<tenant_id>/connections/<connection_id>/gam/detect-network endpoint,
+        for the tenant's GAM connection.
         """
         from src.admin.app import create_app
+        from tests.factories import TenantFactory
+        from tests.factories.core import tenant_connection
+
+        TenantFactory(tenant_id="test_tenant", connection__adapter_type="google_ad_manager")
+        connection_id = tenant_connection("test_tenant").connection_id
 
         app = create_app()
         app.config["TESTING"] = True
@@ -91,7 +97,7 @@ class TestGAMTenantSetup:
                 mock_oauth.return_value = mock_oauth_instance
 
                 response = client.post(
-                    "/tenant/test_tenant/gam/detect-network",
+                    f"/tenant/test_tenant/connections/{connection_id}/gam/detect-network",
                     json={"refresh_token": "test_refresh_token"},
                     content_type="application/json",
                 )

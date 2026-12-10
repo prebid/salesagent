@@ -61,11 +61,9 @@ select = ["TID251"]
 "src/core/database/repositories/principal_lookup.py" = ["TID251"]
 "src/core/database/repositories/creative.py" = ["TID251"]
 "src/core/database/repositories/workflow.py" = ["TID251"]
-# Two legitimate readers of AdCPAuthenticationError that are not identity resolution: the
-# adapter helper translates the SDK's ADCPAuthenticationError (an ad server rejecting the
-# SELLER's credential) into it, and webhook verification subclasses it for an inbound
-# webhook credential. Different credentials, different owners; neither decides who a buyer is.
-"src/core/helpers/adapter_helpers.py" = ["TID251"]
+# A legitimate reader of AdCPAuthenticationError that is not identity resolution: webhook
+# verification subclasses it for an inbound webhook credential. A different credential and
+# owner; it does not decide who a buyer is.
 "src/services/webhook_verification.py" = ["TID251"]
 # The two places a ToolError legitimately exists. ``tool_error_logging`` MINTS one, on the
 # way out to MCP, from an already-typed AdCPSalesAgentError; ``app.py`` registers the handler

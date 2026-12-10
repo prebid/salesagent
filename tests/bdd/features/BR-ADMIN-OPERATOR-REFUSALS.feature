@@ -65,7 +65,6 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | field        | value                               |
       | name         | Refused Host Seller                 |
       | subdomain    | refused_host_seller                 |
-      | ad_server    | mock                                |
       | virtual_host | https://refused-host.example/agent  |
     Then the page returns status 400
     And the JSON response has "success" as false
@@ -158,11 +157,11 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | a browser that sends only Accept          |
 
   @T-ADMIN-REFUSAL-010 @json @service-account
-  Scenario: A service account for a tenant with no ad server configuration is refused
-    When the settings page creates a GAM service account
-    Then the page returns status 409
+  Scenario: A service account for a connection the tenant does not have is refused
+    When the settings page creates a GAM service account for a connection the tenant does not have
+    Then the page returns status 404
     And the JSON response has "success" as false
-    And the JSON error is the "TenantAdapterConfigMissing" refusal
+    And the JSON error is the "ConnectionNotFound" refusal
 
   @T-ADMIN-REFUSAL-011 @json @service-account
   Scenario: A second service account for a tenant is refused
@@ -192,9 +191,9 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     And the JSON error is the "GAMOAuthNotConfigured" refusal
 
   @T-ADMIN-REFUSAL-019 @json @adapter
-  Scenario: An adapter update that names no adapter, for a tenant that has chosen none, is refused
+  Scenario: A first ad server connection that names no adapter is refused
     Given another tenant of this seller, with no ad server chosen
-    When the settings page saves that tenant's adapter without naming one
+    When the settings page creates that tenant's ad server connection without naming an adapter
     Then the page returns status 409
     And the JSON response has "success" as false
     And the JSON error is the "NoAdapterConfigured" refusal
@@ -777,7 +776,6 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | field             | value                               |
       | name              | Refused Egress Seller               |
       | subdomain         | refused_egress_seller               |
-      | ad_server         | mock                                |
       | virtual_host      | refused-egress.example.com          |
       | creator_email     | operator@refused-egress.example.com |
       | slack_webhook_url | https://169.254.169.254/hook        |

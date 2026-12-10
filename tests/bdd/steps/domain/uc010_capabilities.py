@@ -415,7 +415,7 @@ def given_adapter_full_targeting(ctx: dict) -> None:
 
 @given("the seller's ad server is Google Ad Manager")
 def given_seller_ad_server_is_gam(ctx: dict) -> None:
-    """The tenant's adapter is Google Ad Manager, resolved by production from its AdapterConfig row."""
+    """The tenant's adapter is Google Ad Manager, resolved by production from its AdServerConnection row."""
     ctx["env"].use_gam_adapter_class()
 
 
@@ -2285,7 +2285,7 @@ def given_advisory_warning(ctx: dict) -> None:
     declarable business fact, and letting config assert one would be exactly the
     fabrication the STRICT policy forbids. It also needs no new escape hatch —
     ``make_adapter_unavailable`` is already ``@realize_e2e``-backed via
-    ``AdapterConfig.config_json["test_behavior"]["unavailable"]``, so the e2e pin
+    ``AdServerConnection.config_json["test_behavior"]["unavailable"]``, so the e2e pin
     does not grow.
 
     The unavailable adapter makes the adapter-channels lookup RAISE, landing in

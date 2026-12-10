@@ -64,16 +64,16 @@ def network_client_manager(network: GamSuiteNetwork) -> "GAMClientManager":
 
     An in-memory ``adapter_config`` row holding what the GAM tests write (nothing is
     persisted), so the key is encrypted as the stored column is and ``ENCRYPTION_KEY`` must
-    be set; ``AdapterConfigRepository.get_gam_config`` turns the row into the adapter config
+    be set; ``ConnectionRepository.get_gam_config`` turns the row into the adapter config
     (``build_gam_config_from_adapter``), and ``GAMClientManager`` builds the client from it,
     as ``GoogleAdManager`` does. Shared by the preflight and the tests that call the network.
     """
     from src.adapters.gam import GAMClientManager
-    from src.core.database.models import AdapterConfig
-    from src.core.database.repositories.adapter_config import AdapterConfigRepository
+    from src.core.database.models import AdServerConnection
+    from src.core.database.repositories.ad_server_connection import ConnectionRepository
 
-    row = AdapterConfig(tenant_id="gam-suite-network", **adapter_config_columns(network))
-    return GAMClientManager(AdapterConfigRepository.get_gam_config(row), network.network_code)
+    row = AdServerConnection(tenant_id="gam-suite-network", **adapter_config_columns(network))
+    return GAMClientManager(ConnectionRepository.get_gam_config(row), network.network_code)
 
 
 def check_suite_network(*, skip: bool) -> int:

@@ -12,6 +12,7 @@ from src.core.context_manager import ContextManager
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Context, Principal, Tenant, WorkflowStep
 from tests.factories.principal import plaintext_token_for
+from tests.utils.database_helpers import add_connection
 
 
 @pytest.mark.integration
@@ -47,9 +48,9 @@ class TestWorkflowLifecycle:
                 subdomain="test",
                 virtual_host="workflow-lifecycle.adcp.test",
                 is_active=True,
-                ad_server="mock",
             )
             session.add(tenant)
+            add_connection(session, self.tenant_id)
 
             principal = Principal.with_token(
                 plaintext_token_for(self.principal_id),

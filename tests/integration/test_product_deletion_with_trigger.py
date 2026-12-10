@@ -11,7 +11,9 @@ from sqlalchemy import select, text
 from src.core.database.database_session import get_db_session
 from src.core.database.models import PricingOption, Product, Tenant
 from tests.factories import PricingOptionFactory
+from tests.factories.core import tenant_connection
 from tests.helpers.adcp_factories import create_test_db_product
+from tests.utils.database_helpers import add_connection
 
 
 @pytest.mark.requires_db
@@ -28,11 +30,12 @@ def test_product_deletion_cascades_pricing_options(integration_db):
             is_active=True,
         )
         session.add(tenant)
-        session.flush()
+        add_connection(session, tenant.tenant_id)
 
         # Create test product
         product = create_test_db_product(
             tenant_id="test_trigger",
+            connection_id=tenant_connection("test_trigger", session).connection_id,
             product_id="test_prod_001",
             name="Test Product",
             description="Product for testing trigger",
@@ -151,11 +154,12 @@ def test_trigger_still_blocks_manual_deletion_of_last_pricing_option(integration
             is_active=True,
         )
         session.add(tenant)
-        session.flush()
+        add_connection(session, tenant.tenant_id)
 
         # Create test product
         product = create_test_db_product(
             tenant_id="test_trigger_2",
+            connection_id=tenant_connection("test_trigger_2", session).connection_id,
             product_id="test_prod_002",
             name="Test Product 2",
             description="Product for testing trigger constraint",
@@ -222,11 +226,12 @@ def test_product_deletion_with_multiple_pricing_options(integration_db):
             is_active=True,
         )
         session.add(tenant)
-        session.flush()
+        add_connection(session, tenant.tenant_id)
 
         # Create test product
         product = create_test_db_product(
             tenant_id="test_trigger_3",
+            connection_id=tenant_connection("test_trigger_3", session).connection_id,
             product_id="test_prod_003",
             name="Test Product 3",
             description="Product with multiple pricing options",

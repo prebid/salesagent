@@ -37,7 +37,7 @@ from sqlalchemy.orm import Session
 
 from src.core.database.database_session import get_db_session, get_separate_session
 from src.core.database.repositories.account import AccountRepository
-from src.core.database.repositories.adapter_config import AdapterConfigRepository
+from src.core.database.repositories.ad_server_connection import ConnectionRepository
 from src.core.database.repositories.audit_log import AuditLogRepository
 from src.core.database.repositories.creative import CreativeAssignmentRepository, CreativeRepository
 from src.core.database.repositories.currency_limit import CurrencyLimitRepository
@@ -262,9 +262,9 @@ class MediaBuyUoW(_OffersProducts, BaseUoW):
     assignments: CreativeAssignmentRepository | None
     currency_limits: CurrencyLimitRepository | None
     idempotency_attempts: IdempotencyAttemptRepository | None
-    # The tenant's adapter_config row, read on this unit's session so building the adapter
-    # inside the unit opens no session of its own (``build_adapter``, #2647).
-    adapter_configs: AdapterConfigRepository | None
+    # The tenant's ad-server connections, read on this unit's session so building an adapter
+    # inside the unit opens no session of its own (``get_adapter``, #2647).
+    connections: ConnectionRepository | None
 
     def _init_repos(self) -> None:
         assert self._session is not None
@@ -275,7 +275,7 @@ class MediaBuyUoW(_OffersProducts, BaseUoW):
         self.assignments = CreativeAssignmentRepository(self._session, self._tenant_id)
         self.currency_limits = CurrencyLimitRepository(self._session, self._tenant_id)
         self.idempotency_attempts = IdempotencyAttemptRepository(self._session, self._tenant_id)
-        self.adapter_configs = AdapterConfigRepository(self._session, self._tenant_id)
+        self.connections = ConnectionRepository(self._session, self._tenant_id)
 
     def _clear_repos(self) -> None:
         self.media_buys = None
@@ -285,7 +285,7 @@ class MediaBuyUoW(_OffersProducts, BaseUoW):
         self.assignments = None
         self.currency_limits = None
         self.idempotency_attempts = None
-        self.adapter_configs = None
+        self.connections = None
 
 
 class ProductUoW(_OffersProducts, BaseUoW):
@@ -481,6 +481,8 @@ class AdminCreativeUoW(BaseUoW):
     products: ProductRepository | None
     workflows: WorkflowRepository | None
     tenant_config: TenantConfigRepository | None
+    # The connection the buy's adapter is built from, on this unit's session (``get_adapter``).
+    connections: ConnectionRepository | None
 
     def _init_repos(self) -> None:
         assert self._session is not None
@@ -490,6 +492,7 @@ class AdminCreativeUoW(BaseUoW):
         self.products = ProductRepository(self._session, self._tenant_id)
         self.workflows = WorkflowRepository(self._session, self._tenant_id)
         self.tenant_config = TenantConfigRepository(self._session, self._tenant_id)
+        self.connections = ConnectionRepository(self._session, self._tenant_id)
 
     def _clear_repos(self) -> None:
         self.creatives = None
@@ -498,6 +501,7 @@ class AdminCreativeUoW(BaseUoW):
         self.products = None
         self.workflows = None
         self.tenant_config = None
+        self.connections = None
 
 
 class SigningKeyUoW(BaseUoW):
@@ -576,7 +580,7 @@ class SyncJobUoW(BaseUoW):
 
     A sync is a sequence of these units, never one unit around its work: every unit shares
     the thread's scoped session, so a unit opened inside another closes the outer one's
-    session (``src.services.sync_jobs.recording_job_failure``). The adapter config is here for
+    session (``src.services.sync_jobs.recording_job_failure``). The connections are here for
     the adapter type a new job records.
 
     Args:
@@ -584,11 +588,11 @@ class SyncJobUoW(BaseUoW):
     """
 
     sync_jobs: SyncJobRepository | None
-    adapter_config: AdapterConfigRepository | None
+    connections: ConnectionRepository | None
 
     _REPOSITORIES: ClassVar[Mapping[str, type]] = {
         "sync_jobs": SyncJobRepository,
-        "adapter_config": AdapterConfigRepository,
+        "connections": ConnectionRepository,
     }
 
 

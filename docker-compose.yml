@@ -14,7 +14,7 @@
 #
 # First-time setup (the server itself creates no tenant):
 #   1. Create a tenant: `--profile demo` above, the Admin UI as a super admin, or
-#      docker compose exec adcp-server python -m scripts.setup.setup_tenant "Name" --virtual-host <host>
+#      docker compose exec adcp-server python -m scripts.setup.setup_tenant "Name" --virtual-host <host> --adapter mock
 #   2. Log in with Google as a SUPER_ADMIN_EMAILS address (there is no password login)
 #   3. Configure SSO in Users & Access, then disable Setup Mode once SSO is working
 #

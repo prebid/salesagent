@@ -1,7 +1,7 @@
 """``gam_service_account_email`` follows the stored GAM service-account key.
 
 ``tenant_status`` counts a GAM service-account tenant as configured only when both the key
-and the email are stored, so the ``AdapterConfig.gam_service_account_json`` setter keeps
+and the email are stored, so the ``AdServerConnection.gam_service_account_json`` setter keeps
 the pair in step for every writer (the admin paste path and GCP auto-provisioning), and
 ``validate_gam_config`` refuses a key whose ``client_email`` could not fill it.
 """
@@ -14,7 +14,7 @@ import pytest
 from cryptography.fernet import Fernet
 
 from src.admin.blueprints.gam import validate_gam_config
-from src.core.database.models import AdapterConfig
+from src.core.database.models import AdServerConnection
 from src.core.operator_errors import InvalidFormInput
 from tests.helpers.gam_credentials import service_account_key
 
@@ -30,8 +30,8 @@ def _key(**overrides) -> dict:
     return {**service_account_key(client_email=CLIENT_EMAIL), **overrides}
 
 
-def _config() -> AdapterConfig:
-    return AdapterConfig(tenant_id="t1", adapter_type="google_ad_manager")
+def _config() -> AdServerConnection:
+    return AdServerConnection(tenant_id="t1", adapter_type="google_ad_manager")
 
 
 def test_storing_a_key_stores_its_client_email():

@@ -18,7 +18,7 @@ import pytest
 from scripts.setup.seed_products import whole_publisher_selections
 from src.core.database.database_session import get_db_session
 from src.core.database.models import (
-    AdapterConfig,
+    AdServerConnection,
     CurrencyLimit,
     GAMInventory,
     MediaBuy,
@@ -31,6 +31,7 @@ from src.core.database.models import (
 )
 from tests.factories import PricingOptionFactory
 from tests.factories.account import seed_default_account
+from tests.factories.core import tenant_connection
 from tests.factories.principal import plaintext_token_for
 from tests.helpers.adcp_factories import create_test_media_buy_request, create_test_package_request
 from tests.helpers.gam_client import stub_gam_client_manager
@@ -112,6 +113,9 @@ def setup_gam_tenant_with_all_pricing_models(integration_db):
         )
         session.add(property_tag)
 
+        # The products sell through the tenant's GAM connection
+        connection_id = tenant_connection("test_gam_pricing_tenant", session).connection_id
+
         # Create principal
         principal = Principal.with_token(
             plaintext_token_for("test_advertiser_pricing"),
@@ -155,6 +159,7 @@ def setup_gam_tenant_with_all_pricing_models(integration_db):
         # Product 1: CPM pricing (guaranteed)
         product_cpm = Product(
             tenant_id="test_gam_pricing_tenant",
+            connection_id=connection_id,
             product_id="prod_gam_cpm_guaranteed",
             name="Display Ads - CPM Guaranteed",
             description="Display inventory with guaranteed CPM pricing",
@@ -204,6 +209,7 @@ def setup_gam_tenant_with_all_pricing_models(integration_db):
         # Product 2: CPC pricing (non-guaranteed)
         product_cpc = Product(
             tenant_id="test_gam_pricing_tenant",
+            connection_id=connection_id,
             product_id="prod_gam_cpc",
             name="Display Ads - CPC",
             description="Click-based pricing for performance campaigns",
@@ -269,6 +275,7 @@ def setup_gam_tenant_with_all_pricing_models(integration_db):
         # Product 3: VCPM pricing (guaranteed, viewable impressions)
         product_vcpm = Product(
             tenant_id="test_gam_pricing_tenant",
+            connection_id=connection_id,
             product_id="prod_gam_vcpm",
             name="Display Ads - VCPM",
             description="Viewable CPM pricing for brand safety",
@@ -318,6 +325,7 @@ def setup_gam_tenant_with_all_pricing_models(integration_db):
         # Product 4: FLAT_RATE pricing (sponsorship)
         product_flat = Product(
             tenant_id="test_gam_pricing_tenant",
+            connection_id=connection_id,
             product_id="prod_gam_flatrate",
             name="Homepage Takeover - Flat Rate",
             description="Fixed daily rate for premium placement",
@@ -400,7 +408,7 @@ def setup_gam_tenant_with_all_pricing_models(integration_db):
         session.execute(delete(Product).where(Product.tenant_id == "test_gam_pricing_tenant"))
         session.execute(delete(PropertyTag).where(PropertyTag.tenant_id == "test_gam_pricing_tenant"))
         session.execute(delete(Principal).where(Principal.tenant_id == "test_gam_pricing_tenant"))
-        session.execute(delete(AdapterConfig).where(AdapterConfig.tenant_id == "test_gam_pricing_tenant"))
+        session.execute(delete(AdServerConnection).where(AdServerConnection.tenant_id == "test_gam_pricing_tenant"))
         session.execute(delete(CurrencyLimit).where(CurrencyLimit.tenant_id == "test_gam_pricing_tenant"))
         session.execute(delete(Tenant).where(Tenant.tenant_id == "test_gam_pricing_tenant"))
         session.commit()

@@ -28,7 +28,9 @@ from tests.factories import (
     TenantFactory,
 )
 from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
-from tests.factories.media_buy import request_package
+from tests.factories.core import tenant_connection
+from tests.factories.media_buy import FIXTURE_PRODUCT_ID, request_package
+from tests.factories.product import DEFAULT_PUBLISHER_DOMAIN
 from tests.harness._base import IntegrationEnv
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -234,19 +236,30 @@ def test_a_parent_passed_as_an_object_supplies_its_ids(world):
 
 
 def test_a_media_buy_in_a_new_tenant_adds_only_its_own_rows(world):
-    """#2658's probe as the issue ran it: the buy's tenant and default account are new as well."""
+    """#2658's probe as the issue ran it: the buy's tenant and default account are new as well.
+
+    So are the tenant's connection and the product the buy books, with the publisher it sells:
+    a buy reaches its ad server through its products' connection.
+    """
     before = _rows(world)
     buy = MediaBuyFactory()
     tenant_id, principal_id = buy.tenant_id, buy.principal_id
-    assert _rows(world) - before == {
+    added = _rows(world) - before
+    # Keyed by a generated integer, so counted rather than named.
+    surrogate = ("PublisherProperty", "ProductPublisherSelection")
+    assert {key for key in added if key[0] not in surrogate} == {
         ("Tenant", (tenant_id,)),
+        ("AdServerConnection", (tenant_connection(tenant_id).connection_id,)),
         ("CurrencyLimit", (tenant_id, "USD")),
         ("Principal", (tenant_id, principal_id)),
         ("Account", (tenant_id, DEFAULT_TEST_ACCOUNT_ID)),
         ("AgentAccountAccess", (tenant_id, principal_id, DEFAULT_TEST_ACCOUNT_ID)),
         ("MediaBuy", (buy.media_buy_id,)),
         ("MediaPackage", (buy.media_buy_id, "pkg_001")),
+        ("Product", (tenant_id, FIXTURE_PRODUCT_ID)),
+        ("Publisher", (tenant_id, DEFAULT_PUBLISHER_DOMAIN)),
     }
+    assert sorted(key[0] for key in added if key[0] in surrogate) == sorted(surrogate)
 
 
 def test_a_second_media_buy_adds_only_its_own_rows(world):

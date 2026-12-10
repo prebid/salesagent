@@ -12,6 +12,7 @@ from src.adapters.mock_ad_server import MockAdServer
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Principal, Tenant
 from tests.factories.principal import plaintext_token_for
+from tests.utils.database_helpers import add_connection
 
 pytestmark = [
     pytest.mark.integration,
@@ -29,9 +30,9 @@ def mock_adapter(integration_db):
             name="Test Tenant - AI Creative",
             subdomain="test-ai-creative",
             virtual_host="test-ai-creative.adcp.test",
-            ad_server="mock",  # Use ad_server field instead of config
         )
         session.add(tenant)
+        add_connection(session, tenant.tenant_id)
 
         # Create test principal
         principal = Principal.with_token(

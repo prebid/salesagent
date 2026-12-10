@@ -20,9 +20,11 @@ from src.core.database.models import Tenant as TenantModel
 from src.core.database.repositories.product import ProductRepository
 from src.core.database.repositories.uow import ProductUoW
 from src.core.format_satisfaction import FormatOptionsOutsideCommonIntersection
+from src.core.helpers.adapter_helpers import seller_adapter_classes
 from src.core.product_conversion import convert_product_model_to_schema
 from src.core.schemas import Product as ProductSchema
 from tests.factories import PricingOptionFactory, ProductFactory, TenantFactory
+from tests.factories.core import tenant_connection
 from tests.factories.product import (
     FIRST_PUBLISHER_LEADERBOARD_KEY,
     ONE_AUTHORIZED_PROPERTY,
@@ -31,6 +33,7 @@ from tests.factories.product import (
     catalog_first_publisher_leaderboard,
     default_publisher_selections,
 )
+from tests.utils.database_helpers import add_connection
 
 
 def _create_test_tenant(session, unique_id: str) -> TenantModel:
@@ -42,12 +45,11 @@ def _create_test_tenant(session, unique_id: str) -> TenantModel:
         subdomain=f"test-{unique_id}",
         virtual_host=f"test-{unique_id}.example.com",
         is_active=True,
-        ad_server="mock",
         created_at=now,
         updated_at=now,
     )
     session.add(tenant)
-    session.flush()
+    add_connection(session, tenant.tenant_id)
     return tenant
 
 
@@ -66,6 +68,7 @@ def _create_test_product(
     """Create a test product with optional pricing."""
     product = ProductModel(
         tenant_id=tenant_id,
+        connection_id=tenant_connection(tenant_id, session).connection_id,
         product_id=product_id,
         name=name,
         description=f"Description for {name}",
@@ -176,7 +179,9 @@ class TestProductRepositoryGetAllForTenant:
 
         # Should convert to Pydantic schema without errors
         schema = convert_product_model_to_schema(
-            products[0], publisher_properties=products[0].resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY)
+            products[0],
+            adapter_class=seller_adapter_classes(products[0].tenant_id)[products[0].connection_id],
+            publisher_properties=products[0].resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY),
         )
         assert isinstance(schema, ProductSchema)
         assert schema.product_id == f"prod-{uid}"
@@ -351,10 +356,12 @@ class TestProductRepositoryCreate:
         with get_db_session() as session:
             _create_test_tenant(session, uid)
             session.commit()
+            connection_id = tenant_connection(tenant_id, session).connection_id
 
         with ProductUoW(tenant_id) as uow:
             product = ProductModel(
                 tenant_id=tenant_id,
+                connection_id=connection_id,
                 product_id=f"prod-create-{uid}",
                 name="Created Product",
                 description="Test creation",
@@ -384,11 +391,13 @@ class TestProductRepositoryCreate:
             _create_test_tenant(session, f"{uid}-a")
             _create_test_tenant(session, f"{uid}-b")
             session.commit()
+            connection_b_id = tenant_connection(tenant_b_id, session).connection_id
 
         with pytest.raises(ValueError, match="Tenant mismatch"):
             with ProductUoW(tenant_a_id) as uow:
                 product = ProductModel(
                     tenant_id=tenant_b_id,
+                    connection_id=connection_b_id,
                     product_id=f"prod-mismatch-{uid}",
                     name="Mismatched",
                     format_ids=[],
@@ -408,10 +417,12 @@ class TestProductRepositoryCreate:
             _create_test_tenant(session, f"{uid}-a")
             _create_test_tenant(session, f"{uid}-b")
             session.commit()
+            connection_a_id = tenant_connection(tenant_a_id, session).connection_id
 
         with ProductUoW(tenant_a_id) as uow:
             product = ProductModel(
                 tenant_id=tenant_a_id,
+                connection_id=connection_a_id,
                 product_id=f"prod-iso-{uid}",
                 name="Isolated Product",
                 format_ids=[],
@@ -523,6 +534,7 @@ class TestProductRepositoryCommonIntersection:
         factory_session.commit()
         product = ProductModel(
             tenant_id=tenant.tenant_id,
+            connection_id=tenant_connection(tenant.tenant_id).connection_id,
             product_id="sliced",
             name="Sliced",
             format_options=[PRODUCT_LOCAL_MREC, FIRST_PUBLISHER_LEADERBOARD_KEY],

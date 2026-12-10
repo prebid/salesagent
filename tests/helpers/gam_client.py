@@ -492,18 +492,31 @@ def serve_gam_report(
     )
 
 
+#: The targeting config of a GAM connection that names no AXE key and has synced no custom
+#: targeting key (``ConnectionRepository.get_gam_targeting_config``).
+NO_TARGETING_KEYS: dict[str, Any] = {
+    "axe_include_key": None,
+    "axe_exclude_key": None,
+    "axe_macro_key": None,
+    "custom_targeting_keys": {},
+}
+
+
 def build_gam_adapter(
     client_manager: MagicMock,
     *,
     principal: Principal | None = None,
     config: dict[str, Any] | None = None,
     tenant_id: str = "test_tenant",
+    connection_id: str = "test_connection",
+    targeting_config: dict[str, Any] | None = None,
 ) -> GoogleAdManager:
     """The real GAM adapter, built over ``client_manager`` in place of the GAM client.
 
-    By default the principal is mapped to GAM advertiser 123 and the config names network
-    123456 and trafficker ``trafficker_123``; a test passes only what it needs to differ.
-    The advertiser is the principal's ``google_ad_manager`` mapping, as production reads it.
+    By default the principal is mapped to GAM advertiser 123, the config names network
+    123456 and trafficker ``trafficker_123``, and the connection names no targeting key; a
+    test passes only what it needs to differ. The advertiser is the principal's
+    ``google_ad_manager`` mapping, as production reads it.
     """
     principal = principal or Principal(
         principal_id="test_principal",
@@ -523,5 +536,7 @@ def build_gam_adapter(
             advertiser_id=principal.platform_mappings["google_ad_manager"]["advertiser_id"],
             trafficker_id=config["trafficker_id"],
             tenant_id=tenant_id,
+            connection_id=connection_id,
+            targeting_config=targeting_config if targeting_config is not None else NO_TARGETING_KEYS,
             tenant_ai_config=None,
         )

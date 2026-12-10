@@ -19,7 +19,7 @@ from tests.factories import InventoryProfileFactory, TenantFactory
 from tests.factories.publisher import authorize_publishers
 from tests.harness.admin_client import BROWSER_PAGE_HEADERS
 from tests.helpers import concurrent_commit_in_write_window, operator_answer
-from tests.utils.database_helpers import create_tenant_with_timestamps
+from tests.utils.database_helpers import add_connection, create_tenant_with_timestamps
 
 app = create_app()
 
@@ -62,10 +62,10 @@ def test_tenant(integration_db):
             subdomain="inv-prof-test",
             # The host this tenant is served at; mandatory on every tenant.
             virtual_host="inv-prof-test.real-configured-domain.test",
-            ad_server="mock",
             is_active=True,
         )
         session.add(tenant)
+        add_connection(session, tenant.tenant_id)
         session.commit()
 
     return _TENANT_ID

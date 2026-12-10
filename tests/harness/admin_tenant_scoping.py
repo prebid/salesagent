@@ -46,6 +46,7 @@ from src.core.database.models import Tenant, UserRole
 from src.core.schemas.advertising_policy import AdvertisingPolicy
 from src.services.default_products import get_default_products
 from tests.factories import MediaBuyFactory, ProductFactory, TenantFactory, UserFactory
+from tests.factories.core import tenant_connection
 from tests.factories.mint import mint_id
 from tests.harness.admin_accounts import AdminAccountEnv
 from tests.harness.admin_client import AdminResponse
@@ -97,7 +98,7 @@ POLICY_FORM: dict[str, str] = {
 }
 
 
-_GAM_API = "/api/tenant/{tenant_id}"
+_GAM_API = "/api/tenant/{tenant_id}/connections/{connection_id}"
 
 #: The routes of #2203 and #2204, keyed by the name the Gherkin scenarios use.
 ROUTES: dict[str, TenantScopedRoute] = {
@@ -140,6 +141,8 @@ class TargetTenant(NamedTuple):
     media_buy_id: str
     #: The product id the buy's request packages name: one the tenant's own catalogue does not hold.
     media_buy_product_id: str
+    #: The tenant's ad-server connection, which the GAM routes name.
+    connection_id: str
 
 
 class TenantState(NamedTuple):
@@ -247,6 +250,8 @@ class AdminTenantScopingEnv(AdminAccountEnv):
                 # Only the principal id is set: PrincipalFactory derives token_hash/token_prefix
                 # from it (tests/factories/principal.py), so a unique id is a unique credential.
                 principal__principal_id=mint_id("principal"),
+                # The tenant does not hold the product the buy names (asserted below).
+                booked_products=False,
             )
             _seed_member(tenant, OTHER_MEMBER_EMAIL, role=NON_MATCHING_ROW_ROLE)
             products_payload = [
@@ -266,6 +271,7 @@ class AdminTenantScopingEnv(AdminAccountEnv):
                 products_payload,
                 buy.media_buy_id,
                 package["product_id"],
+                tenant_connection(tenant.tenant_id).connection_id,
             )
         return self._target
 
@@ -338,7 +344,10 @@ class AdminTenantScopingEnv(AdminAccountEnv):
         route = ROUTES[route_name]
         assert method in route.methods, f"{route_name} does not serve {method}"
         path = route.path.format(
-            tenant_id=self.target.tenant_id, principal_id=self.target.principal_id, advertiser_id=GAM_ADVERTISER_ID
+            tenant_id=self.target.tenant_id,
+            connection_id=self.target.connection_id,
+            principal_id=self.target.principal_id,
+            advertiser_id=GAM_ADVERTISER_ID,
         )
         # Read here, not at seeding: a Given after the Background adds the caller's own row.
         self._state_before_request = self.target_state()

@@ -329,8 +329,8 @@ class PublisherAuthorizationEnv(AdminOperatorMixin, PublisherAdagentsMixin, Inte
         return self.admin_client(tenant.tenant_id)
 
     def run_ad_server(self, adapter_type: str) -> None:
-        """Give the tenant an adapter configuration of *adapter_type*."""
-        from tests.factories import AdapterConfigFactory
+        """Point the tenant's connection at *adapter_type*."""
+        from tests.factories.core import set_adapter_type
 
-        tenant, _principal = self.setup_default_data()
-        AdapterConfigFactory(tenant=tenant, adapter_type=adapter_type)
+        self.setup_default_data()
+        set_adapter_type(self, self._tenant_id, adapter_type)

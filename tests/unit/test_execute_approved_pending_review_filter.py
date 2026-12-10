@@ -39,7 +39,6 @@ class TestExecuteApprovedPendingReviewFilter:
 
         tenant = MagicMock()
         tenant.tenant_id = "t1"
-        tenant.ad_server = "mock"
 
         media_buy = MagicMock()
         media_buy.media_buy_id = "mb_1"

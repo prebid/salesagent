@@ -3,7 +3,7 @@
 An adapter translates AdCP operations into one ad server's API. This guide
 covers the base-class contract, registration, targeting translation, and the
 rules every adapter must follow. For what an adapter is responsible for and
-how the platform selects one per tenant, see
+how the platform chooses one from a product's ad-server connection, see
 [Adapter pattern](../development/architecture.md#adapter-pattern) in the
 architecture guide.
 

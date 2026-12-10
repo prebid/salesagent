@@ -487,9 +487,16 @@ def _seed_vector_product(session: Session, tenant_id: str) -> None:
         session.flush()
         print(f"   vector product refreshed: {product_id}")
         return
+    from src.core.helpers.adapter_helpers import tenant_connection
+
+    # A product books on its tenant's connection, so a tenant with none cannot be seeded.
+    connection = tenant_connection(tenant_id, session=session)
+    if connection is None:
+        raise RuntimeError(f"Tenant {tenant_id} has no ad-server connection to seed the vector product on")
     session.add(
         Product(
             tenant_id=tenant_id,
+            connection_id=connection.connection_id,
             product_id=product_id,
             name="Storyboard signed-vector product",
             description="Named by the corrected request-signing create_media_buy bodies.",

@@ -11,7 +11,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import attributes
 
 from src.core.database.models import Product, Tenant
+from tests.factories.core import tenant_connection
 from tests.helpers.adcp_factories import create_test_db_product
+from tests.utils.database_helpers import add_connection
 
 
 @pytest.fixture
@@ -28,7 +30,7 @@ def test_tenant(integration_db):
             virtual_host="test-tenant-multi-format.adcp.test",
         )
         session.add(tenant)
-        session.commit()
+        add_connection(session, tenant.tenant_id)
         return tenant.tenant_id
 
 
@@ -41,6 +43,7 @@ def test_create_product_with_multiple_format_ids(integration_db, test_tenant):
     with get_db_session() as session:
         db_product = create_test_db_product(
             tenant_id=test_tenant,
+            connection_id=tenant_connection(test_tenant, session).connection_id,
             product_id="multi_format_product",
             name="Multi-Format Product",
             description="Product with multiple formats",
@@ -86,6 +89,7 @@ def test_update_product_format_ids_preserves_all_formats(integration_db, test_te
     with get_db_session() as session:
         db_product = create_test_db_product(
             tenant_id=test_tenant,
+            connection_id=tenant_connection(test_tenant, session).connection_id,
             product_id="update_format_product",
             name="Update Format Test Product",
             format_ids=[
@@ -132,6 +136,7 @@ def test_product_format_ids_migration_compatibility(integration_db, test_tenant)
     with get_db_session() as session:
         product = create_test_db_product(
             tenant_id=test_tenant,
+            connection_id=tenant_connection(test_tenant, session).connection_id,
             product_id="legacy_format_product",
             name="Legacy Product",
             description="Product with old agent URLs",

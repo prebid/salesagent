@@ -46,8 +46,8 @@ def mock_db_session():
 # The mock_gam_client fixture lived here. It was already unused by every test in
 # this module, and its three patch targets no longer resolve: GAMClientManager and
 # GAMOrdersManager are imported INSIDE _run_approval_thread (never module-level
-# attributes to substitute), and `AdapterConfig` is not a name this service has at
-# all any more -- the adapter row is read through AdapterConfigRepository. Requesting
+# attributes to substitute), and `AdServerConnection` is not a name this service has at
+# all any more -- the adapter row is read through ConnectionRepository. Requesting
 # it would have raised AttributeError at patch time, so it is deleted rather than
 # left as a trap. The GAM approval path is graded against a real DB in
 # tests/integration/test_order_approval_background.py.
@@ -101,6 +101,7 @@ def test_start_approval_rejects_duplicate(mock_db_session):
             order_id="12345",
             media_buy_id="mb_123",
             tenant_id="tenant_1",
+            connection_id="connection_1",
             principal_id="principal_1",
         )
 
@@ -124,6 +125,7 @@ def test_approval_thread_tracks_in_registry(mock_db_session):
             order_id="12345",
             media_buy_id="mb_123",
             tenant_id="tenant_1",
+            connection_id="connection_1",
             principal_id="principal_1",
         )
         try:
@@ -419,6 +421,7 @@ def test_a_started_approval_thread_can_be_cancelled(mock_db_session):
             order_id="12345",
             media_buy_id="mb_123",
             tenant_id="tenant_1",
+            connection_id="connection_1",
             principal_id="principal_1",
         )
         approval_id = approval_id_holder["id"]

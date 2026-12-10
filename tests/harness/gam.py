@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from googleads.ad_manager import AdManagerClient as _AD_MANAGER_CLIENT
 
+from src.core.helpers.adapter_helpers import get_adapter as _production_get_adapter
 from src.core.security.outbound_http import send as _send
 from tests.harness._realize import E2EUnsupportedSetup, e2e_unsupported, realize_e2e
 from tests.helpers.gam_client import (
@@ -145,7 +146,7 @@ def _sell_through_the_configured_network(
     names is one the network holds (``ConfiguredGamNetwork.hold_template``). Read back, each
     is reported under the scenario's id. The key is written encrypted through the factory; a
     server holding another ``ENCRYPTION_KEY`` refuses the row with the typed decrypt error
-    (``AdapterConfig.gam_service_account_json``), never with a GAM refusal.
+    (``AdServerConnection.gam_service_account_json``), never with a GAM refusal.
     """
     if network_time_zone is not None:
         raise E2EUnsupportedSetup(
@@ -416,11 +417,17 @@ class GamSellerMixin:
         self._run_the_tenant_adapter_here()
 
     def _run_the_tenant_adapter_here(self) -> None:
-        """The ``"adapter"`` patch, when the host has one, delegates to production's ``get_adapter``."""
-        from src.core.helpers.adapter_helpers import get_adapter
+        """Each adapter patch the host has delegates to production's ``get_adapter``.
 
+        ``"adapter"`` replaces the tool's ``get_adapter`` (delivery's is the one ``get_adapters``
+        calls); ``"update_adapter"`` replaces update's (``MediaBuyDualEnv``), so an update runs
+        the tenant's adapter too. The function is the one imported with this module, before any
+        patch starts: delivery's patch replaces ``adapter_helpers.get_adapter`` itself.
+        """
         if "adapter" in self.mock:
-            self.mock["adapter"].side_effect = get_adapter
+            self.mock["adapter"].side_effect = _production_get_adapter
+        if "update_adapter" in self.mock:
+            self.mock["update_adapter"].side_effect = _production_get_adapter
 
     @realize_e2e(_sell_through_the_configured_network)
     def sell_through_gam(
@@ -713,6 +720,9 @@ class GamSellerMixin:
                 ],
                 "account": {"account_id": DEFAULT_TEST_ACCOUNT_ID},
             },
+            # *product* is the seller's own; a product *package_products* names may be one the
+            # seller has removed, which the factory must not store again.
+            booked_products=False,
             **buy,
         )
 

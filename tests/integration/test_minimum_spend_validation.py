@@ -69,6 +69,7 @@ from tests.factories import AccountFactory, AdvertisingPolicyFactory, PricingOpt
 from tests.factories.principal import plaintext_token_for
 from tests.helpers.adcp_factories import create_test_package_request
 from tests.integration.conftest import create_test_product_with_pricing, get_pricing_option_id
+from tests.utils.database_helpers import add_connection
 
 _TENANT_ID = "test_minspend_tenant"
 _ACCOUNT_ID = "acct_test"
@@ -107,7 +108,6 @@ class TestMinimumSpendValidation:
                 name="Test Minimum Spend Tenant",
                 subdomain="testminspend",
                 virtual_host="test-minspend.adcp.test",
-                ad_server="mock",  # Mock adapter is accepted in test environments
                 auth_setup_mode=False,  # Disable setup mode for production-ready auth
                 enable_axe_signals=True,
                 human_review_required=False,
@@ -118,6 +118,8 @@ class TestMinimumSpendValidation:
                 advertising_policy=AdvertisingPolicyFactory(enabled=False),  # policy saved (#2698)
             )
             session.add(tenant)
+            # Its ad-server connection, which every product names (mock is accepted in test environments)
+            add_connection(session, "test_minspend_tenant")
 
             # Create currency limits for USD
             currency_limit_usd = CurrencyLimit(

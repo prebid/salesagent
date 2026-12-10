@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from tests.utils.database_helpers import bind_factories_to_session, create_tenant_with_timestamps
+from tests.utils.database_helpers import add_connection, bind_factories_to_session, create_tenant_with_timestamps
 
 if TYPE_CHECKING:
     from src.core.config import GamSuiteNetwork
@@ -61,7 +61,7 @@ def seed_gam_tenant(
         auth_setup_mode=False,
     )
     session.add(tenant)
-    session.flush()
+    add_connection(session, tenant_id)
     seed_setup_checklist_rows(session, tenant)
     with bind_factories_to_session(session):
         onboard_gam(tenant, trafficker_id=trafficker_id)
@@ -75,12 +75,11 @@ def onboard_gam(
     network: GamSuiteNetwork | None = None,
     name_prefix: str | None = None,
 ) -> Any:
-    """Leave *tenant* with the rows GAM onboarding in the Admin UI writes, and return the config.
+    """Point *tenant*'s connection at GAM, as onboarding in the Admin UI does, and return it.
 
-    The one writer of that fact: ``tenant.ad_server``, which the setup checklist reads, and
-    the tenant's ``AdapterConfig`` row, which adapter selection reads. A mock ``AdapterConfig``
-    the tenant already has is replaced (the relationship's delete-orphan turns the two writes
-    into one update).
+    The one writer of that fact: the tenant's ``AdServerConnection``, which adapter selection
+    and the setup checklist read. The tenant's mock connection becomes a GAM one in place, so
+    its products keep naming it.
 
     Without *network* the tenant is onboarded to the stand-in network every in-process caller
     builds: ``gam_refresh_token`` is what makes the adapter CONSTRUCTIBLE (it builds its
@@ -98,7 +97,7 @@ def onboard_gam(
     """
     from scripts.gam_prerequisites_check import adapter_config_columns
     from src.core.utils.naming import DEFAULT_ORDER_NAME_TEMPLATE
-    from tests.factories import AdapterConfigFactory
+    from tests.factories.core import configure_connection
 
     network_columns: dict[str, Any] = (
         adapter_config_columns(network)
@@ -117,8 +116,7 @@ def onboard_gam(
         if name_prefix
         else {}
     )
-    tenant.ad_server = "google_ad_manager"
-    return AdapterConfigFactory(tenant=tenant, gam_trafficker_id=trafficker_id, **network_columns, **names)
+    return configure_connection(tenant.tenant_id, gam_trafficker_id=trafficker_id, **network_columns, **names)
 
 
 def seed_setup_checklist_rows(session: Any, tenant: Any) -> None:

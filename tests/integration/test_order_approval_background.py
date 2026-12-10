@@ -10,7 +10,7 @@ live daemon thread past the end of the test. That thread later reached the real
 under an unlucky pytest-randomly seed (found and fixed in GH #1941).
 
 Here the whole path runs for real: the row is INSERTed by production code, the worker
-thread reads the tenant's adapter config through AdapterConfigRepository, and the
+thread reads the tenant's adapter config through ConnectionRepository, and the
 failure is marked and committed — then the test joins the thread before returning, so
 nothing escapes into a sibling test.
 """
@@ -32,7 +32,7 @@ from src.services.order_approval_service import (
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
-# The worker's first real step is the adapter-config lookup; with no GAM config it
+# The worker's first real step is the connection lookup; with no GAM connection it
 # marks the job failed immediately, so it terminates well inside this budget. Generous
 # enough not to flake on a loaded CI box, short enough to fail fast if the thread
 # never terminates (the leak this test exists to prevent).
@@ -54,12 +54,13 @@ _GATED_WEBHOOK_URL = "https://approval-callbacks.invalid/order-approval"
 @dataclass
 class _ApprovalEnv:
     tenant_id: str
+    connection_id: str
     session: SASession
 
 
 @pytest.fixture
 def approval_env(bound_factory_session):
-    """A committed tenant carrying no AdapterConfig row, plus the session that wrote it.
+    """A committed tenant on a mock connection (no GAM network), plus the session that wrote it.
 
     Committed, not just flushed: the approval worker runs on its own connection and
     would not see an open transaction's writes. The session is handed to the test so
@@ -75,9 +76,14 @@ def approval_env(bound_factory_session):
     takes ``integration_db`` itself, so factories still bind after the engine swap.
     """
     from tests.factories import TenantFactory
+    from tests.factories.core import tenant_connection
 
     tenant = TenantFactory(tenant_id="approval_tenant")
-    yield _ApprovalEnv(tenant_id=tenant.tenant_id, session=bound_factory_session)
+    yield _ApprovalEnv(
+        tenant_id=tenant.tenant_id,
+        connection_id=tenant_connection(tenant.tenant_id, bound_factory_session).connection_id,
+        session=bound_factory_session,
+    )
 
 
 def _join_worker(approval_id: str, *, require_found: bool) -> None:
@@ -120,7 +126,7 @@ def _join_worker(approval_id: str, *, require_found: bool) -> None:
     )
 
 
-def test_start_approval_persists_job_then_worker_marks_it_failed_without_gam_config(approval_env):
+def test_start_approval_persists_job_then_worker_marks_it_failed_without_gam_connection(approval_env):
     """The job is persisted with its tracking payload, and the worker terminates it.
 
     One test covers both halves deliberately: the row's creation is only meaningful if
@@ -133,6 +139,7 @@ def test_start_approval_persists_job_then_worker_marks_it_failed_without_gam_con
         order_id="12345",
         media_buy_id="mb_123",
         tenant_id=approval_env.tenant_id,
+        connection_id=approval_env.connection_id,
         principal_id="principal_1",
         # No webhook_url: this test drives the failure path, and _mark_approval_failed
         # POSTs to ANY truthy URL (order_approval_service.py:320 ->
@@ -158,7 +165,7 @@ def test_start_approval_persists_job_then_worker_marks_it_failed_without_gam_con
     status = get_approval_status(approval_id)
     assert status is not None, f"production never persisted a SyncJob for {approval_id}"
 
-    # Terminal state, reached through the real AdapterConfigRepository lookup.
+    # Terminal state, reached through the real ConnectionRepository lookup.
     assert status["status"] == "failed"
     assert status["error_message"] == GAMNotConnected.MESSAGE
     assert status["completed_at"] is not None
@@ -213,6 +220,7 @@ def test_start_approval_persists_running_row_with_webhook_url_before_worker_runs
             order_id="12345",
             media_buy_id="mb_123",
             tenant_id=approval_env.tenant_id,
+            connection_id=approval_env.connection_id,
             principal_id="principal_1",
             webhook_url=_GATED_WEBHOOK_URL,
         )

@@ -25,8 +25,10 @@
  */
 
 class TargetingWidget {
-    constructor(tenantId, containerId = 'targeting-widget') {
+    constructor(tenantId, connectionId, containerId = 'targeting-widget') {
         this.tenantId = tenantId;
+        // The ad-server connection whose GAM network the live value lookups read.
+        this.connectionId = connectionId;
         this.container = document.getElementById(containerId);
         this.selectedTargeting = {
             key_value_pairs: {
@@ -122,7 +124,7 @@ class TargetingWidget {
      * Throws on a failed request; each caller decides how to surface it.
      */
     async fetchValuesForKey(keyId) {
-        const url = `${scriptRoot}/api/tenant/${this.tenantId}/targeting/values/${keyId}`;
+        const url = `${scriptRoot}/api/tenant/${this.tenantId}/connections/${this.connectionId}/targeting/values/${keyId}`;
         const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
         if (!response.ok) {
             throw new Error(adminErrorText(await response.json()));

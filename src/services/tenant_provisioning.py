@@ -22,7 +22,7 @@ from adcp.types.domains.core.product_format_declaration import ProductFormatDecl
 
 from src.core.credentials import mint_token
 from src.core.database.models import (
-    AdapterConfig,
+    AdServerConnection,
     CurrencyLimit,
     PricingOption,
     Product,
@@ -76,7 +76,9 @@ class TenantSetup:
     virtual_host: str
     tenant_id: str | None = None
     subdomain: str | None = None
-    adapter: str | None = "mock"
+    # The ad server the tenant's connection is for; None creates the tenant with no connection,
+    # its state until the operator chooses one. Nothing defaults to the mock.
+    adapter: str | None = None
     gam_network_code: str | None = None
     gam_refresh_token: str | None = None
     gam_trafficker_id: str | None = None
@@ -126,6 +128,8 @@ class CreatedTenant:
     subdomain: str
     principal_id: str
     token: str
+    # The tenant's ad-server connection, which its seeded products name.
+    connection_id: str
 
 
 @dataclass(frozen=True)
@@ -144,7 +148,7 @@ class TenantAlreadyExistsError(Exception):
 def create_tenant(setup: TenantSetup) -> CreatedTenant:
     """Create the tenant *setup* describes, with its first principal, in one transaction.
 
-    Creates the ``Tenant``, its ``AdapterConfig``, the configured ``CurrencyLimit`` rows,
+    Creates the ``Tenant``, its ``AdServerConnection``, the configured ``CurrencyLimit`` rows,
     one ``Principal`` with the supplied or freshly minted token and, when ``admin_email``
     is given, one admin ``User``. Nothing else.
 
@@ -185,7 +189,7 @@ def provision_demo(setup: TenantSetup, catalogue: DemoCatalogue) -> CreatedTenan
         )
         selectors = whole_publisher_selectors((catalogue.publisher_domain,))
         for spec in catalogue.products:
-            uow.products.create(seeded_product(created.tenant_id, spec, selectors))
+            uow.products.create(seeded_product(created.tenant_id, created.connection_id, spec, selectors))
         return created
 
 
@@ -194,8 +198,10 @@ def whole_publisher_selectors(domains: Iterable[str]) -> list[dict[str, str]]:
     return [{"publisher_domain": domain, "selection_type": "all"} for domain in domains]
 
 
-def seeded_product(tenant_id: str, spec: ProductSpec, publisher_selectors: list[dict[str, str]]) -> Product:
-    """The ``Product`` *spec* describes, with its one ``PricingOption``, selling *publisher_selectors*.
+def seeded_product(
+    tenant_id: str, connection_id: str, spec: ProductSpec, publisher_selectors: list[dict[str, str]]
+) -> Product:
+    """The ``Product`` *spec* describes on *connection_id*, with its one ``PricingOption``, selling *publisher_selectors*.
 
     A product is never one row: without the pricing option it answers ``get_products``
     with a price nobody can buy at. Every JSONB column the model does not default is set
@@ -204,6 +210,7 @@ def seeded_product(tenant_id: str, spec: ProductSpec, publisher_selectors: list[
     pricing = spec["pricing"]
     return Product(
         tenant_id=tenant_id,
+        connection_id=connection_id,
         product_id=spec["product_id"],
         name=spec["name"],
         description=spec["description"],
@@ -241,9 +248,14 @@ def _add_tenant(uow: TenantProvisioningUoW, setup: TenantSetup) -> CreatedTenant
 
     now = datetime.now(UTC)
     admin_email = setup.admin_email.lower() if setup.admin_email else None
+    # The first principal is an advertiser on the tenant's ad server, so this path, unlike the
+    # admin forms, needs the ad server named: nothing defaults to the mock.
+    if setup.adapter is None:
+        raise ValueError("A tenant created with its first principal needs its ad server named (TenantSetup.adapter)")
+    connection = build_connection(setup, now=now)
     uow.provisioning.add_tenant(
         build_tenant(setup, now=now),
-        build_adapter_config(setup, now=now),
+        connection,
         build_currency_limits(tenant_id, setup.currency_limits),
         admin_user=build_admin_user(setup, now=now) if admin_email else None,
     )
@@ -256,7 +268,13 @@ def _add_tenant(uow: TenantProvisioningUoW, setup: TenantSetup) -> CreatedTenant
         name=setup.principal_name or f"{setup.name} Default Principal",
         platform_mappings=_platform_mappings(setup),
     )
-    return CreatedTenant(tenant_id=tenant_id, subdomain=subdomain, principal_id=principal_id, token=token)
+    return CreatedTenant(
+        tenant_id=tenant_id,
+        subdomain=subdomain,
+        principal_id=principal_id,
+        token=token,
+        connection_id=connection.connection_id,
+    )
 
 
 def build_tenant(setup: TenantSetup, *, now: datetime | None = None) -> Tenant:
@@ -270,7 +288,6 @@ def build_tenant(setup: TenantSetup, *, now: datetime | None = None) -> Tenant:
         name=setup.name,
         subdomain=setup.resolved_subdomain,
         virtual_host=setup.virtual_host,
-        ad_server=setup.adapter,
         enable_axe_signals=setup.enable_axe_signals,
         auto_approve_format_ids=list(setup.auto_approve_format_ids)
         if setup.auto_approve_format_ids is not None
@@ -335,15 +352,15 @@ def _platform_mappings(setup: TenantSetup) -> dict:
     return {}
 
 
-def build_adapter_config(setup: TenantSetup, *, now: datetime | None = None) -> AdapterConfig:
-    """Build an adapter's row using the same field set for CLI, signup and the management API."""
+def build_connection(setup: TenantSetup, *, now: datetime | None = None) -> AdServerConnection:
+    """Build the tenant's ad-server connection, with the same field set for CLI, signup and the management API."""
     if setup.adapter is None:
         raise ValueError("An adapter is required to build its configuration")
     now = now or datetime.now(UTC)
     tenant_id = setup.resolved_tenant_id
     common = {"tenant_id": tenant_id, "adapter_type": setup.adapter, "created_at": now, "updated_at": now}
     if setup.adapter == "google_ad_manager":
-        config = AdapterConfig(
+        config = AdServerConnection(
             **common,
             gam_network_code=setup.gam_network_code,
             gam_trafficker_id=setup.gam_trafficker_id,
@@ -352,12 +369,14 @@ def build_adapter_config(setup: TenantSetup, *, now: datetime | None = None) -> 
         config.gam_refresh_token = setup.gam_refresh_token
         return config
     if setup.adapter == "kevel":
-        return AdapterConfig(
+        return AdServerConnection(
             **common,
             kevel_network_id=setup.kevel_network_id,
             kevel_api_key=setup.kevel_api_key,
             kevel_manual_approval_required=setup.kevel_manual_approval_required,
         )
     if setup.adapter == "triton":
-        return AdapterConfig(**common, triton_station_id=setup.triton_station_id, triton_api_key=setup.triton_api_key)
-    return AdapterConfig(**common)
+        return AdServerConnection(
+            **common, triton_station_id=setup.triton_station_id, triton_api_key=setup.triton_api_key
+        )
+    return AdServerConnection(**common)

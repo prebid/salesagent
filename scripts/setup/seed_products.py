@@ -26,6 +26,7 @@ from sqlalchemy import select
 
 from src.core.database.models import Product, ProductPublisherSelection
 from src.core.database.repositories.publisher import PublisherRepository
+from src.core.helpers.adapter_helpers import tenant_connection
 from src.services.tenant_provisioning import ProductSpec, seeded_product, whole_publisher_selectors
 
 #: The canonical creative agent, which the pin names as the namespace for IAB-standard
@@ -61,7 +62,11 @@ def seed_product(session, tenant_id: str, spec: ProductSpec) -> bool:
     if exists:
         return False
 
-    session.add(seeded_product(tenant_id, spec, publishers_whole(session, tenant_id)))
+    # A product books on its tenant's connection, so a tenant with none cannot be seeded.
+    connection = tenant_connection(tenant_id, session=session)
+    if connection is None:
+        raise RuntimeError(f"Tenant {tenant_id} has no ad-server connection to seed products on")
+    session.add(seeded_product(tenant_id, connection.connection_id, spec, publishers_whole(session, tenant_id)))
     return True
 
 

@@ -22,7 +22,7 @@ from src.core.schemas import ListCreativesResponse, UpdateMediaBuyRequest
 from src.core.schemas.creative import ListCreativesRequest
 from tests.factories import stamp_format_identity
 from tests.factories.principal import PrincipalFactory, plaintext_token_for
-from tests.utils.database_helpers import create_tenant_with_timestamps
+from tests.utils.database_helpers import add_connection, create_tenant_with_timestamps
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -40,7 +40,6 @@ class TestCrossPrincipalSecurity:
                 name="Security Test Tenant",
                 subdomain="security-test",
                 is_active=True,
-                ad_server="mock",
                 enable_axe_signals=True,
                 authorized_emails=[],
                 authorized_domains=[],
@@ -48,6 +47,7 @@ class TestCrossPrincipalSecurity:
                 human_review_required=False,
             )
             session.add(tenant)
+            add_connection(session, tenant.tenant_id)
 
             # Create two different principals (advertisers)
             principal_a = Principal.with_token(
@@ -215,9 +215,9 @@ class TestCrossPrincipalSecurity:
                 name="Second Tenant",
                 subdomain="second-tenant",
                 is_active=True,
-                ad_server="mock",
             )
             session.add(tenant2)
+            add_connection(session, tenant2.tenant_id)
 
             principal_c = Principal.with_token(
                 plaintext_token_for("advertiser_c"),

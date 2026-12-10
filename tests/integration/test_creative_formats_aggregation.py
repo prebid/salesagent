@@ -179,8 +179,6 @@ class TestAdapterFormatsMerged:
     def test_broadstreet_formats_merged_with_agent_formats(self, integration_db):
         """UC-005-MAIN-MCP-03: Broadstreet adapter formats merged alongside agent formats."""
         from src.adapters.broadstreet.config_schema import BROADSTREET_TEMPLATES
-        from src.core.database.database_session import get_db_session
-        from src.core.database.models import AdapterConfig
 
         agent_format = _make_format(
             DEFAULT_AGENT_URL,
@@ -189,16 +187,8 @@ class TestAdapterFormatsMerged:
         )
 
         with CreativeFormatsEnv() as env:
-            TenantFactory(tenant_id="test_tenant")
-
-            # Create Broadstreet adapter config in DB
-            with get_db_session() as session:
-                config = AdapterConfig(
-                    tenant_id="test_tenant",
-                    adapter_type="broadstreet",
-                )
-                session.add(config)
-                session.commit()
+            # A Broadstreet seller: its connection names the Broadstreet adapter
+            TenantFactory(tenant_id="test_tenant", connection__adapter_type="broadstreet")
 
             env.set_registry_formats([agent_format])
             env.declare_formats([agent_format.format_id, *env.adapter_served_format_ids()])
@@ -219,19 +209,8 @@ class TestAdapterFormatsMerged:
 
     def test_broadstreet_formats_are_non_standard(self, integration_db):
         """UC-005-MAIN-MCP-03: Broadstreet adapter formats marked as non-standard."""
-        from src.core.database.database_session import get_db_session
-        from src.core.database.models import AdapterConfig
-
         with CreativeFormatsEnv() as env:
-            TenantFactory(tenant_id="test_tenant")
-
-            with get_db_session() as session:
-                config = AdapterConfig(
-                    tenant_id="test_tenant",
-                    adapter_type="broadstreet",
-                )
-                session.add(config)
-                session.commit()
+            TenantFactory(tenant_id="test_tenant", connection__adapter_type="broadstreet")
 
             env.set_registry_formats([])
             env.declare_formats(env.adapter_served_format_ids())

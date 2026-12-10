@@ -13,7 +13,7 @@ from sqlalchemy.orm.attributes import flag_modified, set_committed_value
 from src.core.database.models import PricingOption, Product, ProductPublisherSelection
 from src.core.helpers.publisher_property_helpers import AuthorizedPropertyRef
 from src.core.schemas.pricing import CpmPricingOption
-from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory
+from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory, tenant_connection
 from tests.factories.publisher import (  # noqa: F401 -- re-exported for the tests that seed selections
     SellsPublishersMixin,
     authorize_publishers,
@@ -75,6 +75,10 @@ class ProductFactory(SellsPublishersMixin, factory.alchemy.SQLAlchemyModelFactor
 
     tenant = SubFactory(TenantFactory)
     tenant_id = LazyAttribute(lambda o: o.tenant.tenant_id)
+    #: Every product names one of its tenant's connections (RFC #2529 §3). Left unset, a
+    #: created product names its tenant's one connection (``_create``); a built product is
+    #: in no database and names none.
+    connection_id = None
     product_id = Sequence(lambda n: f"prod_{n:04d}")
     name = LazyAttribute(lambda o: f"Product {o.product_id}")
     description = LazyAttribute(lambda o: f"Description for {o.name}")
@@ -108,6 +112,12 @@ class ProductFactory(SellsPublishersMixin, factory.alchemy.SQLAlchemyModelFactor
 
     class Params:
         properties = factory.LazyFunction(default_publisher_properties)
+
+    @classmethod
+    def _create(cls, model_class: type, *args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("connection_id") is None:
+            kwargs["connection_id"] = tenant_connection(kwargs["tenant_id"], cls._meta.sqlalchemy_session).connection_id
+        return super()._create(model_class, *args, **kwargs)
 
     @factory.post_generation
     def authorize_publisher(obj, create, extracted, **kwargs):  # noqa: N805 -- factory_boy hook
@@ -223,6 +233,14 @@ def priced_product(
     """
     product = ProductFactory(tenant=tenant, **product_fields)
     return product, [PricingOptionFactory(product=product, **terms) for terms in pricing_options]
+
+
+def booked_product(tenant: Any, product_id: str) -> Product:
+    """The stored product *product_id* of *tenant*, which a factory buy booking it has stored."""
+    session = ProductFactory._meta.sqlalchemy_session
+    product = session.get(Product, (tenant.tenant_id, product_id))
+    assert product is not None, f"tenant {tenant.tenant_id!r} holds no product {product_id!r}"
+    return product
 
 
 #: The id a default-shaped pricing option carries, read off the factory rather than
