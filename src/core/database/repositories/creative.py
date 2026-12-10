@@ -9,12 +9,18 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Sequence
+from copy import deepcopy
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
+from adcp.types import CreativeAssignment as LibraryCreativeAssignment
+from adcp.types import PlacementReference as LibraryPlacementReference
+from pydantic import ValidationError
 from sqlalchemy import SQLColumnExpression, case, func, or_, select
 from sqlalchemy.orm import Session, attributes
 
+from src.core.creative_assignment_inputs import PackageCreativeInputs
 from src.core.database.mapping.creative import CREATIVE_MAPPER
 from src.core.database.models import (
     Creative,
@@ -25,12 +31,15 @@ from src.core.database.models import (
 )
 from src.core.database.repositories.base import Repository
 from src.core.database.repositories.effects import SessionEffectsMixin
+from src.core.errors.details import ConfigurationDetails
+from src.core.exceptions import AdCPPersistedStateError, first_validation_error_field
 from src.core.operator_errors import CreativeNotFound
 from src.core.schemas import (
     CreativeFormatIdentity,
     CreativeStatus,
     FormatKey,
 )
+from src.core.validation_helpers import refuse_unsupported_assignment_terms
 
 logger = logging.getLogger(__name__)
 
@@ -534,6 +543,32 @@ class CreativeRepository(SessionEffectsMixin, Repository):
         )
 
 
+def assignment_terms_of(row: CreativeAssignment | LibraryCreativeAssignment) -> LibraryCreativeAssignment:
+    """Detach effective terms without flattening publisher-scoped refs or sharing JSON values.
+
+    Canonical refs take precedence; the pinned assignment requires nonempty route arrays.
+    """
+    if isinstance(row, LibraryCreativeAssignment):
+        refuse_unsupported_assignment_terms((row,))
+    try:
+        return LibraryCreativeAssignment(
+            creative_id=row.creative_id,
+            weight=row.weight,
+            placement_refs=deepcopy(row.placement_refs),
+            placement_ids=None if row.placement_refs is not None else deepcopy(row.placement_ids),
+        )
+    except ValidationError as error:
+        if isinstance(row, LibraryCreativeAssignment):
+            raise
+        raise AdCPPersistedStateError(
+            details=ConfigurationDetails(
+                media_buy_id=row.media_buy_id, package_id=row.package_id, creative_id=row.creative_id
+            ),
+            field=first_validation_error_field(error),
+            internal_detail=error,
+        ) from error
+
+
 class CreativeAssignmentRepository:
     """Tenant-scoped data access for CreativeAssignment.
 
@@ -687,6 +722,92 @@ class CreativeAssignmentRepository:
     # Writes
     # ------------------------------------------------------------------
 
+    def _scoped_package_rows(
+        self, *, media_buy_id: str, package_id: str, principal_id: str
+    ) -> list[CreativeAssignment]:
+        """Validate the complete owning key before exposing or changing assignment rows."""
+        from src.core.database.repositories.media_buy import MediaBuyRepository
+
+        buys = MediaBuyRepository(self._session, self._tenant_id)
+        buy = buys.get_by_id(media_buy_id)
+        if buy is None or buy.principal_id != principal_id or buys.get_package(media_buy_id, package_id) is None:
+            raise ValueError("assignment package is unavailable in this scope")
+        rows = self.get_by_media_buy_and_package(media_buy_id, package_id)
+        if any(row.principal_id != principal_id for row in rows):
+            # Legacy sync can leave cross-principal rows (#2417). The canonical API
+            # cannot expose or replace them; the old sync protocol remains unchanged.
+            raise ValueError("assignment package is unavailable in this scope")
+        return rows
+
+    def get_terms_for_package(
+        self,
+        *,
+        media_buy_id: str,
+        package_id: str,
+        principal_id: str,
+    ) -> PackageCreativeInputs:
+        """Both detached subsets, including pending writes on the caller's session."""
+        self._session.flush()
+        rows = self._scoped_package_rows(media_buy_id=media_buy_id, package_id=package_id, principal_id=principal_id)
+        groups: dict[bool, list[LibraryCreativeAssignment]] = {False: [], True: []}
+        for row in sorted(rows, key=lambda row: row.creative_id):
+            groups[row.inline].append(assignment_terms_of(row))
+        return PackageCreativeInputs(
+            library=tuple(groups[False]),
+            inline=tuple(groups[True]),
+        )
+
+    def replace_for_package(
+        self,
+        *,
+        media_buy_id: str,
+        package_id: str,
+        principal_id: str,
+        assignments: Sequence[LibraryCreativeAssignment],
+        inline: bool,
+    ) -> tuple[LibraryCreativeAssignment, ...]:
+        """Replace exactly the inline or library subset, after preflighting every row.
+
+        Rotation modes/groups/sequences need a future storage contract. Refuse them
+        here rather than silently accepting terms this representation cannot retain.
+        No commit: the caller's UoW owns durability and rollback.
+        """
+        terms = tuple(assignment_terms_of(assignment) for assignment in assignments)
+        ids = {term.creative_id for term in terms}
+        if len(ids) != len(terms):
+            raise ValueError("duplicate creative assignment")
+        rows = self._scoped_package_rows(media_buy_id=media_buy_id, package_id=package_id, principal_id=principal_id)
+        if any(row.inline != inline and row.creative_id in ids for row in rows):
+            raise ValueError("creative belongs to the other assignment subset")
+        creatives = CreativeRepository(self._session, self._tenant_id).get_by_ids(list(ids), principal_id)
+        if {creative.creative_id for creative in creatives} != ids:
+            raise ValueError("creative is unavailable in this scope")
+
+        owned = {row.creative_id: row for row in rows if row.inline == inline}
+        for creative_id, row in owned.items():
+            if creative_id not in ids:
+                self.delete_row(row)
+        for term in terms:
+            if (existing := owned.get(term.creative_id)) is not None:
+                existing.weight = term.weight
+                existing.placement_refs = term.placement_refs
+                existing.placement_ids = term.placement_ids
+            else:
+                self.create(
+                    media_buy_id=media_buy_id,
+                    package_id=package_id,
+                    principal_id=principal_id,
+                    creative_id=term.creative_id,
+                    weight=term.weight,
+                    placement_refs=term.placement_refs,
+                    placement_ids=term.placement_ids,
+                    inline=inline,
+                )
+        # Make this complete replacement visible to subsequent reads even when
+        # the caller disables autoflush. The UoW still owns commit/rollback.
+        self._session.flush()
+        return tuple(assignment_terms_of(term) for term in sorted(terms, key=lambda term: term.creative_id))
+
     def create(
         self,
         *,
@@ -694,8 +815,9 @@ class CreativeAssignmentRepository:
         package_id: str,
         creative_id: str,
         principal_id: str,
-        weight: int = 100,
+        weight: float | None = 100,
         placement_ids: list[str] | None = None,
+        placement_refs: list[LibraryPlacementReference] | None = None,
         inline: bool = False,
     ) -> CreativeAssignment:
         """Create a new assignment within this tenant.
@@ -717,6 +839,11 @@ class CreativeAssignmentRepository:
 
         Does NOT commit - the caller handles that.
         """
+        terms = assignment_terms_of(
+            LibraryCreativeAssignment(
+                creative_id=creative_id, weight=weight, placement_ids=placement_ids, placement_refs=placement_refs
+            )
+        )
         assignment = CreativeAssignment(
             tenant_id=self._tenant_id,
             assignment_id=str(uuid.uuid4()),
@@ -724,13 +851,12 @@ class CreativeAssignmentRepository:
             package_id=package_id,
             creative_id=creative_id,
             principal_id=principal_id,
-            weight=weight,
-            placement_ids=placement_ids,
+            weight=terms.weight,
+            placement_ids=terms.placement_ids,
+            placement_refs=terms.placement_refs,
             inline=inline,
             created_at=datetime.now(UTC),
         )
-        if placement_ids is not None:
-            assignment.placement_ids = placement_ids
         self._session.add(assignment)
         return assignment
 

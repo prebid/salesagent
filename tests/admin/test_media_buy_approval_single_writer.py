@@ -26,7 +26,6 @@ from src.core.database.models import Creative as CreativeModel
 from tests.helpers.media_buy_approval import (
     ADAPTER_BOUNDARY,
     adapter_failure,
-    adapter_success,
     login_as,
     seed_pending_buy,
     uploadable_creative,
@@ -71,11 +70,10 @@ class TestOnePostAdapterWriter:
         login_as(client, tenant_id=seeded.tenant_id, email="approver@example.com")
 
         before = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)
-        with patch(ADAPTER_BOUNDARY, side_effect=adapter_success):
-            response = client.post(
-                f"/tenant/{seeded.tenant_id}/media-buy/{seeded.media_buy_id}/approve",
-                data={"action": "approve"},
-            )
+        response = client.post(
+            f"/tenant/{seeded.tenant_id}/media-buy/{seeded.media_buy_id}/approve",
+            data={"action": "approve"},
+        )
         assert response.status_code in (200, 302), response.data
 
         after = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)
@@ -162,12 +160,11 @@ class TestCreativeGateIsTenantScoped:
         )
 
         login_as(client, tenant_id=seeded.tenant_id, email="approver@example.com")
-        with patch(ADAPTER_BOUNDARY, side_effect=adapter_success):
-            response = client.post(
-                f"/tenant/{seeded.tenant_id}/workflows/{seeded.context_id}/steps/{seeded.step_id}/approve",
-                content_type="application/json",
-                json={},
-            )
+        response = client.post(
+            f"/tenant/{seeded.tenant_id}/workflows/{seeded.context_id}/steps/{seeded.step_id}/approve",
+            content_type="application/json",
+            json={},
+        )
         assert response.status_code == 200, response.data
 
         after = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)
@@ -195,11 +192,10 @@ class TestApprovalRoutesRefuseForeignTenants:
         before = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)
 
         login_as(client, tenant_id="some_other_tenant", email="outsider@example.com", super_admin=False)
-        with patch(ADAPTER_BOUNDARY, side_effect=adapter_success):
-            client.post(
-                f"/tenant/{seeded.tenant_id}/media-buy/{seeded.media_buy_id}/approve",
-                data={"action": "approve"},
-            )
+        client.post(
+            f"/tenant/{seeded.tenant_id}/media-buy/{seeded.media_buy_id}/approve",
+            data={"action": "approve"},
+        )
 
         after = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)
         assert after.status == before.status, (
@@ -212,11 +208,10 @@ class TestApprovalRoutesRefuseForeignTenants:
         # does move the buy. Without it, a route that 404s for an unrelated reason
         # would satisfy the refusal assertion above.
         login_as(client, tenant_id=seeded.tenant_id, email="insider@example.com", super_admin=False)
-        with patch(ADAPTER_BOUNDARY, side_effect=adapter_success):
-            client.post(
-                f"/tenant/{seeded.tenant_id}/media-buy/{seeded.media_buy_id}/approve",
-                data={"action": "approve"},
-            )
+        client.post(
+            f"/tenant/{seeded.tenant_id}/media-buy/{seeded.media_buy_id}/approve",
+            data={"action": "approve"},
+        )
         allowed = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)
         assert allowed.status != before.status, (
             f"control failed: this tenant's own admin could not move the buy either — it is still "
@@ -245,12 +240,11 @@ class TestApprovalRoutesRefuseForeignTenants:
 
         # Positive control, as above: this tenant's own admin CAN approve it.
         login_as(client, tenant_id=seeded.tenant_id, email="insider@example.com", super_admin=False)
-        with patch(ADAPTER_BOUNDARY, side_effect=adapter_success):
-            client.post(
-                f"/tenant/{seeded.tenant_id}/creatives/review/{creative_id}/approve",
-                content_type="application/json",
-                json={"approved_by": "insider@example.com"},
-            )
+        client.post(
+            f"/tenant/{seeded.tenant_id}/creatives/review/{creative_id}/approve",
+            content_type="application/json",
+            json={"approved_by": "insider@example.com"},
+        )
         assert _read_creative_status(factory_session, seeded.tenant_id, creative_id) == "approved", (
             "control failed: this tenant's own admin could not approve the creative either, so the "
             "refusal above proves nothing about require_tenant_access()"

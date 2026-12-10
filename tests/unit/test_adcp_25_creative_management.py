@@ -135,12 +135,13 @@ class TestUpdateMediaBuyCreativeAssignments:
         assert "weight" in columns, "CreativeAssignment should have weight column"
 
     def test_creative_assignment_weight_default(self):
-        """Verify CreativeAssignment weight defaults to 100."""
+        """Omission is retained; the legacy repository alone supplies its explicit 100 default."""
         from src.core.database.models import CreativeAssignment
 
         # Check default value
         weight_column = CreativeAssignment.__table__.columns["weight"]
-        assert weight_column.default.arg == 100, "Default weight should be 100"
+        assert weight_column.default is None
+        assert weight_column.nullable is True
 
     def test_creative_assignment_model_has_placement_ids(self):
         """Verify CreativeAssignment database model has placement_ids column (adcp#208)."""

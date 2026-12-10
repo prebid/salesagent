@@ -16,6 +16,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal
 
 from adcp.server.helpers import MEDIA_BUY_STATE_MACHINE, is_terminal_status
+from adcp.types import CreativeAssignment as LibraryCreativeAssignment
 from adcp.types import GeneratedTaskStatus as AdcpTaskStatus
 from adcp.types import MediaBuyStatus
 
@@ -24,10 +25,12 @@ from src.core.tools._media_buy_transitions import advance_past_pending_creatives
 from src.core.tools.media_buy_list import _compute_status
 
 if TYPE_CHECKING:
+    from src.adapters.base import AdServerAdapter
     from src.core.database.models import MediaBuy
     from src.core.format_resolver import FormatContract
 
 
+from src.core.creative_assignment_inputs import assignment_placement_ids
 from src.core.exceptions import (
     AdCPAdapterError,
     AdCPBudgetExceededError,
@@ -559,7 +562,7 @@ def _stored_packages(uow: "MediaBuyUoW", media_buy_id: str) -> list[StoredPackag
 def _package_product(
     uow: "MediaBuyUoW", media_buy_id: str, package_id: str, pkg_index: int
 ) -> "tuple[DBProduct | None, FormatContract | None]":
-    """The product a held package was bought on and the contract it was booked on; (None, None) when it names none.
+    """A held package's product and booked format contract (both None when it names no product).
 
     One lookup for the three branches that replace a package's creatives: each grades the
     creatives against this contract and then asks whether the package is still covered. The
@@ -579,6 +582,46 @@ def _package_product(
     product_id = package.package_config.get("product_id") if package.package_config else None
     product = uow.products.get_by_id(product_id) if product_id else None
     return product, booked_format_contract(package) if product is not None else None
+
+
+def _assignment_placement_ids(
+    assignment: LibraryCreativeAssignment, package: MediaPackage, *, field: str
+) -> list[str] | None:
+    """Legacy update storage requires an unambiguous ID-only route."""
+    return assignment_placement_ids(
+        assignment,
+        (package.package_config or {}).get("booked_placements"),
+        field=field.rsplit(".", 1)[0],
+        id_only=True,
+    )
+
+
+def _creative_assignment_routes(
+    req: UpdateMediaBuyRequest, uow: MediaBuyUoW, adapter: "AdServerAdapter"
+) -> dict[int, dict[str, list[str] | None]]:
+    """Resolve and preflight routing before approval submission or assignment writes.
+
+    core/creative-assignment.json and compliance-error-codes.mdx require a truthful
+    routing outcome; a platform limitation is UNSUPPORTED_FEATURE, never success
+    followed by silently wider serving. Keep the resolved values for the write.
+    """
+    routes: dict[int, dict[str, list[str] | None]] = {}
+    assert uow.media_buys is not None
+    for pkg_index, update in enumerate(req.packages or ()):
+        if not update.creative_assignments:
+            continue
+        package = uow.media_buys.get_package_or_raise(
+            req.media_buy_id, update.package_id, field=package_field_path("package_id", pkg_index)
+        )
+        bindings = (package.package_config or {}).get("platform_placement_targeting")
+        routes[pkg_index] = {}
+        for index, assignment in enumerate(update.creative_assignments):
+            member = "placement_refs" if assignment.placement_refs is not None else "placement_ids"
+            field = package_field_path(f"creative_assignments[{index}].{member}", pkg_index)
+            ids = _assignment_placement_ids(assignment, package, field=field)
+            adapter.validate_creative_routing(ids, bindings, field=field)
+            routes[pkg_index][assignment.creative_id] = ids
+    return routes
 
 
 def _validate_creatives_for_assignment(
@@ -1062,6 +1105,7 @@ def _update_media_buy_impl(
             assert uow.adapter_configs is not None
             adapter = build_adapter(identity, uow.adapter_configs.find_by_tenant())
             today = date.today()
+            assignment_routes = _creative_assignment_routes(req, uow, adapter)
 
             # spec (core/product.json `property_targeting_allowed`): reject property_list targeting
             # on products with property_targeting_allowed=False. Runs before the dry_run
@@ -1461,27 +1505,7 @@ def _update_media_buy_impl(
                             field=package_field_path("creative_assignments", pkg_index),
                         )
 
-                        # Validate placement_ids against product's available placements (adcp#208)
-                        # Build set of placement_ids from all creative_assignments
-                        all_requested_placement_ids: set[str] = set()
-                        for ca in pkg_update.creative_assignments:
-                            if ca.placement_ids:
-                                all_requested_placement_ids.update(ca.placement_ids)
-
-                        # Judged against the package's product, read once above (ca_product).
-                        if all_requested_placement_ids and ca_product is not None:
-                            if ca_product.placements:
-                                available_placement_ids: set[str] = {
-                                    str(p.get("placement_id")) for p in ca_product.placements if p.get("placement_id")
-                                }
-                                invalid_ids = all_requested_placement_ids - available_placement_ids
-                                if invalid_ids:
-                                    raise AdCPValidationError(field="creative_assignments[].placement_ids")
-                            else:
-                                # Product doesn't define placements, so placement targeting not supported
-                                raise AdCPCapabilityNotSupportedError(
-                                    details=CapabilityRefusalDetails(product_id=ca_product.product_id),
-                                )
+                        placement_ids_by_creative = assignment_routes[pkg_index]
 
                         updated_assignments = []
                         new_assignments_created = []
@@ -1501,7 +1525,7 @@ def _update_media_buy_impl(
                             # Schema validates and coerces dict inputs to LibraryCreativeAssignment
                             creative_id = ca.creative_id
                             weight = ca.weight
-                            placement_ids = ca.placement_ids
+                            placement_ids = placement_ids_by_creative[creative_id]
 
                             # Find or create assignment record. principal_id is part of
                             # the match key: the same creative_id can exist under two
@@ -1518,9 +1542,9 @@ def _update_media_buy_impl(
                                 # Update existing assignment
                                 if weight is not None:
                                     db_assignment.weight = int(weight)
-                                # adcp#208: persist placement_ids for placement-specific targeting
-                                if placement_ids is not None:
-                                    db_assignment.placement_ids = placement_ids
+                                # This array replaces the terms, including an omitted
+                                # route clearing the previous restriction.
+                                db_assignment.placement_ids = placement_ids
                                 updated_assignments.append(creative_id)
                             else:
                                 # Create new assignment with weight and placement_ids

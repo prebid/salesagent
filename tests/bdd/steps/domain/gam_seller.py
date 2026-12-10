@@ -1494,3 +1494,118 @@ def then_gam_associated_with_both_created_line_items(ctx: dict) -> None:
     line_items = _line_items_created(ctx)
     assert len(line_items) == 2, f"expected two booked line items, got {len(line_items)}"
     then_gam_associated_with_line_items(ctx, ", ".join(str(line_item["id"]) for line_item in line_items))
+
+
+@given(parsers.parse('the product includes purchased placements "{placements}"'))
+def given_product_includes_purchased_placements(ctx: dict, placements: str) -> None:
+    from tests.factories import StoredPlacementFactory
+
+    ctx["default_product"].placements = [
+        StoredPlacementFactory(placement_id=pid, mode="included") for pid in comma_list(placements)
+    ]
+    ctx["env"]._commit_factory_data()
+
+
+@given("the seller has completed SSO setup")
+def given_placement_seller_sso_complete(ctx: dict) -> None:
+    from tests.factories import TenantAuthConfigFactory
+
+    tenant = ctx["env"].ensure_tenant(auth_setup_mode=False)
+    TenantAuthConfigFactory(tenant=tenant, oidc_enabled=True)
+    ctx["env"]._commit_factory_data()
+
+
+@when("the Buyer Agent books the product for placement routing")
+def when_buyer_books_placement_product(ctx: dict) -> None:
+    from tests.bdd.steps.generic._create_request import build_create_request_kwargs
+    from tests.bdd.steps.generic._dispatch import dispatch_via_client
+    from tests.bdd.steps.generic.given_media_buy import _ensure_request_defaults
+    from tests.harness.client import AdCPTestClient
+
+    product = ctx["default_product"]
+    build_create_request_kwargs(ctx, pricing_option=product.pricing_options[0].pricing_option_id)
+    ctx["client"] = AdCPTestClient(ctx["env"])
+    dispatch_via_client(ctx, "create_media_buy", _ensure_request_defaults(ctx))
+
+
+@then("the buyer holds the booked placement package")
+def then_buyer_holds_placement_package(ctx: dict) -> None:
+    # The generic client has no single pinned response class for union outcomes;
+    # its real wire document is the authoritative success value.
+    wire = ctx["result"].wire_response
+    assert wire is not None, f"Booking failed: {ctx['result'].error!r}"
+    ctx["routing_media_buy_id"] = wire["media_buy_id"]
+    (package,) = wire["packages"]
+    ctx["routing_package_id"] = package["package_id"]
+    ctx["routing_line_item_id"] = str(_line_item_created(ctx)["id"])
+    assert package["product_id"] == ctx["default_product"].product_id
+
+
+@when(
+    parsers.parse(
+        "the Buyer Agent assigns creative \"{creative_id}\" to the booked placement package with routing '{routing}'"
+    )
+)
+def when_buyer_assigns_creative_with_routing(ctx: dict, creative_id: str, routing: str) -> None:
+    from uuid import uuid4
+
+    from tests.bdd.steps.generic._dispatch import dispatch_via_client
+
+    dispatch_via_client(
+        ctx,
+        "update_media_buy",
+        {
+            "account": {"account_id": ctx["env"].default_account_reference().account_id},
+            "idempotency_key": f"placement-routing-{uuid4().hex}",
+            "media_buy_id": ctx["routing_media_buy_id"],
+            "packages": [
+                {
+                    "package_id": ctx["routing_package_id"],
+                    "creative_assignments": [{"creative_id": creative_id, **json.loads(routing)}],
+                }
+            ],
+        },
+    )
+
+
+@then(
+    parsers.parse(
+        'Google Ad Manager holds one association on the booked placement line item with routing "{targeting_name}"'
+    )
+)
+def then_gam_holds_placement_routing(ctx: dict, targeting_name: str) -> None:
+    expected = None if targeting_name == "unrestricted" else targeting_name
+    held = [(str(a["lineItemId"]), a.get("targetingName") or None) for a in _licas_created(ctx)]
+    assert held == [(ctx["routing_line_item_id"], expected)], f"GAM holds associations {held!r}; expected {expected!r}"
+
+
+@given(parsers.parse("the product's GAM placement targeting is '{rules}'"))
+def given_product_gam_placement_targeting(ctx: dict, rules: str) -> None:
+    ctx["env"].configure_gam_placement_targeting(ctx["default_product"], json.loads(rules))
+
+
+@then("the placement assignment is accepted")
+def then_placement_assignment_accepted(ctx: dict) -> None:
+    """The actual update response names the buy the buyer updated."""
+    wire = ctx["result"].wire_response
+    assert wire is not None and wire.get("media_buy_id") == ctx["routing_media_buy_id"], (
+        f"Assignment failed: {ctx['result'].error!r}"
+    )
+
+
+@then(parsers.parse('the buyer\'s placement routing is refused without replacing creative "{creative_id}"'))
+def then_buyer_placement_refused(ctx: dict, creative_id: str) -> None:
+    from tests.bdd.steps.domain.uc003_update_media_buy import _stored_assignment_routing
+
+    ctx["result"].assert_wire_error(
+        "UNSUPPORTED_FEATURE", recovery="correctable", field="packages[0].creative_assignments[0].placement_ids"
+    )
+    held = _stored_assignment_routing(ctx, ctx["routing_package_id"], media_buy_id=ctx["routing_media_buy_id"])
+    assert held == {creative_id: None}
+
+
+@then(parsers.parse('Google Ad Manager holds placeholder bindings "{targeting_names}" and an unrestricted slot'))
+def then_gam_holds_placeholder_bindings(ctx: dict, targeting_names: str) -> None:
+    placeholders = _line_item_created(ctx)["creativePlaceholders"]
+    held = {placeholder.get("targetingName") or None for placeholder in placeholders}
+    assert held == {None, *comma_list(targeting_names)}, f"GAM holds placeholder bindings {held!r}"

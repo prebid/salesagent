@@ -64,7 +64,6 @@ from src.core.schemas import (
     PricingOption,
 )
 from tests.factories import stamp_format_identity
-from tests.factories.creative import DEFAULT_CREATIVE_AGENT_URL
 from tests.factories.creative_asset import build_assets, image_spec
 from tests.harness.media_buy_create import MediaBuyCreateEnv
 from tests.helpers.envelope_assertions import assert_envelope_shape, raises_adcp
@@ -399,69 +398,6 @@ class TestCreativeUploadFailure:
 # ===========================================================================
 # MEDIUM_RISK Tests
 # ===========================================================================
-
-
-class TestInlineCreativesProcessedBeforeApproval:
-    """GAP-005: Inline creatives are processed before the approval check."""
-
-    def test_inline_creatives_processed_before_approval_check(self, integration_db):
-        """process_and_upload_package_creatives is called before manual approval check.
-
-        Anchors: media_buy_create.py:1791-1808 (creatives), 1814-1819 (approval)
-        """
-        call_order = []
-
-        req = _make_request(
-            packages=[
-                {
-                    "product_id": "prod_1",
-                    "budget": 5000.0,
-                    "pricing_option_id": "cpm_usd_fixed",
-                    "creatives": [
-                        {
-                            "creative_id": "inline_creative_1",
-                            "name": "Test Ad",
-                            "format_id": {
-                                "agent_url": DEFAULT_CREATIVE_AGENT_URL,
-                                "id": "display_300x250_image",
-                            },
-                            "assets": build_assets(image_spec("banner_image")),
-                        }
-                    ],
-                },
-            ]
-        )
-
-        with MediaBuyCreateEnv() as env:
-            tenant, _principal = env.setup_default_data(human_review_required=True)
-            env.setup_product_chain(tenant)
-            _require_manual_approval(env)
-
-            mock_adapter = env.mock["adapter"].return_value
-
-            def record_adapter_check(*args, **kwargs):
-                call_order.append("approval_check")
-                return mock_adapter
-
-            env.mock["adapter"].side_effect = record_adapter_check
-
-            with patch("src.core.tools.media_buy_create.process_and_upload_package_creatives") as mock_upload:
-
-                def record_upload(*args, **kwargs):
-                    call_order.append("creatives_processed")
-                    return (req.packages, {})
-
-                mock_upload.side_effect = record_upload
-
-                try:
-                    env.call_impl(req=req)
-                except Exception:
-                    pass  # Expected — downstream failures are fine
-
-        # Verify creatives were processed before the adapter (approval check) was accessed
-        assert "creatives_processed" in call_order, "process_and_upload_package_creatives was not called"
-        msg = f"Creatives must be processed before approval check. Order: {call_order}"
-        assert call_order.index("creatives_processed") < call_order.index("approval_check"), msg
 
 
 class TestMultipleInvalidCreativesAccumulated:

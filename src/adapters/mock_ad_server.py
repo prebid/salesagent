@@ -1,12 +1,13 @@
 import logging
 import random
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
 # the pinned SDK: BrandManifest removed from CreateMediaBuyRequest; now uses BrandReference (brand field)
+from adcp.types import CreativeAssignment as LibraryCreativeAssignment
 from pydantic import Field
 
 from src.adapters.base import (
@@ -970,6 +971,17 @@ class MockAdServer(AdServerAdapter):
 
         self.log(f"[DEBUG] MockAdapter: Returning {len(packages)} packages in response")
         return self._build_create_success(media_buy_id, packages)
+
+    def validate_creative_assignment(
+        self,
+        assignment: LibraryCreativeAssignment,
+        product_config: Mapping[str, Any] | None,
+        *,
+        field: str,
+        placement_targeting: Mapping[str, str] | None = None,
+        booked_placements: Sequence[Mapping[str, Any]] | None = None,
+    ) -> None:
+        """The simulator receives the exact SDK terms on every package assignment."""
 
     def add_creative_assets(
         self, media_buy_id: str, assets: list[AdapterCreativeAsset], today: datetime

@@ -65,6 +65,7 @@ class RequestedPackage:
     formats_to_provide: list[LibraryPackageFormatSnapshot] | None = None
     format_ids_to_provide: list[LibraryFormatId] | None = None
     booked_format_contract: dict[str, list[Any]] | None = None
+    booked_placements: list[dict[str, Any]] | None = None
 
 
 def stored_line_item_id(package: MediaPackage) -> str | None:
@@ -584,6 +585,7 @@ class MediaBuyRepository(SessionEffectsMixin):
             "formats_to_provide": requested.formats_to_provide,
             "format_ids_to_provide": requested.format_ids_to_provide,
             BOOKED_FORMAT_CONTRACT: requested.booked_format_contract,
+            "booked_placements": requested.booked_placements,
             "pricing_info": pricing_info,
             "impressions": request.impressions,
         }

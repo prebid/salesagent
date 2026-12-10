@@ -163,7 +163,9 @@ def _stored_package(ctx: dict, label: str) -> tuple[Any, dict[str, Any]]:
         return row.budget, dict(row.package_config or {})
 
 
-def _stored_assignment_routing(ctx: dict, label: str) -> dict[str, list[str] | None]:
+def _stored_assignment_routing(
+    ctx: dict, label: str, *, media_buy_id: str | None = None
+) -> dict[str, list[str] | None]:
     """``{creative_id: placement_ids}`` of the assignments persisted on package *label*.
 
     Read through ``MediaBuyUoW`` for the reason ``_stored_package`` gives: the claim is
@@ -171,11 +173,11 @@ def _stored_assignment_routing(ctx: dict, label: str) -> dict[str, list[str] | N
     """
     from src.core.database.repositories.uow import MediaBuyUoW
 
-    mb = _existing_media_buy(ctx)
+    buy_id = media_buy_id if media_buy_id is not None else _existing_media_buy(ctx).media_buy_id
     package_id = _resolve_package_id(ctx, label)
     with MediaBuyUoW(ctx["tenant"].tenant_id) as uow:
         assert uow.assignments is not None
-        rows = uow.assignments.get_by_media_buy_and_package(mb.media_buy_id, package_id)
+        rows = uow.assignments.get_by_media_buy_and_package(buy_id, package_id)
         return {row.creative_id: row.placement_ids for row in rows}
 
 
@@ -855,6 +857,19 @@ def given_creatives_in_valid_state(ctx: dict) -> None:
             )
 
 
+def record_package_placement_purchase(ctx: dict, placement_ids: list[str]) -> None:
+    """The held package in these Givens bought the stated placement identities."""
+    from src.core.database.repositories.uow import MediaBuyUoW
+
+    with MediaBuyUoW(ctx["tenant"].tenant_id) as uow:
+        assert uow.media_buys is not None
+        uow.media_buys.set_package_config_keys(
+            _existing_media_buy(ctx).media_buy_id,
+            ctx["existing_package"].package_id,
+            booked_placements=[{"placement_id": pid} for pid in placement_ids],
+        )
+
+
 def ensure_product_declares_placements(ctx: dict, product: Any, placement_ids: list[str]) -> None:
     """Give *product* a seller-inline placement per id in *placement_ids*, if it declares none.
 
@@ -868,8 +883,9 @@ def ensure_product_declares_placements(ctx: dict, product: Any, placement_ids: l
     from tests.factories import StoredPlacementFactory
 
     if not product.placements:
-        product.placements = [StoredPlacementFactory(placement_id=pid) for pid in placement_ids]
+        product.placements = [StoredPlacementFactory(placement_id=pid, mode="included") for pid in placement_ids]
         ctx["env"]._commit_factory_data()
+    record_package_placement_purchase(ctx, [placement["placement_id"] for placement in product.placements])
 
 
 @given("all placement_ids are valid for the product")
@@ -2399,6 +2415,7 @@ def given_creative_assignments_with_placements(ctx: dict, placement_config: str)
         else [StoredPlacementFactory(placement_id=pid, mode="included") for pid in _PRODUCT_PLACEMENT_IDS]
     )
     env._commit_factory_data()
+    record_package_placement_purchase(ctx, [] if "product unsupported" in stripped else list(_PRODUCT_PLACEMENT_IDS))
 
     pkg["creative_assignments"] = [assignment]
     ctx["referenced_creative_ids"] = [cid]
