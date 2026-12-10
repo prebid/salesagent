@@ -692,16 +692,10 @@ class MediaBuyCreateEnv(
 
     def _write_adapter_config(self, adapter_type: str) -> None:
         """The ``adapter_config`` row naming *adapter_type*, committed."""
-        from tests.factories import AdapterConfigFactory
-
         tenant, _principal = self.setup_default_data()
-        AdapterConfigFactory(
-            tenant=tenant,
-            adapter_type=adapter_type,
-            # Only read on the GAM branch; harmless on the others, and spelling it
-            # unconditionally keeps one call site rather than a per-adapter kwargs dict.
-            gam_network_code="123456789",
-        )
+        connection = tenant.adapter_config
+        connection.adapter_type = adapter_type
+        connection.gam_network_code = "123456789"
         self._commit_factory_data()
 
     def _default_account_id(self) -> str:
