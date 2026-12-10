@@ -97,6 +97,15 @@ A route is admin-only when it is decorated `require_tenant_access(role=UserRole.
 
 Some tenant routes check the tenant inline or not at all instead of using `require_tenant_access`, so they do not get these checks. #2233 and #2496 track them, and the `EXEMPT` set in `tests/unit/test_architecture_admin_tenant_scoping.py` names each one.
 
+That guard grades every rule of the admin `url_map`, including the rules that take no `<tenant_id>`. A rule passes when its view carries a decorator that checks tenant membership, an API key, or super admin. A membership check on a rule without `<tenant_id>` fails the guard. Every other rule without `<tenant_id>` needs a row in one of two lists in the guard, and each row states a reason:
+
+- `PUBLIC` names each rule whose view carries no access decorator.
+- `SESSION_ONLY_ROUTES` names each rule whose view carries `require_auth()` and nothing stronger.
+
+A third list, `GET_WRITES`, names the tenant routes that are known to write stored state on a `GET`. Each row states the role that the `GET` runs at and the issue that tracks the write.
+
+When you add an admin route, give it an access decorator. A route that is public on purpose needs a `PUBLIC` row with its reason.
+
 ### Principal isolation
 
 Each advertiser (principal) has isolated access tokens. Tokens are scoped to a specific tenant and cannot access other tenants or principals.
