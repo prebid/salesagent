@@ -123,7 +123,7 @@ def map_gam_exception(exception: Exception) -> AdCPSalesAgentError:
         return AdCPAuthorizationError(internal_detail=exception)
     if matches("QuotaError", "quota"):
         return AdCPRateLimitError(internal_detail=exception)
-    if matches("NotFoundError", "not found"):
+    if matches("NotFoundError", "not found", "commonerror.not_found"):
         return AdCPAdapterResourceNotFoundError(internal_detail=exception)
     if matches("DuplicateError", "already exists"):
         return AdCPConflictError(internal_detail=exception)

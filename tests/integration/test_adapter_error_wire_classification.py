@@ -73,7 +73,7 @@ class TestRawFaultIsClassified:
         [
             ("QuotaError.EXCEEDED_QUOTA", AdCPRateLimitError),
             ("PermissionError.PERMISSION_DENIED", AdCPAuthorizationError),
-            ("NotFoundError.NOT_FOUND", AdCPAdapterResourceNotFoundError),
+            ("CommonError.NOT_FOUND", AdCPAdapterResourceNotFoundError),
         ],
     )
     def test_order_creation_fault_is_classified(self, integration_db, reason, expected_class):
