@@ -23,9 +23,12 @@ repository in hand and none of them has the UoW.
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
-from src.core.database.repositories.uow import CreativeUoW
+from src.core.database.repositories.uow import CreativeUoW, MediaBuyUoW
+from tests.factories import MediaBuyFactory
 
 TENANT_ID = "tenant-effect-boundary"
 PRINCIPAL_ID = "principal-effect-boundary"
@@ -181,3 +184,19 @@ class TestAfterCommitEffectBoundary:
         with CreativeUoW(TENANT_ID, dry_run=True) as preview:
             assert preview.creatives is not None
             assert preview.creatives.is_preview is True
+
+
+@pytest.mark.asyncio
+async def test_concurrent_reader_cannot_commit_or_discard_a_suspended_bookings_writes(factory_session):
+    buy = MediaBuyFactory(name="original")
+    tenant_id, buy_id = buy.tenant_id, buy.media_buy_id
+
+    async def read_name():
+        with MediaBuyUoW(tenant_id) as reader:
+            return reader.media_buys.get_by_id_or_raise(buy_id).name
+
+    with MediaBuyUoW(tenant_id) as booking:
+        booking.media_buys.get_by_id_or_raise(buy_id).name = "pending booking"
+        observed = await asyncio.create_task(read_name())
+
+    assert (observed, await read_name()) == ("original", "pending booking")

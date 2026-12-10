@@ -621,8 +621,13 @@ async def _with_html5_bundles(
     """
     naming: dict[str, list[CarrierKey]] = {}
     for key, carrier in carriers.items():
-        if isinstance(carrier.representation, Html5BundleRepresentation) and carrier.requires_upload:
-            naming.setdefault(carrier.representation.url, []).append(key)
+        representation = carrier.representation
+        if (
+            isinstance(representation, Html5BundleRepresentation)
+            and carrier.requires_upload
+            and representation.bundle is None
+        ):
+            naming.setdefault(representation.url, []).append(key)
     if not naming or not adapter.capabilities.uploads_html5_bundles:
         return carriers
     bundles = {url: await _usable_bundle(url) for url in naming}

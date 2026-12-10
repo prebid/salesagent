@@ -144,7 +144,7 @@ class BaseUoW:
         self._session = value
 
     def _open_session(self) -> AbstractContextManager[Session]:
-        """The session this unit runs on: the thread's scoped session (:func:`get_db_session`)."""
+        """The session this unit runs on: the caller's scoped session (:func:`get_db_session`)."""
         return get_db_session()
 
     def __enter__(self) -> Self:
@@ -201,7 +201,7 @@ class BaseUoW:
         this unit's writes and commit or roll back with them, and an effect queued through
         one of its repositories is released by this unit's commit. Opening *unit* instead
         commits on its own exit, so its writes outlive a rollback of this unit; and
-        ``get_db_session`` hands out the thread's scoped session, so when that is this
+        ``get_db_session`` hands out the caller's scoped session, so when that is this
         unit's session the inner commit releases what this unit had flushed as well.
         Valid only while this unit is open.
         """
@@ -606,7 +606,7 @@ class SyncJobUoW(BaseUoW):
     """Unit of Work for one step of a tenant's sync job: start it, mark it running, complete it, or fail it.
 
     A sync is a sequence of these units, never one unit around its work: every unit shares
-    the thread's scoped session, so a unit opened inside another closes the outer one's
+    the caller's scoped session, so a unit opened inside another closes the outer one's
     session (``src.services.sync_jobs.recording_job_failure``). The adapter config is here for
     the adapter type a new job records.
 

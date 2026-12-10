@@ -284,7 +284,9 @@ def _restore_creative(
 def _creative(manager: GAMClientManager, plan: GAMResolvedCreativePlan, index: int, undo: ExitStack) -> str:
     intent = plan.creatives[index]
     service = manager.get_service("CreativeService")
-    name = f"AdCP {intent.content_hash} {intent.creative_id}"[:255]
+    # A missing receipt can recover this order's upload after a lost response.
+    # Buyers sharing an advertiser may use the same creative ID and content.
+    name = f"AdCP {plan.order_id} {intent.content_hash} {intent.creative_id}"[:255]
     if intent.platform_creative_id is not None:
         identity = intent.platform_creative_id
         row = _creative_row(manager, plan.advertiser_id, identity)

@@ -50,14 +50,14 @@ class TestBuildTargetingGeoCountries:
         result = gam_manager.build_targeting(targeting)
         locations = result["geoTargeting"]["targetedLocations"]
         ids = [loc["id"] for loc in locations]
-        assert "2840" in ids  # US
-        assert "2124" in ids  # CA
+        assert 2840 in ids  # US
+        assert 2124 in ids  # CA
 
     def test_countries_excluded(self, gam_manager):
         targeting = Targeting(geo_countries=["US"], geo_countries_exclude=["GB"])
         result = gam_manager.build_targeting(targeting)
         excluded = result["geoTargeting"]["excludedLocations"]
-        assert any(loc["id"] == "2826" for loc in excluded)
+        assert any(loc["id"] == 2826 for loc in excluded)
 
     def test_unknown_country_refused(self, gam_manager):
         targeting = Targeting(geo_countries=["ZZ"])
@@ -73,13 +73,13 @@ class TestBuildTargetingGeoRegions:
         result = gam_manager.build_targeting(targeting)
         locations = result["geoTargeting"]["targetedLocations"]
         ids = [loc["id"] for loc in locations]
-        assert "21137" in ids  # US-CA
+        assert 21137 in ids  # US-CA
 
     def test_region_excluded(self, gam_manager):
         targeting = Targeting(geo_countries=["US"], geo_regions_exclude=["US-NY"])
         result = gam_manager.build_targeting(targeting)
         excluded = result["geoTargeting"]["excludedLocations"]
-        assert any(loc["id"] == "21167" for loc in excluded)
+        assert any(loc["id"] == 21167 for loc in excluded)
 
     def test_unknown_region_refused(self, gam_manager):
         targeting = Targeting(geo_countries=["US"], geo_regions=["US-ZZ"])
@@ -98,8 +98,8 @@ class TestBuildTargetingGeoMetros:
         result = gam_manager.build_targeting(targeting)
         locations = result["geoTargeting"]["targetedLocations"]
         ids = [loc["id"] for loc in locations]
-        assert "200501" in ids  # DMA 501
-        assert "200803" in ids  # DMA 803
+        assert 200501 in ids  # DMA 501
+        assert 200803 in ids  # DMA 803
 
     def test_nielsen_dma_excluded(self, gam_manager):
         targeting = Targeting(
@@ -108,7 +108,7 @@ class TestBuildTargetingGeoMetros:
         )
         result = gam_manager.build_targeting(targeting)
         excluded = result["geoTargeting"]["excludedLocations"]
-        assert any(loc["id"] == "200501" for loc in excluded)
+        assert any(loc["id"] == 200501 for loc in excluded)
 
     def test_unsupported_metro_system_raises(self, gam_manager):
         targeting = Targeting(

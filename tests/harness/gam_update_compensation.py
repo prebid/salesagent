@@ -21,14 +21,15 @@ def _archive_on_configured_network(self, archived):
     """Use a real archival refusal, never an injected SOAP answer, on the live server."""
     assert archived, "a synthetic ServerError cannot be arranged on a real GAM network"
     network = self._configured_network()
-    for item_id in self._line_item_ids:
-        network.name(item_id, item_id)
     network.archive_line_item(self._line_item_ids[1])
     assert self.gam_line_item(self._line_item_ids[1])["isArchived"] is True
 
 
 def _live_vendor_state(self):
     """A compensation necessarily changes GAM's read-only lastModified metadata."""
+    network = self._configured_network()
+    for item_id in self._line_item_ids:
+        network.name(item_id, item_id)
     fields = ("id", "orderId", "costType", "costPerUnit", "primaryGoal", "isArchived")
     return [{field: item.get(field) for field in fields} for item in self._held_vendor_items()]
 

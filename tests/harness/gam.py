@@ -1067,14 +1067,23 @@ class GamSellerMixin:
         return self._gam_network
 
     def _recorded_creative_ids(self) -> list[str]:
-        """The GAM ids the seller recorded on the tenant's creatives (``ad_server_creative_id``), read off the server's database."""
+        """The seller's actual creative receipts on this scenario's GAM connection, including every size."""
         from sqlalchemy import select
 
         from src.core.database.models import Creative
+        from src.core.tools._creative_delivery import platform_creatives_for
 
         self._session.expire_all()
+        tenant, _buyer = self.setup_default_data()
+        connection_id = tenant.adapter_config.connection_id
         creatives = self._session.scalars(select(Creative).filter_by(tenant_id=self._tenant_id)).all()
-        return [str(c.data["ad_server_creative_id"]) for c in creatives if c.data.get("ad_server_creative_id")]
+        return list(
+            dict.fromkeys(
+                platform.platform_creative_id
+                for creative in creatives
+                for platform in platform_creatives_for(creative.data or {}, connection_id, sole_connection=True)
+            )
+        )
 
     def package_line_item_ids(self) -> list[str | None]:
         """Vendor IDs for the booked packages in buyer request order."""

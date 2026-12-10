@@ -186,9 +186,9 @@ def _location_ids(field: str, codes: set[str], ids: dict[str, str]) -> dict[str,
     return {code: ids[code] for code in codes}
 
 
-def _locations(location_ids: dict[str, str], codes: set[str]) -> list[dict[str, str]]:
+def _locations(location_ids: dict[str, str], codes: set[str]) -> list[dict[str, int]]:
     """GAM ``Location`` objects for *codes*, sorted by code so the payload is deterministic."""
-    return [{"id": location_ids[code]} for code in sorted(codes)]
+    return [{"id": int(location_ids[code])} for code in sorted(codes)]
 
 
 class GAMTargetingManager:

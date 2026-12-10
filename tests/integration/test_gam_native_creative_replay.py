@@ -49,6 +49,20 @@ def _book_and_traffic(env, representation=None, *, with_sibling=False):
     return placed, assignment, result.outcome.platform_creatives
 
 
+def test_unreceipted_upload_cannot_adopt_another_orders_creative(integration_db):
+    with NativeGamEnv() as env:
+        first_order, assignment, first_platforms = _book_and_traffic(env)
+        second_buy = env.display_buy().model_copy(update={"media_buy_id": "another-buy"})
+        second_order = env.adapter.execute(env.adapter.plan(second_buy))
+        assert second_order.order_id != first_order.order_id
+        plan = env.adapter.plan_creatives(second_order, [assignment])
+        assert not isinstance(plan, PlanRefusal), plan
+        [second] = env.adapter.execute_creatives(plan)
+        assert isinstance(second.outcome, CreativeTrafficSuccess), second.outcome
+        assert second.outcome.platform_creatives != first_platforms
+        assert env.adapter.execute_creatives(plan) == [second]
+
+
 def test_legacy_platform_receipt_reads_actual_size_and_reuses_vendor_creative(integration_db):
     with NativeGamEnv() as env:
         placed, assignment, platforms = _book_and_traffic(env)

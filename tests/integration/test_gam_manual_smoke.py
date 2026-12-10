@@ -111,7 +111,7 @@ def test_manual_custom_keys_and_combined_geo_reach_gam(targeting_config_path, ma
         )
     # Google geo_targets.csv: California is21137 within United States2840.
     # The country AND region inclusion is the region, not their OR union.
-    assert calls[1].args[0][0]["targeting"]["geoTargeting"]["targetedLocations"] == [{"id": "21137"}]
+    assert calls[1].args[0][0]["targeting"]["geoTargeting"]["targetedLocations"] == [{"id": 21137}]
     assert tester.smoke.created_orders == []
 
 
