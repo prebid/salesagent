@@ -142,6 +142,7 @@ jobs:
       # left as committed and the scoreboard still publishes.
       - name: Drop closed issues from the storyboard issue map
         continue-on-error: true
+        timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

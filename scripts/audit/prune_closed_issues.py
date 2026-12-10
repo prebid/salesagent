@@ -77,9 +77,16 @@ class Dropped:
     state: str
 
 
+#: Seconds one ``gh api`` call may take before it counts as a transient failure.
+GH_TIMEOUT = 60
+
+
 def gh_fetch(path: str) -> dict[str, Any] | None:
     """GET ``path`` from the GitHub REST API through ``gh api``."""
-    result = subprocess.run(["gh", "api", path], capture_output=True, text=True, check=False)
+    try:
+        result = subprocess.run(["gh", "api", path], capture_output=True, text=True, check=False, timeout=GH_TIMEOUT)
+    except subprocess.TimeoutExpired as exc:
+        raise TransientLookupError(f"gh api {path}: no answer in {GH_TIMEOUT}s") from exc
     if result.returncode == 0:
         return json.loads(result.stdout)
     if "HTTP 404" in result.stderr or "HTTP 410" in result.stderr:
