@@ -1034,12 +1034,30 @@ def _update_media_buy_impl(
                     field="media_buy_id",
                 )
 
+            # A buy-level pause sets ``is_paused`` and keeps the stored status ``active``.
+            # get_media_buys reports this buy as ``paused`` and lists ``resume``. Use the same
+            # status here: get_media_buys.mdx, "Any media buy returned by get_media_buys MUST be
+            # reachable by every task in its valid_actions". ``is_paused`` is a non-null boolean
+            # column, so the comparison is with ``True`` itself.
+            _stored_status = _current_status
+            if (
+                _current_mb is not None
+                and _current_status == PersistedMediaBuyStatus.ACTIVE
+                and _current_mb.is_paused is True
+            ):
+                _current_status = PersistedMediaBuyStatus.PAUSED
+
             # After the terminal refusal, which keeps its own answer for a re-cancel, and before
             # any adapter call.
             _refuse_cancellation(req, _current_status)
 
             _requested = _requested_actions(req)
             _allowed = set(seller_valid_actions(_current_status))
+            if _current_status != _stored_status:
+                # A package update of a paused buy stays accepted, as it was while this check
+                # read the stored ``active``: specification.mdx lists ``update_packages`` among
+                # the actions of ``paused``. get_media_buys does not list it for ``paused`` yet.
+                _allowed |= {"update_packages"} & set(seller_valid_actions(_stored_status))
             # Only enforce state machine for statuses defined in the spec.
             # Pre-confirmation internal states (e.g., "draft") are not in the
             # SDK state machine — allow all actions on those.

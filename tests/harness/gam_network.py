@@ -220,11 +220,43 @@ class ConfiguredGamNetwork:
             )
         )
 
-    def line_item(self, scenario_id: str) -> dict[str, Any]:
-        """The line item the scenario named *scenario_id*, as the network holds it now."""
+    def _line_item(self, scenario_id: str) -> Any:
+        """The actual network record, before scenario id normalization."""
         (network_id,) = [network for network, named in self._scenario_ids.items() if named == scenario_id]
         (item,) = self._select("LineItemService", "getLineItemsByStatement", f"id = {int(network_id)}")
-        return self._scenario_named([item])[0]
+        return item
+
+    def line_item(self, scenario_id: str) -> dict[str, Any]:
+        """The line item the scenario named *scenario_id*, as the network holds it now."""
+        return self._scenario_named([self._line_item(scenario_id)])[0]
+
+    def prepare_action_state(self, scenario_id: str, *, approved: bool, active_creatives: bool) -> None:
+        """Prepare a newly booked draft order, optionally with its own active image creative.
+
+        The pause/resume feature books only 300x250 display items. Reuse its existing
+        image-creative fixture; do not infer a format or unapprove an existing order.
+        """
+        from googleads import ad_manager
+
+        item = self._line_item(scenario_id)
+        order_id = int(item["orderId"])
+        (order,) = self._select("OrderService", "getOrdersByStatement", f"id = {order_id}")
+        assert order["status"] == "DRAFT", f"expected a fresh draft order; GAM holds {order['status']}"
+        if active_creatives:
+            assert _plain(item["creativePlaceholders"][0]["size"]) == {"width": 300, "height": 250}
+            creative_id = self.hold_creative(
+                creative_id=f"{scenario_id}-active", image_url="https://placehold.co/300x250.png"
+            )
+            self._service("LineItemCreativeAssociationService").createLineItemCreativeAssociations(
+                [{"lineItemId": item["id"], "creativeId": int(creative_id)}]
+            )
+        if approved:
+            statement = ad_manager.StatementBuilder().Where("id = :orderId").WithBindVariable("orderId", order_id)
+            self._service("OrderService").performOrderAction(
+                {"xsi_type": "ApproveAndOverbookOrders"}, statement.ToStatement()
+            )
+            (order,) = self._select("OrderService", "getOrdersByStatement", f"id = {order_id}")
+            assert order["status"] == "APPROVED", f"GAM did not approve the scenario's order: {order['status']}"
 
     def book(self, *, order_id: str, line_items: Sequence[tuple[str, tuple[int, int]]]) -> tuple[str, dict[str, str]]:
         """An order of the configured advertiser, with one line item per (scenario id, size), on the network.

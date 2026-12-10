@@ -25,13 +25,14 @@ from typing import Any, TypeVar
 
 import zeep.exceptions
 from google.auth.exceptions import GoogleAuthError
-from googleads.errors import GoogleAdsError
+from googleads.errors import GoogleAdsError, GoogleAdsServerFault
 
 from src.core.exceptions import (
     AdCPAdapterResourceNotFoundError,
     AdCPAuthorizationError,
     AdCPConfigurationError,
     AdCPConflictError,
+    AdCPGoneError,
     AdCPInternalError,
     AdCPRateLimitError,
     AdCPSalesAgentError,
@@ -123,6 +124,13 @@ def map_gam_exception(exception: Exception) -> AdCPSalesAgentError:
         return AdCPAuthorizationError(internal_detail=exception)
     if matches("QuotaError", "quota"):
         return AdCPRateLimitError(internal_detail=exception)
+    # update_media_buy Error Handling: a current-state refusal is INVALID_STATE,
+    # not a reason to retry an unchanged request. These are LineItemOperationError
+    # state reasons; NOT_ALLOWED is a permission reason, not part of this mapping.
+    if isinstance(exception, GoogleAdsServerFault) and matches(
+        "lineitemoperationerror.not_applicable", "lineitemoperationerror.has_no_active_creatives"
+    ):
+        return AdCPGoneError(internal_detail=exception)
     if matches("NotFoundError", "not found"):
         return AdCPAdapterResourceNotFoundError(internal_detail=exception)
     if matches("DuplicateError", "already exists"):

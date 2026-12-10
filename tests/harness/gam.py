@@ -209,6 +209,21 @@ def _book_on_the_configured_network(
     )
 
 
+def _prepare_actions_on_the_configured_network(
+    self: Any,
+    line_item_id: str,
+    *,
+    approved: bool,
+    active_creatives: bool,
+) -> None:
+    """Prepare the scenario's own order and associations on the configured network."""
+    self._configured_network().prepare_action_state(
+        line_item_id,
+        approved=approved,
+        active_creatives=active_creatives,
+    )
+
+
 def _hold_on_the_configured_network(self: Any, gam_id: str, image_url: str) -> str:
     """``hold_gam_creative`` on e2e: the creative is created on the configured network, named under *gam_id*."""
     return self._configured_network().hold_creative(creative_id=gam_id, image_url=image_url)
@@ -587,6 +602,21 @@ class GamSellerMixin:
                 gam_line_item(package_id, item_id=line_item_id, sizes=(size,))
             )
         return media_buy
+
+    @realize_e2e(_prepare_actions_on_the_configured_network)
+    def prepare_gam_action_state(self, line_item_id: str, *, approved: bool, active_creatives: bool) -> None:
+        """The two observed state refusals, at the external SOAP action boundary.
+
+        The live realization prepares actual order approval and creative associations;
+        it does not inject a vendor fault.
+        """
+        faults = self.mock["gam_client"].return_value.line_item_action_faults
+        for action in ("PauseLineItems", "ResumeLineItems"):
+            faults.pop((action, line_item_id), None)
+        if not approved:
+            faults[("PauseLineItems", line_item_id)] = "LineItemOperationError.NOT_APPLICABLE"
+        elif not active_creatives:
+            faults[("ResumeLineItems", line_item_id)] = "LineItemOperationError.HAS_NO_ACTIVE_CREATIVES"
 
     def book_at_ad_server(
         self,

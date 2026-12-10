@@ -749,10 +749,19 @@ class GoogleAdManager(AdServerAdapter):
             # NOTE: platform_line_item_id persistence is handled by media_buy_create.py
             # from AdapterCreateResult.platform_line_item_ids.
 
+            # The line items to pause once the order is approved. Paired before the approval,
+            # so a missing line item id fails the create while the order is still a draft.
+            # The zip is strict, because a missing id pairs a paused flag with the wrong line item.
+            created_paused = [
+                line_item_id for package, line_item_id in zip(packages, line_item_ids, strict=True) if package.paused
+            ]
+
             # Approve the order now that it has line items
             # GAM requires line items to exist before an order can be APPROVED
             # Try once - if forecasting not ready, start background task
             self.log(f"[cyan]Attempting to approve GAM Order {order_id} (max_retries=1)[/cyan]")
+            approval_success = False
+            background_approval_started = False
             try:
                 approval_success = self.orders_manager.approve_order(order_id, max_retries=1)
                 if approval_success:
@@ -786,13 +795,34 @@ class GoogleAdManager(AdServerAdapter):
                             webhook_url=webhook_url,
                             max_attempts=12,  # 2 minutes with 10 second intervals
                             poll_interval_seconds=10,
+                            line_item_ids_to_pause=created_paused,
                         )
+                        background_approval_started = True
                         self.log(f"✓ Started background approval polling (job: {approval_id})")
                     except ValueError as e:
                         self.log(f"[red]Failed to start background approval: {e}[/red]")
             except Exception as approval_error:
                 # Non-fatal error - order and line items were created successfully
                 self.log(f"[yellow]Warning: Could not approve order {order_id}: {approval_error}[/yellow]")
+
+            # media-buy/package-request.json's create-time ``paused``: "Paused packages do
+            # not deliver impressions". GAM takes a pause only once the order is approved.
+            if created_paused and approval_success:
+                pause_failure = self.orders_manager.pause_created_paused_or_archive(order_id, created_paused)
+                if pause_failure:
+                    self.log(f"[red]Error: {pause_failure}[/red]")
+                    raise AdCPLineItemError()
+                self.log(f"✓ Paused {len(created_paused)} line items of packages created paused")
+            elif created_paused and background_approval_started:
+                self.log(
+                    f"[yellow]Line items {created_paused} are not paused yet: order {order_id} is not "
+                    f"approved. The background approval pauses them once it approves the order.[/yellow]"
+                )
+            elif created_paused:
+                self.log(
+                    f"[yellow]Warning: line items {created_paused} are not paused yet: "
+                    f"order {order_id} is not approved[/yellow]"
+                )
 
         except AdCPSalesAgentError:
             raise
@@ -808,7 +838,7 @@ class GoogleAdManager(AdServerAdapter):
         # Check if activation approval is needed (guaranteed line items require human approval)
         # package_id -> line item id, from the parallel packages / line_item_ids arrays
         platform_line_item_ids = {
-            package.package_id: line_item_id for package, line_item_id in zip(packages, line_item_ids, strict=False)
+            package.package_id: line_item_id for package, line_item_id in zip(packages, line_item_ids, strict=True)
         }
         self.log(f"[DEBUG] Created platform_line_item_ids mapping: {platform_line_item_ids}")
 
@@ -1369,7 +1399,6 @@ class GoogleAdManager(AdServerAdapter):
         if action in ["pause_package", "resume_package", "pause_media_buy", "resume_media_buy"]:
             # Determine if we're pausing or resuming
             is_pause = action.startswith("pause_")
-            new_status = "PAUSED" if is_pause else "READY"
             action_verb = "Pausing" if is_pause else "Resuming"
 
             # Package-level actions

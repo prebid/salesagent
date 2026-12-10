@@ -52,6 +52,10 @@ class SoapObject(dict):
             raise AttributeError(name) from exc
 
 
+# The status each line item action leaves a line item in (LineItemService.performLineItemAction).
+_LINE_ITEM_ACTION_STATUS = {"PauseLineItems": "PAUSED", "ResumeLineItems": "READY"}
+
+
 def _bound(statement: Mapping[str, Any]) -> dict[str, str]:
     """The bind variables of a PQL *statement* GAM was sent, by name, each value as text."""
     return {v["key"]: str(v["value"]["value"]) for v in statement.get("values") or []}
@@ -207,6 +211,18 @@ def stub_gam_client(
     * ``LineItemService.updateLineItems`` replaces each sent line item's fields on the one it holds by ``id``
       (an id it does not hold raises ``gam_fault``), except ``status``:
       ``LineItemSummary.status`` is "readonly" (Ad Manager API v202608).
+    * ``LineItemService.performLineItemAction`` is the way a line item's ``status`` changes:
+      ``PauseLineItems`` sets PAUSED and ``ResumeLineItems`` sets READY on the held line item
+      whose ``id`` the statement binds (``lineItemId``), and it answers ``numChanges``, the
+      count it changed (0 for a line item already in that status, or one it does not hold).
+      On a line item the network created in an order no approval action has approved, it
+      raises ``LineItemOperationError.NOT_APPLICABLE``, as GAM does for a draft order
+      (observed 2026-12-03). A seeded line item names no order and takes the action.
+      Ceiling: it reads only ``lineItemId``, knows only these two actions (another raises
+      ``KeyError``), and does not model the other refusals a real network makes, such as
+      ``ResumeLineItems`` on a line item with no active creative. A scenario can state a
+      refusal in ``client.line_item_action_faults``, keyed by (action type, line item id);
+      the external SOAP call then raises that reason through ``gam_fault``.
     * ``OrderService.performOrderAction`` answers ``numChanges: 1``, so the adapter's
       in-request approval takes its success branch (``approve_order``). An approval action
       (``ApproveOrders``, ``ApproveAndOverbookOrders``) sets ``status`` APPROVED on the order it
@@ -252,6 +268,7 @@ def stub_gam_client(
     client = MagicMock()
     client.line_items = list(line_items)
     client.refused_line_items = {}
+    client.line_item_action_faults = {}
     client.creative_update_fault = None
 
     def _creates(service: str, method: str) -> Callable[..., list[SoapObject]]:
@@ -267,6 +284,26 @@ def stub_gam_client(
 
     def _update_line_items(objects: list[Any], *_args: Any, **_kwargs: Any) -> list[SoapObject]:
         return _update_held(_held_line_items(), objects, readonly=("status",))
+
+    def _in_an_unapproved_order(line_item: SoapObject) -> bool:
+        orders = created.get(("OrderService", "createOrders"), [])
+        return "orderId" in line_item and not any(
+            str(order["id"]) == str(line_item["orderId"]) and order.get("status") == "APPROVED" for order in orders
+        )
+
+    def _line_item_action(action: Mapping[str, Any], statement: Mapping[str, Any], *_a: Any, **_k: Any) -> SoapObject:
+        wanted = _LINE_ITEM_ACTION_STATUS[action["xsi_type"]]
+        line_item_id = _bound(statement)["lineItemId"]
+        fault = client.line_item_action_faults.get((action["xsi_type"], line_item_id))
+        if fault is not None:
+            raise gam_fault(fault)
+        named = [item for item in _held_line_items() if str(item["id"]) == line_item_id]
+        if any(_in_an_unapproved_order(item) for item in named):
+            raise gam_fault("LineItemOperationError.NOT_APPLICABLE")
+        changed = [item for item in named if item.get("status") != wanted]
+        for item in changed:
+            item["status"] = wanted
+        return SoapObject(numChanges=len(changed))
 
     def _order_action(action: Mapping[str, Any], statement: Mapping[str, Any], *_a: Any, **_k: Any) -> SoapObject:
         if action["xsi_type"] in ("ApproveOrders", "ApproveAndOverbookOrders"):
@@ -299,6 +336,7 @@ def stub_gam_client(
                 )
             ),
             updateLineItems=MagicMock(side_effect=_update_line_items),
+            performLineItemAction=MagicMock(side_effect=_line_item_action),
         ),
         "OrderService": MagicMock(performOrderAction=MagicMock(side_effect=_order_action)),
         "NetworkService": MagicMock(

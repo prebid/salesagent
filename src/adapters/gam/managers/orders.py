@@ -7,7 +7,7 @@ for Google Ad Manager orders.
 
 import logging
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, NotRequired, TypedDict
 
@@ -27,6 +27,8 @@ from src.core.exceptions import (
     AdCPAdapterError,
     AdCPCapabilityNotSupportedError,
     AdCPConfigurationError,
+    AdCPGoneError,
+    AdCPLineItemError,
     AdCPNotFoundError,
     AdCPSalesAgentError,
 )
@@ -36,6 +38,15 @@ from src.core.traffic_carrier import CreativesByPackage, CreativeToTraffic
 from src.core.utils.frequency_cap import suppress_cooldown_minutes
 
 logger = logging.getLogger(__name__)
+
+# The two GAM line item statuses that mean "paused". The second is a paused line item whose
+# reserved inventory GAM has released.
+_PAUSED_STATUSES = frozenset({"PAUSED", "PAUSED_INVENTORY_RELEASED"})
+
+# The GAM line item statuses of a line item that serves or will serve when its flight starts.
+# A line item that is not paused is not always one of these: INACTIVE, DRAFT,
+# PENDING_APPROVAL, COMPLETED and ARCHIVED are not paused and do not serve.
+_RUNNING_STATUSES = frozenset({"READY", "DELIVERING", "DELIVERY_EXTENDED"})
 
 # Line item type constants for GAM automation
 GUARANTEED_LINE_ITEM_TYPES = {"STANDARD", "SPONSORSHIP"}
@@ -1022,12 +1033,9 @@ class GAMOrdersManager:
                 "creativeRotationType": impl_config.get("creative_rotation_type", "EVEN"),
                 "deliveryRateType": impl_config.get("delivery_rate_type", "EVENLY"),
                 **_line_item_flight(serving_start, end_time, network_time_zone),
-                # READY = ready to serve once creatives are added; PAUSED = created held,
-                # which is what media-buy/package-request.json's create-time ``paused``
-                # means ("Paused packages do not deliver impressions"). Reporting the ask
-                # without setting this would have been worse than ignoring it: the buyer
-                # would read paused=true off a line item GAM was serving.
-                "status": "PAUSED" if package.paused else "READY",
+                # No ``status``: it is read-only in GAM and ignored here. A package created
+                # paused is paused by ``pause_line_items_created_paused`` once the order is
+                # approved, because GAM refuses the action on a line item of a draft order.
             }
 
             # Add frequency caps - merge buyer's frequency cap with product config
@@ -1146,10 +1154,13 @@ class GAMOrdersManager:
             try:
                 line_item_service = self.client_manager.get_service("LineItemService")
                 created_line_items = line_item_service.createLineItems([line_item])
-                if created_line_items:
-                    line_item_id = str(created_line_items[0]["id"])
-                    created_line_item_ids.append(line_item_id)
-                    log(f"✓ Created LineItem ID: {line_item_id} for {package.name}")
+                if not created_line_items:
+                    # Stop at the first package GAM answers with no line item: the caller
+                    # pairs packages with line item ids by position.
+                    raise AdCPLineItemError()
+                line_item_id = str(created_line_items[0]["id"])
+                created_line_item_ids.append(line_item_id)
+                log(f"✓ Created LineItem ID: {line_item_id} for {package.name}")
             except Exception as e:
                 error_msg = f"Failed to create LineItem for {package.name}: {str(e)}"
                 log(f"[red]Error: {error_msg}[/red]")
@@ -1287,70 +1298,121 @@ class GAMOrdersManager:
         return False
 
     def pause_line_item(self, line_item_id: str) -> bool:
-        """Pause line item in GAM by setting status to PAUSED.
-
-        Args:
-            line_item_id: GAM line item ID
+        """Pause a line item in GAM with the ``PauseLineItems`` action.
 
         Returns:
-            True if pause successful, False otherwise
+            True if the line item is paused afterwards, False otherwise
         """
-        return self._update_line_item_status(line_item_id, "PAUSED")
+        return self._perform_line_item_action(
+            line_item_id, "PauseLineItems", applied_when=lambda status: status in _PAUSED_STATUSES
+        )
+
+    def pause_line_items_created_paused(self, line_item_ids: Iterable[str]) -> list[str]:
+        """Pause the line items of packages the buyer created paused; return the ids GAM did not pause.
+
+        Call it after the order is approved. On a line item of a draft order GAM refuses
+        ``PauseLineItems`` with ``LineItemOperationError.NOT_APPLICABLE`` (observed
+        2026-12-03), and a ``status`` sent with ``createLineItems`` is ignored, so approval
+        is the first moment a pause can be applied. Safe to repeat: a line item that is
+        already paused counts as paused.
+        """
+        not_paused = []
+        for line_item_id in line_item_ids:
+            try:
+                paused = self.pause_line_item(line_item_id)
+            except AdCPGoneError:
+                # Approval may still be racing another path. Preserve this job's
+                # failed-ID contract so its bounded retry and archive still run.
+                paused = False
+            if not paused:
+                not_paused.append(line_item_id)
+        return not_paused
+
+    def pause_created_paused_or_archive(self, order_id: str, line_item_ids: Iterable[str]) -> str | None:
+        """Pause the line items of packages created paused in an approved order; return why it failed, or None.
+
+        media-buy/package-request.json: "Paused packages do not deliver impressions". Every
+        path that approves an order calls this right after its approval, because GAM takes
+        the pause only then.
+
+        A line item GAM did not pause is tried a second time: one path may run next to
+        another that approves the same order, and one transient GAM error must not undo a
+        buy the other has completed. When a line item is still not paused, the order is
+        archived, because the caller is about to report a failure and nothing may stay live
+        in GAM behind it. The returned text names the line items and says whether the
+        archive worked.
+        """
+        not_paused = self.pause_line_items_created_paused(line_item_ids)
+        if not_paused:
+            not_paused = self.pause_line_items_created_paused(not_paused)
+        if not not_paused:
+            return None
+        try:
+            archived = self.archive_order(order_id)
+        except Exception as exception:
+            logger.error(f"Archiving order {order_id} after a failed pause raised: {exception}")
+            archived = False
+        return (
+            f"Order {order_id} was approved, but GAM did not pause line items {not_paused}; order archived: {archived}"
+        )
 
     def resume_line_item(self, line_item_id: str) -> bool:
-        """Resume line item in GAM by setting status to READY.
-
-        Args:
-            line_item_id: GAM line item ID
+        """Resume a line item in GAM with the ``ResumeLineItems`` action.
 
         Returns:
-            True if resume successful, False otherwise
+            True if the line item runs afterwards (``_RUNNING_STATUSES``), False otherwise
         """
-        return self._update_line_item_status(line_item_id, "READY")
+        return self._perform_line_item_action(
+            line_item_id, "ResumeLineItems", applied_when=lambda status: status in _RUNNING_STATUSES
+        )
 
-    def _update_line_item_status(self, line_item_id: str, new_status: str) -> bool:
-        """Update line item status in GAM.
+    def _perform_line_item_action(self, line_item_id: str, action: str, *, applied_when: Callable[[str], bool]) -> bool:
+        """Perform one GAM line item action and say whether the line item ended in the wanted state.
 
-        Args:
-            line_item_id: GAM line item ID
-            new_status: New status (READY, PAUSED, etc.)
+        ``LineItem.status`` is read-only in GAM ("This attribute is readonly"), so a pause or a
+        resume is an action on ``performLineItemAction`` and never a write through
+        ``updateLineItems``: GAM accepts such a write and leaves the status as it was.
 
-        Returns:
-            True if update successful, False otherwise
+        ``numChanges: 0`` does not say whether the line item is in the wanted state: a line
+        item that was already there changes nothing either. ``applied_when`` reads the status
+        GAM holds afterwards, so an action that changed nothing is a success only when the
+        line item is already in the wanted state. An action GAM refuses raises instead
+        (observed: ``ResumeLineItems`` on a line item with no active creative raises
+        ``HAS_NO_ACTIVE_CREATIVES``). Known state refusals raise INVALID_STATE;
+        other failures keep the existing False contract for transient updates.
         """
         try:
             line_item_service = self.client_manager.get_service("LineItemService")
 
-            # Get current line item
             statement_builder = ad_manager.StatementBuilder()
             statement_builder.Where("id = :lineItemId")
             statement_builder.WithBindVariable("lineItemId", int(line_item_id))
             statement = statement_builder.ToStatement()
 
-            result = line_item_service.getLineItemsByStatement(statement)
-            line_items = result["results"] if result and "results" in result else []
+            result = line_item_service.performLineItemAction({"xsi_type": action}, statement)
+            num_changes = result["numChanges"] if result and "numChanges" in result else 0
+            if num_changes > 0:
+                logger.info(f"✓ {action} applied to line item {line_item_id}")
+                return True
 
+            current = line_item_service.getLineItemsByStatement(statement)
+            line_items = current["results"] if current and "results" in current else []
             if not line_items:
                 logger.error(f"Line item {line_item_id} not found in GAM")
                 return False
 
-            line_item = line_items[0]
-
-            # Update status
-            line_item["status"] = new_status
-
-            # Update the line item in GAM
-            updated_line_items = line_item_service.updateLineItems([line_item])
-
-            if updated_line_items:
-                logger.info(f"✓ Updated line item {line_item_id} status to {new_status}")
+            status = line_items[0]["status"]
+            if applied_when(status):
+                logger.info(f"{action} changed nothing: line item {line_item_id} is already {status}")
                 return True
-            else:
-                logger.error(f"Failed to update line item {line_item_id} status - GAM API returned no results")
-                return False
+            logger.error(f"{action} was not applied: line item {line_item_id} is {status}")
+            return False
 
         except Exception as e:
-            logger.error(f"Error updating line item {line_item_id} status: {e}")
+            logger.error(f"{action} failed for line item {line_item_id}: {e}")
+            classified = map_gam_exception(e)
+            if isinstance(classified, AdCPGoneError):
+                raise classified from e
             return False
 
     def get_advertisers(
