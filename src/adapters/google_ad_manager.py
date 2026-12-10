@@ -860,7 +860,7 @@ class GoogleAdManager(AdServerAdapter):
         return self.orders_manager.get_advertisers(search_query=search_query, limit=limit, fetch_all=fetch_all)
 
     def add_creative_assets(
-        self, media_buy_id: str, assets: list[AdapterCreativeAsset], today: datetime
+        self, media_buy_id: str, assets: list[AdapterCreativeAsset], today: datetime, *, already_approved: bool = False
     ) -> list[AssetStatus]:
         """Create and associate creatives with line items (delegated to creatives manager)."""
 
@@ -886,7 +886,7 @@ class GoogleAdManager(AdServerAdapter):
             ]
 
         # Check if manual approval is required for creative assets
-        if self._requires_manual_approval("add_creative_assets"):
+        if not already_approved and self._requires_manual_approval("add_creative_assets"):
             self.log("[yellow]Manual approval mode - creating workflow step for creative asset approval[/yellow]")
 
             # Create approval workflow step

@@ -438,7 +438,7 @@ def given_live_booked_buy(
         r'(?: in the reference format "(?P<unserved_format>[^"]+)", which the creative agent does not serve)?'
         r"|an html5 creative bundled by the buyer's bundle host"
         r'(?P<revised>, which the buyer revises while the seller fetches it)?, with backup image "(?P<backup_url>[^"]+)"), '
-        r'is assigned to (?:packages? "(?P<package_ids>[^"]+)" of the live media buy|the media buy awaiting approval)$'
+        r'is assigned to (?:packages? "(?P<package_ids>[^"]+)" of the live media buy|the media buy awaiting approval|(?P<booked>the newly approved buy))$'
     )
 )
 def given_creative_assigned_to_buy(
@@ -453,6 +453,7 @@ def given_creative_assigned_to_buy(
     revised: str | None,
     backup_url: str | None,
     package_ids: str | None,
+    booked: str | None,
 ) -> None:
     """A creative already assigned to a stored buy: the live one's named packages, or the held buy's one package.
 
@@ -474,7 +475,10 @@ def given_creative_assigned_to_buy(
         media_buy = ctx["live_media_buy"]
         packages = comma_list(package_ids)
     else:
-        (media_buy,) = env.media_buys_awaiting_approval()
+        if booked:
+            media_buy = env.approved_buy()
+        else:
+            (media_buy,) = env.media_buys_awaiting_approval()
         packages = [package.package_id for package in media_buy.packages]
     if tag_url is not None:
         kind, assets = "display_tag", build_assets(display_tag_spec("tag_url", url=tag_url))
@@ -502,6 +506,17 @@ def given_creative_assigned_to_buy(
     for package_id in packages:
         CreativeAssignmentFactory(creative=creative, media_buy=media_buy, package_id=package_id)
     env._commit_factory_data()
+
+
+@then(parsers.parse('the Mock ad server\'s upload receipts for that order contain "{ids}" in sequence'))
+def then_mock_upload_receipts(ctx: dict, ids: str) -> None:
+    assert ctx["seller_creative_approvals"][comma_list(ids)[-1]] == {"success": True, "status": "approved"}
+    receipts = ctx["env"].upload_receipts()
+    assert [asset["creative_id"] for receipt in receipts for asset in receipt["assets"]] == comma_list(ids)
+    (package,) = ctx["env"].approved_buy().packages
+    order_id = package.package_config["platform_order_id"]
+    assert order_id
+    assert all(receipt["media_buy_id"] == order_id for receipt in receipts)
 
 
 def _revision_on_fetch(ctx: dict, creative_id: str) -> Callable[[], None]:

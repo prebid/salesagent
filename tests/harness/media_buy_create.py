@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import MagicMock
@@ -534,18 +534,15 @@ class MediaBuyCreateEnv(
             order_name_template=None,
             tenant_ai_config=None,
         ).validate_media_buy_request
-        mock_adapter.add_creative_assets.return_value = None
 
-        # The approval replay and the retroactive push upload through the creatives manager
-        # and read its answer: a creative it reports no status for is a failed push, which
-        # the seller is told about. A real manager answers one status per asset, "approved"
-        # when it took it (GAMCreativesManager.add_creative_assets), so this one does too.
-        def _creatives_manager_statuses(media_buy_id: str, assets: list[dict[str, Any]], today: Any) -> list[Any]:
+        def upload_statuses(
+            media_buy_id: str, assets: list[dict[str, Any]], today: Any, *, already_approved: bool = False
+        ) -> list[Any]:
             from src.core.schemas import AssetStatus
 
             return [AssetStatus(creative_id=asset["creative_id"], status="approved") for asset in assets]
 
-        mock_adapter.creatives_manager.add_creative_assets.side_effect = _creatives_manager_statuses
+        mock_adapter.add_creative_assets.side_effect = upload_statuses
         mock_adapter.associate_creatives.return_value = None
         mock_adapter.manual_approval_required = False
         mock_adapter.manual_approval_operations = []
@@ -644,12 +641,6 @@ class MediaBuyCreateEnv(
         fields is the only place they are observable at all: the click destination appears
         in no response the buyer sees, which is precisely why dropping it is silent.
 
-        Reads ``adapter.add_creative_assets``, the spelling the SYNCHRONOUS create path
-        uses. The approval and retroactive-push paths go through
-        ``adapter.creatives_manager.add_creative_assets`` instead; a scenario wanting those
-        needs its own seam rather than a widened one here, because which path ran is part of
-        what it is asserting.
-
         Every adapter in :meth:`adapter_mocks` is read: an upload the update path makes lands
         on the update module's adapter and nowhere else, so reading only the create module's
         would report an empty list for every update. The order is NOT newest-last across
@@ -658,32 +649,18 @@ class MediaBuyCreateEnv(
         whenever they happened. A Then reading ``[-1]`` gets the newest update upload in a
         scenario that updates, and the newest create upload in one that only creates.
         """
-        return self._assets_handed_to(lambda adapter: adapter.add_creative_assets)
+        return self._assets_handed_to()
 
     def creative_manager_assets(self) -> list[dict[str, Any]]:
         """The asset dicts the approval replay and the retroactive push handed the ad server.
 
-        Both reach it through ``adapter.creatives_manager.add_creative_assets``
-        (``execute_approved_media_buy`` and ``push_creative_to_existing_buy``), not the
-        ``adapter.add_creative_assets`` the synchronous create path calls, so this is a seam
-        of its own rather than a widened :meth:`uploaded_adapter_assets`: which path ran is
-        what a scenario reading it asserts.
-
-        NO SEPARATE e2e REALIZATION, because none is needed and none exists. Both paths are
-        operator actions, and the steps that take them run them IN THIS PROCESS on every
-        transport: the seller's approval of a buy is ``run_approval`` and the seller's
-        approval of a creative is the Admin UI route through the in-process
-        :class:`AdminClient` (``approve_creative_as_seller``), each with this env's adapter
-        patch in force and production's engine pointed at the live server's database. So the
-        call lands on this mock over e2e_rest too. The server leaves no trace to read
-        instead: ``MockAdServer`` has no ``creatives_manager``, so a server-side approval
-        replay skips the upload ("Adapter does not support creative upload") and a
-        server-side push returns that refusal, writing nothing.
+        Operator actions execute here, even when the buyer speaks to the live REST
+        server. Read that operator's call on the same public adapter interface.
         """
-        return self._assets_handed_to(lambda adapter: adapter.creatives_manager.add_creative_assets)
+        return self._assets_handed_to()
 
-    def _assets_handed_to(self, upload: Callable[[MagicMock], MagicMock]) -> list[dict[str, Any]]:
-        """Every asset dict passed to *upload* on each adapter of :meth:`adapter_mocks`, in call order.
+    def _assets_handed_to(self) -> list[dict[str, Any]]:
+        """Every asset dict passed to the adapter on each adapter of :meth:`adapter_mocks`, in call order.
 
         Each asset as the persistence edge projects it (``pydantic_core.to_jsonable_python``
         with the ``fallback=str`` of ``database_session._pydantic_json_serializer``), so a
@@ -695,7 +672,7 @@ class MediaBuyCreateEnv(
 
         uploaded: list[dict[str, Any]] = []
         for adapter in self.adapter_mocks():
-            for call in upload(adapter).call_args_list:
+            for call in adapter.add_creative_assets.call_args_list:
                 assets = call.args[1] if len(call.args) > 1 else call.kwargs.get("assets")
                 uploaded.extend(to_jsonable_python(asset, fallback=str) for asset in assets or [])
         return uploaded
@@ -929,6 +906,26 @@ class MediaBuyCreateEnv(
         copy of it that can disagree.
         """
         return cast("CreateMediaBuyResult", CreateMediaBuyResult.revive(data))
+
+
+class MockCreativeUploadEnv(MediaBuyCreateEnv):
+    """The configured Mock ad server writes an upload receipt on each operator action."""
+
+    EXTERNAL_PATCHES = {}
+
+    def _configure_mocks(self) -> None:
+        pass
+
+    def adapter_mocks(self) -> list[MagicMock]:
+        return []
+
+    def upload_receipts(self) -> list[dict[str, Any]]:
+        return _adapter_operation_receipts(self, _CREATIVE_PUSH_OPERATION)
+
+    def approved_buy(self):
+        from src.core.database.models import MediaBuy
+
+        return self.get_one(MediaBuy, tenant_id=self.tenant_id, principal_id=self._principal_id)
 
 
 class RealFormatResolverMediaBuyCreateEnv(MediaBuyCreateEnv):
