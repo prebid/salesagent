@@ -10,6 +10,7 @@ Handles media buy updates including:
 
 import logging
 import uuid
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -995,7 +996,14 @@ def _update_media_buy_impl(
         )
 
         # Single UoW for entire update operation — one session, one transaction
-        with MediaBuyUoW(tenant.tenant_id) as uow:
+        with (
+            ExitStack() as adapter_updates,
+            MediaBuyUoW(tenant.tenant_id) as uow,
+            ExitStack() as while_locked,
+        ):
+            # Undo vendor mutations before releasing the request's revision lock;
+            # the outer stack also covers a failed seller commit (#2682).
+            while_locked.push(adapter_updates)
             assert uow.media_buys is not None
             # FIXME(#2128): raw session usages below should migrate to repository methods
             assert uow.session is not None
@@ -1034,12 +1042,30 @@ def _update_media_buy_impl(
                     field="media_buy_id",
                 )
 
+            # A buy-level pause sets ``is_paused`` and keeps the stored status ``active``.
+            # get_media_buys reports this buy as ``paused`` and lists ``resume``. Use the same
+            # status here: get_media_buys.mdx, "Any media buy returned by get_media_buys MUST be
+            # reachable by every task in its valid_actions". ``is_paused`` is a non-null boolean
+            # column, so the comparison is with ``True`` itself.
+            _stored_status = _current_status
+            if (
+                _current_mb is not None
+                and _current_status == PersistedMediaBuyStatus.ACTIVE
+                and _current_mb.is_paused is True
+            ):
+                _current_status = PersistedMediaBuyStatus.PAUSED
+
             # After the terminal refusal, which keeps its own answer for a re-cancel, and before
             # any adapter call.
             _refuse_cancellation(req, _current_status)
 
             _requested = _requested_actions(req)
             _allowed = set(seller_valid_actions(_current_status))
+            if _current_status != _stored_status:
+                # A package update of a paused buy stays accepted, as it was while this check
+                # read the stored ``active``: specification.mdx lists ``update_packages`` among
+                # the actions of ``paused``. get_media_buys does not list it for ``paused`` yet.
+                _allowed |= {"update_packages"} & set(seller_valid_actions(_stored_status))
             # Only enforce state machine for statuses defined in the spec.
             # Pre-confirmation internal states (e.g., "draft") are not in the
             # SDK state machine — allow all actions on those.
@@ -1061,6 +1087,8 @@ def _update_media_buy_impl(
             # session is the unit's session, that record commits and closes it (#2682).
             assert uow.adapter_configs is not None
             adapter = build_adapter(identity, uow.adapter_configs.find_by_tenant())
+            adapter_updates.enter_context(adapter.compensate_updates())
+            uow.media_buys.after_commit(adapter_updates.close, label="accept_adapter_updates")
             today = date.today()
 
             # spec (core/product.json `property_targeting_allowed`): reject property_list targeting
@@ -1898,6 +1926,7 @@ def _update_media_buy_impl(
             # Persist success with response data, then return
             # Use mode="json" to ensure enums are serialized as strings for JSONB storage
             ctx_manager.audit_workflow_step_result(step.step_id, final_response)
+            while_locked.pop_all()
 
         # No status assignment: UpdateMediaBuySuccess IS the completed branch of
         # update-media-buy-response.json's oneOf, so its ``status`` is the const

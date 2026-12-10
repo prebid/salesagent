@@ -102,6 +102,17 @@ class MediaBuyDualEnv(MediaBuyCreateEnv):
         super()._configure_mocks()
         self._configure_update_mocks()
 
+    def _run_the_tenant_adapter_here(self) -> None:
+        """The update module's adapter is production's too, so a GAM seller's update reaches the stand-in network.
+
+        Ceiling: after this, in process, :meth:`adapter_update_actions` and the update
+        adapter's injections read and configure a mock nothing calls.
+        """
+        super()._run_the_tenant_adapter_here()
+        from src.core.helpers.adapter_helpers import build_adapter
+
+        self.mock["update_adapter"].side_effect = build_adapter
+
     @realize_e2e(_adapter_update_actions_on_the_live_stack)
     def adapter_update_actions(self) -> list[str]:
         """The ``action`` of each ``update_media_buy`` the ad server was handed, in order."""

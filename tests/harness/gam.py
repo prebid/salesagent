@@ -209,6 +209,21 @@ def _book_on_the_configured_network(
     )
 
 
+def _prepare_actions_on_the_configured_network(
+    self: Any,
+    line_item_id: str,
+    *,
+    approved: bool,
+    active_creatives: bool,
+) -> None:
+    """Prepare the scenario's own order and associations on the configured network."""
+    self._configured_network().prepare_action_state(
+        line_item_id,
+        approved=approved,
+        active_creatives=active_creatives,
+    )
+
+
 def _hold_on_the_configured_network(self: Any, gam_id: str, image_url: str) -> str:
     """``hold_gam_creative`` on e2e: the creative is created on the configured network, named under *gam_id*."""
     return self._configured_network().hold_creative(creative_id=gam_id, image_url=image_url)
@@ -588,6 +603,31 @@ class GamSellerMixin:
             )
         return media_buy
 
+    @realize_e2e(_prepare_actions_on_the_configured_network)
+    def prepare_gam_action_state(self, line_item_id: str, *, approved: bool, active_creatives: bool) -> None:
+        """The two observed state refusals, at the external SOAP action boundary.
+
+        The live realization prepares actual order approval and creative associations;
+        it does not inject a vendor fault.
+        """
+        # ComputedStatus is a readonly fact supplied by GAM (LineItemService.LineItem).
+        status = "READY" if active_creatives else "INACTIVE"
+        self._set_gam_line_item_status(line_item_id, status if approved else "DRAFT")
+        faults = self.mock["gam_client"].return_value.line_item_action_faults
+        for action in ("PauseLineItems", "ResumeLineItems"):
+            faults.pop((action, line_item_id), None)
+        if not approved:
+            faults[("PauseLineItems", line_item_id)] = "LineItemOperationError.NOT_APPLICABLE"
+        elif not active_creatives:
+            faults[("ResumeLineItems", line_item_id)] = "LineItemOperationError.HAS_NO_ACTIVE_CREATIVES"
+
+    def _set_gam_line_item_status(self, line_item_id: str, status: str) -> None:
+        """The external network's declared readonly status, not a seller status write."""
+        (line_item,) = [
+            item for item in self.mock["gam_client"].return_value.line_items if str(item["id"]) == line_item_id
+        ]
+        line_item["status"] = status
+
     def book_at_ad_server(
         self,
         *,
@@ -631,6 +671,29 @@ class GamSellerMixin:
         package = self.get_one(MediaPackage, package_id=package_id)
         package.package_config = {**package.package_config, "paused": True}
         self._commit_factory_data()
+
+    @realize_e2e(e2e_unsupported("a scenario cannot force a particular live SOAP action or restoration to fail"))
+    def prepare_gam_action_compensation(
+        self, *, first_status: str, second_status: str, action: str, reason: str, undo_reason: str | None = None
+    ) -> None:
+        """Two booked package states and deterministic failures at Google's SOAP boundary."""
+        from src.core.database.models import MediaBuy, MediaPackage
+
+        for package_id, line_item_id, status in (
+            ("pkg-first", "5000011", first_status),
+            ("pkg-second", "5000012", second_status),
+        ):
+            self._set_gam_line_item_status(line_item_id, status)
+            package = self.get_one(MediaPackage, package_id=package_id)
+            package.package_config = {**package.package_config, "paused": status == "PAUSED"}
+        buy = self.get_one(MediaBuy, media_buy_id=self.get_one(MediaPackage, package_id="pkg-first").media_buy_id)
+        buy.is_paused = action == "ResumeLineItems"
+        self._commit_factory_data()
+        faults = self.mock["gam_client"].return_value.line_item_action_faults
+        faults[(action, "5000012")] = reason
+        if undo_reason is not None:
+            inverse = "ResumeLineItems" if action == "PauseLineItems" else "PauseLineItems"
+            faults[(inverse, "5000011")] = undo_reason
 
     def hold_unbooked_buy(self, *, package_id: str, product: Any, status: str) -> Any:
         """A buy of the env's buyer, in *status*, that the seller has not booked: nothing of it is in GAM.
