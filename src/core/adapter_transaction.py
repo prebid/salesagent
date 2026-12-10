@@ -13,8 +13,6 @@ _rollbacks: ContextVar[list[Callable[[], object]] | None] = ContextVar("adapter_
 _commit_effect: ContextVar[Callable[[Callable[[], None]], None] | None] = ContextVar(
     "adapter_commit_effect", default=None
 )
-
-
 _stop_signal: ContextVar[Event | None] = ContextVar("adapter_stop_signal", default=None)
 
 

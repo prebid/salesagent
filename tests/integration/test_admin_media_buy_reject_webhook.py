@@ -66,7 +66,9 @@ def make_pending_media_buy(integration_db):
     engine = get_engine()
     session = SASession(bind=engine)
 
-    def _make(request_data_context: dict | None = None, *, hmac_secret: str | None = None):
+    def _make(
+        request_data_context: dict | None = None, *, operation_id: str = "approval", hmac_secret: str | None = None
+    ):
         tenant = TenantFactory(tenant_id="reject_wh_tenant")
         PropertyTagFactory(tenant=tenant, tag_id="all_inventory", name="All Inventory")
         principal = PrincipalFactory(
@@ -109,6 +111,7 @@ def make_pending_media_buy(integration_db):
             tenant=tenant,
             principal=principal,
             url=WEBHOOK_URL,
+            operation_id=operation_id,
             authentication_type="HMAC-SHA256" if hmac_secret else None,
             authentication_token=hmac_secret,
             is_active=True,
@@ -516,7 +519,7 @@ def test_signed_seller_decision_is_delivered_once_over_the_received_bytes(
 
     marker = "Česká nabídka"
     secret = "buyer-controlled-approval-signing-secret-1234"
-    ids = make_pending_media_buy(request_data_context={"offer": marker}, hmac_secret=secret)
+    ids = make_pending_media_buy(operation_id=marker, hmac_secret=secret)
     with capture_outbound_webhooks() as captured:
         _post_approval_action(authenticated_admin_session, ids, {"action": action, "reason": marker})
 
@@ -524,8 +527,7 @@ def test_signed_seller_decision_is_delivered_once_over_the_received_bytes(
     payload = json.loads(request.content)
     assert payload["task_id"] == ids["step_id"]
     assert payload["status"] == ("completed" if action == "approve" else "rejected")
-    if action == "approve":
-        assert payload["result"]["context"]["offer"] == marker
+    assert payload["operation_id"] == marker
     signed = request.headers["x-adcp-timestamp"].encode() + b"." + request.content
     expected = hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
     assert request.headers["x-adcp-signature"] == "sha256=" + expected

@@ -743,6 +743,7 @@ class GamSellerMixin:
         from src.core.tools.media_buy_create import ApprovalOutcome
         from tests.factories import TenantAuthConfigFactory
         from tests.factories.core import get_or_create, set_adapter_test_behavior
+        from tests.factories.mint import mint_id
         from tests.factories.request import CreateMediaBuyRequestFactory, PackageRequestFactory
         from tests.harness.client import AdCPTestClient
         from tests.harness.transport import Transport
@@ -767,14 +768,22 @@ class GamSellerMixin:
             budget=5000.0,
             **({"creative_ids": [creative_id]} if creative_id is not None else {}),
         )
-        payload = CreateMediaBuyRequestFactory.payload(account={"account_id": account.account_id}, packages=[package])
-        wire = AdCPTestClient(self).call("create_media_buy", payload, Transport(transport)).require_wire()
-        assert wire["status"] == "submitted", wire
+        name = mint_id("pending-assignment")
+        payload = CreateMediaBuyRequestFactory.payload(
+            name=name, account={"account_id": account.account_id}, packages=[package]
+        )
+        client = AdCPTestClient(self)
+        route = Transport(transport)
+        submission = client.call("create_media_buy", payload, route)
+        wire = submission.wire_response
+        assert wire is not None and wire.get("status") == "submitted" and wire.get("task_id"), submission
+        offers = client.call("get_media_buys", {"status_filter": ["pending_start"]}, route).require_wire()
+        [buy] = [row for row in offers["media_buys"] if row.get("name") == name]
         if status == "pending_creatives":
             assert creative_id is not None, "a creative hold needs the actual pending creative"
-            approved = run_approval(wire["media_buy_id"], tenant.tenant_id)
+            approved = run_approval(buy["media_buy_id"], tenant.tenant_id)
             assert approved.outcome is ApprovalOutcome.HELD_PENDING_CREATIVES, approved
-        return wire
+        return buy
 
     def _seed_buy(
         self,

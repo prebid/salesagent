@@ -420,8 +420,9 @@ class MediaBuyCreateEnv(
     def submit_reviewed_flight(self, transport: Transport, request: dict[str, Any], days_ago: int) -> TransportResult:
         """Create the original pending review at its submission instant, before GAM is contacted."""
         from datetime import UTC
+        from unittest.mock import patch
 
-        from freezegun import freeze_time
+        from freezegun.api import FakeDatetime
 
         if not days_ago:
             return self.call_via(transport, **request)
@@ -433,7 +434,12 @@ class MediaBuyCreateEnv(
         # review on the same database through the actual in-process protocol. The
         # buyer polls that buy on its scenario transport before the real approval.
         protocol = Transport(transport.value.removeprefix("e2e_"))
-        with freeze_time(datetime.now(UTC) - age, real_asyncio=True):
+        # Only the seller validates the request against the historical instant.
+        # FakeDatetime also recognizes the real datetime the buyer's DTO carries.
+        with (
+            patch("src.core.tools.media_buy_create.datetime", FakeDatetime),
+            patch.object(FakeDatetime, "now", return_value=datetime.now(UTC) - age),
+        ):
             return self.call_via(protocol, **historical)
 
     def approve_pending_media_buy(self) -> ApprovalResult:
