@@ -21,6 +21,11 @@ The Then compares the delivery report with the ids create_media_buy returned.
 local-gam-line-item-goal.feature: the Givens build the seller's products and the buyer's
 packages, or a buy that awaits the seller's approval. The Thens read the line items the seller
 sent the stand-in network, and the approval's result.
+
+local-gam-inventory-profile.feature: the Givens give the product an inventory profile
+(``GamSellerMixin.sell_inventory_from_profile``) or ProductInventoryMapping rows
+(``map_product_to_gam_inventory``) of an ad unit or a placement; the Then reads the ad units
+and placements the line item targets.
 """
 
 from __future__ import annotations
@@ -138,6 +143,29 @@ def given_seller_sells_through_gam(
             else None
         ),
     )
+
+
+#: A scenario's GAM inventory kind, as ``ProductInventoryMapping.inventory_type`` spells it.
+_GAM_INVENTORY_KINDS = {"ad unit": "ad_unit", "placement": "placement"}
+
+
+@given(
+    parsers.re(
+        r"the product's inventory comes from an inventory profile of "
+        r'(?P<kind>ad unit|placement) "(?P<inventory_id>\d+)"'
+    )
+)
+def given_product_inventory_from_profile(ctx: dict, kind: str, inventory_id: str) -> None:
+    """The scenario's product takes its inventory from an inventory profile of that one GAM ad unit or placement."""
+    ctx["env"].sell_inventory_from_profile(ctx["default_product"], _GAM_INVENTORY_KINDS[kind], inventory_id)
+
+
+@given(
+    parsers.re(r'the product is mapped to synced Google Ad Manager (?P<kind>ad unit|placement) "(?P<inventory_id>\d+)"')
+)
+def given_product_mapped_to_gam_inventory(ctx: dict, kind: str, inventory_id: str) -> None:
+    """The product has a ProductInventoryMapping row for that GAM ad unit or placement, which the seller has synced."""
+    ctx["env"].map_product_to_gam_inventory(ctx["default_product"], _GAM_INVENTORY_KINDS[kind], inventory_id)
 
 
 @given(parsers.re(r"the seller's (?P<delivery>guaranteed|non-guaranteed) products? (?:has|have) pricing options:"))
@@ -608,14 +636,43 @@ def then_one_order_for_advertiser(ctx: dict, advertiser_id: str, trafficker_id: 
     )
 )
 def then_one_line_item_on_ad_unit(ctx: dict, ad_unit_id: str) -> None:
-    """The seller sent one line item, under the order GAM created, targeting the product's ad unit."""
+    """The seller sent one line item, under the order GAM created, targeting the product's ad unit and no placement."""
+    _assert_one_line_item_targeting(ctx, [ad_unit_id], [])
+
+
+@then(
+    parsers.re(
+        r"Google Ad Manager received one line item, in that order, targeting ad units "
+        r'"(?P<ad_units>[\d,]*)" with their descendants and placements "(?P<placements>[\d,]*)"'
+    )
+)
+def then_one_line_item_on_inventory(ctx: dict, ad_units: str, placements: str) -> None:
+    """The seller sent one line item, under the order GAM created, targeting exactly those ad units and placements.
+
+    An empty list means the line item targets none of that kind.
+    """
+    _assert_one_line_item_targeting(ctx, comma_list(ad_units), comma_list(placements))
+
+
+def _assert_one_line_item_targeting(ctx: dict, ad_unit_ids: list[str], placement_ids: list[str]) -> None:
+    """GAM created one order, and the seller sent it one line item whose inventory targeting is exactly these ids."""
     orders = _orders_created(ctx)
     assert len(orders) == 1, f"expected GAM to create exactly one order; it created {len(orders)}"
     line_items = [
-        (str(item["orderId"]), item["targeting"]["inventoryTargeting"]["targetedAdUnits"])
+        (
+            str(item["orderId"]),
+            item["targeting"]["inventoryTargeting"].get("targetedAdUnits") or [],
+            item["targeting"]["inventoryTargeting"].get("targetedPlacements") or [],
+        )
         for item in ctx["env"].gam_objects_sent("LineItemService", "createLineItems")
     ]
-    expected = [(str(orders[0]["id"]), [{"adUnitId": ad_unit_id, "includeDescendants": True}])]
+    expected = [
+        (
+            str(orders[0]["id"]),
+            [{"adUnitId": ad_unit_id, "includeDescendants": True} for ad_unit_id in ad_unit_ids],
+            [{"placementId": placement_id} for placement_id in placement_ids],
+        )
+    ]
     assert line_items == expected, f"expected GAM to receive line items {expected}; it received {line_items}"
 
 

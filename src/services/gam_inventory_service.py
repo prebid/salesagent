@@ -22,6 +22,7 @@ from src.core.database.database_session import get_engine
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import GAMInventory, Product, ProductInventoryMapping
 from src.core.database.repositories.gam_inventory import inventory_row
+from src.core.database.repositories.product import ProductRepository
 from src.services.gam_product_config_service import product_gam_slots
 
 
@@ -728,33 +729,19 @@ class GAMInventoryService:
         Returns:
             Product inventory configuration or None if product not found
         """
-        # Get product
-        product_stmt = select(Product).where(and_(Product.tenant_id == tenant_id, Product.product_id == product_id))
-        product = self.db.scalars(product_stmt).first()
+        products = ProductRepository(self.db, tenant_id)
+        product = products.get_by_id(product_id)
 
         if not product:
             return None
 
-        # Get mappings
-        mappings_stmt = select(ProductInventoryMapping).where(
-            and_(ProductInventoryMapping.tenant_id == tenant_id, ProductInventoryMapping.product_id == product_id)
-        )
-        mappings = self.db.scalars(mappings_stmt).all()
+        mappings = products.inventory_mappings(product_id)
 
         # Get inventory details
         ad_units = []
         placements = []
 
-        for mapping in mappings:
-            inventory_stmt = select(GAMInventory).where(
-                and_(
-                    GAMInventory.tenant_id == tenant_id,
-                    GAMInventory.inventory_type == mapping.inventory_type,
-                    GAMInventory.inventory_id == mapping.inventory_id,
-                )
-            )
-            inventory = self.db.scalars(inventory_stmt).first()
-
+        for mapping, inventory in mappings:
             if inventory:
                 item = {
                     "id": inventory.inventory_id,

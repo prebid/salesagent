@@ -65,7 +65,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/adapters/gam/managers/targeting.py", "_load_axe_keys"),
     ("src/adapters/gam/managers/targeting.py", "_load_custom_targeting_key_ids"),
     # sync_custom_targeting_keys removed — uses AdapterConfigRepository
-    ("src/adapters/google_ad_manager.py", "create_media_buy"),
     ("src/adapters/google_ad_manager.py", "get_packages_snapshot"),
     ("src/adapters/xandr.py", "_create_human_task"),
     # ── Admin app ──
@@ -255,7 +254,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/services/gam_inventory_service.py", "_upsert_inventory_item"),
     ("src/services/gam_inventory_service.py", "get_ad_unit_tree"),
     ("src/services/gam_inventory_service.py", "get_all_targeting_data"),
-    ("src/services/gam_inventory_service.py", "get_product_inventory"),
     ("src/services/gam_inventory_service.py", "search_inventory"),
     ("src/services/gam_inventory_service.py", "suggest_inventory_for_product"),
     ("src/services/gam_inventory_service.py", "update_product_inventory"),

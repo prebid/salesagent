@@ -35,7 +35,7 @@ from src.adapters.triton_digital import TritonDigital
 from src.adapters.vendor_http import VendorHttpClient
 from src.adapters.xandr import XandrAdapter
 from src.core.exceptions import AdCPConfigurationError
-from src.core.schemas import FormatId, MediaPackage
+from tests.helpers.adapter_packages import sample_adapter_packages
 
 
 @pytest.fixture
@@ -62,24 +62,7 @@ def sample_request():
 @pytest.fixture
 def sample_packages():
     """Sample packages list."""
-    return [
-        MediaPackage(
-            package_id="pkg_001",
-            name="Package 1",
-            delivery_type="guaranteed",
-            impressions=10000,
-            cpm=5.0,
-            format_ids=[FormatId(agent_url="https://test.com", id="display_300x250")],
-        ),
-        MediaPackage(
-            package_id="pkg_002",
-            name="Package 2",
-            delivery_type="guaranteed",
-            impressions=20000,
-            cpm=7.5,
-            format_ids=[FormatId(agent_url="https://test.com", id="display_728x90")],
-        ),
-    ]
+    return sample_adapter_packages()
 
 
 def _vendor_reply(payload: dict) -> Mock:
