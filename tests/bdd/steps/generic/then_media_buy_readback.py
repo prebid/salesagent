@@ -11,7 +11,7 @@ from typing import Any
 
 from pytest_bdd import parsers, then
 
-from tests.bdd.steps._outcome_helpers import wire_dict
+from tests.bdd.steps._outcome_helpers import wire_dict, wire_entry_position, wire_field
 
 
 def _resolve_media_buy_id(ctx: dict, label: str) -> str:
@@ -93,16 +93,39 @@ def then_every_revision_at_least_one(ctx: dict) -> None:
         )
 
 
-def _wire_media_buy(ctx: dict, mb_id: str) -> dict:
-    """Return the media buy the buyer received on the wire, by Gherkin label."""
+def _wire_media_buy_position(ctx: dict, mb_id: str) -> int:
+    """Resolve a buy label to exactly one position in the buyer's document."""
     real_id = _resolve_media_buy_id(ctx, mb_id)
-    document = wire_dict(ctx)
-    matching = [buy for buy in document.get("media_buys", []) if buy.get("media_buy_id") == real_id]
-    assert len(matching) == 1, (
-        f"expected exactly one media_buys[] entry for {mb_id!r} (real_id={real_id!r}); got "
-        f"{len(matching)} in {[b.get('media_buy_id') for b in document.get('media_buys', [])]!r}"
+    return wire_entry_position(wire_field(ctx, "media_buys"), "media_buys", media_buy_id=real_id)
+
+
+def _wire_package_position(ctx: dict, pkg_id: str, *, mb_id: str | None = None) -> tuple[int, int]:
+    """Resolve a package to exactly one buy/package position, optionally scoped to a buy."""
+    buys = wire_field(ctx, "media_buys")
+    if mb_id is not None:
+        buy_i = _wire_media_buy_position(ctx, mb_id)
+        packages = buys[buy_i].get("packages", [])
+        pkg_i = wire_entry_position(packages, f"media_buys[{buy_i}].packages", package_id=pkg_id)
+        return buy_i, pkg_i
+
+    positioned_packages = [
+        ((buy_i, pkg_i), package)
+        for buy_i, buy in enumerate(buys)
+        for pkg_i, package in enumerate(buy.get("packages", []))
+    ]
+    flat_index = wire_entry_position(
+        [package for _, package in positioned_packages], "media_buys[].packages", package_id=pkg_id
     )
-    return matching[0]
+    position, _ = positioned_packages[flat_index]
+    return position
+
+
+def _wire_media_buy(ctx: dict, mb_id: str) -> dict:
+    """Return the media buy the buyer received on the wire, by Gherkin label.
+
+    Refuses unless exactly one ``media_buys[]`` entry carries the label's real id.
+    """
+    return wire_field(ctx, "media_buys")[_wire_media_buy_position(ctx, mb_id)]
 
 
 def _wire_package(ctx: dict, pkg_id: str, *, mb_id: str | None = None) -> dict:
@@ -112,13 +135,8 @@ def _wire_package(ctx: dict, pkg_id: str, *, mb_id: str | None = None) -> dict:
     without it the whole document is searched, and the "exactly one" assertion
     still refuses an ambiguous match.
     """
-    buys = [_wire_media_buy(ctx, mb_id)] if mb_id is not None else wire_dict(ctx).get("media_buys", [])
-    matching = [pkg for buy in buys for pkg in buy.get("packages", []) if pkg.get("package_id") == pkg_id]
-    assert len(matching) == 1, (
-        f"expected exactly one packages[] entry for {pkg_id!r} across {len(buys)} media buy(s) on the "
-        f"wire; got {len(matching)}: {[p.get('package_id') for buy in buys for p in buy.get('packages', [])]!r}"
-    )
-    return matching[0]
+    buy_i, pkg_i = _wire_package_position(ctx, pkg_id, mb_id=mb_id)
+    return wire_field(ctx, "media_buys")[buy_i]["packages"][pkg_i]
 
 
 def _reported_creative_ids(ctx: dict, pkg_id: str) -> list[str]:

@@ -130,6 +130,18 @@ Feature: BR-ADMIN-UNEXPECTED-ERRORS Unexpected failures in the admin app
       | field | text                       |
       | body  | body must be a JSON object |
 
+  # A provider that is not a string is refused by the AI configuration model; the issue names
+  # where it is, never the value (src/admin/blueprints/settings.py test_ai_connection).
+  @T-ADMIN-FAULT-015 @json @ai-test
+  Scenario: An AI connection test whose provider is not a string is refused for the provider
+    When the settings page tests the AI connection with the JSON body "{"provider": 123, "api_key": "bdd-ai-key"}"
+    Then the page returns status 400
+    And the JSON response has "success" as false
+    And the JSON error is the "InvalidFormInput" refusal
+    And the JSON issues are:
+      | field | text                                         |
+      | body  | body.provider: This field is the wrong type. |
+
   # The answer's format is decided from the caller, never the route
   # (src/admin/utils/helpers.py caller_reads_json): only a browser asking for a page gets
   # HTML, so a script that sends curl's "Accept: */*", or no Accept at all, gets JSON.
@@ -198,23 +210,26 @@ Feature: BR-ADMIN-UNEXPECTED-ERRORS Unexpected failures in the admin app
 
   # A sync whose thread died (running for over an hour with no progress) is recorded as failed
   # when the next sync starts (src/services/background_sync_service.py
-  # start_inventory_sync_background). This tenant names a service account whose key it never
-  # stored, so the new sync stops at its first step, before any call to Google.
+  # start_inventory_sync_background). Its local token endpoint refuses the new sync,
+  # so the background job stops before any call to Google.
   @T-ADMIN-FAULT-013 @json @inventory-sync
   Scenario: A sync started over a stale one records the stale sync as failed
-    Given another tenant of this seller, onboarded to Google Ad Manager with a service account whose key it never stored
+    Given another tenant of this seller, on a GAM service account whose token endpoint refuses its token
     And that tenant's inventory sync has been running for two hours with no progress
     When a script starts that tenant's inventory sync with no body, sending Accept "*/*"
     Then the page returns status 202
     And the sync API reports that tenant's running sync as failed with "Sync thread died (stale after 1+ hour with no progress) - marked as failed to allow fresh sync"
+    And the sync API reports the started sync as failed with a reference
+    And the service account's token endpoint was asked for a token as that service account
 
   # The background sync's thread records a refusal on its own job after the session it read
   # the tenant's GAM configuration on has closed (src/services/background_sync_service.py
-  # _run_sync_thread, under recording_failure), never from inside that session.
+  # _run_sync_thread, under recording_job_failure), never from inside that session.
   @T-ADMIN-FAULT-014 @json @inventory-sync
   Scenario: A background sync that cannot authenticate to GAM records the refusal on its job
-    Given another tenant of this seller, onboarded to Google Ad Manager with a service account whose key it never stored
+    Given another tenant of this seller, on a GAM service account whose token endpoint refuses its token
     And that tenant's inventory sync has been running for two hours with no progress
     When a script starts that tenant's inventory sync with no body, sending Accept "*/*"
     Then the page returns status 202
-    And the sync API reports the started sync as failed with "Service account JSON not found"
+    And the sync API reports the started sync as failed with a reference
+    And the service account's token endpoint was asked for a token as that service account
