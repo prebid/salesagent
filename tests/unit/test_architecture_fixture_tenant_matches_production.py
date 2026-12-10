@@ -18,7 +18,7 @@ WHAT IT DOES NOT CLAIM. Not that the fixture equals production: a test tenant le
 has fewer rows (no ``User``, no ``AuthorizedProperty`` on every path) and some paths create
 rows only under a branch. The assertion is the weaker, checkable one -- that the fixture's row
 set is not MISSING a model every production path creates. One model, today
-(``AdapterConfig``), and the point is that the NEXT one is caught without anybody remembering
+(``AdServerConnection``), and the point is that the NEXT one is caught without anybody remembering
 this file exists.
 """
 
@@ -27,7 +27,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from tests.unit._architecture_helpers import called_function_names
+from tests.unit._architecture_helpers import called_function_names, iter_call_expressions
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -41,6 +41,11 @@ _TENANT_CREATION_PATHS = (
 
 #: Where the harness builds the tenant every in-process scenario runs against.
 _FIXTURE_PATH = "tests/harness/_base.py"
+
+#: The factory that harness builds the tenant with, and the module that declares it: the rows
+#: its ``RelatedFactory`` declarations create come with every fixture tenant.
+_TENANT_FACTORY_PATH = "tests/factories/core.py"
+_TENANT_FACTORY = "TenantFactory"
 
 #: Models a test tenant is not expected to carry. Each is a row production creates for a
 #: reason a scenario does not need, and each is named rather than pattern-matched so adding
@@ -84,8 +89,8 @@ def _models_constructed_in(relative_path: str) -> set[str]:
     ``test_architecture_no_handrolled_call_walk`` refused it, correctly: two guards had grown
     the same loop independently before, which is why that guard exists.
 
-    A trailing ``Factory`` is stripped so a fixture building ``AdapterConfigFactory(...)`` is
-    recognised as creating an ``AdapterConfig`` row, and the result is intersected with
+    A trailing ``Factory`` is stripped so a fixture building ``AdServerConnectionFactory(...)`` is
+    recognised as creating an ``AdServerConnection`` row, and the result is intersected with
     :data:`_ORM_MODELS` so only real mapped classes contribute.
     """
     tree = ast.parse((_REPO_ROOT / relative_path).read_text(encoding="utf-8"), filename=relative_path)
@@ -115,6 +120,23 @@ def _models_constructed_in(relative_path: str) -> set[str]:
     return {name.removesuffix("Factory") for name in called if name.removesuffix("Factory") in _ORM_MODELS}
 
 
+def _models_related_to_the_tenant_factory() -> set[str]:
+    """Every ORM model ``TenantFactory`` creates beside the tenant, from its ``RelatedFactory`` declarations.
+
+    A declaration names its factory by dotted path (``"tests.factories.core.CurrencyLimitFactory"``)
+    or by name; the last component, less ``Factory``, is the model.
+    """
+    tree = ast.parse((_REPO_ROOT / _TENANT_FACTORY_PATH).read_text(encoding="utf-8"), filename=_TENANT_FACTORY_PATH)
+    [factory_class] = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == _TENANT_FACTORY]
+    related = set()
+    for call in iter_call_expressions(factory_class, "RelatedFactory"):
+        if call.args:
+            target = call.args[0]
+            name = target.value if isinstance(target, ast.Constant) else ast.unparse(target)
+            related.add(str(name).rsplit(".", 1)[-1].removesuffix("Factory"))
+    return related & _ORM_MODELS
+
+
 def test_the_fixture_tenant_is_not_missing_a_row_every_production_path_creates() -> None:
     """Every model created by ALL tenant-creation paths must be created by the fixture too.
 
@@ -124,7 +146,7 @@ def test_the_fixture_tenant_is_not_missing_a_row_every_production_path_creates()
     """
     per_path = [_models_constructed_in(p) for p in _TENANT_CREATION_PATHS]
     always_created = set.intersection(*per_path) - _NOT_REQUIRED_OF_A_FIXTURE
-    fixture_creates = _models_constructed_in(_FIXTURE_PATH)
+    fixture_creates = _models_constructed_in(_FIXTURE_PATH) | _models_related_to_the_tenant_factory()
 
     missing = always_created - fixture_creates
     assert not missing, (
@@ -149,8 +171,8 @@ def test_the_derivation_has_a_non_empty_population() -> None:
         assert models, f"no model constructions parsed out of {path}; the derivation is broken"
 
     always_created = set.intersection(*per_path) - _NOT_REQUIRED_OF_A_FIXTURE
-    assert "AdapterConfig" in always_created, (
-        "AdapterConfig is the row whose absence produced salesagent-8mynh's two account rows; "
+    assert "AdServerConnection" in always_created, (
+        "AdServerConnection is the row whose absence produced salesagent-8mynh's two account rows; "
         "if the derivation no longer finds it across every production path, this guard has "
         "stopped covering the case it was written for"
     )

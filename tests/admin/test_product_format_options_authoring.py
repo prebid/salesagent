@@ -31,6 +31,7 @@ import json
 import pytest
 from sqlalchemy import select
 
+from src.adapters.mock_ad_server import MockAdServer
 from src.core.database.models import InventoryProfile, Product
 from src.core.format_satisfaction import FormatOptionsOutsideCommonIntersection
 from src.core.product_conversion import convert_product_model_to_schema
@@ -71,7 +72,7 @@ def seller(factory_session):
     ``tenant`` SubFactory, so a test that names only the id gets a second tenant built
     underneath it and the product attached to that one instead.
     """
-    tenant = TenantFactory(ad_server="mock")
+    tenant = TenantFactory()
     selection = seed_property_tag_selection(tenant)
     factory_session.commit()
     return tenant, selection
@@ -103,9 +104,9 @@ def _stored(session, tenant_id: str, product_id: str) -> Product | None:
 TEMPLATE_SELECTING_ADAPTERS = ["mock", "google_ad_manager"]
 
 
-@pytest.mark.parametrize("ad_server", TEMPLATE_SELECTING_ADAPTERS)
-def test_the_create_form_carries_the_canonical_editor(factory_session, ad_server):
-    tenant = TenantFactory(ad_server=ad_server)
+@pytest.mark.parametrize("adapter_type", TEMPLATE_SELECTING_ADAPTERS)
+def test_the_create_form_carries_the_canonical_editor(factory_session, adapter_type):
+    tenant = TenantFactory(connection__adapter_type=adapter_type)
     factory_session.commit()
     app = admin_test_app()
     with app.test_client() as client:
@@ -116,10 +117,10 @@ def test_the_create_form_carries_the_canonical_editor(factory_session, ad_server
     assert b'name="format_options"' in response.data
 
 
-@pytest.mark.parametrize("ad_server", TEMPLATE_SELECTING_ADAPTERS)
-def test_the_edit_form_shows_the_declaration_the_product_carries(factory_session, ad_server):
+@pytest.mark.parametrize("adapter_type", TEMPLATE_SELECTING_ADAPTERS)
+def test_the_edit_form_shows_the_declaration_the_product_carries(factory_session, adapter_type):
     """Pre-filled from the row: an editor that opens empty silently clears the arm."""
-    tenant = TenantFactory(ad_server=ad_server)
+    tenant = TenantFactory(connection__adapter_type=adapter_type)
     ProductFactory(tenant=tenant, product_id="canonical_product", format_ids=None, format_options=[IMAGE_DECLARATION])
     factory_session.commit()
     app = admin_test_app()
@@ -159,7 +160,7 @@ def test_the_operator_form_authors_a_canonical_only_product(operator, seller, fa
     # SERVABLE: the production conversion whose raise takes the whole tenant's discovery
     # down accepts this row, and carries the kind that was authored.
     served = convert_product_model_to_schema(
-        row, adapter_type="mock", publisher_properties=row.stored_publisher_properties
+        row, adapter_class=MockAdServer, publisher_properties=row.stored_publisher_properties
     )
     assert [declaration.format_kind for declaration in served.format_options] == ["image"]
 
@@ -200,7 +201,7 @@ def test_a_product_linked_to_a_canonical_profile_authors_no_declarations_of_its_
     assert row.format_options is None
     assert row.format_ids is None
     served = convert_product_model_to_schema(
-        row, adapter_type="mock", publisher_properties=row.stored_publisher_properties
+        row, adapter_class=MockAdServer, publisher_properties=row.stored_publisher_properties
     )
     assert [declaration.format_kind for declaration in served.format_options] == ["image"]
 
@@ -291,7 +292,7 @@ def test_the_edit_form_authors_the_canonical_arm_on_a_legacy_product(operator, s
     # Served through the production conversion: the legacy arm a 3.x buyer receives is the
     # declaration's asserted ref, as the pinned FormatReferenceStructuredObject.
     served = convert_product_model_to_schema(
-        row, adapter_type="mock", publisher_properties=row.stored_publisher_properties
+        row, adapter_class=MockAdServer, publisher_properties=row.stored_publisher_properties
     )
     assert [declaration.format_kind for declaration in served.format_options] == ["image"]
     assert [reference.id for reference in served.format_ids] == ["display_300x250_image"]

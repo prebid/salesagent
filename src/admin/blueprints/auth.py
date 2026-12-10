@@ -697,10 +697,10 @@ def logout():
 
 
 # GAM OAuth Flow endpoints
-@auth_bp.route("/auth/gam/authorize/<tenant_id>")
+@auth_bp.route("/auth/gam/authorize/<tenant_id>/<connection_id>")
 @require_tenant_access(role=UserRole.ADMIN)
-def gam_authorize(tenant_id):
-    """Initiate GAM OAuth flow for tenant.
+def gam_authorize(tenant_id, connection_id):
+    """Initiate the GAM OAuth flow for one of the tenant's connections.
 
     ``require_tenant_access`` is what makes the callback safe: the tenant it binds
     the refresh token to is the one this authenticated member started the flow for,
@@ -735,12 +735,16 @@ def gam_authorize(tenant_id):
     # single value carries the operator's domain on both the proxied and the direct
     # path, and the callback's two-branch redirect collapses to one.
     #
-    # ``gam_oauth_state`` is an unguessable value the callback compares against
-    # before it trusts anything else (#2205).
+    # One session entry for the whole flow: ``state`` is an unguessable value the callback
+    # compares against before it trusts anything else (#2205), and the tenant and connection
+    # the refresh token is stored on travel with it, never through the request.
     state = secrets.token_urlsafe(32)
-    session["gam_oauth_state"] = state
-    session["gam_oauth_tenant_id"] = tenant_id
-    session["gam_oauth_originating_host"] = request.headers.get("Host", "")
+    session["gam_oauth_flow"] = {
+        "state": state,
+        "tenant_id": tenant_id,
+        "connection_id": connection_id,
+        "originating_host": request.headers.get("Host", ""),
+    }
 
     # Determine callback URI
     if get_settings().runtime.is_production:
@@ -787,9 +791,7 @@ def gam_callback():
 
     # The flow's context lives only in the session that started it. Popped
     # first so a nonce is consumed whatever the outcome of this callback.
-    tenant_id = session.pop("gam_oauth_tenant_id", None)
-    issued_state = session.pop("gam_oauth_state", None)
-    originating_host = session.pop("gam_oauth_originating_host", None)
+    flow = session.pop("gam_oauth_flow", None)
 
     if error:
         error_description = request.args.get("error_description", "No description provided")
@@ -802,12 +804,13 @@ def gam_callback():
         return redirect(url_for("auth.login"))
 
     # ``state`` is compared with the value this session was issued; it is never
-    # a source for the tenant. No session, no issued state, or a mismatch all
-    # mean this callback did not come from a flow the caller started (#2205).
-    if not tenant_id or not issued_state or not state or not secrets.compare_digest(issued_state, state):
+    # a source for the tenant. No flow in the session, or a mismatch, means this
+    # callback did not come from a flow the caller started (#2205).
+    if flow is None or not state or not secrets.compare_digest(flow["state"], state):
         logger.warning("GAM OAuth callback rejected: state does not match a flow started in this session")
         flash("Invalid OAuth state - no tenant context", "error")
         return redirect(url_for("auth.login"))
+    tenant_id, connection_id, originating_host = flow["tenant_id"], flow["connection_id"], flow["originating_host"]
     set_error_page_back_url(url_for("tenants.tenant_settings", tenant_id=tenant_id))
 
     # Get GAM OAuth configuration
@@ -862,26 +865,19 @@ def gam_callback():
         flash("No refresh token received. Please try again or contact support.", "error")
         return redirect(url_for("tenants.tenant_settings", tenant_id=tenant_id))
 
-    # Store refresh token in tenant's adapter config
+    # Store the refresh token on the connection the flow started for, which becomes a GAM
+    # connection: the connection is the only store of the adapter type (RFC #2529 §3).
     with get_db_session() as db_session:
-        from src.core.database.models import AdapterConfig
+        from src.core.database.repositories.ad_server_connection import ConnectionRepository
 
         tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
         if not tenant:
             flash("Tenant not found", "error")
             return redirect(url_for("auth.login"))
 
-        # Get or create adapter config
-        adapter_config = db_session.scalars(select(AdapterConfig).filter_by(tenant_id=tenant_id)).first()
-        if not adapter_config:
-            adapter_config = AdapterConfig(tenant_id=tenant_id, adapter_type="google_ad_manager")
-            db_session.add(adapter_config)
-
-        # Store the refresh token
-        adapter_config.gam_refresh_token = refresh_token
-
-        # Also update tenant's ad_server field
-        tenant.ad_server = "google_ad_manager"
+        connection = ConnectionRepository(db_session, tenant_id).get(connection_id)
+        connection.adapter_type = "google_ad_manager"
+        connection.gam_refresh_token = refresh_token
 
         db_session.commit()
 

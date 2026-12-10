@@ -12,7 +12,9 @@ from scripts.setup.seed_products import whole_publisher_selections
 from src.core.database.database_session import get_db_session
 from src.core.database.models import MediaBuy, Principal, PushNotificationConfig, Tenant
 from src.services.delivery_simulator import delivery_simulator
+from tests.factories.core import tenant_connection
 from tests.factories.principal import plaintext_token_for
+from tests.utils.database_helpers import add_connection
 
 pytestmark = [pytest.mark.integration]
 
@@ -30,9 +32,9 @@ class TestDeliverySimulatorRestart:
                 name="Test Tenant for Restart",
                 subdomain="test-restart",
                 virtual_host="test-tenant-restart.adcp.test",
-                ad_server="mock",  # Required for delivery simulator
             )
             session.add(tenant)
+            add_connection(session, tenant.tenant_id)
             session.commit()
             yield tenant.tenant_id
 
@@ -67,6 +69,7 @@ class TestDeliverySimulatorRestart:
         with get_db_session() as session:
             product = Product(
                 tenant_id=test_tenant,
+                connection_id=tenant_connection(test_tenant, session).connection_id,
                 product_id=product_id,
                 name="Test Product",
                 description="Test product for delivery simulator",

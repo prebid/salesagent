@@ -68,28 +68,34 @@ def reporting(tenant_id):
         if not tenant_obj:
             return "Tenant not found", 404
 
+        from src.core.helpers.adapter_helpers import tenant_connection
+
+        # The connection the report reads, or None while the tenant has chosen no ad server.
+        connection = tenant_connection(tenant_id, session=db_session)
+        adapter_type = connection.adapter_type if connection else None
+
         # Convert to dict for template compatibility
         tenant = {
             "tenant_id": tenant_obj.tenant_id,
             "name": tenant_obj.name,
-            "ad_server": tenant_obj.ad_server,
+            "ad_server": adapter_type,
             "subdomain": tenant_obj.subdomain,
             "is_active": tenant_obj.is_active,
         }
 
-        # Check if tenant is using Google Ad Manager
-        if tenant_obj.ad_server != "google_ad_manager":
+        # Check if the connection is Google Ad Manager
+        if connection is None or adapter_type != "google_ad_manager":
             return (
                 render_template(
                     "error.html",
                     error_title="GAM Reporting Not Available",
-                    error_message=f"This tenant is currently using {tenant_obj.ad_server or 'no ad server'}. GAM Reporting is only available for tenants using Google Ad Manager.",
+                    error_message=f"This tenant is currently using {adapter_type or 'no ad server'}. GAM Reporting is only available for tenants using Google Ad Manager.",
                     back_url=f"{request.script_root}/tenant/{tenant_id}",
                 ),
                 400,
             )
 
-        return render_template("gam_reporting.html", tenant=tenant)
+        return render_template("gam_reporting.html", tenant=tenant, connection=connection)
 
 
 @operations_bp.route("/media-buy/<media_buy_id>", methods=["GET"])
@@ -223,12 +229,16 @@ def media_buy_detail(tenant_id, media_buy_id):
             with best_effort(f"Could not fetch delivery metrics for media buy {media_buy_id}"):
                 from datetime import UTC, datetime, timedelta
 
+                from src.core.database.repositories.ad_server_connection import ConnectionRepository
                 from src.core.helpers.adapter_helpers import get_adapter
                 from src.core.schemas import ReportingPeriod
 
                 if owner:
-                    # The operator view acts as the buy's owner, resolved above.
-                    adapter = get_adapter(owner)
+                    # The operator view acts as the buy's owner, resolved above, through the
+                    # adapter of the buy's products' connection, read on this view's session.
+                    adapter = get_adapter(
+                        owner, repo.products_of([media_buy_id]), connections=ConnectionRepository(db_session, tenant_id)
+                    )
 
                     # Calculate date range (last 7 days or campaign duration) - always use UTC
                     end_date = datetime.now(UTC)

@@ -47,15 +47,21 @@ def _endpoint_mentions(html: str, origin: str) -> str:
 
 def test_the_page_and_the_card_publish_the_stored_origin(integration_db):
     from src.app import app
-    from tests.factories import AdapterConfigFactory, PrincipalFactory, TenantFactory
+    from tests.factories import PrincipalFactory, TenantFactory
     from tests.harness import ProductEnv
 
     with ProductEnv(tenant_id="origin-t", principal_id="origin-p") as env:
-        tenant = TenantFactory(tenant_id="origin-t", subdomain="origint", virtual_host=ORIGIN)
-        PrincipalFactory(tenant=tenant, principal_id="origin-p")
         # The landing page shows endpoints only for a tenant whose ad server is configured;
-        # without this it renders the pending-configuration page instead.
-        AdapterConfigFactory(tenant=tenant, adapter_type="kevel", kevel_api_key="test-key", kevel_network_id="42")
+        # without the kevel connection it renders the pending-configuration page instead.
+        tenant = TenantFactory(
+            tenant_id="origin-t",
+            subdomain="origint",
+            virtual_host=ORIGIN,
+            connection__adapter_type="kevel",
+            connection__kevel_api_key="test-key",
+            connection__kevel_network_id="42",
+        )
+        PrincipalFactory(tenant=tenant, principal_id="origin-p")
         env._commit_factory_data()
 
         client = TestClient(app)

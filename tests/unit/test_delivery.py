@@ -177,8 +177,9 @@ def _standard_patches(
     mock_delivery_repo.get_max_sequence_number.return_value = 0
 
     return {
+        # get_adapters builds each buy's adapter through this one constructor.
         "adapter": patch(
-            f"{_PATCH_PREFIX}.get_adapter",
+            "src.core.helpers.adapter_helpers.get_adapter",
             return_value=adapter,
         ),
         "target_buys": patch(

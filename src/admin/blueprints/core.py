@@ -24,8 +24,10 @@ from src.core.database.database_session import check_database_health, get_db_ses
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant
 from src.core.database.repositories import TenantLookupRepository
+from src.core.database.repositories.ad_server_connection import has_live_connection
+from src.core.helpers.adapter_helpers import seller_connections
 from src.core.http_utils import requested_host
-from src.services.tenant_provisioning import TenantSetup, build_tenant
+from src.services.tenant_provisioning import TenantSetup, build_connection, build_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +90,6 @@ def render_super_admin_index():
     from datetime import timedelta
 
     from sqlalchemy import func
-    from sqlalchemy.orm import joinedload
 
     from src.core.database.models import MediaBuy
     from src.core.database.repositories.tenant_counts import count_by_tenant
@@ -109,10 +110,11 @@ def render_super_admin_index():
         def apply_tenant_filters(query, config_filter, activity_filter):
             """Apply configuration and activity filters to tenant query."""
             # Configuration filter
+            # Configured means a connection to a real ad server; a tenant starts on the mock.
             if config_filter == "configured":
-                query = query.where(Tenant.ad_server.isnot(None), Tenant.ad_server != "")
+                query = query.where(has_live_connection())
             elif config_filter == "not-configured":
-                query = query.where((Tenant.ad_server.is_(None)) | (Tenant.ad_server == ""))
+                query = query.where(~has_live_connection())
 
             # Activity filter (use EXISTS for better performance than subquery)
             if activity_filter == "has-activity":
@@ -136,8 +138,7 @@ def render_super_admin_index():
         total_pages = (total_tenants + per_page - 1) // per_page if total_tenants > 0 else 1
         offset = (page - 1) * per_page
 
-        # Eager load adapter_config to avoid N+1 queries
-        stmt = select(Tenant).options(joinedload(Tenant.adapter_config)).filter_by(is_active=True).order_by(Tenant.name)
+        stmt = select(Tenant).filter_by(is_active=True).order_by(Tenant.name)
 
         # Apply same filters to main query
         stmt = apply_tenant_filters(stmt, config_filter, activity_filter)
@@ -177,7 +178,9 @@ def render_super_admin_index():
                     "virtual_host": tenant.virtual_host,
                     "is_active": tenant.is_active,
                     "created_at": tenant.created_at,
-                    "ad_server": tenant.ad_server,
+                    "ad_server": ", ".join(
+                        sorted({c.adapter_type for c in seller_connections(tenant.tenant_id, session=db_session)})
+                    ),
                     "is_configured": is_configured,
                     "recent_buys_count": recent_buys_count,
                     "total_buys_count": total_buys_count,
@@ -405,7 +408,9 @@ def create_tenant():
     tenant_name = request.form.get("name", "").strip()
     subdomain = request.form.get("subdomain", "").strip()
     virtual_host = request.form.get("virtual_host", "").strip()
-    ad_server = request.form.get("ad_server", "").strip() or None  # Default to None, not mock
+    # The ad server the operator chose, if any. A tenant created without one has no connection
+    # until Settings creates it; nothing defaults to the mock.
+    ad_server = request.form.get("ad_server", "").strip() or None
 
     if refusal := _missing_required_tenant_field(tenant_name, virtual_host):
         flash(refusal, "error")
@@ -445,12 +450,6 @@ def create_tenant():
         )
         new_tenant = build_tenant(tenant_setup, now=datetime.now(UTC))
 
-        # Set default configuration based on ad server
-        if ad_server == "google_ad_manager":
-            # GAM requires additional configuration
-            new_tenant.gam_network_code = request.form.get("gam_network_code", "")
-            new_tenant.gam_refresh_token = request.form.get("gam_refresh_token", "")
-
         # Set feature flags
         new_tenant.max_daily_budget = float(request.form.get("max_daily_budget", "10000"))
 
@@ -462,6 +461,9 @@ def create_tenant():
         )
         if conflict is not None:
             return conflict
+        # The tenant's ad-server connection, when the operator chose an ad server.
+        if ad_server is not None:
+            db_session.add(build_connection(tenant_setup, now=datetime.now(UTC)))
         db_session.commit()
 
         # Note: No default principal created - principals must be added manually

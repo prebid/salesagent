@@ -1,6 +1,6 @@
 """Tenant config repository -- tenant-scoped access to configuration models.
 
-Provides access to the Tenant row and AdapterConfig for _impl functions
+Provides access to the Tenant row for _impl functions
 that need tenant-level configuration data without calling get_db_session(),
 plus the one write path admin settings handlers need (``update_tenant``) and
 the atomic authorized-list mutators shared by the admin surfaces, and the tenant's
@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql import func
 
 from src.core.database.jsonb_append import jsonb_list
-from src.core.database.models import AdapterConfig, Tenant, User, UserRole
+from src.core.database.models import Tenant, User, UserRole
 from src.core.database.repositories.base import Repository
 from src.core.domain_config import get_super_admin_domain
 from src.core.http_utils import authorized_domain
@@ -190,16 +190,6 @@ class TenantConfigRepository(Repository):
         if rowcount:
             return "removed"
         return "absent" if self.get_tenant() else "missing_tenant"
-
-    def get_adapter_config(self) -> AdapterConfig | None:
-        """Get the adapter configuration for the tenant, or None if not configured.
-
-        Delegates to AdapterConfigRepository — the canonical AdapterConfig
-        lookup (same absence-is-normal semantics as ``find_by_tenant``).
-        """
-        from src.core.database.repositories.adapter_config import AdapterConfigRepository
-
-        return AdapterConfigRepository(self._session, self._tenant_id).find_by_tenant()
 
     # ------------------------------------------------------------------
     # Tenant users

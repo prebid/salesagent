@@ -11,10 +11,11 @@ from src.admin.utils import execute_limited, get_tenant_config_from_db, require_
 from src.admin.utils.audit_decorator import log_admin_action
 from src.core.database.database_session import get_db_session
 from src.core.database.models import GAMInventory, GAMOrder, MediaBuy, Tenant
-from src.core.database.repositories.adapter_config import AdapterConfigRepository
+from src.core.database.repositories.ad_server_connection import ConnectionRepository
 from src.core.database.repositories.gam_order import GAMOrderRepository
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
+from src.core.helpers.adapter_helpers import tenant_connection
 from src.services.background_sync_service import start_inventory_sync_background
 
 logger = logging.getLogger(__name__)
@@ -33,21 +34,18 @@ def targeting_browser(tenant_id):
         if not tenant_obj:
             return "Tenant not found", 404
 
-        # Get adapter config for AXE keys
-        adapter_config_dict = {}
-        if tenant_obj.adapter_config:
-            adapter_config_dict = {
-                "axe_include_key": tenant_obj.adapter_config.axe_include_key or "",
-                "axe_exclude_key": tenant_obj.adapter_config.axe_exclude_key or "",
-                "axe_macro_key": tenant_obj.adapter_config.axe_macro_key or "",
-            }
-
-    # Pass tenant data including ad_server (needed for AXE key save)
-    tenant = {
-        "tenant_id": tenant_obj.tenant_id,
-        "name": tenant_obj.name,
-        "ad_server": tenant_obj.ad_server or "",
-    }
+        # The connection whose AXE keys the page edits and whose GAM network it reads, or None
+        # while the tenant has chosen no ad server.
+        connection = tenant_connection(tenant_id, session=db_session)
+        adapter_config_dict = {
+            "axe_include_key": (connection.axe_include_key if connection else None) or "",
+            "axe_exclude_key": (connection.axe_exclude_key if connection else None) or "",
+            "axe_macro_key": (connection.axe_macro_key if connection else None) or "",
+        }
+        tenant = {
+            "tenant_id": tenant_obj.tenant_id,
+            "name": tenant_obj.name,
+        }
 
     return render_template(
         "targeting_browser.html",
@@ -55,6 +53,7 @@ def targeting_browser(tenant_id):
         tenant_id=tenant_id,
         tenant_name=tenant_obj.name,
         adapter_config=adapter_config_dict,
+        connection=connection,
     )
 
 
@@ -161,9 +160,9 @@ def get_targeting_data(tenant_id):
         )
 
 
-@inventory_bp.route("/api/tenant/<tenant_id>/targeting/values/<key_id>", methods=["GET"])
+@inventory_bp.route("/api/tenant/<tenant_id>/connections/<connection_id>/targeting/values/<key_id>", methods=["GET"])
 @require_tenant_access()
-def get_targeting_values(tenant_id, key_id):
+def get_targeting_values(tenant_id, connection_id, key_id):
     """Get custom targeting values for a specific key by querying GAM in real-time.
 
     Since inventory sync doesn't fetch values by default (for performance),
@@ -197,7 +196,7 @@ def get_targeting_values(tenant_id, key_id):
 
         # Query GAM in real-time for values
         logger.info(f"Fetching targeting values for tenant={tenant_id}, key_id={key_id}")
-        adapter_config = AdapterConfigRepository(db_session, tenant_id).require_gam_config()
+        adapter_config = ConnectionRepository(db_session, tenant_id).require_gam(connection_id)
 
         from src.adapters.gam.client import GAMClientManager
         from src.adapters.gam_inventory_discovery import GAMInventoryDiscovery
@@ -242,7 +241,8 @@ def inventory_browser(tenant_id):
 
         # Check adapter type - GAM inventory features (ad units, placements) only for GAM
         # But Publishers & Properties tab is available for all adapters
-        adapter_type = tenant.ad_server or "mock"
+        connection = tenant_connection(tenant_id, session=db_session)
+        adapter_type = connection.adapter_type if connection else None
         is_gam = adapter_type == "google_ad_manager"
 
         # Note: We allow non-GAM tenants to access this page for the Publishers & Properties tab
@@ -260,6 +260,7 @@ def inventory_browser(tenant_id):
         inventory_type=inventory_type,
         is_gam=is_gam,
         adapter_type=adapter_type,
+        connection=connection,
     )
 
 
@@ -284,6 +285,10 @@ def orders_browser(tenant_id):
         stmt = select(func.sum(MediaBuy.budget)).filter_by(tenant_id=tenant_id)
         total_revenue = db_session.scalar(stmt) or 0
 
+        # The connection the Sync Orders button syncs, or None while the tenant has chosen no
+        # ad server.
+        connection = tenant_connection(tenant_id, session=db_session)
+
         return render_template(
             "orders_browser.html",
             tenant=tenant,
@@ -294,14 +299,15 @@ def orders_browser(tenant_id):
             total_revenue=total_revenue,
             api_key=None,  # Not used for orders browser (session auth only)
             script_name=request.script_root or "",
+            connection=connection,
         )
 
 
-@inventory_bp.route("/api/tenant/<tenant_id>/sync/orders", methods=["POST"])
+@inventory_bp.route("/api/tenant/<tenant_id>/connections/<connection_id>/sync/orders", methods=["POST"])
 @log_admin_action("sync_orders")
 @require_tenant_access()
-def sync_orders(tenant_id):
-    """Sync the tenant's GAM orders and line items, as the orders browser's Sync Orders button does.
+def sync_orders(tenant_id, connection_id):
+    """Sync a GAM connection's orders and line items, as the orders browser's Sync Orders button does.
 
     A failure marks the sync job failed and raises SyncFailed, which the admin error handler
     answers with the text the job stores.
@@ -311,9 +317,9 @@ def sync_orders(tenant_id):
     with get_db_session() as db_session:
         tenants = TenantConfigRepository(db_session, tenant_id)
         tenants.require(tenants.get_tenant)
-        adapter_config = AdapterConfigRepository(db_session, tenant_id).require_gam_config()
+        connection = ConnectionRepository(db_session, tenant_id).require_gam(connection_id)
         answer = GAMOrdersService(db_session).sync_tenant_orders_as_job(
-            adapter_config, triggered_by="admin_ui", triggered_by_id="system"
+            connection, triggered_by="admin_ui", triggered_by_id="system"
         )
         return jsonify(answer)
 
@@ -446,42 +452,6 @@ def analyze_ad_server_inventory(tenant_id):
     if not config:
         return jsonify({"error": "Tenant not found"}), 404
 
-    # Find enabled adapter from database
-    with get_db_session() as db_session:
-        tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
-
-        adapter_type = None
-        adapter_config = {}
-
-        # Check database for adapter configuration
-        if tenant and tenant.ad_server:
-            adapter_type = tenant.ad_server
-        elif tenant and tenant.adapter_config and tenant.adapter_config.adapter_type:
-            adapter_type = tenant.adapter_config.adapter_type
-
-    if not adapter_type:
-        # Return mock data if no adapter configured
-        return jsonify(
-            {
-                "audiences": [
-                    {
-                        "id": "tech_enthusiasts",
-                        "name": "Tech Enthusiasts",
-                        "size": 1200000,
-                    },
-                    {"id": "sports_fans", "name": "Sports Fans", "size": 800000},
-                ],
-                "formats": [],
-                "placements": [
-                    {
-                        "id": "homepage_hero",
-                        "name": "Homepage Hero",
-                        "sizes": ["970x250", "728x90"],
-                    }
-                ],
-            }
-        )
-
     # Get a principal for API calls
     with get_db_session() as db_session:
         principal_obj = next(iter(PrincipalRepository(db_session, tenant_id).list_all()), None)
@@ -506,8 +476,6 @@ def analyze_ad_server_inventory(tenant_id):
 
     # TODO: Get adapter instance and call actual discovery methods
     # For now, return mock analysis data
-    # from src.adapters import get_adapter
-    # adapter = get_adapter(adapter_type, config, principal)
 
     # Mock analysis (real adapters would implement actual discovery)
     analysis = {
@@ -528,10 +496,10 @@ def analyze_ad_server_inventory(tenant_id):
     return jsonify(analysis)
 
 
-@inventory_bp.route("/api/tenant/<tenant_id>/inventory/sync", methods=["POST"])
+@inventory_bp.route("/api/tenant/<tenant_id>/connections/<connection_id>/inventory/sync", methods=["POST"])
 @log_admin_action("sync_inventory")
 @require_tenant_access()
-def sync_inventory(tenant_id):
+def sync_inventory(tenant_id, connection_id):
     """Start inventory sync in background (non-blocking).
 
     Returns immediately with sync_id for tracking progress.
@@ -558,7 +526,8 @@ def sync_inventory(tenant_id):
             return jsonify({"error": "Tenant not found"}), 404
 
         # Check adapter type - inventory sync is only for GAM
-        adapter_type = tenant.ad_server or "mock"
+        connection = ConnectionRepository(db_session, tenant_id).get(connection_id)
+        adapter_type = connection.adapter_type
         if adapter_type != "google_ad_manager":
             return (
                 jsonify(
@@ -569,7 +538,7 @@ def sync_inventory(tenant_id):
                 400,
             )
 
-        AdapterConfigRepository(db_session, tenant_id).require_gam_config()
+        ConnectionRepository(db_session, tenant_id).require_gam(connection_id)
 
     # Parse request body
     data = json_object_body()
@@ -582,6 +551,7 @@ def sync_inventory(tenant_id):
     # admin error handler answers with its MESSAGE and sync_id.
     sync_id = start_inventory_sync_background(
         tenant_id=tenant_id,
+        connection_id=connection_id,
         sync_mode=sync_mode,
         sync_types=sync_types,
         custom_targeting_limit=custom_targeting_limit,

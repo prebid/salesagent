@@ -18,7 +18,7 @@ from tests.factories.account import (
     BusinessEntityFactory,
 )
 from tests.factories.core import (
-    AdapterConfigFactory,
+    AdServerConnectionFactory,
     AdvertisingPolicyFactory,
     CreativeAgentFactory,
     CurrencyLimitFactory,
@@ -81,7 +81,7 @@ ALL_FACTORIES = [
     TenantFactory,
     AccountFactory,
     AgentAccountAccessFactory,
-    AdapterConfigFactory,
+    AdServerConnectionFactory,
     CurrencyLimitFactory,
     GAMInventoryFactory,
     GAMLineItemFactory,
@@ -116,7 +116,7 @@ __all__ = [
     "ALL_FACTORIES",
     "OMIT",
     "AccountFactory",
-    "AdapterConfigFactory",
+    "AdServerConnectionFactory",
     "AdvertisingPolicyFactory",
     "AgentAccountAccessFactory",
     "BusinessEntityFactory",

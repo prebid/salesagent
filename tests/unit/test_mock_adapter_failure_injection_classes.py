@@ -47,7 +47,7 @@ def _adapter_with_behavior(monkeypatch: pytest.MonkeyPatch, behavior: dict) -> M
     """A MockAdServer whose configured test_behavior is *behavior*.
 
     Seeds only the config the adapter factory would pass: the mapping under test is
-    pure, and building the adapter from an AdapterConfig row would grade the factory
+    pure, and building the adapter from an AdServerConnection row would grade the factory
     rather than the classification.
     """
     adapter = MockAdServer.__new__(MockAdServer)

@@ -31,8 +31,8 @@ def effective_channel_names(declared: Iterable[Any] | None, *, adapter_defaults:
             members (the Pydantic model's type) and plain strings (the ORM
             column's), because the two readers hold the product in different
             forms and normalizing here is what lets them share the rule.
-        adapter_defaults: Channel names the tenant's adapter reports, from
-            ``get_adapter_default_channels``.
+        adapter_defaults: Channel names the adapter of the product's connection reports
+            (its class's ``default_channels``).
 
     Returns:
         Lowercase names. EMPTY means "no basis to answer" -- the product declares

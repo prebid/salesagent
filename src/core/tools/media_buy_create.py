@@ -122,11 +122,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from src.adapters.base import AdapterCreateRequest, AdapterCreateResult
 from src.core.audit_logger import get_audit_logger
 from src.core.context_manager import get_context_manager
-from src.core.database.models import AdapterConfig, CurrencyLimit, MediaBuy, PersistedMediaBuyStatus, Tenant
 from src.core.database.models import Creative as DBCreative
+from src.core.database.models import CurrencyLimit, MediaBuy, PersistedMediaBuyStatus, Tenant
 from src.core.database.models import Product as ModelProduct
 from src.core.helpers import log_tool_activity
-from src.core.helpers.adapter_helpers import get_adapter
+from src.core.helpers.adapter_helpers import Adapter, connection_of, get_adapter
 from src.core.helpers.creative_helpers import (
     process_and_upload_package_creatives,
 )
@@ -624,6 +624,7 @@ def _execute_adapter_media_buy_creation(
     end_time: datetime,
     package_pricing_info: dict[str, dict[str, Any]],
     identity: ResolvedIdentity,
+    adapter: Adapter,
     carriers: Mapping[CarrierKey, CreativeToTraffic],
     named_packages: Sequence[MediaPackage],
     on_refused_before_booking: Callable[[], None] | None = None,
@@ -643,6 +644,7 @@ def _execute_adapter_media_buy_creation(
         end_time: Resolved campaign end datetime
         package_pricing_info: Pricing model info per package
         identity: The caller the adapter acts for (from a request or from stored ids)
+        adapter: The adapter of the connection the buy's products sit on (``get_adapter``)
         carriers: Each creative as the pre-adapter gate read it for each package naming it.
             The adapter's pre-booking check is handed them per package, and refuses a
             creative it cannot traffic on its package; its booking is handed the same value.
@@ -660,7 +662,6 @@ def _execute_adapter_media_buy_creation(
         Exception: If adapter creation fails (with detailed logging)
     """
     principal = identity.principal
-    adapter = get_adapter(identity)
 
     # Both order-writing paths, the direct create and the manual approval, come through here,
     # so this is the one place an adapter checks a buy before its ad server is written: the
@@ -1330,9 +1331,14 @@ def execute_approved_media_buy(
         # (GH #1644). Only the two ids cross the boundary, which is why the capture above
         # is separate from this line.
         identity = identity_of(tenant_id, buy_principal_id, buy_account_id)
-        # Resolved before the unit below opens: get_adapter reads the adapter config in a session
-        # of its own, which would close the unit's session and lose the enrichment written there.
-        adapter = get_adapter(identity)
+        # Built in a unit of its own, closed before the unit below opens: the buy's products
+        # and their connection are read on one session, and nothing opens a second.
+        with MediaBuyUoW(tenant_id) as adapter_uow:
+            assert adapter_uow.media_buys is not None
+            assert adapter_uow.connections is not None
+            adapter = get_adapter(
+                identity, adapter_uow.media_buys.products_of([media_buy_id]), connections=adapter_uow.connections
+            )
         # Before the adapter runs, as the gate above: a bundle refused here leaves the buy
         # pending_approval, because nothing was booked.
         carriers = run_async_in_sync_context(_with_html5_bundles(adapter, carriers, gate_packages))
@@ -1363,6 +1369,7 @@ def execute_approved_media_buy(
                 end_time,
                 package_pricing_info,
                 identity,
+                adapter,
                 carriers,
                 gate_packages,
                 on_refused_before_booking=_nothing_booked,
@@ -1495,7 +1502,6 @@ def execute_approved_media_buy(
         # 2. Creatives may have been uploaded after the initial approval attempt
         logger.info(log_safe(f"[APPROVAL] Attempting to approve order {order_id} in GAM"))
         try:
-            adapter = get_adapter(identity)
             if hasattr(adapter, "orders_manager") and adapter.orders_manager:
                 approval_success = adapter.orders_manager.approve_order(order_id)
                 if approval_success:
@@ -1645,16 +1651,16 @@ def push_creative_to_existing_buy(
                 return CreativePushFailure(f"Media buy {media_buy_id} not found")
             buy_principal_id = buy.principal_id
 
-        # Nothing is open here. This is the whole point of the split. get_adapter reads the
-        # adapter config in a session of its own, so it is resolved here too.
+        # Nothing is open here. This is the whole point of the split.
         identity = identity_of(tenant_id, buy_principal_id)
-        adapter = get_adapter(identity)
 
         with AdminCreativeUoW(tenant_id) as uow:
             assert uow.creatives is not None
             assert uow.assignments is not None
             assert uow.media_buys is not None
             assert uow.tenant_config is not None
+            assert uow.connections is not None
+            adapter = get_adapter(identity, uow.media_buys.products_of([media_buy_id]), connections=uow.connections)
 
             tenant_obj = uow.tenant_config.get_tenant()
             if not tenant_obj:
@@ -1796,7 +1802,9 @@ def _upload_to_live_order(
         return CreativePushFailure(f"Adapter did not report status for creative {creative_id}")
 
 
-def hold_creative_at_ad_server(*, tenant_id: str, principal_id: str, ad_server_creative_id: str) -> None:
+def hold_creative_at_ad_server(
+    *, tenant_id: str, principal_id: str, creative_id: str, ad_server_creative_id: str
+) -> None:
     """Stop the ad server serving a creative whose changed content awaits the seller's review.
 
     docs/creative/task-reference/sync_creatives.mdx (v3.2.7), Creative revisions: "The prior
@@ -1805,15 +1813,25 @@ def hold_creative_at_ad_server(*, tenant_id: str, principal_id: str, ad_server_c
     approved". The approval's push (``push_creative_to_existing_buy``) serves it again. Runs
     once the sync has committed and nothing of it is open; a failure is logged, because the
     sync has already been answered.
+
+    The ad server is the one the creative's booked buys sit on: their products' connection.
     """
-    from src.core.helpers.adapter_helpers import get_adapter_class_for_tenant
-    from src.core.tenant_context import TenantContext
+    from src.core.database.repositories.uow import AdminCreativeUoW
 
     try:
-        tenant = TenantContext.load(tenant_id)
-        if tenant is None or not get_adapter_class_for_tenant(tenant).capabilities.supports_creative_trafficking:
+        # Resolved before the unit opens: identity_of opens sessions of its own (#1644).
+        identity = identity_of(tenant_id, principal_id)
+        with AdminCreativeUoW(tenant_id) as uow:
+            assert uow.media_buys is not None
+            assert uow.connections is not None
+            buy_ids = {
+                buy.media_buy_id for buy, _ in uow.media_buys.buy_packages_of_creative(creative_id, principal_id)
+            }
+            if not buy_ids:
+                return
+            adapter = get_adapter(identity, uow.media_buys.products_of(buy_ids), connections=uow.connections)
+        if not adapter.capabilities.supports_creative_trafficking:
             return
-        adapter = get_adapter(identity_of(tenant_id, principal_id))
         if hasattr(adapter, "creatives_manager") and adapter.creatives_manager:
             adapter.creatives_manager.set_creative_serving(ad_server_creative_id, serving=False)
     except Exception as e:
@@ -2609,6 +2627,13 @@ async def _create_media_buy_impl(
                     field=PACKAGES_FIELD,
                 )
 
+            # The adapter of the connection the requested products sit on, built on this unit's
+            # session (``get_adapter``) once every requested product is known to exist. Refused
+            # here when the connection names an adapter the seller cannot build, before anything
+            # is written.
+            assert validation_uow.connections is not None
+            adapter = get_adapter(identity, products, connections=validation_uow.connections)
+
             # The two format arms each product DECLARES, captured as the plain documents
             # the JSON columns hold, for the selector gate below. HERE because this is
             # where ``product_map`` is in scope and the rows are attached; carried out as
@@ -2781,13 +2806,12 @@ async def _create_media_buy_impl(
 
             # Check if currency is supported by GAM network (if GAM is configured)
             # GAM only accepts: primary currency OR enabled secondary currencies
-            adapter_config_stmt = select(AdapterConfig).where(AdapterConfig.tenant_id == tenant.tenant_id)
-            adapter_config = session.scalars(adapter_config_stmt).first()
-            if adapter_config and adapter_config.gam_network_currency:
+            connection = connection_of(tenant.tenant_id, products, validation_uow.connections)
+            if connection.gam_network_currency:
                 # Build list of supported currencies: primary + any secondary
-                supported_currencies = {adapter_config.gam_network_currency}
-                if adapter_config.gam_secondary_currencies:
-                    supported_currencies.update(adapter_config.gam_secondary_currencies)
+                supported_currencies = {connection.gam_network_currency}
+                if connection.gam_secondary_currencies:
+                    supported_currencies.update(connection.gam_secondary_currencies)
 
                 if request_currency not in supported_currencies:
                     # Same seller-capability gap as above, scoped to the GAM network.
@@ -3028,8 +3052,6 @@ async def _create_media_buy_impl(
                 if step:
                     ctx_manager.update_workflow_step(step.step_id, status="failed", error_message=str(e))
                 raise
-
-        adapter = get_adapter(identity)
 
         # Check if manual approval is required
         # Use tenant.human_review_required as the authoritative source, with adapter setting as fallback.
@@ -3730,6 +3752,7 @@ async def _create_media_buy_impl(
                 end_time,
                 package_pricing_info,
                 identity,
+                adapter,
                 carriers,
                 packages,
                 on_refused_before_booking=(

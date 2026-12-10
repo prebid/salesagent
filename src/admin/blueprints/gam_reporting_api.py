@@ -14,10 +14,10 @@ from typing import Literal, cast
 import pytz
 from flask import Blueprint, jsonify, request
 
-from scripts.ops.gam_helper import get_ad_manager_client_for_tenant
+from scripts.ops.gam_helper import get_ad_manager_client_for_connection
 from src.adapters.gam_reporting_service import GAMReportingService
 from src.admin.utils.helpers import require_tenant_access
-from src.core.database.repositories.uow import PrincipalUoW, TenantConfigUoW
+from src.core.database.repositories.uow import PrincipalUoW
 
 logger = logging.getLogger(__name__)
 
@@ -57,12 +57,11 @@ def validate_timezone(tz_str: str) -> bool:
 _DEFAULT_NETWORK_TIMEZONE = "America/New_York"
 
 
-def _tenant_uses_gam(tenant_id: str) -> bool:
-    """Whether the tenant exists and its ad server is Google Ad Manager."""
-    with TenantConfigUoW(tenant_id) as uow:
-        assert uow.tenant_config is not None
-        tenant = uow.tenant_config.get_tenant()
-        return tenant is not None and tenant.is_gam_tenant
+def _connection_uses_gam(tenant_id: str, connection_id: str) -> bool:
+    """Whether the tenant's connection *connection_id* is a Google Ad Manager network."""
+    from src.core.helpers.adapter_helpers import operator_connection
+
+    return operator_connection(tenant_id, connection_id).adapter_type == "google_ad_manager"
 
 
 def _principal_gam_advertiser_id(tenant_id: str, principal_id: str) -> tuple[bool, str | None]:
@@ -75,9 +74,9 @@ def _principal_gam_advertiser_id(tenant_id: str, principal_id: str) -> tuple[boo
         return True, principal.get_adapter_id("gam")
 
 
-@gam_reporting_api.route("/api/tenant/<tenant_id>/gam/reporting", methods=["GET"])
+@gam_reporting_api.route("/api/tenant/<tenant_id>/connections/<connection_id>/gam/reporting", methods=["GET"])
 @require_tenant_access()
-def get_gam_reporting(tenant_id: str):
+def get_gam_reporting(tenant_id: str, connection_id: str):
     """
     Get GAM reporting data
 
@@ -92,7 +91,7 @@ def get_gam_reporting(tenant_id: str):
     if not validate_tenant_id(tenant_id):
         return jsonify({"error": "Invalid tenant ID format"}), 400
 
-    if not _tenant_uses_gam(tenant_id):
+    if not _connection_uses_gam(tenant_id, connection_id):
         return jsonify({"error": "GAM reporting is only available for tenants using Google Ad Manager"}), 400
 
     # Get query parameters
@@ -120,13 +119,13 @@ def get_gam_reporting(tenant_id: str):
 
     # Get the GAM client for this tenant
     logger.info(f"Getting GAM client for tenant {tenant_id}")
-    gam_client = get_ad_manager_client_for_tenant(tenant_id)
+    gam_client = get_ad_manager_client_for_connection(tenant_id, connection_id)
 
     # Get the network timezone (fetching if necessary)
     from scripts.ops.gam_helper import ensure_network_timezone
 
     logger.info(f"Getting network timezone for tenant {tenant_id}")
-    network_timezone = ensure_network_timezone(tenant_id)
+    network_timezone = ensure_network_timezone(tenant_id, connection_id)
 
     # Create reporting service
     logger.info(f"Creating reporting service for tenant {tenant_id}")
@@ -163,9 +162,12 @@ def get_gam_reporting(tenant_id: str):
     return jsonify(response)
 
 
-@gam_reporting_api.route("/api/tenant/<tenant_id>/gam/reporting/advertiser/<advertiser_id>/summary", methods=["GET"])
+@gam_reporting_api.route(
+    "/api/tenant/<tenant_id>/connections/<connection_id>/gam/reporting/advertiser/<advertiser_id>/summary",
+    methods=["GET"],
+)
 @require_tenant_access()
-def get_advertiser_summary(tenant_id: str, advertiser_id: str):
+def get_advertiser_summary(tenant_id: str, connection_id: str, advertiser_id: str):
     """
     Get summary reporting data for a specific advertiser
 
@@ -179,7 +181,7 @@ def get_advertiser_summary(tenant_id: str, advertiser_id: str):
     if not validate_numeric_id(advertiser_id):
         return jsonify({"error": "Invalid advertiser ID format"}), 400
 
-    if not _tenant_uses_gam(tenant_id):
+    if not _connection_uses_gam(tenant_id, connection_id):
         return jsonify({"error": "GAM reporting is only available for tenants using Google Ad Manager"}), 400
 
     # Get query parameters
@@ -192,12 +194,12 @@ def get_advertiser_summary(tenant_id: str, advertiser_id: str):
         return jsonify({"error": "Invalid timezone"}), 400
 
     # Get the GAM client for this tenant
-    gam_client = get_ad_manager_client_for_tenant(tenant_id)
+    gam_client = get_ad_manager_client_for_connection(tenant_id, connection_id)
 
     # Get the network timezone (fetching if necessary)
     from scripts.ops.gam_helper import ensure_network_timezone
 
-    network_timezone = ensure_network_timezone(tenant_id)
+    network_timezone = ensure_network_timezone(tenant_id, connection_id)
 
     # Create reporting service
     reporting_service = GAMReportingService(gam_client, network_timezone)
@@ -212,9 +214,11 @@ def get_advertiser_summary(tenant_id: str, advertiser_id: str):
     return jsonify({"success": True, "data": summary})
 
 
-@gam_reporting_api.route("/api/tenant/<tenant_id>/principals/<principal_id>/gam/reporting", methods=["GET"])
+@gam_reporting_api.route(
+    "/api/tenant/<tenant_id>/connections/<connection_id>/principals/<principal_id>/gam/reporting", methods=["GET"]
+)
 @require_tenant_access()
-def get_principal_reporting(tenant_id: str, principal_id: str):
+def get_principal_reporting(tenant_id: str, connection_id: str, principal_id: str):
     """
     Get GAM reporting data for a specific principal (advertiser)
     This endpoint automatically uses the principal's configured advertiser_id
@@ -259,7 +263,7 @@ def get_principal_reporting(tenant_id: str, principal_id: str):
         return jsonify({"error": "Invalid timezone"}), 400
 
     # Get the GAM client for this tenant
-    gam_client = get_ad_manager_client_for_tenant(tenant_id)
+    gam_client = get_ad_manager_client_for_connection(tenant_id, connection_id)
 
     # The adapter config stores no network timezone, so every network is read in the default.
     # TODO: add gam_network_timezone to adapter_config if timezone configuration is needed.
@@ -300,9 +304,9 @@ def get_principal_reporting(tenant_id: str, principal_id: str):
     return jsonify(response)
 
 
-@gam_reporting_api.route("/api/tenant/<tenant_id>/gam/reporting/countries", methods=["GET"])
+@gam_reporting_api.route("/api/tenant/<tenant_id>/connections/<connection_id>/gam/reporting/countries", methods=["GET"])
 @require_tenant_access()
-def get_country_breakdown(tenant_id: str):
+def get_country_breakdown(tenant_id: str, connection_id: str):
     """
     Get GAM reporting data broken down by country
 
@@ -317,7 +321,7 @@ def get_country_breakdown(tenant_id: str):
     if not validate_tenant_id(tenant_id):
         return jsonify({"error": "Invalid tenant ID format"}), 400
 
-    if not _tenant_uses_gam(tenant_id):
+    if not _connection_uses_gam(tenant_id, connection_id):
         return jsonify({"error": "GAM reporting is only available for tenants using Google Ad Manager"}), 400
 
     # Get query parameters
@@ -344,12 +348,12 @@ def get_country_breakdown(tenant_id: str):
         return jsonify({"error": "Invalid timezone"}), 400
 
     # Get the GAM client for this tenant
-    gam_client = get_ad_manager_client_for_tenant(tenant_id)
+    gam_client = get_ad_manager_client_for_connection(tenant_id, connection_id)
 
     # Get the network timezone
     from scripts.ops.gam_helper import ensure_network_timezone
 
-    network_timezone = ensure_network_timezone(tenant_id)
+    network_timezone = ensure_network_timezone(tenant_id, connection_id)
 
     # Create reporting service
     reporting_service = GAMReportingService(gam_client, network_timezone)
@@ -368,9 +372,9 @@ def get_country_breakdown(tenant_id: str):
     return jsonify({"success": True, "data": country_data})
 
 
-@gam_reporting_api.route("/api/tenant/<tenant_id>/gam/reporting/ad-units", methods=["GET"])
+@gam_reporting_api.route("/api/tenant/<tenant_id>/connections/<connection_id>/gam/reporting/ad-units", methods=["GET"])
 @require_tenant_access()
-def get_ad_unit_breakdown(tenant_id: str):
+def get_ad_unit_breakdown(tenant_id: str, connection_id: str):
     """
     Get GAM reporting data broken down by ad unit
 
@@ -386,7 +390,7 @@ def get_ad_unit_breakdown(tenant_id: str):
     if not validate_tenant_id(tenant_id):
         return jsonify({"error": "Invalid tenant ID format"}), 400
 
-    if not _tenant_uses_gam(tenant_id):
+    if not _connection_uses_gam(tenant_id, connection_id):
         return jsonify({"error": "GAM reporting is only available for tenants using Google Ad Manager"}), 400
 
     # Get query parameters
@@ -416,12 +420,12 @@ def get_ad_unit_breakdown(tenant_id: str):
         return jsonify({"error": "Invalid timezone"}), 400
 
     # Get the GAM client for this tenant
-    gam_client = get_ad_manager_client_for_tenant(tenant_id)
+    gam_client = get_ad_manager_client_for_connection(tenant_id, connection_id)
 
     # Get the network timezone
     from scripts.ops.gam_helper import ensure_network_timezone
 
-    network_timezone = ensure_network_timezone(tenant_id)
+    network_timezone = ensure_network_timezone(tenant_id, connection_id)
 
     # Create reporting service
     reporting_service = GAMReportingService(gam_client, network_timezone)
@@ -441,9 +445,12 @@ def get_ad_unit_breakdown(tenant_id: str):
     return jsonify({"success": True, "data": ad_unit_data})
 
 
-@gam_reporting_api.route("/api/tenant/<tenant_id>/principals/<principal_id>/gam/reporting/summary", methods=["GET"])
+@gam_reporting_api.route(
+    "/api/tenant/<tenant_id>/connections/<connection_id>/principals/<principal_id>/gam/reporting/summary",
+    methods=["GET"],
+)
 @require_tenant_access()
-def get_principal_summary(tenant_id: str, principal_id: str):
+def get_principal_summary(tenant_id: str, connection_id: str, principal_id: str):
     """
     Get summary reporting data for a specific principal (advertiser)
 
@@ -475,7 +482,7 @@ def get_principal_summary(tenant_id: str, principal_id: str):
         return jsonify({"error": "Invalid timezone"}), 400
 
     # Get the GAM client for this tenant
-    gam_client = get_ad_manager_client_for_tenant(tenant_id)
+    gam_client = get_ad_manager_client_for_connection(tenant_id, connection_id)
 
     # The adapter config stores no network timezone, so every network is read in the default.
     # TODO: add gam_network_timezone to adapter_config if timezone configuration is needed.

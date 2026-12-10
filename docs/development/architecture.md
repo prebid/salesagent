@@ -169,7 +169,9 @@ erDiagram
     Tenant ||--o{ Publisher : "sells for"
     Publisher ||--o{ PublisherProperty : "its adagents.json authorizes"
     Publisher ||--o{ PublisherFormatOption : "its formats[] declares"
+    Tenant ||--o{ AdServerConnection : "runs"
     Tenant ||--o{ Product : offers
+    AdServerConnection ||--o{ Product : "books"
     Product ||--o{ ProductPublisherSelection : sells
     Publisher ||--o{ ProductPublisherSelection : "selected by"
     Tenant ||--o{ Principal : has
@@ -227,8 +229,25 @@ database, and why reads are trusted rather than re-validated, are in
 ## Adapter pattern
 
 An adapter translates AdCP operations into one ad server's API. All adapters
-implement `AdServerAdapter` (`src/adapters/base.py`); the registry in
-`src/adapters/__init__.py` selects one per tenant.
+implement `AdServerAdapter` (`src/adapters/base.py`), and the registry in
+`src/adapters/__init__.py` maps an adapter type to its class.
+
+A tenant has ad-server connections (`ad_server_connections`): each holds an adapter type, a
+network and its credentials, and is the only store of the adapter type. Each product names
+exactly one connection (`products.connection_id`). One module,
+`src/core/helpers/adapter_helpers.py`, chooses the connection and builds the adapter:
+
+- `get_adapter(identity, products)` is the only constructor for buyer and buy work. It builds
+  the adapter of the connection the products sit on and refuses products on different
+  connections with `UNSUPPORTED_FEATURE`.
+- `seller_adapter_classes` and `seller_connections` answer seller-wide questions; capabilities
+  are the union across the connections.
+- `operator_connection` and `catalog_adapter` serve operator pages and jobs that name a
+  connection and reach no product.
+
+There is no fallback to the mock adapter: an adapter type the seller cannot build is refused
+with `CONFIGURATION_ERROR`. The `ruff-connection.toml` bans keep these reads and the adapter
+constructors inside that module, the repositories and `src/adapters/`.
 
 The seam declares types in both directions, so main-app models do not reach
 adapters and adapter internals do not reach back:

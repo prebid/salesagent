@@ -4370,7 +4370,7 @@ def given_creative_with_adapter_format(ctx: dict) -> None:
 
     The reference is ``broadstreet_static`` at ``broadstreet://<tenant_id>`` because that
     is a pair ``BroadstreetAdapter.creative_formats`` answers, and the tenant's
-    ``AdapterConfig`` is pointed at Broadstreet so it does -- the ONE fact
+    ``AdServerConnection`` is pointed at Broadstreet so it does -- the ONE fact
     ``adapter_served_creative_formats`` reads. A non-HTTP ``agent_url`` is only half of
     what INV-2 is about: the other half is that the seller can still resolve the format,
     and the only route for a pseudo-URL is the adapter's own ``canonical`` declaration

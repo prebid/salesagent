@@ -25,6 +25,7 @@ class TestGAMTargetingManagerConfigInjection:
             manager = GAMTargetingManager(
                 tenant_id="test_tenant",
                 gam_client=None,
+                connection_id="test_connection",
                 targeting_config=targeting_config,
             )
 

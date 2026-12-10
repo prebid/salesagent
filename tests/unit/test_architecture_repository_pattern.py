@@ -108,15 +108,10 @@ INTEGRATION_SESSION_ADD_ALLOWLIST = {
     ("tests/integration/conftest.py", "sample_tenant"),
     ("tests/integration/conftest.py", "sample_principal"),
     ("tests/integration/conftest.py", "sample_products"),
-    # tests/integration/test_adapter_factory.py
-    ("tests/integration/test_adapter_factory.py", "setup_adapters"),
-    # tests/integration/test_gam_adapter_auth.py — no AdapterConfigFactory exists yet
-    # FIXME(#2133): migrate to factory when AdapterConfigFactory is created
+    # tests/integration/test_gam_adapter_auth.py — no AdServerConnectionFactory exists yet
+    # FIXME(#2133): migrate to factory when AdServerConnectionFactory is created
     ("tests/integration/test_gam_adapter_auth.py", "oauth_tenant"),
     ("tests/integration/test_gam_adapter_auth.py", "sa_tenant"),
-    # tests/integration/test_adapter_config_repository.py — same: no AdapterConfigFactory
-    # FIXME(#2133): migrate to factory when AdapterConfigFactory is created
-    ("tests/integration/test_adapter_config_repository.py", "_tenants"),
     # tests/integration/test_admin_ui_pages.py
     ("tests/integration/test_admin_ui_pages.py", "test_cannot_access_other_tenant_data"),
     # tests/integration/test_audit_decorator.py
@@ -341,7 +336,6 @@ INTEGRATION_SESSION_ADD_ALLOWLIST = {
     ("tests/integration/test_tenant_utils.py", "test_serialize_tenant_nullable_fields_have_defaults"),
     # tests/integration/test_update_media_buy_persistence.py
     ("tests/integration/test_update_media_buy_persistence.py", "test_tenant_setup"),
-    ("tests/integration/test_update_media_buy_persistence.py", "test_update_media_buy_with_database_persisted_buy"),
     # tests/integration/test_workflow_lifecycle.py
     ("tests/integration/test_workflow_lifecycle.py", "setup"),
     # tests/integration/conftest.py
@@ -399,13 +393,6 @@ INTEGRATION_SESSION_ADD_ALLOWLIST = {
     ("tests/integration/test_session_json_validation.py", "test_principal_platform_mappings"),
     ("tests/integration/test_session_json_validation.py", "test_workflow_step_comments"),
     # tests/integration/test_tool_result_format.py — deleted (#1233 D11)
-    # tests/integration/test_creative_formats_aggregation.py
-    ("tests/integration/test_creative_formats_aggregation.py", "test_broadstreet_formats_merged_with_agent_formats"),
-    ("tests/integration/test_creative_formats_aggregation.py", "test_broadstreet_formats_are_non_standard"),
-    # tests/integration/test_creative_formats_validation_a.py
-    ("tests/integration/test_creative_formats_validation_a.py", "test_broadstreet_formats_merged_into_response"),
-    ("tests/integration/test_creative_formats_validation_a.py", "test_broadstreet_formats_have_correct_structure"),
-    ("tests/integration/test_creative_formats_validation_a.py", "test_non_broadstreet_adapter_no_extra_formats"),
     # tests/integration/test_dynamic_products.py
     ("tests/integration/test_dynamic_products.py", "_ensure_tenant"),
     ("tests/integration/test_dynamic_products.py", "_create_dynamic_template"),
@@ -640,24 +627,6 @@ GET_DB_SESSION_IN_TESTS_ALLOWLIST: set[tuple[str, str]] = {
     ("tests/integration/conftest.py", "sample_products"),
     ("tests/integration/conftest.py", "sample_tenant"),
     ("tests/integration/conftest.py", "test_tenant_with_data"),
-    ("tests/integration/test_adapter_config_repository.py", "_tenants"),
-    ("tests/integration/test_adapter_config_repository.py", "test_find_by_tenant_returns_config"),
-    ("tests/integration/test_adapter_config_repository.py", "test_find_by_tenant_returns_none_for_unconfigured"),
-    ("tests/integration/test_adapter_config_repository.py", "test_get_adapter_type_oauth"),
-    ("tests/integration/test_adapter_config_repository.py", "test_get_adapter_type_unconfigured"),
-    ("tests/integration/test_adapter_config_repository.py", "test_get_by_tenant_raises_for_unconfigured"),
-    ("tests/integration/test_adapter_config_repository.py", "test_get_by_tenant_returns_config"),
-    ("tests/integration/test_adapter_config_repository.py", "test_get_gam_config_oauth"),
-    ("tests/integration/test_adapter_config_repository.py", "test_get_gam_config_raises_for_non_gam"),
-    ("tests/integration/test_adapter_config_repository.py", "test_get_gam_config_service_account"),
-    ("tests/integration/test_adapter_config_repository.py", "test_get_gam_naming_templates"),
-    ("tests/integration/test_adapter_config_repository.py", "test_get_gam_naming_templates_none_when_unset"),
-    ("tests/integration/test_adapter_config_repository.py", "test_get_gam_targeting_config"),
-    ("tests/integration/test_adapter_config_repository.py", "test_has_gam_credentials_false_for_mock"),
-    ("tests/integration/test_adapter_config_repository.py", "test_has_gam_credentials_oauth"),
-    ("tests/integration/test_adapter_config_repository.py", "test_has_gam_credentials_service_account"),
-    ("tests/integration/test_adapter_config_repository.py", "test_update_custom_targeting_keys_raises_when_missing"),
-    ("tests/integration/test_adapter_factory.py", "setup_adapters"),
     ("tests/integration/test_admin_ui_data_validation.py", "_bind_factories_for_sizes"),
     ("tests/integration/test_admin_ui_data_validation.py", "test_dashboard_media_buy_count_accurate"),
     ("tests/integration/test_admin_ui_data_validation.py", "test_inventory_browser_no_duplicate_ad_units"),
@@ -689,11 +658,6 @@ GET_DB_SESSION_IN_TESTS_ALLOWLIST: set[tuple[str, str]] = {
     ("tests/integration/test_creative_async_lifecycle_obligations.py", "test_async_input_required_response"),
     ("tests/integration/test_creative_async_lifecycle_obligations.py", "test_async_submitted_response"),
     ("tests/integration/test_creative_async_lifecycle_obligations.py", "test_async_working_response"),
-    ("tests/integration/test_creative_formats_aggregation.py", "test_broadstreet_formats_are_non_standard"),
-    ("tests/integration/test_creative_formats_aggregation.py", "test_broadstreet_formats_merged_with_agent_formats"),
-    ("tests/integration/test_creative_formats_validation_a.py", "test_broadstreet_formats_have_correct_structure"),
-    ("tests/integration/test_creative_formats_validation_a.py", "test_broadstreet_formats_merged_into_response"),
-    ("tests/integration/test_creative_formats_validation_a.py", "test_non_broadstreet_adapter_no_extra_formats"),
     ("tests/integration/test_creative_lifecycle_mcp.py", "setup_test_data"),
     ("tests/integration/test_creative_lifecycle_mcp.py", "test_create_media_buy_with_creative_ids"),
     ("tests/integration/test_creative_lifecycle_mcp.py", "test_list_creatives_no_filters"),
@@ -1107,7 +1071,6 @@ GET_DB_SESSION_IN_TESTS_ALLOWLIST: set[tuple[str, str]] = {
     ("tests/integration/test_tenant_utils.py", "test_serialize_tenant_json_fields_are_deserialized"),
     ("tests/integration/test_tenant_utils.py", "test_serialize_tenant_nullable_fields_have_defaults"),
     ("tests/integration/test_update_media_buy_persistence.py", "test_tenant_setup"),
-    ("tests/integration/test_update_media_buy_persistence.py", "test_update_media_buy_with_database_persisted_buy"),
     ("tests/integration/test_workflow_approval.py", "test_approve_workflow_step"),
     ("tests/integration/test_workflow_approval.py", "test_create_approval_workflow"),
     ("tests/integration/test_workflow_approval.py", "test_get_pending_approvals"),

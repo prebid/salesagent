@@ -14,6 +14,7 @@ import pytest
 from adcp.types import LegacyProduct as LibraryProduct
 from sqlalchemy import delete
 
+from src.adapters.mock_ad_server import MockAdServer
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Creative, MediaBuy, Principal, Tenant
 from src.core.database.models import PricingOption as DBPricingOption
@@ -28,6 +29,7 @@ from tests.factories.product import (
 )
 from tests.helpers.adcp_factories import create_test_db_product
 from tests.utils.database_helpers import (
+    add_connection,
     create_tenant_with_timestamps,
 )
 
@@ -102,7 +104,7 @@ class TestSchemaFieldMapping:
         # validation. Both are the defect this module was opened for.
         converted = convert_product_model_to_schema(
             product,
-            adapter_type="mock",
+            adapter_class=MockAdServer,
             publisher_properties=product.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY),
         )
 
@@ -218,10 +220,12 @@ class TestSchemaFieldMapping:
                 tenant_id=tenant_id, name="Field Access Test", subdomain="field-test"
             )
             session.add(tenant)
+            connection = add_connection(session, tenant_id)
 
             # Create minimal product
             product = create_test_db_product(
                 tenant_id=tenant_id,
+                connection_id=connection.connection_id,
                 product_id="field_test_001",
                 name="Field Test Product",
                 description="Test product for field access validation",
@@ -284,9 +288,11 @@ class TestSchemaFieldMapping:
                 tenant_id=tenant_id, name="Conversion Safety Test", subdomain="conversion-test"
             )
             session.add(tenant)
+            connection = add_connection(session, tenant_id)
 
             product = create_test_db_product(
                 tenant_id=tenant_id,
+                connection_id=connection.connection_id,
                 product_id="conversion_test_001",
                 name="Conversion Test Product",
                 description="Product for testing safe conversion",
@@ -419,10 +425,12 @@ class TestSchemaFieldMapping:
                 tenant_id=tenant_id, name="JSON Handling Test", subdomain="json-test"
             )
             session.add(tenant)
+            connection = add_connection(session, tenant_id)
 
             # Test with various JSON field formats
             product = create_test_db_product(
                 tenant_id=tenant_id,
+                connection_id=connection.connection_id,
                 product_id="json_test_001",
                 name="JSON Test Product",
                 description="Testing JSON field handling",
@@ -475,9 +483,11 @@ class TestSchemaFieldMapping:
                 tenant_id=tenant_id, name="Schema Validation Test", subdomain="schema-validation"
             )
             session.add(tenant)
+            connection = add_connection(session, tenant_id)
 
             product = create_test_db_product(
                 tenant_id=tenant_id,
+                connection_id=connection.connection_id,
                 product_id="validation_test_001",
                 name="Schema Validation Product",
                 description="Testing schema validation with database data",

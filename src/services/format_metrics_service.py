@@ -279,12 +279,12 @@ def aggregate_all_tenants(period_days: int = 30) -> dict[str, Any]:
         Summary of aggregation across all tenants
     """
     from src.adapters.gam.client import GAMClientManager
-    from src.core.database.repositories.adapter_config import list_gam_connected_tenants
+    from src.core.helpers.adapter_helpers import gam_connections
 
     logger.info("Starting format metrics aggregation for all tenants")
 
     with get_db_session() as db_session:
-        tenants = list_gam_connected_tenants(db_session)
+        tenants = gam_connections(db_session)
 
         summary: dict[str, Any] = {
             "total_tenants": len(tenants),
@@ -293,12 +293,12 @@ def aggregate_all_tenants(period_days: int = 30) -> dict[str, Any]:
             "details": [],
         }
 
-        for tenant, adapter_config in tenants:
+        for tenant, connection in tenants:
             tenant_id = tenant.tenant_id
             logger.info(f"Processing tenant: {tenant.name} ({tenant_id})")
 
             try:
-                gam_client = GAMClientManager.for_adapter_config(adapter_config).get_client()
+                gam_client = GAMClientManager.for_adapter_config(connection).get_client()
 
                 # Aggregate metrics
                 service = FormatMetricsAggregationService(db_session)

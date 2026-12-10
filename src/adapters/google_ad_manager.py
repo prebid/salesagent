@@ -124,7 +124,8 @@ class GoogleAdManager(AdServerAdapter):
         trafficker_id: str | None = None,
         audit_logger: AuditLogger | None = None,
         tenant_id: str | None = None,
-        targeting_config: dict[str, Any] | None = None,
+        connection_id: str,
+        targeting_config: dict[str, Any],
         naming_templates: tuple[str | None, str | None] | None = None,
         tenant_ai_config: SellerAIConfig,
     ):
@@ -138,8 +139,9 @@ class GoogleAdManager(AdServerAdapter):
             trafficker_id: GAM trafficker ID (optional, required only for order/campaign operations)
             audit_logger: Audit logging instance
             tenant_id: Tenant identifier
-            targeting_config: Pre-loaded targeting config from AdapterConfigRepository.
-                If None, uses empty defaults (caller should pre-load via repository).
+            connection_id: The ad-server connection this adapter acts on.
+            targeting_config: The connection's targeting config
+                (``ConnectionRepository.get_gam_targeting_config``).
             naming_templates: Pre-loaded (order_template, line_item_template) tuple.
                 If None, uses (None, None) defaults.
             tenant_ai_config: What AI the seller configured (``TenantContext.ai_config``),
@@ -175,6 +177,7 @@ class GoogleAdManager(AdServerAdapter):
         # advertiser_id is only required for order/campaign operations, not inventory sync
 
         # Use pre-loaded config from caller (no DB query in __init__)
+        self.connection_id = connection_id
         self._targeting_config = targeting_config
         self._order_name_template: str | None = naming_templates[0] if naming_templates else None
         self._line_item_name_template: str | None = naming_templates[1] if naming_templates else None
@@ -193,7 +196,10 @@ class GoogleAdManager(AdServerAdapter):
 
         # Initialize manager components with pre-loaded config
         self.targeting_manager = GAMTargetingManager(
-            self.tenant_id, gam_client=self.client, targeting_config=self._targeting_config
+            self.tenant_id,
+            gam_client=self.client,
+            connection_id=self.connection_id,
+            targeting_config=self._targeting_config,
         )
 
         # Initialize orders manager (advertiser_id/trafficker_id optional for query operations)
@@ -782,6 +788,7 @@ class GoogleAdManager(AdServerAdapter):
                             order_id=order_id,
                             media_buy_id=order_id,  # In automatic mode, media_buy_id = order_id
                             tenant_id=self.tenant_id,
+                            connection_id=self.connection_id,
                             principal_id=principal_id,
                             webhook_url=webhook_url,
                             max_attempts=12,  # 2 minutes with 10 second intervals

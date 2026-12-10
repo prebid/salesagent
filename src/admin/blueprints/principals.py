@@ -15,10 +15,11 @@ from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action, record_admin_action_failure
 from src.core.database.database_session import get_db_session
 from src.core.database.models import MediaBuy, PushNotificationConfig, Tenant, UserRole
-from src.core.database.repositories.adapter_config import AdapterConfigRepository
+from src.core.database.repositories.ad_server_connection import ConnectionRepository
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.uow import PushNotificationConfigUoW
 from src.core.exceptions import AdCPValidationError
+from src.core.helpers.adapter_helpers import catalog_adapter, seller_connections, tenant_connection
 from src.core.webhook_validator import webhook_url_for_log
 from src.core.webhooks.registration import accept_push_notification_primitives
 
@@ -95,6 +96,10 @@ def list_principals(tenant_id):
         return render_template(
             "tenant_dashboard.html",
             tenant=tenant,
+            # The seller's ad servers, one adapter type per connection, for the header.
+            ad_servers=sorted(
+                {connection.adapter_type for connection in seller_connections(tenant_id, session=db_session)}
+            ),
             tenant_id=tenant_id,
             advertisers=principals_list,
             # Template variables to match main dashboard
@@ -131,14 +136,17 @@ def create_principal(tenant_id):
                 flash("Tenant not found", "error")
                 return redirect(url_for("core.index"))
 
-            # Check if GAM is configured (uses centralized tenant.is_gam_tenant property)
-            has_gam = tenant.is_gam_tenant
+            # The connection whose GAM advertisers the page lists, or None while the tenant has
+            # chosen no ad server. #2892 keys a principal's advertiser by connection.
+            connection = tenant_connection(tenant_id, session=db_session)
+            has_gam = connection is not None and connection.adapter_type == "google_ad_manager"
 
             return render_template(
                 "create_principal.html",
                 tenant_id=tenant_id,
                 tenant_name=tenant.name,
                 has_gam=has_gam,
+                connection=connection,
             )
 
     # POST - Create the principal
@@ -214,8 +222,10 @@ def edit_principal(tenant_id, principal_id):
                 flash("Advertiser not found", "error")
                 return redirect(url_for("tenants.dashboard", tenant_id=tenant_id))
 
-            # Check if GAM is configured (uses centralized tenant.is_gam_tenant property)
-            has_gam = tenant.is_gam_tenant
+            # The connection whose GAM advertisers the page lists, or None while the tenant has
+            # chosen no ad server. #2892 keys a principal's advertiser by connection.
+            connection = tenant_connection(tenant_id, session=db_session)
+            has_gam = connection is not None and connection.adapter_type == "google_ad_manager"
 
             # Extract existing GAM advertiser ID if present
             existing_gam_id = None
@@ -229,6 +239,7 @@ def edit_principal(tenant_id, principal_id):
                 tenant_id=tenant_id,
                 tenant_name=tenant.name,
                 has_gam=has_gam,
+                connection=connection,
                 edit_mode=True,
                 principal=principal,
                 existing_gam_id=existing_gam_id,
@@ -363,10 +374,10 @@ def update_mappings(tenant_id, principal_id):
         )
 
 
-@principals_bp.route("/api/gam/get-advertisers", methods=["POST"])
+@principals_bp.route("/connections/<connection_id>/api/gam/get-advertisers", methods=["POST"])
 @log_admin_action("get_gam_advertisers")
 @require_tenant_access()
-def get_gam_advertisers(tenant_id):
+def get_gam_advertisers(tenant_id, connection_id):
     """Get list of advertisers from GAM for a tenant.
 
     Request body (JSON):
@@ -379,8 +390,6 @@ def get_gam_advertisers(tenant_id):
         - fetch_all=true can take 5-10 seconds for networks with thousands of advertisers
         - Default behavior (limit=500) is fast but may not return all advertisers
     """
-    from src.adapters.google_ad_manager import GoogleAdManager
-
     # Get request parameters
     data = json_object_body()
     search_query = data.get("search")
@@ -393,43 +402,11 @@ def get_gam_advertisers(tenant_id):
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 
-        adapter_config = AdapterConfigRepository(db_session, tenant_id).require_gam_config()
         logger.info(
-            f"Fetching GAM advertisers for tenant {tenant_id}: "
+            f"Fetching GAM advertisers for connection {connection_id}: "
             f"search={search_query}, limit={limit}, fetch_all={fetch_all}"
         )
-
-        # Initialize GAM adapter with adapter config
-        # Import Principal model
-        from src.core.schemas import Principal
-
-        # Create a mock principal for GAM initialization
-        # Need dummy advertiser_id for GAM adapter validation, even though get_advertisers() doesn't use it
-        mock_principal = Principal(
-            principal_id="system",
-            name="System",
-            platform_mappings={
-                "google_ad_manager": {
-                    "advertiser_id": "system_temp_advertiser_id",  # Dummy ID for validation only
-                    "advertiser_name": "System (temp)",
-                }
-            },
-        )
-
-        # Use build_gam_config_from_adapter to handle both OAuth and service account
-        from src.adapters.gam import build_gam_config_from_adapter
-
-        gam_config = build_gam_config_from_adapter(adapter_config)
-
-        adapter = GoogleAdManager(
-            config=gam_config,
-            principal=mock_principal,
-            network_code=adapter_config.gam_network_code,
-            advertiser_id=None,
-            trafficker_id=adapter_config.gam_trafficker_id,
-            tenant_id=tenant_id,
-            tenant_ai_config=None,  # names no order, so no AI configuration is read
-        )
+        adapter = catalog_adapter(ConnectionRepository(db_session, tenant_id).get(connection_id))
 
         # Get advertisers (companies) from GAM with filtering support
         advertisers = adapter.orders_manager.get_advertisers(

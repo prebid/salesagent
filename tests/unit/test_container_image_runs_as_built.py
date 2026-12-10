@@ -91,5 +91,7 @@ def test_sync_job_posts_to_the_registered_trigger_route() -> None:
 
     script = importlib.import_module("scripts.ops.sync_all_tenants")
     app = create_app({"TESTING": True, "SECRET_KEY": "test-secret"})
-    endpoint, args = app.url_map.bind("localhost").match(script.SYNC_TRIGGER_PATH.format(tenant_id="t1"), method="POST")
-    assert (endpoint, args) == ("sync_api.trigger_sync", {"tenant_id": "t1"})
+    endpoint, args = app.url_map.bind("localhost").match(
+        script.SYNC_TRIGGER_PATH.format(tenant_id="t1", connection_id="c1"), method="POST"
+    )
+    assert (endpoint, args) == ("sync_api.trigger_sync", {"tenant_id": "t1", "connection_id": "c1"})

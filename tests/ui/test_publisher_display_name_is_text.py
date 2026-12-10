@@ -26,11 +26,10 @@ FORM_DOMAIN = "partner-psatest.com"
 @pytest.fixture
 def tenant_with_an_admin(server_seeding, server_tenant):
     """A tenant of its own (``server_tenant``), with an admin; the tenant's id."""
-    from tests.factories import AdapterConfigFactory, UserFactory
+    from tests.factories import UserFactory
 
     with server_seeding():
         tenant = server_tenant("ui_xss")
-        AdapterConfigFactory(tenant=tenant, adapter_type="mock")
         UserFactory(tenant=tenant, email=ADMIN_EMAIL, role="admin")
         return tenant.tenant_id
 

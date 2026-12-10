@@ -13,11 +13,13 @@ from src.core.database.models import (
     Product,
     Tenant,
 )
+from src.core.helpers.adapter_helpers import seller_adapter_classes
 from src.core.product_conversion import convert_product_model_to_schema
 from tests.factories import PricingOptionFactory
+from tests.factories.core import tenant_connection
 from tests.factories.principal import plaintext_token_for
 from tests.factories.product import ONE_AUTHORIZED_PROPERTY, default_publisher_selections
-from tests.utils.database_helpers import seed_tenant_with_product_prerequisites, vhost_for
+from tests.utils.database_helpers import add_connection, seed_tenant_with_product_prerequisites, vhost_for
 
 
 @pytest.mark.requires_db
@@ -29,13 +31,14 @@ def test_product_stores_and_retrieves_allowed_principal_ids(integration_db):
         # The tenant and the two rows a product cannot exist without (CLAUDE.md's chain:
         # Tenant -> USD CurrencyLimit -> "all_inventory" PropertyTag).
         seed_tenant_with_product_prerequisites(
-            session, tenant_id, subdomain="test-principal", ad_server="mock", billing_plan="basic", is_active=True
+            session, tenant_id, subdomain="test-principal", billing_plan="basic", is_active=True
         )
 
         # Create a product with allowed_principal_ids
         product = Product(
             product_id="restricted_product",
             tenant_id=tenant_id,
+            connection_id=tenant_connection(tenant_id, session).connection_id,
             name="Restricted Product",
             description="Only visible to specific principals",
             format_ids=[{"id": "display_300x250", "agent_url": "https://creative.adcontextprotocol.org"}],
@@ -63,13 +66,14 @@ def test_product_with_null_allowed_principal_ids(integration_db):
 
     with get_db_session() as session:
         seed_tenant_with_product_prerequisites(
-            session, tenant_id, subdomain="test-null-principal", ad_server="mock", billing_plan="basic", is_active=True
+            session, tenant_id, subdomain="test-null-principal", billing_plan="basic", is_active=True
         )
 
         # Create a product without allowed_principal_ids (visible to all)
         product = Product(
             product_id="public_product",
             tenant_id=tenant_id,
+            connection_id=tenant_connection(tenant_id, session).connection_id,
             name="Public Product",
             description="Visible to all principals",
             format_ids=[{"id": "display_300x250", "agent_url": "https://creative.adcontextprotocol.org"}],
@@ -97,13 +101,14 @@ def test_convert_product_includes_allowed_principal_ids(integration_db):
 
     with get_db_session() as session:
         seed_tenant_with_product_prerequisites(
-            session, tenant_id, subdomain="test-convert", ad_server="mock", billing_plan="basic", is_active=True
+            session, tenant_id, subdomain="test-convert", billing_plan="basic", is_active=True
         )
 
         # Create product with restrictions
         product_model = Product(
             product_id="convert_test_product",
             tenant_id=tenant_id,
+            connection_id=tenant_connection(tenant_id, session).connection_id,
             name="Convert Test Product",
             description="Test conversion",
             format_ids=[{"id": "display_300x250", "agent_url": "https://creative.adcontextprotocol.org"}],
@@ -132,7 +137,9 @@ def test_convert_product_includes_allowed_principal_ids(integration_db):
 
         # Convert to schema
         product_schema = convert_product_model_to_schema(
-            product_model, publisher_properties=product_model.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY)
+            product_model,
+            adapter_class=seller_adapter_classes(tenant_id, session=session)[product_model.connection_id],
+            publisher_properties=product_model.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY),
         )
 
         # Verify allowed_principal_ids is included
@@ -146,13 +153,14 @@ def test_allowed_principal_ids_excluded_from_serialization(integration_db):
 
     with get_db_session() as session:
         seed_tenant_with_product_prerequisites(
-            session, tenant_id, subdomain="test-serialize", ad_server="mock", billing_plan="basic", is_active=True
+            session, tenant_id, subdomain="test-serialize", billing_plan="basic", is_active=True
         )
 
         # Create product with restrictions
         product_model = Product(
             product_id="serialize_test_product",
             tenant_id=tenant_id,
+            connection_id=tenant_connection(tenant_id, session).connection_id,
             name="Serialize Test Product",
             description="Test serialization",
             format_ids=[{"id": "display_300x250", "agent_url": "https://creative.adcontextprotocol.org"}],
@@ -179,7 +187,9 @@ def test_allowed_principal_ids_excluded_from_serialization(integration_db):
 
         # Convert to schema and serialize
         product_schema = convert_product_model_to_schema(
-            product_model, publisher_properties=product_model.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY)
+            product_model,
+            adapter_class=seller_adapter_classes(tenant_id, session=session)[product_model.connection_id],
+            publisher_properties=product_model.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY),
         )
         serialized = product_schema.model_dump()
 
@@ -201,11 +211,11 @@ def test_principal_model_exists_for_access_control(integration_db):
             name="Test Tenant",
             subdomain="test-principal-model",
             virtual_host=vhost_for(tenant_id),
-            ad_server="mock",
             billing_plan="basic",
             is_active=True,
         )
         session.add(tenant)
+        add_connection(session, tenant_id)
 
         # Create principals (with required fields)
         # platform_mappings must have at least one platform (google_ad_manager, kevel, or mock)

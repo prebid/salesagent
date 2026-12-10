@@ -323,6 +323,8 @@ def create_variant_from_template(
     contract = template.format_contract
     variant_data = {
         "tenant_id": template.tenant_id,
+        # A variant books on its template's ad-server connection.
+        "connection_id": template.connection_id,
         "product_id": variant_id,
         "name": customize_name(template.name, signal, activation_key, template.variant_name_template),
         "description": customize_description(

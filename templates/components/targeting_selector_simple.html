@@ -169,7 +169,7 @@ document.addEventListener('DOMContentLoaded', async function() {
                         };
 
                         // Load values for this key to get display names
-                        const promise = fetch(`${scriptRoot}/api/tenant/${tenantId}/targeting/values/${key.id}`, {
+                        const promise = fetch(`${scriptRoot}/api/tenant/${tenantId}/connections/${ {{ connection.connection_id|tojson }} }/targeting/values/${key.id}`, {
                             credentials: 'same-origin'
                         })
                         .then(response => response.json())
@@ -229,7 +229,7 @@ async function loadKeyValues(keyId) {
 
     try {
         const tenantId = {{ tenant_id|tojson }};
-        const response = await fetch(`${scriptRoot}/api/tenant/${tenantId}/targeting/values/${keyId}`, {
+        const response = await fetch(`${scriptRoot}/api/tenant/${tenantId}/connections/${ {{ connection.connection_id|tojson }} }/targeting/values/${keyId}`, {
             credentials: 'same-origin'
         });
 

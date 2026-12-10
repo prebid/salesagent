@@ -10,6 +10,7 @@ production ad server. This means:
 from unittest.mock import MagicMock, patch
 
 from src.core.database.repositories.publisher import AuthorizedCounts
+from tests.factories import AdServerConnectionFactory
 from tests.utils.database_helpers import vhost_for
 
 
@@ -39,12 +40,12 @@ class TestSetupChecklistMockAdapter:
                 mock_db.return_value.__enter__.return_value = mock_session
 
                 # A tenant row with mock adapter
-                tenant = tenant_row(
-                    tenant_id=tenant_id, ad_server="mock", auth_setup_mode=True, virtual_host=vhost_for(tenant_id)
-                )
+                tenant = tenant_row(tenant_id=tenant_id, auth_setup_mode=True, virtual_host=vhost_for(tenant_id))
 
                 # Mock database queries
-                mock_session.scalars.side_effect = scalars_by_entity(tenant)
+                mock_session.scalars.side_effect = scalars_by_entity(
+                    tenant, AdServerConnectionFactory.build(tenant_id=tenant_id, adapter_type="mock")
+                )
                 mock_session.scalar.return_value = 0
 
                 # Get setup status
@@ -85,13 +86,14 @@ class TestSetupChecklistMockAdapter:
             # A tenant row with GAM adapter
             tenant = tenant_row(
                 tenant_id=tenant_id,
-                ad_server="google_ad_manager",
                 auth_setup_mode=True,
                 virtual_host=vhost_for(tenant_id),
             )
 
             # Mock database queries - no inventory synced
-            mock_session.scalars.side_effect = scalars_by_entity(tenant)
+            mock_session.scalars.side_effect = scalars_by_entity(
+                tenant, AdServerConnectionFactory.build(tenant_id=tenant_id, adapter_type="google_ad_manager")
+            )
             mock_session.scalar.return_value = 0  # No GAMInventory records
 
             # Get setup status
@@ -119,7 +121,6 @@ class TestSetupChecklistMockAdapter:
             # A tenant row with GAM adapter
             tenant = tenant_row(
                 tenant_id=tenant_id,
-                ad_server="google_ad_manager",
                 auth_setup_mode=True,
                 virtual_host=vhost_for(tenant_id),
             )
@@ -130,7 +131,9 @@ class TestSetupChecklistMockAdapter:
                 # This is a simplification - in reality we'd inspect the statement
                 return 1000  # GAMInventory count
 
-            mock_session.scalars.side_effect = scalars_by_entity(tenant)
+            mock_session.scalars.side_effect = scalars_by_entity(
+                tenant, AdServerConnectionFactory.build(tenant_id=tenant_id, adapter_type="google_ad_manager")
+            )
             mock_session.scalar.side_effect = scalar_side_effect
 
             # Get setup status
@@ -145,7 +148,7 @@ class TestSetupChecklistMockAdapter:
             assert inventory_task["is_complete"] is True, "GAM adapter with synced inventory should be complete"
 
     def test_no_adapter_selected_shows_minimal_tasks(self, tenant_row, scalars_by_entity):
-        """When no adapter is selected (None), only essential tasks appear."""
+        """When the seller has no ad-server connection, only essential tasks appear."""
         from src.services.setup_checklist_service import SetupChecklistService
 
         tenant_id = "test_tenant"
@@ -156,13 +159,11 @@ class TestSetupChecklistMockAdapter:
                 mock_session = MagicMock()
                 mock_db.return_value.__enter__.return_value = mock_session
 
-                # A tenant row with no adapter selected
-                tenant = tenant_row(
-                    tenant_id=tenant_id, ad_server=None, auth_setup_mode=True, virtual_host=vhost_for(tenant_id)
-                )
+                # A tenant row, and no ad-server connection
+                tenant = tenant_row(tenant_id=tenant_id, auth_setup_mode=True, virtual_host=vhost_for(tenant_id))
 
                 # Mock database queries
-                mock_session.scalars.side_effect = scalars_by_entity(tenant)
+                mock_session.scalars.side_effect = scalars_by_entity(tenant)  # and no ad-server connection
                 mock_session.scalar.return_value = 0
 
                 # Get setup status
@@ -203,12 +204,12 @@ class TestSetupChecklistMockAdapter:
                 mock_db.return_value.__enter__.return_value = mock_session
 
                 # A tenant row
-                tenant = tenant_row(
-                    tenant_id=tenant_id, ad_server="mock", auth_setup_mode=True, virtual_host=vhost_for(tenant_id)
-                )
+                tenant = tenant_row(tenant_id=tenant_id, auth_setup_mode=True, virtual_host=vhost_for(tenant_id))
 
                 # Mock database queries
-                mock_session.scalars.side_effect = scalars_by_entity(tenant)
+                mock_session.scalars.side_effect = scalars_by_entity(
+                    tenant, AdServerConnectionFactory.build(tenant_id=tenant_id, adapter_type="mock")
+                )
                 mock_session.scalar.return_value = 0
 
                 # Get setup status
@@ -240,7 +241,6 @@ class TestSetupChecklistMockAdapter:
                 # A tenant row with GAM adapter - all critical tasks complete
                 tenant = tenant_row(
                     tenant_id=tenant_id,
-                    ad_server="google_ad_manager",
                     auth_setup_mode=True,
                     authorized_domains=["example.com"],
                     virtual_host=vhost_for(tenant_id),
@@ -252,7 +252,9 @@ class TestSetupChecklistMockAdapter:
                     # Return counts for different queries (non-zero = requirements met)
                     return 10  # At least 1 currency, property, product, principal, inventory
 
-                mock_session.scalars.side_effect = scalars_by_entity(tenant)
+                mock_session.scalars.side_effect = scalars_by_entity(
+                    tenant, AdServerConnectionFactory.build(tenant_id=tenant_id, adapter_type="google_ad_manager")
+                )
                 mock_session.scalar.side_effect = scalar_side_effect
 
                 # The authorized properties are a repository read (one authorizing publisher,

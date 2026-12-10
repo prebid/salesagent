@@ -2,7 +2,7 @@
 
 Patches: ProductUoW, convert_product_model_to_schema, offered_products, PolicyCheckService,
          generate_variants_for_brief, DynamicPricingService, get_factory (ranking),
-         resolve_property_list, get_adapter.
+         resolve_property_list, seller_adapter_classes.
 
 Usage::
 
@@ -21,11 +21,13 @@ Available mocks via env.mock:
     "ranking_factory"      -- get_factory mock (AI ranking)
     "dynamic_pricing"      -- DynamicPricingService class mock
     "resolve_property_list" -- resolve_property_list AsyncMock
-    "get_adapter"          -- get_adapter mock (for adapter support annotation)
+    "adapter_classes"      -- seller_adapter_classes mock (each connection's adapter class)
 """
 
 from __future__ import annotations
 
+from collections import defaultdict
+from dataclasses import dataclass
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -83,6 +85,27 @@ def _make_product(
     )
 
 
+@dataclass(frozen=True)
+class StoredProductRow:
+    """The stored row a mocked catalog hands ``get_products`` in place of a database ``Product``.
+
+    It names its connection, as every stored product does (RFC #2529 §3), and carries the
+    schema Product the mocked conversion returns for it.
+    """
+
+    product: Product
+    connection_id: str = "unit_connection"
+
+    @property
+    def product_id(self) -> str:
+        return self.product.product_id
+
+
+def offered_row(product: Product) -> OfferedProduct:
+    """*product* offered as a stored row on a connection, with the publisher_properties it carries."""
+    return OfferedProduct(StoredProductRow(product), product.publisher_properties)
+
+
 class ProductEnv(ProductMixin, BaseTestEnv):
     """Unit test environment for _get_products_impl.
 
@@ -110,7 +133,7 @@ class ProductEnv(ProductMixin, BaseTestEnv):
         "ranking_factory": "src.services.ai.factory.get_factory",
         "dynamic_pricing": "src.services.dynamic_pricing_service.DynamicPricingService",
         "resolve_property_list": "src.core.property_list_resolver.resolve_property_list",
-        "get_adapter": "src.core.helpers.adapter_helpers.get_adapter",
+        "adapter_classes": f"{MODULE}.seller_adapter_classes",
     }
 
     ASYNC_PATCHES = {"dynamic_variants", "resolve_property_list"}
@@ -129,17 +152,16 @@ class ProductEnv(ProductMixin, BaseTestEnv):
         self._uow_instance.__exit__ = MagicMock(return_value=False)
         self.mock["uow"].return_value = self._uow_instance
 
-        # Convert: identity function (return product as-is). The products here are already
-        # schema Products, so every one is offered, with the publisher_properties it carries.
-        self.mock["convert"].side_effect = lambda product_obj, **kw: product_obj
-        self.mock["offered"].side_effect = lambda products, _refs: [
-            OfferedProduct(p, p.publisher_properties) for p in products
-        ]
+        # Convert: the stored row's schema Product. The products here are already schema
+        # Products, so every one is offered, as a stored row on a connection, with the
+        # publisher_properties it carries.
+        self.mock["convert"].side_effect = lambda row, **kw: row.product
+        self.mock["offered"].side_effect = lambda products, _refs: [offered_row(p) for p in products]
 
-        # Adapter: mock with supported pricing models
+        # Adapter classes: every connection's is one mock class with supported pricing models
         mock_adapter = MagicMock()
         mock_adapter.get_supported_pricing_models.return_value = ["cpm", "cpc", "flat_rate"]
-        self.mock["get_adapter"].return_value = mock_adapter
+        self.mock["adapter_classes"].return_value = defaultdict(lambda: mock_adapter)
 
         # Product mixin defaults (policy, variants, pricing, ranking, property list)
         self._configure_product_mocks()
@@ -181,8 +203,6 @@ class ProductEnv(ProductMixin, BaseTestEnv):
 
         # Update UoW repo mock
         if self._uow_instance is not None:
-            self._uow_instance.list_offered.return_value = [
-                OfferedProduct(p, p.publisher_properties) for p in self._products
-            ]
+            self._uow_instance.list_offered.return_value = [offered_row(p) for p in self._products]
 
         return product

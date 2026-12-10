@@ -1,7 +1,7 @@
 """The configured Google Ad Manager suite network, as one e2e scenario uses it.
 
 On e2e the live server builds production's ``GoogleAdManager`` from the tenant's
-``adapter_config`` row, and the row names the network the environment configures
+connection, and the connection names the network the environment configures
 (``ToolingSettings.gam_suite_network``). What a GAM Then grades is then what that network
 holds, read back through the GAM API here, by the scenario's own objects:
 

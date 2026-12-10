@@ -384,6 +384,8 @@
 <!-- Sync Progress Modal -->
 <script>
 const tenantId = {{ tenant.tenant_id|tojson }};
+// The tenant's ad-server connection the page's sync and GAM reads act on (one until #2892).
+const connectionId = {{ (connection.connection_id if connection else none)|tojson }};
 let currentKeyId = null;
 let targetingData = {
     customKeys: [],
@@ -404,7 +406,7 @@ async function syncTargetingData() {
     syncMessage.textContent = 'Starting sync...';
 
     try {
-        const response = await fetch(`${scriptRoot}/api/tenant/${tenantId}/inventory/sync`, {
+        const response = await fetch(`${scriptRoot}/api/tenant/${tenantId}/connections/${connectionId}/inventory/sync`, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -726,7 +728,7 @@ async function selectKey(key) {
 // Load custom targeting values from API
 async function loadCustomValues(keyId) {
     try {
-        const response = await fetch(`${scriptRoot}/api/tenant/${tenantId}/targeting/values/${keyId}`, {
+        const response = await fetch(`${scriptRoot}/api/tenant/${tenantId}/connections/${connectionId}/targeting/values/${keyId}`, {
             credentials: 'same-origin'
         });
 
@@ -931,12 +933,17 @@ async function saveAxeKey(keyType) {
         const fieldName = fieldMap[keyType];
 
         // Save to server
-        const response = await fetch(scriptRoot + `/tenant/${tenantId}/settings/adapter`, {
+        // An AXE key is a setting of the tenant's connection; a tenant that has chosen no ad
+        // server has no connection to save it on.
+        if (!connectionId) {
+            showToast('Choose an ad server in Settings before configuring AXE keys', 'warning');
+            return;
+        }
+        const response = await fetch(scriptRoot + `/tenant/${tenantId}/settings/connections/${connectionId}/adapter`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             credentials: 'same-origin',
             body: JSON.stringify({
-                adapter: {{ tenant.ad_server|tojson }},
                 [fieldName]: keyName
             })
         });

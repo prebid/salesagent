@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from src.adapters.google_ad_manager import GoogleAdManager
 from src.core.schemas import CreateMediaBuyRequest, FormatId, MediaPackage, Principal, Targeting
+from tests.helpers.gam_client import NO_TARGETING_KEYS
 
 # Default agent URL for creating FormatId objects
 DEFAULT_AGENT_URL = "https://creative.adcontextprotocol.org"
@@ -92,6 +93,8 @@ class SupportedTargetingTester:
             advertiser_id=self.advertiser_id,
             trafficker_id=self.trafficker_id,
             tenant_id="test",
+            connection_id="test_connection",
+            targeting_config=NO_TARGETING_KEYS,
             tenant_ai_config=None,
         )
 
@@ -132,6 +135,8 @@ class SupportedTargetingTester:
             advertiser_id=self.advertiser_id,
             trafficker_id=self.trafficker_id,
             tenant_id="test",
+            connection_id="test_connection",
+            targeting_config=NO_TARGETING_KEYS,
             tenant_ai_config=None,
         )
 
@@ -192,6 +197,8 @@ class SupportedTargetingTester:
             advertiser_id=self.advertiser_id,
             trafficker_id=self.trafficker_id,
             tenant_id="test",
+            connection_id="test_connection",
+            targeting_config=NO_TARGETING_KEYS,
             tenant_ai_config=None,
         )
 
@@ -250,6 +257,8 @@ class SupportedTargetingTester:
             advertiser_id=self.advertiser_id,
             trafficker_id=self.trafficker_id,
             tenant_id="test",
+            connection_id="test_connection",
+            targeting_config=NO_TARGETING_KEYS,
             tenant_ai_config=None,
         )
 
@@ -289,6 +298,8 @@ class SupportedTargetingTester:
             advertiser_id=self.advertiser_id,
             trafficker_id=self.trafficker_id,
             tenant_id="test",
+            connection_id="test_connection",
+            targeting_config=NO_TARGETING_KEYS,
             tenant_ai_config=None,
         )
 
@@ -328,6 +339,8 @@ class SupportedTargetingTester:
             advertiser_id=self.advertiser_id,
             trafficker_id=self.trafficker_id,
             tenant_id="test",
+            connection_id="test_connection",
+            targeting_config=NO_TARGETING_KEYS,
             tenant_ai_config=None,
         )
 

@@ -8,13 +8,15 @@ gracefully on expected service failures but propagate programming errors
 
 """
 
+from collections import defaultdict
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.core.database.repositories.product import OfferedProduct
+from src.adapters.mock_ad_server import MockAdServer
 from src.core.schemas import GetProductsRequest
 from tests.factories import AdvertisingPolicyFactory
+from tests.harness.product_unit import offered_row
 from tests.helpers.unit_identity import fabricated_identity
 
 
@@ -30,7 +32,6 @@ def _make_identity(tenant_id="test-tenant", **tenant_fields):
         principal_id="user-1",
         tenant_id=tenant_id,
         name="Test",
-        ad_server="mock",
         # A saved policy that checks no brief: with none, get_products refuses before the
         # step these tests break (#2698).
         advertising_policy=AdvertisingPolicyFactory(enabled=False),
@@ -47,17 +48,19 @@ def _mock_uow_with_products(products):
     mock_uow = MagicMock()
     mock_uow.__enter__ = MagicMock(return_value=mock_uow)
     mock_uow.__exit__ = MagicMock(return_value=False)
-    mock_uow.list_offered.return_value = [OfferedProduct(p, p.publisher_properties) for p in products]
+    mock_uow.list_offered.return_value = [offered_row(p) for p in products]
     return mock_uow
 
 
 def _base_patches(mock_uow, convert_fn=None):
     """Patches for a minimal _get_products_impl call (no enrichment)."""
     if convert_fn is None:
-        convert_fn = lambda p, **kw: p  # noqa: E731
+        convert_fn = lambda row, **kw: row.product  # noqa: E731
     return [
         patch("src.core.database.repositories.uow.ProductUoW", return_value=mock_uow),
         patch("src.core.tools.products.convert_product_model_to_schema", side_effect=convert_fn),
+        # Every stored row's connection is a mock ad server.
+        patch("src.core.tools.products.seller_adapter_classes", return_value=defaultdict(lambda: MockAdServer)),
     ]
 
 
@@ -162,8 +165,7 @@ class TestDynamicPricingExceptionPropagation:
         )
 
         patches = [
-            patch("src.core.database.repositories.uow.ProductUoW", return_value=mock_uow),
-            patch("src.core.tools.products.convert_product_model_to_schema", side_effect=lambda p, **kw: p),
+            *_base_patches(mock_uow),
             patch(
                 "src.services.dynamic_products.generate_variants_for_brief",
                 new_callable=AsyncMock,
@@ -198,8 +200,7 @@ class TestDynamicPricingExceptionPropagation:
         mock_pricing_cls.return_value.enrich_products_with_pricing.side_effect = RuntimeError("Connection refused")
 
         patches = [
-            patch("src.core.database.repositories.uow.ProductUoW", return_value=mock_uow),
-            patch("src.core.tools.products.convert_product_model_to_schema", side_effect=lambda p, **kw: p),
+            *_base_patches(mock_uow),
             patch(
                 "src.services.dynamic_products.generate_variants_for_brief",
                 new_callable=AsyncMock,

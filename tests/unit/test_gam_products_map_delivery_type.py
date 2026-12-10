@@ -17,7 +17,7 @@ def _make_db_session(product_mock):
 
     create_media_buy has two `with get_db_session()` blocks:
     1. Products/inventory lookup (scalars calls: Product, ProductInventoryMapping)
-    2. AdapterConfig/Tenant lookup (scalars calls: AdapterConfig, Tenant)
+    2. AdServerConnection/Tenant lookup (scalars calls: AdServerConnection, Tenant)
     """
     call_count = 0
 
@@ -32,7 +32,7 @@ def _make_db_session(product_mock):
             # ProductInventoryMapping lookup
             result.all.return_value = []
         elif call_count == 3:
-            # AdapterConfig lookup
+            # AdServerConnection lookup
             result.first.return_value = None
         else:
             result.first.return_value = None

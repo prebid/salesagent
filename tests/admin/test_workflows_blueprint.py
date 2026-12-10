@@ -26,7 +26,7 @@ from tests.helpers.media_buy_write_seam import (
     assert_status_move_carried_bookkeeping,
     read_media_buy_state,
 )
-from tests.utils.database_helpers import create_tenant_with_timestamps
+from tests.utils.database_helpers import add_connection, create_tenant_with_timestamps
 
 app = create_app()
 
@@ -66,10 +66,10 @@ def test_tenant(integration_db):
             tenant_id=_TENANT_ID,
             name="Workflow Test Tenant",
             subdomain="wf-test",
-            ad_server="mock",
             is_active=True,
         )
         session.add(tenant)
+        add_connection(session, tenant.tenant_id)
 
         principal = Principal.with_token(
             plaintext_token_for("wf_test_principal"),

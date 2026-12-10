@@ -62,7 +62,7 @@ def client(app):
 def test_tenant(integration_db):
     """Create a test tenant."""
     from src.core.database.database_session import get_db_session
-    from tests.utils.database_helpers import create_tenant_with_timestamps
+    from tests.utils.database_helpers import add_connection, create_tenant_with_timestamps
 
     with get_db_session() as session:
         # Create a test tenant
@@ -72,7 +72,6 @@ def test_tenant(integration_db):
             subdomain="test",
             # A tenant declares the host it is served at; the column refuses NULL.
             virtual_host="test-tenant.adcp.test",
-            ad_server="mock",
             enable_axe_signals=True,
             auto_approve_format_ids=[],
             human_review_required=False,
@@ -80,6 +79,7 @@ def test_tenant(integration_db):
             is_active=True,
         )
         session.add(tenant)
+        add_connection(session, "test_tenant")
         session.commit()
 
     yield tenant
@@ -95,7 +95,7 @@ _POLICY_TENANT = {
     "name": "Policy Publisher",
     "subdomain": "policy-publisher",
     "virtual_host": "policy-publisher.adcp.test",
-    "ad_server": "mock",
+    "connection": {"adapter_type": "mock"},
     "creator_email": "ops@policy-publisher.example",
 }
 
@@ -146,8 +146,7 @@ class TestTenantManagementAPIIntegration:
             # Required: a tenant declares the host it is served at, and the API refuses a
             # payload that names none (400) before it reaches anything these cases grade.
             "virtual_host": "test-sports.adcp.test",
-            "ad_server": "google_ad_manager",
-            "gam_refresh_token": "1//test-refresh-token",
+            "connection": {"adapter_type": "google_ad_manager", "gam_refresh_token": "1//test-refresh-token"},
             "creator_email": "test@sports.com",  # Required for access control
         }
 
@@ -177,10 +176,12 @@ class TestTenantManagementAPIIntegration:
             "name": "Test News Publisher",
             "subdomain": "test-news",
             "virtual_host": "test-news.adcp.test",
-            "ad_server": "google_ad_manager",
-            "gam_refresh_token": "1//test-refresh-token-full",
-            "gam_network_code": "123456789",
-            "gam_trafficker_id": "trafficker_456",
+            "connection": {
+                "adapter_type": "google_ad_manager",
+                "gam_refresh_token": "1//test-refresh-token-full",
+                "gam_network_code": "123456789",
+                "gam_trafficker_id": "trafficker_456",
+            },
             "authorized_emails": ["admin@testnews.com"],
             "authorized_domains": ["testnews.com"],
             "billing_plan": "premium",
@@ -216,7 +217,7 @@ class TestTenantManagementAPIIntegration:
                 "name": "Test AuthList Publisher",
                 "subdomain": "test-authlist",
                 "virtual_host": "test-authlist.adcp.test",
-                "ad_server": "mock",
+                "connection": {"adapter_type": "mock"},
                 "authorized_emails": ["ops@authlist.com"],
                 "authorized_domains": ["authlist.com"],
             },
@@ -261,7 +262,7 @@ class TestTenantManagementAPIIntegration:
                 "name": "Bad Domains",
                 "subdomain": "bad-domains",
                 "virtual_host": "bad-domains.adcp.test",
-                "ad_server": "mock",
+                "connection": {"adapter_type": "mock"},
                 "authorized_emails": ["ops@authlist.com"],
                 "authorized_domains": domains,
             },
@@ -276,7 +277,7 @@ class TestTenantManagementAPIIntegration:
                 "name": "Good Domains",
                 "subdomain": "good-domains",
                 "virtual_host": "good-domains.adcp.test",
-                "ad_server": "mock",
+                "connection": {"adapter_type": "mock"},
                 "authorized_domains": ["authlist.com"],
             },
         )
@@ -362,7 +363,7 @@ class TestTenantManagementAPIIntegration:
             "name": "First Claimant",
             "subdomain": "contested-subdomain",
             "virtual_host": "first-claimant.adcp.test",
-            "ad_server": "mock",
+            "connection": {"adapter_type": "mock"},
             "creator_email": "first@example.com",
         }
         headers = {"X-Tenant-Management-API-Key": mock_api_key_auth}
@@ -412,8 +413,7 @@ class TestTenantManagementAPIIntegration:
                 "name": "Test Detail Publisher",
                 "subdomain": "test-detail",
                 "virtual_host": "test-detail.adcp.test",
-                "ad_server": "google_ad_manager",
-                "gam_refresh_token": "1//test-detail-token",
+                "connection": {"adapter_type": "google_ad_manager", "gam_refresh_token": "1//test-detail-token"},
                 "creator_email": "test@detail.com",
             },
         )
@@ -432,15 +432,16 @@ class TestTenantManagementAPIIntegration:
         assert data["tenant_id"] == tenant_id
         assert data["name"] == "Test Detail Publisher"
         assert data["subdomain"] == "test-detail"
-        assert data["ad_server"] == "google_ad_manager"
         assert "settings" in data
-        assert "adapter_config" in data
         # Creating a tenant saves no advertising policy: the operator saves one on the Policy page.
         assert data["settings"]["advertising_policy"] is None
 
-        # Verify adapter config
-        assert data["adapter_config"]["adapter_type"] == "google_ad_manager"
-        assert data["adapter_config"]["has_refresh_token"] is True
+        # The tenant's one connection, as created; the refresh token shows only as stored.
+        [connection] = data["connections"]
+        assert connection["connection_id"] == create_response.json["connections"][0]["connection_id"]
+        assert connection["adapter_type"] == "google_ad_manager"
+        assert connection["has_refresh_token"] is True
+        assert "gam_refresh_token" not in connection
 
     def test_update_tenant(self, client, mock_api_key_auth, test_tenant):
         """Test updating a tenant."""
@@ -452,18 +453,24 @@ class TestTenantManagementAPIIntegration:
                 "name": "Test Update Publisher",
                 "subdomain": "test-update",
                 "virtual_host": "test-update.adcp.test",
-                "ad_server": "google_ad_manager",
-                "gam_refresh_token": "1//test-update-token",
+                "connection": {"adapter_type": "google_ad_manager", "gam_refresh_token": "1//test-update-token"},
                 "creator_email": "test@update.com",
             },
         )
 
         tenant_id = create_response.json["tenant_id"]
+        [created_connection] = create_response.json["connections"]
 
-        # Update the tenant
+        # Update the tenant, and its connection by id
         update_data = {
             "billing_plan": "enterprise",
-            "adapter_config": {"gam_network_code": "987654321", "gam_trafficker_id": "trafficker_999"},
+            "connections": [
+                {
+                    "connection_id": created_connection["connection_id"],
+                    "gam_network_code": "987654321",
+                    "gam_trafficker_id": "trafficker_999",
+                }
+            ],
         }
         # NOTE: gam_company_id removed - advertiser_id is per-principal in platform_mappings
         # NOTE: max_daily_budget removed - moved to currency_limits table
@@ -484,8 +491,8 @@ class TestTenantManagementAPIIntegration:
         updated_data = get_response.json
         assert updated_data["billing_plan"] == "enterprise"
         # max_daily_budget moved to currency_limits table, not in tenant settings anymore
-        assert updated_data["adapter_config"]["gam_network_code"] == "987654321"
-        assert updated_data["adapter_config"]["gam_trafficker_id"] == "trafficker_999"
+        [connection] = updated_data["connections"]
+        assert (connection["gam_network_code"], connection["gam_trafficker_id"]) == ("987654321", "trafficker_999")
 
     def test_soft_delete_tenant(self, client, mock_api_key_auth, test_tenant):
         """Test soft deleting a tenant."""
@@ -497,7 +504,7 @@ class TestTenantManagementAPIIntegration:
                 "name": "Test Delete Publisher",
                 "subdomain": "test-delete",
                 "virtual_host": "test-delete.adcp.test",
-                "ad_server": "mock",
+                "connection": {"adapter_type": "mock"},
                 "creator_email": "test@delete.com",
             },
         )
@@ -590,6 +597,11 @@ class TestTenantManagementAuthRejection:
             assert "TENANT_MANAGEMENT_API_KEY" in resp.json["error"]
 
 
+#: The sync trigger of a tenant and connection that do not exist: the key is refused before
+#: the route reads either.
+_TRIGGER_PATH = "/api/v1/sync/trigger/test-tenant/test-connection"
+
+
 class TestSyncApiAuth:
     """Test auth for sync API using the shared helper."""
 
@@ -620,7 +632,7 @@ class TestSyncApiAuth:
         monkeypatch.setenv("SYNC_API_KEY", "sync-test-key")
 
         with sync_app.test_client() as client:
-            resp = client.post("/api/v1/sync/trigger/test-tenant")
+            resp = client.post(_TRIGGER_PATH)
             assert resp.status_code == 401
 
     def test_wrong_key_returns_401(self, sync_app, monkeypatch):
@@ -629,7 +641,7 @@ class TestSyncApiAuth:
 
         with sync_app.test_client() as client:
             resp = client.post(
-                "/api/v1/sync/trigger/test-tenant",
+                _TRIGGER_PATH,
                 headers={"X-API-Key": "wrong-key"},
             )
             assert resp.status_code == 401
@@ -638,7 +650,7 @@ class TestSyncApiAuth:
         """When no key is configured anywhere, returns 503."""
         with sync_app.test_client() as client:
             resp = client.post(
-                "/api/v1/sync/trigger/test-tenant",
+                _TRIGGER_PATH,
                 headers={"X-API-Key": "any-key"},
             )
             assert resp.status_code == 503

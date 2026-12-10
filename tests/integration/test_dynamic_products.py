@@ -20,6 +20,7 @@ from src.services.dynamic_products import (
     archive_expired_variants,
     generate_variants_for_brief,
 )
+from tests.factories.core import tenant_connection
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -38,7 +39,7 @@ def _ensure_tenant(tenant_id: str) -> None:
     """Create a tenant in the DB if it doesn't exist."""
     from sqlalchemy import select
 
-    from tests.utils.database_helpers import vhost_for
+    from tests.utils.database_helpers import add_connection, vhost_for
 
     with get_db_session() as session:
         existing = session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
@@ -50,10 +51,9 @@ def _ensure_tenant(tenant_id: str) -> None:
                     name=f"Test {tenant_id}",
                     subdomain=tenant_id,
                     virtual_host=vhost_for(tenant_id),
-                    ad_server="mock",
                 )
             )
-            session.commit()
+            add_connection(session, tenant_id)
 
 
 def _make_signal(
@@ -112,6 +112,7 @@ def _create_dynamic_template(
     with get_db_session() as session:
         template = Product(
             tenant_id=tenant_id,
+            connection_id=tenant_connection(tenant_id, session).connection_id,
             product_id=product_id,
             name=name,
             description=f"Dynamic template for {name}",
@@ -447,6 +448,7 @@ class TestArchiveExpiredVariants:
         with get_db_session() as session:
             variant = Product(
                 tenant_id="test_tenant",
+                connection_id=tenant_connection("test_tenant", session).connection_id,
                 product_id="variant_expired",
                 name="Expired Variant",
                 format_ids=[],
@@ -476,6 +478,7 @@ class TestArchiveExpiredVariants:
         with get_db_session() as session:
             variant = Product(
                 tenant_id="test_tenant",
+                connection_id=tenant_connection("test_tenant", session).connection_id,
                 product_id="variant_active",
                 name="Active Variant",
                 format_ids=[],
@@ -499,6 +502,7 @@ class TestArchiveExpiredVariants:
         with get_db_session() as session:
             variant = Product(
                 tenant_id="test_tenant",
+                connection_id=tenant_connection("test_tenant", session).connection_id,
                 product_id="variant_already_archived",
                 name="Already Archived",
                 format_ids=[],
@@ -525,6 +529,7 @@ class TestArchiveExpiredVariants:
             for tid in ["tenant_a", "tenant_b"]:
                 variant = Product(
                     tenant_id=tid,
+                    connection_id=tenant_connection(tid, session).connection_id,
                     product_id=f"variant_expired_{tid}",
                     name=f"Expired in {tid}",
                     format_ids=[],
@@ -557,6 +562,7 @@ class TestArchiveExpiredVariants:
             for tid in ["tenant_x", "tenant_y"]:
                 variant = Product(
                     tenant_id=tid,
+                    connection_id=tenant_connection(tid, session).connection_id,
                     product_id=f"variant_all_{tid}",
                     name=f"Expired in {tid}",
                     format_ids=[],

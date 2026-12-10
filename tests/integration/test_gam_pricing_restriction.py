@@ -33,7 +33,7 @@ import pytest
 from scripts.setup.seed_products import whole_publisher_selections
 from src.core.database.database_session import get_db_session
 from src.core.database.models import (
-    AdapterConfig,
+    AdServerConnection,
     CurrencyLimit,
     GAMInventory,
     MediaBuy,
@@ -46,6 +46,7 @@ from src.core.database.models import (
 )
 from tests.factories import PricingOptionFactory
 from tests.factories.account import seed_default_account
+from tests.factories.core import tenant_connection
 from tests.factories.principal import plaintext_token_for
 from tests.helpers.adcp_factories import create_test_media_buy_request, create_test_package_request
 from tests.helpers.gam_client import stub_gam_client_manager
@@ -167,6 +168,7 @@ def setup_gam_tenant_with_non_cpm_product(integration_db):
         # Create product with CPCV pricing (not supported by GAM)
         product = Product(
             tenant_id="test_gam_tenant",
+            connection_id=tenant_connection("test_gam_tenant", session).connection_id,
             product_id="prod_gam_cpcv",
             name="Video Ads - CPCV",
             description="Video inventory with CPCV pricing",
@@ -206,6 +208,7 @@ def setup_gam_tenant_with_non_cpm_product(integration_db):
         # Create product with CPM pricing (supported by GAM)
         product_cpm = Product(
             tenant_id="test_gam_tenant",
+            connection_id=tenant_connection("test_gam_tenant", session).connection_id,
             product_id="prod_gam_cpm",
             name="Display Ads - CPM",
             description="Display inventory with CPM pricing",
@@ -245,6 +248,7 @@ def setup_gam_tenant_with_non_cpm_product(integration_db):
         # Create product with multiple pricing models including non-CPM
         product_multi = Product(
             tenant_id="test_gam_tenant",
+            connection_id=tenant_connection("test_gam_tenant", session).connection_id,
             product_id="prod_gam_multi",
             name="Premium Package",
             description="Multiple pricing models (some unsupported)",
@@ -324,7 +328,7 @@ def setup_gam_tenant_with_non_cpm_product(integration_db):
         session.execute(delete(Product).where(Product.tenant_id == "test_gam_tenant"))
         session.execute(delete(PropertyTag).where(PropertyTag.tenant_id == "test_gam_tenant"))
         session.execute(delete(Principal).where(Principal.tenant_id == "test_gam_tenant"))
-        session.execute(delete(AdapterConfig).where(AdapterConfig.tenant_id == "test_gam_tenant"))
+        session.execute(delete(AdServerConnection).where(AdServerConnection.tenant_id == "test_gam_tenant"))
         session.execute(delete(CurrencyLimit).where(CurrencyLimit.tenant_id == "test_gam_tenant"))
         session.execute(delete(Tenant).where(Tenant.tenant_id == "test_gam_tenant"))
         session.commit()

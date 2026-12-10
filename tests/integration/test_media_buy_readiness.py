@@ -14,7 +14,7 @@ from src.core.database.models import Creative, CreativeAssignment, MediaBuy, Med
 from tests.factories import stamp_format_identity
 from tests.factories.media_buy import bare_package_row
 from tests.factories.principal import plaintext_token_for
-from tests.utils.database_helpers import vhost_for
+from tests.utils.database_helpers import add_connection, vhost_for
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -31,9 +31,9 @@ def test_tenant(integration_db, request):
             subdomain="test",
             virtual_host=vhost_for(tenant_id),
             is_active=True,
-            ad_server="mock",
         )
         session.add(tenant)
+        add_connection(session, tenant_id)
         session.commit()
 
     yield tenant_id
@@ -209,7 +209,7 @@ class TestMediaBuyReadinessService:
             )
             session.add(media_buy)
             # An assignment's package is a foreign key to the buy's own package rows.
-            media_buy.packages.append(bare_package_row(media_buy_id, "pkg_1"))
+            media_buy.packages.append(bare_package_row(media_buy_id, "pkg_1", product_id="prod_1"))
             session.flush()  # Ensure media buy exists before creating creative assignment
 
             # Create approved creative
@@ -275,7 +275,7 @@ class TestMediaBuyReadinessService:
             )
             session.add(media_buy)
             # An assignment's package is a foreign key to the buy's own package rows.
-            media_buy.packages.append(bare_package_row(media_buy_id, "pkg_1"))
+            media_buy.packages.append(bare_package_row(media_buy_id, "pkg_1", product_id="prod_1"))
             session.flush()  # Ensure media buy exists before creating creative assignment
 
             # Create approved creative

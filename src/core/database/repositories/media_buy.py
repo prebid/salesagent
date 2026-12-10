@@ -25,6 +25,7 @@ from src.core.database.models import (
     MediaBuy,
     MediaPackage,
     PersistedMediaBuyStatus,
+    Product,
 )
 from src.core.database.repositories.effects import SessionEffectsMixin
 from src.core.errors.details import EntityRefDetails
@@ -345,6 +346,22 @@ class MediaBuyRepository(SessionEffectsMixin):
         for pkg in packages:
             result.setdefault(pkg.media_buy_id, []).append(pkg)
         return result
+
+    def products_of(self, media_buy_ids: Collection[str]) -> list[Product]:
+        """The tenant's products the packages of *media_buy_ids* book, each once.
+
+        Every call after booking reaches its adapter through these products' connection
+        (``adapter_helpers.get_adapter``) until #2891 records the connection on the buy.
+        """
+        package_rows = self.get_packages_for_ids(list(media_buy_ids)).values()
+        product_ids = {pkg.package_config["product_id"] for rows in package_rows for pkg in rows}
+        return list(
+            self._session.scalars(
+                select(Product)
+                .where(Product.tenant_id == self._tenant_id, Product.product_id.in_(product_ids))
+                .order_by(Product.product_id)
+            )
+        )
 
     def find_package_with_media_buy(self, package_id: str, principal_id: str) -> tuple[MediaPackage, MediaBuy] | None:
         """Find a package and its parent media buy by package_id, on the caller's buys.

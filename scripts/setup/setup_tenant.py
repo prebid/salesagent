@@ -89,7 +89,10 @@ def build_parser() -> argparse.ArgumentParser:
         "card publishes this string verbatim, and it is how a request names the tenant.",
     )
     parser.add_argument(
-        "--adapter", choices=["mock", "google_ad_manager", "kevel"], default="mock", help="Primary ad server adapter"
+        "--adapter",
+        choices=["mock", "google_ad_manager", "kevel"],
+        required=True,
+        help="The ad server of the tenant's connection; its first principal is an advertiser there",
     )
     parser.add_argument(
         "--gam-network-code",

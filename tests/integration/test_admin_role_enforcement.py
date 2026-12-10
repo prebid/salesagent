@@ -15,7 +15,7 @@ import pytest
 
 from src.admin.utils.helpers import TenantAccessCheck, access_checks
 from src.core.database.models import (
-    AdapterConfig,
+    AdServerConnection,
     Principal,
     PushNotificationConfig,
     SigningKey,
@@ -24,6 +24,7 @@ from src.core.database.models import (
     User,
     UserRole,
 )
+from tests.factories.core import tenant_connection
 from tests.helpers.admin_session import tenant_user_client
 from tests.utils.database_helpers import tenant_rows
 
@@ -115,6 +116,9 @@ class AdminRoute(NamedTuple):
 
 
 _T = f"/tenant/{TENANT_ID}"
+#: The tenant's connection, filled in per request (``_url``): its id is generated when the
+#: tenant is seeded.
+_C = "{connection_id}"
 _SSO = f"/auth/oidc/tenant/{TENANT_ID}"
 
 ADMIN_ONLY_ROUTES = {
@@ -152,7 +156,13 @@ ADMIN_ONLY_ROUTES = {
     # webhooks and tokens, and its signing keys.
     "settings.update_general": AdminRoute("POST", f"{_T}/settings/general", {"data": {"name": "Renamed"}}, 302),
     "tenants.update": AdminRoute("POST", f"{_T}/update", {"data": {"name": "Renamed"}}, None, None),
-    "settings.update_adapter": AdminRoute("POST", f"{_T}/settings/adapter", {"data": {"adapter": "mock"}}, None, None),
+    "settings.update_adapter": AdminRoute(
+        "POST", f"{_T}/settings/connections/{_C}/adapter", {"data": {"adapter": "mock"}}, None, None
+    ),
+    # The tenant already has its connection, so creating one more is refused (TenantHasConnection).
+    "settings.create_connection": AdminRoute(
+        "POST", f"{_T}/settings/connections", {"data": {"adapter": "mock"}}, 409, admin_changes_state=False
+    ),
     "settings.update_slack": AdminRoute(
         "POST", f"{_T}/settings/slack", {"data": {"slack_audit_webhook_url": ""}}, None, None
     ),
@@ -164,11 +174,19 @@ ADMIN_ONLY_ROUTES = {
         "POST", f"{_T}/settings/approximated-unregister-domain", {"json": {"domain": "x.rbac.example"}}, None, None
     ),
     "adapters.save_adapter_config": AdminRoute(
-        "POST", f"/api/tenant/{TENANT_ID}/adapter-config", {"json": {"adapter_type": "mock", "config": {}}}, None, None
+        "POST",
+        f"/api/tenant/{TENANT_ID}/connections/{_C}/adapter-config",
+        {"json": {"adapter_type": "mock", "config": {}}},
+        None,
+        None,
     ),
-    "gam.configure_gam": AdminRoute("POST", f"{_T}/gam/configure", {"json": {"network_code": "123"}}, None, None),
-    "gam.create_service_account": AdminRoute("POST", f"{_T}/gam/create-service-account", {}, None, None),
-    "auth.gam_authorize": AdminRoute("GET", f"/auth/gam/authorize/{TENANT_ID}", {}, None, None),
+    "gam.configure_gam": AdminRoute(
+        "POST", f"{_T}/connections/{_C}/gam/configure", {"json": {"network_code": "123"}}, None, None
+    ),
+    "gam.create_service_account": AdminRoute(
+        "POST", f"{_T}/connections/{_C}/gam/create-service-account", {}, None, None
+    ),
+    "auth.gam_authorize": AdminRoute("GET", f"/auth/gam/authorize/{TENANT_ID}/{_C}", {}, None, None),
     "policy.update": AdminRoute("POST", f"{_T}/policy/update", {"data": {}}, None, None),
     # The new token is in the answer, and the stored hash changes.
     "principals.rotate_token": AdminRoute("POST", f"{_T}/principal/{PRINCIPAL_ID}/rotate-token", {}, 200),
@@ -188,7 +206,7 @@ ADMIN_ONLY_ROUTES = {
 
 
 #: Every table an admin-only route can write, snapshotted whole for the tenant.
-_STATE_MODELS = (Tenant, User, TenantAuthConfig, AdapterConfig, Principal, PushNotificationConfig, SigningKey)
+_STATE_MODELS = (Tenant, User, TenantAuthConfig, AdServerConnection, Principal, PushNotificationConfig, SigningKey)
 
 
 def _state(env):
@@ -196,8 +214,14 @@ def _state(env):
     return tenant_rows(_fresh(env).get_session(), TENANT_ID, _STATE_MODELS)
 
 
+def _url(route, connection_id):
+    """*route*'s URL naming the tenant's connection *connection_id*."""
+    return route.url.replace(_C, connection_id)
+
+
 def _call(app, role, route):
-    return _client_as(app, role).open(route.url, method=route.method, **route.request)
+    url = _url(route, tenant_connection(TENANT_ID).connection_id)
+    return _client_as(app, role).open(url, method=route.method, **route.request)
 
 
 @pytest.mark.parametrize("role", [r for r in UserRole if r is not UserRole.ADMIN])
@@ -239,7 +263,7 @@ def test_each_admin_only_url_reaches_its_endpoint(test_admin_app):
     """The list's keys name the view each URL reaches, so a moved route cannot leave a stale entry."""
     adapter = test_admin_app.url_map.bind("localhost")
     for endpoint, route in ADMIN_ONLY_ROUTES.items():
-        assert adapter.match(route.url, method=route.method)[0] == endpoint
+        assert adapter.match(_url(route, "a_connection"), method=route.method)[0] == endpoint
 
 
 def test_a_refused_fetch_gets_a_json_error(rbac_tenant, test_admin_app):

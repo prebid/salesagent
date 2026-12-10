@@ -16,11 +16,10 @@ from sqlalchemy import select
 
 from src.core.database.database_session import get_db_session
 from src.core.database.models import InventoryProfile, InventoryProfilePublisherSelection, Product
+from tests.factories.core import tenant_connection
 from tests.factories.publisher import held_selections
 from tests.helpers.adcp_factories import create_test_db_product
-from tests.utils.database_helpers import (
-    create_tenant_with_timestamps,
-)
+from tests.utils.database_helpers import add_connection, create_tenant_with_timestamps
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -34,9 +33,9 @@ def tenant_a(integration_db):
             name="Tenant A",
             subdomain="tenant-a",
             is_active=True,
-            ad_server="mock",
         )
         session.add(tenant)
+        add_connection(session, tenant.tenant_id)
         session.commit()
         return tenant.tenant_id
 
@@ -50,9 +49,9 @@ def tenant_b(integration_db):
             name="Tenant B",
             subdomain="tenant-b",
             is_active=True,
-            ad_server="mock",
         )
         session.add(tenant)
+        add_connection(session, tenant.tenant_id)
         session.commit()
         return tenant.tenant_id
 
@@ -158,6 +157,7 @@ class TestInventoryProfileSecurity:
             # Note: Must satisfy ck_product_properties_xor constraint (either properties OR property_tags)
             product_b = create_test_db_product(
                 tenant_id=tenant_b,  # Tenant B
+                connection_id=tenant_connection(tenant_b, session).connection_id,
                 product_id="product_b_bad",
                 name="Product B (Invalid)",
                 description="Attempting to use tenant A's profile",
@@ -198,6 +198,7 @@ class TestInventoryProfileSecurity:
             # Create product for tenant_a using profile_a
             product_a = create_test_db_product(
                 tenant_id=tenant_a,
+                connection_id=tenant_connection(tenant_a, session).connection_id,
                 product_id="product_a",
                 name="Product A",
                 description="Product A using Profile A",
@@ -210,6 +211,7 @@ class TestInventoryProfileSecurity:
             # Create product for tenant_b using profile_b
             product_b = create_test_db_product(
                 tenant_id=tenant_b,
+                connection_id=tenant_connection(tenant_b, session).connection_id,
                 product_id="product_b",
                 name="Product B",
                 description="Product B using Profile B",
@@ -254,6 +256,7 @@ class TestInventoryProfileSecurity:
             # Create product for tenant_a using profile_a
             product_a = create_test_db_product(
                 tenant_id=tenant_a,
+                connection_id=tenant_connection(tenant_a, session).connection_id,
                 product_id="product_a",
                 name="Product A",
                 description="Product A using Profile A",
@@ -266,6 +269,7 @@ class TestInventoryProfileSecurity:
             # Create product for tenant_b using profile_b
             product_b = create_test_db_product(
                 tenant_id=tenant_b,
+                connection_id=tenant_connection(tenant_b, session).connection_id,
                 product_id="product_b",
                 name="Product B",
                 description="Product B using Profile B",

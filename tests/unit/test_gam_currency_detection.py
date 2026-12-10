@@ -164,37 +164,37 @@ class TestHealthCheckCurrency:
 
 
 class TestAdapterConfigCurrency:
-    """Test AdapterConfig gam_network_currency field."""
+    """Test AdServerConnection gam_network_currency field."""
 
     def test_adapter_config_has_currency_field(self):
-        """Test that AdapterConfig model has gam_network_currency field."""
-        from src.core.database.models import AdapterConfig
+        """Test that AdServerConnection model has gam_network_currency field."""
+        from src.core.database.models import AdServerConnection
 
         # Verify the field exists on the model
-        assert hasattr(AdapterConfig, "gam_network_currency")
+        assert hasattr(AdServerConnection, "gam_network_currency")
 
         # Verify it's a mapped column
-        mapper = AdapterConfig.__mapper__
+        mapper = AdServerConnection.__mapper__
         assert "gam_network_currency" in mapper.columns.keys()
 
     def test_adapter_config_has_secondary_currencies_field(self):
-        """Test that AdapterConfig model has gam_secondary_currencies field."""
-        from src.core.database.models import AdapterConfig
+        """Test that AdServerConnection model has gam_secondary_currencies field."""
+        from src.core.database.models import AdServerConnection
 
         # Verify the field exists on the model
-        assert hasattr(AdapterConfig, "gam_secondary_currencies")
+        assert hasattr(AdServerConnection, "gam_secondary_currencies")
 
         # Verify it's a mapped column
-        mapper = AdapterConfig.__mapper__
+        mapper = AdServerConnection.__mapper__
         assert "gam_secondary_currencies" in mapper.columns.keys()
 
     def test_currency_field_max_length(self):
         """Test that gam_network_currency field has correct max length."""
         from sqlalchemy import String
 
-        from src.core.database.models import AdapterConfig
+        from src.core.database.models import AdServerConnection
 
-        mapper = AdapterConfig.__mapper__
+        mapper = AdServerConnection.__mapper__
         column = mapper.columns["gam_network_currency"]
 
         # Currency codes should be 3 characters (ISO 4217)

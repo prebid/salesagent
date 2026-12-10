@@ -255,6 +255,7 @@ def seed_storyboard_tenant() -> str:
         PropertyTag,
         Tenant,
     )
+    from src.core.database.repositories.ad_server_connection import ConnectionRepository
     from src.core.database.repositories.principal import PrincipalRepository
     from src.core.database.repositories.principal_lookup import find_principal_by_token_hash
     from src.services.tenant_provisioning import (
@@ -332,6 +333,9 @@ def seed_storyboard_tenant() -> str:
                 )
             )
             try:
+                session.commit()
+                # Its ad-server connection: the storyboard tenant sells on the mock adapter, by choice.
+                ConnectionRepository(session, tenant_id).create("mock")
                 session.commit()
                 print(f"  ✓ Created tenant (ID: {tenant_id})")
             except Exception as e:

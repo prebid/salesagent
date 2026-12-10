@@ -12,6 +12,7 @@ from scripts.setup.seed_products import whole_publisher_selections
 from src.core.database.database_session import get_db_session
 from src.core.database.models import PricingOption, Product, Tenant
 from tests.factories import PricingOptionFactory
+from tests.utils.database_helpers import add_connection
 
 
 @pytest.mark.requires_db
@@ -30,11 +31,12 @@ def test_product_deletion_with_pricing_options(integration_db):
             virtual_host="test-delete-pricing.adcp.test",
         )
         session.add(tenant)
-        session.flush()
+        connection = add_connection(session, tenant.tenant_id)
 
         # Create a test product with pricing option
         product = Product(
             tenant_id=tenant.tenant_id,
+            connection_id=connection.connection_id,
             product_id="test_product_delete",
             name="Test Product Delete",
             description="Test product for deletion",
@@ -105,10 +107,11 @@ def test_pricing_option_direct_deletion_bypasses_trigger_due_to_cascade(integrat
             virtual_host="test-cascade.adcp.test",
         )
         session.add(tenant)
-        session.flush()
+        connection = add_connection(session, tenant.tenant_id)
 
         product = Product(
             tenant_id=tenant.tenant_id,
+            connection_id=connection.connection_id,
             product_id="test_product_cascade",
             name="Test Product Cascade",
             description="Test product for cascade",

@@ -130,20 +130,18 @@ def _register_hmac_receiver() -> None:
     push-notification row is the registration under test.
     """
     from tests.factories import (
-        AdapterConfigFactory,
         PrincipalFactory,
         PushNotificationConfigFactory,
         TenantFactory,
     )
 
-    tenant = TenantFactory(tenant_id=_TENANT_ID)
-    principal = PrincipalFactory(tenant=tenant, principal_id=_PRINCIPAL_ID)
-    AdapterConfigFactory(
-        tenant=tenant,
-        adapter_type="google_ad_manager",
-        gam_network_code="123456789",
-        gam_refresh_token="refresh-token-for-approval-signing",
+    tenant = TenantFactory(
+        tenant_id=_TENANT_ID,
+        connection__adapter_type="google_ad_manager",
+        connection__gam_network_code="123456789",
+        connection__gam_refresh_token="refresh-token-for-approval-signing",
     )
+    principal = PrincipalFactory(tenant=tenant, principal_id=_PRINCIPAL_ID)
     PushNotificationConfigFactory(
         tenant=tenant,
         principal=principal,
@@ -186,12 +184,15 @@ def _deliver_order_approval_notification(
 ) -> CapturedWebhook:
     """Run the background approval to completion; return its outbound request."""
     from src.services.order_approval_service import start_order_approval_background
+    from tests.factories.core import tenant_connection
 
     with capture_outbound_webhooks() as captured, _gam_order_approval(approve_raises=approve_raises):
         start_order_approval_background(
             order_id=order_id,
             media_buy_id=_MEDIA_BUY_ID,
             tenant_id=_TENANT_ID,
+            # The GAM connection the order was booked on: the tenant's one.
+            connection_id=tenant_connection(_TENANT_ID).connection_id,
             principal_id=_PRINCIPAL_ID,
             webhook_url=_WEBHOOK_URL,
             max_attempts=1,

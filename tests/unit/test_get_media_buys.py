@@ -38,6 +38,7 @@ from src.core.tools.media_buy_list import (
     _map_creative_status,
     _resolve_status_filter,
 )
+from tests.harness._mock_uow import serve_the_tenant_connection
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -393,6 +394,8 @@ def patched_internals():
         patch("src.core.tools.media_buy_list._fetch_creative_approvals") as m_approvals,
     ):
         m_approvals.return_value = {}
+        uow = m_uow.return_value.__enter__.return_value
+        serve_the_tenant_connection(uow, uow.media_buys)
         yield SimpleNamespace(
             uow=m_uow,
             buys=m_buys,
@@ -452,7 +455,7 @@ class TestGetMediaBuysImpl:
         mock_adapter.capabilities.supports_realtime_reporting = True
         mock_adapter.get_packages_snapshot = MagicMock()
 
-        with patch("src.core.tools.media_buy_list.get_adapter", return_value=mock_adapter):
+        with patch("src.core.helpers.adapter_helpers.get_adapter", return_value=mock_adapter):
             req = self._make_request()
             _get_media_buys_impl(req.model_copy(update={"include_snapshot": False}), identity=make_identity())
 
@@ -476,7 +479,7 @@ class TestGetMediaBuysImpl:
         mock_adapter.capabilities.supports_realtime_reporting = True
         mock_adapter.get_packages_snapshot.return_value = {"buy_1": {"pkg_1": snapshot}}
 
-        with patch("src.core.tools.media_buy_list.get_adapter", return_value=mock_adapter):
+        with patch("src.core.helpers.adapter_helpers.get_adapter", return_value=mock_adapter):
             req = self._make_request()
             response = _get_media_buys_impl(req.model_copy(update={"include_snapshot": True}), identity=make_identity())
 
@@ -498,7 +501,7 @@ class TestGetMediaBuysImpl:
         mock_adapter = MagicMock()
         mock_adapter.capabilities.supports_realtime_reporting = False
 
-        with patch("src.core.tools.media_buy_list.get_adapter", return_value=mock_adapter):
+        with patch("src.core.helpers.adapter_helpers.get_adapter", return_value=mock_adapter):
             req = self._make_request()
             response = _get_media_buys_impl(req.model_copy(update={"include_snapshot": True}), identity=make_identity())
 

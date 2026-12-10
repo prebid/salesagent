@@ -100,7 +100,7 @@ def given_tenant(ctx: dict) -> None:
         ctx["env"],
         Tenant,
         {"tenant_id": "test_tenant"},
-        lambda: TenantFactory(tenant_id="test_tenant", ad_server="mock"),
+        lambda: TenantFactory(tenant_id="test_tenant"),
     )
     get_or_create(
         ctx["env"],

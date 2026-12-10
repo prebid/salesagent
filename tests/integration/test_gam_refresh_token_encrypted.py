@@ -10,8 +10,8 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import select, text
 
-from src.core.database.models import AdapterConfig
-from src.core.database.repositories.adapter_config import AdapterConfigRepository
+from src.core.database.models import AdServerConnection
+from src.core.database.repositories.ad_server_connection import ConnectionRepository
 from src.core.utils.encryption import decrypt_api_key
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -29,31 +29,32 @@ def env(integration_db):
 
 
 def _stored_column(env) -> str | None:
-    """The ``adapter_config.gam_refresh_token`` value as the database holds it."""
+    """The ``ad_server_connections.gam_refresh_token`` value as the database holds it."""
     return (
         env.get_session()
-        .execute(text("SELECT gam_refresh_token FROM adapter_config WHERE tenant_id = :tid"), {"tid": TENANT_ID})
+        .execute(text("SELECT gam_refresh_token FROM ad_server_connections WHERE tenant_id = :tid"), {"tid": TENANT_ID})
         .scalar_one()
     )
 
 
-def _reloaded(env) -> AdapterConfig:
+def _reloaded(env) -> AdServerConnection:
     session = env.get_session()
     session.expire_all()
-    return session.scalars(select(AdapterConfig).filter_by(tenant_id=TENANT_ID)).one()
+    return session.scalars(select(AdServerConnection).filter_by(tenant_id=TENANT_ID)).one()
 
 
-def _gam_config(token: str | None) -> AdapterConfig:
-    from tests.factories import AdapterConfigFactory, TenantFactory
+def _gam_config(token: str | None) -> AdServerConnection:
+    from tests.factories import TenantFactory
+    from tests.factories.core import tenant_connection
 
-    tenant = TenantFactory(tenant_id=TENANT_ID, ad_server="google_ad_manager")
-    return AdapterConfigFactory(
-        tenant=tenant,
-        adapter_type="google_ad_manager",
-        gam_auth_method="oauth",
-        gam_network_code="12345678",
-        gam_refresh_token=token,
+    TenantFactory(
+        tenant_id=TENANT_ID,
+        connection__adapter_type="google_ad_manager",
+        connection__gam_auth_method="oauth",
+        connection__gam_network_code="12345678",
+        connection__gam_refresh_token=token,
     )
+    return tenant_connection(TENANT_ID)
 
 
 def test_the_stored_token_is_ciphertext_and_reads_back_as_the_token(env):
@@ -95,4 +96,4 @@ def test_clearing_the_token_stores_null(env):
 def test_has_gam_credentials_reads_the_stored_token(env, token, expected):
     _gam_config(token)
 
-    assert AdapterConfigRepository.has_gam_credentials(_reloaded(env)) is expected
+    assert ConnectionRepository.has_gam_credentials(_reloaded(env)) is expected

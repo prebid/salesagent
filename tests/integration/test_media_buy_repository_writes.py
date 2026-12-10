@@ -17,7 +17,7 @@ from src.core.database.models import Principal, Tenant
 from src.core.database.repositories import MediaBuyRepository, MediaBuyUoW
 from tests.factories.principal import plaintext_token_for
 from tests.integration.conftest import make_media_buy, make_package
-from tests.utils.database_helpers import delete_tenant
+from tests.utils.database_helpers import add_connection, delete_tenant
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -38,9 +38,9 @@ def tenant_a(integration_db):
             subdomain="write-a",
             virtual_host="write-a.adcp.test",
             is_active=True,
-            ad_server="mock",
         )
         session.add(tenant)
+        add_connection(session, tenant_id)
         session.commit()
     yield tenant_id
     delete_tenant(tenant_id)
@@ -57,9 +57,9 @@ def tenant_b(integration_db):
             subdomain="write-b",
             virtual_host="write-b.adcp.test",
             is_active=True,
-            ad_server="mock",
         )
         session.add(tenant)
+        add_connection(session, tenant_id)
         session.commit()
     yield tenant_id
     delete_tenant(tenant_id)

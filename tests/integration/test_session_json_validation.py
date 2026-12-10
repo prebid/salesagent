@@ -19,7 +19,7 @@ from tests.integration.conftest import (
     add_required_setup_data,
     create_test_product_with_pricing,
 )
-from tests.utils.database_helpers import create_tenant_with_timestamps, vhost_for
+from tests.utils.database_helpers import add_connection, create_tenant_with_timestamps, vhost_for
 
 
 # Test fixtures
@@ -49,6 +49,7 @@ class TestSessionManagement:
                 auto_approve_format_ids=["display_300x250"],
             )
             session.add(tenant)
+            add_connection(session, "test_tenant")
             session.commit()
 
         # Verify it was created
@@ -102,6 +103,7 @@ class TestSessionManagement:
                 updated_at=now,
             )
             session.add(tenant)
+            add_connection(session, "test3")
             session.commit()
 
         # Test successful retrieval
@@ -212,6 +214,7 @@ class TestJSONValidation:
                 updated_at=now,
             )
             session.add(tenant)
+            add_connection(session, "json_test")
             session.commit()
 
             # Retrieve and verify
@@ -233,6 +236,7 @@ class TestJSONValidation:
                 updated_at=now,
             )
             session.add(tenant)
+            add_connection(session, "test_tenant")
 
             # Valid principal with platform mappings
             principal = Principal.with_token(
@@ -260,10 +264,10 @@ class TestJSONValidation:
                 name="Test Tenant",
                 subdomain="test",
                 virtual_host="workflow-comments.adcp.test",
-                ad_server="mock",
                 is_active=True,
             )
             session.add(tenant)
+            add_connection(session, "test")
             principal = Principal.with_token(
                 plaintext_token_for("test"),
                 tenant_id="test",

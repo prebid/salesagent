@@ -15,11 +15,11 @@ from typing import Any
 from flask import Blueprint, Response, jsonify, request
 from sqlalchemy import func, select
 
-from src.adapters.google_ad_manager import GoogleAdManager
 from src.admin.auth_helpers import api_key_prefix, mint_stored_api_key, require_api_key_auth
 from src.admin.form_validation import json_object_body
-from src.core.database.models import AdapterConfig, SyncJob, Tenant
-from src.core.database.repositories.adapter_config import AdapterConfigRepository
+from src.core.database.models import SyncJob, Tenant
+from src.core.database.repositories.ad_server_connection import ConnectionRepository
+from src.core.helpers.adapter_helpers import catalog_adapter, gam_connections
 from src.core.operator_errors import FormIssue, InvalidFormInput
 from src.services.gam_inventory_service import db_session as gam_db_session
 
@@ -45,11 +45,11 @@ require_sync_api_key = require_api_key_auth(
 )
 
 
-@sync_api.route("/trigger/<tenant_id>", methods=["POST"])
+@sync_api.route("/trigger/<tenant_id>/<connection_id>", methods=["POST"])
 @require_sync_api_key
-def trigger_sync(tenant_id: str) -> tuple[Response, int]:
+def trigger_sync(tenant_id: str, connection_id: str) -> tuple[Response, int]:
     """
-    Trigger an inventory sync for a tenant.
+    Trigger an inventory sync for one of a tenant's GAM connections.
 
     Request body:
     {
@@ -69,10 +69,9 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 
-        if tenant.ad_server != "google_ad_manager":
+        connection = ConnectionRepository(db_session(), tenant_id).get(connection_id)
+        if connection.adapter_type != "google_ad_manager":
             return jsonify({"error": "Only Google Ad Manager sync is currently supported"}), 400
-
-        adapter_config = AdapterConfigRepository(db_session(), tenant_id).require_gam_config()
 
         # Get request parameters
         data = json_object_body()
@@ -111,33 +110,8 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
                         200,
                     )
 
-        # Initialize GAM adapter with sync manager
-        from src.core.schemas import Principal
-
-        # Create dummy principal for sync (no advertiser needed for inventory sync)
-        principal = Principal(
-            principal_id="system",
-            name="System",
-            platform_mappings={},  # No advertiser_id needed for inventory sync
-        )
-
-        # Build GAM config
-        from src.adapters.gam import build_gam_config_from_adapter
-
-        gam_config = build_gam_config_from_adapter(adapter_config)
-
-        # Create GAM adapter with new modular architecture
-        # NOTE: advertiser_id=None is fine for inventory sync operations
-        adapter = GoogleAdManager(
-            config=gam_config,
-            principal=principal,
-            network_code=adapter_config.gam_network_code or "",
-            advertiser_id=None,  # Not needed for inventory sync
-            trafficker_id=adapter_config.gam_trafficker_id or None,
-            audit_logger=None,
-            tenant_id=tenant_id,
-            tenant_ai_config=None,  # names no order, so no AI configuration is read
-        )
+        # The GAM adapter for this connection, acting for no buyer (inventory sync names no advertiser)
+        adapter = catalog_adapter(connection)
 
         # The sync manager creates and records the sync job; a failed sync raises
         # SyncFailed, which the admin error handler answers with the text the job stores.
@@ -273,16 +247,9 @@ def list_tenants() -> tuple[Response, int]:
     try:
         db_session.remove()  # Start fresh
 
-        # Get all GAM tenants with their adapter configs
-        tenant_stmt = select(Tenant).filter_by(ad_server="google_ad_manager")
-        tenants = db_session.scalars(tenant_stmt).all()
-
+        # Every GAM connection of an active tenant, connected or not
         results: list[dict[str, Any]] = []
-        for tenant in tenants:
-            # Get adapter config
-            adapter_stmt = select(AdapterConfig).filter_by(tenant_id=tenant.tenant_id)
-            adapter_config = db_session.scalars(adapter_stmt).first()
-
+        for tenant, connection in gam_connections(db_session(), connected_only=False):
             # Get last sync info
             sync_stmt = (
                 select(SyncJob)
@@ -295,7 +262,8 @@ def list_tenants() -> tuple[Response, int]:
                 "tenant_id": tenant.tenant_id,
                 "name": tenant.name,
                 "subdomain": tenant.subdomain,
-                "has_adapter_config": adapter_config is not None,
+                "connection_id": connection.connection_id,
+                "has_adapter_config": True,
                 "last_sync": (
                     {
                         "sync_id": last_sync.sync_id,
@@ -307,9 +275,8 @@ def list_tenants() -> tuple[Response, int]:
                 ),
             }
 
-            if adapter_config:
-                tenant_info["gam_network_code"] = adapter_config.gam_network_code
-                # NOTE: gam_company_id removed - advertiser_id is per-principal
+            tenant_info["gam_network_code"] = connection.gam_network_code
+            # NOTE: gam_company_id removed - advertiser_id is per-principal
 
             results.append(tenant_info)
 
@@ -359,11 +326,8 @@ def get_sync_stats() -> tuple[Response, int]:
             )
 
         # Get tenants that haven't synced recently
-        tenants_stmt = select(Tenant).filter_by(ad_server="google_ad_manager")
-        all_gam_tenants = db_session.scalars(tenants_stmt).all()
-
         stale_tenants: list[dict[str, Any]] = []
-        for tenant in all_gam_tenants:
+        for tenant, _connection in gam_connections(db_session(), connected_only=False):
             tenant_sync_stmt = (
                 select(SyncJob)
                 .where(SyncJob.tenant_id == tenant.tenant_id, SyncJob.status == "completed")
@@ -407,10 +371,10 @@ def get_sync_stats() -> tuple[Response, int]:
         db_session.remove()
 
 
-@sync_api.route("/tenant/<tenant_id>/orders/sync", methods=["POST"])
+@sync_api.route("/tenant/<tenant_id>/connections/<connection_id>/orders/sync", methods=["POST"])
 @require_sync_api_key
-def sync_tenant_orders(tenant_id: str) -> tuple[Response, int]:
-    """Trigger orders and line items sync for a tenant."""
+def sync_tenant_orders(tenant_id: str, connection_id: str) -> tuple[Response, int]:
+    """Trigger orders and line items sync for one of a tenant's GAM connections."""
     db_session.remove()  # Clean start
     try:
         # Get tenant and adapter config
@@ -419,14 +383,14 @@ def sync_tenant_orders(tenant_id: str) -> tuple[Response, int]:
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 
-        adapter_config = AdapterConfigRepository(db_session(), tenant_id).require_gam_config()
+        connection = ConnectionRepository(db_session(), tenant_id).require_gam(connection_id)
 
         # A failure marks the job failed and raises SyncFailed, which the admin error
         # handler answers with the text the job stores.
         from src.services.gam_orders_service import GAMOrdersService
 
         answer = GAMOrdersService(db_session()).sync_tenant_orders_as_job(
-            adapter_config, triggered_by="api", triggered_by_id="tenant_management_api"
+            connection, triggered_by="api", triggered_by_id="tenant_management_api"
         )
         return jsonify(answer), 200
 

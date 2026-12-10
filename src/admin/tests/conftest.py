@@ -75,7 +75,6 @@ def mock_tenant():
     # No admin_token: the column is gone (84a86e019). A Mock() accepts any attribute, so
     # setting it made every consumer pass whether the field existed or not.
     tenant.slack_webhook_url = "https://hooks.slack.com/test"
-    tenant.adapter_config = '{"mock": {"enabled": true}}'
     tenant.max_daily_budget = 10000
     tenant.enable_axe_signals = True
     tenant.auto_approve_format_ids = ["display_300x250"]

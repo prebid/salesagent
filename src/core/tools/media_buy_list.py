@@ -110,7 +110,7 @@ from src.core.exceptions import (
     AdCPPersistedStateError,
     AdCPValidationError,
 )
-from src.core.helpers.adapter_helpers import get_adapter
+from src.core.helpers.adapter_helpers import Adapter, get_adapters
 from src.core.schemas import (
     ApprovalStatus,
     CreativeApproval,
@@ -195,21 +195,34 @@ def _get_media_buys_impl(
         # Resolve package configs for all media buys in one batch query
         packages_by_media_buy = _fetch_packages(all_media_buy_ids, uow)
 
+        # Each buy's adapter is its products' connection's, built on this unit's session and
+        # only when the buyer asked for snapshots.
+        adapters: dict[str, Adapter] = {}
+        if req.include_snapshot:
+            assert uow.connections is not None
+            adapters = get_adapters(
+                identity,
+                {buy_id: uow.media_buys.products_of([buy_id]) for buy_id in all_media_buy_ids},
+                connections=uow.connections,
+            )
+
     # Get snapshots from adapter if requested
     snapshot_data: dict[str, dict[str, Snapshot | None]] = {}  # media_buy_id -> package_id -> Snapshot
     unavailable_reason: SnapshotUnavailableReason | None = None
 
-    if req.include_snapshot:
-        adapter = get_adapter(identity)
+    # One snapshot call per adapter, for the buys on its connection.
+    for adapter in {id(adapter): adapter for adapter in adapters.values()}.values():
         if adapter.capabilities.supports_realtime_reporting:
             # Build list of (media_buy_id, package_id, platform_line_item_id) for the adapter
             package_refs = []
             for buy in target_media_buys:
+                if adapters[buy.media_buy_id] is not adapter:
+                    continue
                 for pkg in packages_by_media_buy.get(buy.media_buy_id, []):
                     line_item_id = (pkg.package_config or {}).get("platform_line_item_id")
                     package_refs.append((buy.media_buy_id, pkg.package_id, line_item_id))
 
-            snapshot_data = adapter.get_packages_snapshot(package_refs)
+            snapshot_data.update(adapter.get_packages_snapshot(package_refs))
         else:
             unavailable_reason = SnapshotUnavailableReason.SNAPSHOT_UNSUPPORTED
 

@@ -126,6 +126,7 @@ class TestGAMAdapter:
     def _make_adapter(self, gam_client_manager, gam_suite_network):
         """A GoogleAdManager adapter over the adapter config the server builds from the onboarded row."""
         from src.adapters.google_ad_manager import GoogleAdManager
+        from tests.helpers.gam_client import NO_TARGETING_KEYS
 
         # Principal is required but only used for advertiser mapping
         principal = MagicMock()
@@ -139,6 +140,8 @@ class TestGAMAdapter:
             network_code=gam_suite_network.network_code,
             advertiser_id=gam_suite_network.advertiser_id,
             tenant_id="e2e_test",
+            connection_id="test_connection",
+            targeting_config=NO_TARGETING_KEYS,
             tenant_ai_config=None,
         )
 

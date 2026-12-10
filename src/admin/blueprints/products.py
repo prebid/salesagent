@@ -38,12 +38,14 @@ from src.core.database.models import (
     Tenant,
 )
 from src.core.database.product_pricing import get_product_pricing_options
+from src.core.database.repositories.ad_server_connection import ConnectionRepository
 from src.core.database.repositories.media_buy import MediaBuyRepository
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.product import offer_refusal
 from src.core.database.repositories.publisher import PublisherRepository
 from src.core.format_resolver import linked_format_contract
 from src.core.format_satisfaction import FormatOptionsOutsideCommonIntersection, refuse_outside_common_intersection
+from src.core.helpers.adapter_helpers import tenant_connection
 from src.core.helpers.publisher_property_helpers import (
     RenderedSelection,
     SelectableProperty,
@@ -784,13 +786,14 @@ def _selectors_from_product_form(
     return selectors_or_refusal(field, id_selection(choices, authorized))
 
 
-def _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data=None):
+def _render_add_product_form(tenant_id, tenant, adapter_type, connection, currencies, form_data=None):
     """Helper to render add product form with optional preserved form data.
 
     Args:
         tenant_id: Tenant ID
         tenant: Tenant object
         adapter_type: Adapter type (e.g., "google_ad_manager")
+        connection: The connection the new product sits on
         currencies: List of currency codes
         form_data: Optional dict of form data to preserve on validation errors
 
@@ -836,6 +839,7 @@ def _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_d
             return render_template(
                 "add_product_gam.html",
                 tenant_id=tenant_id,
+                connection=connection,
                 tenant_name=tenant.name,
                 tenant=tenant,
                 inventory_synced=inventory_synced,
@@ -855,6 +859,7 @@ def _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_d
             return render_template(
                 "add_product.html",
                 tenant_id=tenant_id,
+                connection=connection,
                 tenant=tenant,
                 adapter_type=adapter_type,
                 formats=formats,
@@ -879,7 +884,14 @@ def add_product(tenant_id):
             flash("Tenant not found", "error")
             return redirect(url_for("products.list_products", tenant_id=tenant_id))
 
-        adapter_type = tenant.ad_server or "mock"
+        # The new product's connection. A product books on one, so a tenant that has chosen no
+        # ad server has nothing to add a product to yet. #2892 lets the form choose among several.
+        connection = tenant_connection(tenant_id, session=db_session)
+        if connection is None:
+            flash("Choose an ad server in Settings before adding products", "error")
+            return redirect(url_for("tenants.tenant_settings", tenant_id=tenant_id, section="adapter"))
+        adapter_type = connection.adapter_type
+        connection_id = connection.connection_id
 
         # Get tenant's supported currencies from currency_limits
         from src.core.database.models import CurrencyLimit
@@ -897,7 +909,7 @@ def add_product(tenant_id):
         # Validate required fields
         if not form_data.get("name"):
             flash("Product name is required", "error")
-            return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+            return _render_add_product_form(tenant_id, tenant, adapter_type, connection, currencies, form_data)
 
         try:
             with get_db_session() as db_session:
@@ -927,7 +939,9 @@ def add_product(tenant_id):
                             "Invalid inventory profile - profile not found or does not belong to this tenant",
                             "error",
                         )
-                        return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+                        return _render_add_product_form(
+                            tenant_id, tenant, adapter_type, connection, currencies, form_data
+                        )
 
                 # Parse the CANONICAL arm the pin tells new products to author, and refuse
                 # only the state the anyOf actually refuses: neither arm -- read off the
@@ -963,7 +977,7 @@ def add_product(tenant_id):
                 # CRITICAL: Products MUST have at least one pricing option
                 if not pricing_options_data or len(pricing_options_data) == 0:
                     flash("Product must have at least one pricing option", "error")
-                    return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+                    return _render_add_product_form(tenant_id, tenant, adapter_type, connection, currencies, form_data)
 
                 # Derive delivery_type from first pricing option for implementation_config
                 delivery_type = "guaranteed"  # Default
@@ -1006,7 +1020,9 @@ def add_product(tenant_id):
                                 "error",
                             )
                             # Redirect to form instead of re-rendering to avoid missing context
-                            return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+                            return _render_add_product_form(
+                                tenant_id, tenant, adapter_type, connection, currencies, form_data
+                            )
 
                         # Validate ad unit IDs exist in inventory
                         from src.core.database.models import GAMInventory
@@ -1097,7 +1113,9 @@ def add_product(tenant_id):
                     if adapter_type == "google_ad_manager":
                         read = _read_gam_custom_targeting(implementation_config["custom_targeting_keys"])
                         if read is None:
-                            return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+                            return _render_add_product_form(
+                                tenant_id, tenant, adapter_type, connection, currencies, form_data
+                            )
                         custom_targeting = read
                         implementation_config["custom_targeting_keys"] = custom_targeting.to_stored()
 
@@ -1201,7 +1219,9 @@ def add_product(tenant_id):
                         else:
                             # User selected "specific" but didn't choose any agents - error
                             flash("Please select at least one signals agent", "error")
-                            return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+                            return _render_add_product_form(
+                                tenant_id, tenant, adapter_type, connection, currencies, form_data
+                            )
                     else:
                         # "all" selected - set signals_agent_ids to None or empty list to indicate "use all"
                         product_kwargs["signals_agent_ids"] = None
@@ -1236,7 +1256,7 @@ def add_product(tenant_id):
                         product_kwargs["variant_ttl_days"] = form_number(int, "variant_ttl_days", variant_ttl_days)
 
                 # Create product with correct fields matching the Product model
-                product = Product(**product_kwargs)
+                product = Product(**product_kwargs, connection_id=connection_id)
                 db_session.add(product)
                 # The contract the product is SERVED, whichever arm supplies it: a linked
                 # profile announces its declarations on the product's behalf. A refusal leaves the
@@ -1305,10 +1325,10 @@ def add_product(tenant_id):
             # GAM form shows it); the error handler would go back to an empty form. The
             # session closed without a commit, so nothing the refused form built is stored.
             flash_refusal(refusal)
-            return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+            return _render_add_product_form(tenant_id, tenant, adapter_type, connection, currencies, form_data)
 
     # GET request - show adapter-specific form (use helper with no form_data)
-    return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data=None)
+    return _render_add_product_form(tenant_id, tenant, adapter_type, connection, currencies, form_data=None)
 
 
 @products_bp.route("/<product_id>/edit", methods=["GET", "POST"])
@@ -1324,8 +1344,6 @@ def edit_product(tenant_id, product_id):
         if not tenant:
             flash("Tenant not found", "error")
             return redirect(url_for("products.list_products", tenant_id=tenant_id))
-
-        adapter_type = tenant.ad_server or "mock"
 
         # Get tenant's supported currencies from currency_limits
         from src.core.database.models import CurrencyLimit
@@ -1358,6 +1376,9 @@ def edit_product(tenant_id, product_id):
             flash("Product not found", "error")
             return redirect(url_for("products.list_products", tenant_id=tenant_id))
         catalog = _publisher_catalog(db_session, tenant_id)
+        # The product's own connection decides its form and its targeting lookups.
+        connection = ConnectionRepository(db_session, tenant_id).get(product.connection_id)
+        adapter_type = connection.adapter_type
 
         if request.method == "POST":
             # Sanitize form data
@@ -1899,6 +1920,7 @@ def edit_product(tenant_id, product_id):
             return render_template(
                 "add_product_gam.html",
                 tenant_id=tenant_id,
+                connection=connection,
                 product=product_dict,
                 inventory_synced=inventory_synced,
                 formats=get_creative_formats(tenant_id=tenant_id),
@@ -1918,6 +1940,7 @@ def edit_product(tenant_id, product_id):
             return render_template(
                 "edit_product.html",
                 tenant_id=tenant_id,
+                connection=connection,
                 tenant=tenant,
                 adapter_type=adapter_type,
                 product=product_dict,

@@ -71,7 +71,7 @@ def _party(ctx: dict, tenant_key: str) -> _Party:
         stamp = ctx["sweep_stamp"]
         tenant_id = f"sweep_{tenant_key}_{stamp}"
         principal_id = f"buyer_{tenant_key}_{stamp}"
-        tenant, principal = ctx["env"].setup_party(tenant_id, principal_id, ad_server="mock")
+        tenant, principal = ctx["env"].setup_party(tenant_id, principal_id)
         parties[tenant_key] = _Party(tenant_id, plaintext_token_for(principal_id), tenant, principal)
     return parties[tenant_key]
 

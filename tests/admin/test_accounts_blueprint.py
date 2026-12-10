@@ -11,7 +11,7 @@ from sqlalchemy import delete
 from src.admin.app import create_app
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Account, Tenant
-from tests.utils.database_helpers import create_tenant_with_timestamps
+from tests.utils.database_helpers import add_connection, create_tenant_with_timestamps
 
 app = create_app()
 
@@ -43,10 +43,10 @@ def test_tenant(integration_db):
             tenant_id="acct_test_tenant",
             name="Account Test Tenant",
             subdomain="acct-test",
-            ad_server="mock",
             is_active=True,
         )
         session.add(tenant)
+        add_connection(session, tenant.tenant_id)
         session.commit()
 
     return "acct_test_tenant"

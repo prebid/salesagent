@@ -25,10 +25,11 @@ from sqlalchemy.orm import Session
 
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Account, MediaBuy, Product, Tenant
+from tests.factories.core import tenant_connection
 from tests.harness._realize import e2e_unsupported, realize_e2e
 from tests.harness.admin_client import AdminClient, AdminResponse
 from tests.helpers.admin_session import admin_session_payload
-from tests.utils.database_helpers import bind_factories_to_session, create_tenant_with_timestamps
+from tests.utils.database_helpers import add_connection, bind_factories_to_session, create_tenant_with_timestamps
 
 
 class AdminTransport(StrEnum):
@@ -391,25 +392,54 @@ class AdminAccountEnv:
         path = self.inventory_profiles_path(f"{self.inventory_profile_row_id(profile_id)}/delete")
         return self.client.submit(path, {}, from_page=self.inventory_profiles_path())
 
+    def connection_id(self, tenant_id: str | None = None) -> str:
+        """The id of *tenant_id*'s (this env's by default) one connection, read where the routes read it."""
+        with self._factory_session() as session:
+            return tenant_connection(tenant_id or self._tenant_id, session).connection_id
+
+    def connection_path(self, path: str, tenant_id: str | None = None) -> str:
+        """*path* with ``{tenant}`` and ``{connection}`` filled in for *tenant_id* (this env's by default)."""
+        tenant_id = tenant_id or self._tenant_id
+        if "{connection}" not in path:
+            return path.format(tenant=tenant_id)
+        return path.format(tenant=tenant_id, connection=self.connection_id(tenant_id))
+
     def start_inventory_sync(self) -> AdminResponse:
         """POST an inventory sync, as the settings page's sync button does with fetch()."""
         return self.client.request(
-            "post", f"/api/tenant/{self._tenant_id}/inventory/sync", json={"mode": "incremental"}
+            "post",
+            self.connection_path("/api/tenant/{tenant}/connections/{connection}/inventory/sync"),
+            json={"mode": "incremental"},
         )
 
     def start_inventory_sync_as_script(self, tenant_id: str, accept: str | None) -> AdminResponse:
         """POST an inventory sync of *tenant_id* as a script does: no body, and *accept* (``None``: no ``Accept``)."""
-        return self.client.request("post", f"/api/tenant/{tenant_id}/inventory/sync", headers={"Accept": accept})
+        return self.client.request(
+            "post",
+            self.connection_path("/api/tenant/{tenant}/connections/{connection}/inventory/sync", tenant_id),
+            headers={"Accept": accept},
+        )
 
     def save_adapter_config_as_script(self, accept: str | None) -> AdminResponse:
         """POST this tenant's adapter config as a script does: no body, and *accept* (``None``: no ``Accept``)."""
-        return self.client.request("post", f"/api/tenant/{self._tenant_id}/adapter-config", headers={"Accept": accept})
-
-    def create_gam_service_account(self, tenant_id: str | None = None) -> AdminResponse:
-        """POST a GAM service account for *tenant_id* (this env's by default), as the settings page does with fetch()."""
         return self.client.request(
             "post",
-            f"/tenant/{tenant_id or self._tenant_id}/gam/create-service-account",
+            self.connection_path("/api/tenant/{tenant}/connections/{connection}/adapter-config"),
+            headers={"Accept": accept},
+        )
+
+    def create_gam_service_account(
+        self, tenant_id: str | None = None, connection_id: str | None = None
+    ) -> AdminResponse:
+        """POST a GAM service account for *tenant_id* (this env's by default), as the settings page does with fetch().
+
+        On the tenant's connection, or on *connection_id* when the request names another.
+        """
+        tenant_id = tenant_id or self._tenant_id
+        connection_id = connection_id or self.connection_id(tenant_id)
+        return self.client.request(
+            "post",
+            f"/tenant/{tenant_id}/connections/{connection_id}/gam/create-service-account",
             headers={"Content-Type": "application/json"},
         )
 
@@ -419,15 +449,21 @@ class AdminAccountEnv:
         Given *network_code*, the request names the network the operator picked from several.
         """
         body = {"refresh_token": refresh_token} | ({"network_code": network_code} if network_code else {})
-        return self.client.request("post", f"/tenant/{tenant_id}/gam/detect-network", json=body)
+        return self.client.request(
+            "post",
+            self.connection_path("/tenant/{tenant}/connections/{connection}/gam/detect-network", tenant_id),
+            json=body,
+        )
 
-    def post_adapter_update(self, tenant_id: str, body: dict[str, Any]) -> AdminResponse:
-        """POST *body* to *tenant_id*'s adapter choice, as the settings page does with fetch()."""
-        return self.client.request("post", f"/tenant/{tenant_id}/settings/adapter", json=body)
+    def create_connection(self, tenant_id: str, body: dict[str, Any]) -> AdminResponse:
+        """POST *body* to *tenant_id*'s first ad-server connection, as the settings page does with fetch()."""
+        return self.client.request("post", f"/tenant/{tenant_id}/settings/connections", json=body)
 
     def post_adapter_config(self, body: dict[str, Any]) -> AdminResponse:
         """POST this tenant's adapter connection config, as the adapter settings page does with fetch()."""
-        return self.client.request("post", f"/api/tenant/{self._tenant_id}/adapter-config", json=body)
+        return self.client.request(
+            "post", self.connection_path("/api/tenant/{tenant}/connections/{connection}/adapter-config"), json=body
+        )
 
     def post_oidc_config(self, body: dict[str, str]) -> AdminResponse:
         """POST this tenant's OIDC configuration, as the users page does with fetch()."""
@@ -880,10 +916,10 @@ class AdminAccountEnv:
                     tenant_id=tenant_id,
                     name=f"BDD Test Tenant {tenant_id}",
                     subdomain=f"bdd-{tenant_id}".replace("_", "-"),
-                    ad_server="mock",
                     is_active=True,
                 )
                 session.add(tenant)
+                add_connection(session, tenant_id)
                 session.commit()
 
     def _cleanup_accounts(self) -> None:
@@ -932,20 +968,23 @@ class AdminAccountEnv:
         """Store a tenant of its own, for a scenario whose fault or write must not reach the shared one.
 
         With *gam*, the tenant is onboarded to Google Ad Manager (:meth:`onboard_gam`), so the
-        sync API builds its adapter without calling Google. *ad_server* is the tenant's adapter;
-        ``None`` is a tenant that has chosen none. *columns* are further ``Tenant`` columns.
-        Returns the tenant id.
+        sync API builds its adapter without calling Google. *ad_server* is the adapter type of
+        the tenant's one connection; ``None`` is a tenant that has chosen no ad server, which
+        has no connection. *columns* are further ``Tenant`` columns. Returns the tenant id.
         """
         import uuid
 
         from tests.factories import TenantFactory
 
         tenant_id = f"bdd_admin_{uuid.uuid4().hex[:10]}"
+        connection: dict[str, Any] = (
+            {"connection": None} if ad_server is None else {"connection__adapter_type": ad_server}
+        )
         with self._factory_session():
             TenantFactory(
                 tenant_id=tenant_id,
                 virtual_host=f"{tenant_id.replace('_', '-')}.example.com",
-                ad_server=ad_server,
+                **connection,
                 **columns,
             )
         if gam:
@@ -975,14 +1014,17 @@ class AdminAccountEnv:
     def trigger_sync_by_api(self, tenant_id: str, body: dict[str, Any]) -> AdminResponse:
         """POST *body* to the sync API's trigger for *tenant_id*, as its scripted callers do."""
         return self.client.request(
-            "post", f"/api/sync/trigger/{tenant_id}", json=body, headers={"X-API-Key": self._stored_api_key("api_key")}
+            "post",
+            self.connection_path("/api/sync/trigger/{tenant}/{connection}", tenant_id),
+            json=body,
+            headers={"X-API-Key": self._stored_api_key("api_key")},
         )
 
     def sync_orders_by_api(self, tenant_id: str) -> AdminResponse:
         """POST the sync API's orders sync for *tenant_id*, as its scripted callers do."""
         return self.client.request(
             "post",
-            f"/api/sync/tenant/{tenant_id}/orders/sync",
+            self.connection_path("/api/sync/tenant/{tenant}/connections/{connection}/orders/sync", tenant_id),
             json={},
             headers={"X-API-Key": self._stored_api_key("api_key")},
         )
@@ -1088,16 +1130,14 @@ class AdminAccountEnv:
         """The mock ad server of *tenant_id* fails every media buy it is asked to create.
 
         Through the row the live server's mock adapter reads its injected behavior from
-        (``AdapterConfig.config_json["test_behavior"]``, ``mock_ad_server._read_test_behavior``),
+        (``AdServerConnection.config_json["test_behavior"]``, ``mock_ad_server._read_test_behavior``),
         so both admin transports reach the same failure.
         """
-        from tests.factories import AdapterConfigFactory
+        from tests.factories.core import configure_connection
 
         with self._approval_seeding() as session:
-            tenant = session.get(Tenant, tenant_id)
-            assert tenant is not None, f"no tenant {tenant_id!r}"
-            AdapterConfigFactory(
-                tenant=tenant, adapter_type="mock", config_json={"test_behavior": {"fail_on_create": True}}
+            configure_connection(
+                tenant_id, session, adapter_type="mock", config_json={"test_behavior": {"fail_on_create": True}}
             )
 
     def approve_workflow_step(self, pending: PendingApproval) -> AdminResponse:

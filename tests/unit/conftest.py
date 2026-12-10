@@ -35,11 +35,10 @@ def mock_all_external_dependencies():
     mock_first_result.gemini_api_key = None  # Prevents str type validation errors in naming
     mock_first_result.order_name_template = None
     # Every row this blanket mock answers with is the SAME object, so it is also the
-    # ``AdapterConfig`` every ``read_adapter_config`` sees — and a MagicMock
-    # ``adapter_type`` is TRUTHY while naming no adapter in ``ADAPTER_REGISTRY``, so
-    # ``get_adapter_class`` refuses it. ``None`` is the honest answer for a suite that
-    # persists nothing: no row's adapter_type, which is the "no adapter configured" state
-    # ``resolve_tenant_adapter_type`` already falls back from.
+    # ``AdServerConnection`` every connection read sees — and a MagicMock
+    # ``adapter_type`` is TRUTHY while naming no adapter in ``ADAPTER_REGISTRY``.
+    # ``None`` is the honest answer for a suite that persists nothing: no row's
+    # adapter_type.
     mock_first_result.adapter_type = None
     mock_session.scalars.return_value.first.return_value = mock_first_result
 
@@ -219,9 +218,12 @@ def scalars_by_entity():
 
         def scalars(stmt):
             row = by_entity.get(stmt.column_descriptions[0].get("entity"))
+            rows = [] if row is None else [row]
             result = MagicMock()
             result.first.return_value = row
-            result.all.return_value = [] if row is None else [row]
+            result.all.return_value = rows
+            # Iterated directly too, as ``list(session.scalars(...))`` reads it.
+            result.__iter__.side_effect = lambda: iter(rows)
             return result
 
         return scalars

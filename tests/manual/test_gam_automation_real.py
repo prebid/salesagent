@@ -35,6 +35,7 @@ from src.adapters.google_ad_manager import GoogleAdManager
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Product
 from src.core.schemas import CreateMediaBuyRequest, MediaPackage, Principal, Targeting
+from tests.helpers.gam_client import NO_TARGETING_KEYS
 
 
 class GAMAutomationTester:
@@ -268,6 +269,8 @@ class GAMAutomationTester:
             advertiser_id=self.advertiser_id,
             trafficker_id=self.trafficker_id,
             tenant_id=self.test_tenant_id,
+            connection_id="test_connection",
+            targeting_config=NO_TARGETING_KEYS,
             tenant_ai_config=None,
         )
 
@@ -331,6 +334,8 @@ class GAMAutomationTester:
             advertiser_id=self.advertiser_id,
             trafficker_id=self.trafficker_id,
             tenant_id=self.test_tenant_id,
+            connection_id="test_connection",
+            targeting_config=NO_TARGETING_KEYS,
             tenant_ai_config=None,
         )
 
@@ -391,6 +396,8 @@ class GAMAutomationTester:
             advertiser_id=self.advertiser_id,
             trafficker_id=self.trafficker_id,
             tenant_id=self.test_tenant_id,
+            connection_id="test_connection",
+            targeting_config=NO_TARGETING_KEYS,
             tenant_ai_config=None,
         )
 
@@ -450,6 +457,8 @@ class GAMAutomationTester:
             advertiser_id=self.advertiser_id,
             trafficker_id=self.trafficker_id,
             tenant_id=self.test_tenant_id,
+            connection_id="test_connection",
+            targeting_config=NO_TARGETING_KEYS,
             tenant_ai_config=None,
         )
 
@@ -513,6 +522,8 @@ class GAMAutomationTester:
             advertiser_id=self.advertiser_id,
             trafficker_id=self.trafficker_id,
             tenant_id=self.test_tenant_id,
+            connection_id="test_connection",
+            targeting_config=NO_TARGETING_KEYS,
             tenant_ai_config=None,
         )
 
@@ -583,6 +594,8 @@ class GAMAutomationTester:
             advertiser_id=self.advertiser_id,
             trafficker_id=self.trafficker_id,
             tenant_id=self.test_tenant_id,
+            connection_id="test_connection",
+            targeting_config=NO_TARGETING_KEYS,
             tenant_ai_config=None,
         )
 
@@ -651,6 +664,8 @@ class GAMAutomationTester:
             advertiser_id=self.advertiser_id,
             trafficker_id=self.trafficker_id,
             tenant_id=self.test_tenant_id,
+            connection_id="test_connection",
+            targeting_config=NO_TARGETING_KEYS,
             tenant_ai_config=None,
         )
 
@@ -723,6 +738,8 @@ class GAMAutomationTester:
             advertiser_id=self.advertiser_id,
             trafficker_id=self.trafficker_id,
             tenant_id=self.test_tenant_id,
+            connection_id="test_connection",
+            targeting_config=NO_TARGETING_KEYS,
             tenant_ai_config=None,
         )
 
@@ -814,6 +831,8 @@ class GAMAutomationTester:
             advertiser_id=self.advertiser_id,
             trafficker_id=self.trafficker_id,
             tenant_id=self.test_tenant_id,
+            connection_id="test_connection",
+            targeting_config=NO_TARGETING_KEYS,
             tenant_ai_config=None,
         )
 

@@ -61,7 +61,7 @@ def _seed_live_buy_with_assigned_creative():
         TenantFactory,
     )
 
-    tenant = TenantFactory(ad_server="mock")
+    tenant = TenantFactory()
     principal = PrincipalFactory(tenant=tenant)
     # ``uploadable_creative`` supplies the format + assets that get through the push's read
     # (``_read_for_push``); the factory defaults do not.

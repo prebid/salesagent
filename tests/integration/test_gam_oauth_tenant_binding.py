@@ -3,7 +3,7 @@
 https://github.com/prebid/salesagent/issues/2205: ``GET /auth/gam/callback`` took the
 tenant from the ``state`` query parameter when the session held none, so anyone who
 completed a Google consent could name a victim tenant and replace its ad-server
-credential. ``GET /auth/gam/authorize/<tenant_id>`` checked that the tenant existed,
+credential. ``GET /auth/gam/authorize/<tenant_id>`` (now ``/<tenant_id>/<connection_id>``) checked that the tenant existed,
 not that the caller belonged to it.
 
 Every denial is graded on what was persisted and on whether Google was asked to
@@ -25,8 +25,8 @@ from tests.integration.gam_oauth_helpers import AUTH_CODE, authorize, callback, 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
 _REFRESH_TOKEN = "1//refresh-token-from-google"
-# TenantFactory's ``ad_server`` default, no ``adapter_config`` row, so no token.
-_UNTOUCHED = ("mock", False, None)
+# TenantFactory's default connection: a mock one, so no token.
+_UNTOUCHED = ("mock", True, None)
 
 
 @pytest.fixture
@@ -58,7 +58,7 @@ def member(own_tenant):
     return UserFactory(tenant=own_tenant, role="admin")
 
 
-# --- /auth/gam/authorize/<tenant_id> -----------------------------------------------------
+# --- /auth/gam/authorize/<tenant_id>/<connection_id> ----------------------------------------
 
 
 def test_authorize_without_a_session_is_sent_to_login(admin_client, own_tenant, gam_oauth_configured):

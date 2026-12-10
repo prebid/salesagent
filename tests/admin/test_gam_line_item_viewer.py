@@ -20,7 +20,7 @@ _TENANT_ID = "gam_li_viewer_t1"
 
 @pytest.fixture
 def stored_line_item(factory_session):
-    tenant = TenantFactory(tenant_id=_TENANT_ID, ad_server="google_ad_manager")
+    tenant = TenantFactory(tenant_id=_TENANT_ID, connection__adapter_type="google_ad_manager")
     return GAMLineItemFactory(tenant=tenant, line_item_id="987654", name="Stored Line Item")
 
 

@@ -71,7 +71,7 @@ function loadBroadstreetZones() {
 
     statusEl.innerHTML = '<span style="color: #6b7280;">Loading zones...</span>';
 
-    fetch(scriptRoot + '/api/tenant/' + tenantId + '/adapters/broadstreet/zones', {
+    fetch(scriptRoot + '/api/tenant/' + tenantId + '/connections/' + {{ connection.connection_id|tojson }} + '/adapters/broadstreet/zones', {
         method: 'GET',
         credentials: 'same-origin'
     })

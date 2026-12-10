@@ -59,6 +59,7 @@ from src.core.exceptions import (
     AdCPPolicyViolationError,
     AdCPServiceUnavailableError,
 )
+from src.core.helpers.adapter_helpers import seller_adapter_classes
 from src.core.product_conversion import convert_product_model_to_schema
 from src.core.resolved_identity import ResolvedIdentity
 from src.core.schemas import GetProductsRequest
@@ -1521,6 +1522,8 @@ class TestProductRepository:
 
         Covers: UC-001-MAIN-01
         """
+        # Read before the unit opens, as get_products does: a session opened inside it closes it (#1644).
+        adapter_classes = seller_adapter_classes("uc001_tenant")
         with ProductUoW("uc001_tenant") as uow:
             assert uow.products is not None
             assert uow.publishers is not None
@@ -1528,7 +1531,9 @@ class TestProductRepository:
             catalog = uow.publishers.catalog(datetime.now(UTC))
             for product in products:
                 schema = convert_product_model_to_schema(
-                    product, publisher_properties=product.resolve_publisher_properties(catalog.refs)
+                    product,
+                    adapter_class=adapter_classes[product.connection_id],
+                    publisher_properties=product.resolve_publisher_properties(catalog.refs),
                 )
                 assert schema.product_id == product.product_id
                 assert schema.name == product.name

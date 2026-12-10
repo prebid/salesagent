@@ -49,7 +49,7 @@
 
                 <div>
                     <strong style="color: #666;">Ad Server:</strong><br>
-                    <span style="text-transform: capitalize;">{{ tenant.ad_server.replace('_', ' ') }}</span>
+                    <span style="text-transform: capitalize;">{{ connection.adapter_type.replace('_', ' ') if connection else 'No ad server chosen' }}</span>
                 </div>
             </div>
         </div>
@@ -75,7 +75,7 @@
             <ol style="margin: 0; padding-left: 1.5rem; color: #666;">
                 <li style="margin-bottom: 0.75rem;">
                     <strong>Complete Ad Server Setup</strong><br>
-                    <small>Configure your {{ tenant.ad_server.replace('_', ' ') }} integration in Settings</small>
+                    <small>{% if connection %}Configure your {{ connection.adapter_type.replace('_', ' ') }} integration in Settings{% else %}Choose your ad server in Settings{% endif %}</small>
                 </li>
                 <li style="margin-bottom: 0.75rem;">
                     <strong>Create Your First Product</strong><br>
@@ -102,8 +102,8 @@
                 Go to My Dashboard →
             </a>
 
-            {% if tenant.ad_server == 'google_ad_manager' %}
-                <a href="{{ url_for('auth.gam_authorize', tenant_id=tenant.tenant_id) }}" class="btn btn-secondary" style="font-size: 1rem; padding: 0.75rem;">
+            {% if connection and connection.adapter_type == 'google_ad_manager' %}
+                <a href="{{ url_for('auth.gam_authorize', tenant_id=tenant.tenant_id, connection_id=connection.connection_id) }}" class="btn btn-secondary" style="font-size: 1rem; padding: 0.75rem;">
                     🔗 Connect Google Ad Manager Now
                 </a>
             {% endif %}

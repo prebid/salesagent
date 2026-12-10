@@ -49,7 +49,6 @@ class TenantFactory:
             "is_active": is_active,
             "config": json.dumps(default_config) if isinstance(default_config, dict) else default_config,
             "billing_plan": kwargs.get("billing_plan", "standard"),
-            "ad_server": kwargs.get("ad_server", "mock"),
             "created_at": kwargs.get("created_at", datetime.now(UTC).isoformat()),
             "updated_at": kwargs.get("updated_at", datetime.now(UTC).isoformat()),
             **kwargs,

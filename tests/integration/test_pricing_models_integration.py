@@ -17,10 +17,11 @@ from src.core.tools.media_buy_create import _create_media_buy_impl
 from src.core.tools.products import _get_products_impl
 from tests.factories import PricingOptionFactory
 from tests.factories.account import seed_default_account
+from tests.factories.core import tenant_connection
 from tests.factories.principal import PrincipalFactory, plaintext_token_for
 from tests.helpers.adcp_factories import create_test_media_buy_request, create_test_package_request
 from tests.integration.media_buy_helpers import assert_created, make_media_buy_identity
-from tests.utils.database_helpers import bind_factories_to_session, create_tenant_with_timestamps
+from tests.utils.database_helpers import add_connection, bind_factories_to_session, create_tenant_with_timestamps
 from tests.utils.tenant_setup import seed_setup_checklist_rows
 
 pytestmark = pytest.mark.requires_db
@@ -61,7 +62,6 @@ def setup_tenant_with_pricing_products(integration_db):
             tenant_id="test_pricing_tenant",
             name="Pricing Test Publisher",
             subdomain="pricing-test",
-            ad_server="mock",
             # Half of the setup checklist's "SSO configured" task; the other half is the
             # TenantAuthConfig row seed_setup_checklist_rows writes below.
             auth_setup_mode=False,
@@ -72,6 +72,7 @@ def setup_tenant_with_pricing_products(integration_db):
             human_review_required=False,
         )
         session.add(tenant)
+        add_connection(session, tenant.tenant_id)
         session.flush()
 
         # create_media_buy validates the setup checklist for every caller now, so the
@@ -116,6 +117,7 @@ def setup_tenant_with_pricing_products(integration_db):
         # Product 1: CPM fixed rate
         product_cpm_fixed = Product(
             tenant_id="test_pricing_tenant",
+            connection_id=tenant_connection("test_pricing_tenant", session).connection_id,
             product_id="prod_cpm_fixed",
             name="Display Ads - Fixed CPM",
             description="Standard display inventory",
@@ -144,6 +146,7 @@ def setup_tenant_with_pricing_products(integration_db):
         # Product 2: CPM auction
         product_cpm_auction = Product(
             tenant_id="test_pricing_tenant",
+            connection_id=tenant_connection("test_pricing_tenant", session).connection_id,
             product_id="prod_cpm_auction",
             name="Display Ads - Auction CPM",
             description="Programmatic display inventory",
@@ -170,6 +173,7 @@ def setup_tenant_with_pricing_products(integration_db):
         # Product 3: CPCV fixed rate with min spend
         product_cpcv = Product(
             tenant_id="test_pricing_tenant",
+            connection_id=tenant_connection("test_pricing_tenant", session).connection_id,
             product_id="prod_cpcv",
             name="Video Ads - CPCV",
             description="Cost per completed view video inventory",
@@ -196,6 +200,7 @@ def setup_tenant_with_pricing_products(integration_db):
         # Product 4: Multiple pricing models
         product_multi = Product(
             tenant_id="test_pricing_tenant",
+            connection_id=tenant_connection("test_pricing_tenant", session).connection_id,
             product_id="prod_multi",
             name="Premium Package - Multiple Models",
             description="Choose your pricing model",

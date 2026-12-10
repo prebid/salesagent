@@ -14,7 +14,7 @@
 # behavior not worth having in production is not worth testing. So a fork on this flag is
 # always one of two things, and both have a fix that is not the fork:
 #
-#   * the production behavior needs a real input -- a tenant column, an AdapterConfig row, a
+#   * the production behavior needs a real input -- a tenant column, an AdServerConnection row, a
 #     settings field a deployment can actually set -- and the test seeds it like any other
 #     state. `mock_adapter_counts_as_configured` is this case: the setup checklist asks
 #     whether a tenant's ad server is configured, and "the mock one counts, but only under
@@ -43,7 +43,7 @@ language: Python
 severity: error
 message: >-
   Production behavior must not branch on a test flag. `adcp_testing` says a suite is running,
-  not what this seller is -- read a real input (a tenant column, an AdapterConfig row, a
+  not what this seller is -- read a real input (a tenant column, an AdServerConnection row, a
   settings field a deployment sets) and let the test seed it (CLAUDE.md pattern 11, GH #2255).
 files:
   - "src/**/*.py"

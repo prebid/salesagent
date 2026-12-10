@@ -18,8 +18,10 @@ import pytest
 from src.core.database.database_session import get_db_session
 from src.core.database.models import InventoryProfile, InventoryProfilePublisherSelection, Product, Tenant
 from tests.factories import PricingOptionFactory
+from tests.factories.core import tenant_connection
 from tests.factories.publisher import held_selections
 from tests.helpers.adcp_factories import create_test_db_product
+from tests.utils.database_helpers import add_connection
 
 
 @pytest.fixture
@@ -33,12 +35,12 @@ def test_tenant(integration_db):
             subdomain="test",
             virtual_host="test-tenant.adcp.test",
             is_active=True,
-            ad_server="gam",
             auto_approve_format_ids=[],
             human_review_required=False,
             authorized_emails=["test@example.com"],
         )
         session.add(tenant)
+        add_connection(session, tenant.tenant_id, adapter_type="gam")
         session.commit()
         session.refresh(tenant)
         return tenant
@@ -87,6 +89,7 @@ def test_product_custom(integration_db, test_tenant):
     with get_db_session() as session:
         product = create_test_db_product(
             tenant_id=test_tenant.tenant_id,
+            connection_id=tenant_connection(test_tenant.tenant_id, session).connection_id,
             product_id="custom_product",
             name="Custom Product",
             description="Product with custom config",
@@ -127,6 +130,7 @@ def test_product_with_profile(integration_db, test_tenant, test_profile):
     with get_db_session() as session:
         product = create_test_db_product(
             tenant_id=test_tenant.tenant_id,
+            connection_id=tenant_connection(test_tenant.tenant_id, session).connection_id,
             product_id="profile_product",
             name="Profile-Based Product",
             description="Product using inventory profile",
@@ -303,6 +307,7 @@ class TestEffectiveImplementationConfig:
             # Create product with valid profile_id
             product = create_test_db_product(
                 tenant_id=test_tenant.tenant_id,
+                connection_id=tenant_connection(test_tenant.tenant_id, session).connection_id,
                 product_id="test_profile_fallback",
                 name="Test Profile Fallback",
                 description="Product to test profile fallback behavior",

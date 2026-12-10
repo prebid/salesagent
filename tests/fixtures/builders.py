@@ -258,6 +258,7 @@ async def create_test_tenant_with_principal(**kwargs) -> dict:
     from src.core.database.models import Principal as ModelPrincipal
     from src.core.database.models import Tenant
     from src.core.schemas import Principal
+    from tests.utils.database_helpers import add_connection
 
     from .factories import PrincipalFactory
 
@@ -281,7 +282,6 @@ async def create_test_tenant_with_principal(**kwargs) -> dict:
             subdomain=tenant["subdomain"],
             is_active=tenant["is_active"],
             billing_plan=tenant["billing_plan"],
-            ad_server=tenant.get("ad_server", "mock"),
             enable_axe_signals=True,
             authorized_emails=["test@example.com"],
             authorized_domains=["example.com"],
@@ -291,6 +291,7 @@ async def create_test_tenant_with_principal(**kwargs) -> dict:
             updated_at=datetime.now(UTC),
         )
         db_session.add(db_tenant)
+        add_connection(db_session, db_tenant.tenant_id)
 
         # Create principal in database
         platform_mappings = (

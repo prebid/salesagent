@@ -172,18 +172,21 @@ def booked_on(package_config: dict[str, Any], product: Any) -> dict[str, Any]:
     return {**package_config, BOOKED_FORMAT_CONTRACT: booked_contract_record(product.format_contract)}
 
 
-def bare_package_row(media_buy_id: str, package_id: str) -> MediaPackage:
+def bare_package_row(media_buy_id: str, package_id: str, product_id: str | None = None) -> MediaPackage:
     """The unpersisted row of a package that carries only its id, for a buy built outside ``MediaBuyFactory``.
 
     For the fixtures that build a buy row by hand and name a package its request carries
     with no pricing option, which ``package_rows_for`` refuses. Appended to the buy's
-    ``packages``, it is persisted with the buy, so an assignment can name it.
+    ``packages``, it is persisted with the buy, so an assignment can name it. *product_id*
+    is the product the package books, as every package create writes names one
+    (``MediaBuyRepository.products_of`` reads it).
     """
+    package = {"package_id": package_id} if product_id is None else {"package_id": package_id, "product_id": product_id}
     return MediaPackageFactory.build(
         media_buy_id=media_buy_id,
         package_id=package_id,
-        source_package={"package_id": package_id},
-        package_config={"package_id": package_id},
+        source_package=package,
+        package_config=package,
     )
 
 
@@ -341,6 +344,28 @@ class MediaBuyFactory(factory.alchemy.SQLAlchemyModelFactory):
             return
         for package in persisted_request_packages((obj.raw_request or {}).get("packages", [])):
             MediaPackageFactory(media_buy=obj, package_id=package["package_id"])
+
+    @factory.post_generation
+    def booked_products(obj, create, extracted, **kwargs):  # noqa: N805 — factory_boy hook signature
+        """Store each product the buy's packages book, when the tenant does not hold it yet.
+
+        A buy production created books products its tenant sells, and every call after
+        booking reaches the ad server through those products' connection
+        (``MediaBuyRepository.products_of``, ``adapter_helpers.get_adapter``). A factory buy
+        naming a product the tenant does not hold is a shape production cannot produce.
+        Runs after ``persisted_packages``, so the package rows record no product contract,
+        as before. ``booked_products=False`` leaves them out.
+        """
+        session = MediaBuyFactory._meta.sqlalchemy_session
+        if not create or extracted is False or session is None:
+            return
+        from src.core.database.models import Product
+        from tests.factories.product import ProductFactory
+
+        rows = persisted_request_packages((obj.raw_request or {}).get("packages", []))
+        for product_id in dict.fromkeys(row["product_id"] for row in rows if row.get("product_id")):
+            if session.get(Product, (obj.tenant_id, product_id)) is None:
+                ProductFactory(tenant=obj.tenant, product_id=product_id)
 
 
 def _ensure_default_account(tenant_id: str) -> str:

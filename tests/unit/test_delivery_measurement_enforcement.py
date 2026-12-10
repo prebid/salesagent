@@ -15,7 +15,9 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from src.adapters import get_adapter_default_delivery_measurement
+from src.adapters.base import AdServerAdapter
+from src.adapters.google_ad_manager import GoogleAdManager
+from src.adapters.mock_ad_server import MockAdServer
 from src.core.database.models import PricingOption
 from src.core.database.models import Product as ProductModel
 from src.core.product_conversion import convert_product_model_to_schema, default_reporting_capabilities
@@ -111,36 +113,7 @@ class TestDeliveryMeasurementOptional:
 
 
 # ---------------------------------------------------------------------------
-# 2. Adapter default delivery_measurement resolution
-# ---------------------------------------------------------------------------
-
-
-class TestAdapterDefaultDeliveryMeasurement:
-    """Verify adapter-specific defaults for delivery_measurement."""
-
-    def test_gam_default_provider(self):
-        """GAM adapter defaults to google_ad_manager provider."""
-        dm = get_adapter_default_delivery_measurement("google_ad_manager")
-        assert dm["provider"] == "google_ad_manager"
-
-    def test_mock_default_provider(self):
-        """Mock adapter defaults to mock provider."""
-        dm = get_adapter_default_delivery_measurement("mock")
-        assert dm["provider"] == "mock"
-
-    def test_unknown_adapter_falls_back_to_publisher(self):
-        """Unknown adapter type falls back to publisher."""
-        dm = get_adapter_default_delivery_measurement("unknown_adapter")
-        assert dm["provider"] == "publisher"
-
-    def test_empty_adapter_type_falls_back_to_publisher(self):
-        """Empty string adapter type falls back to publisher."""
-        dm = get_adapter_default_delivery_measurement("")
-        assert dm["provider"] == "publisher"
-
-
-# ---------------------------------------------------------------------------
-# 3. Product conversion applies adapter defaults
+# 2. Product conversion applies adapter defaults
 # ---------------------------------------------------------------------------
 
 
@@ -154,7 +127,7 @@ class TestConversionDeliveryMeasurementDefaults:
         )
         schema_product = convert_product_model_to_schema(
             db_product,
-            adapter_type="google_ad_manager",
+            adapter_class=GoogleAdManager,
             publisher_properties=db_product.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY),
         )
         assert schema_product.delivery_measurement.provider == "ias"
@@ -165,7 +138,7 @@ class TestConversionDeliveryMeasurementDefaults:
         db_product = _make_db_product(delivery_measurement=None)
         schema_product = convert_product_model_to_schema(
             db_product,
-            adapter_type="google_ad_manager",
+            adapter_class=GoogleAdManager,
             publisher_properties=db_product.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY),
         )
         assert schema_product.delivery_measurement.provider == "google_ad_manager"
@@ -175,34 +148,24 @@ class TestConversionDeliveryMeasurementDefaults:
         db_product = _make_db_product(delivery_measurement=None)
         schema_product = convert_product_model_to_schema(
             db_product,
-            adapter_type="mock",
+            adapter_class=MockAdServer,
             publisher_properties=db_product.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY),
         )
         assert schema_product.delivery_measurement.provider == "mock"
 
-    def test_conversion_uses_publisher_fallback_when_no_adapter(self):
-        """Products without delivery_measurement get publisher fallback when no adapter_type."""
+    def test_conversion_uses_publisher_fallback_when_adapter_declares_none(self):
+        """Products without delivery_measurement get the publisher fallback from an adapter declaring no default."""
         db_product = _make_db_product(delivery_measurement=None)
         schema_product = convert_product_model_to_schema(
             db_product,
-            adapter_type=None,
-            publisher_properties=db_product.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY),
-        )
-        assert schema_product.delivery_measurement.provider == "publisher"
-
-    def test_conversion_uses_publisher_fallback_for_unknown_adapter(self):
-        """Products without delivery_measurement get publisher fallback for unknown adapter."""
-        db_product = _make_db_product(delivery_measurement=None)
-        schema_product = convert_product_model_to_schema(
-            db_product,
-            adapter_type="unknown",
+            adapter_class=AdServerAdapter,
             publisher_properties=db_product.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY),
         )
         assert schema_product.delivery_measurement.provider == "publisher"
 
 
 # ---------------------------------------------------------------------------
-# 4. model_dump always includes delivery_measurement
+# 3. model_dump always includes delivery_measurement
 # ---------------------------------------------------------------------------
 
 
@@ -238,7 +201,7 @@ class TestDeliveryMeasurementSerialization:
 
 
 # ---------------------------------------------------------------------------
-# 5. Adapter class attributes
+# 4. Adapter class attributes
 # ---------------------------------------------------------------------------
 
 

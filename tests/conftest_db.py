@@ -16,7 +16,9 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import Session as SASession
 
+from tests.factories.core import tenant_connection
 from tests.helpers.postgres_admin import drop_database
+from tests.utils.database_helpers import add_connection
 
 # Set test mode before any imports
 os.environ["PYTEST_CURRENT_TEST"] = "true"
@@ -94,7 +96,7 @@ def test_database(test_database_url):
     from sqlalchemy.orm import scoped_session, sessionmaker
 
     from src.core.database.models import (  # noqa: F401
-        AdapterConfig,
+        AdServerConnection,
         AuditLog,
         Base,
         Context,
@@ -184,7 +186,6 @@ def clean_db(test_database):
             "gam_orders",
             "product_inventory_mappings",
             "gam_inventory",
-            "adapter_config",
             "audit_logs",
             "media_buys",
             "creative_assignments",
@@ -192,6 +193,8 @@ def clean_db(test_database):
             "users",
             "principals",
             "products",
+            # After products, which name a connection
+            "ad_server_connections",
             "creative_formats",
             "strategies",
             # Base tables with no dependencies
@@ -247,13 +250,13 @@ def test_tenant(db_session):
         # Required (NOT NULL) and UNIQUE, so it carries the same unique_id the rest does.
         virtual_host=f"test-{unique_id}.adcp.test",
         is_active=True,
-        ad_server="mock",
         created_at=now,
         updated_at=now,
         # Set default measurement provider (Publisher Ad Server)
         measurement_providers={"providers": ["Publisher Ad Server"], "default": "Publisher Ad Server"},
     )
     db_session.add(tenant)
+    add_connection(db_session, tenant.tenant_id)
     db_session.commit()
 
     return tenant
@@ -295,6 +298,7 @@ def test_product(db_session, test_tenant):
     product = Product(
         product_id=f"test_product_{unique_id}",
         tenant_id=test_tenant.tenant_id,
+        connection_id=tenant_connection(test_tenant.tenant_id, db_session).connection_id,
         name=f"Test Product {unique_id}",
         format_ids=[
             {"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250"},
@@ -602,7 +606,7 @@ def integration_db():
     # Ensure all model classes are imported and registered with Base.metadata
     # Import order matters - some models may not be registered if imported too early
     from src.core.database.models import (
-        AdapterConfig,
+        AdServerConnection,
         AuditLog,
         Creative,
         CreativeAssignment,
@@ -642,7 +646,7 @@ def integration_db():
         TenantManagementConfig,
         PushNotificationConfig,
         User,
-        AdapterConfig,
+        AdServerConnection,
         GAMInventory,
         ProductInventoryMapping,
         FormatPerformanceMetrics,

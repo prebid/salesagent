@@ -739,7 +739,7 @@ class TestFormatValidationAdapter:
         """A format the ADAPTER serves is resolved in process and never dialled.
 
         The reference is one ``BroadstreetAdapter.creative_formats`` answers, and the
-        tenant's ``AdapterConfig`` says Broadstreet, so ``adapter_served_creative_formats``
+        tenant's ``AdServerConnection`` says Broadstreet, so ``adapter_served_creative_formats``
         puts it in the catalogue ``sync_creatives`` resolves against. It used to name
         ``billboard`` at ``broadstreet://default`` -- neither a Broadstreet template id nor
         this tenant's pseudo-URL -- so the only thing it could grade was the skipped dial,

@@ -12,7 +12,7 @@ from collections.abc import Iterable
 
 from sqlalchemy.orm import Session
 
-from src.core.database.models import AdapterConfig, CurrencyLimit, Tenant, User
+from src.core.database.models import AdServerConnection, CurrencyLimit, Tenant, User
 
 
 class TenantProvisioningRepository:
@@ -30,16 +30,19 @@ class TenantProvisioningRepository:
     def add_tenant(
         self,
         tenant: Tenant,
-        adapter_config: AdapterConfig,
+        connection: AdServerConnection | None,
         currency_limits: Iterable[CurrencyLimit],
         admin_user: User | None = None,
     ) -> None:
-        """Add *tenant* with its adapter config, currency limits and optional first admin, then flush.
+        """Add *tenant* with its ad-server connection (None: it has chosen no ad server yet), currency limits
+        and optional first admin, then flush.
 
         Flushes so the rows that reference the tenant (principals, publishers, products) can
         be added in the same transaction. Raises ``ValueError`` for a row of another tenant.
         """
-        rows: list[Tenant | AdapterConfig | CurrencyLimit | User] = [tenant, adapter_config, *currency_limits]
+        rows: list[Tenant | AdServerConnection | CurrencyLimit | User] = [tenant, *currency_limits]
+        if connection is not None:
+            rows.append(connection)
         if admin_user is not None:
             rows.append(admin_user)
         foreign = [type(row).__name__ for row in rows if row.tenant_id != self._tenant_id]

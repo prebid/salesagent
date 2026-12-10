@@ -91,7 +91,7 @@ class TestDeliveryLoopErrorHandling:
         mock_uow = delivery_mock_uow(target_buys)
 
         with (
-            patch("src.core.tools.media_buy_delivery.get_adapter", return_value=adapter),
+            patch("src.core.helpers.adapter_helpers.get_adapter", return_value=adapter),
             patch("src.core.tools.media_buy_delivery.MediaBuyUoW", return_value=mock_uow),
             # ``get_max_sequence_number() -> int``. Unpatched, the mocked UoW's MagicMock
             # session makes the repository answer a MagicMock where the response's

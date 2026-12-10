@@ -40,7 +40,9 @@ GAM_VALUES = {(12345, "x8dj3k"): INCLUDE_SEGMENT, (67890, "y9kl4m"): EXCLUDE_SEG
 def _targeting_built(targeting_config: dict, targeting_overlay: Targeting) -> dict:
     """The GAM targeting the manager builds for ``targeting_overlay`` under ``targeting_config``."""
     gam_client = stub_gam_client_manager(custom_targeting_values=GAM_VALUES).get_client()
-    manager = GAMTargetingManager("tenant_123", gam_client=gam_client, targeting_config=targeting_config)
+    manager = GAMTargetingManager(
+        "tenant_123", gam_client=gam_client, connection_id="connection_123", targeting_config=targeting_config
+    )
     return manager.build_targeting(targeting_overlay)
 
 

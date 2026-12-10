@@ -440,7 +440,7 @@ const API_URLS = {
     profileGet: scriptRoot + '/tenant/' + {{ tenant_id|tojson }} + '/inventory-profiles/{id}/api',
     profileDelete: scriptRoot + '/tenant/' + {{ tenant_id|tojson }} + '/inventory-profiles/{id}/delete',
     inventoryTree: scriptRoot + '/api/tenant/' + {{ tenant_id|tojson }} + '/inventory/tree',
-    inventorySync: scriptRoot + '/api/tenant/' + {{ tenant_id|tojson }} + '/inventory/sync',
+    inventorySync: scriptRoot + '/api/tenant/' + {{ tenant_id|tojson }} + '/connections/' + {{ (connection.connection_id if connection else none)|tojson }} + '/inventory/sync',
     // GAM sync status uses manual URL construction (dynamic sync_id parameter)
     gamSyncStatus: scriptRoot + '/tenant/' + {{ tenant_id|tojson }} + '/gam/sync-status/{id}'
 };

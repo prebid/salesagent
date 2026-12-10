@@ -24,11 +24,12 @@ from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant, UserRole, usable_client_email
-from src.core.database.repositories.adapter_config import AdapterConfigRepository, read_adapter_config
+from src.core.database.repositories.ad_server_connection import ConnectionRepository
 from src.core.database.repositories.gam_order import GAMLineItemRepository, GAMOrderRepository
 from src.core.database.repositories.sync_job import SyncJobRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.exceptions import AdCPSalesAgentError
+from src.core.helpers.adapter_helpers import catalog_adapter, operator_connection
 from src.core.operator_errors import (
     ConnectionTestFailed,
     FormIssue,
@@ -40,24 +41,28 @@ from src.core.operator_errors import (
 logger = logging.getLogger(__name__)
 
 # Create blueprint
-gam_bp = Blueprint("gam", __name__, url_prefix="/tenant/<tenant_id>/gam")
+# Routes for one ad server take the connection they act on (RFC #2529 §3); routes over the
+# tenant's stored GAM line items and sync jobs stay tenant-addressed until #2892 keys those
+# tables by connection.
+gam_bp = Blueprint("gam", __name__, url_prefix="/tenant/<tenant_id>")
+_CONNECTION = "/connections/<connection_id>/gam"
 
 
-def _presented_or_stored_refresh_token(tenant_id: str, presented: object) -> str:
-    """The refresh token the request sent, else the tenant's stored one ("" if neither).
+def _presented_or_stored_refresh_token(tenant_id: str, connection_id: str, presented: object) -> str:
+    """The refresh token the request sent, else the connection's stored one ("" if neither).
 
     The settings page never renders the stored token: it is a credential to the
     publisher's ad server, and anyone who can open the page could otherwise copy it.
     So the page sends a blank token to mean "the one on file". The stored token is
-    used only while the tenant authenticates with OAuth, so a service-account tenant
-    is never tested or configured with a leftover token.
+    used only while the connection authenticates with OAuth, so a service-account
+    connection is never tested or configured with a leftover token.
     """
     if isinstance(presented, str) and presented.strip():
         return presented.strip()
-    config = read_adapter_config(tenant_id)
-    if config is None or config.gam_auth_method != "oauth":
+    connection = operator_connection(tenant_id, connection_id)
+    if connection.gam_auth_method != "oauth":
         return ""
-    return config.gam_refresh_token or ""
+    return connection.gam_refresh_token or ""
 
 
 def _refresh_or_refuse(oauth2_client: oauth2.GoogleRefreshTokenClient) -> None:
@@ -85,7 +90,7 @@ def validate_gam_network_response(network) -> tuple[bool, str | None]:
 def _service_account_key_issue(key_data: object) -> str | None:
     """What is wrong with a parsed service-account key document, or ``None`` when it can be stored.
 
-    Its ``client_email`` becomes ``gam_service_account_email`` (the ``AdapterConfig`` setter),
+    Its ``client_email`` becomes ``gam_service_account_email`` (the ``AdServerConnection`` setter),
     which ``tenant_status`` needs, so an empty or null one is refused rather than stored.
     """
     if not isinstance(key_data, dict):
@@ -158,13 +163,13 @@ def validate_gam_config(data: dict) -> None:
         raise InvalidFormInput(*errors)
 
 
-@gam_bp.route("/detect-network", methods=["POST"])
+@gam_bp.route(f"{_CONNECTION}/detect-network", methods=["POST"])
 @log_admin_action("detect_gam_network")
 @require_tenant_access()
-def detect_gam_network(tenant_id):
+def detect_gam_network(tenant_id, connection_id):
     """Auto-detect GAM network code from refresh token."""
     data = json_object_body()
-    refresh_token = _presented_or_stored_refresh_token(tenant_id, data.get("refresh_token"))
+    refresh_token = _presented_or_stored_refresh_token(tenant_id, connection_id, data.get("refresh_token"))
     network_code_provided = data.get("network_code")  # For multi-network selection
 
     if not refresh_token:
@@ -283,16 +288,16 @@ def detect_gam_network(tenant_id):
     )
 
 
-@gam_bp.route("/configure", methods=["POST"])
+@gam_bp.route(f"{_CONNECTION}/configure", methods=["POST"])
 @log_admin_action("configure_gam")
 @require_tenant_access(role=UserRole.ADMIN)
-def configure_gam(tenant_id):
-    """Save GAM configuration for a tenant."""
+def configure_gam(tenant_id, connection_id):
+    """Save the GAM configuration of a connection, which makes it a GAM connection."""
     data = json_object_body()
 
     # A blank OAuth token means "keep the stored one" (the page never renders it)
     if data.get("auth_method", "oauth") == "oauth":
-        data["refresh_token"] = _presented_or_stored_refresh_token(tenant_id, data.get("refresh_token"))
+        data["refresh_token"] = _presented_or_stored_refresh_token(tenant_id, connection_id, data.get("refresh_token"))
 
     validate_gam_config(data)
 
@@ -333,14 +338,10 @@ def configure_gam(tenant_id):
         if not tenant:
             raise TenantNotFound(f"Tenant {tenant_id}")
 
-        # Get or create adapter config
-        from src.core.database.models import AdapterConfig
-
-        adapter_config = db_session.scalars(select(AdapterConfig).filter_by(tenant_id=tenant_id)).first()
-
-        if not adapter_config:
-            adapter_config = AdapterConfig(tenant_id=tenant_id, adapter_type="google_ad_manager")
-            db_session.add(adapter_config)
+        # The connection the route names becomes a GAM connection: the connection is the only
+        # store of the adapter type (RFC #2529 §3).
+        adapter_config = ConnectionRepository(db_session, tenant_id).get(connection_id)
+        adapter_config.adapter_type = "google_ad_manager"
 
         # Update GAM configuration in adapter_config
         adapter_config.gam_network_code = network_code
@@ -361,9 +362,6 @@ def configure_gam(tenant_id):
             if service_account_json:
                 adapter_config.gam_service_account_json = service_account_json
             adapter_config.gam_refresh_token = None
-
-        # Also update tenant's ad_server field
-        tenant.ad_server = "google_ad_manager"
 
         # Auto-create CurrencyLimit for GAM primary currency if it doesn't exist
         if network_currency:
@@ -401,7 +399,7 @@ def configure_gam(tenant_id):
         )
 
 
-@gam_bp.route("/line-item/<line_item_id>")
+@gam_bp.route("/gam/line-item/<line_item_id>")
 @require_tenant_access()
 def view_gam_line_item(tenant_id, line_item_id):
     """View details of a GAM line item the orders sync stored."""
@@ -425,15 +423,15 @@ def view_gam_line_item(tenant_id, line_item_id):
 
 
 # API endpoints for GAM
-@gam_bp.route("/api/custom-targeting-keys", methods=["GET"])
+@gam_bp.route(f"{_CONNECTION}/api/custom-targeting-keys", methods=["GET"])
 @require_tenant_access()
-def get_gam_custom_targeting_keys(tenant_id):
+def get_gam_custom_targeting_keys(tenant_id, connection_id):
     """Get GAM custom targeting keys."""
     with get_db_session() as db_session:
         tenants = TenantConfigRepository(db_session, tenant_id)
         tenants.require(tenants.get_tenant)
-        adapter_config = AdapterConfigRepository(db_session, tenant_id).require_gam_config()
-        client = GAMClientManager.for_adapter_config(adapter_config).get_client()
+        connection = ConnectionRepository(db_session, tenant_id).require_gam(connection_id)
+        client = GAMClientManager.for_adapter_config(connection).get_client()
         discovery = GAMInventoryDiscovery(client=client, tenant_id=tenant_id)
 
         # Get custom targeting keys
@@ -446,7 +444,7 @@ def get_gam_custom_targeting_keys(tenant_id):
 # The new endpoint is in inventory.py and uses background_sync_service.py
 
 
-@gam_bp.route("/sync-status/<sync_id>", methods=["GET"])
+@gam_bp.route("/gam/sync-status/<sync_id>", methods=["GET"])
 @require_tenant_access()
 def get_sync_status(tenant_id, sync_id):
     """Get status of a sync job."""
@@ -477,7 +475,7 @@ def get_sync_status(tenant_id, sync_id):
         return jsonify(response)
 
 
-@gam_bp.route("/sync-status/latest", methods=["GET"])
+@gam_bp.route("/gam/sync-status/latest", methods=["GET"])
 @require_tenant_access()
 def get_latest_sync_status(tenant_id):
     """Get the latest running sync job for a tenant."""
@@ -513,7 +511,7 @@ class NoRunningSyncToReset(StateConflict):
     MESSAGE = "No running sync found to reset"
 
 
-@gam_bp.route("/reset-stuck-sync", methods=["POST"])
+@gam_bp.route("/gam/reset-stuck-sync", methods=["POST"])
 @log_admin_action("reset_stuck_gam_sync")
 @require_tenant_access()
 def reset_stuck_sync(tenant_id):
@@ -549,10 +547,10 @@ def reset_stuck_sync(tenant_id):
         )
 
 
-@gam_bp.route("/create-service-account", methods=["POST"])
+@gam_bp.route(f"{_CONNECTION}/create-service-account", methods=["POST"])
 @log_admin_action("create_gam_service_account")
 @require_tenant_access(role=UserRole.ADMIN)
-def create_service_account(tenant_id):
+def create_service_account(tenant_id, connection_id):
     """Create a GCP service account for GAM integration.
 
     This creates a service account in our GCP project, generates credentials,
@@ -564,7 +562,9 @@ def create_service_account(tenant_id):
     # The service refuses on the tenant's own state first, then on a deployment with no
     # GCP project, and only then builds the IAM client.
     service = GCPServiceAccountService(gcp_project_id=get_settings().auth.gcp_project_id)
-    service_account_email, _ = service.create_service_account_for_tenant(tenant_id=tenant_id)
+    service_account_email, _ = service.create_service_account_for_tenant(
+        tenant_id=tenant_id, connection_id=connection_id
+    )
 
     return jsonify(
         {
@@ -575,9 +575,9 @@ def create_service_account(tenant_id):
     )
 
 
-@gam_bp.route("/get-service-account-email", methods=["GET"])
+@gam_bp.route(f"{_CONNECTION}/get-service-account-email", methods=["GET"])
 @require_tenant_access()
-def get_service_account_email(tenant_id):
+def get_service_account_email(tenant_id, connection_id):
     """Get the service account email for a tenant.
 
     Returns the service account email if one has been created for this tenant.
@@ -586,7 +586,7 @@ def get_service_account_email(tenant_id):
 
     # Reads the tenant's adapter config only, so it needs no GCP project.
     service = GCPServiceAccountService(gcp_project_id=get_settings().auth.gcp_project_id)
-    email = service.get_service_account_email(tenant_id)
+    email = service.get_service_account_email(tenant_id, connection_id)
 
     if email:
         return jsonify({"success": True, "service_account_email": email})
@@ -594,10 +594,10 @@ def get_service_account_email(tenant_id):
         return jsonify({"success": True, "service_account_email": None, "message": "No service account created"})
 
 
-@gam_bp.route("/test-connection", methods=["POST"])
+@gam_bp.route(f"{_CONNECTION}/test-connection", methods=["POST"])
 @log_admin_action("test_gam_connection")
 @require_tenant_access()
-def test_gam_connection(tenant_id):
+def test_gam_connection(tenant_id, connection_id):
     """Test GAM connection with refresh token or service account and fetch available resources.
 
     Request body:
@@ -611,7 +611,7 @@ def test_gam_connection(tenant_id):
     refresh_token = (
         None
         if auth_method == "service_account"
-        else _presented_or_stored_refresh_token(tenant_id, data.get("refresh_token")) or None
+        else _presented_or_stored_refresh_token(tenant_id, connection_id, data.get("refresh_token")) or None
     )
 
     # If no explicit auth_method, infer from what's provided
@@ -652,11 +652,9 @@ def test_gam_connection(tenant_id):
     elif auth_method == "service_account":
         # Service account flow
         with get_db_session() as db_session:
-            from src.core.database.models import AdapterConfig
+            adapter_config = ConnectionRepository(db_session, tenant_id).get(connection_id)
 
-            adapter_config = db_session.scalars(select(AdapterConfig).filter_by(tenant_id=tenant_id)).first()
-
-            if not adapter_config or not adapter_config.gam_service_account_json:
+            if not adapter_config.gam_service_account_json:
                 return (
                     jsonify(
                         {
@@ -750,31 +748,11 @@ def test_gam_connection(tenant_id):
 
             client = ad_manager.AdManagerClient(oauth2_client, "AdCP-Sales-Agent-Setup", network_code=network_code)
 
-            # Use GoogleAdManager adapter to fetch advertisers (eliminates code duplication)
-            from src.adapters.google_ad_manager import GoogleAdManager
-            from src.core.schemas import Principal
-
-            # Create mock principal for adapter initialization (not used for get_advertisers)
-            mock_principal = Principal(
-                principal_id="system",
-                name="System",
-                platform_mappings={
-                    "google_ad_manager": {
-                        "advertiser_id": "system_temp",
-                        "advertiser_name": "System (temp)",
-                    }
-                },
-            )
-
-            # Initialize adapter with the credentials just tested
-            adapter = GoogleAdManager(
-                config=gam_config,
-                principal=mock_principal,
+            # The connection's GAM adapter, authenticated with the credentials just tested
+            adapter = catalog_adapter(
+                operator_connection(tenant_id, connection_id),
+                presented_credentials=gam_config,
                 network_code=network_code,
-                advertiser_id=None,
-                trafficker_id=None,
-                tenant_id=tenant_id,
-                tenant_ai_config=None,  # names no order, so no AI configuration is read
             )
 
             # Fetch ALL advertisers using shared implementation (with pagination)
@@ -801,7 +779,7 @@ def test_gam_connection(tenant_id):
     return jsonify(result)
 
 
-@gam_bp.route("/api/line-item/<line_item_id>", methods=["GET"])
+@gam_bp.route("/gam/api/line-item/<line_item_id>", methods=["GET"])
 @require_tenant_access()
 def get_gam_line_item_api(tenant_id, line_item_id):
     """The GAM line item the orders sync stored, as JSON."""

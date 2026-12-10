@@ -343,7 +343,7 @@ class MockAdServer(AdServerAdapter):
     def _test_behavior(self) -> dict[str, Any]:
         """The tenant's injected ``test_behavior``, as the adapter factory read it off ``adapter_config``.
 
-        BDD Given steps write it via ``AdapterConfigFactory`` so the Docker-hosted mock adapter
+        BDD Given steps write it via ``AdServerConnectionFactory`` so the Docker-hosted mock adapter
         raises the faults the in-process mock raises through ``side_effect``. It arrives in
         ``self.config`` (``_simulating_adapter_config``) rather than through a read of the
         adapter's own: the adapter runs inside the caller's open unit of work, and the first
@@ -356,7 +356,7 @@ class MockAdServer(AdServerAdapter):
 
         BDD Given steps persist failure injection (fail_on_create /
         fail_on_update / fail_on_upload + message/recovery/details) into
-        AdapterConfig test_behavior so the Docker-hosted adapter reproduces
+        AdServerConnection test_behavior so the Docker-hosted adapter reproduces
         the same fault the in-process mock raises via side_effect. No-op when
         the flag is absent.
 
@@ -435,7 +435,7 @@ class MockAdServer(AdServerAdapter):
 
         Sibling of :meth:`_raise_injected_failure`, and it exists for the same reason: the
         E2E path runs this real adapter inside Docker, so a BDD Given can only reach it
-        through ``AdapterConfig.config_json["test_behavior"]``. Without this, a rejection
+        through ``AdServerConnection.config_json["test_behavior"]``. Without this, a rejection
         could only be produced in-process (via the harness MagicMock) and the e2e_rest
         transport would silently grade nothing.
 

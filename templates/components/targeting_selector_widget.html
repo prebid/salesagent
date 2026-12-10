@@ -652,7 +652,7 @@ document.addEventListener('DOMContentLoaded', function() {
     const tenantId = {{ tenant_id|tojson }};
 
     if (tenantId) {
-        new TargetingWidget(tenantId, 'targeting-widget');
+        new TargetingWidget(tenantId, {{ connection.connection_id|tojson }}, 'targeting-widget');
     }
 });
 </script>

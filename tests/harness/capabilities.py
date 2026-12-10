@@ -4,12 +4,13 @@ Patches: adapter CLASS resolver + audit logger ONLY.
 Real: TrustRootUoW (authorizing publishers AND signing-key backing, in one
 session), the full response builder (all hit real DB).
 
-Production reads adapter default_channels/get_targeting_capabilities off a
-tenant-resolved adapter CLASS (get_adapter_class_for_tenant,
+Production reads adapter default_channels/get_targeting_capabilities off the
+adapter CLASS of each of the seller's connections (seller_adapter_classes,
 src/core/helpers/adapter_helpers.py) — principal-free, identical for
 anonymous and authenticated callers per INV-4 (salesagent-dn2s). The mock
-below stands in for that class: production code only reads class-level
-attributes/staticmethods off it, so a MagicMock works interchangeably.
+below stands in for that class on each of the tenant's real connections:
+production code only reads class-level attributes/staticmethods off it, so a
+MagicMock works interchangeably.
 
 The adapter/audit patches are the ONLY ones: everything the wire-shape and
 pinned-schema integration tests grade (the response builder, strip_none_deep,
@@ -30,7 +31,7 @@ Usage::
             assert response.supported_protocols
 
 Available mocks via env.mock:
-    "adapter"      -- get_adapter (module-level import in capabilities.py)
+    "adapter"      -- seller_adapter_classes (module-level import in seller_capabilities.py)
     "audit_logger" -- log_tool_activity (module-level import in capabilities.py)
 
 tickets: #1825 (#1592 / #1210)
@@ -47,6 +48,7 @@ from unittest.mock import MagicMock, patch
 from adcp.types import GetAdcpCapabilitiesRequest, GetAdcpCapabilitiesResponse
 
 from src.adapters.base import TargetingCapabilities
+from src.core.helpers.adapter_helpers import seller_connections
 from tests.harness._base import IntegrationEnv
 from tests.harness._realize import e2e_unsupported, realize_e2e
 from tests.harness.admin_client import AdminOperatorMixin
@@ -146,7 +148,7 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
         # response (src/services/seller_capabilities.py), not by the tool module —
         # `src.core.tools.capabilities` is the controller and binds only the audit
         # logger it calls itself.
-        "adapter": "src.services.seller_capabilities.get_adapter_class_for_tenant",
+        "adapter": "src.services.seller_capabilities.seller_adapter_classes",
         "audit_logger": "src.core.tools.capabilities.log_tool_activity",
     }
 
@@ -172,7 +174,11 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
         adapter.default_channels = list(DEFAULT_ADAPTER_CHANNELS)
         adapter.get_targeting_capabilities.return_value = _full_targeting_capabilities()
         adapter.get_supported_pricing_models.return_value = set()
-        self.mock["adapter"].return_value = adapter
+        # The tenant's own connections, each with the mock as its class: a product's
+        # connection_id keys its adapter defaults, so the keys are the real ones.
+        self.mock["adapter"].side_effect = lambda tenant_id, **kwargs: dict.fromkeys(
+            (connection.connection_id for connection in seller_connections(tenant_id, **kwargs)), adapter
+        )
         self._adapter_mock = adapter
         self._capability_declarations: dict[str, Any] = {}
 
@@ -388,13 +394,13 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
 
         Unnamed dimensions default to False (TargetingCapabilities defaults).
         In-process: overrides the adapter mock directly. E2E: persists the
-        override into AdapterConfig.config_json['test_behavior'], read by
+        override into AdServerConnection.config_json['test_behavior'], read by
         get_targeting_capabilities_override (src/core/helpers/adapter_helpers.py).
         """
         self._adapter_mock.get_targeting_capabilities.return_value = TargetingCapabilities(**dims)
 
     def _realize_gam_adapter_class(self) -> None:
-        """Point the tenant's ``AdapterConfig`` at Google Ad Manager (the existing upsert)."""
+        """Point the tenant's ``AdServerConnection`` at Google Ad Manager (the existing upsert)."""
         from tests.factories.core import set_adapter_type
 
         set_adapter_type(self, self._tenant_id, "google_ad_manager")
@@ -404,23 +410,21 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
         """Make the tenant a Google Ad Manager seller, and resolve its adapter class as production does.
 
         In-process, the adapter-class patch delegates to production's
-        ``get_adapter_class_for_tenant``, which reads the ``AdapterConfig`` row this writes.
+        ``seller_adapter_classes``, which reads the ``AdServerConnection`` row this writes.
         Three facts make that safe without GAM credentials or a stand-in network:
 
         * ``get_adcp_capabilities`` reads only the adapter CLASS (``default_channels``,
           ``get_supported_pricing_models``, the static ``get_targeting_capabilities``), so no
           ``GoogleAdManager`` instance is built and nothing calls Google;
         * for the same reason the row needs no GAM credentials;
-        * it is not ``onboard_gam`` (tests/utils/tenant_setup.py): that one writer of a GAM
-          seller's onboarding creates the ``AdapterConfig`` row the create path needs, and
-          fails on the primary key when the tenant already has one, as a tenant on the live
-          server does. This changes only ``adapter_type``, through ``set_adapter_type``'s
-          upsert, whether or not the row exists.
+        * it is not ``onboard_gam`` (tests/utils/tenant_setup.py), which also writes the GAM
+          network and credentials the create path needs. This changes only ``adapter_type``,
+          through ``set_adapter_type``.
         """
-        from src.core.helpers.adapter_helpers import get_adapter_class_for_tenant
+        from src.core.helpers.adapter_helpers import seller_adapter_classes
 
         self._realize_gam_adapter_class()
-        self.mock["adapter"].side_effect = get_adapter_class_for_tenant
+        self.mock["adapter"].side_effect = seller_adapter_classes
 
     def _realize_adapter_unavailable(self) -> None:
         """E2E realization: point the tenant at an ad server that does not exist.
@@ -428,7 +432,7 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
         A REAL operator misconfiguration, exercising a refusal production already
         has: ``get_adapter_class`` (src/adapters/__init__.py) raises
         ``AdCPConfigurationError`` for an ``adapter_type`` outside
-        ``ADAPTER_REGISTRY``, and ``get_adapter_class_for_tenant`` is inside the
+        ``ADAPTER_REGISTRY``, and ``seller_adapter_classes`` is inside the
         capabilities degradation boundary, so the response degrades and records the
         advisory exactly as it would for a tenant whose operator typed the adapter
         name wrong.
@@ -448,9 +452,8 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
         """Adapter factory raises — production degrades to default channels.
 
         In-process: the adapter-class mock raises directly. E2E: persists
-        test_behavior['unavailable']=True, read by get_adapter_class_for_tenant
-        (src/core/helpers/adapter_helpers.py), which raises for mock-adapter
-        tenants only.
+        points the tenant's connection at an adapter type outside the registry, which
+        ``seller_adapter_classes`` (src/core/helpers/adapter_helpers.py) refuses.
         """
         self.mock["adapter"].side_effect = Exception("adapter unavailable (harness)")
 

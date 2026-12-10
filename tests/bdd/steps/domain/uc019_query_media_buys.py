@@ -126,7 +126,7 @@ def _patch_adapter_with_snapshot(ctx: dict, snapshot_data: dict) -> None:
     adapter_mock.get_packages_snapshot.return_value = snapshot_data
 
     patcher = patch(
-        "src.core.tools.media_buy_list.get_adapter",
+        "src.core.helpers.adapter_helpers.get_adapter",
         return_value=adapter_mock,
     )
     patcher.start()
@@ -913,7 +913,7 @@ def given_adapter_no_realtime(ctx: dict) -> None:
     Patches get_adapter in the media_buy_list module so the returned adapter
     has supports_realtime_reporting=False. Unlike the "ad platform adapter does
     not support realtime reporting" step (which uses env.mock["adapter"]), this
-    step patches the module-level get_adapter — suitable for MediaBuyListEnv
+    step patches adapter_helpers.get_adapter (which get_adapters calls) — suitable for MediaBuyListEnv
     which has no EXTERNAL_PATCHES.
     """
     from unittest.mock import MagicMock, patch
@@ -923,7 +923,7 @@ def given_adapter_no_realtime(ctx: dict) -> None:
     adapter_mock.get_packages_snapshot.return_value = {}
 
     patcher = patch(
-        "src.core.tools.media_buy_list.get_adapter",
+        "src.core.helpers.adapter_helpers.get_adapter",
         return_value=adapter_mock,
     )
     patcher.start()

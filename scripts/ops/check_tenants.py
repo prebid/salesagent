@@ -9,7 +9,7 @@ import sys
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.core.database.database_session import get_db_session
-from src.core.database.models import AdapterConfig, SyncJob, Tenant
+from src.core.database.models import AdServerConnection, SyncJob, Tenant
 
 
 def check_all_tenants():
@@ -17,8 +17,8 @@ def check_all_tenants():
     with get_db_session() as session:
         # Get all tenants with their adapter configs
         tenants_with_adapters = (
-            session.query(Tenant, AdapterConfig)
-            .outerjoin(AdapterConfig, Tenant.tenant_id == AdapterConfig.tenant_id)
+            session.query(Tenant, AdServerConnection)
+            .outerjoin(AdServerConnection, Tenant.tenant_id == AdServerConnection.tenant_id)
             .order_by(Tenant.name)
             .all()
         )
@@ -30,7 +30,6 @@ def check_all_tenants():
             print(f"\nTenant: {tenant.name}")
             print(f"  ID: {tenant.tenant_id}")
             print(f"  Subdomain: {tenant.subdomain or 'None'}")
-            print(f"  Ad Server: {tenant.ad_server or 'None configured'}")
             if adapter_config and adapter_config.adapter_type:
                 print(f"  Adapter: {adapter_config.adapter_type}")
                 if adapter_config.gam_network_code:

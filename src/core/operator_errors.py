@@ -116,10 +116,11 @@ class ConnectionTestFailed(UpstreamFailure):
 
 
 class GAMNotConnected(StateConflict):
-    """A request needs the tenant's Google Ad Manager connection, and the tenant has none.
+    """A request needs a Google Ad Manager connection, and the connection it names is not one.
 
-    Raised by ``AdapterConfigRepository.require_gam_config``: the tenant's adapter is not
-    GAM, or it stores no network code or no credentials (OAuth or service account).
+    Raised by ``ConnectionRepository.require_gam`` and ``adapter_helpers.require_gam``: the
+    connection is missing or not GAM, or it stores no network code or no credentials (OAuth or
+    service account).
     """
 
     MESSAGE = "Connect your GAM account first. Go to Ad Server settings to configure GAM."
@@ -167,6 +168,10 @@ class LineItemNotFound(RecordNotFound):
 
 class SyncJobNotFound(RecordNotFound):
     MESSAGE = "Sync job not found"
+
+
+class ConnectionNotFound(RecordNotFound):
+    MESSAGE = "Ad server connection not found"
 
 
 class InvalidDomainNameError(OperatorRefusal):

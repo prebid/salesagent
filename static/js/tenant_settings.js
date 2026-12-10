@@ -20,6 +20,8 @@ const config = (function() {
 
     return {
         tenantId: configEl.dataset.tenantId || '',
+        // The tenant's ad-server connection the page configures (one until #2892).
+        connectionId: configEl.dataset.connectionId || '',
         tenantName: configEl.dataset.tenantName || '',
         activeAdapter: configEl.dataset.activeAdapter || '',
         a2aPort: configEl.dataset.a2aPort || '8091',
@@ -28,6 +30,13 @@ const config = (function() {
         virtualHost: configEl.dataset.virtualHost || ''
     };
 })();
+
+// Where an adapter save goes: the tenant's connection, or, while it has chosen no ad server,
+// the route that creates its first connection.
+function adapterSettingsUrl() {
+    const base = `${scriptRoot}/tenant/${config.tenantId}/settings/connections`;
+    return config.connectionId ? `${base}/${config.connectionId}/adapter` : base;
+}
 
 // The one place a client-facing origin is built. A tenant is served at the host it
 // declares (virtual_host) and nowhere else — the second origin derived from a
@@ -152,7 +161,7 @@ function testSlack() {
 function saveAdapter() {
     const adapterType = document.querySelector('select[name="adapter_type"]').value;
 
-    fetch(`${scriptRoot}/tenant/${config.tenantId}/settings/adapter`, {
+    fetch(adapterSettingsUrl(), {
         method: 'POST',
         headers: {
             'Content-Type': 'application/x-www-form-urlencoded',
@@ -206,7 +215,7 @@ function checkOAuthStatus() {
 // Initiate GAM OAuth
 function initiateGAMAuth() {
     const tenantId = config.tenantId;
-    const oauthUrl = `${scriptRoot}/auth/gam/authorize/${tenantId}`;
+    const oauthUrl = `${scriptRoot}/auth/gam/authorize/${tenantId}/${config.connectionId}`;
 
     // Open OAuth flow in popup
     const width = 600;
@@ -239,7 +248,7 @@ function detectGAMNetwork() {
     button.disabled = true;
     button.textContent = 'Detecting...';
 
-    fetch(`${scriptRoot}/tenant/${config.tenantId}/gam/detect-network`, {
+    fetch(`${scriptRoot}/tenant/${config.tenantId}/connections/${config.connectionId}/gam/detect-network`, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
@@ -341,7 +350,7 @@ function confirmNetworkSelection() {
     cancelNetworkSelection();
 
     // Get trafficker ID for selected network
-    fetch(`${scriptRoot}/tenant/${config.tenantId}/gam/detect-network`, {
+    fetch(`${scriptRoot}/tenant/${config.tenantId}/connections/${config.connectionId}/gam/detect-network`, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
@@ -389,7 +398,7 @@ function saveManualToken() {
     button.disabled = true;
     button.textContent = 'Saving...';
 
-    fetch(`${scriptRoot}/tenant/${config.tenantId}/settings/adapter`, {
+    fetch(adapterSettingsUrl(), {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
@@ -447,7 +456,7 @@ function saveGAMConfig() {
     button.disabled = true;
     button.textContent = 'Saving...';
 
-    fetch(`${scriptRoot}/tenant/${config.tenantId}/settings/adapter`, {
+    fetch(adapterSettingsUrl(), {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
@@ -494,7 +503,7 @@ function refreshGAMInfo() {
     button.textContent = 'Refreshing...';
 
     // First, call test-connection to get current GAM network info
-    fetch(`${scriptRoot}/tenant/${config.tenantId}/gam/test-connection`, {
+    fetch(`${scriptRoot}/tenant/${config.tenantId}/connections/${config.connectionId}/gam/test-connection`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ refresh_token: refreshToken })
@@ -505,7 +514,7 @@ function refreshGAMInfo() {
             const network = data.networks[0];
             // Save updated currency/timezone info via configure endpoint
             // Note: test-connection returns currencyCode/secondaryCurrencyCodes/timeZone (camelCase from GAM API)
-            return fetch(`${scriptRoot}/tenant/${config.tenantId}/gam/configure`, {
+            return fetch(`${scriptRoot}/tenant/${config.tenantId}/connections/${config.connectionId}/gam/configure`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -548,7 +557,7 @@ function testGAMConnection() {
     button.disabled = true;
     button.textContent = 'Testing...';
 
-    fetch(`${scriptRoot}/tenant/${config.tenantId}/gam/test-connection`, {
+    fetch(`${scriptRoot}/tenant/${config.tenantId}/connections/${config.connectionId}/gam/test-connection`, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
@@ -680,7 +689,7 @@ function configureGAM() {
     const form = document.getElementById('gam-config-form');
     const formData = new FormData(form);
 
-    fetch(`${scriptRoot}/tenant/${config.tenantId}/gam/configure`, {
+    fetch(`${scriptRoot}/tenant/${config.tenantId}/connections/${config.connectionId}/gam/configure`, {
         method: 'POST',
         body: formData
     })
@@ -706,7 +715,7 @@ function editGAMConfig() {
     }
 
     // Clear network code from database to trigger form display
-    fetch(`${scriptRoot}/tenant/${config.tenantId}/settings/adapter`, {
+    fetch(adapterSettingsUrl(), {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
@@ -807,7 +816,7 @@ function syncGAMInventory(mode = 'full') {
         button.innerHTML = `⏳ ${escapeHtml(syncLabel)}${escapeHtml(dots)}`;
     }, 300);
 
-    const url = `${scriptRoot}/api/tenant/${config.tenantId}/inventory/sync`;
+    const url = `${scriptRoot}/api/tenant/${config.tenantId}/connections/${config.connectionId}/inventory/sync`;
 
     fetch(url, {
         method: 'POST',
@@ -1183,7 +1192,7 @@ function fetchGAMAdvertisers() {
     button.disabled = true;
     button.textContent = 'Fetching...';
 
-    fetch(`${scriptRoot}/tenant/${config.tenantId}/api/gam/get-advertisers`, {
+    fetch(`${scriptRoot}/tenant/${config.tenantId}/connections/${config.connectionId}/api/gam/get-advertisers`, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
@@ -1289,7 +1298,7 @@ document.addEventListener('DOMContentLoaded', function() {
 // Adapter selection functions (called from template onclick handlers)
 function selectAdapter(adapterType) {
     // Save the adapter selection via API
-    fetch(`${scriptRoot}/tenant/${config.tenantId}/settings/adapter`, {
+    fetch(adapterSettingsUrl(), {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
@@ -1506,7 +1515,7 @@ function displayPrincipalMappingsForm(principal) {
         allowClear: true,
         minimumInputLength: 0,
         ajax: {
-            url: `${scriptRoot}/tenant/${config.tenantId}/api/gam/get-advertisers`,
+            url: `${scriptRoot}/tenant/${config.tenantId}/connections/${config.connectionId}/api/gam/get-advertisers`,
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -1623,7 +1632,7 @@ function createServiceAccount() {
     button.disabled = true;
     button.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span> Creating...';
 
-    fetch(`${scriptRoot}/tenant/${config.tenantId}/gam/create-service-account`, {
+    fetch(`${scriptRoot}/tenant/${config.tenantId}/connections/${config.connectionId}/gam/create-service-account`, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json'
@@ -1681,7 +1690,7 @@ function saveServiceAccountNetworkCode() {
     button.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span> Saving...';
 
     // Save network code via the GAM configure endpoint
-    fetch(`${scriptRoot}/tenant/${config.tenantId}/gam/configure`, {
+    fetch(`${scriptRoot}/tenant/${config.tenantId}/connections/${config.connectionId}/gam/configure`, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json'
@@ -1747,7 +1756,7 @@ function saveManualServiceAccount() {
     button.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span> Saving...';
 
     // Save service account JSON and network code
-    fetch(`${scriptRoot}/tenant/${config.tenantId}/gam/configure`, {
+    fetch(`${scriptRoot}/tenant/${config.tenantId}/connections/${config.connectionId}/gam/configure`, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json'
@@ -1784,7 +1793,7 @@ function testGAMServiceAccountConnection() {
 
     // Use existing GAM test connection endpoint
     // The backend will automatically use service account if configured
-    fetch(`${scriptRoot}/tenant/${config.tenantId}/gam/test-connection`, {
+    fetch(`${scriptRoot}/tenant/${config.tenantId}/connections/${config.connectionId}/gam/test-connection`, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json'

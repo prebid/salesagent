@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from urllib.parse import parse_qs, urlsplit
 
+from tests.factories.core import tenant_connection
 from tests.harness.admin_client import BROWSER_PAGE_HEADERS
 from tests.helpers.admin_session import tenant_user_session
 
@@ -27,13 +28,17 @@ def log_in(client, user) -> None:
 
 
 def authorize(client, tenant_id: str, *, script_root: str = ""):
+    """Start the flow for *tenant_id*'s connection, read through the factories' session."""
+    connection_id = tenant_connection(tenant_id).connection_id
     return client.get(
-        f"/auth/gam/authorize/{tenant_id}", headers=BROWSER_PAGE_HEADERS, environ_overrides={"SCRIPT_NAME": script_root}
+        f"/auth/gam/authorize/{tenant_id}/{connection_id}",
+        headers=BROWSER_PAGE_HEADERS,
+        environ_overrides={"SCRIPT_NAME": script_root},
     )
 
 
 def start_flow(client, tenant_id: str, *, script_root: str = "") -> str:
-    """Authorize for *tenant_id* and return the ``state`` that step sent to Google."""
+    """Authorize for *tenant_id*'s connection and return the ``state`` that step sent to Google."""
     response = authorize(client, tenant_id, script_root=script_root)
     assert response.status_code == 302, response.status
     location = urlsplit(response.headers["Location"])
@@ -58,14 +63,16 @@ def point_google_token_url_at(origin, monkeypatch) -> None:
     monkeypatch.setattr(google_oauth_client, "GOOGLE_TOKEN_URL", VendorConstant(url=f"{origin.base_url}/token"))
 
 
-def persisted(session, tenant_id: str) -> tuple[str, bool, str | None]:
-    """The persisted adapter type, row existence and refresh token for one tenant."""
-    from src.core.database.models import AdapterConfig, Tenant
+def persisted(session, tenant_id: str) -> tuple[str | None, bool, str | None]:
+    """The persisted adapter type, connection existence and refresh token for one tenant."""
+    from sqlalchemy import select
+
+    from src.core.database.models import AdServerConnection
 
     session.expire_all()
-    adapter_config = session.get(AdapterConfig, tenant_id)
+    connection = session.scalars(select(AdServerConnection).filter_by(tenant_id=tenant_id)).one_or_none()
     return (
-        session.get(Tenant, tenant_id).ad_server,
-        adapter_config is not None,
-        adapter_config.gam_refresh_token if adapter_config else None,
+        connection.adapter_type if connection else None,
+        connection is not None,
+        connection.gam_refresh_token if connection else None,
     )

@@ -14,7 +14,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from src.core.database.models import (
-    AdapterConfig,
+    AdServerConnection,
     AuditLog,
     Base,
     Context,
@@ -62,6 +62,20 @@ def vhost_for(tenant_id: str) -> str:
     return f"{tenant_id.replace('_', '-')}.{TEST_VHOST_SUFFIX}"
 
 
+def add_connection(session, tenant_id: str, adapter_type: str = "mock", **columns: Any) -> AdServerConnection:
+    """*tenant_id*'s ad-server connection, committed on *session*, for a tenant built by hand.
+
+    Every production path that creates a tenant writes its connection, and every product names
+    it (RFC #2529 §3), so a tenant a test builds outside ``TenantFactory`` gets one here. The
+    factory commits *session*, the tenant with it, and the row carries the ``connection_id``
+    the tenant's products then name.
+    """
+    from tests.factories import AdServerConnectionFactory
+
+    with bind_factories_to_session(session):
+        return AdServerConnectionFactory(tenant_id=tenant_id, adapter_type=adapter_type, **columns)
+
+
 def add_product_prerequisites(
     session,
     tenant_id: str,
@@ -70,11 +84,12 @@ def add_product_prerequisites(
     max_daily_package_spend: float = 10000.0,
     tag_description: str = "All inventory",
 ) -> None:
-    """The two rows a product cannot exist without, added to *session*.
+    """The three rows a product cannot exist without, added to *session*.
 
     CLAUDE.md states the chain: ``Tenant -> CurrencyLimit (USD, required for budget
     validation) -> PropertyTag ("all_inventory", required for property_tags references)``,
-    and a product requires BOTH. Spelling it out per test file is one logical operation
+    and a product requires BOTH. It also names the tenant's ad-server connection
+    (:func:`add_connection`). Spelling it out per test file is one logical operation
     repeated, and pylint's R0801 ratchet caught it as such the moment two of those blocks
     became identical.
 
@@ -82,8 +97,10 @@ def add_product_prerequisites(
     grading minimum-spend refusal needs a floor its request can fall under — and folding
     them to one value would change what those tests grade.
 
-    Adds, does not commit: the caller is mid-transaction with more rows to come.
+    Adds the currency and the tag without committing: the caller is mid-transaction with more
+    rows to come. The connection is committed (:func:`add_connection`), the tenant with it.
     """
+    add_connection(session, tenant_id)
     session.add(
         CurrencyLimit(
             tenant_id=tenant_id,
@@ -213,7 +230,7 @@ TENANT_SCOPED_MODELS = (
     Product,
     Principal,
     PropertyTag,
-    AdapterConfig,
+    AdServerConnection,
     SigningKey,
     Publisher,
     AuditLog,
@@ -271,7 +288,7 @@ def delete_tenant_rows(session: Session, tenant_id: str) -> None:
     ``users`` and ``audit_logs`` is ``NO ACTION``, while ``models.py`` declares
     ``ON DELETE CASCADE`` on each. That model/migration drift is a real, pre-existing bug
     (out of scope to fix here), and trusting the cascades the model metadata declares
-    instead of the migrations is what would make this teardown silently incomplete. ``adapter_config``,
+    instead of the migrations is what would make this teardown silently incomplete. ``ad_server_connections``,
     ``property_tags``, ``pricing_options`` and ``contexts`` DO carry a real cascade in
     their creating migrations; they are deleted anyway, because an explicit delete of an
     already-cascaded row is a harmless no-op and depending on which half of a known
@@ -533,7 +550,6 @@ def seed_targeting_test_tenant(
             tenant_id=tenant_id,
             name=tenant_name,
             subdomain=subdomain,
-            ad_server="mock",
             auth_setup_mode=False,
         )
         session.flush()

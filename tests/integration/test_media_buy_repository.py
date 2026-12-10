@@ -19,7 +19,7 @@ from tests.factories import CreativeAssignmentFactory
 from tests.factories.principal import plaintext_token_for
 from tests.harness._base import BareIntegrationEnv
 from tests.integration.conftest import make_media_buy, make_package
-from tests.utils.database_helpers import delete_tenant, tenant_row_counts, vhost_for
+from tests.utils.database_helpers import add_connection, delete_tenant, tenant_row_counts, vhost_for
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -41,9 +41,9 @@ def tenant_a(integration_db):
             subdomain="tenant-a",
             virtual_host=vhost_for(tenant_id),
             is_active=True,
-            ad_server="mock",
         )
         session.add(tenant)
+        add_connection(session, tenant_id)
         session.commit()
     yield tenant_id
     delete_tenant(tenant_id)
@@ -60,9 +60,9 @@ def tenant_b(integration_db):
             subdomain="tenant-b",
             virtual_host=vhost_for(tenant_id),
             is_active=True,
-            ad_server="mock",
         )
         session.add(tenant)
+        add_connection(session, tenant_id)
         session.commit()
     yield tenant_id
     delete_tenant(tenant_id)

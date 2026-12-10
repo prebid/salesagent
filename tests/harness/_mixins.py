@@ -368,7 +368,7 @@ def _seed_media_buy_for_delivery(env: Any, media_buy_id: str) -> Any:
     ``HTTP 404 'Media buy not found'`` and the leg failed for a reason that had nothing
     to do with what it grades (salesagent-n78j0.1.4).
 
-    Seeded through the same factories the in-process Givens use. An ``AdapterConfig``
+    Seeded through the same factories the in-process Givens use. An ``AdServerConnection``
     comes with it because the report the server builds is a REAL delivery poll: without
     a mock adapter row the poll returns errors and the server declines to send, which
     would read as a signing failure 45 seconds later.

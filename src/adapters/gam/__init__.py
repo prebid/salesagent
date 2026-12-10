@@ -19,12 +19,12 @@ from .managers import (
 
 
 def build_gam_config_from_adapter(adapter_config) -> dict:
-    """Build GAM config dict from AdapterConfig model.
+    """Build GAM config dict from AdServerConnection model.
 
     Handles both OAuth and service account authentication methods.
 
     Args:
-        adapter_config: AdapterConfig model instance
+        adapter_config: AdServerConnection model instance
 
     Returns:
         Configuration dict suitable for GAMAuthManager/GAMClientManager

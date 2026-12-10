@@ -310,7 +310,7 @@ On save, the system clears the old OAuth refresh token, encrypts and stores the 
 
 ## API reference
 
-### AdapterConfig model fields
+### AdServerConnection model fields
 
 ```python
 gam_auth_method: str                    # "oauth" or "service_account" (default "oauth")
@@ -337,8 +337,8 @@ auth_manager.get_credentials() -> Credentials
 ```python
 from src.adapters.gam import build_gam_config_from_adapter
 
-# Build a config dict from an AdapterConfig model
-config = build_gam_config_from_adapter(adapter_config)
+# Build a config dict from an AdServerConnection model
+config = build_gam_config_from_adapter(connection)
 # Returns a dict with the appropriate auth credentials for the configured method
 ```
 

@@ -48,7 +48,7 @@ def test_no_field_is_added() -> None:
         + "\n  ".join(added)
         + "\n\nEvery field on this class makes production ask whether a suite is running, "
         "which CLAUDE.md pattern 11 forbids. Give the behaviour a real input a deployment "
-        "can set — a tenant column, an AdapterConfig row, an ordinary settings field — and "
+        "can set — a tenant column, an AdServerConnection row, an ordinary settings field — and "
         "let the test seed it like any other state. If the fact is genuinely a provisioning "
         "decision an operator makes, it belongs on ProvisioningSettings."
     )
