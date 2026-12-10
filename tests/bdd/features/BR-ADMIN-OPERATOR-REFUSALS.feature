@@ -422,16 +422,22 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
   # unsupported, even with a GAM network configured: no setting carries an OAuth client or a
   # refresh token, and googleads sends the refresh to Google's own token endpoint.
   @T-ADMIN-REFUSAL-044 @json @gam-oauth @gam
-  Scenario: A GAM network detection whose user lookup GAM refuses is answered as a failed GAM call
+  Scenario Outline: GAM onboarding discovery reports the rejected current <lookup> lookup - <reason>
     Given another tenant of this seller
     And the deployment has a GAM OAuth client
-    And Google Ad Manager refuses the current user lookup with "QuotaError.EXCEEDED_QUOTA"
+    And Google Ad Manager refuses the current <lookup> lookup with "<reason>"
     When the settings page detects that tenant's GAM network "12345678" with the refresh token "bdd-refresh-token"
     Then the page returns status 502
     And the JSON response has "success" as false
     And the JSON error is the "GAMCallFailed" refusal
-    And the JSON details are the logged failure "GAM current user lookup failed" with a reference
+    And the JSON details are the logged failure "GAM current <lookup> lookup failed" with a reference
     And the answer does not carry GAM's fault text
+
+    Examples:
+      | lookup  | reason                                          |
+      | user    | QuotaError.EXCEEDED_QUOTA                        |
+      | network | QuotaError.EXCEEDED_QUOTA                        |
+      | network | AuthenticationError.NETWORK_API_ACCESS_DISABLED |
 
   # A mistyped or revoked refresh token: Google refuses the token exchange (RefreshError).
   # That is the operator's to fix, so both routes that exchange a token answer with a

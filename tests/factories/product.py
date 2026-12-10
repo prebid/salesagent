@@ -10,7 +10,7 @@ import factory
 from factory import LazyAttribute, Sequence, SubFactory
 from sqlalchemy.orm.attributes import flag_modified, set_committed_value
 
-from src.core.database.models import PricingOption, Product, ProductPublisherSelection
+from src.core.database.models import PricingOption, Product, ProductInventoryMapping, ProductPublisherSelection
 from src.core.helpers.publisher_property_helpers import AuthorizedPropertyRef
 from src.core.schemas.pricing import CpmPricingOption
 from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory
@@ -134,6 +134,21 @@ def store_channel_residue(product: Product, channels: list[str]) -> None:
     flag_modified(product, "channels")
 
 
+class ProductInventoryMappingFactory(ParentRowsFactory):
+    """One product's reference to synced inventory, including dangling references."""
+
+    class Meta:
+        model = ProductInventoryMapping
+        sqlalchemy_session = None
+        sqlalchemy_session_persistence = "commit"
+        exclude = ("product",)
+
+    product = ParentRow(("tenant_id", "product_id"), ProductFactory)
+    inventory_type = "ad_unit"
+    inventory_id = Sequence(lambda n: f"mapped_{n:04d}")
+    is_primary = False
+
+
 class StoredPlacementFactory(factory.DictFactory):
     """One ``products.placements`` document, stating every member the pin requires.
 
@@ -206,6 +221,28 @@ class PricingOptionFactory(ParentRowsFactory):
     pricing_option_id = LazyAttribute(
         lambda o: PricingOption.default_option_id(o.pricing_model, o.currency, o.is_fixed)
     )
+
+
+def bind_booking_products(session, tenant_id: str, *, products=None, connection_id: str | None = None) -> None:
+    """Bind the products this test sells using the same scoped membership write as the catalog."""
+    from src.core.database.models import Tenant
+    from src.core.database.repositories.product import ProductRepository
+    from tests.factories.core import AdapterConfigFactory
+    from tests.utils.database_helpers import bind_factories_to_session
+
+    session.flush()
+    repo = ProductRepository(session, tenant_id)
+    if connection_id is None:
+        tenant = session.get(Tenant, tenant_id)
+        assert tenant is not None
+        connection = tenant.adapter_config
+        if connection is None:
+            assert tenant.ad_server, "the booking fixture must name its ad server"
+            with bind_factories_to_session(session):
+                connection = AdapterConfigFactory(tenant=tenant, adapter_type=tenant.ad_server)
+        connection_id = connection.connection_id
+    for product in products if products is not None else repo.list_all():
+        repo.add_connection(product.product_id, connection_id)
 
 
 def priced_product(

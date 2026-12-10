@@ -6,8 +6,7 @@ TRANSPORT — every sender dials through ``src.core.security.outbound_http`` and
 AUTH DECISION above it: three senders still answer "is this delivery signed,
 and with what" three different ways, and two of them answer it wrongly.
 
-The contract, stated once, is the one ``order_approval_service`` already keeps
-(salesagent-47n9.20, graded in ``tests/integration/test_order_approval_webhook.py``):
+The admin decision route and protocol sender share these requirements.
 
 1. The stored ``(authentication_type, authentication_token)`` pair becomes an
    auth decision in exactly ONE place — ``deliver_webhook``/``adeliver_webhook``.

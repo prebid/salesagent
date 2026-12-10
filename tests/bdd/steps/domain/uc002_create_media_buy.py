@@ -714,6 +714,18 @@ def given_request_fixed_allocation(ctx: dict) -> None:
     ctx["request_kwargs"]["budget_allocation"] = {"mode": "fixed"}
 
 
+@given("the package requests ASAP pacing")
+def given_package_requests_asap_pacing(ctx: dict) -> None:
+    _first_package(ctx)["pacing"] = "asap"
+
+
+@then("the completed package keeps the requested ASAP pacing")
+def then_completed_package_keeps_requested_asap_pacing(ctx: dict) -> None:
+    assert wire_field(ctx, "status") == "completed"
+    [package] = wire_field(ctx, "packages")
+    assert package["pacing"] == "asap"
+
+
 @given(parsers.parse('the package sets its "{member}" member'))
 def given_package_sets_member(ctx: dict, member: str) -> None:
     """Set a valid value of a package field this seller does not apply."""
@@ -1484,19 +1496,7 @@ def _assert_error_outcome(ctx: dict, outcome: str) -> None:
 # "tenant human_review_required is false" alias to avoid a cross-module shadow.
 @given("the tenant is configured for auto-approval")
 def given_tenant_auto_approval(ctx: dict) -> None:
-    """Configure the tenant for auto-approval and verify the env reflects it.
-
-    Turns OFF ``human_review_required`` on the real tenant row AND in the
-    identity's tenant dict, and confirms the adapter mock is not gating on
-    manual approval — so the create returns ``status='completed'`` rather than
-    pending. The production approval gate (media_buy_create.py) is
-    ``tenant.human_review_required OR adapter.manual_approval_required`` AND
-    ``'create_media_buy' in adapter.manual_approval_operations``.
-
-    Only the wired idempotency scenarios (MediaBuyCreateEnv, with ctx["tenant"]
-    provisioned by conftest's _harness_env) reach this step; every other UC-002
-    scenario using this text is blanket-xfailed before any step runs.
-    """
+    """Configure automatic booking on both the tenant and its selected connection."""
     env = ctx["env"]
     tenant = ctx["tenant"]
 
@@ -1504,15 +1504,10 @@ def given_tenant_auto_approval(ctx: dict) -> None:
     env._commit_factory_data()
     env._tenant_overrides["human_review_required"] = False
 
-    adapter_mock = env.mock["adapter"].return_value
-    assert adapter_mock.manual_approval_required is False, (
-        "Step claims 'tenant is configured for auto-approval' but the adapter mock "
-        f"reports manual_approval_required={adapter_mock.manual_approval_required!r}"
-    )
-    assert "create_media_buy" not in (adapter_mock.manual_approval_operations or []), (
-        "Step claims auto-approval but the adapter mock gates create_media_buy on "
-        f"manual approval: {adapter_mock.manual_approval_operations!r}"
-    )
+    from tests.factories.core import set_adapter_test_behavior
+
+    policy = set_adapter_test_behavior(env, tenant.tenant_id, manual_approval_required=False)
+    assert policy.requires_booking_review is False
 
 
 # ── v3.1 idempotency replay / missing (T-UC-002-v31-idempotency-{replay,missing}) ──
@@ -1582,9 +1577,7 @@ def given_media_buy_already_created_same_key(ctx: dict) -> None:
     from tests.bdd.steps.generic._dispatch import dispatch_request
 
     env = ctx["env"]
-    adapter_mock = env.mock["adapter"].return_value
-
-    first_ctx: dict = {"env": env, "transport": ctx.get("transport"), "tenant": ctx.get("tenant")}
+    first_ctx = {key: ctx[key] for key in ("env", "transport", "tenant", "e2e_config", "credential") if key in ctx}
     dispatch_request(first_ctx, **dict(ctx["request_kwargs"]))
 
     assert "error" not in first_ctx, f"First create_media_buy (idempotency seed) failed: {first_ctx.get('error')!r}"
@@ -1595,7 +1588,8 @@ def given_media_buy_already_created_same_key(ctx: dict) -> None:
     assert media_buy_id, f"First create produced no media_buy_id; response={first_resp!r}"
 
     ctx["first_media_buy_id"] = media_buy_id
-    ctx["adapter_calls_after_first_create"] = adapter_mock.create_media_buy.call_count
+    ctx["adapter_calls_after_first_create"] = env.adapter_create_calls()
+    assert ctx["adapter_calls_after_first_create"] == 1, "the first request did not execute exactly one booking"
 
 
 # `a valid create_media_buy request with:` used to have a SECOND definition here, whose
@@ -1735,18 +1729,9 @@ def then_packages_have_details(ctx: dict) -> None:
 # generic given_media_buy.py module to avoid a cross-module shadow.
 @given("the ad server adapter is available")
 def given_adapter_available(ctx: dict) -> None:
-    """The scenario's env has an ad server adapter for the create to reach.
-
-    Availability is the env's default, so there is nothing to turn on; what the
-    step establishes is that the adapter the create will call is actually
-    mocked in this env -- the same check ``given_adapter_supports_reporting``
-    already makes in UC-019. The ctx flag it used to set was read by no step, so
-    an env with no adapter passed this sentence just as happily.
-    """
-    assert "adapter" in ctx["env"].mock, (
-        "Step claims 'the ad server adapter is available' but no adapter mock is "
-        f"configured in this env: {sorted(ctx['env'].mock)}"
-    )
+    """The seller has a configured connection available for its product bookings."""
+    tenant, _ = ctx["env"].setup_default_data()
+    assert tenant.adapter_config is not None, "the seller has no configured ad server"
 
 
 # "the request does NOT include an idempotency_key" stood here, described as "canonical,
@@ -1792,7 +1777,7 @@ def given_idempotency_key_set(ctx: dict, value: str) -> None:
 @then("the response should succeed")
 def then_response_should_succeed(ctx: dict) -> None:
     """Assert the response indicates success (no error)."""
-    assert "error" not in ctx, f"Expected success but got error: {ctx.get('error')}"
+    assert "error" not in ctx, f"Expected success but got error: {ctx.get('error')} (tenant_id={ctx['env'].tenant_id})"
     require_payload(ctx)  # raises with a diagnostic if the dispatch produced none
 
 

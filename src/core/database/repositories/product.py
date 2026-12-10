@@ -9,13 +9,23 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Collection, Iterable
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
-from src.core.database.models import InventoryProfile, Product, Publisher, Tenant
+from src.core.adapter_product import ProductAuthoringInputs, ProductConnectionInputs, product_config_for
+from src.core.database.models import (
+    AdapterConfig,
+    InventoryProfile,
+    Product,
+    ProductConnection,
+    ProductVersion,
+    Publisher,
+    Tenant,
+)
 from src.core.database.repositories.base import Repository
 from src.core.format_satisfaction import FormatOptionsOutsideCommonIntersection, refuse_outside_common_intersection
 from src.core.operator_errors import ProductNotFound
@@ -90,7 +100,9 @@ class ProductRepository(Repository):
 
     NOT_FOUND = ProductNotFound
 
-    _IMMUTABLE_FIELDS: frozenset[str] = frozenset({"tenant_id", "product_id"})
+    _IMMUTABLE_FIELDS: frozenset[str] = frozenset(
+        {"tenant_id", "product_id", "connection_memberships", "published_version", "published_version_id"}
+    )
 
     def __init__(self, session: Session, tenant_id: str) -> None:
         self._session = session
@@ -199,11 +211,158 @@ class ProductRepository(Repository):
         )
         return list(self._session.execute(stmt).unique().scalars().all())
 
+    def lock_for_acceptance(self, product_ids: Collection[str]) -> dict[str, int]:
+        """Serialize this catalog read with every publisher in a fixed product order."""
+        rows = self._session.execute(
+            select(Product.product_id, Product.published_version_id)
+            .where(Product.tenant_id == self._tenant_id, Product.product_id.in_(product_ids))
+            .order_by(Product.product_id)
+            .with_for_update(read=True)
+        )
+        return {product_id: version_id for product_id, version_id in rows if version_id is not None}
+
+    def versions_by_id(self, version_ids: Collection[int]) -> list[ProductVersion]:
+        return list(
+            self._session.scalars(
+                select(ProductVersion).where(
+                    ProductVersion.tenant_id == self._tenant_id, ProductVersion.version_id.in_(version_ids)
+                )
+            )
+        )
+
+    def connection_inputs(self, product_ids: Collection[str]) -> dict[str, ProductConnectionInputs]:
+        """Read the configured owners and their persisted product documents.
+
+        Existing unbound products have an empty tuple; missing/foreign products are
+        absent. No caller can mistake either for an implicit tenant connection.
+        """
+        return self.connection_inputs_for(self.list_by_ids(list(product_ids)))
+
+    def connection_inputs_for(self, products: Collection[Product]) -> dict[str, ProductConnectionInputs]:
+        """Resolve ownership and adapter inputs for products already read on this transaction."""
+        documents: dict[str, dict[str, dict[str, Any]]] = {
+            product.product_id: {} for product in products if product.tenant_id == self._tenant_id
+        }
+        reviews: dict[str, set[str]] = {product_id: set() for product_id in documents}
+        for row in self._session.scalars(
+            select(ProductConnection)
+            .where(
+                ProductConnection.tenant_id == self._tenant_id,
+                ProductConnection.product_id.in_(documents),
+            )
+            .order_by(ProductConnection.connection_id)
+        ):
+            documents[row.product_id][row.connection_id] = deepcopy(row.config_document)
+            if row.requires_review:
+                reviews[row.product_id].add(row.connection_id)
+        return {key: ProductConnectionInputs(value, frozenset(reviews[key])) for key, value in documents.items()}
+
     # ------------------------------------------------------------------
     # Writes
     # ------------------------------------------------------------------
 
-    def create(self, product: Product) -> Product:
+    def _preflight_connections(self, connection_ids: Collection[str]) -> tuple[str, ...]:
+        identifiers = tuple(dict.fromkeys(connection_ids))
+        if identifiers:
+            found = set(
+                self._session.scalars(
+                    select(AdapterConfig.connection_id).where(
+                        AdapterConfig.tenant_id == self._tenant_id,
+                        AdapterConfig.connection_id.in_(identifiers),
+                    )
+                ).all()
+            )
+            if found != set(identifiers):
+                raise ValueError("connection is unavailable in this tenant")
+        return identifiers
+
+    def _attach_connections(self, product: Product, connection_ids: Collection[str]) -> None:
+        existing = {membership.connection_id for membership in product.connection_memberships}
+        for connection_id in connection_ids:
+            if connection_id not in existing:
+                self._store_catalog_connection(product, connection_id)
+
+    def _store_catalog_connection(self, product: Product, connection_id: str) -> None:
+        self.set_connection_config(
+            product,
+            connection_id,
+            product.implementation_config or {},
+            inherited=product.effective_implementation_config if product.inventory_profile_id is not None else None,
+        )
+
+    def set_connection_config(
+        self, product: Product, connection_id: str, values: dict[str, Any], *, inherited: dict[str, Any] | None = None
+    ) -> None:
+        """Write the selected owner's validated product document, including its initial binding."""
+        if product.tenant_id != self._tenant_id:
+            raise ValueError("product is unavailable in this tenant")
+        from src.core.database.repositories.connection import ConnectionRepository
+
+        owner = ConnectionRepository(self._session, self._tenant_id).get_row(connection_id)
+        document = deepcopy(values)
+        requires_review = not document.pop("auto_create_enabled", True)
+        from src.adapters.catalog import product_inventory
+        from src.core.helpers import enum_value
+
+        validated = product_config_for(
+            owner.adapter_type,
+            document,
+            inherited=inherited,
+            authoring=ProductAuthoringInputs(
+                enum_value(product.delivery_type),
+                product.format_ids,
+                product.format_options,
+                product_inventory(self._session, product, owner),
+            ),
+        )
+        document = validated.model_dump(mode="json", by_alias=True)
+        requires_review = requires_review or validated.requires_booking_review
+        membership = next((row for row in product.connection_memberships if row.connection_id == connection_id), None)
+        if membership is None:
+            product.connection_memberships.append(
+                ProductConnection(
+                    tenant_id=self._tenant_id,
+                    product_id=product.product_id,
+                    connection_id=connection_id,
+                    config_document=document,
+                    requires_review=requires_review,
+                )
+            )
+        else:
+            membership.config_document = document
+            membership.requires_review = requires_review
+        self._session.flush()
+
+    def sync_product_config(self, product: Product) -> None:
+        """Materialize catalog/profile edits for the connection the product form is editing."""
+        memberships = product.connection_memberships
+        if len(memberships) > 1:
+            raise ValueError("Select a connection to edit a product with several configured owners")
+        if memberships:
+            connection_id = memberships[0].connection_id
+        else:
+            connection = product.tenant.adapter_config
+            if connection is None:
+                return
+            connection_id = connection.connection_id
+        self._store_catalog_connection(product, connection_id)
+
+    def sync_profile_products(self, profile_id: int) -> None:
+        for product in self._session.scalars(
+            select(Product).where(Product.tenant_id == self._tenant_id, Product.inventory_profile_id == profile_id)
+        ):
+            self.sync_product_config(product)
+
+    def add_connection(self, product_id: str, connection_id: str) -> None:
+        """Attach exactly the named owner after scoped preflight, without replacing another."""
+        product = self.get_by_id(product_id)
+        if product is None:
+            raise ValueError("product is unavailable in this tenant")
+        identifiers = self._preflight_connections((connection_id,))
+        self._attach_connections(product, identifiers)
+        self._session.flush()
+
+    def create(self, product: Product, *, connection_ids: Collection[str] | None = None) -> Product:
         """Persist a new product within this tenant.
 
         The product.tenant_id must match the repository's tenant_id.
@@ -212,12 +371,21 @@ class ProductRepository(Repository):
         product sells several publishers without placements and declares an option not all of
         them accept.
 
+        Initial memberships must be supplied through connection_ids, not a prepopulated relationship.
         Does NOT commit — the UoW handles that.
         """
         if product.tenant_id != self._tenant_id:
             raise ValueError(
                 f"Tenant mismatch: product.tenant_id={product.tenant_id!r} != repository tenant_id={self._tenant_id!r}"
             )
+        if product.connection_memberships:
+            raise ValueError("Initial connection memberships must be supplied through connection_ids")
+        if connection_ids is None:
+            configured = self._session.scalars(
+                select(AdapterConfig.connection_id).where(AdapterConfig.tenant_id == self._tenant_id)
+            ).all()
+            connection_ids = configured if len(configured) == 1 else ()
+        identifiers = self._preflight_connections(connection_ids)
         # Added before the check, so the pending product reads its tenant's publishers' format
         # catalogs (``Product.format_contract``); a refused product leaves the session again.
         self._session.add(product)
@@ -226,6 +394,7 @@ class ProductRepository(Repository):
         except FormatOptionsOutsideCommonIntersection:
             self._session.expunge(product)
             raise
+        self._attach_connections(product, identifiers)
         self._session.flush()
         return product
 
@@ -249,5 +418,7 @@ class ProductRepository(Repository):
                 raise ValueError(f"Product has no attribute {key!r}")
             setattr(product, key, value)
         refuse_outside_common_intersection(product)
+        if {"implementation_config", "inventory_profile_id"} & kwargs.keys():
+            self.sync_product_config(product)
         self._session.flush()
         return product

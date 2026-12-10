@@ -37,7 +37,9 @@ class _TemplateService:
         return {"results": self._templates}
 
 
-def _network_holding(templates: list[dict[str, Any]]) -> tuple[ConfiguredGamNetwork, _TemplateService]:
+def _network_holding(
+    templates: list[dict[str, Any]], **extra_services: Any
+) -> tuple[ConfiguredGamNetwork, _TemplateService]:
     """A configured network whose client manager is a stand-in that answers with *templates*."""
     service = _TemplateService(templates)
     services = {
@@ -46,6 +48,7 @@ def _network_holding(templates: list[dict[str, Any]]) -> tuple[ConfiguredGamNetw
         "NetworkService": SimpleNamespace(
             getCurrentNetwork=lambda: {"timeZone": "America/New_York", "currencyCode": "USD"}
         ),
+        **extra_services,
     }
     network = ConfiguredGamNetwork(
         GamSuiteNetwork(service_account_json="{}", network_code="123456", advertiser_id="3000001", ad_unit_ids=()),
@@ -109,3 +112,26 @@ def test_a_held_template_is_read_back_under_the_scenarios_id_as_an_integer():
         "creativeTemplateId": 987654,
     }
     assert type(placeholder["creativeTemplateId"]) is int
+
+
+def test_creative_readback_queries_only_the_named_creatives():
+    queries = []
+
+    def orders(statement):
+        queries.append(("orders", statement["query"]))
+        return {"results": []}
+
+    def creatives(statement):
+        queries.append(("creatives", statement["query"]))
+        return {"results": [_Zeep("ImageRedirectCreative", id=99)]}
+
+    network, _ = _network_holding(
+        [],
+        OrderService=SimpleNamespace(getOrdersByStatement=orders),
+        CreativeService=SimpleNamespace(getCreativesByStatement=creatives),
+    )
+
+    assert network.created("CreativeService", "createCreatives", recorded_creative_ids=lambda: ["99"]) == [
+        {"id": 99, "xsi_type": "ImageRedirectCreative"}
+    ]
+    assert [service for service, _ in queries] == ["creatives"], queries

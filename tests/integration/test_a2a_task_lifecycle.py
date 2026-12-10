@@ -14,7 +14,6 @@ from a2a.server.routes.common import ServerCallContext
 from a2a.types import SendMessageRequest, Task, TaskState
 from google.protobuf import json_format
 
-from tests.factories import AdapterConfigFactory, MediaBuyFactory
 from tests.harness._base import (
     _A2A_PATH,
     _A2A_VERSION_HEADER,
@@ -24,6 +23,7 @@ from tests.harness._base import (
     _a2a_jsonrpc_result,
     _a2a_message_send_body,
 )
+from tests.harness.media_buy_dual import MediaBuyDualEnv, seed_reviewed_update_buy
 from tests.harness.raw_wire import RawDocument, _a2a_message
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -104,13 +104,9 @@ def test_context_failure_does_not_register_an_unreturned_task(task_registry):
 
 
 def test_submitted_task_remains_registered(task_registry):
-    with BareIntegrationEnv() as env:
-        tenant, principal = env.setup_default_data()
-        env.setup_default_account()
-        AdapterConfigFactory(tenant=tenant, mock_manual_approval_required=True)
-        media_buy = MediaBuyFactory(tenant=tenant, principal=principal, status="active")
-        media_buy_id = media_buy.media_buy_id
-        env._commit_factory_data()
+    with MediaBuyDualEnv() as env:
+        media_buy_id = "task-registry-buy"
+        seed_reviewed_update_buy(env, media_buy_id)
 
         response = env.get_rest_client().post(
             _A2A_PATH,

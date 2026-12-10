@@ -58,15 +58,6 @@ class TestMediaBuyCreateEnvExists:
         assert callable(getattr(MediaBuyCreateEnv, "_build_mock_context_manager", None))
 
 
-class TestMediaBuyUpdateEnvExists:
-    """Verify the update harness exists."""
-
-    def test_import_harness(self):
-        from tests.harness.media_buy_update import MediaBuyUpdateEnv
-
-        assert MediaBuyUpdateEnv is not None
-
-
 class TestMediaBuyListEnvExists:
     """Verify the list harness exists."""
 

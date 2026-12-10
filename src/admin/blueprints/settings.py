@@ -459,13 +459,13 @@ def update_adapter(tenant_id):
                 adapter_config_obj.gam_secondary_currencies = secondary_currencies
             if network_timezone:
                 adapter_config_obj.gam_network_timezone = network_timezone
-            adapter_config_obj.gam_manual_approval_required = manual_approval
+            adapter_config_obj.requires_booking_review = manual_approval
         elif new_adapter == "mock":
             if request.is_json:
                 manual_approval = request.json.get("mock_manual_approval", False)
             else:
                 manual_approval = request.form.get("mock_manual_approval") == "on"
-            adapter_config_obj.mock_manual_approval_required = manual_approval
+            adapter_config_obj.requires_booking_review = manual_approval
 
         # Update the tenant
         tenant.ad_server = new_adapter
@@ -1120,30 +1120,11 @@ def update_business_rules(tenant_id):
         with get_db_session() as db_session:
             tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
             if tenant:
-                if "human_review_required" in data:
-                    manual_approval_value = data.get("human_review_required") in [True, "true", "on", 1, "1"]
-                    tenant.human_review_required = manual_approval_value
-
-                    # Update ALL adapters' manual approval settings
-                    if tenant.adapter_config:
-                        adapter_type = tenant.adapter_config.adapter_type
-                        if adapter_type == "google_ad_manager":
-                            tenant.adapter_config.gam_manual_approval_required = manual_approval_value
-                        elif adapter_type == "mock":
-                            tenant.adapter_config.mock_manual_approval_required = manual_approval_value
-                        elif adapter_type == "kevel":
-                            tenant.adapter_config.kevel_manual_approval_required = manual_approval_value
-                elif not request.is_json:
-                    # Checkbox not present in form data means unchecked
-                    tenant.human_review_required = False
-                    if tenant.adapter_config:
-                        adapter_type = tenant.adapter_config.adapter_type
-                        if adapter_type == "google_ad_manager":
-                            tenant.adapter_config.gam_manual_approval_required = False
-                        elif adapter_type == "mock":
-                            tenant.adapter_config.mock_manual_approval_required = False
-                        elif adapter_type == "kevel":
-                            tenant.adapter_config.kevel_manual_approval_required = False
+                if "human_review_required" in data or not request.is_json:
+                    review = data.get("human_review_required") in [True, "true", "on", 1, "1"]
+                    tenant.human_review_required = review
+                    for connection in tenant.connections:
+                        connection.requires_booking_review = review
 
                 db_session.commit()
 

@@ -74,6 +74,9 @@ def onboard_gam(
     trafficker_id: str | None,
     network: GamSuiteNetwork | None = None,
     name_prefix: str | None = None,
+    network_time_zone: str | None = None,
+    network_currency_code: str | None = None,
+    secondary_currency_codes: tuple[str, ...] = (),
 ) -> Any:
     """Leave *tenant* with the rows GAM onboarding in the Admin UI writes, and return the config.
 
@@ -99,6 +102,7 @@ def onboard_gam(
     from scripts.gam_prerequisites_check import adapter_config_columns
     from src.core.utils.naming import DEFAULT_ORDER_NAME_TEMPLATE
     from tests.factories import AdapterConfigFactory
+    from tests.helpers.gam_client import STAND_IN_NETWORK_CURRENCY, STAND_IN_NETWORK_TIME_ZONE
 
     network_columns: dict[str, Any] = (
         adapter_config_columns(network)
@@ -109,6 +113,16 @@ def onboard_gam(
             "gam_refresh_token": "test_refresh_token",
         }
     )
+    if network is None:
+        network_time_zone = network_time_zone or STAND_IN_NETWORK_TIME_ZONE
+        network_currency_code = network_currency_code or STAND_IN_NETWORK_CURRENCY
+    elif not network_time_zone or not network_currency_code:
+        raise ValueError("GAM onboarding requires the configured network’s time zone and currency")
+    network_columns.update(
+        gam_network_timezone=network_time_zone,
+        gam_network_currency=network_currency_code,
+        gam_secondary_currencies=list(secondary_currency_codes),
+    )
     names: dict[str, str] = (
         {
             "gam_order_name_template": f"{name_prefix} {DEFAULT_ORDER_NAME_TEMPLATE}",
@@ -118,7 +132,13 @@ def onboard_gam(
         else {}
     )
     tenant.ad_server = "google_ad_manager"
-    return AdapterConfigFactory(tenant=tenant, gam_trafficker_id=trafficker_id, **network_columns, **names)
+    values = {"gam_trafficker_id": trafficker_id, **network_columns, **names}
+    existing = tenant.adapter_config
+    if existing is None:
+        return AdapterConfigFactory(tenant=tenant, **values)
+    for key, value in values.items():
+        setattr(existing, key, value)
+    return existing
 
 
 def seed_setup_checklist_rows(session: Any, tenant: Any) -> None:

@@ -65,7 +65,7 @@ from src.core.schemas import (
 )
 from tests.factories import stamp_format_identity
 from tests.factories.creative import DEFAULT_CREATIVE_AGENT_URL
-from tests.factories.creative_asset import build_assets, image_spec
+from tests.factories.creative_asset import library_image_assets
 from tests.harness.media_buy_create import MediaBuyCreateEnv
 from tests.helpers.envelope_assertions import assert_envelope_shape, raises_adcp
 
@@ -88,17 +88,6 @@ pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 # in-memory tenant override that the boundary's resolver never reads -- the row decides.
 # A bag that takes anything cannot tell a caller it was ignored. The fact is a COLUMN and
 # is stated where the row is written: ``env.setup_default_data(human_review_required=True)``.
-
-
-def _require_manual_approval(env: MediaBuyCreateEnv) -> None:
-    """Make the mock adapter opt into manual approval for create_media_buy.
-
-    The approval branch needs both tenant.human_review_required (seeded onto the tenant
-    ROW via ``setup_default_data``) AND "create_media_buy" in
-    adapter.manual_approval_operations. The harness default leaves the operations list
-    empty.
-    """
-    env.mock["adapter"].return_value.manual_approval_operations = ["create_media_buy"]
 
 
 def _future(days: int = 7) -> str:
@@ -155,12 +144,11 @@ class TestMaxDailySpendExceeded:
     """GAP-002: Max daily spend exceeded returns validation_error."""
 
     def test_max_daily_spend_exceeded(self, integration_db):
-        """When budget / flight_days > max_daily_package_spend, return validation_error.
+        """The buyer receives the configured daily limit when the flight exceeds it."""
+        from decimal import Decimal
 
-        Anchors: media_buy_create.py:1696-1733
-        """
-        # 7 day flight, $7000 budget = $1000/day
-        # max_daily_package_spend = $500 -> should fail
+        from tests.harness.transport import Transport
+
         req = _make_request(
             packages=[
                 {
@@ -175,10 +163,12 @@ class TestMaxDailySpendExceeded:
             tenant, _principal = env.setup_default_data()
             tenant.currency_limits[0].max_daily_package_spend = 500
             env.setup_product_chain(tenant)
-            with pytest.raises(AdCPBudgetExceededError) as exc_info:
-                env.call_impl(req=req)
+            result = env.call_via(Transport.REST, req=req)
 
-            assert exc_info.value.error_code == "BUDGET_EXCEEDED"
+        result.assert_wire_error("BUDGET_EXCEEDED", recovery="correctable")
+        details = result.wire_error_envelope["errors"][0]["details"]
+        assert Decimal(str(details["requested_budget"])) == 7000
+        assert Decimal(str(details["budget_limit"])) == 500
 
     def test_max_daily_spend_within_cap_passes_validation(self, integration_db):
         """When daily spend is within cap, validation should pass (no error from this check).
@@ -405,11 +395,8 @@ class TestInlineCreativesProcessedBeforeApproval:
     """GAP-005: Inline creatives are processed before the approval check."""
 
     def test_inline_creatives_processed_before_approval_check(self, integration_db):
-        """process_and_upload_package_creatives is called before manual approval check.
-
-        Anchors: media_buy_create.py:1791-1808 (creatives), 1814-1819 (approval)
-        """
-        call_order = []
+        """Inline assets and their assignment exist when the seller receives the request for review."""
+        from src.core.database.models import CreativeAssignment
 
         req = _make_request(
             packages=[
@@ -425,7 +412,7 @@ class TestInlineCreativesProcessedBeforeApproval:
                                 "agent_url": DEFAULT_CREATIVE_AGENT_URL,
                                 "id": "display_300x250_image",
                             },
-                            "assets": build_assets(image_spec("banner_image")),
+                            "assets": library_image_assets(),
                         }
                     ],
                 },
@@ -435,33 +422,13 @@ class TestInlineCreativesProcessedBeforeApproval:
         with MediaBuyCreateEnv() as env:
             tenant, _principal = env.setup_default_data(human_review_required=True)
             env.setup_product_chain(tenant)
-            _require_manual_approval(env)
 
-            mock_adapter = env.mock["adapter"].return_value
-
-            def record_adapter_check(*args, **kwargs):
-                call_order.append("approval_check")
-                return mock_adapter
-
-            env.mock["adapter"].side_effect = record_adapter_check
-
-            with patch("src.core.tools.media_buy_create.process_and_upload_package_creatives") as mock_upload:
-
-                def record_upload(*args, **kwargs):
-                    call_order.append("creatives_processed")
-                    return (req.packages, {})
-
-                mock_upload.side_effect = record_upload
-
-                try:
-                    env.call_impl(req=req)
-                except Exception:
-                    pass  # Expected — downstream failures are fine
-
-        # Verify creatives were processed before the adapter (approval check) was accessed
-        assert "creatives_processed" in call_order, "process_and_upload_package_creatives was not called"
-        msg = f"Creatives must be processed before approval check. Order: {call_order}"
-        assert call_order.index("creatives_processed") < call_order.index("approval_check"), msg
+            result = env.call_impl(req=req)
+            assert result.status == "submitted"
+            [buy] = env.media_buys_awaiting_approval()
+            [assignment] = env.query(CreativeAssignment, media_buy_id=buy.media_buy_id)
+            assert assignment.creative_id == "inline_creative_1"
+            env.mock["adapter"].return_value.execute.assert_not_called()
 
 
 class TestMultipleInvalidCreativesAccumulated:
@@ -609,7 +576,6 @@ class TestManualApprovalPathCreativeValidation:
         with MediaBuyCreateEnv() as env:
             tenant, principal = env.setup_default_data(human_review_required=True)
             env.setup_product_chain(tenant)
-            _require_manual_approval(env)
             CreativeFactory(
                 tenant=tenant,
                 principal=principal,
@@ -656,7 +622,6 @@ class TestManualApprovalPathCreativeValidation:
         with MediaBuyCreateEnv() as env:
             tenant, principal = env.setup_default_data(human_review_required=True)
             env.setup_product_chain(tenant)
-            _require_manual_approval(env)
             # Product accepts display_300x250; this creative carries video_640x480.
             CreativeFactory(
                 tenant=tenant,
@@ -696,49 +661,27 @@ class TestMainFlowObligations:
         assert result.media_buy_id is not None
 
     def test_auto_approve_calls_link_workflow_to_object(self, integration_db):
-        """Auto-approve path persists ObjectWorkflowMapping before update_workflow_step.
-
-        Regression test for issue #1378: on the auto-approve path no ObjectWorkflowMapping
-        row was created before update_workflow_step() triggered _send_push_notifications,
-        causing the webhook to be silently dropped.
-
-        Covers: UC-002-MAIN-22
-        """
+        """The mapping exists when the seller writes the completed workflow result (#1378, UC-002-MAIN-22)."""
         from src.core.database.repositories.workflow import WorkflowRepository
 
         req = _make_request()
+        mapped_before_result = []
+        record_result = WorkflowRepository.record_result
+
+        def observe_mapping(repo, step_id, response, **kwargs):
+            [mapping] = repo.get_mappings_for_step(step_id)
+            mapped_before_result.append((mapping.action, mapping.object_type, mapping.object_id))
+            return record_result(repo, step_id, response, **kwargs)
 
         with MediaBuyCreateEnv() as env:
             tenant, _principal = env.setup_default_data()
             env.setup_product_chain(tenant)
-            result = env.call_impl(req=req)
-
+            with patch.object(WorkflowRepository, "record_result", observe_mapping):
+                result = env.call_impl(req=req)
             assert isinstance(result, CreateMediaBuySuccess)
-            ctx_mgr_mock = env.mock["context_mgr"].return_value
-            ctx_mgr_mock.link_workflow_to_object.assert_called_once_with(
-                step_id=ANY,
-                object_type="media_buy",
-                object_id=result.media_buy_id,
-                action="create",
-                tenant_id=ANY,
-            )
-            # link_workflow_to_object must be called BEFORE update_workflow_step("completed")
-            link_call_idx = next(
-                i for i, c in enumerate(ctx_mgr_mock.method_calls) if c[0] == "link_workflow_to_object"
-            )
-            complete_call_idx = next(
-                i
-                for i, c in enumerate(ctx_mgr_mock.method_calls)
-                if c[0] == "update_workflow_step" and c[2].get("status") == "completed"
-            )
-            assert link_call_idx < complete_call_idx, (
-                "link_workflow_to_object must be called before update_workflow_step(status='completed')"
-            )
-            # Production-state assertion: the ObjectWorkflowMapping row must actually
-            # be persisted in the DB (the harness runs the real link_workflow_to_object).
-            repo = WorkflowRepository(env._session, tenant_id=tenant.tenant_id)
-            mapping = repo.get_latest_mapping_for_object("media_buy", result.media_buy_id)
-            assert mapping is not None, "ObjectWorkflowMapping row was not persisted for the auto-approved media buy"
+            assert mapped_before_result == [("create", "media_buy", result.media_buy_id)]
+            repo = WorkflowRepository(env.get_session(), tenant_id=tenant.tenant_id)
+            assert repo.get_latest_mapping_for_object("media_buy", result.media_buy_id) is not None
 
     # test_authentication_extracts_principal_id is REMOVED. It built an identity with
     # principal_id=None and asserted _create_media_buy_impl raised
@@ -896,7 +839,7 @@ class TestMainFlowObligations:
             # with the original request and the resolved package/flight arguments.
             assert isinstance(result, CreateMediaBuySuccess)
             assert result.status == "completed"
-            env.mock["adapter"].return_value.create_media_buy.assert_called_once_with(
+            env.mock["adapter"].return_value.execute.assert_called_once_with(
                 req, ANY, ANY, ANY, ANY, creatives_by_package=ANY
             )
 
@@ -1046,7 +989,6 @@ class TestManualApprovalObligations:
         with MediaBuyCreateEnv() as env:
             tenant, _principal = env.setup_default_data(human_review_required=True)
             env.setup_product_chain(tenant)
-            _require_manual_approval(env)
             result = env.call_impl(req=req)
 
         # Spec 3.1.1: pending approval is the Submitted task envelope, not a
@@ -1064,10 +1006,8 @@ class TestManualApprovalObligations:
         with MediaBuyCreateEnv() as env:
             tenant, _principal = env.setup_default_data(human_review_required=False)
             env.setup_product_chain(tenant)
-            # Adapter (not tenant) requires manual approval.
-            mock_adapter = env.mock["adapter"].return_value
-            mock_adapter.manual_approval_required = True
-            mock_adapter.manual_approval_operations = ["create_media_buy"]
+            tenant.adapter_config.requires_booking_review = True
+            env.get_session().commit()
             result = env.call_impl(req=req)
 
         assert isinstance(result, CreateMediaBuySubmitted)
@@ -1083,7 +1023,6 @@ class TestManualApprovalObligations:
         with MediaBuyCreateEnv() as env:
             tenant, _principal = env.setup_default_data(human_review_required=True)
             env.setup_product_chain(tenant)
-            _require_manual_approval(env)
             result = env.call_impl(req=req)
             mock_notifier = env.mock["slack"].return_value
 
@@ -1108,7 +1047,6 @@ class TestManualApprovalObligations:
         with MediaBuyCreateEnv() as env:
             tenant, _principal = env.setup_default_data(human_review_required=True)
             env.setup_product_chain(tenant)
-            _require_manual_approval(env)
             result = env.call_impl(req=req)
 
         assert result.status == "submitted"
@@ -1127,11 +1065,10 @@ class TestManualApprovalObligations:
         with MediaBuyCreateEnv() as env:
             tenant, _principal = env.setup_default_data(human_review_required=True)
             env.setup_product_chain(tenant)
-            _require_manual_approval(env)
             result = env.call_impl(req=req)
 
             assert result.status == "submitted"
-            env.mock["adapter"].return_value.create_media_buy.assert_not_called()
+            env.mock["adapter"].return_value.execute.assert_not_called()
 
     def test_seller_rejects_buyer_notified(self, integration_db):
         """Seller rejection workflow returns appropriate status.
@@ -1147,7 +1084,6 @@ class TestManualApprovalObligations:
         with MediaBuyCreateEnv() as env:
             tenant, _principal = env.setup_default_data(human_review_required=True)
             env.setup_product_chain(tenant)
-            _require_manual_approval(env)
             result = env.call_impl(req=req)
 
         # Pending approval means it's ready for accept/reject; the buyer holds
@@ -1168,7 +1104,6 @@ class TestManualApprovalObligations:
         with MediaBuyCreateEnv() as env:
             tenant, _principal = env.setup_default_data(human_review_required=True)
             env.setup_product_chain(tenant)
-            _require_manual_approval(env)
             result = env.call_impl(req=req)
 
         assert isinstance(result, CreateMediaBuySubmitted)
@@ -1194,7 +1129,7 @@ class TestInlineCreativeObligations:
                             "creative_id": "inline_1",
                             "name": "Test Ad",
                             "format_id": {"agent_url": "https://creative.example.com/", "id": "display_300x250"},
-                            "assets": build_assets(image_spec("banner_image")),
+                            "assets": library_image_assets(),
                         }
                     ],
                 },
@@ -1204,7 +1139,6 @@ class TestInlineCreativeObligations:
         with MediaBuyCreateEnv() as env:
             tenant, _principal = env.setup_default_data(human_review_required=True)
             env.setup_product_chain(tenant)
-            _require_manual_approval(env)
 
             with patch("src.core.tools.media_buy_create.process_and_upload_package_creatives") as mock_upload:
                 mock_upload.return_value = (req.packages, {"pkg-1": ["new_creative_id"]})
@@ -1317,55 +1251,36 @@ class TestCrossCuttingObligations:
         with MediaBuyCreateEnv() as env:
             tenant, _principal = env.setup_default_data(human_review_required=True)
             env.setup_product_chain(tenant)
-            _require_manual_approval(env)
             result = env.call_impl(req=req)
 
             # Manual path: adapter was NOT called, but records were persisted.
             # The submitted response carries no media_buy_id (spec 3.1.1) — the
             # persisted row is the evidence, keyed by the workflow mapping.
             assert result.status == "submitted"
-            env.mock["adapter"].return_value.create_media_buy.assert_not_called()
-            ctx_mgr_mock = env.mock["context_mgr"].return_value
-            link_call = ctx_mgr_mock.link_workflow_to_object.call_args
-            assert link_call is not None, "manual path must link the persisted media buy to the workflow step"
-            from src.core.database.models import MediaBuy as DBMediaBuy
-
-            persisted = env.get_one(DBMediaBuy, media_buy_id=link_call.kwargs["object_id"])
-            assert persisted is not None, "media buy row must be persisted before approval"
+            env.mock["adapter"].return_value.execute.assert_not_called()
+            [persisted] = env.media_buys_awaiting_approval()
+            assert persisted.status == "pending_approval"
 
     def test_manual_approval_calls_link_workflow_to_object(self, integration_db):
-        """Manual-approval path calls link_workflow_to_object to create the ObjectWorkflowMapping row.
-
-        Regression test for issue #1378 (DRY follow-up): the manual-approval path must use
-        ctx_manager.link_workflow_to_object() rather than an inline ObjectWorkflowMapping insert,
-        giving both paths consistent error handling and a single code path.
-
-        Covers: UC-002-CC-ADAPTER-ATOMICITY-03
-        """
+        """The one seller task maps to the pending buy (UC-002-CC-ADAPTER-ATOMICITY-03)."""
         req = _make_request()
 
         with MediaBuyCreateEnv() as env:
             tenant, _principal = env.setup_default_data(human_review_required=True)
             env.setup_product_chain(tenant)
-            _require_manual_approval(env)
             result = env.call_impl(req=req)
 
             # Submitted response carries no media_buy_id (spec 3.1.1); the
             # mapping's object_id must reference the PERSISTED media buy row.
             assert result.status == "submitted"
-            ctx_mgr_mock = env.mock["context_mgr"].return_value
-            ctx_mgr_mock.link_workflow_to_object.assert_called_once_with(
-                step_id=ANY,
-                object_type="media_buy",
-                object_id=ANY,
-                action="create",
-                tenant_id=ANY,
-            )
-            from src.core.database.models import MediaBuy as DBMediaBuy
+            from src.core.database.models import ObjectWorkflowMapping
 
-            object_id = ctx_mgr_mock.link_workflow_to_object.call_args.kwargs["object_id"]
-            assert env.get_one(DBMediaBuy, media_buy_id=object_id) is not None, (
-                "ObjectWorkflowMapping.object_id must reference the persisted media buy"
+            [pending] = env.media_buys_awaiting_approval()
+            [mapping] = env.query(ObjectWorkflowMapping, step_id=result.task_id)
+            assert (mapping.object_type, mapping.object_id, mapping.action) == (
+                "media_buy",
+                pending.media_buy_id,
+                "create",
             )
 
     # DELETED: test_creative_in_valid_state_assigned_successfully
@@ -1450,16 +1365,7 @@ class TestExtensionObligations:
     # Same removal, same reason, as tests/unit/test_media_buy.py:3869.
 
     def test_no_database_record_on_adapter_failure(self, integration_db):
-        """When adapter fails, no database records are created.
-
-        Covers: UC-002-EXT-J-02
-
-        Note: In the auto-approval path, adapter execution happens BEFORE
-        database persistence. An adapter error RAISES, so no persistence occurs.
-        It used to return a result carrying status="failed", which is why the
-        boundary once inspected a returned status before caching; raising says the
-        same thing through control flow.
-        """
+        """A refused platform booking leaves no media-buy row (UC-002-EXT-J-02)."""
         from src.core.database.repositories import MediaBuyUoW
         from src.core.exceptions import AdCPRateLimitError
 
@@ -1468,15 +1374,7 @@ class TestExtensionObligations:
         with MediaBuyCreateEnv() as env:
             tenant, _principal = env.setup_default_data()
             env.setup_product_chain(tenant)
-            # The adapter RAISES, which the docstring above already said and the injection
-            # below used to contradict: it set a RETURN of ``CreateMediaBuyError``, and
-            # ``create_media_buy`` is annotated ``-> AdapterCreateResult`` -- a plain success
-            # carrier (``media_buy_id: str`` required, ``extra="forbid"``) with no error
-            # member. No deployment produces that value. ``AdCPAdapterError`` was reached
-            # only because production's success-path log line read ``.media_buy_id`` off it
-            # and raised AttributeError, which the tool's catch-all relabelled as an adapter
-            # fault -- so this graded a defensive branch reacting to an impossible value.
-            env.mock["adapter"].return_value.create_media_buy.side_effect = AdCPRateLimitError(retry_after=30)
+            env.mock["adapter"].return_value.execute.side_effect = AdCPRateLimitError(retry_after=30)
             with raises_adcp(AdCPRateLimitError):
                 env.call_impl(req=req)
             tenant_id = env._tenant_id

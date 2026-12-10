@@ -28,6 +28,7 @@ from src.core.tenant_context import TenantContext
 from src.core.tools.media_buy_create import _create_media_buy_impl
 from src.core.tools.media_buy_update import _update_media_buy_impl
 from tests.factories import AccountFactory, PrincipalFactory
+from tests.factories.product import bind_booking_products
 from tests.helpers.adcp_factories import create_test_package_request
 from tests.utils.database_helpers import (
     add_targeting_test_product,
@@ -89,6 +90,7 @@ def property_targeting_tenant(integration_db):
         # and the row has to exist because the created buy carries its account_id.
         with bind_factories_to_session(session):
             AccountFactory(tenant_id=TENANT_ID, account_id=ACCOUNT_ID)
+        bind_booking_products(session, TENANT_ID)
         session.commit()
 
     yield TENANT_ID

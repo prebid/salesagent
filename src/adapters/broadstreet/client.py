@@ -6,6 +6,7 @@ Auth: Access token passed as query parameter.
 """
 
 import logging
+from dataclasses import replace
 from types import MappingProxyType
 from typing import Any, NoReturn
 
@@ -129,12 +130,16 @@ class BroadstreetClient:
             timeout=float(timeout),
         )
 
+        self._v1 = replace(self._vendor, base_url=self.base_url.removesuffix("/0") + "/1")
+
     def _request(
         self,
         method: str,
         path: str,
         data: dict[str, JsonValue] | None = None,
         query_params: QueryParams | None = None,
+        *,
+        v1: bool = False,
     ) -> Any:
         """Make an API request.
 
@@ -152,7 +157,8 @@ class BroadstreetClient:
                 :func:`_raise_broadstreet_error`.
         """
         try:
-            result = self._vendor.call(method, path, json=data if data else None, params=query_params)
+            vendor = self._v1 if v1 else self._vendor
+            result = vendor.call(method, path, json=data if data else None, params=query_params)
         except OutboundError as e:
             # One branch, not two: OutboundDeliveryFailed is an OutboundError, and
             # the status it carries is the only thing the classifier reads.
@@ -214,12 +220,32 @@ class BroadstreetClient:
     # Campaign Operations
     # =========================================================================
 
+    def list_campaigns(self, advertiser_id: str) -> list[dict[str, Any]]:
+        data = self.get(f"/networks/{self.network_id}/advertisers/{advertiser_id}/campaigns")
+        return data["campaigns"]
+
+    def get_campaign(self, campaign_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/campaigns/{campaign_id}", v1=True)["campaign"]
+
+    def update_campaign(self, campaign_id: str, changes: dict[str, JsonValue]) -> dict[str, Any]:
+        return self._request("PUT", f"/campaigns/{campaign_id}", data=changes, v1=True)["campaign"]
+
+    def campaign_records(self, campaign_id: str, start: str, end: str) -> dict[str, Any]:
+        return self._request(
+            "GET",
+            "/records",
+            query_params={"type": "campaign", "id": campaign_id, "start_date": start, "end_date": end},
+            v1=True,
+        )
+
     def create_campaign(
         self,
         advertiser_id: str,
         name: str,
         start_date: str | None = None,
         end_date: str | None = None,
+        *,
+        paused: bool | None = None,
     ) -> dict[str, Any]:
         """Create a new campaign.
 
@@ -233,6 +259,8 @@ class BroadstreetClient:
             Created campaign data
         """
         data: dict[str, JsonValue] = {"name": name}
+        if paused is not None:
+            data["paused"] = paused
         if start_date:
             data["start_date"] = start_date
         if end_date:

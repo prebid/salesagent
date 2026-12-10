@@ -878,9 +878,18 @@ def assert_audit_approval_logged(ctx: dict) -> None:
 
 
 def assert_audit_adapter_logged(ctx: dict) -> None:
-    """Assert the persisted audit trail records the adapter execution.
-
-    If the media buy went to pending_approval, the adapter was not called — that's
-    correct behavior, and the pending entry is what the trail carries instead.
-    """
-    _assert_create_audited(ctx, lambda log: log.details, "adapter execution or pending_approval")
+    """Grade the seller decision and the booking receipts against the returned buy or task."""
+    env = ctx["env"]
+    response = ctx["result"].require_wire()
+    receipts = [row for row in env.get_audit_logs("adapter.execute") if row.operation == "adapter.execute"]
+    if response["status"] == "submitted":
+        [decision] = env.get_audit_logs("create_media_buy_pending_approval")
+        assert decision.success and decision.details["workflow_step_id"] == response["task_id"]
+        assert not receipts, "a booking executed while seller approval was outstanding"
+    else:
+        assert response["status"] == "completed"
+        assert receipts, "a completed buy has no booking execution receipt"
+        assert all(
+            row.success and row.details["media_buy_id"] == response["media_buy_id"] and row.details["plan_hash"]
+            for row in receipts
+        )

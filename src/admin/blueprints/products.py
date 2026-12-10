@@ -16,6 +16,7 @@ from sqlalchemy import func, inspect, select
 from sqlalchemy.orm import joinedload
 
 from src.adapters.gam_implementation_config_schema import CustomTargeting
+from src.adapters.onboarding import is_gam_adapter
 from src.admin.form_validation import (
     FORMAT_OPTIONS,
     form_number,
@@ -38,9 +39,10 @@ from src.core.database.models import (
     Tenant,
 )
 from src.core.database.product_pricing import get_product_pricing_options
+from src.core.database.repositories.gam_inventory import refresh_product_inventory
 from src.core.database.repositories.media_buy import MediaBuyRepository
 from src.core.database.repositories.principal import PrincipalRepository
-from src.core.database.repositories.product import offer_refusal
+from src.core.database.repositories.product import ProductRepository, offer_refusal
 from src.core.database.repositories.publisher import PublisherRepository
 from src.core.format_resolver import linked_format_contract
 from src.core.format_satisfaction import FormatOptionsOutsideCommonIntersection, refuse_outside_common_intersection
@@ -818,7 +820,7 @@ def _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_d
         principals = PrincipalRepository(db_session, tenant_id).list_all()
         principals_list = [{"principal_id": p.principal_id, "name": p.name} for p in principals]
 
-        if adapter_type == "google_ad_manager":
+        if is_gam_adapter(adapter_type):
             # Check if inventory has been synced
             inventory_count = db_session.scalar(
                 select(func.count()).select_from(GAMInventory).filter_by(tenant_id=tenant_id)
@@ -978,7 +980,7 @@ def add_product(tenant_id):
 
                 # Build implementation config based on adapter type
                 implementation_config = {}
-                if adapter_type == "google_ad_manager":
+                if is_gam_adapter(adapter_type):
                     # Parse GAM-specific fields from unified form
                     gam_config_service = GAMProductConfigService()
                     # ``None`` for the legacy arm: a product created here has none. The
@@ -1072,17 +1074,6 @@ def add_product(tenant_id):
                         base_config["priority"] = int(form_data["priority"])
 
                     implementation_config = base_config
-                else:
-                    # For other adapters, use simple config
-                    gam_config_service = GAMProductConfigService()
-                    # ``None`` for the legacy arm, because a product created here has no
-                    # legacy arm to hand over. ``generate_default_config`` declares
-                    # ``formats`` optional and takes ``format_options`` precisely so the
-                    # seeder can derive its sizes from the canonical declarations
-                    # (cd0d9921f) the product will be served -- its profile's when it links one.
-                    implementation_config = gam_config_service.generate_default_config(
-                        delivery_type, None, format_options=contract.format_options
-                    )
 
                 # Parse targeting template from form (includes custom targeting key-value pairs)
                 targeting_template = parse_json_field(
@@ -1092,14 +1083,12 @@ def add_product(tenant_id):
                 # The widget sends the product's whole custom targeting; GAM reads it from
                 # implementation_config, stored as the model writes it
                 custom_targeting = CustomTargeting()
-                if targeting_template.get("key_value_pairs"):
-                    implementation_config["custom_targeting_keys"] = targeting_template["key_value_pairs"]
-                    if adapter_type == "google_ad_manager":
-                        read = _read_gam_custom_targeting(implementation_config["custom_targeting_keys"])
-                        if read is None:
-                            return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
-                        custom_targeting = read
-                        implementation_config["custom_targeting_keys"] = custom_targeting.to_stored()
+                if is_gam_adapter(adapter_type) and targeting_template.get("key_value_pairs"):
+                    read = _read_gam_custom_targeting(targeting_template["key_value_pairs"])
+                    if read is None:
+                        return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+                    custom_targeting = read
+                    implementation_config["custom_targeting_keys"] = custom_targeting.to_stored()
 
                 # Build product kwargs, excluding None values for JSON fields that have database constraints
                 product_kwargs = {
@@ -1255,7 +1244,7 @@ def add_product(tenant_id):
                         db_session.add(pricing_option)
 
                 # Create inventory mappings for GAM ad units and placements
-                if adapter_type == "google_ad_manager":
+                if is_gam_adapter(adapter_type):
                     # Save ad unit mappings
                     if validated_ad_unit_ids:
                         logger.info(
@@ -1295,6 +1284,7 @@ def add_product(tenant_id):
                             f"Created {mapping_count} custom targeting key mappings for product {product.product_id}"
                         )
 
+                ProductRepository(db_session, tenant_id).sync_product_config(product)
                 db_session.commit()
 
                 flash(f"Product '{product.name}' created successfully!", "success")
@@ -1485,7 +1475,7 @@ def edit_product(tenant_id, product_id):
             # pricing options it replaces below, and an edit that changes the product's
             # format declarations leaves the seeded ``creative_placeholders`` stale. A
             # reseed must key on the declarations having changed, never on a GAM form field.
-            if adapter_type == "google_ad_manager":
+            if is_gam_adapter(adapter_type):
                 # Start with existing config to preserve fields not in the form
                 base_config = product.implementation_config.copy() if product.implementation_config else {}
 
@@ -1717,6 +1707,7 @@ def edit_product(tenant_id, product_id):
             # written after that check.
             refuse_outside_common_intersection(product)
 
+            ProductRepository(db_session, tenant_id).sync_product_config(product)
             db_session.commit()
 
             # Debug: Verify formats after commit by re-querying
@@ -1782,7 +1773,7 @@ def edit_product(tenant_id, product_id):
 
         # The widget edits only the groups format, written by the model, so it never decides
         # for itself whether a stored value is an ID or a name
-        if adapter_type == "google_ad_manager" and targeting_template.get("key_value_pairs"):
+        if is_gam_adapter(adapter_type) and targeting_template.get("key_value_pairs"):
             shown = _read_gam_custom_targeting(targeting_template["key_value_pairs"])
             if shown is None:
                 flash(
@@ -1853,7 +1844,7 @@ def edit_product(tenant_id, product_id):
         }
 
         # Show adapter-specific form
-        if adapter_type == "google_ad_manager":
+        if is_gam_adapter(adapter_type):
             from src.core.database.models import GAMInventory
 
             inventory_count = db_session.scalar(
@@ -2068,45 +2059,8 @@ def assign_inventory_to_product(tenant_id, product_id):
         if existing is not None:
             # Update existing mapping — also where an insert that lost the race lands.
             existing.is_primary = is_primary
-        db_session.commit()
-
-        # CRITICAL: Update product's implementation_config with inventory targeting
-        # GAM adapter requires this to create line items
-        from sqlalchemy.orm import attributes
-
-        if not product.implementation_config:
-            product.implementation_config = {}
-
-        # Get all inventory mappings for this product
-        all_mappings = db_session.scalars(
-            select(ProductInventoryMapping).filter_by(tenant_id=tenant_id, product_id=product_id)
-        ).all()
-
-        # Build targeted_ad_unit_ids and targeted_placement_ids from mappings
-        ad_unit_ids = []
-        placement_ids = []
-
-        for m in all_mappings:
-            inv = db_session.scalars(
-                select(GAMInventory).filter_by(
-                    tenant_id=tenant_id, inventory_id=m.inventory_id, inventory_type=m.inventory_type
-                )
-            ).first()
-
-            if inv:
-                if m.inventory_type == "ad_unit":
-                    ad_unit_ids.append(inv.inventory_id)
-                elif m.inventory_type == "placement":
-                    placement_ids.append(inv.inventory_id)
-
-        # Update implementation_config
-        if ad_unit_ids:
-            product.implementation_config["targeted_ad_unit_ids"] = ad_unit_ids
-        if placement_ids:
-            product.implementation_config["targeted_placement_ids"] = placement_ids
-
-        # Mark as modified for SQLAlchemy to detect JSONB change
-        attributes.flag_modified(product, "implementation_config")
+        refresh_product_inventory(db_session, product)
+        ProductRepository(db_session, tenant_id).sync_product_config(product)
         db_session.commit()
 
         if existing:
@@ -2196,59 +2150,12 @@ def unassign_inventory_from_product(tenant_id, product_id, mapping_id):
 
         # Store details for logging
         inventory_name = f"{mapping.inventory_type}:{mapping.inventory_id}"
-        inventory_id_to_remove = mapping.inventory_id
-        inventory_type_to_remove = mapping.inventory_type
-
-        # Delete the mapping
         db_session.delete(mapping)
+        product = ProductRepository(db_session, tenant_id).get_by_id(product_id)
+        if product is not None:
+            refresh_product_inventory(db_session, product, removed_kind=mapping.inventory_type)
+            ProductRepository(db_session, tenant_id).sync_product_config(product)
         db_session.commit()
-
-        # Update product's implementation_config to remove the inventory ID
-        from sqlalchemy.orm import attributes
-
-        from src.core.database.models import GAMInventory
-
-        product = db_session.scalars(select(Product).filter_by(tenant_id=tenant_id, product_id=product_id)).first()
-
-        if product and product.implementation_config:
-            # Get remaining inventory mappings
-            remaining_mappings = db_session.scalars(
-                select(ProductInventoryMapping).filter_by(tenant_id=tenant_id, product_id=product_id)
-            ).all()
-
-            # Rebuild targeted IDs from remaining mappings
-            ad_unit_ids = []
-            placement_ids = []
-
-            for m in remaining_mappings:
-                inv = db_session.scalars(
-                    select(GAMInventory).filter_by(
-                        tenant_id=tenant_id, inventory_id=m.inventory_id, inventory_type=m.inventory_type
-                    )
-                ).first()
-
-                if inv:
-                    if m.inventory_type == "ad_unit":
-                        ad_unit_ids.append(inv.inventory_id)
-                    elif m.inventory_type == "placement":
-                        placement_ids.append(inv.inventory_id)
-
-            # Update implementation_config
-            if ad_unit_ids:
-                product.implementation_config["targeted_ad_unit_ids"] = ad_unit_ids
-            else:
-                # Remove key if no ad units remain
-                product.implementation_config.pop("targeted_ad_unit_ids", None)
-
-            if placement_ids:
-                product.implementation_config["targeted_placement_ids"] = placement_ids
-            else:
-                # Remove key if no placements remain
-                product.implementation_config.pop("targeted_placement_ids", None)
-
-            # Mark as modified for SQLAlchemy
-            attributes.flag_modified(product, "implementation_config")
-            db_session.commit()
 
         logger.info(
             f"Removed inventory assignment: product={product_id}, inventory={inventory_name}, mapping_id={mapping_id}"

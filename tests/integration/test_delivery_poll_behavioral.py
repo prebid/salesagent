@@ -45,12 +45,11 @@ class TestWebhookNotificationTypeScheduled:
 
         Covers: UC-004-ALT-WEBHOOK-PUSH-REPORTING-03
         """
-        from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
+        from tests.factories import MediaBuyFactory
         from tests.harness import DeliveryPollEnv
 
         with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
             buy = MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
@@ -82,12 +81,11 @@ class TestWebhookNotificationTypeFinal:
 
         Covers: UC-004-ALT-WEBHOOK-PUSH-REPORTING-04
         """
-        from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
+        from tests.factories import MediaBuyFactory
         from tests.harness import DeliveryPollEnv
 
         with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
             buy = MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
@@ -199,12 +197,11 @@ class TestWebhookSequenceNumber:
 
         Covers: UC-004-ALT-WEBHOOK-PUSH-REPORTING-05
         """
-        from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
+        from tests.factories import MediaBuyFactory
         from tests.harness import DeliveryPollEnv
 
         with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
             buy = MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
@@ -278,12 +275,11 @@ class TestPartialMediaBuyIdsNotFound:
 
         Covers: UC-004-EXT-C-02
         """
-        from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
+        from tests.factories import MediaBuyFactory
         from tests.harness import DeliveryPollEnv
 
         with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
             buy = MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
@@ -401,7 +397,7 @@ class TestInvalidDateRangeDoesNotFetchDeliveryData:
                 )
 
             # Verify adapter's delivery method was never called (no data fetched)
-            env.mock["adapter"].return_value.get_media_buy_delivery.assert_not_called()
+            env.mock["adapter"].return_value.report.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -434,6 +430,7 @@ class TestAdapterUnavailableReturnsAdapterError:
                 end_date=date(2030, 12, 31),
             )
 
+            env.book_for_reporting("mb_001")
             env.set_adapter_error(ConnectionError("Connection refused"))
 
             result = env.call_impl(media_buy_ids=["mb_001"])
@@ -472,6 +469,7 @@ class TestAdapterInternalServerErrorReturnsAdapterError:
                 end_date=date(2030, 12, 31),
             )
 
+            env.book_for_reporting("mb_001")
             env.set_adapter_error(RuntimeError("500 Internal Server Error"))
 
             result = env.call_impl(media_buy_ids=["mb_001"])
@@ -516,6 +514,7 @@ class TestAdapterFailureAuditTrail:
                 media_buy_id="mb_fail",
             )
 
+            env.book_for_reporting("mb_fail")
             env.set_adapter_error(RuntimeError("GAM API timeout"))
 
             with patch("src.core.tools.media_buy_delivery.logger") as mock_logger:
@@ -560,6 +559,7 @@ class TestAdapterErrorNoStateMutation:
                 media_buy_id="mb_err",
             )
 
+            env.book_for_reporting("mb_err")
             env.set_adapter_error(RuntimeError("GAM API timeout"))
 
             result = env.call_impl(
@@ -589,12 +589,11 @@ class TestMultipleMediaBuyDelivery:
 
         Covers: UC-004-MAIN-03
         """
-        from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
+        from tests.factories import MediaBuyFactory
         from tests.harness import DeliveryPollEnv
 
         with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
 
             for i, mb_id in enumerate(["mb_1", "mb_2", "mb_3"]):
                 MediaBuyFactory(
@@ -654,13 +653,12 @@ class TestNoIdentifiersReturnAll:
         """
         from datetime import timedelta
 
-        from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
+        from tests.factories import MediaBuyFactory
         from tests.harness import DeliveryPollEnv
 
         today = date.today()
         with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
 
             for i in range(1, 6):
                 mb_id = f"mb_{i:03d}"
@@ -700,13 +698,12 @@ class TestNoIdentifiersReturnAll:
         """
         from datetime import timedelta
 
-        from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
+        from tests.factories import MediaBuyFactory
         from tests.harness import DeliveryPollEnv
 
         today = date.today()
         with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
 
             for i in range(1, 6):
                 mb_id = f"mb_{i:03d}"
@@ -751,12 +748,11 @@ class TestPackageLevelBreakdowns:
         Covers: UC-004-MAIN-09
         """
         from src.core.schemas import GetMediaBuyDeliveryResponse
-        from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
+        from tests.factories import MediaBuyFactory
         from tests.harness import DeliveryPollEnv
 
         with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
             MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
@@ -805,12 +801,11 @@ class TestPackageLevelBreakdowns:
 
         Covers: UC-004-MAIN-09
         """
-        from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
+        from tests.factories import MediaBuyFactory
         from tests.harness import DeliveryPollEnv
 
         with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
             MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
@@ -851,12 +846,11 @@ class TestPackageLevelBreakdowns:
 
         Covers: UC-004-MAIN-09
         """
-        from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
+        from tests.factories import MediaBuyFactory
         from tests.harness import DeliveryPollEnv
 
         with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
             MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
@@ -918,12 +912,11 @@ class TestPackageDeliveryStatus:
 
         Covers: UC-004-MAIN-10
         """
-        from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
+        from tests.factories import MediaBuyFactory
         from tests.harness import DeliveryPollEnv
 
         with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
             MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
@@ -958,12 +951,11 @@ class TestPackageDeliveryStatus:
         """
         from adcp.types import MediaBuyStatus
 
-        from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
+        from tests.factories import MediaBuyFactory
         from tests.harness import DeliveryPollEnv
 
         with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
             MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
@@ -992,12 +984,11 @@ class TestPackageDeliveryStatus:
 
         Covers: UC-004-MAIN-10
         """
-        from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
+        from tests.factories import MediaBuyFactory
         from tests.harness import DeliveryPollEnv
 
         with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
             MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
@@ -1022,12 +1013,11 @@ class TestPackageDeliveryStatus:
 
         Covers: UC-004-MAIN-10
         """
-        from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
+        from tests.factories import MediaBuyFactory
         from tests.harness import DeliveryPollEnv
 
         with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
             MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
@@ -1058,12 +1048,11 @@ class TestPackageDeliveryStatus:
 
         Covers: UC-004-MAIN-10
         """
-        from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
+        from tests.factories import MediaBuyFactory
         from tests.harness import DeliveryPollEnv
 
         with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
             MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
@@ -1135,12 +1124,11 @@ class TestLegacyPersistedStatusNotStranded:
         [("ready", "active"), ("scheduled", "active"), ("pending_activation", "pending_start")],
     )
     def test_legacy_status_buy_returned_by_fetch_by_id(self, integration_db, legacy_status, expected_status):
-        from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
+        from tests.factories import MediaBuyFactory
         from tests.harness import DeliveryPollEnv
 
         with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
             MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
@@ -1182,12 +1170,11 @@ class TestAggregatedTotalsMultipleBuys:
 
         Covers: UC-004-MAIN-11
         """
-        from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
+        from tests.factories import MediaBuyFactory
         from tests.harness import DeliveryPollEnv
 
         with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
             MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
@@ -1232,12 +1219,11 @@ class TestAggregatedTotalsMultipleBuys:
 
         Covers: UC-004-MAIN-11
         """
-        from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
+        from tests.factories import MediaBuyFactory
         from tests.harness import DeliveryPollEnv
 
         with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
             MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
@@ -1300,7 +1286,7 @@ class TestDeliverySpendComputation:
 
         Covers: UC-004-MAIN-15
         """
-        from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
+        from tests.factories import MediaBuyFactory
         from tests.harness import DeliveryPollEnv
 
         cpm_rate = 5.00
@@ -1308,8 +1294,7 @@ class TestDeliverySpendComputation:
         expected_spend = impressions / 1000 * cpm_rate  # $50.00
 
         with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
             MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
@@ -1363,12 +1348,11 @@ class TestPartialResolutionMissingIds:
 
         Covers: UC-004-MAIN-17
         """
-        from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
+        from tests.factories import MediaBuyFactory
         from tests.harness import DeliveryPollEnv
 
         with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
             MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
@@ -1455,12 +1439,11 @@ class TestDeliveryMetricsFieldPresence:
 
         Covers: UC-004-MAIN-19
         """
-        from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
+        from tests.factories import MediaBuyFactory
         from tests.harness import DeliveryPollEnv
 
         with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
             MediaBuyFactory(tenant=tenant, principal=principal, media_buy_id="mb_001")
             env.set_adapter_response("mb_001", impressions=5000, spend=250.0)
 
@@ -1502,14 +1485,11 @@ class TestEndToEndDeliveryMetricsCpmPricing:
         from tests.factories import (
             MediaBuyFactory,
             MediaPackageFactory,
-            PrincipalFactory,
-            TenantFactory,
         )
         from tests.harness import DeliveryPollEnv
 
         with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
             buy = MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
@@ -1557,12 +1537,11 @@ class TestEndToEndDeliveryMetricsCpmPricing:
 
         Covers: UC-004-PRICINGOPTION-TYPE-CONSISTENCY-03
         """
-        from tests.factories import MediaBuyFactory, MediaPackageFactory, PrincipalFactory, TenantFactory
+        from tests.factories import MediaBuyFactory, MediaPackageFactory
         from tests.harness import DeliveryPollEnv
 
         with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
             buy = MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
@@ -1617,12 +1596,11 @@ class TestEndToEndDeliveryMetricsCpcPricing:
 
         Covers: UC-004-PRICINGOPTION-TYPE-CONSISTENCY-04
         """
-        from tests.factories import MediaBuyFactory, MediaPackageFactory, PrincipalFactory, TenantFactory
+        from tests.factories import MediaBuyFactory, MediaPackageFactory
         from tests.harness import DeliveryPollEnv
 
         with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
             buy = MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
@@ -1681,14 +1659,11 @@ class TestDeliveryMetricsFlatRatePricing:
         from tests.factories import (
             MediaBuyFactory,
             MediaPackageFactory,
-            PrincipalFactory,
-            TenantFactory,
         )
         from tests.harness import DeliveryPollEnv
 
         with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
             buy = MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
@@ -1739,12 +1714,11 @@ class TestDeliveryMetricsFlatRatePricing:
 
         Covers: UC-004-PRICINGOPTION-TYPE-CONSISTENCY-05
         """
-        from tests.factories import MediaBuyFactory, MediaPackageFactory, PrincipalFactory, TenantFactory
+        from tests.factories import MediaBuyFactory, MediaPackageFactory
         from tests.harness import DeliveryPollEnv
 
         with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
             buy = MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
@@ -1941,7 +1915,7 @@ class TestCircuitBreakerReportingDelayed:
             CircuitState,
             webhook_delivery_service,
         )
-        from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
+        from tests.factories import MediaBuyFactory
         from tests.harness import DeliveryPollEnv
 
         endpoint_key = "t1:https://example.com/webhook"
@@ -1952,8 +1926,7 @@ class TestCircuitBreakerReportingDelayed:
             webhook_delivery_service._circuit_breakers[endpoint_key] = cb
 
             with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-                tenant = TenantFactory(tenant_id="t1")
-                principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+                tenant, principal = env.setup_default_data()
                 buy = MediaBuyFactory(
                     tenant=tenant,
                     principal=principal,
@@ -1981,7 +1954,7 @@ class TestCircuitBreakerReportingDelayed:
             CircuitState,
             webhook_delivery_service,
         )
-        from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
+        from tests.factories import MediaBuyFactory
         from tests.harness import DeliveryPollEnv
 
         endpoint_key = "t1:https://example.com/webhook"
@@ -1991,8 +1964,7 @@ class TestCircuitBreakerReportingDelayed:
             webhook_delivery_service._circuit_breakers[endpoint_key] = cb
 
             with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-                tenant = TenantFactory(tenant_id="t1")
-                principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+                tenant, principal = env.setup_default_data()
                 buy = MediaBuyFactory(
                     tenant=tenant,
                     principal=principal,
@@ -2030,12 +2002,11 @@ class TestPartialFailureTolerance:
         from unittest.mock import patch
 
         from src.core.schemas import MediaBuyDeliveryData
-        from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
+        from tests.factories import MediaBuyFactory
         from tests.harness import DeliveryPollEnv
 
         with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
             buy_1 = MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,

@@ -5,9 +5,11 @@ This module provides a consistent, thread-safe approach to database session
 management across the entire application.
 """
 
+import asyncio
 import logging
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from threading import get_ident
 from typing import Any
 from urllib.parse import urlparse
 
@@ -32,6 +34,18 @@ _health_check_interval = 60  # Check health every 60 seconds
 _is_healthy = True
 #: Seconds get_db_session refuses every session after a connect the server never answered.
 FAIL_FAST_WINDOW_S = 10
+
+
+def _session_scope() -> object:
+    """Concurrent requests on an event-loop thread own separate transactions."""
+    try:
+        return asyncio.current_task() or get_ident()
+    except RuntimeError:
+        return get_ident()  # Synchronous worker thread without an event loop.
+
+
+def create_scoped_session(factory: sessionmaker[Session]) -> scoped_session[Session]:
+    return scoped_session(factory, scopefunc=_session_scope)
 
 
 def _pydantic_json_serializer(obj: Any) -> str:
@@ -149,7 +163,7 @@ def get_engine():
 
         # Create session factory
         _session_factory = sessionmaker(bind=_engine)
-        _scoped_session = scoped_session(_session_factory)
+        _scoped_session = create_scoped_session(_session_factory)
 
     return _engine
 
@@ -285,7 +299,7 @@ def get_db_session() -> Generator[Session, None, None]:
     Note: Query timeout is enforced at the database level via statement_timeout.
     Queries exceeding DATABASE_QUERY_TIMEOUT will raise OperationalError.
 
-    This is the THREAD'S scoped session. Inside an open unit of work it is the unit's
+    This is the current task's (or synchronous thread's) scoped session. Inside an open unit of work it is the unit's
     session, and this exit closes it and takes it out of the registry (#1644). A unit of
     work that must not touch the caller's transaction runs on :func:`get_separate_session`.
     """
@@ -307,14 +321,13 @@ def get_db_session() -> Generator[Session, None, None]:
 
 @contextmanager
 def get_separate_session() -> Generator[Session, None, None]:
-    """A session of its own, outside the thread's scoped registry, for a unit of work that stands alone.
+    """A session of its own, outside the caller's scoped registry, for a unit of work that stands alone.
 
-    Its one caller is ``AuditUoW``, whose record must neither join nor end the caller's
-    transaction: an audit record of an ad-server call is written while the request that
-    made the call holds its unit of work open, and must stay recorded if that request is
-    refused. Through :func:`get_db_session` the record would be written on the unit's own
-    session, and the exit would close it, releasing the unit's locks and detaching its rows
-    (#1644). Commits are the unit's, as with :func:`get_db_session`.
+    The repository/UoW layer uses this for independent audit and standalone workflow
+    operations. Those records must neither join nor end the caller's transaction and may
+    need to survive its refusal. Through :func:`get_db_session` the record could be written
+    on the caller's session, and closing it would release its locks and detach its rows
+    (#1644, #2682). Commits remain the owning operation's responsibility.
     """
     with _guarded_session(_new_unscoped_session, Session.close) as session:
         yield session

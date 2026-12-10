@@ -60,7 +60,7 @@ class TestIdempotencyWireMatrix:
         with MediaBuyCreateEnv() as env:
             _tenant, _principal, product, _pricing = env.setup_media_buy_data()
             kwargs = _create_kwargs(product, idempotency_key=key)
-            adapter_create = env.mock["adapter"].return_value.create_media_buy
+            adapter_create = env.mock["adapter"].return_value.execute
 
             first = env.call_via(transport, **dict(kwargs))
             assert first.is_success, f"fresh create failed on {transport.value}: {first.error}"

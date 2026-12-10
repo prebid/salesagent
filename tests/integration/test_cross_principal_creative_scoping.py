@@ -197,10 +197,10 @@ class TestUpdateMediaBuyCrossPrincipalCreative:
         from tests.bdd.conftest import _setup_existing_media_buy
 
         with MediaBuyDualEnv() as env:
-            tenant, principal, product, _po = env.setup_media_buy_data()
+            tenant, principal, product, option = env.setup_media_buy_data()
             _seed_other_principals_creative(tenant)
             ctx: dict = {}
-            _setup_existing_media_buy(ctx, env, tenant, principal, product)
+            _setup_existing_media_buy(ctx, env, tenant, principal, product, option)
             mb = ctx["existing_media_buy"]
             pkg = ctx["existing_package"]
             env._seeded_media_buy_id = mb.media_buy_id

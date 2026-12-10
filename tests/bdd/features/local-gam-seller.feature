@@ -15,13 +15,12 @@
 # pending_creatives: "the seller has already accepted the buy") is not booked again when the
 # seller approves that creative.
 #
-# A seller whose GAM configuration names no trafficker books the order as the GAM user it signs
-# in as (UserService.getCurrentUser). When GAM refuses to name that user, the buyer reads the
-# code the seller's GAM fault classification assigns, never a missing-configuration error.
-# AdCP 3.2.7 transport-errors.mdx Rule 1: "Translate upstream errors into AdCP error codes ...
-# An HTTP 429 from a seller's internal API becomes `RATE_LIMITED`." enums/error-code.json:
-# RATE_LIMITED is "Request rate exceeded ... Recovery: transient". GAM holds no order or line
-# item for the refused buy.
+# Network/user discovery belongs to onboarding. Booking consumes detached persisted
+# connection facts: a missing trafficker is CONFIGURATION_ERROR and writes no order
+# or line item. Actual rejected discovery, including quota, is graded at the admin
+# onboarding endpoint in BR-ADMIN-OPERATOR-REFUSALS T-ADMIN-REFUSAL-044.
+# Pinned compliance-error-codes.mdx assigns missing seller configuration to the
+# operator (terminal), rather than asking a buyer to retry an undiscovered fact.
 #
 # It also grades the refusals the seller's own GAM product configuration causes before
 # anything is written to GAM. A native_style_id or custom_targeting_keys GAM cannot take
@@ -52,21 +51,23 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     And Google Ad Manager received one line item, in that order, targeting ad unit "4000001" with its descendants
 
   @T-UC-002-local-gam-trafficker-signed-in-user @extension
-  Scenario: A seller that set no trafficker books the order as the GAM user it signs in as
+  Scenario: The signed-in GAM user persisted at onboarding traffics the booked order
     Given a valid create_media_buy request
     And the account exists and is active
-    And the seller sells through Google Ad Manager with no trafficker set on ad unit "4000001", and the buyer is its advertiser "3000001", on a network where it signs in as GAM user "2000002"
+    And the seller sells through Google Ad Manager with the signed-in user selected at onboarding on ad unit "4000001", and the buyer is its advertiser "3000001", on a network where it signs in as GAM user "2000002"
     When the Buyer Agent sends the create_media_buy request
     Then the response should succeed
     And the buyer holds a media buy booked in Google Ad Manager as one order, for advertiser "3000001", trafficked by "2000002"
 
   @T-UC-002-local-gam-trafficker-lookup-refused @extension
-  Scenario: A seller that set no trafficker, whose network refuses to name its user for quota, books nothing, and the buyer reads RATE_LIMITED
+  Scenario: A seller missing its persisted trafficker refuses booking before vendor writes
     Given a valid create_media_buy request
     And the account exists and is active
-    And the seller sells through Google Ad Manager with no trafficker set on ad unit "4000001", and the buyer is its advertiser "3000001", on a network that refuses to name the user it signs in as with "QuotaError.EXCEEDED_QUOTA"
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    And the seller has no persisted GAM "trafficker_id" setting
     When the Buyer Agent sends the create_media_buy request
-    Then the response contains error code RATE_LIMITED
+    Then the response contains error code CONFIGURATION_ERROR
+    And the response error field is trafficker_id
     And Google Ad Manager received no order and no line item
 
   # The synchronous success create_media_buy.mdx requires of a non-guaranteed buy is a booked
@@ -96,11 +97,12 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     Then the response should succeed
     And Google Ad Manager created one image creative for advertiser "3000001" showing "https://example.com/ready.png"
     And Google Ad Manager associated each creative it created with the line item it created
+    And Google Ad Manager holds the order it created as approved
     When the seller approves creative "cr-held"
     Then the buyer holds a media buy booked in Google Ad Manager as one order, for advertiser "3000001", trafficked by "2000001"
     And Google Ad Manager created image creatives for advertiser "3000001" showing "https://example.com/ready.png, https://example.com/held.png"
     And Google Ad Manager associated each creative it created with the line item it created
-    And Google Ad Manager was asked to approve the order it created, on booking and on the creative's approval
+    And Google Ad Manager holds the order it created as approved
 
   # A creative GAM holds from an earlier buy is placed on the new line item, not created
   # again. A re-sync with changed content puts such a creative back under review; it is then
@@ -125,6 +127,28 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
       | status                       | associated         |
       | approved                     | creative "7000001" |
       | awaiting the seller's review | no creative        |
+
+  # Declared seller extensions, ungraded by the upstream storyboard. The pinned
+  # targeting.mdx Implementation Guidelines require rejecting unsupported targeting.
+  # These preserve the rejection intent formerly in test_gam_supported_only.py;
+  # automatic booking builds package targeting before it creates the GAM order.
+  @T-UC-002-local-gam-unsupported-targeting @extension @error
+  Scenario Outline: An automatic buy with unsupported targeting is refused before GAM books it - <case>
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    And the package targeting_overlay is <overlay>
+    When the Buyer Agent sends the create_media_buy request
+    Then the response contains error code UNSUPPORTED_FEATURE
+    And the wire error details should include capability "<capability>"
+    And the wire error details should include rejected_value "<value>"
+    And Google Ad Manager received no order and no line item
+
+    Examples:
+      | case     | overlay                              | capability         | value  |
+      | device   | {"device_type_any_of": ["mobile"]}   | device_type_any_of | mobile |
+      | OS       | {"os_any_of": ["iOS"]}               | os_any_of          | iOS    |
+      | keywords | {"keywords_any_of": ["sports"]}      | keywords_any_of    | sports |
 
   # A placeholder typed NATIVE names a creative template: CreativePlaceholder.creativeTemplateId
   # is "only required if creativeSizeType is CreativeSizeType.NATIVE" (Ad Manager API v202602).
@@ -172,41 +196,63 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
   Scenario: A product whose native_style_id is not a GAM id refuses the buy, and nothing is written to GAM
     Given a valid create_media_buy request
     And the account exists and is active
-    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product settings '{"native_style_id": "abc"}'
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    And the stored GAM product settings contain '{"native_style_id": "abc"}'
     When the Buyer Agent sends the create_media_buy request
     Then the request is refused on the wire with code "CONFIGURATION_ERROR" recovery "terminal" naming field "native_style_id"
     And no media buy is persisted for the tenant
     And Google Ad Manager received no order and no line item
 
-  # The same refusal when the seller's approval is what books the buy: GAM's pre-booking check
-  # refuses it, nothing was booked, and the buy still awaits approval, so the seller can retry
-  # once the product's configuration is fixed. That the buy stays pending is the seller's own
-  # approval rule, ungraded by the storyboard runner.
-  @T-UC-002-local-gam-native-template-refused-on-approval @extension
-  Scenario: A held buy on a product whose native_style_id is not a GAM id is refused at the seller's approval, and the buy still awaits approval
+  # RFC #2529, Product publication and booking. The first accepted create binds the
+  # package to its offer. Operator approval executes the mapping in that version.
+  @T-UC-002-local-gam-approval-books-accepted-version @extension
+  Scenario Outline: Approval books the accepted GAM product after a later catalog edit breaks its <setting>
     Given a valid create_media_buy request
     And the account exists and is active
-    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product settings '{"native_style_id": "abc"}'
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
     And the tenant requires manual approval
     When the Buyer Agent sends the create_media_buy request
     Then the response status should be "submitted"
-    When the seller approves the media buy
-    Then the seller's approval fails with error code "CONFIGURATION_ERROR" naming field "native_style_id"
-    And the media buy still awaits approval
-    And Google Ad Manager received no order and no line item
+    When the stored GAM product settings contain '<document>'
+    And the seller approves the media buy
+    Then the seller's approval books the media buy
+    And Google Ad Manager holds the order it created as approved
+    And Google Ad Manager received one line item, in that order, targeting ad unit "4000001" with its descendants
 
-  # One precedence in the pre-booking check: a buy the base checks refuse is answered with
-  # their problems, whatever its product stores and whether or not it names creatives. GAM
-  # sells no CPCV, which the buyer can correct (VALIDATION_ERROR, correctable, naming the
-  # pricing option); the product's native_style_id is read once a request passes those checks.
-  @T-UC-002-local-gam-base-problems-precede-setting-refusal @extension
-  Scenario: A buy on a pricing model GAM does not sell is told so, also when its product stores a setting GAM cannot take
+    Examples:
+      | setting               | document                                            |
+      | native_style_id       | {"native_style_id": "abc"}                          |
+      | custom_targeting_keys | {"custom_targeting_keys": {"groups": "not-a-list"}} |
+
+  # AdCP create_media_buy, Error Handling, and compliance-error-codes.mdx (3.2.7)
+  # classify these failures without requiring priority between them. RFC #2529 §3
+  # requires a typed product before plan can judge the buyer's pricing selection.
+  # The precedence when both inputs are invalid is a local extension, ungraded by the pin.
+  @T-UC-002-local-gam-unreadable-product-before-pricing @extension
+  Scenario: An unreadable GAM product is refused before its buyer's unsupported pricing option can be planned
     Given a valid create_media_buy request
     And the account exists and is active
     And the seller's guaranteed products have pricing options:
       | product_id | pricing_option_id | pricing_model | fixed_price | floor_price |
       | prod_a     | cpcv_usd_fixed    | cpcv          | 0.05        |             |
-    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product settings '{"native_style_id": "abc"}'
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    And the stored GAM product settings contain '{"native_style_id": "abc"}'
+    And the buyer's packages, over a 14-day flight, are:
+      | product_id | pricing_option_id | budget | bid_price |
+      | prod_a     | cpcv_usd_fixed    | 600    |           |
+    When the Buyer Agent sends the create_media_buy request
+    Then the request is refused on the wire with code "CONFIGURATION_ERROR" recovery "terminal" naming field "native_style_id"
+    And no media buy is persisted for the tenant
+    And Google Ad Manager received no order and no line item
+
+  @T-UC-002-local-gam-unsupported-pricing @extension
+  Scenario: A buy on a pricing model GAM does not sell identifies the buyer's pricing option
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller's guaranteed products have pricing options:
+      | product_id | pricing_option_id | pricing_model | fixed_price | floor_price |
+      | prod_a     | cpcv_usd_fixed    | cpcv          | 0.05        |             |
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
     And the buyer's packages, over a 14-day flight, are:
       | product_id | pricing_option_id | budget | bid_price |
       | prod_a     | cpcv_usd_fixed    | 600    |           |
@@ -225,23 +271,11 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
   Scenario: A product whose custom_targeting_keys GAM cannot take refuses the buy, and nothing is written to GAM
     Given a valid create_media_buy request
     And the account exists and is active
-    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product settings '{"custom_targeting_keys": {"groups": "not-a-list"}}'
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    And the stored GAM product settings contain '{"custom_targeting_keys": {"groups": "not-a-list"}}'
     When the Buyer Agent sends the create_media_buy request
     Then the request is refused on the wire with code "CONFIGURATION_ERROR" recovery "terminal" naming field "custom_targeting_keys"
     And no media buy is persisted for the tenant
-    And Google Ad Manager received no order and no line item
-
-  @T-UC-002-local-gam-custom-targeting-refused-on-approval @extension
-  Scenario: A held buy on a product whose custom_targeting_keys GAM cannot take is refused at the seller's approval, and the buy still awaits approval
-    Given a valid create_media_buy request
-    And the account exists and is active
-    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product settings '{"custom_targeting_keys": {"groups": "not-a-list"}}'
-    And the tenant requires manual approval
-    When the Buyer Agent sends the create_media_buy request
-    Then the response status should be "submitted"
-    When the seller approves the media buy
-    Then the seller's approval fails with error code "CONFIGURATION_ERROR" naming field "custom_targeting_keys"
-    And the media buy still awaits approval
     And Google Ad Manager received no order and no line item
 
   # The pre-booking check computes every package's placeholders, also for a package that names

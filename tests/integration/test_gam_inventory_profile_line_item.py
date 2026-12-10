@@ -12,10 +12,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from src.core.database.repositories.product import ProductRepository
 from src.core.schemas import CreateMediaBuyRequest
 from tests.factories import InventoryProfileFactory
 from tests.factories.product import default_publisher_properties
-from tests.harness.media_buy_create import MediaBuyCreateEnv
+from tests.harness.media_buy_create_update_list import MediaBuyTransactionEnv
 
 _PROFILE_PLACEMENT_ID = "32261394"
 
@@ -26,7 +27,7 @@ def _future(days: int) -> str:
 
 @pytest.mark.requires_db
 def test_profile_product_books_profile_inventory_with_its_own_line_item_settings(integration_db):
-    with MediaBuyCreateEnv() as env:
+    with MediaBuyTransactionEnv() as env:
         tenant, _principal, product, pricing_option = env.setup_media_buy_data()
         env.sell_through_gam(
             advertiser_id="5000001",
@@ -41,7 +42,9 @@ def test_profile_product_books_profile_inventory_with_its_own_line_item_settings
             format_ids=product.format_ids,
             publisher_properties=default_publisher_properties(),
         )
-        product.inventory_profile_id = profile.id
+        ProductRepository(env.get_session(), tenant.tenant_id).update_fields(
+            product.product_id, inventory_profile_id=profile.id
+        )
         env._commit_factory_data()
 
         env.call_impl(
@@ -54,6 +57,7 @@ def test_profile_product_books_profile_inventory_with_its_own_line_item_settings
                     {
                         "product_id": product.product_id,
                         "budget": 5000.0,
+                        "pacing": "asap",
                         "pricing_option_id": pricing_option.pricing_option_id,
                     }
                 ],
@@ -68,4 +72,4 @@ def test_profile_product_books_profile_inventory_with_its_own_line_item_settings
 
     # The profile's inventory, and nothing of the product's own ad unit; the product's line
     # item type.
-    assert line_items == [({"targetedPlacements": [{"placementId": _PROFILE_PLACEMENT_ID}]}, "BULK")]
+    assert line_items == [({"targetedPlacementIds": [int(_PROFILE_PLACEMENT_ID)]}, "BULK")]

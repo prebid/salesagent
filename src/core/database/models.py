@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from adcp.types import BrandReference
+from adcp.types import PlacementReference as LibraryPlacementReference
 from adcp.types.domains.core.account import (
     CreditLimit,
     GovernanceAgent,
@@ -18,6 +19,7 @@ from adcp.types.domains.core.account import (
 from adcp.types.domains.core.business_entity import (
     BusinessEntity,
 )  # TODO: no stable alias in adcp.types
+from pydantic import RootModel
 from sqlalchemy import (
     DECIMAL,
     BigInteger,
@@ -34,14 +36,19 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    event,
     text,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, backref, mapped_column, relationship, validates
+from sqlalchemy.exc import MultipleResultsFound
+from sqlalchemy.orm import DeclarativeBase, Mapped, backref, mapped_column, relationship, synonym, validates
 from sqlalchemy.sql import func
 
+from src.core.adapter_product import PublishedOffer
+from src.core.adapter_types import HeldAssociation
 from src.core.billing_policy import BILLING_PARTY_VALUES
 from src.core.credentials import hash_token, mint_token, token_prefix
 from src.core.database.json_type import JSONType
+from src.core.database.product_version_ddl import install_after_create
 from src.core.errors.details import ConfigurationDetails
 from src.core.exceptions import AdCPConfigurationError, AdCPPersistedStateError
 from src.core.http_utils import canonical_publisher_domain, is_publisher_domain
@@ -59,6 +66,7 @@ from src.core.signing.algorithms import (
     signing_purpose_check_clause,
 )
 from src.core.signing.grading import SignedRequestsGrading
+from src.core.traffic_carrier import TrafficSize
 
 if TYPE_CHECKING:
     from src.core.format_resolver import FormatContract
@@ -67,10 +75,17 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+class BookedCreativeSizes(RootModel[dict[str, tuple[TrafficSize, ...]]]):
+    """Typed JSON persistence of actual slot facts, using the existing size value."""
+
+
 class Base(DeclarativeBase):
     """Base class for all SQLAlchemy models using SQLAlchemy 2.0 declarative style."""
 
     pass
+
+
+event.listen(Base.metadata, "after_create", install_after_create)
 
 
 class Tenant(Base, JSONValidatorMixin):
@@ -236,12 +251,19 @@ class Tenant(Base, JSONValidatorMixin):
     audit_logs = relationship("AuditLog", back_populates="tenant", cascade="all, delete-orphan")
     strategies = relationship("Strategy", back_populates="tenant", cascade="all, delete-orphan", overlaps="strategies")
     currency_limits = relationship("CurrencyLimit", back_populates="tenant", cascade="all, delete-orphan")
-    adapter_config = relationship(
+    connections: Mapped[list["AdapterConfig"]] = relationship(
         "AdapterConfig",
         back_populates="tenant",
-        uselist=False,
         cascade="all, delete-orphan",
     )
+
+    @property
+    def adapter_config(self) -> "AdapterConfig | None":
+        """Legacy sole-connection access; multiple connections require an explicit ID."""
+        if len(self.connections) > 1:
+            raise MultipleResultsFound("A connection_id is required for a tenant with multiple connections")
+        return self.connections[0] if self.connections else None
+
     creative_agents = relationship(
         "CreativeAgent",
         back_populates="tenant",
@@ -369,15 +391,9 @@ class Tenant(Base, JSONValidatorMixin):
         Returns:
             bool: True if tenant is using GAM, False otherwise
         """
-        # Check legacy ad_server field
-        if self.ad_server == "google_ad_manager":
-            return True
+        from src.adapters.onboarding import is_gam_adapter
 
-        # Check adapter_config relationship
-        if self.adapter_config and self.adapter_config.adapter_type == "google_ad_manager":
-            return True
-
-        return False
+        return is_gam_adapter(self.ad_server) or any(is_gam_adapter(row.adapter_type) for row in self.connections)
 
 
 # There is no CreativeFormat model and no formats table: creative formats are fetched from
@@ -393,6 +409,8 @@ class Product(Base, JSONValidatorMixin):
         primary_key=True,
     )
     product_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    published_version_id: Mapped[int | None] = mapped_column(BigInteger)
+    published_version: Mapped["ProductVersion"] = relationship(viewonly=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     # THE TWO HALVES of a product's format declaration. core/product.json's root anyOf has
@@ -532,6 +550,9 @@ class Product(Base, JSONValidatorMixin):
     # This avoids triggering the prevent_empty_pricing_options constraint
     # Use passive_deletes=True to tell SQLAlchemy to rely on database CASCADE
     pricing_options = relationship("PricingOption", back_populates="product", passive_deletes=True)
+    connection_memberships: Mapped[list["ProductConnection"]] = relationship(
+        back_populates="product", cascade="all, delete-orphan", passive_deletes=True
+    )
     # The publishers the product sells, one selector per row (core/product.json
     # publisher_properties). A linked inventory profile's selections replace these
     # (:attr:`publisher_selection_rows`).
@@ -638,8 +659,103 @@ class Product(Base, JSONValidatorMixin):
         return self.implementation_config or {}
 
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "product_id", "published_version_id"],
+            ["product_versions.tenant_id", "product_versions.product_id", "product_versions.version_id"],
+            name="fk_product_published_version",
+        ),
         Index("idx_products_tenant", "tenant_id"),
         CheckConstraint(PLACEMENTS_ARE_EXPLICIT_SQL, name=PLACEMENTS_ARE_EXPLICIT_CHECK),
+    )
+
+
+class ProductVersion(Base):
+    """The immutable terms and connection mappings for one publication of an offer."""
+
+    __tablename__ = "product_versions"
+
+    version_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[str] = mapped_column(String(50), ForeignKey("tenants.tenant_id", ondelete="CASCADE"))
+    product_id: Mapped[str] = mapped_column(String(100))
+    terms: Mapped[PublishedOffer] = mapped_column(JSONType(model=PublishedOffer), nullable=False)
+
+    @property
+    def name(self) -> str:
+        return self.terms.product["name"]
+
+    @property
+    def delivery_type(self) -> str:
+        return self.terms.product["delivery_type"]
+
+    @property
+    def property_targeting_allowed(self) -> bool:
+        return self.terms.product["property_targeting_allowed"]
+
+    @property
+    def pricing_options(self) -> list["PricingOption"]:
+        return [PricingOption(**terms) for terms in self.terms.pricing_options]
+
+    @property
+    def placements(self) -> list[dict]:
+        return self.terms.product.get("placements") or []
+
+    @property
+    def stored_publisher_properties(self) -> list[dict]:
+        return self.terms.publisher_properties
+
+    @property
+    def format_contract(self) -> "FormatContract":
+        from types import SimpleNamespace
+
+        from src.core.format_resolver import linked_format_contract
+        from src.core.publisher_format_catalog import PublisherOption
+
+        options = {
+            (row["publisher_domain"], row["format_option_id"]): PublisherOption(
+                row["publisher_domain"],
+                row["format_option_id"],
+                row["declaration"],
+                frozenset(row["applies_to_property_ids"] or ()),
+                frozenset(row["applies_to_property_tags"] or ()),
+            )
+            for row in self.terms.publisher_formats
+        }
+        profile = self.terms.profile
+        return linked_format_contract(
+            profile=SimpleNamespace(**profile) if profile is not None else None,
+            format_options=self.terms.product.get("format_options"),
+            format_ids=self.terms.product.get("format_ids"),
+            publisher_options=options,
+        )
+
+    __table_args__ = (UniqueConstraint("tenant_id", "product_id", "version_id", name="uq_published_product_version"),)
+
+
+class ProductConnection(Base):
+    """The ad server and configuration this product is sold through."""
+
+    __tablename__ = "product_connections"
+
+    tenant_id: Mapped[str] = mapped_column(String(50), primary_key=True)
+    product_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    connection_id: Mapped[str] = mapped_column(String(50), primary_key=True)
+    config_document: Mapped[dict[str, Any]] = mapped_column(JSONType, nullable=False)
+    requires_review: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    product: Mapped[Product] = relationship(back_populates="connection_memberships")
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "product_id"],
+            ["products.tenant_id", "products.product_id"],
+            name="fk_product_connections_product",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "connection_id"],
+            ["ad_server_connections.tenant_id", "ad_server_connections.connection_id"],
+            name="fk_product_connections_connection",
+            ondelete="CASCADE",
+        ),
     )
 
 
@@ -1161,9 +1277,13 @@ class CreativeAssignment(Base):
     principal_id: Mapped[str] = mapped_column(String(100), nullable=False)
     media_buy_id: Mapped[str] = mapped_column(String(100), nullable=False)
     package_id: Mapped[str] = mapped_column(String(100), nullable=False)
-    weight: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
+    # Omission is unweighted; a default would silently replace explicit None with 100.
+    weight: Mapped[float | None] = mapped_column(Float, nullable=True)
     # adcp#208: placement-specific targeting within package
     placement_ids: Mapped[list[str] | None] = mapped_column(JSONType, nullable=True)
+    placement_refs: Mapped[list[LibraryPlacementReference] | None] = mapped_column(
+        JSONType(model=LibraryPlacementReference, is_list=True), nullable=True
+    )
     # Whether the assignment came in through a package's inline ``creatives``. The two
     # package arrays replace different sets (update_media_buy.mdx): ``creatives`` "Replace
     # assigned inline creative bodies", ``creative_assignments`` "Replace assigned library
@@ -1190,6 +1310,14 @@ class CreativeAssignment(Base):
         Index("idx_creative_assignments_creative", "creative_id"),
         Index("idx_creative_assignments_media_buy", "media_buy_id"),
         UniqueConstraint("tenant_id", "creative_id", "media_buy_id", "package_id", name="uq_creative_assignment"),
+        CheckConstraint(
+            "placement_refs IS NULL OR placement_ids IS NULL",
+            name="ck_creative_assignments_one_route",
+        ),
+        CheckConstraint(
+            "placement_refs IS NULL OR jsonb_array_length(placement_refs) >= 1",
+            name="ck_creative_assignments_refs_nonempty",
+        ),
     )
 
 
@@ -1589,6 +1717,8 @@ class MediaBuy(Base):
     # synchronous auto-approve path a successful create_media_buy response is
     # itself the confirmation. NULL until commitment.
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # An unfulfilled create may leave an operator reconciliation record with no buyer-visible buy.
+    initial_booking_failed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     # The buy-level creative upload deadline the adapter reported on create
     # (create-media-buy-response.json `creative_deadline`), kept so get_media_buys
     # reports the same value. NULL when the adapter set none.
@@ -1631,6 +1761,9 @@ class MediaBuy(Base):
     )
     strategy = relationship("Strategy", back_populates="media_buys")
     packages = relationship("MediaPackage", back_populates="media_buy", cascade="all, delete-orphan")
+    placements: Mapped[list["MediaBuyPlacement"]] = relationship(
+        cascade="all, delete-orphan", lazy="selectin", back_populates="media_buy", overlaps="connection,placements"
+    )
     account = relationship(
         "Account",
         foreign_keys=[tenant_id, account_id],
@@ -1641,6 +1774,7 @@ class MediaBuy(Base):
     # Removed tasks and context relationships - using ObjectWorkflowMapping instead
 
     __table_args__ = (
+        UniqueConstraint("tenant_id", "media_buy_id", name="uq_media_buys_tenant_id"),
         ForeignKeyConstraint(
             ["tenant_id", "principal_id"],
             ["principals.tenant_id", "principals.principal_id"],
@@ -1787,9 +1921,14 @@ class MediaPackage(Base):
     __tablename__ = "media_packages"
 
     media_buy_id: Mapped[str] = mapped_column(
-        String(100), ForeignKey("media_buys.media_buy_id"), primary_key=True, nullable=False
+        String(100), ForeignKey("media_buys.media_buy_id", ondelete="CASCADE"), primary_key=True, nullable=False
     )
     package_id: Mapped[str] = mapped_column(String(100), primary_key=True, nullable=False)
+
+    booked_version_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("product_versions.version_id", ondelete="RESTRICT"), nullable=False
+    )
+    booked_version: Mapped["ProductVersion"] = relationship()
 
     # AdCP package-level fields (extracted for querying and constraints)
     budget: Mapped[Decimal | None] = mapped_column(
@@ -1813,6 +1952,9 @@ class MediaPackage(Base):
 
     # Relationships
     media_buy = relationship("MediaBuy", back_populates="packages")
+    placements: Mapped[list["PackagePlacement"]] = relationship(
+        back_populates="package", cascade="all, delete-orphan", lazy="selectin"
+    )
 
     __table_args__ = (
         Index("idx_media_packages_media_buy", "media_buy_id"),
@@ -1897,13 +2039,85 @@ def usable_client_email(key_data: object) -> str | None:
     return None
 
 
+class MediaBuyPlacement(Base):
+    """The vendor order owned by one connection, independently of the seller buy ID."""
+
+    __tablename__ = "media_buy_placements"
+
+    media_buy_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    connection_id: Mapped[str] = mapped_column(String(50), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(50), nullable=False)
+    advertiser_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    order_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    line_item_creative_sizes: Mapped[BookedCreativeSizes | None] = mapped_column(
+        JSONType(model=BookedCreativeSizes), nullable=True
+    )
+    media_buy: Mapped[MediaBuy] = relationship(back_populates="placements", overlaps="connection,placements")
+    connection: Mapped["AdapterConfig"] = relationship(back_populates="placements")
+    packages: Mapped[list["PackagePlacement"]] = relationship(
+        back_populates="placement", cascade="all, delete-orphan", lazy="selectin", overlaps="package,placements"
+    )
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "media_buy_id"], ["media_buys.tenant_id", "media_buys.media_buy_id"], ondelete="CASCADE"
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "connection_id"],
+            ["ad_server_connections.tenant_id", "ad_server_connections.connection_id"],
+            # Tenant cascades can remove both parents in either order; every
+            # placement retained at commit must still have its owning connection.
+            ondelete="NO ACTION",
+            deferrable=True,
+            initially="DEFERRED",
+        ),
+        Index("idx_media_buy_placements_tenant", "tenant_id"),
+    )
+
+
+class PackagePlacement(Base):
+    """A seller package's connection membership and its vendor line items, if any."""
+
+    __tablename__ = "package_placements"
+
+    media_buy_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    package_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    connection_id: Mapped[str] = mapped_column(String(50), primary_key=True)
+    line_item_ids: Mapped[list[str]] = mapped_column(JSONType, nullable=False)
+    held_associations: Mapped[list[HeldAssociation]] = mapped_column(
+        JSONType(model=HeldAssociation, is_list=True), nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    placement: Mapped[MediaBuyPlacement] = relationship(back_populates="packages", overlaps="package,placements")
+    package: Mapped[MediaPackage] = relationship(back_populates="placements", overlaps="placement,packages")
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["media_buy_id", "connection_id"],
+            ["media_buy_placements.media_buy_id", "media_buy_placements.connection_id"],
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["media_buy_id", "package_id"],
+            ["media_packages.media_buy_id", "media_packages.package_id"],
+            ondelete="CASCADE",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(line_item_ids) = 'array'",
+            name="ck_placement_line_items_array",
+        ),
+    )
+
+
 class AdapterConfig(Base):
-    __tablename__ = "adapter_config"
+    __tablename__ = "ad_server_connections"
+
+    connection_id: Mapped[str] = mapped_column(String(50), primary_key=True, default=lambda: uuid4().hex)
 
     tenant_id: Mapped[str] = mapped_column(
         String(50),
         ForeignKey("tenants.tenant_id", ondelete="CASCADE"),
-        primary_key=True,
+        nullable=False,
+        index=True,
     )
     adapter_type: Mapped[str] = mapped_column(String(50), nullable=False)
 
@@ -1945,7 +2159,10 @@ class AdapterConfig(Base):
         nullable=True,
         comment="Timezone of the GAM network (e.g., 'America/New_York'). Auto-populated on connection test.",
     )
-    gam_manual_approval_required: Mapped[bool] = mapped_column(Boolean, default=False)
+    requires_booking_review: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    gam_manual_approval_required = synonym("requires_booking_review")
     gam_order_name_template: Mapped[str | None] = mapped_column(String(500), nullable=True)
     gam_line_item_name_template: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
@@ -1978,10 +2195,10 @@ class AdapterConfig(Base):
     # Kevel
     kevel_network_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
     kevel_api_key: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    kevel_manual_approval_required: Mapped[bool] = mapped_column(Boolean, default=False)
+    kevel_manual_approval_required = synonym("requires_booking_review")
 
     # Mock
-    mock_manual_approval_required: Mapped[bool] = mapped_column(Boolean, default=False)
+    mock_manual_approval_required = synonym("requires_booking_review")
 
     # Triton
     triton_station_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
@@ -2001,9 +2218,13 @@ class AdapterConfig(Base):
     )
 
     # Relationships
-    tenant = relationship("Tenant", back_populates="adapter_config")
+    tenant = relationship("Tenant", back_populates="connections")
+    placements: Mapped[list["MediaBuyPlacement"]] = relationship(back_populates="connection", passive_deletes="all")
 
-    __table_args__ = (Index("idx_adapter_config_type", "adapter_type"),)
+    __table_args__ = (
+        Index("idx_adapter_config_type", "adapter_type"),
+        UniqueConstraint("tenant_id", "connection_id", name="uq_connections_tenant_id"),
+    )
 
     @property
     def gam_service_account_json(self) -> str | None:

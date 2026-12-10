@@ -15,7 +15,7 @@ from src.core.database.repositories.principal import PrincipalRepository
 from src.core.errors.details import RejectionReasonDetails
 from src.core.exceptions import AdCPMediaBuyRejectedError
 from src.core.operator_errors import best_effort
-from src.core.schemas import CreateMediaBuyError, CreateMediaBuySuccess, Error, Package
+from src.core.schemas import CreateMediaBuyError, CreateMediaBuySuccess, Error
 from src.core.tools.media_buy_create import ApprovalOutcome
 from src.core.webhooks.delivery import WebhookTaskContext
 from src.services.protocol_webhook_service import get_protocol_webhook_service
@@ -223,40 +223,47 @@ def media_buy_detail(tenant_id, media_buy_id):
             with best_effort(f"Could not fetch delivery metrics for media buy {media_buy_id}"):
                 from datetime import UTC, datetime, timedelta
 
-                from src.core.helpers.adapter_helpers import get_adapter
+                from src.core.database.repositories.connection import ConnectionRepository
+                from src.core.database.repositories.placement import PlacementRepository
+                from src.core.helpers.placement_helpers import load_placed_connections
+                from src.core.placement_reporting import delivery_totals, package_delivery
                 from src.core.schemas import ReportingPeriod
+                from src.core.tools.media_buy_delivery import read_delivery_reports
 
                 if owner:
-                    # The operator view acts as the buy's owner, resolved above.
-                    adapter = get_adapter(owner)
-
-                    # Calculate date range (last 7 days or campaign duration) - always use UTC
-                    end_date = datetime.now(UTC)
-                    seven_days_ago = datetime.now(UTC) - timedelta(days=7)
-
-                    # Convert media_buy.start_date (date) to datetime with UTC timezone
-                    mb_start = media_buy.start_date
-                    if mb_start:
-                        # Convert date to datetime (start of day) with UTC timezone
-                        mb_start = datetime.combine(mb_start, datetime.min.time()).replace(tzinfo=UTC)
-
-                    start_date = max(mb_start if mb_start else seven_days_ago, seven_days_ago)
-
-                    reporting_period = ReportingPeriod(start=start_date, end=end_date)
-
-                    # Fetch delivery metrics from adapter
-                    delivery_response = adapter.get_media_buy_delivery(
-                        media_buy_id=media_buy_id, date_range=reporting_period, today=datetime.now(UTC)
+                    end = datetime.now(UTC)
+                    start = end - timedelta(days=7)
+                    if media_buy.start_date:
+                        start = max(start, datetime.combine(media_buy.start_date, datetime.min.time(), tzinfo=UTC))
+                    connections = load_placed_connections(
+                        PlacementRepository(db_session, tenant_id),
+                        ConnectionRepository(db_session, tenant_id),
+                        [media_buy_id],
                     )
-
-                    delivery_metrics = {
-                        "impressions": delivery_response.totals.impressions,
-                        "spend": delivery_response.totals.spend,
-                        "clicks": delivery_response.totals.clicks,
-                        "ctr": delivery_response.totals.ctr,
-                        "currency": delivery_response.currency,
-                        "by_package": delivery_response.by_package,
-                    }
+                    reports = read_delivery_reports(
+                        owner,
+                        connections,
+                        ReportingPeriod(start=start, end=end),
+                        repo.simulation_reports([media_buy_id]),
+                    )
+                    if reports and len({report.currency for _, report in reports}) == 1:
+                        totals = delivery_totals([report.totals for _, report in reports])
+                        delivery_metrics = {
+                            "impressions": totals.impressions,
+                            "spend": totals.spend,
+                            "clicks": totals.clicks,
+                            "ctr": totals.ctr,
+                            "currency": reports[0][1].currency,
+                            "by_package": [
+                                {
+                                    "package_id": key,
+                                    "impressions": row.metrics.impressions,
+                                    "spend": row.metrics.spend,
+                                    "clicks": row.metrics.clicks,
+                                }
+                                for key, row in package_delivery(reports).items()
+                            ],
+                        }
 
         return render_template(
             "media_buy_detail.html",
@@ -329,6 +336,7 @@ def approve_media_buy(tenant_id, media_buy_id, **kwargs):
     action = request.form.get("action")  # "approve" or "reject"
     reason = request.form.get("reason", "")
 
+    update_step_id = None
     with get_db_session() as db_session:
         # Find the pending approval workflow step for this media buy (tenant-scoped via Context join)
         stmt = (
@@ -377,9 +385,12 @@ def approve_media_buy(tenant_id, media_buy_id, **kwargs):
                 "push_notification_url": push_config.get("url"),
             }
 
-        if action == "approve":
-            step.status = "approved"
-            step.updated_at = datetime.now(UTC)
+        if action == "approve" and step.tool_name == "update_media_buy":
+            update_step_id = step.step_id
+        elif action == "approve":
+            if step.tool_name != "create_media_buy":
+                step.status = "approved"
+                step.updated_at = datetime.now(UTC)
 
             # Atomic tenant-scoped append (salesagent-pgqs): the old
             # whole-list write-back erased concurrent comments.
@@ -404,42 +415,6 @@ def approve_media_buy(tenant_id, media_buy_id, **kwargs):
                     )
 
                 logger.info(f"[APPROVAL] Adapter creation succeeded for {media_buy_id}")
-
-                # Send webhook notification to buyer
-                webhook_config = None
-                if media_buy_data and media_buy_data["push_notification_url"]:
-                    stmt_webhook = (
-                        select(PushNotificationConfig)
-                        .filter_by(
-                            tenant_id=tenant_id,
-                            principal_id=media_buy_data["principal_id"],
-                            url=media_buy_data["push_notification_url"],
-                            is_active=True,
-                        )
-                        .order_by(PushNotificationConfig.created_at.desc())
-                    )
-                    webhook_config = db_session.scalars(stmt_webhook).first()
-
-                if webhook_config and media_buy_data:
-                    approve_repo = MediaBuyRepository(db_session, tenant_id)
-                    all_packages = approve_repo.get_packages(media_buy_id)
-
-                    # Both columns come off the ApprovalResult, not a re-read. The
-                    # writer reports what it wrote; a route that re-reads the row after
-                    # the call is the shape that made a detached read possible here.
-                    create_media_buy_approved_result = CreateMediaBuySuccess.sync_success(
-                        media_buy_id=media_buy_id,
-                        message=f"Media buy {media_buy_id} created successfully.",
-                        packages=[Package(package_id=x.package_id) for x in all_packages],
-                        confirmed_at=approval.confirmed_at,
-                        revision=approval.revision,
-                    )
-                    _notify_buyer(
-                        webhook_config,
-                        _media_buy_webhook_task(step_data, tenant_id, media_buy_id, media_buy_data),
-                        AdcpTaskStatus.completed,
-                        create_media_buy_approved_result,
-                    )
 
                 flash("Media buy approved and order created successfully", "success")
             else:
@@ -521,7 +496,11 @@ def approve_media_buy(tenant_id, media_buy_id, **kwargs):
 
             flash("Media buy rejected", "info")
 
-        return redirect(url_for("operations.media_buy_detail", tenant_id=tenant_id, media_buy_id=media_buy_id))
+    if update_step_id is not None:
+        from src.admin.utils.helpers import approve_media_buy_update
+
+        approve_media_buy_update(tenant_id, update_step_id)
+    return redirect(url_for("operations.media_buy_detail", tenant_id=tenant_id, media_buy_id=media_buy_id))
 
 
 @operations_bp.route("/media-buy/<media_buy_id>/trigger-delivery-webhook", methods=["POST"])

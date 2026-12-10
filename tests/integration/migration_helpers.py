@@ -13,9 +13,11 @@ fixtures from conftest without explicit imports, avoiding F811 lint errors).
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import inspect, text
@@ -39,7 +41,9 @@ def parse_postgres_url() -> tuple[str, str, str, int] | None:
     return user, password, host, int(port_str)
 
 
-def _run_alembic_command(db_url: str, command_fn, target_revision: str) -> None:
+def _run_alembic_command(
+    db_url: str, command_fn, target_revision: str, *, x_arguments: list[str] | None = None
+) -> None:
     """Run an Alembic command against *db_url*, whatever the caller's context.
 
     THE ENV VAR ALONE IS NOT THE OVERRIDE. ``alembic/env.py`` resolves its URL at import
@@ -68,6 +72,8 @@ def _run_alembic_command(db_url: str, command_fn, target_revision: str) -> None:
     config_module._settings = None
     try:
         alembic_cfg = Config("alembic.ini")
+        if x_arguments is not None:
+            alembic_cfg.cmd_opts = argparse.Namespace(x=x_arguments)
         command_fn(alembic_cfg, target_revision)
     finally:
         config_module._settings = old_settings
@@ -77,11 +83,11 @@ def _run_alembic_command(db_url: str, command_fn, target_revision: str) -> None:
             del os.environ["DATABASE_URL"]
 
 
-def run_alembic_upgrade(db_url: str, target_revision: str) -> None:
+def run_alembic_upgrade(db_url: str, target_revision: str, *, x_arguments: list[str] | None = None) -> None:
     """Run Alembic upgrade to a specific revision."""
     from alembic import command
 
-    _run_alembic_command(db_url, command.upgrade, target_revision)
+    _run_alembic_command(db_url, command.upgrade, target_revision, x_arguments=x_arguments)
 
 
 def run_alembic_downgrade(db_url: str, target_revision: str) -> None:
@@ -89,6 +95,43 @@ def run_alembic_downgrade(db_url: str, target_revision: str) -> None:
     from alembic import command
 
     _run_alembic_command(db_url, command.downgrade, target_revision)
+
+
+def booked_product_evidence(package) -> dict[str, Any]:
+    """The real immutable publication a persisted fixture package originally selected."""
+    return {
+        "tenant_id": package.media_buy.tenant_id,
+        "media_buy_id": package.media_buy_id,
+        "package_id": package.package_id,
+        "source": f"stored booked product version {package.booked_version_id}",
+        "terms": package.booked_version.terms.model_dump(mode="json"),
+    }
+
+
+def upgrade_with_booked_evidence(db_url: str, revision: str, path: Path, evidence: list[dict[str, Any]]) -> None:
+    """Pass retained purchase evidence through Alembic's real ``-x`` option."""
+    path.write_text(json.dumps(evidence))
+    run_alembic_upgrade(db_url, revision, x_arguments=[f"booked_product_evidence={path}"])
+
+
+def purchase_migration_rows(engine):
+    """All rows and PostgreSQL write stamps affected by historical purchase reconciliation."""
+    with engine.connect() as conn:
+        return {
+            table: conn.execute(
+                text(f"SELECT to_jsonb(held), xmin::text FROM {table} held ORDER BY to_jsonb(held)::text")
+            ).all()
+            for table in (
+                "products",
+                "product_versions",
+                "product_connections",
+                "media_buy_placements",
+                "ad_server_connections",
+                "media_packages",
+                "package_placements",
+                "alembic_version",
+            )
+        }
 
 
 def reset_migration_db(migration_db: tuple[Engine, str], revision: str) -> tuple[Engine, str]:

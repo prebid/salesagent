@@ -63,6 +63,7 @@ grading rather than announcing that its subject moved.
 from __future__ import annotations
 
 import importlib
+import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -109,19 +110,23 @@ def test_real_run_records_strictness_for_ledgered_xfails() -> None:
     assert all(observation["strict"] is True for observation in observations)
 
 
-def test_real_run_records_the_high_value_alert_call_phase_skip() -> None:
-    """The Slack-spy Then skips on e2e_rest after create_media_buy ran."""
+def test_real_run_records_the_high_value_alert_on_e2e_rest() -> None:
+    """The live seller alert reaches its receiver and completes all three pytest phases."""
+    directory = sessions_dir()
     observations = [
-        observation
-        for _, session in read_artifacts(sessions_dir())
+        (session["run"]["suite"], observation)
+        for _, session in read_artifacts(directory)
         for record in session["scenarios"]
         if record["scenario_id"] == "T-UC-002-nfr-highvalue"
         for observation in record["observations"]
         if observation["transport"] == "e2e_rest"
     ]
     assert observations, "the real run recorded no e2e_rest high-value alert scenario"
-    assert all(observation["outcome"] == "skipped" for observation in observations)
-    assert all(observation["steps_executed"] is True for observation in observations)
+    for suite, observation in observations:
+        assert observation["outcome"] == "passed" and observation["steps_executed"] is True
+        report = json.loads((directory.parent / f"{suite}.json").read_bytes())
+        [test] = [item for item in report["tests"] if item["nodeid"] == observation["nodeid"]]
+        assert all(test[phase]["outcome"] == "passed" for phase in ("setup", "call", "teardown"))
 
 
 def _slice_scenarios(feature: str, selector: str) -> list[storyboard_spec.TaggedScenario]:

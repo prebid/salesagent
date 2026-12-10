@@ -27,11 +27,11 @@ from __future__ import annotations
 
 import logging
 import warnings
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from contextlib import AbstractContextManager
 from datetime import UTC, datetime
 from types import TracebackType
-from typing import Any, ClassVar, Self
+from typing import Any, ClassVar, Concatenate, Self
 
 from sqlalchemy.orm import Session
 
@@ -39,12 +39,14 @@ from src.core.database.database_session import get_db_session, get_separate_sess
 from src.core.database.repositories.account import AccountRepository
 from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.audit_log import AuditLogRepository
+from src.core.database.repositories.connection import ConnectionRepository
 from src.core.database.repositories.creative import CreativeAssignmentRepository, CreativeRepository
 from src.core.database.repositories.currency_limit import CurrencyLimitRepository
 from src.core.database.repositories.effects import begin_effects, drain_after_commit, end_effects
 from src.core.database.repositories.gam_inventory import GAMInventoryRepository
 from src.core.database.repositories.idempotency_attempt import IdempotencyAttemptRepository
 from src.core.database.repositories.media_buy import MediaBuyRepository
+from src.core.database.repositories.placement import PlacementRepository
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.product import OfferedProduct, ProductRepository, offered_products
 from src.core.database.repositories.publisher import PublisherRepository
@@ -57,6 +59,29 @@ from src.core.database.repositories.tenant_provisioning import TenantProvisionin
 from src.core.database.repositories.workflow import WorkflowRepository
 
 logger = logging.getLogger(__name__)
+
+
+def read_configured_adapter_keys(tenant_id: str) -> list[str]:
+    """Read the tenant's format providers without ending an enclosing booking transaction."""
+    with get_separate_session() as session:
+        return sorted(set(ConnectionRepository(session, tenant_id).configured_adapters().values()))
+
+
+def standalone_workflow_operation[**P, T](
+    operation: Callable[Concatenate[Session, P], T], /, *args: P.args, **kwargs: P.kwargs
+) -> T:
+    """Run one legacy workflow operation in a transaction it alone owns.
+
+    ContextManager is process-wide and may be called inside a business unit or
+    from another thread. This session never joins the thread's scoped registry.
+    Flush before detaching so returned rows retain their values when commit
+    expires attached instances; notifications can then run after this scope.
+    """
+    with get_separate_session() as session, session.begin():
+        result = operation(session, *args, **kwargs)
+        session.flush()
+        session.expunge_all()
+    return result
 
 
 class BaseUoW:
@@ -119,7 +144,7 @@ class BaseUoW:
         self._session = value
 
     def _open_session(self) -> AbstractContextManager[Session]:
-        """The session this unit runs on: the thread's scoped session (:func:`get_db_session`)."""
+        """The session this unit runs on: the caller's scoped session (:func:`get_db_session`)."""
         return get_db_session()
 
     def __enter__(self) -> Self:
@@ -176,7 +201,7 @@ class BaseUoW:
         this unit's writes and commit or roll back with them, and an effect queued through
         one of its repositories is released by this unit's commit. Opening *unit* instead
         commits on its own exit, so its writes outlive a rollback of this unit; and
-        ``get_db_session`` hands out the thread's scoped session, so when that is this
+        ``get_db_session`` hands out the caller's scoped session, so when that is this
         unit's session the inner commit releases what this unit had flushed as well.
         Valid only while this unit is open.
         """
@@ -265,6 +290,8 @@ class MediaBuyUoW(_OffersProducts, BaseUoW):
     # The tenant's adapter_config row, read on this unit's session so building the adapter
     # inside the unit opens no session of its own (``build_adapter``, #2647).
     adapter_configs: AdapterConfigRepository | None
+    connections: ConnectionRepository | None
+    placements: PlacementRepository | None
 
     def _init_repos(self) -> None:
         assert self._session is not None
@@ -276,6 +303,8 @@ class MediaBuyUoW(_OffersProducts, BaseUoW):
         self.currency_limits = CurrencyLimitRepository(self._session, self._tenant_id)
         self.idempotency_attempts = IdempotencyAttemptRepository(self._session, self._tenant_id)
         self.adapter_configs = AdapterConfigRepository(self._session, self._tenant_id)
+        self.connections = ConnectionRepository(self._session, self._tenant_id)
+        self.placements = PlacementRepository(self._session, self._tenant_id)
 
     def _clear_repos(self) -> None:
         self.media_buys = None
@@ -286,6 +315,8 @@ class MediaBuyUoW(_OffersProducts, BaseUoW):
         self.currency_limits = None
         self.idempotency_attempts = None
         self.adapter_configs = None
+        self.connections = None
+        self.placements = None
 
 
 class ProductUoW(_OffersProducts, BaseUoW):
@@ -575,7 +606,7 @@ class SyncJobUoW(BaseUoW):
     """Unit of Work for one step of a tenant's sync job: start it, mark it running, complete it, or fail it.
 
     A sync is a sequence of these units, never one unit around its work: every unit shares
-    the thread's scoped session, so a unit opened inside another closes the outer one's
+    the caller's scoped session, so a unit opened inside another closes the outer one's
     session (``src.services.sync_jobs.recording_job_failure``). The adapter config is here for
     the adapter type a new job records.
 

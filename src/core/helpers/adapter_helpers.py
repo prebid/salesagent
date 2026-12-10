@@ -3,32 +3,22 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from src.adapters import AdServerAdapter
+    from src.core.adapter_types import AdServerConnection, ConnectionConfig, ProductConfig
     from src.core.database.models import AdapterConfig as DBAdapterConfig
     from src.core.database.models import Tenant as DBTenant
     from src.core.resolved_identity import ResolvedIdentity
-    from src.core.schemas import Format, Principal
+    from src.core.schemas import AdapterGetMediaBuyDeliveryResponse, Format
     from src.core.tenant_context import TenantContext
     from src.core.utils.mcp_client import SignMcpAttempt
 
-    #: Same shape as ResolvedIdentity.tenant (src/core/resolved_identity.py): the tenant
-    #: context the resolver loaded. Never a dict.
-    IdentityTenant = TenantContext
-    #: IdentityTenant plus the raw ORM row some call sites pass directly (e.g.
-    #: media_buy_create.py's session.scalars(...).first()) instead of routing
-    #: through identity.tenant.
-    TenantLike = DBTenant | IdentityTenant
+    type TenantLike = DBTenant | TenantContext
 
-
-from src.adapters.google_ad_manager import GoogleAdManager
-from src.adapters.kevel import Kevel
-from src.adapters.mock_ad_server import MockAdServer as MockAdServerAdapter
-from src.adapters.triton_digital import TritonDigital
-from src.core.exceptions import AdCPConfigurationError
 
 logger = logging.getLogger(__name__)
 
@@ -207,7 +197,7 @@ class AdapterContext:
     column while acting as another's adapter.
     """
 
-    tenant: DBTenant | IdentityTenant
+    tenant: TenantLike
     adapter_type: str
     tenant_id: str
 
@@ -264,276 +254,32 @@ def get_adapter_class_for_tenant(tenant: TenantLike) -> type[AdServerAdapter]:
 
 
 def adapter_served_creative_formats(tenant_id: str) -> list[Format]:
-    """The creative formats this tenant's ad-server adapter serves itself.
-
-    THE ONE READ of an adapter's own catalogue, and the second half of what the seller
-    serves: ``CreativeAgentRegistry`` answers for the agents it DIALS, this answers for
-    the adapter that serves formats in process. Both consumers of a catalogue add both
-    halves -- ``_list_creative_formats_impl`` (the definitions of the formats a product
-    declares) and ``sync_creatives`` (resolution) -- so a format the compatibility list
-    names is a format a creative may name.
-    Building them in the discovery tool alone is what left the sync path refusing every
-    adapter-format creative (salesagent-zthsk).
-
-    ``AdServerAdapter.creative_formats`` is a classmethod precisely so this needs no
-    Principal and no configured connection: a format catalogue is a property of the
-    adapter and the seller, and the discovery paths resolve the adapter CLASS for a
-    tenant.
-
-    NOT PUT ON THE REGISTRY, though that would be one insertion point instead of two.
-    Measured: ``CreativeFormatsEnv`` replaces ``list_all_formats_with_errors`` with an
-    ``AsyncMock`` (``tests/harness/creative_formats.py``), so a production step added
-    inside that method does not run for ~20 integration modules and several BDD step
-    modules -- the three ``test_creative_formats_validation_a.py`` Broadstreet rows go red
-    while grading nothing. Putting it on the registry would ALSO have widened
-    ``search_formats`` and the admin product form, which this change does not measure.
-
-    ``AdapterConfig.adapter_type`` alone, NOT ``resolve_tenant_adapter_type``. The
-    ``tenant.ad_server`` fallback that function adds needs the tenant ROW, which the
-    registry does not carry (it is keyed by tenant_id), and consulting it would change
-    which formats an existing tenant is served -- a behaviour this change does not
-    measure. No row means no adapter declared, which for this question means no
-    adapter-served formats. An ``adapter_type`` outside ``ADAPTER_REGISTRY`` is an
-    operator misconfiguration and ``get_adapter_class`` refuses it here as everywhere.
-    """
+    """Collect each configured adapter class’s tenant-local catalogue once for discovery and sync."""
     from src.adapters import get_adapter_class
-    from src.core.database.repositories.adapter_config import read_adapter_config
+    from src.core.database.repositories.uow import read_configured_adapter_keys
 
-    config_row = read_adapter_config(tenant_id)
-    adapter_type = config_row.adapter_type if config_row else None
-    if not adapter_type:
-        return []
-    return get_adapter_class(adapter_type).creative_formats(tenant_id)
+    adapter_classes = dict.fromkeys(get_adapter_class(key) for key in read_configured_adapter_keys(tenant_id))
+    return [fmt for adapter_class in adapter_classes for fmt in adapter_class.creative_formats(tenant_id)]
 
 
-def _simulating_adapter_config(config_row: DBAdapterConfig) -> dict[str, object]:
-    """The configuration the SIMULATING adapter runs under.
+def decode_connection_config(
+    adapter_key: str, config_document: Mapping[str, object] | None, legacy_values: Mapping[str, object]
+) -> tuple[str, ConnectionConfig]:
+    """Reexport the registry decoder used by caller-owned connection repositories."""
+    from src.adapters import decode_connection_config as decode
 
-    Two callers want this, so it has one spelling: the ``mock`` branch of
-    :func:`get_adapter`, where the tenant configured the simulating adapter
-    deliberately, and the sandbox short-circuit, where the account's flag
-    chose it. A second copy would be the duplication the DRY invariant
-    forbids, and the two copies would be free to disagree about the approval
-    default — which is the one decision in here.
-
-    THE ROW IS REQUIRED, and the two defaults that used to stand here are both gone.
-
-    ``mock_manual_approval_required`` IS NEVER UNSET ON A ROW: the column is ``NOT NULL`` with
-    ``server_default false`` (migration ``e38f2f6f395a`` adds it nullable, backfills ``false``,
-    then alters it) and ``models.py`` types it ``Mapped[bool]``. An ``is not None`` test on the
-    column stood here and was DEAD — worse than redundant, because it ADVERTISED a NULL state
-    the schema forbids, and two readers then reasoned at length about what that NULL would
-    mean. There is no such state to have a meaning (salesagent-6d07f).
-
-    AND A MISSING ROW IS NO LONGER GIVEN A DEFAULT EITHER. It used to answer ``True``, which
-    fabricated an approval posture for a tenant that no production path can produce: signup
-    (``admin/blueprints/public.py``), the tenant management API, ``scripts/setup/setup_tenant.py``
-    and ``scripts/setup/init_database.py`` all write the row, and the only
-    ``delete(AdapterConfig)`` drops the tenant in the same transaction. The one thing that
-    reached the default was a TEST fixture seeding a tenant without one, and it reached it
-    asymmetrically — a sandbox account was parked for approval where a non-sandbox account on
-    the same tenant completed, which surfaced as two ``e2e_rest``-only failures
-    (salesagent-8mynh). Inventing a value for impossible state is the defensive-default the
-    repo's no-quiet-failures rule refuses, so the parameter is now non-optional and an absent
-    row is a type error at the call site rather than a silent posture.
-
-    MEASURED BEFORE REMOVING IT, not assumed: with the fixture fixed, this branch raised on
-    zero of 11,979 collected integration and BDD items — the probe's message appears nowhere
-    in the run's JSON report, so nothing reached it and no raise was swallowed into an error
-    response.
-    """
-    return {
-        "enabled": True,
-        "manual_approval_required": config_row.mock_manual_approval_required,
-        # The fault injection the simulating adapter raises (docs/adapters/mock/README.md),
-        # carried from the row the caller read so the adapter never reads it again: a read
-        # of its own inside the caller's open unit of work would close that unit's session.
-        "test_behavior": (config_row.config_json or {}).get("test_behavior", {}),
-    }
+    return decode(adapter_key, config_document, legacy_values)
 
 
-def get_adapter(identity: ResolvedIdentity) -> MockAdServerAdapter | GoogleAdManager | Kevel | TritonDigital:
-    """The ad-server adapter that acts for *identity*.
+def get_adapter(
+    identity: ResolvedIdentity,
+    connection: AdServerConnection,
+    *,
+    simulation_reports: Mapping[str, AdapterGetMediaBuyDeliveryResponse] | None = None,
+) -> AdServerAdapter[ProductConfig]:
+    """Build the connection with detached seller facts. No database callback escapes the caller."""
+    from src.adapters import get_adapter as construct_adapter
 
-    The tenant decides which ad server answers and with what configuration; the
-    principal is the buyer inside it. Both come off the one identity, resolved from a
-    request or from stored ids, so they cannot be handed over as a mismatched pair.
-
-    THE ACCOUNT DECIDES TOO, and it decides FIRST. A request naming a SANDBOX
-    account is answered by the simulating adapter whatever ad server the tenant
-    configured, and the short-circuit sits above every live branch so a sandbox
-    account cannot reach a live ad server by construction rather than by a check
-    each adapter remembers to make. Pinned AdCP.1
-    ``docs/media-buy/advanced-topics/sandbox.mdx``:
-
-    * :11 "Sandbox is account-level, not per-request. Once a request references a
-      sandbox account, the entire request is treated as sandbox."
-    * :227 "agents MUST NOT persist production state or cause real-world side
-      effects"; :229 "MUST NOT make real ad platform API calls (no real orders,
-      line items, etc.)".
-    * :232 "MUST return realistic response shapes with simulated data" — which is
-      why this ROUTES rather than refuses: :3 and
-      ``L3/comply-test-controller.mdx``:10 both say the real production endpoint
-      accepts sandbox traffic and honours the flag, with no separate test-mode
-      endpoint.
-
-    ``accounts.sandbox`` is the ONLY input, per :221 "Sellers MUST NOT alter
-    behavior based on these headers. Sandbox mode is determined solely by the
-    account reference" — and per critical pattern #11, which forbids a production
-    path branching on ``adcp_testing``. The column is nullable with a FALSE
-    default and ``COALESCE(sandbox, false)`` is its natural-key spelling
-    (models.py), so NULL and False are one answer and the test is truthiness.
-
-    An identity carrying NO account is unchanged: the tenant's configured adapter
-    answers. That is the only honest reading — a sandbox account is a thing the
-    request named, and a request that named none made no such claim.
-
-    Reads the tenant's ``adapter_config`` row in a session of its own. A caller holding a
-    unit of work open reads the row through it and calls :func:`build_adapter` instead:
-    the first ``get_db_session()`` opened inside an open unit closes that unit's session
-    (#1644, #2647).
-    """
-    from src.core.database.repositories.adapter_config import read_adapter_config
-
-    tenant_id, _fallback = _resolve_tenant_id_and_fallback_adapter(identity.tenant)
-    return build_adapter(identity, read_adapter_config(tenant_id))
-
-
-def build_adapter(
-    identity: ResolvedIdentity, config_row: DBAdapterConfig | None
-) -> MockAdServerAdapter | GoogleAdManager | Kevel | TritonDigital:
-    """The ad-server adapter that acts for *identity*, built from the *config_row* the caller read.
-
-    :func:`get_adapter` states the selection rules. This opens no database session:
-    every input is the identity or the row.
-    """
-    from src.core.database.repositories.adapter_config import AdapterConfigRepository
-
-    principal = identity.principal
-    tenant = identity.tenant
-    ctx = adapter_context_of(tenant, config_row)
-    tenant_id = ctx.tenant_id
-    selected_adapter = ctx.adapter_type
-
-    targeting_config: dict[str, object] | None = None
-    naming_templates: tuple[str | None, str | None] | None = None
-
-    # A SANDBOX account never reaches a live ad server. Returned HERE, before the
-    # live config assembly below reads a credential and before any live client is
-    # constructed, so the live branches are unreachable for it rather than guarded.
-    if identity.in_sandbox:
-        logger.info(
-            "[ADAPTER_SELECT] the request names a sandbox account: answering with the "
-            "simulating adapter instead of the tenant's configured %r",
-            selected_adapter,
-        )
-        # LOUDLY, rather than inventing a posture. Every production path that creates a
-        # tenant writes its ``adapter_config`` row, so reaching this with none is a
-        # misconfigured tenant and not a case to accommodate — the ``True`` default that
-        # stood here fabricated an approval posture for impossible state and diverged from
-        # the non-sandbox branch's answer for the same absent row (salesagent-6d07f).
-        if config_row is None:
-            raise AdCPConfigurationError(internal_detail=ValueError(f"tenant {tenant_id} has no adapter_config row"))
-        return _mock_adapter(_simulating_adapter_config(config_row), principal, tenant)
-
-    adapter_config: dict[str, object] = {"enabled": True}
-    if config_row:
-        adapter_type = config_row.adapter_type
-        logger.info(f"[ADAPTER_SELECT] adapter_type from AdapterConfig: {adapter_type}")
-        if adapter_type == "mock":
-            adapter_config = _simulating_adapter_config(config_row)
-        elif adapter_type == "google_ad_manager":
-            adapter_config = AdapterConfigRepository.get_gam_config(config_row)
-            targeting_config = AdapterConfigRepository.get_gam_targeting_config(config_row)
-            naming_templates = AdapterConfigRepository.get_gam_naming_templates(config_row)
-
-            # Get advertiser_id from principal's platform_mappings (per-principal, not tenant-level)
-            # Support both old format (nested under "google_ad_manager") and new format (root "gam_advertiser_id")
-            advertiser_id: str | None = None
-            if principal.platform_mappings:
-                # Try nested format first
-                gam_mappings = principal.platform_mappings.get("google_ad_manager", {})
-                advertiser_id = gam_mappings.get("advertiser_id")
-                logger.info(
-                    f"[ADAPTER_CONFIG] principal_id={principal.principal_id}, platform_mappings={principal.platform_mappings}, gam_mappings={gam_mappings}, advertiser_id={advertiser_id}"
-                )
-
-                # Fall back to root-level format if nested not found
-                if not advertiser_id:
-                    advertiser_id = principal.platform_mappings.get("gam_advertiser_id")
-                    logger.info(f"[ADAPTER_CONFIG] Fell back to root-level gam_advertiser_id: {advertiser_id}")
-
-                adapter_config["company_id"] = advertiser_id
-                logger.info(f"[ADAPTER_CONFIG] Set adapter_config['company_id']={advertiser_id}")
-            else:
-                adapter_config["company_id"] = None
-                logger.info("[ADAPTER_CONFIG] principal.platform_mappings is None/empty, set company_id=None")
-        elif adapter_type == "kevel":
-            adapter_config["network_id"] = config_row.kevel_network_id or ""
-            adapter_config["api_key"] = config_row.kevel_api_key or ""
-            # Default to True (require approval) for safety
-            adapter_config["manual_approval_required"] = (
-                config_row.kevel_manual_approval_required
-                if config_row.kevel_manual_approval_required is not None
-                else True
-            )
-        elif adapter_type == "triton":
-            adapter_config["station_id"] = config_row.triton_station_id or ""
-            adapter_config["api_key"] = config_row.triton_api_key or ""
-
-    if not selected_adapter:
-        # Default to mock if no adapter specified
-        selected_adapter = "mock"
-        if not adapter_config:
-            adapter_config = {"enabled": True}
-
-    logger.info(f"[ADAPTER_SELECT] FINAL selected_adapter: {selected_adapter}")
-    if selected_adapter == "mock":
-        logger.info("[ADAPTER_SELECT] Instantiating MockAdServerAdapter")
-        return _mock_adapter(adapter_config, principal, tenant)
-    elif selected_adapter == "google_ad_manager":
-        # network_code is required for GoogleAdManager
-        network_code = adapter_config.get("network_code")
-        if not network_code or not isinstance(network_code, str):
-            raise ValueError("network_code is required for GoogleAdManager adapter")
-
-        company_id = adapter_config.get("company_id")
-        advertiser_id = company_id if isinstance(company_id, str) else None
-        trafficker_id_val = adapter_config.get("trafficker_id")
-        trafficker_id = trafficker_id_val if isinstance(trafficker_id_val, str) else None
-
-        logger.info("[ADAPTER_SELECT] Instantiating GoogleAdManager")
-        logger.info(
-            f"[ADAPTER_SELECT] GAM params: network_code={network_code}, advertiser_id={advertiser_id}, trafficker_id={trafficker_id}"
-        )
-        return GoogleAdManager(
-            adapter_config,
-            principal,
-            network_code=network_code,
-            advertiser_id=advertiser_id,
-            trafficker_id=trafficker_id,
-            tenant_id=tenant_id,
-            targeting_config=targeting_config,
-            naming_templates=naming_templates,
-            tenant_ai_config=tenant.ai_config,
-        )
-    elif selected_adapter == "kevel":
-        return Kevel(adapter_config, principal, tenant_id=tenant_id)
-    elif selected_adapter in ["triton", "triton_digital"]:
-        return TritonDigital(adapter_config, principal, tenant_id=tenant_id)
-    else:
-        # Default to mock for unsupported adapters
-        return _mock_adapter(adapter_config, principal, tenant)
-
-
-def _mock_adapter(
-    adapter_config: dict[str, object], principal: Principal, tenant: TenantContext
-) -> MockAdServerAdapter:
-    """The mock adapter for ``tenant``, with the tenant's order-name template and AI configuration."""
-    return MockAdServerAdapter(
-        adapter_config,
-        principal,
-        tenant_id=tenant.tenant_id,
-        order_name_template=tenant.order_name_template,
-        tenant_ai_config=tenant.ai_config,
+    return construct_adapter(
+        identity, connection, simulation_source=simulation_reports.get if simulation_reports is not None else None
     )

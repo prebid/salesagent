@@ -152,7 +152,7 @@ class TestWebhookFailureNoSyncError:
         from unittest.mock import patch
 
         from src.services.webhook_delivery_service import WebhookDeliveryService
-        from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
+        from tests.factories import MediaBuyFactory
         from tests.harness import DeliveryPollEnv
 
         # First: simulate webhook failure
@@ -172,8 +172,7 @@ class TestWebhookFailureNoSyncError:
 
         # Then: poll should still work fine
         with DeliveryPollEnv(tenant_id="t1", principal_id="p1") as env:
-            tenant = TenantFactory(tenant_id="t1")
-            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            tenant, principal = env.setup_default_data()
             buy = MediaBuyFactory(tenant=tenant, principal=principal)
             env.set_adapter_response(buy.media_buy_id, impressions=5000, spend=250.0)
 

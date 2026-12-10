@@ -32,8 +32,9 @@ from tests.bdd.steps.domain.uc006_sync_creatives import (
 )
 from tests.bdd.steps.generic._account_resolution import ensure_tenant_principal
 from tests.bdd.steps.generic._dispatch import dispatch_request
-from tests.factories import CreativeFactory, MediaBuyFactory, MediaPackageFactory, ProductFactory
+from tests.factories import CreativeFactory, MediaBuyFactory, ProductFactory
 from tests.factories.creative_asset import build_assets, image_spec, url_spec
+from tests.factories.media_buy import purchase_package
 from tests.factories.request import CreativeAssetRequestFactory
 from tests.harness.transport import TransportResult
 
@@ -84,9 +85,11 @@ def _seed_row(ctx: dict, creative_id: str, name: str, *, format_id: str | None =
 
 def _seed_package(ctx: dict, *, product_format_id: str | None = None, media_buy: dict[str, Any] | None = None) -> str:
     """A package whose product accepts *product_format_id* (the default format unless told otherwise)."""
-    buy = MediaBuyFactory(tenant=ctx["tenant"], principal=ctx["principal"], **(media_buy or {"status": "active"}))
+    buy = MediaBuyFactory(
+        tenant=ctx["tenant"], principal=ctx["principal"], package_requests=[], **(media_buy or {"status": "active"})
+    )
     product = ProductFactory(tenant=ctx["tenant"], format_ids=[_format_entry(ctx, product_format_id)])
-    package = MediaPackageFactory(media_buy=buy, package_config={"product_id": product.product_id, "budget": 1000.0})
+    package = purchase_package(media_buy=buy, package_config={"product_id": product.product_id, "budget": 1000.0})
     ctx["package"] = package
     return package.package_id
 

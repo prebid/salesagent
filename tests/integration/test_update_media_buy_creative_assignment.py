@@ -6,8 +6,9 @@ from typing import Any
 import pytest
 
 from src.core.database.models import CreativeAssignment as DBAssignment
-from src.core.schemas import UpdateMediaBuyRequest, UpdateMediaBuyResponse, UpdateMediaBuyResult
-from tests.harness.media_buy_dual import MediaBuyDualEnv
+from src.core.schemas import UpdateMediaBuyRequest
+from tests.harness.media_buy_dual import MediaBuyDualEnv, seed_booked_update_package
+from tests.harness.transport import Transport
 from tests.helpers.media_buy_write_seam import (
     assert_status_move_carried_bookkeeping,
     read_media_buy_state,
@@ -27,16 +28,19 @@ def _seed_buy_with_creatives(
     factory's approved default in the format that product accepts. *buy* sets the buy's own
     columns (a status, an approval stamp). Returns the buy and the creative rows by id.
     """
-    from tests.factories import CreativeFactory, MediaBuyFactory, MediaPackageFactory
+    from tests.factories import CreativeFactory, MediaBuyFactory
+    from tests.factories.media_buy import booked_request
 
-    tenant, principal = env.setup_default_data(human_review_required=False)
-    product, _ = env.setup_product_chain(tenant)
-    media_buy = MediaBuyFactory(tenant=tenant, principal=principal, media_buy_id=media_buy_id, **buy)
-    MediaPackageFactory(
-        media_buy=media_buy,
-        package_id=package_id,
-        package_config={"package_id": package_id, "product_id": product.product_id},
+    tenant, principal, product, option = env.setup_media_buy_data()
+    media_buy = MediaBuyFactory(
+        tenant=tenant,
+        principal=principal,
+        media_buy_id=media_buy_id,
+        raw_request=booked_request(product, option, package_id),
+        **buy,
     )
+    seed_booked_update_package(env, media_buy, product, option, package_id=package_id)
+
     return media_buy, {
         creative_id: CreativeFactory(tenant=tenant, principal=principal, creative_id=creative_id, approved=True)
         for creative_id in creative_ids
@@ -55,14 +59,17 @@ def _stored_assignments(env: MediaBuyDualEnv, media_buy_id: str) -> list[tuple[s
 
 def _update_package(env: MediaBuyDualEnv, media_buy_id: str, package_id: str, **package_update: Any) -> Any:
     """Send update_media_buy carrying *package_update* on *package_id*."""
-    return env.call_impl(
+    wire = env.call_via(
+        Transport.REST,
         req=UpdateMediaBuyRequest(
             account={"account_id": "acct_test"},
             idempotency_key="test-idem-key-0001",
             media_buy_id=media_buy_id,
             packages=[{"package_id": package_id, **package_update}],
-        )
-    )
+        ),
+    ).require_wire()
+    assert wire["status"] == "completed"
+    return wire
 
 
 @pytest.mark.requires_db
@@ -75,18 +82,8 @@ def test_update_media_buy_assigns_creatives_to_package(integration_db):
 
         response = _update_package(env, "test_buy_123", PACKAGE_ID, creative_ids=["creative_1", "creative_2"])
 
-        assert isinstance(response, UpdateMediaBuyResult)
-        assert isinstance(response, UpdateMediaBuyResponse)
-        assert response.media_buy_id == "test_buy_123"
-        assert response.affected_packages is not None
-        assert len(response.affected_packages) == 1
-
-        # The affected package names the package by its PINNED field. The assertions that
-        # stood here read ``buyer_package_ref`` and ``changes_applied``, two non-spec fields
-        # deleted under salesagent-gweku -- the first was write-only and the second duplicated
-        # the ``_PackageChanges`` record that already carries it. What this test is for is the
-        # DATABASE effect, asserted below, which is where the creative ids actually land.
-        assert response.affected_packages[0].package_id == PACKAGE_ID
+        assert response["media_buy_id"] == "test_buy_123"
+        assert [row["package_id"] for row in response["affected_packages"]] == [PACKAGE_ID]
 
         # Each creative assigned exactly once.
         assert [cid for cid, _ in _stored_assignments(env, "test_buy_123")] == ["creative_1", "creative_2"]
@@ -102,17 +99,12 @@ def test_creative_assignments_with_weights(integration_db):
     with MediaBuyDualEnv() as env:
         _seed_buy_with_creatives(env, media_buy_id="test_buy_weights", package_id=PACKAGE_ID, creative_ids=["c1", "c2"])
 
-        response = _update_package(
+        _update_package(
             env,
             "test_buy_weights",
             PACKAGE_ID,
             creative_assignments=[{"creative_id": "c1", "weight": 70}, {"creative_id": "c2", "weight": 30}],
         )
-
-        assert isinstance(response, UpdateMediaBuyResult)
-        assert isinstance(response, UpdateMediaBuyResponse)
-        # adcp_error is the error channel UpdateMediaBuyResult declares (salesagent-jnqab).
-        assert response.adcp_error is None, f"update_media_buy failed: {response.adcp_error}"
 
         assert _stored_assignments(env, "test_buy_weights") == [("c1", 70), ("c2", 30)]
 
@@ -138,17 +130,12 @@ def test_creative_assignments_replaces_all(integration_db):
             )
 
         # Send creative_assignments with ONLY c2 and c3 — c1 should be REMOVED
-        response = _update_package(
+        _update_package(
             env,
             "test_buy_replace",
             PACKAGE_ID,
             creative_assignments=[{"creative_id": "c2", "weight": 70}, {"creative_id": "c3", "weight": 30}],
         )
-
-        assert isinstance(response, UpdateMediaBuyResult)
-        assert isinstance(response, UpdateMediaBuyResponse)
-        # adcp_error is the error channel UpdateMediaBuyResult declares (salesagent-jnqab).
-        assert response.adcp_error is None, f"update_media_buy failed: {response.adcp_error}"
 
         # BR-RULE-024 INV-2: creative_assignments REPLACES ALL
         assert _stored_assignments(env, "test_buy_replace") == [("c2", 70), ("c3", 30)], "c1 was not removed"
@@ -216,9 +203,7 @@ def test_approved_draft_transitions_to_pending_creatives(integration_db, creativ
         assert before.status == "draft", "fixture must start in the approved-but-creative-less draft state"
         assert before.confirmed_at is None, "draft is not a seller-confirmed status, so it starts unstamped"
 
-        result = _update_package(env, media_buy_id, package_id, **package_update)
-
-        assert isinstance(result, UpdateMediaBuyResult), f"update failed: {result!r}"
+        _update_package(env, media_buy_id, package_id, **package_update)
 
         after = read_media_buy_state(env.identity.tenant_id, media_buy_id, session=env.get_session())
         # The transition is a mutation of the buy, so it must carry the buy's mutation

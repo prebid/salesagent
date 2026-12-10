@@ -12,21 +12,15 @@ Buyer and product targeting are read into one model of that shape (``CustomTarge
 ANDed there, and rendered once.
 """
 
-from datetime import UTC, datetime, timedelta
-
 import pytest
+from pydantic import ValidationError
 
-from src.adapters.base import AdapterCreateRequest
-from src.core.exceptions import AdCPAdapterError, AdCPConfigurationError, AdCPValidationError
-from src.core.schemas import MediaPackage, Targeting
+from src.core.adapter_types import PlanRefusal
+from src.core.exceptions import AdCPAdapterError
+from src.core.schemas import Targeting
 from tests.factories import ProductFactory, TenantFactory
-from tests.factories.request import CreateMediaBuyRequestFactory, PackageRequestFactory
-from tests.helpers.gam_client import (
-    build_gam_adapter,
-    gam_criteria_set,
-    gam_criterion,
-    stub_gam_client_manager,
-)
+from tests.harness.gam_native import NativeGamEnv
+from tests.helpers.gam_client import gam_criteria_set, gam_criterion
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -48,11 +42,17 @@ SPORTS, PREMIUM = 448001, 557002
 GAM_VALUES = {(11001, "sports"): SPORTS, (22002, "premium"): PREMIUM}
 
 
-def _create_media_buy(client_manager, custom_targeting_keys: dict, targeting_overlay: Targeting | None = None) -> None:
-    """Create a one-package media buy, through ``client_manager``, for a product carrying ``custom_targeting_keys``."""
-    tenant = TenantFactory()
+@pytest.fixture
+def native_env(integration_db):
+    with NativeGamEnv() as env:
+        env.arrange(custom_targeting_values=GAM_VALUES)
+        yield env
+
+
+def _create_media_buy(env, custom_targeting_keys: dict, targeting_overlay: Targeting | None = None):
+    """The actual native plan/execute path for a factory-built stored product document."""
     product = ProductFactory(
-        tenant=tenant,
+        tenant=TenantFactory(),
         delivery_type="non_guaranteed",
         implementation_config={
             "targeted_ad_unit_ids": ["23312403859"],
@@ -60,43 +60,21 @@ def _create_media_buy(client_manager, custom_targeting_keys: dict, targeting_ove
             "custom_targeting_keys": custom_targeting_keys,
         },
     )
-    start_time = datetime.now(UTC) + timedelta(days=1)
-    end_time = start_time + timedelta(days=7)
-    request = AdapterCreateRequest.from_buyer_request(
-        CreateMediaBuyRequestFactory.build(
-            packages=[PackageRequestFactory.build(product_id=product.product_id)],
-            start_time=start_time,
-            end_time=end_time,
-        )
-    )
-    package = MediaPackage(
-        package_id="pkg_001",
-        name="Package 1",
-        delivery_type="non_guaranteed",
-        cpm=5.0,
-        impressions=10000,
-        format_ids=[],
-        product_id=product.product_id,
-        targeting_overlay=targeting_overlay,
-    )
-
-    adapter = build_gam_adapter(client_manager, tenant_id=tenant.tenant_id)
-    pricing = {"pricing_model": "cpm", "rate": 5.0, "currency": "USD", "is_fixed": True, "bid_price": None}
-    adapter.create_media_buy(request, [package], start_time, end_time, package_pricing_info={"pkg_001": pricing})
+    buy = env.buy_for_product(product, targeting_overlay=targeting_overlay)
+    plan = env.adapter.plan(buy)
+    return plan if isinstance(plan, PlanRefusal) else env.adapter.execute(plan)
 
 
-def _custom_targeting_sent_to_gam(custom_targeting_keys: dict, targeting_overlay: Targeting | None = None) -> dict:
-    """The ``customTargeting`` of the one line item a media buy for the product sent GAM."""
-    client_manager = stub_gam_client_manager(custom_targeting_values=GAM_VALUES)
-    _create_media_buy(client_manager, custom_targeting_keys, targeting_overlay)
-    [create_call] = client_manager.get_service("LineItemService").createLineItems.call_args_list
-    [line_item] = create_call.args[0]
+def _custom_targeting_sent_to_gam(env, custom_targeting_keys: dict, targeting_overlay: Targeting | None = None):
+    placed = _create_media_buy(env, custom_targeting_keys, targeting_overlay)
+    assert not isinstance(placed, PlanRefusal), placed
+    [line_item] = env.client.created_objects[("LineItemService", "createLineItems")]
     return line_item["targeting"]["customTargeting"]
 
 
-def test_widget_groups_on_a_product_reach_gam_as_criteria_sets(bound_factory_session):
+def test_widget_groups_on_a_product_reach_gam_as_criteria_sets(native_env):
     """The groups format the admin widget saves used to reach GAM as a raw "groups" field."""
-    sent = _custom_targeting_sent_to_gam(WIDGET_GROUPS)
+    sent = _custom_targeting_sent_to_gam(native_env, WIDGET_GROUPS)
 
     assert sent == gam_criteria_set(
         "OR",
@@ -107,18 +85,18 @@ def test_widget_groups_on_a_product_reach_gam_as_criteria_sets(bound_factory_ses
     )
 
 
-def test_legacy_key_value_on_a_product_resolves_the_value_name(bound_factory_session):
+def test_legacy_key_value_on_a_product_resolves_the_value_name(native_env):
     """A legacy ``{key_id: value_name}`` product config is resolved to GAM value ids.
 
     The builder makes a bare AND set of it; GAM takes only an OR at the top, so it is sent
     as an OR holding that one AND set.
     """
-    sent = _custom_targeting_sent_to_gam({"11001": "sports"})
+    sent = _custom_targeting_sent_to_gam(native_env, {"11001": "sports"})
 
     assert sent == gam_criteria_set("OR", [gam_criteria_set("AND", [gam_criterion(11001, [SPORTS])])])
 
 
-def test_buyer_and_product_targeting_are_both_required(bound_factory_session):
+def test_buyer_and_product_targeting_are_both_required(native_env):
     """Buyer AND product targeting, distributed over the product's OR'd groups.
 
     Wrapping the two trees in one AND set would put an AND above an OR, which GAM refuses,
@@ -126,7 +104,7 @@ def test_buyer_and_product_targeting_are_both_required(bound_factory_session):
     """
     buyer_overlay = Targeting(custom={"gam": {"key_values": {"22002": "premium"}}})
 
-    sent = _custom_targeting_sent_to_gam(WIDGET_GROUPS, targeting_overlay=buyer_overlay)
+    sent = _custom_targeting_sent_to_gam(native_env, WIDGET_GROUPS, targeting_overlay=buyer_overlay)
 
     buyer = gam_criterion(22002, [PREMIUM])
     assert sent == gam_criteria_set(
@@ -140,49 +118,47 @@ def test_buyer_and_product_targeting_are_both_required(bound_factory_session):
     )
 
 
-def test_targeting_gam_refuses_leaves_no_order_behind(bound_factory_session):
+def test_targeting_gam_refuses_leaves_no_order_behind(native_env):
     """Package targeting is built before the order, so a refused value creates no empty order."""
-    client_manager = stub_gam_client_manager(custom_targeting_values=GAM_VALUES)
 
     with pytest.raises(AdCPAdapterError):
-        _create_media_buy(client_manager, {"11001": "a value GAM does not hold"})
+        _create_media_buy(native_env, {"11001": "a value GAM does not hold"})
 
-    assert client_manager.get_service("OrderService").createOrders.call_args_list == []
+    assert native_env.client.GetService("OrderService").createOrders.call_args_list == []
 
 
-def test_a_buyer_key_that_is_not_a_gam_key_id_is_the_buyers_to_correct(bound_factory_session):
+def test_a_buyer_key_that_is_not_a_gam_key_id_is_the_buyers_to_correct(native_env):
     """Buyer key-values are read into the same model, so a key GAM cannot take is refused before any order."""
-    client_manager = stub_gam_client_manager(custom_targeting_values=GAM_VALUES)
     buyer_overlay = Targeting(custom={"gam": {"key_values": {"sport": "football"}}})
 
-    with pytest.raises(AdCPValidationError):
-        _create_media_buy(client_manager, WIDGET_GROUPS, targeting_overlay=buyer_overlay)
+    refused = _create_media_buy(native_env, WIDGET_GROUPS, targeting_overlay=buyer_overlay)
+    assert isinstance(refused, PlanRefusal)
+    assert [(problem.code, problem.field) for problem in refused.problems] == [("VALIDATION_ERROR", "custom")]
 
-    assert client_manager.get_service("OrderService").createOrders.call_args_list == []
+    assert native_env.client.GetService("OrderService").createOrders.call_args_list == []
 
 
-def test_a_name_and_the_id_it_resolves_to_reach_gam_once(bound_factory_session):
+def test_a_name_and_the_id_it_resolves_to_reach_gam_once(native_env):
     """A converted legacy name can sit beside the ID the widget picks for it; GAM gets the ID once."""
     sent = _custom_targeting_sent_to_gam(
-        {"groups": [{"criteria": [{"keyId": "11001", "values": [{"name": "sports"}, str(SPORTS)]}]}]}
+        native_env, {"groups": [{"criteria": [{"keyId": "11001", "values": [{"name": "sports"}, str(SPORTS)]}]}]}
     )
 
     assert sent == gam_criteria_set("OR", [gam_criteria_set("AND", [gam_criterion(11001, [SPORTS])])])
 
 
-def test_a_product_config_gam_cannot_take_is_the_sellers_to_fix(bound_factory_session):
+def test_a_product_config_gam_cannot_take_is_the_sellers_to_fix(native_env):
     """The seller's configuration, so CONFIGURATION_ERROR naming the field: refused before any GAM call.
 
     A legacy key saved beside the groups is what the old blueprint merge produced.
     """
-    client_manager = stub_gam_client_manager(custom_targeting_values=GAM_VALUES)
     merged = WIDGET_GROUPS | {"22002": "premium"}
     buyer_overlay = Targeting(custom={"gam": {"key_values": {"22002": "premium"}}})
 
-    with pytest.raises(AdCPConfigurationError) as exc_info:
-        _create_media_buy(client_manager, merged, targeting_overlay=buyer_overlay)
+    with pytest.raises(ValidationError) as exc_info:
+        _create_media_buy(native_env, merged, targeting_overlay=buyer_overlay)
 
-    assert exc_info.value.field == "custom_targeting_keys"
-    custom_targeting_service = client_manager.get_service("CustomTargetingService")
+    assert exc_info.value.errors()[0]["loc"] == ("custom_targeting_keys", "22002")
+    custom_targeting_service = native_env.client.GetService("CustomTargetingService")
     assert custom_targeting_service.getCustomTargetingValuesByStatement.call_args_list == []
-    assert client_manager.get_service("OrderService").createOrders.call_args_list == []
+    assert native_env.client.GetService("OrderService").createOrders.call_args_list == []

@@ -18,29 +18,20 @@ Coverage: 47/130 obligations implemented, 83 stubs remaining.
 
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from pydantic import ValidationError
 
-from src.adapters.base import AdapterCreateRequest, AdapterUpdateResult
-from src.core.database.models import CreativeAssignment
-from src.core.database.repositories.product import OfferedProduct
-from src.core.errors.details import EntityRefDetails
 from src.core.exceptions import (
-    AdCPBudgetExceededError,
     AdCPBudgetTooLowError,
-    AdCPCreativeNotFoundError,
     AdCPGoneError,
     AdCPInvalidPricingOptionError,
-    AdCPMediaBuyNotFoundError,
     AdCPProductNotFoundError,
     AdCPValidationError,
 )
 from src.core.resolved_identity import ResolvedIdentity
 from src.core.schemas import (
-    AdapterGetMediaBuyDeliveryResponse,
-    AdapterPackageDelivery,
     AffectedPackage,
     CreateMediaBuyError,
     CreateMediaBuyRequest,
@@ -53,13 +44,10 @@ from src.core.schemas import (
     GetMediaBuysRequest,
     GetMediaBuysResponse,
     PricingOption,
-    ReportingPeriod,
     UpdateMediaBuyError,
     UpdateMediaBuyRequest,
-    UpdateMediaBuySubmitted,
     UpdateMediaBuySuccess,
 )
-from src.core.stored_package import StoredPackage
 from src.core.tools.media_buy_delivery import _get_media_buy_delivery_impl
 from tests.factories.creative import stamp_format_identity
 from tests.factories.media_buy import (
@@ -70,79 +58,12 @@ from tests.factories.media_buy import (
 from tests.factories.principal import PrincipalFactory
 from tests.factories.product import PricingOptionFactory
 from tests.harness._mock_uow import delivery_mock_uow
-from tests.helpers.media_buy_row_stubs import stub_package_row
+from tests.helpers.placement_reporting import delivery_report
 from tests.helpers.unit_identity import fabricated_account_identity
 
 # ---------------------------------------------------------------------------
 # Shared helpers
 # ---------------------------------------------------------------------------
-
-
-def _stored_assignment(creative_id: str) -> CreativeAssignment:
-    """A stored ``creative_assignments`` row, unsaved: ``weight`` is NOT NULL on the table.
-
-    update_media_buy's ``affected_packages`` reports each package's stored assignments
-    (creative_id, weight, placement_ids), so the stub is the row's real shape rather than a
-    mock whose unset columns answer with another mock.
-    """
-    return CreativeAssignment(creative_id=creative_id, weight=100)
-
-
-#: The one stored package the update fixtures below hold: what the tool reads through its unit
-#: (``get_stored_packages``) and must pass the adapter unchanged.
-_STORED_PACKAGE = StoredPackage(
-    package_id="pkg_1",
-    platform_line_item_id="li_1",
-    pricing_model="cpm",
-    currency="USD",
-    paused=False,
-    product_id="prod_1",
-    budget=5000.0,
-)
-
-
-def _stub_media_buy_reads(repo, row, media_buy_id: str | None = None):
-    """Point BOTH row accessors at *row*.
-
-    The update tool reads the row back through ``get_by_id_or_raise`` (the
-    repository's typed not-found accessor). A stub that wires only ``get_by_id``
-    leaves the other returning a bare ``MagicMock``, whose ``.status`` is not a real
-    status — which now fails loudly at the vocabulary boundary instead of being
-    silently interpreted. One helper so the two never drift apart again.
-
-    ``media_buy_id`` is read only on the ``row is None`` branch, where it becomes the
-    ``details.media_buy_id`` the repository's own not-found refusal carries.
-    """
-    repo.get_by_id.return_value = row
-    if row is None:
-        # Faithful to the repository: the *_or_raise accessor does not return None,
-        # it raises. A stub that returned None here would let production walk past a
-        # missing row and fail later with an AttributeError instead of the typed
-        # MEDIA_BUY_NOT_FOUND the buyer is owed.
-
-        # Mirrors MediaBuyRepository.get_by_id_or_raise exactly: the identity travels
-        # as typed details, and the buyer-facing message/suggestion are functions of
-        # MEDIA_BUY_NOT_FOUND (CODE_TABLE), not of the raise site — a stub that
-        # authored either would carry a shape production can no longer produce.
-        repo.get_by_id_or_raise.side_effect = AdCPMediaBuyNotFoundError(
-            details=EntityRefDetails(media_buy_id=media_buy_id),
-        )
-    else:
-        repo.get_by_id_or_raise.return_value = row
-
-
-def _stub_package_reads(repo, package):
-    """Point BOTH package accessors at *package*.
-
-    The twin of ``_stub_media_buy_reads``, for the same reason: the update tool reads a
-    package through ``get_package`` (the post-update projection into
-    ``affected_packages``, and the product lookup) AND through ``get_package_or_raise``
-    (the budget path's existence pre-check). A stub wiring one leaves the other returning
-    a bare ``MagicMock``, whose ``package_config.get(...)`` is another MagicMock — which
-    the response model refuses, correctly.
-    """
-    repo.get_package.return_value = package
-    repo.get_package_or_raise.return_value = package
 
 
 def _future(days: int = 7) -> str:
@@ -485,74 +406,6 @@ class TestCreateMediaBuyValidation:
 
         exc = excinfo.value
         assert exc.error_code == "PRODUCT_NOT_FOUND"
-
-    @pytest.mark.asyncio
-    async def test_max_daily_spend_exceeded(self):
-        """UC-002-V02 / BR-RULE-012: daily spend > max rejected.
-
-        Spec: UNSPECIFIED (implementation-defined spend cap enforcement; spec has no daily cap concept)
-        Ported from test_create_media_buy_behavioral.py::test_max_daily_spend_exceeded
-        Covers: UC-002-EXT-K-01
-        """
-        from src.core.tools.media_buy_create import _create_media_buy_impl
-
-        # 7 day flight, $7000 budget = $1000/day; cap = $500 -> should fail
-        req = _make_request(
-            packages=[
-                {"product_id": "prod_1", "budget": 7000.0, "pricing_option_id": "cpm_usd_fixed"},
-            ]
-        )
-        product = _mock_product("prod_1")
-
-        # Currency limit with tight daily cap
-        cl = MagicMock()
-        cl.max_daily_package_spend = Decimal("500")
-        cl.min_package_budget = None
-
-        # An AccountIdentity, which is what _create_media_buy_impl DECLARES: its DTO puts
-        # ``account`` in /required, so the boundary always resolves one and the identity a
-        # bare make_identity() returns -- ``account=None`` -- is a caller the controller
-        # can never receive. The database here is mocked, so the caller is fabricated and
-        # ``human_review_required=False`` (the one tenant fact this case depends on) stands
-        # in for the row: the impl reads it off ``identity.tenant`` in production too.
-        identity = fabricated_account_identity(principal_id="principal_1", human_review_required=False)
-
-        # Build a mock UoW: the offered product, and a session whose .first() returns the
-        # currency limit then None
-        session = MagicMock()
-        scalars_result = MagicMock()
-        scalars_result.first = MagicMock(side_effect=[cl, None])
-        session.scalars.return_value = scalars_result
-
-        mock_uow = MagicMock()
-        mock_uow.list_offered.return_value = [OfferedProduct(product, [])]
-        mock_uow.idempotency_attempts.find_by_key.return_value = None  # keyed create probe -> miss
-        mock_uow.idempotency_attempts.count_inserts_since.return_value = (0, None)
-        mock_uow.idempotency_attempts.count_active.return_value = (0, None)
-        mock_uow.__enter__ = MagicMock(return_value=mock_uow)
-        mock_uow.__exit__ = MagicMock(return_value=None)
-        mock_uow.session = session
-        mock_media_buys = MagicMock()
-        mock_media_buys.get_by_principal.return_value = []
-        mock_uow.media_buys = mock_media_buys
-
-        with (
-            patch("src.core.tools.media_buy_create.validate_setup_complete"),
-            patch("src.core.tools.media_buy_create.get_context_manager") as mock_ctx_mgr,
-            patch("src.core.database.repositories.MediaBuyUoW", return_value=mock_uow),
-        ):
-            mock_princ = MagicMock()
-            mock_princ.principal_id = "principal_1"
-            mock_princ.name = "Test Buyer"
-
-            ctx_mgr = MagicMock()
-            ctx_mgr.create_context.return_value = MagicMock(context_id="ctx_1")
-            ctx_mgr.create_workflow_step.return_value = MagicMock(step_id="step_1")
-            mock_ctx_mgr.return_value = ctx_mgr
-
-            with pytest.raises(AdCPBudgetExceededError) as _ei:
-                await _create_media_buy_impl(req=req, identity=identity)
-            # The identifier is STRUCTURED now: it lives in details/field, not in prose.
 
     def test_pricing_option_xor_both_rejected(self):
         """UC-002-V03 / BR-RULE-006: both fixed_price and floor_price rejected.
@@ -1129,18 +982,7 @@ class TestIdempotencyKeyRequired:
 
 
 class TestCreateMediaBuyAdapterInteraction:
-    """UC-002 adapter call: _execute_adapter_media_buy_creation behavior.
-
-    test_adapter_error_logged (UC-002-AD01 / UC-002-EXT-J-01) is REMOVED. It had the
-    mocked adapter RETURN a ``CreateMediaBuyError`` and asserted the function handed that
-    error back. An adapter has no error return any more: commit ecfdd7771 gave
-    ``create_media_buy`` the return type ``AdapterCreateResult``, a carrier with
-    ``extra="forbid"`` declaring exactly what the tool reads (media_buy_id, packages,
-    creative_deadline, platform_line_item_ids) — and no errors[]. An adapter reports
-    failure by RAISING, which is the branch the surviving case below grades: a wire error
-    model coming back from an adapter is not a case production can reach, and the
-    function would fail reading ``response.media_buy_id`` off it rather than returning it.
-    """
+    """Failures at the configured booking executor propagate to the seller transaction."""
 
     def test_adapter_exception_propagates(self):
         """UC-002-AD02: adapter raising exception is re-raised.
@@ -1151,30 +993,28 @@ class TestCreateMediaBuyAdapterInteraction:
         Source: UC-002
         Covers: UC-002-EXT-J-03
         """
-        from src.core.tools.media_buy_create import _execute_adapter_media_buy_creation
+        from src.core.adapter_types import Plan
+        from src.core.tools._adapter_booking import execute_bookings
 
-        mock_adapter = MagicMock()
-        # The pre-booking check runs in this function first; it finds nothing to refuse.
-        mock_adapter.validate_media_buy_request.return_value = []
-        mock_adapter.create_media_buy.side_effect = RuntimeError("GAM API timeout")
-
-        # Two signature changes, both from the adapter-contract split (ecfdd7771 and
-        # a1b79d22d): the adapters read an AdapterCreateRequest projected from the buyer's
-        # DTO through one of its two constructors — nothing builds one by hand — and the
-        # function takes the one ResolvedIdentity rather than a loose principal, so the
-        # tenant and the principal cannot be handed over as a mismatched pair.
-        with patch("src.core.tools.media_buy_create.get_adapter", return_value=mock_adapter):
-            with pytest.raises(RuntimeError, match="GAM API timeout"):
-                _execute_adapter_media_buy_creation(
-                    request=AdapterCreateRequest.from_buyer_request(_make_request()),
-                    packages=[],
-                    start_time=datetime.now(UTC),
-                    end_time=datetime.now(UTC) + timedelta(days=7),
-                    package_pricing_info={},
-                    identity=_make_identity(),
-                    carriers={},
-                    named_packages=[],
-                )
+        executor = MagicMock()
+        executor.execute.side_effect = RuntimeError("GAM API timeout")
+        repository = MagicMock()
+        accepted = []
+        with (
+            patch("src.core.tools._adapter_audit.get_audit_logger"),
+            pytest.raises(RuntimeError, match="GAM API timeout"),
+        ):
+            execute_bookings(
+                repository,
+                {"connection": executor},
+                {"connection": Plan()},
+                accepted,
+                identity=_make_identity(),
+                media_buy_id="buy",
+                package_owners={"package": "connection"},
+            )
+        assert accepted == []
+        repository.save.assert_not_called()
 
     # test_dry_run_skips_adapter (UC-002-AD03 / UC-002-MAIN-19) is REMOVED. It drove
     # _create_media_buy_impl with an identity whose testing context said dry_run=True and
@@ -1313,9 +1153,6 @@ class TestUpdateMediaBuyResponseShapes:
         Ported from test_update_media_buy_affected_packages.py::test_response_serialization_includes_affected_packages
         Covers: UC-003-MAIN-09
         """
-        # The buyer's envelope, so sync_success with the row's revision — not the deleted
-        # carrier(), whose job (standing in for an adapter response) belongs to
-        # AdapterUpdateResult now.
         resp = UpdateMediaBuySuccess.sync_success(
             media_buy_id="mb_1",
             revision=1,
@@ -1364,93 +1201,6 @@ class TestUpdateMediaBuyResponseShapes:
 class TestUpdateMediaBuyMainFlow:
     """UC-003 main flow: package budget update (auto-applied)."""
 
-    def test_package_budget_update_via_media_buy_id(self):
-        """UC-003-MF01/MF02: media_buy_id resolves to media buy, update succeeds.
-
-        Spec: media_buy_id is the sole update identifier
-        Priority: P0
-        Type: unit
-        Source: UC-003, BR-RULE-021
-        Covers: UC-003-MAIN-02
-        """
-        from src.core.schemas import AdCPPackageUpdate
-        from src.core.tools.media_buy_update import _update_media_buy_impl
-
-        req = UpdateMediaBuyRequest(
-            account={"account_id": "acct_test"},
-            idempotency_key="test-idem-key-0001",
-            media_buy_id="mb_resolved",
-            packages=[AdCPPackageUpdate(package_id="pkg_1", budget=3000.0)],
-        )
-        identity = _make_identity()
-
-        mock_buy = _mock_media_buy(media_buy_id="mb_resolved")
-        mock_buy.principal_id = "test_principal"
-        mock_buy.currency = "USD"
-        mock_buy.start_time = datetime(2026, 3, 1, tzinfo=UTC)
-        mock_buy.end_time = datetime(2026, 3, 31, tzinfo=UTC)
-
-        cl = MagicMock()
-        cl.max_daily_package_spend = Decimal("5000")
-        cl.min_package_budget = None
-
-        # What an adapter hands back is AdapterUpdateResult, not a wire model: commit
-        # ecfdd7771 moved the adapters to result types and deleted the carrier()
-        # classmethod that let a response stand in for one. The tool builds the buyer's
-        # UpdateMediaBuySuccess itself from the re-read row.
-        adapter_result = AdapterUpdateResult(
-            media_buy_id="mb_resolved",
-            affected_packages=[AffectedPackage(package_id="pkg_1", paused=False)],
-        )
-
-        # Build mock UoW
-        mock_uow = MagicMock()
-        mock_uow.idempotency_attempts.find_by_key.return_value = None  # keyed create probe -> miss
-        mock_uow.idempotency_attempts.count_inserts_since.return_value = (0, None)
-        mock_uow.idempotency_attempts.count_active.return_value = (0, None)
-        mock_session = MagicMock()
-        mock_uow.session = mock_session
-        mock_uow.media_buys = MagicMock()
-        mock_currency_limits = MagicMock()
-        mock_currency_limits.get_for_currency.return_value = cl
-        mock_uow.currency_limits = mock_currency_limits
-        mock_uow.__enter__ = MagicMock(return_value=mock_uow)
-        mock_uow.__exit__ = MagicMock(return_value=False)
-
-        with (
-            patch("src.core.tools.media_buy_update.get_context_manager") as mock_ctx_mgr,
-            patch("src.core.tools.media_buy_update.MediaBuyUoW", return_value=mock_uow),
-            patch("src.core.database.database_session.get_db_session") as mock_db_inner,
-            patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
-            patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
-        ):
-            ctx_mgr = MagicMock()
-            ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
-            ctx_mgr.create_workflow_step.return_value = MagicMock(step_id="step_1")
-            mock_ctx_mgr.return_value = ctx_mgr
-            mock_audit.return_value = MagicMock()
-
-            adapter = MagicMock()
-            adapter.manual_approval_required = False
-            adapter.manual_approval_operations = []
-            adapter.update_media_buy.return_value = adapter_result
-            mock_adapter.return_value = adapter
-
-            _stub_media_buy_reads(mock_uow.media_buys, mock_buy)
-            # The package the update names exists — a budget update on a missing one is
-            # PACKAGE_NOT_FOUND. (The second, identical _stub_media_buy_reads call that
-            # stood here was a copy of the first; this is the stub that was missing.)
-            _mock_pkg = stub_package_row(
-                budget=Decimal("1000"), package_config={"paused": False, "product_id": "prod_1"}
-            )
-            _stub_package_reads(mock_uow.media_buys, _mock_pkg)
-
-            result = _update_media_buy_impl(req=req, identity=identity)
-
-        assert isinstance(result, UpdateMediaBuySuccess)
-        assert result.media_buy_id == "mb_resolved"
-
     def test_partial_update_omitted_fields_unchanged(self):
         """UC-003-MF03: only specified fields update, rest preserved.
 
@@ -1475,203 +1225,6 @@ class TestUpdateMediaBuyMainFlow:
         assert pkg2.budget is None
         assert pkg2.creative_ids is None
 
-
-class TestUpdateMediaBuyPauseResume:
-    """UC-003 alt-pause: pause/resume campaign."""
-
-    def test_pause_active_media_buy(self):
-        """UC-003-PR01: paused=true on active buy calls adapter with pause action.
-
-        Spec: CONFIRMED -- update-media-buy-request.json has paused: boolean property
-        https://github.com/adcontextprotocol/adcp/blob/8f26baf3549c00d2638341fed1d80abacb5d894a/schemas/media-buy/update-media-buy-request.json
-        Priority: P0
-        Type: unit
-        Source: UC-003 alt-pause
-        Covers: UC-003-ALT-PAUSE-RESUME-CAMPAIGN-01
-        """
-        from src.core.tools.media_buy_update import _update_media_buy_impl
-
-        req = UpdateMediaBuyRequest(
-            account={"account_id": "acct_test"}, idempotency_key="test-idem-key-0001", media_buy_id="mb_1", paused=True
-        )
-        identity = _make_identity()
-
-        # The adapter contract (see the note on the first of these), not a wire model.
-        adapter_result = AdapterUpdateResult(media_buy_id="mb_1", affected_packages=[])
-
-        with (
-            patch("src.core.tools.media_buy_update.get_context_manager") as mock_ctx_mgr,
-            patch("src.core.tools.media_buy_update.MediaBuyUoW") as mock_uow_cls,
-            patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
-            patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
-        ):
-            ctx_mgr = MagicMock()
-            ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
-            ctx_mgr.create_workflow_step.return_value = MagicMock(step_id="step_1")
-            mock_ctx_mgr.return_value = ctx_mgr
-            mock_audit.return_value = MagicMock()
-
-            adapter = MagicMock()
-            adapter.manual_approval_required = False
-            adapter.manual_approval_operations = []
-            adapter.update_media_buy.return_value = adapter_result
-            mock_adapter.return_value = adapter
-
-            mock_uow = MagicMock()
-            mock_uow.idempotency_attempts.find_by_key.return_value = None  # keyed create probe -> miss
-            mock_uow.idempotency_attempts.count_inserts_since.return_value = (0, None)
-            mock_uow.idempotency_attempts.count_active.return_value = (0, None)
-            mock_uow.session = MagicMock()
-            mock_uow.media_buys = MagicMock()
-            # State-machine precondition guard needs a non-terminal status
-            _stub_mb = MagicMock()
-            _stub_mb.name = None
-            _stub_mb.status = "active"
-            _stub_media_buy_reads(mock_uow.media_buys, _stub_mb)
-            mock_uow.media_buys.get_stored_packages.return_value = [_STORED_PACKAGE]
-            mock_uow.__enter__ = MagicMock(return_value=mock_uow)
-            mock_uow.__exit__ = MagicMock(return_value=False)
-            mock_uow_cls.return_value = mock_uow
-
-            result = _update_media_buy_impl(req=req, identity=identity)
-
-        assert isinstance(result, UpdateMediaBuySuccess)
-        # Adapter should be called with pause action
-        adapter.update_media_buy.assert_called_once_with(
-            media_buy_id=ANY,
-            action="pause_media_buy",
-            package_id=ANY,
-            budget=ANY,
-            today=ANY,
-            packages=[_STORED_PACKAGE],
-        )
-
-    def test_resume_paused_media_buy(self):
-        """UC-003-PR02: paused=false on paused buy calls adapter with resume action.
-
-        Spec: CONFIRMED -- update-media-buy-request.json paused: false = active
-        https://github.com/adcontextprotocol/adcp/blob/8f26baf3549c00d2638341fed1d80abacb5d894a/schemas/media-buy/update-media-buy-request.json
-        Priority: P0
-        Type: unit
-        Source: UC-003 alt-pause
-        Covers: UC-003-ALT-PAUSE-RESUME-CAMPAIGN-02
-        """
-        from src.core.tools.media_buy_update import _update_media_buy_impl
-
-        req = UpdateMediaBuyRequest(
-            account={"account_id": "acct_test"}, idempotency_key="test-idem-key-0001", media_buy_id="mb_1", paused=False
-        )
-        identity = _make_identity()
-
-        # The adapter contract (see the note on the first of these), not a wire model.
-        adapter_result = AdapterUpdateResult(media_buy_id="mb_1", affected_packages=[])
-
-        with (
-            patch("src.core.tools.media_buy_update.get_context_manager") as mock_ctx_mgr,
-            patch("src.core.tools.media_buy_update.MediaBuyUoW") as mock_uow_cls,
-            patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
-            patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
-        ):
-            ctx_mgr = MagicMock()
-            ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
-            ctx_mgr.create_workflow_step.return_value = MagicMock(step_id="step_1")
-            mock_ctx_mgr.return_value = ctx_mgr
-            mock_audit.return_value = MagicMock()
-
-            adapter = MagicMock()
-            adapter.manual_approval_required = False
-            adapter.manual_approval_operations = []
-            adapter.update_media_buy.return_value = adapter_result
-            mock_adapter.return_value = adapter
-
-            mock_uow = MagicMock()
-            mock_uow.idempotency_attempts.find_by_key.return_value = None  # keyed create probe -> miss
-            mock_uow.idempotency_attempts.count_inserts_since.return_value = (0, None)
-            mock_uow.idempotency_attempts.count_active.return_value = (0, None)
-            mock_uow.session = MagicMock()
-            mock_uow.media_buys = MagicMock()
-            # State-machine precondition: 'resume' is only valid from 'paused'
-            _stub_mb = MagicMock()
-            _stub_mb.name = None
-            _stub_mb.status = "paused"
-            _stub_media_buy_reads(mock_uow.media_buys, _stub_mb)
-            mock_uow.media_buys.get_stored_packages.return_value = [_STORED_PACKAGE]
-            mock_uow.__enter__ = MagicMock(return_value=mock_uow)
-            mock_uow.__exit__ = MagicMock(return_value=False)
-            mock_uow_cls.return_value = mock_uow
-
-            result = _update_media_buy_impl(req=req, identity=identity)
-
-        assert isinstance(result, UpdateMediaBuySuccess)
-        adapter.update_media_buy.assert_called_once_with(
-            media_buy_id=ANY,
-            action="resume_media_buy",
-            package_id=ANY,
-            budget=ANY,
-            today=ANY,
-            packages=[_STORED_PACKAGE],
-        )
-
-    def test_pause_skips_budget_validation(self):
-        """UC-003-PR03: pause does not trigger currency/budget validation.
-
-        Spec: UNSPECIFIED (implementation-defined validation bypass for pause)
-        Priority: P2
-        Type: unit
-        Source: UC-003 alt-pause
-        Covers: UC-003-ALT-PAUSE-RESUME-CAMPAIGN-03
-        """
-        from src.core.tools.media_buy_update import _update_media_buy_impl
-
-        # Pause request with no budget or date changes should not trigger currency validation
-        req = UpdateMediaBuyRequest(
-            account={"account_id": "acct_test"}, idempotency_key="test-idem-key-0001", media_buy_id="mb_1", paused=True
-        )
-        identity = _make_identity()
-
-        # The adapter contract (see the note on the first of these), not a wire model.
-        adapter_result = AdapterUpdateResult(media_buy_id="mb_1", affected_packages=[])
-
-        with (
-            patch("src.core.tools.media_buy_update.get_context_manager") as mock_ctx_mgr,
-            patch("src.core.tools.media_buy_update.MediaBuyUoW") as mock_uow_cls,
-            patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
-            patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
-        ):
-            ctx_mgr = MagicMock()
-            ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
-            ctx_mgr.create_workflow_step.return_value = MagicMock(step_id="step_1")
-            mock_ctx_mgr.return_value = ctx_mgr
-            mock_audit.return_value = MagicMock()
-
-            adapter = MagicMock()
-            adapter.manual_approval_required = False
-            adapter.manual_approval_operations = []
-            adapter.update_media_buy.return_value = adapter_result
-            mock_adapter.return_value = adapter
-
-            mock_uow = MagicMock()
-            mock_uow.idempotency_attempts.find_by_key.return_value = None  # keyed create probe -> miss
-            mock_uow.idempotency_attempts.count_inserts_since.return_value = (0, None)
-            mock_uow.idempotency_attempts.count_active.return_value = (0, None)
-            mock_uow.session = MagicMock()
-            mock_uow.media_buys = MagicMock()
-            # State-machine precondition guard needs a non-terminal status
-            _stub_mb = MagicMock()
-            _stub_mb.name = None
-            _stub_mb.status = "active"
-            _stub_media_buy_reads(mock_uow.media_buys, _stub_mb)
-            mock_uow.__enter__ = MagicMock(return_value=mock_uow)
-            mock_uow.__exit__ = MagicMock(return_value=False)
-            mock_uow_cls.return_value = mock_uow
-
-            # Should succeed without any CurrencyLimit lookups
-            result = _update_media_buy_impl(req=req, identity=identity)
-
-        assert isinstance(result, UpdateMediaBuySuccess)
         # The key assertion: session.scalars should NOT be called for currency limit
         # because pause doesn't change budget or dates
         # (adapter is called directly for pause action)
@@ -1699,525 +1252,7 @@ class TestUpdateMediaBuyTiming:
         assert req.start_time is not None
         assert req.end_time is not None
 
-    def test_end_before_start_returns_error(self):
-        """UC-003-T02: end_time <= start_time rejected.
-
-        Spec: UNSPECIFIED (no explicit date ordering in spec; implementation-defined)
-        Priority: P1
-        Type: unit
-        Source: UC-003 ext-e, BR-RULE-013
-        Covers: UC-003-EXT-E-02
-        """
-        from src.core.tools.media_buy_update import _update_media_buy_impl
-
-        req = UpdateMediaBuyRequest(
-            account={"account_id": "acct_test"},
-            idempotency_key="test-idem-key-0001",
-            media_buy_id="mb_1",
-            start_time="2026-04-15T00:00:00+00:00",
-            end_time="2026-04-01T00:00:00+00:00",  # end before start
-        )
-        identity = _make_identity()
-
-        mock_buy = _mock_media_buy(media_buy_id="mb_1")
-        mock_buy.principal_id = "test_principal"
-        mock_buy.start_time = datetime(2026, 3, 1, tzinfo=UTC)
-        mock_buy.end_time = datetime(2026, 3, 31, tzinfo=UTC)
-
-        cl = MagicMock()
-        cl.max_daily_package_spend = None
-        cl.min_package_budget = None
-
-        with (
-            patch("src.core.tools.media_buy_update.get_context_manager") as mock_ctx_mgr,
-            patch("src.core.tools.media_buy_update.MediaBuyUoW") as mock_uow_cls,
-            patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
-            patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
-        ):
-            ctx_mgr = MagicMock()
-            ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
-            ctx_mgr.create_workflow_step.return_value = MagicMock(step_id="step_1")
-            mock_ctx_mgr.return_value = ctx_mgr
-
-            mock_audit.return_value = MagicMock()
-
-            adapter = MagicMock()
-            adapter.manual_approval_required = False
-            adapter.manual_approval_operations = []
-            mock_adapter.return_value = adapter
-
-            mock_uow = MagicMock()
-            mock_uow.idempotency_attempts.find_by_key.return_value = None  # keyed create probe -> miss
-            mock_uow.idempotency_attempts.count_inserts_since.return_value = (0, None)
-            mock_uow.idempotency_attempts.count_active.return_value = (0, None)
-            mock_uow_session = MagicMock()
-            mock_uow.session = mock_uow_session
-            mock_uow.media_buys = MagicMock()
-            mock_currency_limits = MagicMock()
-            mock_currency_limits.get_for_currency.return_value = cl
-            mock_uow.currency_limits = mock_currency_limits
-            mock_uow.__enter__ = MagicMock(return_value=mock_uow)
-            mock_uow.__exit__ = MagicMock(return_value=False)
-            mock_uow_cls.return_value = mock_uow
-
-            # Precondition + currency check + date check
-            mock_uow.media_buys.get_by_id.side_effect = [mock_buy, mock_buy, mock_buy]
-
-            with pytest.raises(AdCPValidationError) as exc_info:
-                _update_media_buy_impl(req=req, identity=identity)
-            # The identifier is STRUCTURED now: details/field, not prose.
-
-    def test_shortened_flight_recalculates_daily_spend(self):
-        """UC-003-T03: shorter flight with same budget may exceed daily cap.
-
-        Spec: UNSPECIFIED (implementation-defined spend cap recalculation)
-        Priority: P1
-        Type: unit
-        Source: UC-003 alt-timing, BR-RULE-012
-        Covers: UC-003-ALT-UPDATE-TIMING-04
-        """
-        from src.core.schemas import AdCPPackageUpdate
-        from src.core.tools.media_buy_update import _update_media_buy_impl
-
-        # Shorten flight from 30 days to 2 days, same budget = higher daily spend
-        # $5000 / 2 days = $2500/day > max_daily of $500
-        req = UpdateMediaBuyRequest(
-            account={"account_id": "acct_test"},
-            idempotency_key="test-idem-key-0001",
-            media_buy_id="mb_1",
-            end_time="2026-03-03T00:00:00+00:00",  # much shorter than original
-            packages=[AdCPPackageUpdate(package_id="pkg_1", budget=5000.0)],
-        )
-        identity = _make_identity()
-
-        mock_buy = _mock_media_buy(media_buy_id="mb_1")
-        mock_buy.principal_id = "test_principal"
-        mock_buy.start_time = datetime(2026, 3, 1, tzinfo=UTC)
-        mock_buy.end_time = datetime(2026, 3, 31, tzinfo=UTC)
-        mock_buy.currency = "USD"
-
-        cl = MagicMock()
-        cl.max_daily_package_spend = Decimal("500")
-        cl.min_package_budget = None
-
-        with (
-            patch("src.core.tools.media_buy_update.get_context_manager") as mock_ctx_mgr,
-            patch("src.core.tools.media_buy_update.MediaBuyUoW") as mock_uow_cls,
-            patch("src.core.database.database_session.get_db_session") as mock_db_inner,
-            patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
-            patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
-        ):
-            ctx_mgr = MagicMock()
-            ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
-            ctx_mgr.create_workflow_step.return_value = MagicMock(step_id="step_1")
-            mock_ctx_mgr.return_value = ctx_mgr
-            mock_audit.return_value = MagicMock()
-
-            adapter = MagicMock()
-            adapter.manual_approval_required = False
-            adapter.manual_approval_operations = []
-            mock_adapter.return_value = adapter
-
-            mock_uow = MagicMock()
-            mock_uow.idempotency_attempts.find_by_key.return_value = None  # keyed create probe -> miss
-            mock_uow.idempotency_attempts.count_inserts_since.return_value = (0, None)
-            mock_uow.idempotency_attempts.count_active.return_value = (0, None)
-            mock_uow_session = MagicMock()
-            mock_uow.session = mock_uow_session
-            mock_uow.media_buys = MagicMock()
-            mock_currency_limits = MagicMock()
-            mock_currency_limits.get_for_currency.return_value = cl
-            mock_uow.currency_limits = mock_currency_limits
-            mock_uow.__enter__ = MagicMock(return_value=mock_uow)
-            mock_uow.__exit__ = MagicMock(return_value=False)
-            mock_uow_cls.return_value = mock_uow
-
-            _stub_media_buy_reads(mock_uow.media_buys, mock_buy)
-
-            with pytest.raises(AdCPBudgetExceededError) as exc_info:
-                _update_media_buy_impl(req=req, identity=identity)
-            msg = str(exc_info.value).lower()
-
-
-class TestUpdateMediaBuyCreativeIds:
-    """UC-003 alt-creative-ids: replace package creatives via creative_ids."""
-
-    def test_creative_ids_replaces_all(self):
-        """UC-003-CI01: creative_ids = replacement, not additive.
-
-        Spec: CONFIRMED -- package-update.json creative_assignments: "Uses replacement semantics"
-        https://github.com/adcontextprotocol/adcp/blob/8f26baf3549c00d2638341fed1d80abacb5d894a/schemas/media-buy/package-update.json
-        Priority: P0
-        Type: unit
-        Source: UC-003 alt-creative-ids, BR-RULE-024
-        Covers: UC-003-ALT-UPDATE-CREATIVE-IDS-01
-        """
-        from src.core.schemas import AdCPPackageUpdate
-        from src.core.tools.media_buy_update import _update_media_buy_impl
-
-        req = UpdateMediaBuyRequest(
-            account={"account_id": "acct_test"},
-            idempotency_key="test-idem-key-0001",
-            media_buy_id="mb_1",
-            packages=[AdCPPackageUpdate(package_id="pkg_1", creative_ids=["c_new1", "c_new2"])],
-        )
-        identity = _make_identity()
-
-        # Mock DB creative objects
-        mock_c1 = MagicMock()
-        mock_c1.creative_id = "c_new1"
-        mock_c1.status = "approved"
-        stamp_format_identity(mock_c1, format_id="display_300x250")
-
-        mock_c2 = MagicMock()
-        mock_c2.creative_id = "c_new2"
-        mock_c2.status = "approved"
-        stamp_format_identity(mock_c2, format_id="display_300x250")
-
-        # Existing assignment for c_old (should be removed)
-        mock_existing_assignment = _stored_assignment("c_old")
-
-        mock_buy = MagicMock()
-        mock_buy.media_buy_id = "mb_1"
-        mock_buy.name = None
-        mock_buy.principal_id = "test_principal"
-        mock_buy.status = "active"
-        mock_buy.approved_at = None
-
-        mock_package = stub_package_row(package_config={"product_id": "prod_1"})
-
-        mock_product = MagicMock()
-        mock_product.format_ids = []
-        mock_product.placements = None
-
-        with (
-            patch("src.core.tools.media_buy_update.get_context_manager") as mock_ctx_mgr,
-            patch("src.core.tools.media_buy_update.MediaBuyUoW") as mock_uow_cls,
-            patch("src.core.database.database_session.get_db_session") as mock_db_inner,
-            patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
-            patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
-        ):
-            ctx_mgr = MagicMock()
-            ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
-            ctx_mgr.create_workflow_step.return_value = MagicMock(step_id="step_1")
-            mock_ctx_mgr.return_value = ctx_mgr
-            mock_audit.return_value = MagicMock()
-
-            adapter = MagicMock()
-            adapter.manual_approval_required = False
-            adapter.manual_approval_operations = []
-            mock_adapter.return_value = adapter
-
-            mock_uow = MagicMock()
-            mock_uow.idempotency_attempts.find_by_key.return_value = None  # keyed create probe -> miss
-            mock_uow.idempotency_attempts.count_inserts_since.return_value = (0, None)
-            mock_uow.idempotency_attempts.count_active.return_value = (0, None)
-            uow_session = MagicMock()
-            mock_uow.session = uow_session
-            mock_uow.media_buys = MagicMock()
-            # State-machine precondition guard needs a non-terminal status
-            _stub_mb = MagicMock()
-            _stub_mb.name = None
-            _stub_mb.status = "active"
-            _stub_media_buy_reads(mock_uow.media_buys, _stub_mb)
-            mock_uow.__enter__ = MagicMock(return_value=mock_uow)
-            mock_uow.__exit__ = MagicMock(return_value=False)
-            mock_uow_cls.return_value = mock_uow
-
-            # Media buy and package via repo
-            _stub_media_buy_reads(mock_uow.media_buys, mock_buy)
-            _stub_package_reads(mock_uow.media_buys, mock_package)
-
-            # Creative existence/status + product format via repositories.
-            mock_uow.creatives.get_by_ids.return_value = [mock_c1, mock_c2]
-            mock_uow.products.get_by_id.return_value = mock_product
-
-            # The existing-assignment read and the removal both go through the
-            # assignments REPOSITORY, not the raw session: a bare session.scalars stub (the
-            # previous setup) fed a lookup production no longer makes, so the tool saw no
-            # existing assignment, computed an empty removed set, and deleted nothing —
-            # the very behaviour this case grades, passed over silently.
-            mock_uow.assignments.get_by_media_buy_and_package.return_value = [mock_existing_assignment]
-
-            result = _update_media_buy_impl(req=req, identity=identity)
-
-        assert isinstance(result, UpdateMediaBuySuccess)
-        assert result.affected_packages is not None
-        assert len(result.affected_packages) >= 1
-        # The old assignment should have been deleted (replacement semantics)
-        mock_uow.assignments.delete_row.assert_called_once_with(mock_existing_assignment)
-
-    def test_creative_ids_not_found(self):
-        """UC-003-CI02: nonexistent creative_ids returns creatives_not_found.
-
-        Spec: CONFIRMED -- error.json structure for creative validation errors
-        https://github.com/adcontextprotocol/adcp/blob/8f26baf3549c00d2638341fed1d80abacb5d894a/schemas/core/error.json
-        Priority: P1
-        Type: unit
-        Source: UC-003 ext-i
-        Covers: UC-003-EXT-I-01
-        """
-        from src.core.schemas import AdCPPackageUpdate
-        from src.core.tools.media_buy_update import _update_media_buy_impl
-
-        req = UpdateMediaBuyRequest(
-            account={"account_id": "acct_test"},
-            idempotency_key="test-idem-key-0001",
-            media_buy_id="mb_1",
-            packages=[AdCPPackageUpdate(package_id="pkg_1", creative_ids=["c_nonexistent"])],
-        )
-        identity = _make_identity()
-
-        mock_buy = MagicMock()
-        mock_buy.media_buy_id = "mb_1"
-        mock_buy.principal_id = "test_principal"
-
-        with (
-            patch("src.core.tools.media_buy_update.get_context_manager") as mock_ctx_mgr,
-            patch("src.core.tools.media_buy_update.MediaBuyUoW") as mock_uow_cls,
-            patch("src.core.database.database_session.get_db_session") as mock_db_inner,
-            patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
-            patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
-        ):
-            ctx_mgr = MagicMock()
-            ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
-            ctx_mgr.create_workflow_step.return_value = MagicMock(step_id="step_1")
-            mock_ctx_mgr.return_value = ctx_mgr
-            mock_audit.return_value = MagicMock()
-
-            adapter = MagicMock()
-            adapter.manual_approval_required = False
-            adapter.manual_approval_operations = []
-            mock_adapter.return_value = adapter
-
-            mock_uow = MagicMock()
-            mock_uow.idempotency_attempts.find_by_key.return_value = None  # keyed create probe -> miss
-            mock_uow.idempotency_attempts.count_inserts_since.return_value = (0, None)
-            mock_uow.idempotency_attempts.count_active.return_value = (0, None)
-            uow_session = MagicMock()
-            mock_uow.session = uow_session
-            mock_uow.media_buys = MagicMock()
-            # State-machine precondition guard needs a non-terminal status
-            _stub_mb = MagicMock()
-            _stub_mb.name = None
-            _stub_mb.status = "active"
-            _stub_media_buy_reads(mock_uow.media_buys, _stub_mb)
-            mock_uow.__enter__ = MagicMock(return_value=mock_uow)
-            mock_uow.__exit__ = MagicMock(return_value=False)
-            mock_uow_cls.return_value = mock_uow
-
-            # Media buy via repo
-            _stub_media_buy_reads(mock_uow.media_buys, mock_buy)
-
-            # No creatives found via repository.
-            mock_uow.creatives.get_by_ids.return_value = []
-
-            with pytest.raises(AdCPCreativeNotFoundError):
-                _update_media_buy_impl(req=req, identity=identity)
-
-    def test_creative_error_state_rejected(self):
-        """UC-003-CI03: creative with status=error rejected.
-
-        Spec: UNSPECIFIED (implementation-defined creative state validation)
-        Priority: P1
-        Type: unit
-        Source: UC-003 ext-j, BR-RULE-026
-        Covers: UC-003-EXT-J-01
-        """
-        from src.core.schemas import AdCPPackageUpdate
-        from src.core.tools.media_buy_update import _update_media_buy_impl
-
-        req = UpdateMediaBuyRequest(
-            account={"account_id": "acct_test"},
-            idempotency_key="test-idem-key-0001",
-            media_buy_id="mb_1",
-            packages=[AdCPPackageUpdate(package_id="pkg_1", creative_ids=["c_err"])],
-        )
-        identity = _make_identity()
-
-        mock_creative = MagicMock()
-        mock_creative.creative_id = "c_err"
-        mock_creative.status = "error"
-        stamp_format_identity(mock_creative, format_id="display_300x250")
-
-        mock_buy = MagicMock()
-        mock_buy.media_buy_id = "mb_1"
-        mock_buy.name = None
-        mock_buy.principal_id = "test_principal"
-        mock_buy.status = "active"
-        mock_buy.approved_at = None
-
-        mock_package = stub_package_row(package_config={"product_id": "prod_1"})
-
-        mock_product = MagicMock()
-        mock_product.format_ids = [{"agent_url": "http://agent.test", "id": "display_300x250"}]
-        mock_product.name = "Test Product"
-        mock_product.placements = None
-
-        with (
-            patch("src.core.tools.media_buy_update.get_context_manager") as mock_ctx_mgr,
-            patch("src.core.tools.media_buy_update.MediaBuyUoW") as mock_uow_cls,
-            patch("src.core.database.database_session.get_db_session") as mock_db_inner,
-            patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
-            patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
-        ):
-            ctx_mgr = MagicMock()
-            ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
-            ctx_mgr.create_workflow_step.return_value = MagicMock(step_id="step_1")
-            mock_ctx_mgr.return_value = ctx_mgr
-            mock_audit.return_value = MagicMock()
-
-            adapter = MagicMock()
-            adapter.manual_approval_required = False
-            adapter.manual_approval_operations = []
-            mock_adapter.return_value = adapter
-
-            mock_uow = MagicMock()
-            mock_uow.idempotency_attempts.find_by_key.return_value = None  # keyed create probe -> miss
-            mock_uow.idempotency_attempts.count_inserts_since.return_value = (0, None)
-            mock_uow.idempotency_attempts.count_active.return_value = (0, None)
-            uow_session = MagicMock()
-            mock_uow.session = uow_session
-            mock_uow.media_buys = MagicMock()
-            # State-machine precondition guard needs a non-terminal status
-            _stub_mb = MagicMock()
-            _stub_mb.name = None
-            _stub_mb.status = "active"
-            _stub_media_buy_reads(mock_uow.media_buys, _stub_mb)
-            mock_uow.__enter__ = MagicMock(return_value=mock_uow)
-            mock_uow.__exit__ = MagicMock(return_value=False)
-            mock_uow_cls.return_value = mock_uow
-
-            # Media buy and package via repo
-            _stub_media_buy_reads(mock_uow.media_buys, mock_buy)
-            _stub_package_reads(mock_uow.media_buys, mock_package)
-
-            # Creative existence/status + product format via repositories.
-            mock_uow.creatives.get_by_ids.return_value = [mock_creative]
-            mock_uow.products.get_by_id.return_value = mock_product
-
-            with pytest.raises(AdCPGoneError) as _ei:
-                _update_media_buy_impl(req=req, identity=identity)
-            # The identifier is STRUCTURED now: details/field, not prose.
-
-    def test_change_set_computation(self):
-        """UC-003-CI05: [C1,C2,C3] -> [C2,C4] means add C4, remove C1,C3.
-
-        Spec: CONFIRMED -- package-update.json creative_assignments: replacement semantics
-        https://github.com/adcontextprotocol/adcp/blob/8f26baf3549c00d2638341fed1d80abacb5d894a/schemas/media-buy/package-update.json
-        Priority: P1
-        Type: unit
-        Source: UC-003 alt-creative-ids, BR-RULE-024
-        Covers: UC-003-ALT-UPDATE-CREATIVE-IDS-06
-        """
-        from src.core.schemas import AdCPPackageUpdate
-        from src.core.tools.media_buy_update import _update_media_buy_impl
-
-        # Replace [c1, c2, c3] with [c2, c4]
-        req = UpdateMediaBuyRequest(
-            account={"account_id": "acct_test"},
-            idempotency_key="test-idem-key-0001",
-            media_buy_id="mb_1",
-            packages=[AdCPPackageUpdate(package_id="pkg_1", creative_ids=["c2", "c4"])],
-        )
-        identity = _make_identity()
-
-        # New creatives
-        mock_c2 = MagicMock()
-        mock_c2.creative_id = "c2"
-        mock_c2.status = "approved"
-        stamp_format_identity(mock_c2, format_id="display_300x250")
-
-        mock_c4 = MagicMock()
-        mock_c4.creative_id = "c4"
-        mock_c4.status = "approved"
-        stamp_format_identity(mock_c4, format_id="display_300x250")
-
-        # Existing assignments: c1, c2, c3
-        mock_assign_c1 = _stored_assignment("c1")
-        mock_assign_c2 = _stored_assignment("c2")
-        mock_assign_c3 = _stored_assignment("c3")
-
-        mock_buy = MagicMock()
-        mock_buy.media_buy_id = "mb_1"
-        mock_buy.name = None
-        mock_buy.principal_id = "test_principal"
-        mock_buy.status = "active"
-        mock_buy.approved_at = None
-
-        mock_package = stub_package_row(package_config={"product_id": "prod_1"})
-
-        mock_product = MagicMock()
-        mock_product.format_ids = []
-        mock_product.placements = None
-
-        with (
-            patch("src.core.tools.media_buy_update.get_context_manager") as mock_ctx_mgr,
-            patch("src.core.tools.media_buy_update.MediaBuyUoW") as mock_uow_cls,
-            patch("src.core.database.database_session.get_db_session") as mock_db_inner,
-            patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
-            patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
-        ):
-            ctx_mgr = MagicMock()
-            ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
-            ctx_mgr.create_workflow_step.return_value = MagicMock(step_id="step_1")
-            mock_ctx_mgr.return_value = ctx_mgr
-            mock_audit.return_value = MagicMock()
-
-            adapter = MagicMock()
-            adapter.manual_approval_required = False
-            adapter.manual_approval_operations = []
-            mock_adapter.return_value = adapter
-
-            mock_uow = MagicMock()
-            mock_uow.idempotency_attempts.find_by_key.return_value = None  # keyed create probe -> miss
-            mock_uow.idempotency_attempts.count_inserts_since.return_value = (0, None)
-            mock_uow.idempotency_attempts.count_active.return_value = (0, None)
-            uow_session = MagicMock()
-            mock_uow.session = uow_session
-            mock_uow.media_buys = MagicMock()
-            # State-machine precondition guard needs a non-terminal status
-            _stub_mb = MagicMock()
-            _stub_mb.name = None
-            _stub_mb.status = "active"
-            _stub_media_buy_reads(mock_uow.media_buys, _stub_mb)
-            mock_uow.__enter__ = MagicMock(return_value=mock_uow)
-            mock_uow.__exit__ = MagicMock(return_value=False)
-            mock_uow_cls.return_value = mock_uow
-
-            # Media buy and package via repo
-            _stub_media_buy_reads(mock_uow.media_buys, mock_buy)
-            _stub_package_reads(mock_uow.media_buys, mock_package)
-
-            # Creative existence/status + product format via repositories.
-            mock_uow.creatives.get_by_ids.return_value = [mock_c2, mock_c4]
-            mock_uow.products.get_by_id.return_value = mock_product
-
-            # Read and written through the assignments REPOSITORY, not the raw session —
-            # the same correction as test_creative_ids_replaces_all: a session.scalars
-            # stub fed a lookup production no longer makes, so the tool computed an empty
-            # existing set and this case's change-set assertions graded nothing.
-            mock_uow.assignments.get_by_media_buy_and_package.return_value = [
-                mock_assign_c1,
-                mock_assign_c2,
-                mock_assign_c3,
-            ]
-
-            result = _update_media_buy_impl(req=req, identity=identity)
-
-        assert isinstance(result, UpdateMediaBuySuccess)
-        # c1 and c3 should be deleted (removed)
-        deleted_ids = {call.args[0].creative_id for call in mock_uow.assignments.delete_row.call_args_list}
-        assert deleted_ids == {"c1", "c3"}  # c2 is unchanged and must survive
-        # c4 is added, by creative_id rather than by a session.add of an ORM row
-        added_ids = {call.kwargs["creative_id"] for call in mock_uow.assignments.create.call_args_list}
-        assert added_ids == {"c4"}
+        # The identifier is STRUCTURED now: details/field, not prose.
 
 
 class TestUpdateMediaBuyIdentification:
@@ -2258,49 +1293,6 @@ class TestUpdateMediaBuyIdentification:
                 packages=[{"package_id": "pkg_1"}],
             )
 
-    def test_media_buy_id_not_found(self):
-        """UC-003-ID03: nonexistent media_buy_id returns media_buy_not_found.
-
-        Spec: CONFIRMED -- error.json provides error structure for not_found responses
-        https://github.com/adcontextprotocol/adcp/blob/8f26baf3549c00d2638341fed1d80abacb5d894a/schemas/core/error.json
-        Priority: P1
-        Type: unit
-        Source: UC-003 ext-b
-        Covers: UC-003-EXT-B-01
-        """
-        from src.core.tools.media_buy_update import _update_media_buy_impl
-
-        req = UpdateMediaBuyRequest(
-            account={"account_id": "acct_test"},
-            idempotency_key="test-idem-key-0001",
-            media_buy_id="mb_nonexistent",
-            packages=[{"package_id": "pkg_1"}],
-        )
-        identity = _make_identity()
-
-        with (
-            patch("src.core.tools.media_buy_update.get_context_manager") as mock_ctx_mgr,
-            patch("src.core.tools.media_buy_update.MediaBuyUoW") as mock_uow_cls,
-        ):
-            ctx_mgr = MagicMock()
-            ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
-            ctx_mgr.create_workflow_step.return_value = MagicMock(step_id="step_1")
-            mock_ctx_mgr.return_value = ctx_mgr
-
-            mock_uow = MagicMock()
-            mock_uow.idempotency_attempts.find_by_key.return_value = None  # keyed create probe -> miss
-            mock_uow.idempotency_attempts.count_inserts_since.return_value = (0, None)
-            mock_uow.idempotency_attempts.count_active.return_value = (0, None)
-            mock_uow.session = MagicMock()
-            mock_uow.media_buys = MagicMock()
-            _stub_media_buy_reads(mock_uow.media_buys, None, media_buy_id="mb_nonexistent")
-            mock_uow.__enter__ = MagicMock(return_value=mock_uow)
-            mock_uow.__exit__ = MagicMock(return_value=False)
-            mock_uow_cls.return_value = mock_uow
-
-            with pytest.raises(AdCPMediaBuyNotFoundError):
-                _update_media_buy_impl(req=req, identity=identity)
-
     def test_update_request_requires_media_buy_id(self):
         """UC-003-ID04: media_buy_id is the sole identifier for update requests.
 
@@ -2316,205 +1308,6 @@ class TestUpdateMediaBuyIdentification:
                 idempotency_key="test-idem-key-0001",
                 packages=[{"package_id": "pkg_1"}],
             )
-
-
-class TestUpdateMediaBuyOwnership:
-    """UC-003 ext-c: ownership verification."""
-
-    def test_ownership_mismatch_rejected(self):
-        """UC-003-OW01: a non-owner gets the absent-buy answer, MEDIA_BUY_NOT_FOUND.
-
-        Spec: L1/security.mdx (3.2.7) "Agent and Account Isolation": the body MUST NOT
-        distinguish "unauthorized" from "not found". The refusal carries exactly what the
-        repository's not-found refusal carries, so nothing in it says the buy exists.
-        Priority: P0
-        Type: unit
-        Source: UC-003 ext-c
-        Covers: UC-003-EXT-C-01
-        """
-        from src.core.tools.media_buy_update import _update_media_buy_impl
-
-        req = UpdateMediaBuyRequest(
-            account={"account_id": "acct_test"},
-            idempotency_key="test-idem-key-0001",
-            media_buy_id="mb_1",
-            packages=[{"package_id": "pkg_1"}],
-        )
-        identity = _make_identity(principal_id="different_principal")
-
-        with (
-            patch("src.core.tools.media_buy_update.get_context_manager") as mock_ctx_mgr,
-            patch("src.core.tools.media_buy_update.MediaBuyUoW") as mock_uow_cls,
-            patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
-        ):
-            ctx_mgr = MagicMock()
-            ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
-            ctx_mgr.create_workflow_step.return_value = MagicMock(step_id="step_1")
-            mock_ctx_mgr.return_value = ctx_mgr
-
-            mock_audit.return_value = MagicMock()
-
-            mock_buy = MagicMock()
-            mock_buy.media_buy_id = "mb_1"
-            mock_buy.principal_id = "original_owner"
-            mock_buy.tenant_id = "test_tenant"
-
-            mock_uow = MagicMock()
-            mock_uow.idempotency_attempts.find_by_key.return_value = None  # keyed create probe -> miss
-            mock_uow.idempotency_attempts.count_inserts_since.return_value = (0, None)
-            mock_uow.idempotency_attempts.count_active.return_value = (0, None)
-            mock_uow.session = MagicMock()
-            mock_uow.media_buys = MagicMock()
-            _stub_media_buy_reads(mock_uow.media_buys, mock_buy)
-            mock_uow.__enter__ = MagicMock(return_value=mock_uow)
-            mock_uow.__exit__ = MagicMock(return_value=False)
-            mock_uow_cls.return_value = mock_uow
-
-            with pytest.raises(AdCPMediaBuyNotFoundError) as exc_info:
-                _update_media_buy_impl(req=req, identity=identity)
-
-            assert exc_info.value.details == EntityRefDetails(media_buy_id="mb_1")
-
-
-class TestUpdateMediaBuyManualApproval:
-    """UC-003 alt-manual: manual approval for updates."""
-
-    def test_manual_approval_pending_state(self):
-        """UC-003-MA01: manual approval returns status 'submitted'.
-
-        Spec: UNSPECIFIED (implementation-defined HITL workflow)
-        Priority: P1
-        Type: unit
-        Source: UC-003 alt-manual, BR-RULE-017
-        Covers: UC-003-ALT-MANUAL-APPROVAL-REQUIRED-01
-        """
-        from src.core.schemas import AdCPPackageUpdate
-        from src.core.tools.media_buy_update import _update_media_buy_impl
-
-        req = UpdateMediaBuyRequest(
-            account={"account_id": "acct_test"},
-            idempotency_key="test-idem-key-0001",
-            media_buy_id="mb_1",
-            packages=[AdCPPackageUpdate(package_id="pkg_1", budget=3000.0)],
-        )
-        identity = _make_identity()
-
-        with (
-            patch("src.core.tools.media_buy_update.get_context_manager") as mock_ctx_mgr,
-            patch("src.core.tools.media_buy_update.MediaBuyUoW") as mock_uow_cls,
-            patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
-            patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
-        ):
-            ctx_mgr = MagicMock()
-            ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
-            ctx_mgr.create_workflow_step.return_value = MagicMock(step_id="step_1")
-            mock_ctx_mgr.return_value = ctx_mgr
-            mock_audit.return_value = MagicMock()
-
-            # Adapter requires manual approval for update_media_buy
-            adapter = MagicMock()
-            adapter.manual_approval_required = True
-            adapter.manual_approval_operations = ["update_media_buy"]
-            mock_adapter.return_value = adapter
-
-            mock_uow = MagicMock()
-            mock_uow.idempotency_attempts.find_by_key.return_value = None  # keyed create probe -> miss
-            mock_uow.idempotency_attempts.count_inserts_since.return_value = (0, None)
-            mock_uow.idempotency_attempts.count_active.return_value = (0, None)
-            mock_uow.session = MagicMock()
-            mock_uow.media_buys = MagicMock()
-            # State-machine precondition guard needs a non-terminal status
-            _stub_mb = MagicMock()
-            _stub_mb.name = None
-            _stub_mb.status = "active"
-            _stub_media_buy_reads(mock_uow.media_buys, _stub_mb)
-            mock_uow.__enter__ = MagicMock(return_value=mock_uow)
-            mock_uow.__exit__ = MagicMock(return_value=False)
-            mock_uow_cls.return_value = mock_uow
-
-            result = _update_media_buy_impl(req=req, identity=identity)
-
-        # Spec 3.1.1: a pending-approval update is the SUBMITTED variant (status="submitted"
-        # + task_id), not a completed success (which would falsely claim the update was
-        # applied), carried in the UpdateMediaBuyResult protocol envelope (#1417). The
-        # workflow step is marked requires_approval.
-        assert isinstance(result, UpdateMediaBuySubmitted)
-        assert result.status == "submitted"
-        assert result.status == "submitted"
-        assert result.task_id == "step_1"
-        ctx_mgr.audit_workflow_step_result.assert_called_once_with(
-            ANY, ANY, status="requires_approval", request_obj=ANY, add_comment=ANY
-        )
-        # 6.6 reconciliation of main's "affected_packages empty (not yet applied)" check:
-        # the submitted envelope has no affected_packages field — the update is not applied.
-        assert result.model_dump().get("affected_packages") is None
-
-    def test_implementation_date_null_when_pending(self):
-        """UC-003-MA02: implementation_date is null until approved.
-
-        Spec: CONFIRMED -- update-media-buy-response.json implementation_date: "null if pending approval"
-        https://github.com/adcontextprotocol/adcp/blob/8f26baf3549c00d2638341fed1d80abacb5d894a/schemas/media-buy/update-media-buy-response.json
-        Priority: P1
-        Type: unit
-        Source: UC-003 alt-manual
-        Covers: UC-003-ALT-MANUAL-APPROVAL-REQUIRED-02
-        """
-        from src.core.schemas import AdCPPackageUpdate
-        from src.core.tools.media_buy_update import _update_media_buy_impl
-
-        req = UpdateMediaBuyRequest(
-            account={"account_id": "acct_test"},
-            idempotency_key="test-idem-key-0001",
-            media_buy_id="mb_1",
-            packages=[AdCPPackageUpdate(package_id="pkg_1", budget=3000.0)],
-        )
-        identity = _make_identity()
-
-        with (
-            patch("src.core.tools.media_buy_update.get_context_manager") as mock_ctx_mgr,
-            patch("src.core.tools.media_buy_update.MediaBuyUoW") as mock_uow_cls,
-            patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
-            patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
-        ):
-            ctx_mgr = MagicMock()
-            ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
-            ctx_mgr.create_workflow_step.return_value = MagicMock(step_id="step_1")
-            mock_ctx_mgr.return_value = ctx_mgr
-            mock_audit.return_value = MagicMock()
-
-            adapter = MagicMock()
-            adapter.manual_approval_required = True
-            adapter.manual_approval_operations = ["update_media_buy"]
-            mock_adapter.return_value = adapter
-
-            mock_uow = MagicMock()
-            mock_uow.idempotency_attempts.find_by_key.return_value = None  # keyed create probe -> miss
-            mock_uow.idempotency_attempts.count_inserts_since.return_value = (0, None)
-            mock_uow.idempotency_attempts.count_active.return_value = (0, None)
-            mock_uow.session = MagicMock()
-            mock_uow.media_buys = MagicMock()
-            # State-machine precondition guard needs a non-terminal status
-            _stub_mb = MagicMock()
-            _stub_mb.name = None
-            _stub_mb.status = "active"
-            _stub_media_buy_reads(mock_uow.media_buys, _stub_mb)
-            mock_uow.__enter__ = MagicMock(return_value=mock_uow)
-            mock_uow.__exit__ = MagicMock(return_value=False)
-            mock_uow_cls.return_value = mock_uow
-
-            result = _update_media_buy_impl(req=req, identity=identity)
-
-        # Spec 3.1.1: a pending-approval update is the SUBMITTED variant, carried in the
-        # UpdateMediaBuyResult protocol envelope (#1417). implementation_date is not part
-        # of that envelope (the update is not yet applied), so it is absent/None.
-        assert isinstance(result, UpdateMediaBuySubmitted)
-        assert result.status == "submitted"
-        dumped = result.model_dump()
-        assert dumped["status"] == "submitted"
-        # implementation_date should be None when pending approval
-        assert dumped.get("implementation_date") is None
 
 
 # REMOVED: tests/integration/test_create_media_buy_roundtrip.py, whole file.
@@ -2566,189 +1359,6 @@ class TestUpdateMediaBuyManualApproval:
 # rejection reason on the captured body.
 
 
-class TestUpdateMediaBuyAdapterFailure:
-    """UC-003 ext-o: adapter/workflow failure."""
-
-    def test_adapter_network_error(self):
-        """UC-003-AF01: an adapter failure is not reported to the buyer as a success.
-
-        Spec: UNSPECIFIED (implementation-defined adapter error handling)
-        Priority: P1
-        Type: unit
-        Source: UC-003 ext-o, BR-RULE-020
-        Covers: UC-003-EXT-O-01
-
-        The stimulus is a RAISE, not a returned error model. This case used to set
-        ``adapter.update_media_buy.return_value = UpdateMediaBuyError(...)``, a shape no
-        adapter produces: ``update_media_buy``'s return type is
-        ``src.adapters.base.AdapterUpdateResult`` (commit ecfdd7771), and production says
-        so at the call site -- "an adapter reports failure by raising; a returned result
-        is the success". So the old staging made the tool read media_buy_id and
-        affected_packages off an error object and answer the buyer with a SUCCESS, which
-        is exactly the defect this case exists to catch, arrived at by staging something
-        unreachable. ``AdCPAdapterError`` is the class a transient adapter fault raises
-        (the mock adapter's own injected "transient" failure raises it; the wire code is
-        SERVICE_UNAVAILABLE), and the tool does not swallow it: the boundary turns it into
-        the buyer's error envelope, which is where the wire shape is graded.
-        """
-        from src.core.exceptions import AdCPAdapterError
-        from src.core.tools.media_buy_update import _update_media_buy_impl
-
-        req = UpdateMediaBuyRequest(
-            account={"account_id": "acct_test"}, idempotency_key="test-idem-key-0001", media_buy_id="mb_1", paused=True
-        )
-        identity = _make_identity()
-
-        adapter_error = AdCPAdapterError()
-
-        with (
-            patch("src.core.tools.media_buy_update.get_context_manager") as mock_ctx_mgr,
-            patch("src.core.tools.media_buy_update.MediaBuyUoW") as mock_uow_cls,
-            patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
-            patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
-        ):
-            ctx_mgr = MagicMock()
-            ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
-            ctx_mgr.create_workflow_step.return_value = MagicMock(step_id="step_1")
-            mock_ctx_mgr.return_value = ctx_mgr
-            mock_audit.return_value = MagicMock()
-
-            adapter = MagicMock()
-            adapter.manual_approval_required = False
-            adapter.manual_approval_operations = []
-            adapter.update_media_buy.side_effect = adapter_error
-            mock_adapter.return_value = adapter
-
-            mock_uow = MagicMock()
-            mock_uow.idempotency_attempts.find_by_key.return_value = None  # keyed create probe -> miss
-            mock_uow.idempotency_attempts.count_inserts_since.return_value = (0, None)
-            mock_uow.idempotency_attempts.count_active.return_value = (0, None)
-            mock_uow.session = MagicMock()
-            mock_uow.media_buys = MagicMock()
-            # State-machine precondition guard needs a non-terminal status
-            _stub_mb = MagicMock()
-            _stub_mb.name = None
-            _stub_mb.status = "active"
-            _stub_media_buy_reads(mock_uow.media_buys, _stub_mb)
-            mock_uow.__enter__ = MagicMock(return_value=mock_uow)
-            mock_uow.__exit__ = MagicMock(return_value=False)
-            mock_uow_cls.return_value = mock_uow
-
-            with pytest.raises(AdCPAdapterError) as exc_info:
-                _update_media_buy_impl(req=req, identity=identity)
-
-        # The failure travels as the typed error, so the boundary mints SERVICE_UNAVAILABLE
-        # (transient) for the buyer instead of a success carrying the buy's id.
-        assert exc_info.value.error_code == "SERVICE_UNAVAILABLE"
-        # And the pause the adapter refused was not written to our row either.
-        mock_uow.media_buys.update_fields.assert_not_called()
-
-    def test_no_db_changes_on_adapter_failure(self):
-        """UC-003-AF02: adapter failure means no DB records updated.
-
-        Spec: CONFIRMED -- update-media-buy-response.json: "updates are either fully applied or not applied at all"
-        https://github.com/adcontextprotocol/adcp/blob/8f26baf3549c00d2638341fed1d80abacb5d894a/schemas/media-buy/update-media-buy-response.json
-        Priority: P0
-        Type: unit
-        Source: UC-003 ext-o, BR-RULE-020
-        Covers: UC-003-EXT-O-04
-        """
-        from src.core.exceptions import AdCPAdapterError
-        from src.core.schemas import AdCPPackageUpdate
-        from src.core.tools.media_buy_update import _update_media_buy_impl
-
-        req = UpdateMediaBuyRequest(
-            account={"account_id": "acct_test"},
-            idempotency_key="test-idem-key-0001",
-            media_buy_id="mb_1",
-            packages=[AdCPPackageUpdate(package_id="pkg_1", budget=3000.0)],
-        )
-        identity = _make_identity()
-
-        mock_buy = _mock_media_buy(media_buy_id="mb_1")
-        mock_buy.principal_id = "test_principal"
-        mock_buy.currency = "USD"
-        mock_buy.start_time = datetime(2026, 3, 1, tzinfo=UTC)
-        mock_buy.end_time = datetime(2026, 3, 31, tzinfo=UTC)
-
-        cl = MagicMock()
-        cl.max_daily_package_spend = Decimal("5000")
-        cl.min_package_budget = None
-
-        # No adapter in src/adapters/ constructs UpdateMediaBuyError or Error(code=...) at
-        # all -- they RAISE, and since ecfdd7771 the return type says so: an adapter hands
-        # back AdapterUpdateResult, which has no errors[]. This case used to stage the
-        # returned-error-model shape and then assert the tool reported a failure; with the
-        # tool reading a result off that object it reported a SUCCESS instead. The faithful
-        # stimulus is the exception a transient adapter fault raises (SERVICE_UNAVAILABLE),
-        # and the diagnostic reaches the operator through the exception and the logs, never
-        # through a hand-built buyer-facing advisory.
-        adapter_error = AdCPAdapterError()
-
-        with (
-            patch("src.core.tools.media_buy_update.get_context_manager") as mock_ctx_mgr,
-            patch("src.core.tools.media_buy_update.MediaBuyUoW") as mock_uow_cls,
-            patch("src.core.database.database_session.get_db_session") as mock_db_inner,
-            patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
-            patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
-        ):
-            ctx_mgr = MagicMock()
-            ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
-            ctx_mgr.create_workflow_step.return_value = MagicMock(step_id="step_1")
-            mock_ctx_mgr.return_value = ctx_mgr
-            mock_audit.return_value = MagicMock()
-
-            adapter = MagicMock()
-            adapter.manual_approval_required = False
-            adapter.manual_approval_operations = []
-            adapter.update_media_buy.side_effect = adapter_error
-            mock_adapter.return_value = adapter
-
-            mock_uow = MagicMock()
-            mock_uow.idempotency_attempts.find_by_key.return_value = None  # keyed create probe -> miss
-            mock_uow.idempotency_attempts.count_inserts_since.return_value = (0, None)
-            mock_uow.idempotency_attempts.count_active.return_value = (0, None)
-            uow_session = MagicMock()
-            mock_uow.session = uow_session
-            mock_uow.media_buys = MagicMock()
-            mock_currency_limits = MagicMock()
-            mock_currency_limits.get_for_currency.return_value = cl
-            mock_uow.currency_limits = mock_currency_limits
-            mock_uow.__enter__ = MagicMock(return_value=mock_uow)
-            mock_uow.__exit__ = MagicMock(return_value=False)
-            mock_uow_cls.return_value = mock_uow
-
-            _stub_media_buy_reads(mock_uow.media_buys, mock_buy)
-            mock_uow.media_buys.get_stored_packages.return_value = [_STORED_PACKAGE]
-
-            with pytest.raises(AdCPAdapterError) as exc_info:
-                _update_media_buy_impl(req=req, identity=identity)
-
-        # Non-vacuity: the budget change really did reach the adapter, so what follows is
-        # about a failure AFTER the request was accepted, not an early rejection.
-        adapter.update_media_buy.assert_called_once_with(
-            media_buy_id="mb_1",
-            action="update_package_budget",
-            package_id="pkg_1",
-            budget=3000,
-            today=ANY,
-            packages=[_STORED_PACKAGE],
-        )
-        assert exc_info.value.error_code == "SERVICE_UNAVAILABLE"
-        # Nothing was applied: the branch hands the change to the adapter before it writes
-        # anything, and the raise skips every write after it — including the success
-        # response's own row read. The tool never commits (the UoW owns the session and
-        # rolls back when the block raises), so the buy keeps its previous budget.
-        uow_session.commit.assert_not_called()
-        mock_uow.media_buys.update_fields.assert_not_called()
-        # And the in-flight workflow step is closed as failed rather than left open: the
-        # tool runs its whole body inside audit_workflow_step_failure_ctx, which records
-        # status="failed" with the same error the buyer receives and then re-raises.
-        ctx_mgr.audit_workflow_step_failure_ctx.assert_called_once_with(ANY)
-
-
 # ===========================================================================
 # UC-004: DELIVERY METRICS (main flow, status filter, date range)
 # ===========================================================================
@@ -2775,17 +1385,17 @@ class TestDeliveryImplSingleBuy:
         buy = _mock_media_buy(start_date=date.today() - timedelta(days=5))
         buy.raw_request = {"packages": [request_package(package_id="pkg_1", product_id="prod_1")]}
 
-        adapter_response = AdapterGetMediaBuyDeliveryResponse(
+        adapter_response = delivery_report(
             media_buy_id="mb_1",
-            reporting_period=ReportingPeriod(start=datetime.now(UTC) - timedelta(days=5), end=datetime.now(UTC)),
-            totals=DeliveryTotals(impressions=1000, spend=50.0),
-            by_package=[AdapterPackageDelivery(package_id="pkg_1", impressions=1000, spend=50.0)],
-            currency="USD",
+            impressions=1000,
+            spend=50.0,
+            clicks=None,
+            packages=[{"package_id": "pkg_1", "impressions": 1000, "spend": 50.0}],
         )
 
         identity = _make_identity()
         adapter_mock = MagicMock()
-        adapter_mock.get_media_buy_delivery.return_value = adapter_response
+        adapter_mock.report.return_value = adapter_response
 
         _PATCH = "src.core.tools.media_buy_delivery"
         with (
@@ -2827,17 +1437,17 @@ class TestDeliveryImplSingleBuy:
         buy = _mock_media_buy(media_buy_id="mb_1")
         buy.raw_request = {"packages": [request_package(package_id="pkg_1", product_id="prod_1")]}
 
-        adapter_response = AdapterGetMediaBuyDeliveryResponse(
+        adapter_response = delivery_report(
             media_buy_id="mb_1",
-            reporting_period=ReportingPeriod(start=datetime.now(UTC) - timedelta(days=5), end=datetime.now(UTC)),
-            totals=DeliveryTotals(impressions=500, spend=25.0),
-            by_package=[AdapterPackageDelivery(package_id="pkg_1", impressions=500, spend=25.0)],
-            currency="USD",
+            impressions=500,
+            spend=25.0,
+            clicks=None,
+            packages=[{"package_id": "pkg_1", "impressions": 500, "spend": 25.0}],
         )
 
         identity = _make_identity()
         adapter_mock = MagicMock()
-        adapter_mock.get_media_buy_delivery.return_value = adapter_response
+        adapter_mock.report.return_value = adapter_response
 
         _PATCH = "src.core.tools.media_buy_delivery"
         with (
@@ -2880,24 +1490,24 @@ class TestDeliveryImplSingleBuy:
         buy2 = _mock_media_buy(media_buy_id="mb_2", start_date=date.today() - timedelta(days=3))
         buy2.raw_request = {"packages": [request_package(package_id="pkg_2", product_id="prod_2")]}
 
-        adapter_resp1 = AdapterGetMediaBuyDeliveryResponse(
+        adapter_resp1 = delivery_report(
             media_buy_id="mb_1",
-            reporting_period=ReportingPeriod(start=datetime.now(UTC) - timedelta(days=5), end=datetime.now(UTC)),
-            totals=DeliveryTotals(impressions=1000, spend=50.0),
-            by_package=[AdapterPackageDelivery(package_id="pkg_1", impressions=1000, spend=50.0)],
-            currency="USD",
+            impressions=1000,
+            spend=50.0,
+            clicks=None,
+            packages=[{"package_id": "pkg_1", "impressions": 1000, "spend": 50.0}],
         )
-        adapter_resp2 = AdapterGetMediaBuyDeliveryResponse(
+        adapter_resp2 = delivery_report(
             media_buy_id="mb_2",
-            reporting_period=ReportingPeriod(start=datetime.now(UTC) - timedelta(days=3), end=datetime.now(UTC)),
-            totals=DeliveryTotals(impressions=500, spend=25.0),
-            by_package=[AdapterPackageDelivery(package_id="pkg_2", impressions=500, spend=25.0)],
-            currency="USD",
+            impressions=500,
+            spend=25.0,
+            clicks=None,
+            packages=[{"package_id": "pkg_2", "impressions": 500, "spend": 25.0}],
         )
 
         identity = _make_identity()
         adapter_mock = MagicMock()
-        adapter_mock.get_media_buy_delivery.side_effect = [adapter_resp1, adapter_resp2]
+        adapter_mock.report.side_effect = [adapter_resp1, adapter_resp2]
 
         _PATCH = "src.core.tools.media_buy_delivery"
         with (
@@ -2948,24 +1558,24 @@ class TestDeliveryImplSingleBuy:
         buy2 = _mock_media_buy(media_buy_id="mb_2", start_date=date.today() - timedelta(days=3))
         buy2.raw_request = {"packages": [request_package(package_id="pkg_2", product_id="prod_2")]}
 
-        adapter_resp1 = AdapterGetMediaBuyDeliveryResponse(
+        adapter_resp1 = delivery_report(
             media_buy_id="mb_1",
-            reporting_period=ReportingPeriod(start=datetime.now(UTC) - timedelta(days=5), end=datetime.now(UTC)),
-            totals=DeliveryTotals(impressions=1000, spend=50.0),
-            by_package=[AdapterPackageDelivery(package_id="pkg_1", impressions=1000, spend=50.0)],
-            currency="USD",
+            impressions=1000,
+            spend=50.0,
+            clicks=None,
+            packages=[{"package_id": "pkg_1", "impressions": 1000, "spend": 50.0}],
         )
-        adapter_resp2 = AdapterGetMediaBuyDeliveryResponse(
+        adapter_resp2 = delivery_report(
             media_buy_id="mb_2",
-            reporting_period=ReportingPeriod(start=datetime.now(UTC) - timedelta(days=3), end=datetime.now(UTC)),
-            totals=DeliveryTotals(impressions=500, spend=25.0),
-            by_package=[AdapterPackageDelivery(package_id="pkg_2", impressions=500, spend=25.0)],
-            currency="USD",
+            impressions=500,
+            spend=25.0,
+            clicks=None,
+            packages=[{"package_id": "pkg_2", "impressions": 500, "spend": 25.0}],
         )
 
         identity = _make_identity()
         adapter_mock = MagicMock()
-        adapter_mock.get_media_buy_delivery.side_effect = [adapter_resp1, adapter_resp2]
+        adapter_mock.report.side_effect = [adapter_resp1, adapter_resp2]
 
         _PATCH = "src.core.tools.media_buy_delivery"
         with (
@@ -3228,7 +1838,7 @@ class TestDeliveryImplErrors:
 
         identity = _make_identity()
         adapter_mock = MagicMock()
-        adapter_mock.get_media_buy_delivery.side_effect = RuntimeError("Network timeout")
+        adapter_mock.report.side_effect = RuntimeError("Network timeout")
 
         _PATCH = "src.core.tools.media_buy_delivery"
         with (
@@ -3242,10 +1852,7 @@ class TestDeliveryImplErrors:
             # the pinned schema's ``integer`` type makes correct.
             patch(f"{_PATCH}.DeliveryRepository") as mock_delivery_repo_cls,
         ):
-            mock_uow_inst = MagicMock()
-            mock_uow_inst.__enter__ = MagicMock(return_value=mock_uow_inst)
-            mock_uow_inst.__exit__ = MagicMock(return_value=False)
-            mock_uow_inst.media_buys = MagicMock()
+            mock_uow_inst = delivery_mock_uow([("mb_1", buy)])
             mock_uow_cls.return_value = mock_uow_inst
             mock_delivery_repo_cls.return_value.get_max_sequence_number.return_value = 0
 

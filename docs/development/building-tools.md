@@ -914,40 +914,13 @@ Or it strips a field that belongs on the wire, such as `Product.expires_at`. Nev
 
 ### Adapters take and return a carrier, not a wire model
 
-An ad-server adapter never sees the buyer's DTO and never returns the buyer's response model.
-`src/adapters/base.py` declares the carriers on both sides, and both set `extra="forbid"`:
-
-```python
-class AdapterCreateResult(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    media_buy_id: str
-    packages: list[ResponsePackage]
-    creative_deadline: AwareDatetime | None = None
-    #: package_id -> ad-server line-item id, persisted as package_config["platform_line_item_id"].
-    platform_line_item_ids: dict[str, str] = Field(default_factory=dict)
-```
-
-`create_media_buy` takes an `AdapterCreateRequest` and returns an `AdapterCreateResult`;
-`update_media_buy` takes primitives and returns an `AdapterUpdateResult` carrying
-`media_buy_id` and `affected_packages`. An adapter raises a failure as an
-`AdCPSalesAgentError` subclass and never returns one.
-
-Inbound, `AdapterCreateRequest` carries exactly what adapters read and nothing a buyer must
-send: `brand`, `po_number`, `total_budget` as one already-summed value, `already_approved`, and
-`push_notification_config`. It has two constructors, `from_buyer_request` and
-`from_persisted_request`, and neither names the buyer-supplied fields: both read a set derived
-from the declared fields minus the seller-supplied ones. Handing adapters the DTO forced the
-approval replay to rebuild one off the row and fabricate an `idempotency_key` no buyer had
-sent, in a field whose whole meaning is what the buyer sent, and to mark a replay with a
-private `setattr`.
-
-Outbound, nothing serializes a carrier to a buyer, so each can hold a seller-internal
-value without a wire model having to strip it. `extra="forbid"` is what makes "exactly what
-the tool reads" a check rather than a claim: a kwarg no tool reads raises at construction
-instead of being dropped, which is how one adapter kept passing a field that had left the
-carrier. The tool writes the row and then builds the buyer's `CreateMediaBuySuccess` from the
-persisted row, so the buyer sees what was stored.
+For a create, the seller builds a `BuyToPlace` for each product connection from
+the accepted request and the seller’s product terms. The adapter’s `plan` returns
+a plan or a typed refusal. After seller approval, `execute` returns a `Placement`
+containing the actual platform identifiers. For an update, the seller supplies the
+persisted placement to `plan_update` and stores the result of `execute_update`.
+The seller builds the buyer’s response from the persisted buy. See the
+[adapter contract](../adapters/creating-an-adapter.md#implement-the-abstract-methods).
 
 ## Idempotency
 

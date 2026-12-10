@@ -18,6 +18,7 @@ from src.core.tools.products import _get_products_impl
 from tests.factories import PricingOptionFactory
 from tests.factories.account import seed_default_account
 from tests.factories.principal import PrincipalFactory, plaintext_token_for
+from tests.factories.product import bind_booking_products
 from tests.helpers.adcp_factories import create_test_media_buy_request, create_test_package_request
 from tests.integration.media_buy_helpers import assert_created, make_media_buy_identity
 from tests.utils.database_helpers import bind_factories_to_session, create_tenant_with_timestamps
@@ -246,6 +247,7 @@ def setup_tenant_with_pricing_products(integration_db):
         )
         session.add(pricing_multi_cpp)
 
+        bind_booking_products(session, tenant.tenant_id)
         session.commit()
 
     yield

@@ -3,9 +3,7 @@
 An admin approval route calls ``execute_approved_media_buy``, which is the sole
 post-adapter writer of the media-buy row. A test that patches that callee has
 removed the only writer, so it can no longer assert anything about what the
-approval persisted. The one thing worth patching is the AD-SERVER boundary
-(``ADAPTER_BOUNDARY``), which leaves the callee, both units of work, and every
-commit running for real.
+approval persisted. These helpers use a configured Mock adapter and real seller transactions.
 
 Getting a buy through that callee needs more than a ``MediaBuyFactory`` row — see
 ``seed_pending_buy`` — and getting a creative through the asset gate needs more
@@ -17,33 +15,10 @@ routes all need them.
 from __future__ import annotations
 
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
-
-# The ad-server boundary: the one seam worth patching in an approval test. Patched
-# on the defining module because ``execute_approved_media_buy`` resolves it as a
-# module global.
-ADAPTER_BOUNDARY = "src.core.tools.media_buy_create._execute_adapter_media_buy_creation"
-
-
-def adapter_success(*_args: Any, **_kwargs: Any) -> Any:
-    """What a healthy adapter hands back: an order id and no packages to map.
-
-    This stands in for ``_execute_adapter_media_buy_creation``, whose return type
-    IS the adapter contract, so it returns ``AdapterCreateResult`` and not a wire
-    model. The carrier declares only what the tool reads off an adapter, and its
-    ``extra="forbid"`` refuses anything else, so this cannot claim a
-    ``confirmed_at`` or a ``revision`` that only the persisted row owns.
-    """
-    from src.adapters.base import AdapterCreateResult
-
-    return AdapterCreateResult(media_buy_id=f"gam_order_{uuid.uuid4().hex[:8]}", packages=[])
-
-
-def adapter_failure(*_args: Any, **_kwargs: Any) -> Any:
-    """What a sick adapter does: raise out of the boundary call."""
-    raise RuntimeError("ad server rejected the order")
 
 
 def login_as(client: Any, *, tenant_id: str, email: str = "test@example.com", super_admin: bool = True) -> None:
@@ -162,7 +137,13 @@ def pending_media_buy(
     )
 
 
-def seed_pending_buy(*, starts_in_days: int, status: str = "pending_approval") -> SeededBuy:
+def seed_pending_buy(
+    *,
+    starts_in_days: int,
+    status: str = "pending_approval",
+    creative_id: str | None = None,
+    fail_on_create: bool = False,
+) -> SeededBuy:
     """Seed a tenant + product + pending-approval buy + its approval step.
 
     The buy carries everything ``execute_approved_media_buy`` reconstructs from: a
@@ -179,8 +160,15 @@ def seed_pending_buy(*, starts_in_days: int, status: str = "pending_approval") -
 
     Requires the factories to be bound to a session (the ``factory_session`` fixture).
     """
+    from sqlalchemy.orm import object_session
+
     from src.core.context_manager import ContextManager
+    from src.core.database.repositories.product import ProductRepository
+    from src.core.tools.media_buy_create import ApprovalOutcome
     from tests.factories import (
+        AdapterConfigFactory,
+        CreativeAssignmentFactory,
+        CreativeFactory,
         MediaPackageFactory,
         PricingOptionFactory,
         PrincipalFactory,
@@ -193,13 +181,20 @@ def seed_pending_buy(*, starts_in_days: int, status: str = "pending_approval") -
     tenant = TenantFactory(tenant_id=f"t_appr_{suffix}", ad_server="mock")
     principal = PrincipalFactory(tenant=tenant, principal_id=f"p_appr_{suffix}")
     product = ProductFactory(tenant=tenant, product_id=f"prod_appr_{suffix}")
-    PricingOptionFactory(product=product)
+    pricing = PricingOptionFactory(product=product)
+    connection = AdapterConfigFactory(
+        tenant=tenant, adapter_type="mock", config_json={"test_behavior": {"fail_on_create": fail_on_create}}
+    )
+    session = object_session(product)
+    assert session is not None
+    ProductRepository(session, tenant.tenant_id).add_connection(product.product_id, connection.connection_id)
+    session.commit()
 
     media_buy_id = f"mb_appr_{suffix}"
     media_buy = pending_media_buy(
         tenant=tenant,
         principal=principal,
-        package={"product_id": product.product_id, "budget": 5000.0, "pricing_option_id": "cpm_usd_fixed"},
+        package={"product_id": product.product_id, "budget": 5000.0, "pricing_option_id": pricing.pricing_option_id},
         starts_in_days=starts_in_days,
         flight_days=30,
         media_buy_id=media_buy_id,
@@ -207,7 +202,12 @@ def seed_pending_buy(*, starts_in_days: int, status: str = "pending_approval") -
     )
     # The row's budget and package_config (with the pricing_info the approval books from)
     # come from the raw_request package, as production's pending writer writes them.
-    MediaPackageFactory(media_buy=media_buy, package_id=f"pkg_appr_{suffix}")
+    package_row = MediaPackageFactory(media_buy=media_buy, package_id=f"pkg_appr_{suffix}", pricing_option=pricing)
+    if creative_id is not None:
+        creative = uploadable_creative(
+            CreativeFactory, tenant=tenant, principal=principal, creative_id=creative_id, status="approved"
+        )
+        CreativeAssignmentFactory(creative=creative, media_buy=media_buy, package_id=package_row.package_id)
 
     # The access grant that used to be written here by hand is now MediaBuyFactory's own
     # ``grant_account_access`` post-generation hook: a factory that cannot produce a
@@ -220,11 +220,53 @@ def seed_pending_buy(*, starts_in_days: int, status: str = "pending_approval") -
     context = cm.create_context(tenant_id=tenant.tenant_id, principal_id=principal.principal_id)
     step = cm.create_workflow_step(
         context_id=context.context_id,
-        step_type="approval",
+        step_type="media_buy_creation",
         owner="publisher",
         status="requires_approval",
         tool_name="create_media_buy",
         request_data={},
-        object_mappings=[{"object_type": "media_buy", "object_id": media_buy_id, "action": "approve"}],
+        object_mappings=[{"object_type": "media_buy", "object_id": media_buy_id, "action": "create"}],
     )
+    if status == "pending_approval":
+        reviewed = run_approval(media_buy_id, tenant.tenant_id)
+        assert reviewed.outcome is ApprovalOutcome.REVIEW_REQUIRED, reviewed.error
     return SeededBuy(tenant, principal, media_buy, context.context_id, step.step_id)
+
+
+@contextmanager
+def booking_controller_env(*, auto_create: bool, package_count: int = 1, forecast_pending: bool = True):
+    """A seller on a real review path with a stateful external GAM network."""
+    from src.core.database.models import AdapterConfig
+    from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
+    from tests.factories.request import CreateMediaBuyRequestFactory, PackageRequestFactory
+    from tests.harness.media_buy_create_update_list import MediaBuyTransactionEnv
+    from tests.helpers.tls_material import start_tls_origin
+
+    with MediaBuyTransactionEnv(auto_create_media_buys=auto_create) as env:
+        tenant, _principal = env.setup_default_data(human_review_required=False)
+        env.setup_default_account()
+        products = [
+            env.setup_product_chain(tenant, product_id=f"product_{index}", delivery_type="guaranteed")
+            for index in range(package_count)
+        ]
+        env.sell_through_gam(advertiser_id="123", products=[product for product, _ in products])
+        # GAM onboarding replaces the original Mock adapter configuration.
+        # State the approval policy on the actual adapter the controller builds.
+        env.get_one(AdapterConfig, tenant_id=tenant.tenant_id).gam_manual_approval_required = not auto_create
+        env._configure_gam_client(
+            order_approval_faults=["ForecastingError.NO_FORECAST_YET"] if forecast_pending else []
+        )
+        receiver = start_tls_origin(env._guard, "bookkeeping controller Slack receiver")
+        tenant.slack_webhook_url = receiver.base_url
+        env.get_session().commit()
+        tenant_id = tenant.tenant_id
+        payload = CreateMediaBuyRequestFactory.payload(
+            account={"account_id": DEFAULT_TEST_ACCOUNT_ID},
+            packages=[
+                PackageRequestFactory.payload(
+                    product_id=product.product_id, pricing_option_id=pricing.pricing_option_id, budget=5000.0
+                )
+                for product, pricing in products
+            ],
+        )
+        yield env, tenant_id, receiver, payload

@@ -1,55 +1,9 @@
-"""Tests for get_media_buy_delivery with real GAM metrics."""
+"""Delivery totals for a seller buy without any booked placements."""
 
-from datetime import UTC, datetime, timedelta
-from unittest.mock import MagicMock, Mock, patch
-
-import pytest
-
-from src.core.schemas import Principal, ReportingPeriod
-from tests.helpers.gam_client import build_gam_adapter
+from src.core.placement_reporting import delivery_totals
 
 
-@pytest.fixture
-def mock_principal():
-    """Create a mock principal for testing."""
-    principal = Mock(spec=Principal)
-    principal.principal_id = "test_principal"
-    principal.platform_mappings = {"google_ad_manager": {"advertiser_id": "789"}}
-    return principal
-
-
-@pytest.fixture
-def gam_adapter(mock_principal):
-    """Create a GAM adapter for testing."""
-    config = {
-        "network_code": "123456",
-        "trafficker_id": "101112",
-        "refresh_token": "test_token",
-        "enabled": True,
-    }
-    return build_gam_adapter(MagicMock(), principal=mock_principal, config=config, tenant_id="test_tenant")
-
-
-def test_get_media_buy_delivery_media_buy_not_found(gam_adapter):
-    """Test get_media_buy_delivery handles missing media buy gracefully."""
-    # Setup
-    media_buy_id = "mb_nonexistent"
-    date_range = ReportingPeriod(
-        start=datetime.now(UTC),
-        end=datetime.now(UTC) + timedelta(days=7),
-    )
-
-    # Mock database query to return None
-    with patch("src.core.database.database_session.get_db_session") as mock_db:
-        mock_session = MagicMock()
-        mock_db.return_value.__enter__.return_value = mock_session
-        mock_session.scalars.return_value.first.return_value = None
-
-        # Execute
-        result = gam_adapter.get_media_buy_delivery(media_buy_id, date_range, datetime.now())
-
-        # Assert - should return empty metrics
-        assert result is not None
-        assert result.media_buy_id == media_buy_id
-        assert result.totals.impressions == 0
-        assert result.totals.spend == 0
+def test_unplaced_buy_has_zero_reported_delivery():
+    totals = delivery_totals([])
+    assert (totals.impressions, totals.spend) == (0, 0)
+    assert totals.clicks is None

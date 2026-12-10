@@ -5,44 +5,21 @@ Implements the AdServerAdapter interface for Microsoft's Xandr platform.
 """
 
 import logging
-from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from dateutil import parser as dateutil_parser
 from pydantic import JsonValue
 
-from src.adapters.base import (
-    AdapterCreateRequest,
-    AdapterCreateResult,
-    AdapterUpdateResult,
-    AdServerAdapter,
-    StoredPackage,
-)
-from src.adapters.utils.pricing import resolve_package_rate
+from src.adapters.base import AdServerAdapter
 from src.adapters.vendor_http import VendorHttpClient, require_vendor
 from src.core.exceptions import AdCPAdapterError, AdCPConfigurationError, AdCPInternalError
-from src.core.helpers.brand_key import brand_key_parts
 from src.core.schemas import (
-    AdapterGetMediaBuyDeliveryResponse,
     AnyTargeting,
-    MediaPackage,
     Principal,
     Product,
-    ReportingPeriod,
 )
 from src.core.security.outbound_http import OutboundError
-from src.core.traffic_carrier import CreativesByPackage
-
-# NOTE: Xandr adapter needs full refactor - it's using old schemas and patterns
-# The other methods (get_media_buy_status, get_media_buy_delivery, etc.) still use old schemas
-# that no longer exist. Only create_media_buy has been updated to match the current API.
-#
-# TODO: Complete Xandr adapter refactor to use current AdCP schemas throughout
-# - Replace MediaBuy/MediaBuyDetails stubs with proper schema classes
-# - Update all methods to match current API patterns
-# - Add comprehensive test coverage
-# - Remove this entire stub section
 
 
 # Temporary stubs for old schemas until Xandr adapter is properly refactored
@@ -211,24 +188,15 @@ class CreativeAsset:
 logger = logging.getLogger(__name__)
 
 
-class XandrAdapter(AdServerAdapter):
-    """Adapter for Microsoft Xandr (formerly AppNexus) platform."""
+class XandrClient:
+    """Authenticated Xandr transport, including token refresh."""
 
-    def __init__(self, config: dict[str, Any], principal: Principal, tenant_id: str | None = None):
-        """Initialize Xandr adapter with configuration and principal."""
-        super().__init__(config, principal, tenant_id=tenant_id)
-
+    def __init__(self, config: dict[str, Any]) -> None:
         # Extract Xandr-specific config
         self.api_endpoint = config.get("api_endpoint", "https://api.appnexus.com")
         self.username = config.get("username")
         self.password = config.get("password")
         self.member_id = config.get("member_id")
-
-        # Principal's advertiser ID mapping
-        self.advertiser_id = None
-        if principal.platform_mappings and "xandr" in principal.platform_mappings:
-            mapping = principal.platform_mappings["xandr"]
-            self.advertiser_id = mapping.get("advertiser_id")
 
         # Session management
         # Annotated: a bare `= None` makes mypy infer the attribute as always-None,
@@ -244,12 +212,6 @@ class XandrAdapter(AdServerAdapter):
         # rebuilt whole on every successful authenticate; never mutated.
         self._bootstrap = VendorHttpClient(base_url=self.api_endpoint, headers={"Content-Type": "application/json"})
         self._vendor: VendorHttpClient | None = None
-
-        # Manual approval mode
-        self.manual_approval = config.get("manual_approval_required", False)
-        self.manual_operations = config.get("manual_approval_operations", [])
-
-        logger.info(f"Initialized Xandr adapter for principal {principal.name}")
 
     def _authenticate(self):
         """Authenticate with Xandr API and get session token."""
@@ -315,46 +277,14 @@ class XandrAdapter(AdServerAdapter):
             logger.error(f"Xandr API request failed: {e}")
             raise
 
-    def _requires_manual_approval(self, operation: str) -> bool:
-        """Check if an operation requires manual approval."""
-        return self.manual_approval and operation in self.manual_operations
 
-    def _create_human_task(self, operation: str, details: dict[str, Any]) -> str:
-        """Create a task for human approval."""
-        import uuid
+class XandrAdapter(AdServerAdapter, XandrClient):
+    """Unregistered until Xandr implements the seller adapter interface."""
 
-        from src.core.database.database_session import get_db_session
-        from src.core.database.models import Tenant
-
-        task_id = f"task_{uuid.uuid4().hex[:8]}"
-
-        with get_db_session() as session:
-            # DEPRECATED: Task system replaced with workflow steps
-            # TODO: Update to use workflow system for human-in-the-loop operations
-            pass
-
-            # Get tenant config for Slack webhooks
-            from sqlalchemy import select
-
-            stmt = select(Tenant).filter_by(tenant_id=self.tenant_id)
-            tenant = session.scalars(stmt).first()
-
-            if tenant and tenant.slack_webhook_url:
-                # Send Slack notification
-                from src.services.slack_notifier import get_slack_notifier
-
-                # Build config for Slack notifier
-                tenant_config = {"features": {"slack_webhook_url": tenant.slack_webhook_url}}
-
-                slack = get_slack_notifier(tenant_config)
-                slack.notify_new_task(
-                    task_id=task_id,
-                    task_type=operation,
-                    principal_name=self.principal.name,
-                    media_buy_id=details.get("media_buy_id", "N/A"),
-                )
-
-        return task_id
+    def __init__(self, config: dict[str, Any], principal: Principal, tenant_id: str | None = None):
+        AdServerAdapter.__init__(self, config, principal, tenant_id=tenant_id)
+        XandrClient.__init__(self, config)
+        self.advertiser_id = (principal.platform_mappings or {}).get("xandr", {}).get("advertiser_id")
 
     def get_products(self) -> list[Product]:
         """Get available products (placement groups in Xandr)."""
@@ -498,118 +428,6 @@ class XandrAdapter(AdServerAdapter):
             logger.error(f"Error fetching Xandr products: {e}")
             return []
 
-    def create_media_buy(
-        self,
-        request: AdapterCreateRequest,
-        packages: list[MediaPackage],
-        start_time: datetime,
-        end_time: datetime,
-        package_pricing_info: dict[str, dict] | None = None,
-        *,
-        creatives_by_package: CreativesByPackage | None = None,
-    ) -> AdapterCreateResult:
-        """Create insertion order and line items in Xandr."""
-        if self._requires_manual_approval("create_media_buy"):
-            task_id = self._create_human_task(
-                "create_media_buy",
-                # The model, handed through: the task details are read for media_buy_id only,
-                # and nothing serializes them (CLAUDE.md pattern 4).
-                {"request": request, "principal": self.principal.name, "advertiser_id": self.advertiser_id},
-            )
-
-            return self._build_create_success(
-                f"xandr_pending_{task_id}",
-                packages,
-                creative_deadline_days=None,
-            )
-
-        try:
-            # Already summed by whoever built the carrier (the request's packages, or the
-            # persisted row on an approval replay).
-            total_budget = request.total_budget
-            days = (end_time.date() - start_time.date()).days
-            if days == 0:
-                days = 1
-
-            # Create insertion order
-            if not self.advertiser_id:
-                raise AdCPConfigurationError()
-
-            # The AdCP request carries no campaign name, so the brand's domain is the
-            # name. Through the canonical accessor: `brand` is the widened union
-            # (BrandReference | dict | str | None), and the four-branch narrowing this
-            # replaces was one of the hand-rolled copies brand_key_parts exists to
-            # delete — it read nothing off the bare-string branch.
-            campaign_name = brand_key_parts(request.brand)[0] or "AdCP Campaign"
-
-            io_data = {
-                "insertion-order": {
-                    "name": campaign_name,
-                    "advertiser_id": int(self.advertiser_id),
-                    "start_date": start_time.date().isoformat(),
-                    "end_date": end_time.date().isoformat(),
-                    "budget_intervals": [
-                        {
-                            "start_date": start_time.date().isoformat(),
-                            "end_date": end_time.date().isoformat(),
-                            "daily_budget": float(total_budget / days),
-                            "lifetime_budget": float(total_budget),
-                        }
-                    ],
-                    "currency": "USD",
-                    "timezone": "UTC",
-                }
-            }
-
-            io_response = self._make_request("POST", "/insertion-order", io_data)
-            io_id = io_response["response"]["insertion-order"]["id"]
-
-            # Create line items for each package
-            for _idx, package in enumerate(packages):
-                if not self.advertiser_id:
-                    raise AdCPConfigurationError()
-
-                rate = resolve_package_rate(package, package_pricing_info)
-
-                li_data = {
-                    "line-item": {
-                        "name": package.name,
-                        "insertion_order_id": io_id,
-                        "advertiser_id": int(self.advertiser_id),
-                        "start_date": start_time.date().isoformat(),
-                        "end_date": end_time.date().isoformat(),
-                        "revenue_type": "cpm",
-                        "revenue_value": rate,  # Use pricing from pricing option or fallback
-                        "lifetime_budget": float(rate * package.impressions / 1000),
-                        "daily_budget": float(rate * package.impressions / 1000 / days),
-                        "currency": "USD",
-                        "state": "inactive",  # Start inactive
-                        "inventory_type": "display",
-                    }
-                }
-
-                # Apply targeting (from package-level targeting_overlay per AdCP spec)
-                if package.targeting_overlay:
-                    li_data["line-item"]["profile_id"] = self._create_targeting_profile(package.targeting_overlay)
-
-                self._make_request("POST", "/line-item", li_data)
-
-            return self._build_create_success(f"xandr_io_{io_id}", packages)
-
-        except Exception as e:
-            logger.error(f"Failed to create Xandr media buy: {e}")
-            raise
-
-    def _map_inventory_type(self, product_id: str) -> str:
-        """Map product ID to Xandr inventory type."""
-        mapping = {
-            "xandr_display_standard": "display",
-            "xandr_video_instream": "video",
-            "xandr_native": "native",
-            "xandr_deals": "display",  # Deals can be various types
-        }
-        return mapping.get(product_id, "display")
-
     def _create_targeting_profile(self, targeting: AnyTargeting) -> int:
         """Create targeting profile in Xandr.
 
@@ -642,20 +460,6 @@ class XandrAdapter(AdServerAdapter):
 
         response = self._make_request("POST", "/profile", profile_data)
         return response["response"]["profile"]["id"]
-
-    def update_media_buy(
-        self,
-        media_buy_id: str,
-        action: str,
-        package_id: str | None,
-        budget: int | None,
-        today: datetime,
-        *,
-        packages: Sequence[StoredPackage],
-    ) -> AdapterUpdateResult:
-        """Update insertion order in Xandr."""
-        # NOTE: This is a stub implementation - needs full refactor to match current API
-        raise NotImplementedError("Xandr update_media_buy needs refactor to match current API")
 
     def get_media_buy_status(self, media_buy_id: str) -> MediaBuyStatus:
         """Get insertion order and line item status."""
@@ -702,13 +506,6 @@ class XandrAdapter(AdServerAdapter):
         except Exception as e:
             logger.error(f"Failed to get Xandr media buy status: {e}")
             raise
-
-    def get_media_buy_delivery(
-        self, media_buy_id: str, date_range: ReportingPeriod, today: datetime
-    ) -> AdapterGetMediaBuyDeliveryResponse:
-        """Get delivery data from Xandr reporting."""
-        # NOTE: This is a stub implementation - needs full refactor to match current API
-        raise NotImplementedError("Xandr get_media_buy_delivery needs refactor to match current API")
 
     def add_creatives(self, media_buy_id: str, assets: list[CreativeAsset]) -> dict[str, str]:
         """Upload creatives to Xandr."""

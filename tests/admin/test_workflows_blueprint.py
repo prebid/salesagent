@@ -6,7 +6,6 @@ Requires PostgreSQL (integration_db fixture).
 
 import uuid
 from datetime import UTC, datetime
-from unittest.mock import patch
 
 import pytest
 from sqlalchemy import delete, select
@@ -16,8 +15,6 @@ from src.core.database.database_session import get_db_session
 from src.core.database.models import Context, Principal, Tenant, WorkflowStep
 from tests.factories.principal import plaintext_token_for
 from tests.helpers.media_buy_approval import (
-    ADAPTER_BOUNDARY,
-    adapter_success,
     login_as,
     seed_pending_buy,
 )
@@ -230,19 +227,14 @@ class TestWorkflowApprovalMovesMediaBuy:
     the seller committed, stamped once on the first committed status). The route no longer
     touches the row at all.
 
-    So the callee is exactly what must NOT be mocked here — patching it removes the only
-    writer, and every assertion below would then be grading a mock. The one seam these
-    tests stub is the AD-SERVER boundary. That was the original defect: these tests patched
-    ``execute_approved_media_buy`` and asserted the route's own write, which is how the
-    callee and the three routes came to disagree about the final status without anything
-    going red.
+    The route and approval service book against the configured Mock adapter.
     """
 
     def test_approve_waiting_on_creatives_bumps_revision(self, client, factory_session):
         """The pending_creatives branch: the buy moved, and the ad server was never contacted."""
         from tests.factories import CreativeAssignmentFactory, CreativeFactory
 
-        seeded = seed_pending_buy(starts_in_days=7)
+        seeded = seed_pending_buy(starts_in_days=7, fail_on_create=True)
         _auth_session(client, seeded.tenant_id)
 
         before = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)
@@ -251,18 +243,16 @@ class TestWorkflowApprovalMovesMediaBuy:
         creative = CreativeFactory(tenant=seeded.tenant, principal=seeded.principal, status="pending")
         CreativeAssignmentFactory(creative=creative, media_buy=seeded.media_buy)
 
-        with patch(ADAPTER_BOUNDARY) as adapter_boundary:
-            response = client.post(
-                f"/tenant/{seeded.tenant_id}/workflows/{seeded.context_id}/steps/{seeded.step_id}/approve",
-                content_type="application/json",
-                json={},
-            )
+        response = client.post(
+            f"/tenant/{seeded.tenant_id}/workflows/{seeded.context_id}/steps/{seeded.step_id}/approve",
+            content_type="application/json",
+            json={},
+        )
         assert response.status_code == 200, response.data
 
-        # The whole point of holding a buy is that nothing is created downstream. An
-        # order in the ad server for a buy whose creatives are unapproved is the failure
-        # this branch exists to prevent, and only the boundary can testify to it.
-        adapter_boundary.assert_not_called()
+        from src.core.database.repositories.placement import PlacementRepository
+
+        assert not PlacementRepository(factory_session, seeded.tenant_id).list_for_buy(seeded.media_buy_id)
 
         after = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)
         assert_status_move_carried_bookkeeping(
@@ -300,12 +290,11 @@ class TestWorkflowApprovalMovesMediaBuy:
         before = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)
         assert before.confirmed_at is None, "fixture must start with an unstamped confirmation instant"
 
-        with patch(ADAPTER_BOUNDARY, side_effect=adapter_success):
-            response = client.post(
-                f"/tenant/{seeded.tenant_id}/workflows/{seeded.context_id}/steps/{seeded.step_id}/approve",
-                content_type="application/json",
-                json={},
-            )
+        response = client.post(
+            f"/tenant/{seeded.tenant_id}/workflows/{seeded.context_id}/steps/{seeded.step_id}/approve",
+            content_type="application/json",
+            json={},
+        )
         assert response.status_code == 200, response.data
 
         after = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)
@@ -337,12 +326,11 @@ class TestWorkflowApprovalMovesMediaBuy:
 
         before = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)
 
-        with patch(ADAPTER_BOUNDARY, side_effect=adapter_success):
-            response = client.post(
-                f"/tenant/{seeded.tenant_id}/workflows/{seeded.context_id}/steps/{seeded.step_id}/approve",
-                content_type="application/json",
-                json={},
-            )
+        response = client.post(
+            f"/tenant/{seeded.tenant_id}/workflows/{seeded.context_id}/steps/{seeded.step_id}/approve",
+            content_type="application/json",
+            json={},
+        )
         assert response.status_code == 200, response.data
 
         after = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)
@@ -376,12 +364,11 @@ class TestWorkflowApprovalMovesMediaBuy:
         login_as(client, tenant_id="some_other_tenant", email="outsider@example.com", super_admin=False)
 
         before = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)
-        with patch(ADAPTER_BOUNDARY, side_effect=adapter_success):
-            client.post(
-                f"/tenant/{seeded.tenant_id}/workflows/{seeded.context_id}/steps/{seeded.step_id}/approve",
-                content_type="application/json",
-                json={},
-            )
+        client.post(
+            f"/tenant/{seeded.tenant_id}/workflows/{seeded.context_id}/steps/{seeded.step_id}/approve",
+            content_type="application/json",
+            json={},
+        )
 
         after = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)
         assert after.status == before.status, (

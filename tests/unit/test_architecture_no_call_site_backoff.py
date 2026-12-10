@@ -83,7 +83,7 @@ _SCHEDULE_METHOD_NAMES = frozenset({"wait_seconds"})
 # what makes that call. The set only shrinks (a site migrating onto the seam
 # removes its entry); it does not grow by exempting a real violation.
 NON_HTTP_BACKOFF = {
-    # All three entries below are geometric, but not outbound HTTP — so the
+    # Both entries below are geometric, but not outbound HTTP — so the
     # seam is not where they belong, and they stay listed with the reason in
     # writing rather than exempted by a path rule the next reader has to
     # reverse-engineer. (Every entry that WAS outbound HTTP has already
@@ -92,8 +92,6 @@ NON_HTTP_BACKOFF = {
     # salesagent-fwid deleted oauth_retry.py; salesagent-zlwz moved
     # mcp_client onto the seam's sleep_backoff.)
     #
-    # GAM forecasting readiness (NO_FORECAST_YET): a business-state poll.
-    ("src/adapters/gam/managers/orders.py", 1),
     # GAM SOAP retries via the googleads client, which the seam does not carry.
     ("src/adapters/gam/utils/error_handler.py", 1),
     # PostgreSQL connection retry — not HTTP at all.
@@ -237,8 +235,8 @@ class TestNoCallSiteBackoff:
         new call site grew its own schedule, which is the thing the guard
         exists to prevent.
         """
-        assert len(NON_HTTP_BACKOFF) == 3, (
-            f"NON_HTTP_BACKOFF is {len(NON_HTTP_BACKOFF)} entries, expected exactly 3 — a call-site backoff was "
+        assert len(NON_HTTP_BACKOFF) == 2, (
+            f"NON_HTTP_BACKOFF is {len(NON_HTTP_BACKOFF)} entries, expected exactly 2 — a call-site backoff was "
             f"added or removed without updating this pin. {FIX_HINT}"
         )
 

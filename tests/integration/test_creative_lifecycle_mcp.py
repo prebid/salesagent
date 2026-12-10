@@ -38,13 +38,14 @@ from src.core.schemas import (
     SyncCreativesResponse,
 )
 from src.core.schemas.creative import ListCreativesRequest
-from tests.factories import PricingOptionFactory, stamp_format_identity
+from tests.factories import MediaPackageFactory, PricingOptionFactory, stamp_format_identity
 from tests.factories.creative import DEFAULT_CREATIVE_AGENT_URL
 from tests.factories.creative_asset import build_assets, format_manifest, image_spec
+from tests.factories.media_buy import request_package
 from tests.factories.principal import plaintext_token_for
 from tests.helpers.credentials import credential_headers
 from tests.helpers.envelope_assertions import raises_adcp
-from tests.utils.database_helpers import create_tenant_with_timestamps, get_utc_now
+from tests.utils.database_helpers import bind_factories_to_session, create_tenant_with_timestamps, get_utc_now
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -245,7 +246,11 @@ class TestCreativeLifecycleMCP:
             )
             session.add(principal)
 
-            # Create test media buy with packages in raw_request
+            package_names = {
+                "package_1": "Package 1",
+                "package_2": "Package 2",
+                "package_buyer_ref": "Package Buyer Ref",
+            }
             media_buy = MediaBuy(
                 tenant_id="creative_test",
                 media_buy_id="test_media_buy_1",
@@ -259,42 +264,19 @@ class TestCreativeLifecycleMCP:
                 raw_request={
                     "test": True,
                     "packages": [
-                        {"package_id": "package_1", "paused": False},  # adcp 2.12.0+
-                        {"package_id": "package_2", "paused": False},  # adcp 2.12.0+
-                        {"package_id": "package_buyer_ref", "paused": False},  # adcp 2.12.0+
+                        request_package(index, package_id=key, product_id="prod_1", paused=False)
+                        for index, key in enumerate(package_names)
                     ],
                 },
             )
             session.add(media_buy)
             session.commit()  # Commit media_buy first so foreign key exists
 
-            # Create test media packages for creative assignments
-            from src.core.database.models import MediaPackage
-            from src.core.database.models import Product as DBProduct
-
-            package_1 = MediaPackage(
-                media_buy_id="test_media_buy_1",
-                package_id="package_1",
-                package_config={"package_id": "package_1", "name": "Package 1", "status": "active"},
-            )
-            package_2 = MediaPackage(
-                media_buy_id="test_media_buy_1",
-                package_id="package_2",
-                package_config={"package_id": "package_2", "name": "Package 2", "status": "active"},
-            )
-            package_buyer_ref = MediaPackage(
-                media_buy_id="test_media_buy_1",
-                package_id="package_buyer_ref",
-                package_config={"package_id": "package_buyer_ref", "name": "Package Buyer Ref", "status": "active"},
-            )
-            session.add(package_1)
-            session.add(package_2)
-            session.add(package_buyer_ref)
-
             # Create test product for create_media_buy tests, offered because the publisher it
             # names authorizes the seller in its stored adagents.json (create_media_buy reads
             # offered products only, #1845). Include all formats from sample_creatives fixture.
             from scripts.setup.seed_products import seed_verified_website
+            from src.core.database.models import Product as DBProduct
             from src.core.database.models import ProductPublisherSelection
 
             session.flush()
@@ -327,7 +309,22 @@ class TestCreativeLifecycleMCP:
                 price_guidance={"floor": 5.0, "p50": 10.0, "p75": 12.0, "p90": 15.0},
             )
             session.add(pricing_option)
-            session.commit()  # Commit media_packages and product
+            from tests.factories.product import bind_booking_products
+
+            bind_booking_products(session, tenant.tenant_id, products=[test_product])
+            session.commit()
+            with bind_factories_to_session(session):
+                for key, name in package_names.items():
+                    MediaPackageFactory(
+                        media_buy=media_buy,
+                        package_id=key,
+                        package_config={
+                            "product_id": test_product.product_id,
+                            "package_id": key,
+                            "name": name,
+                            "status": "active",
+                        },
+                    )
 
         # Store test data for easy access
         self.test_tenant_id = "creative_test"
@@ -973,81 +970,7 @@ class TestCreativeLifecycleMCP:
         # Create media buy with creative_ids in packages
         creative_ids = [c["creative_id"] for c in sample_creatives]
 
-        with (
-            patch("src.core.tools.media_buy_create.get_adapter") as mock_adapter,
-            patch("src.core.tools.products.get_product_catalog") as mock_catalog,
-            patch("src.core.tools.media_buy_create.validate_setup_complete"),
-            patch(
-                "src.core.tools._creative_trafficking._validate_creatives_before_adapter_call"
-            ),  # Skip creative validation
-        ):
-            # No principal patch: the resolver loads the seeded row from the credential in
-            # ``headers``, so the caller is the real principal this fixture created.
-
-            # Mock adapter. create_media_buy returns AdapterCreateResult -- the carrier
-            # the tool reads and never serializes (src/adapters/base.py) -- not the
-            # buyer's CreateMediaBuySuccess, which the tool builds from the written row.
-            from src.adapters.base import AdapterCreateResult
-            from src.core.schemas import Package
-
-            mock_adapter_instance = mock_adapter.return_value
-            mock_adapter_instance.get_supported_pricing_models.return_value = {"cpm", "vcpm", "cpc", "flat_rate"}
-            mock_adapter_instance.validate_media_buy_request.return_value = []
-            mock_adapter_instance.create_media_buy.return_value = AdapterCreateResult(
-                media_buy_id="test_buy_123",
-                packages=[
-                    Package(
-                        package_id="pkg_123",
-                        product_id="prod_1",
-                        paused=False,  # adcp 2.12.0+: replaced 'status' with 'paused'
-                        budget=5000.0,  # Package.budget is float, not Budget object
-                    )
-                ],
-            )
-            mock_adapter_instance.manual_approval_required = False
-            # Mock upload_creatives to return platform creative IDs without validation
-            mock_adapter_instance.upload_creatives.return_value = [
-                {"creative_id": "creative_display_1", "platform_creative_id": "gam_creative_1"},
-                {"creative_id": "creative_video_1", "platform_creative_id": "gam_creative_2"},
-                {"creative_id": "creative_display_2", "platform_creative_id": "gam_creative_3"},
-            ]
-
-            # Format validation is now handled by mock_format_registry fixture
-            # (see conftest.py - mocks CreativeAgentRegistry.get_format())
-
-            # Mock product catalog - use our internal Product schema with implementation_config
-            from src.core.schemas import Product as InternalProduct
-            from tests.helpers.adcp_factories import create_test_product
-
-            # Create library Product with factory, then convert to our extended Product
-            library_product = create_test_product(
-                product_id="prod_1",
-                name="Test Product",
-                description="Test",
-                format_ids=["display_300x250_image"],
-                delivery_type="non_guaranteed",
-                pricing_options=[
-                    {
-                        # V3 shape. Was the pre-V3 form -- "is_fixed": False plus
-                        # price_guidance.floor -- which the pinned schema replaced:
-                        # auction pricing carries floor_price at option level, and
-                        # PriceGuidance declares only p25/p50/p75/p90. It survived
-                        # because the SDK DTO's extra="allow" accepted both keys
-                        # silently; our own members forbid them, which is the point.
-                        "pricing_option_id": "cpm_usd_auction",
-                        "pricing_model": "cpm",
-                        "currency": "USD",
-                        "floor_price": 5.0,
-                        "price_guidance": {"p50": 10.0, "p75": 12.0, "p90": 15.0},
-                    }
-                ],
-            )
-
-            # Convert to internal Product with implementation_config
-            mock_catalog.return_value = [
-                InternalProduct(**library_product.model_dump(), implementation_config={"line_item_type": "STANDARD"})
-            ]
-
+        with patch("src.core.tools.media_buy_create.validate_setup_complete"):
             # Create packages with creative_ids - use PackageRequest (request schema)
             from src.core.schemas import PackageRequest
 

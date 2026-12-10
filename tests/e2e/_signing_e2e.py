@@ -374,6 +374,7 @@ def _seed_buying_surface(env: Any, tenant: Any, *, access_token: str) -> None:
     from tests.factories import PricingOptionFactory, PrincipalFactory, ProductFactory, PropertyTagFactory
     from tests.factories.account import seed_default_account
     from tests.factories.core import set_adapter_test_behavior
+    from tests.factories.product import bind_booking_products
 
     from tests.e2e.adcp_request_builder import CI_TEST_ACCOUNT  # isort: skip  (local, avoids a cycle)
 
@@ -394,10 +395,11 @@ def _seed_buying_surface(env: Any, tenant: Any, *, access_token: str) -> None:
     # not be (#1845).
     product = ProductFactory(tenant=tenant)
     PricingOptionFactory(product=product)
-    # Creates the mock AdapterConfig row and pins approval in one call — e2e shares one
-    # database and pytest-randomly reorders, so leftover approval state is not something
-    # a delivery-dependent module can trust.
-    set_adapter_test_behavior(env, tenant.tenant_id, manual_approval_required=False)
+    # Booking creates a pending task. The seller's later approval triggers its status webhook.
+    connection = set_adapter_test_behavior(env, tenant.tenant_id, manual_approval_required=True)
+    bind_booking_products(
+        env.get_session(), tenant.tenant_id, products=[product], connection_id=connection.connection_id
+    )
 
 
 @contextlib.contextmanager
@@ -587,23 +589,14 @@ async def post_a2a(client: httpx.AsyncClient, message: dict[str, Any], *, leg: s
 
 
 def a2a_data_part(a2a_response: dict[str, Any]) -> dict[str, Any] | None:
-    """The AdCP payload out of an A2A 1.0 JSON-RPC result's first artifact.
-
-    This walked ``result.artifacts`` matching ``part["kind"] == "data"`` — the A2A 0.3
-    shape — and so returned ``None`` against every 1.0 response: on 1.0 the Task is
-    WRAPPED (``result.task.artifacts``) and ``json_format.MessageToDict`` emits the part's
-    payload under a bare ``data`` key carrying no ``kind`` at all. A ``None`` here reads
-    downstream as an empty payload, which is how a refused call arrives at a caller as
-    "zero results" rather than as a failure.
-
-    The part read is delegated to ``tests.harness.client._artifact_data_from_json``, the one
-    producer that already owns that decoding, so only the Task unwrap lives here. This is
-    the single home for the read: ``test_webhook_signature_e2e`` carried a private
-    ``_adcp_payload`` copy precisely because this one was stale, and that copy is gone.
-    """
+    """Read the submitted task message or the completed task artifact from the wire."""
     from tests.harness.client import _artifact_data_from_json
 
-    artifacts = ((a2a_response.get("result") or {}).get("task") or {}).get("artifacts") or []
+    task = (a2a_response.get("result") or {}).get("task") or {}
+    status = task.get("status") or {}
+    if status.get("state") == "TASK_STATE_SUBMITTED":
+        return _artifact_data_from_json(status.get("message") or {}) or None
+    artifacts = task.get("artifacts") or []
     return _artifact_data_from_json(artifacts[0]) if artifacts else None
 
 
@@ -676,6 +669,17 @@ async def published_jwks_for_agent(
     return jwks, keys[0]["kid"]
 
 
+@contextlib.contextmanager
+def authenticated_admin_session(base_url: str, tenant_id: str):
+    """Use a CA-verified HTTP session authenticated as the tenant's e2e admin."""
+    import requests
+
+    with requests.Session() as session:
+        session.verify = ca_bundle()
+        authenticate_http_session(session, base_url, tenant_id)
+        yield session
+
+
 def _admin_post_rendered_page(
     base_url: str,
     *,
@@ -697,16 +701,7 @@ def _admin_post_rendered_page(
     that into a single-pattern helper would have forced it to treat a legitimate decline
     as a broken rig (salesagent-n78j0.1.4).
     """
-    import requests
-
-    with requests.Session() as session:
-        session.verify = ca_bundle()
-        # The session is STATED, not obtained from a login route. `tests/helpers/admin_session.py`
-        # signs the cookie the way the server signs its own, so the app under test is the
-        # deployed app: there is no route that exists only when a flag is set, and the verdict
-        # does not depend on whether the flag happened to be on.
-        authenticate_http_session(session, base_url, tenant_id)
-
+    with authenticated_admin_session(base_url, tenant_id) as session:
         response = session.post(
             f"{base_url}{path}",
             data=data,

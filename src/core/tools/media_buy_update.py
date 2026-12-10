@@ -10,20 +10,24 @@ Handles media buy updates including:
 
 import logging
 import uuid
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Literal
+from functools import partial
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 
 from adcp.server.helpers import MEDIA_BUY_STATE_MACHINE, is_terminal_status
 from adcp.types import GeneratedTaskStatus as AdcpTaskStatus
 from adcp.types import MediaBuyStatus
 
+from src.core.tools._adapter_audit import adapter_execution_receipt, adapter_update_details
 from src.core.tools._media_buy_status import UNSUPPORTED_ACTIONS, seller_valid_actions
 from src.core.tools._media_buy_transitions import advance_past_pending_creatives
 from src.core.tools.media_buy_list import _compute_status
 
 if TYPE_CHECKING:
+    from src.adapters.base import AdServerAdapter
     from src.core.database.models import MediaBuy
     from src.core.format_resolver import FormatContract
 
@@ -33,13 +37,16 @@ from src.core.exceptions import (
     AdCPBudgetExceededError,
     AdCPBudgetTooLowError,
     AdCPCapabilityNotSupportedError,
+    AdCPConfigurationError,
     AdCPConflictError,
     AdCPContextNotFoundError,
     AdCPCreativeNotFoundError,
     AdCPGoneError,
     AdCPMediaBuyNotFoundError,
     AdCPNotCancellableError,
+    AdCPTaskNotFoundError,
     AdCPValidationError,
+    problems_refusal,
 )
 from src.core.format_resolver import seller_format_catalogue
 from src.core.format_satisfaction import FormatSatisfaction, creative_refusal, creative_satisfies
@@ -50,23 +57,25 @@ logger = logging.getLogger(__name__)
 
 from adcp.types.domains.creative.sync_creatives_request import Assignment
 
+from src.core.adapter_transaction import vendor_transaction
+from src.core.adapter_types import Budget, Flight, Pacing, PackageChange, Pause, PlanRefusal, UpdatePlan
+from src.core.adapter_types import Targeting as TargetingChange
 from src.core.audit_logger import get_audit_logger
 from src.core.context_manager import get_context_manager
 from src.core.database.models import (
     MediaBuy,
     MediaPackage,
-    ObjectWorkflowMapping,
     PersistedMediaBuyStatus,
-)
-from src.core.database.models import (
-    Product as DBProduct,
+    ProductVersion,
+    WorkflowStep,
 )
 from src.core.database.repositories import MediaBuyRepository, MediaBuyUoW
 from src.core.database.repositories.media_buy import stored_package_of
-from src.core.database.repositories.uow import CreativeUoW
+from src.core.database.repositories.uow import CreativeUoW, WorkflowUoW
 from src.core.errors.details import (
     AdapterFailureDetails,
     CapabilityRefusalDetails,
+    ConfigurationDetails,
     ConflictDetails,
     CreativeRefDetails,
     EntityRefDetails,
@@ -74,8 +83,10 @@ from src.core.errors.details import (
     InvalidStateDetails,
     ValidationDetails,
 )
-from src.core.helpers.adapter_helpers import build_adapter
-from src.core.resolved_identity import AccountIdentity, ResolvedIdentity
+from src.core.helpers.adapter_helpers import get_adapter
+from src.core.helpers.pricing_helpers import package_volume
+from src.core.idempotency_canonical import canonical_payload_hash, canonical_request_hash
+from src.core.resolved_identity import AccountIdentity, ResolvedIdentity, identity_of
 from src.core.schemas import (
     AdCPPackageUpdate,
     AffectedPackage,
@@ -87,7 +98,7 @@ from src.core.schemas import (
     UpdateMediaBuySubmitted,
     UpdateMediaBuySuccess,
 )
-from src.core.stored_package import StoredPackage
+from src.core.schemas._base import Targeting as ResolvedTargeting
 from src.core.tools.creatives import sync_creatives
 from src.core.tools.creatives._assignments import assignments_by_package, require_package_covered
 from src.core.tools.financial_validation import (
@@ -96,14 +107,13 @@ from src.core.tools.financial_validation import (
     validate_max_daily_package_spend,
     validate_min_package_budget,
 )
-from src.core.utils import utc_flight_start
+from src.core.utils import utc_flight_end, utc_flight_start
 from src.core.validation_helpers import (
     package_field_path,
     refuse_duplicate_catalog_types,
     refuse_inverted_flight,
 )
 from src.services.targeting_capabilities import (
-    property_list_unsupported_advisories,
     raise_if_property_targeting_violations,
     refuse_ambiguous_bidding,
     refuse_invalid_package_overlays,
@@ -545,21 +555,109 @@ def _patched_overlay(package: MediaPackage | None, overlay: TargetingInput) -> T
     return TargetingInput.model_validate(kept | {name: getattr(overlay, name) for name in overlay.model_fields_set})
 
 
-def _stored_packages(uow: "MediaBuyUoW", media_buy_id: str) -> list[StoredPackage]:
-    """Every package of the buy as this request's unit of work holds it, for the adapter.
+class _FlightFields(TypedDict, total=False):
+    start_time: datetime
+    end_time: datetime
 
-    Read before each adapter call rather than once, so a call sees the writes the request
-    made before it. The adapter takes them instead of reading the rows itself: a session of
-    its own, opened inside this unit, would close the unit's session (#1644, #2647).
-    """
+
+@dataclass(frozen=True)
+class _UpdateInputs:
+    changes: list[PackageChange]
+    budgets: dict[int, float]
+    flight_fields: _FlightFields
+
+
+def _update_inputs(
+    req: UpdateMediaBuyRequest,
+    uow: "MediaBuyUoW",
+    media_buy_id: str,
+    patched_overlays: dict[str, TargetingInput],
+) -> _UpdateInputs:
+    """Resolve all resulting vendor values from the revision-locked seller state."""
     assert uow.media_buys is not None
-    return uow.media_buys.get_stored_packages(media_buy_id)
+    flight_fields: _FlightFields = {}
+    changes: list[PackageChange] = []
+    budgets: dict[int, float] = {}
+    if req.start_time is not None or req.end_time is not None:
+        buy = uow.media_buys.get_by_id_or_raise(media_buy_id)
+        if req.start_time is not None:
+            flight_fields["start_time"] = datetime.now(UTC) if req.start_time == "asap" else req.start_time
+        if req.end_time is not None:
+            flight_fields["end_time"] = req.end_time
+        start = flight_fields.get("start_time") or buy.start_time or utc_flight_start(cast(date, buy.start_date))
+        end = flight_fields.get("end_time") or buy.end_time or utc_flight_end(cast(date, buy.end_date))
+        refuse_inverted_flight(start, end)
+        changes.append(Flight(start_time="asap" if req.start_time == "asap" else start, end_time=end))
+    for index, package in enumerate(req.packages or ()):
+        key = package.package_id
+        if not key:
+            raise AdCPValidationError(field=package_field_path("package_id", index))
+        row = uow.media_buys.get_package_or_raise(media_buy_id, key, field=package_field_path("package_id", index))
+        if package.paused is not None:
+            changes.append(Pause(package_id=key, paused=package.paused))
+        if package.budget is not None:
+            budget = budgets[index] = _validated_package_budget(uow, req, package, index)
+            pricing = (row.package_config or {}).get("pricing_info")
+            if not pricing or "is_fixed" not in pricing:
+                raise AdCPConfigurationError(details=ConfigurationDetails(capability="package_pricing"))
+            _, volume = package_volume(budget, pricing)
+            changes.append(Budget(package_id=key, budget=Decimal(str(budget)), volume=volume))
+        if key in patched_overlays:
+            effective = ResolvedTargeting.model_validate(patched_overlays[key], from_attributes=True)
+            changes.append(TargetingChange(package_id=key, targeting_overlay=effective))
+        if package.pacing is not None:
+            changes.append(Pacing(package_id=key, pacing=package.pacing))
+    if req.paused is not None:
+        changes.append(Pause(paused=req.paused))
+    return _UpdateInputs(changes, budgets, flight_fields)
+
+
+@dataclass(frozen=True)
+class _ConnectionUpdate:
+    connection_id: str
+    adapter: "AdServerAdapter[Any]"
+    plan: UpdatePlan
+    changes: list[PackageChange]
+
+
+def _plan_placement_updates(
+    uow: "MediaBuyUoW",
+    identity: AccountIdentity,
+    media_buy_id: str,
+    changes: list[PackageChange],
+) -> list[_ConnectionUpdate]:
+    """Plan every connection before allowing the first vendor write."""
+    if not changes:
+        return []
+    from src.core.helpers.placement_helpers import placed_connections
+
+    placed_by_connection = placed_connections(uow, [media_buy_id])
+    booked_packages = {
+        key for _, placements in placed_by_connection for placed in placements for key in placed.line_items
+    }
+    requested_packages = {change.package_id for change in changes if change.kind != "activate" and change.package_id}
+    if not placed_by_connection or requested_packages - booked_packages:
+        raise AdCPConfigurationError(details=ConfigurationDetails(capability="package_placement"))
+    plans = []
+    for connection, (placed,) in sorted(placed_by_connection, key=lambda pair: pair[0].connection_id):
+        selected = [
+            change
+            for change in changes
+            if change.kind == "activate" or change.package_id is None or change.package_id in placed.line_items
+        ]
+        if selected:
+            adapter = get_adapter(identity, connection)
+            plan = adapter.plan_update(placed, selected)
+            if isinstance(plan, PlanRefusal):
+                raise problems_refusal(plan.problems)
+            plans.append(_ConnectionUpdate(connection.connection_id, adapter, plan, selected))
+    return plans
 
 
 def _package_product(
     uow: "MediaBuyUoW", media_buy_id: str, package_id: str, pkg_index: int
-) -> "tuple[DBProduct | None, FormatContract | None]":
-    """The product a held package was bought on and the contract it was booked on; (None, None) when it names none.
+) -> "tuple[ProductVersion, FormatContract]":
+    """The purchased product version and the package format contract.
 
     One lookup for the three branches that replace a package's creatives: each grades the
     creatives against this contract and then asks whether the package is still covered. The
@@ -572,13 +670,11 @@ def _package_product(
     """
     from src.core.format_resolver import booked_format_contract
 
-    assert uow.media_buys is not None and uow.products is not None
+    assert uow.media_buys is not None
     package = uow.media_buys.get_package_or_raise(
         media_buy_id, package_id, field=package_field_path("package_id", pkg_index)
     )
-    product_id = package.package_config.get("product_id") if package.package_config else None
-    product = uow.products.get_by_id(product_id) if product_id else None
-    return product, booked_format_contract(package) if product is not None else None
+    return package.booked_version, booked_format_contract(package)
 
 
 def _validate_creatives_for_assignment(
@@ -586,7 +682,7 @@ def _validate_creatives_for_assignment(
     *,
     uow: "MediaBuyUoW",
     principal_id: str,
-    product: "DBProduct | None",
+    product: "ProductVersion | None",
     contract: "FormatContract | None",
     field: str,
     product_name: str | None = None,
@@ -878,9 +974,33 @@ def _refuse_stale_revision(req: UpdateMediaBuyRequest, repo: MediaBuyRepository)
         )
 
 
+def apply_approved_update(tenant_id: str, step_id: str) -> UpdateMediaBuyResult:
+    """Replay the request bound to this seller review against its original account."""
+    with WorkflowUoW(tenant_id) as unit:
+        assert unit.workflows is not None
+        review = unit.workflows.get_by_step_id_or_raise(step_id)
+        if review.tool_name != "update_media_buy":
+            raise AdCPTaskNotFoundError(details=EntityRefDetails(step_id=step_id))
+        req = UpdateMediaBuyRequest.model_validate(review.request_data)
+        buys = unit.join(MediaBuyUoW).media_buys
+        assert buys is not None
+        buy = buys.get_by_id_or_raise(req.media_buy_id)
+        if not buy.account_id or review.context.principal_id != buy.principal_id:
+            raise AdCPConfigurationError(details=ConfigurationDetails(media_buy_id=req.media_buy_id))
+        principal_id, account_id = buy.principal_id, buy.account_id
+    identity = identity_of(tenant_id, principal_id, account_id)
+    return _apply_media_buy_update(req, identity, review_step_id=step_id)
+
+
 def _update_media_buy_impl(
     req: UpdateMediaBuyRequest,
     identity: AccountIdentity,
+) -> UpdateMediaBuyResult:
+    return _apply_media_buy_update(req, identity)
+
+
+def _apply_media_buy_update(
+    req: UpdateMediaBuyRequest, identity: AccountIdentity, *, review_step_id: str | None = None
 ) -> UpdateMediaBuyResult:
     """Shared implementation for update_media_buy (used by both MCP and A2A).
 
@@ -959,44 +1079,48 @@ def _update_media_buy_impl(
     # inline terminal response: "sellers MUST NOT synthesize a task webhook by inventing a
     # `task_id` or replaying the inline result to `push_notification_config.url`".
     ctx_manager = get_context_manager()
-    step = None
+    step: WorkflowStep | None = None
 
-    with ctx_manager.audit_workflow_step_failure_ctx(lambda: step):
-        # The context, the workflow step and the format catalogue come before the unit opens,
-        # because each one ends an open unit's transaction. ``get_or_create_context`` and
-        # ``create_workflow_step`` commit and close the ContextManager's cached session, which
-        # can be the unit's own session (#2682). The catalogue is read through
-        # ``get_db_session()``, whose exit closes the unit's session (#1644). Inside the unit,
-        # either one released the revision lock ``_refuse_stale_revision`` takes before any
-        # write it guards, and the catalogue read rolled back the writes flushed before it
-        # (#2647). A request the unit refuses therefore leaves a workflow step, which the
-        # fence above marks failed.
-        persistent_ctx = ctx_manager.get_or_create_context(
-            tenant_id=tenant.tenant_id,
-            principal_id=principal_id,
-            context_id=None,
-            is_async=True,
-        )
-        # In the async path this is only None when a buyer-supplied context_id does not
-        # resolve: a not-found condition, not a transient adapter outage.
-        if persistent_ctx is None:
-            raise AdCPContextNotFoundError(details=EntityRefDetails(context_id=None), field="context_id")
-        step = ctx_manager.create_workflow_step(
-            context_id=persistent_ctx.context_id,
-            step_type="tool_call",
-            owner="principal",
-            status="in_progress",
-            tool_name="update_media_buy",
-            request_data=req,
-        )
+    with ctx_manager.audit_workflow_step_failure_ctx(lambda: step) if review_step_id is None else nullcontext():
+        # The attempt is durable before business writes begin, and the fence marks
+        # it failed only after a refused business unit has rolled back. The format
+        # catalogue stays outside the unit because its scoped read closes the session.
+        if review_step_id is None:
+            persistent_ctx = ctx_manager.get_or_create_context(
+                tenant_id=tenant.tenant_id,
+                principal_id=principal_id,
+                context_id=None,
+                is_async=True,
+            )
+            # In the async path this is only None when a buyer-supplied context_id does not
+            # resolve: a not-found condition, not a transient adapter outage.
+            if persistent_ctx is None:
+                raise AdCPContextNotFoundError(details=EntityRefDetails(context_id=None), field="context_id")
+            step = ctx_manager.create_workflow_step(
+                context_id=persistent_ctx.context_id,
+                step_type="tool_call",
+                owner="principal",
+                status="in_progress",
+                tool_name="update_media_buy",
+                request_data=req,
+            )
         # Only a package's inline creatives read it (the joined sync_creatives below).
         inline_creative_catalogue = (
             seller_format_catalogue(tenant.tenant_id) if any(pkg.creatives for pkg in req.packages or ()) else None
         )
 
         # Single UoW for entire update operation — one session, one transaction
-        with MediaBuyUoW(tenant.tenant_id) as uow:
+        with (
+            ExitStack() as adapter_updates,
+            MediaBuyUoW(tenant.tenant_id) as uow,
+            ExitStack() as while_locked,
+        ):
+            # Body failures undo vendor changes before rollback releases the
+            # revision lock. The outer stack also covers a failed commit.
+            while_locked.push(adapter_updates)
             assert uow.media_buys is not None
+            workflows = uow.join(WorkflowUoW).workflows
+            assert workflows is not None
             # FIXME(#2128): raw session usages below should migrate to repository methods
             assert uow.session is not None
             session = uow.session
@@ -1009,6 +1133,14 @@ def _update_media_buy_impl(
 
             # Verify principal owns this media buy
             _verify_principal(media_buy_id_to_use, identity, uow.media_buys)
+            if review_step_id is not None:
+                # The buy lock serializes two admin clicks with buyer updates and review replay.
+                uow.media_buys.lock_revision(media_buy_id_to_use)
+                step = workflows.get_by_step_id_or_raise(review_step_id, principal_id)
+                if step.status == "completed":
+                    return UpdateMediaBuySuccess.model_validate(step.response_data)
+                if step.status != "requires_approval":
+                    raise AdCPGoneError(details=InvalidStateDetails(current_status=step.status))
             _refuse_stale_revision(req, uow.media_buys)
 
             # State-machine precondition: terminal states reject all mutations,
@@ -1016,8 +1148,12 @@ def _update_media_buy_impl(
             # ``AdCPGoneError`` carries the spec-mandated ``INVALID_STATE`` code
             # for both terminal states and disallowed actions — see
             # ``adcp.server.helpers.MEDIA_BUY_STATE_MACHINE`` for the source of truth.
-            _current_mb = uow.media_buys.get_by_id(media_buy_id_to_use)
-            _current_status = _current_mb.status if _current_mb else ""
+            _current_mb = uow.media_buys.get_by_id_or_raise(media_buy_id_to_use)
+            # Authorize against the stored lifecycle decision under the revision lock.
+            # Dates refine the readback; pausing is itself a persisted mutation.
+            _current_status = _current_mb.status
+            if _current_mb.is_paused and not is_terminal_status(_current_status):
+                _current_status = PersistedMediaBuyStatus.PAUSED
             if is_terminal_status(_current_status):
                 # specification.mdx (media buy state transitions): a cancel of a buy already
                 # `canceled` "MUST reject with `NOT_CANCELLABLE`", and "All other updates to media
@@ -1051,17 +1187,11 @@ def _update_media_buy_impl(
                         field="media_buy_id",
                     )
 
-            principal = identity.principal
-
-            # The config row is read on this unit's session. get_adapter would read it in a
-            # session of its own, and the first get_db_session() inside an open unit closes the
-            # unit's session: the revision lock _refuse_stale_revision took would go with it,
-            # before any write it guards (#1644, #2647). The step's result is still recorded
-            # inside the unit, after the last write: on the thread whose cached ContextManager
-            # session is the unit's session, that record commits and closes it (#2682).
-            assert uow.adapter_configs is not None
-            adapter = build_adapter(identity, uow.adapter_configs.find_by_tenant())
-            today = date.today()
+            adapter_updates.enter_context(vendor_transaction())
+            # A post-commit effect may fail after seller state has committed.
+            # Close normally first, so that failure cannot undo committed writes.
+            uow.media_buys.after_commit(adapter_updates.close, label="accept_adapter_updates")
+            patched_overlays: dict[str, TargetingInput] = {}
 
             # spec (core/product.json `property_targeting_allowed`): reject property_list targeting
             # on products with property_targeting_allowed=False. Runs before the dry_run
@@ -1080,7 +1210,6 @@ def _update_media_buy_impl(
                 # the stored overlay as the update patches it (``_patched_overlay``), and the
                 # write below stores exactly that patched overlay, so the overlay that is
                 # validated is the overlay that is stored.
-                patched_overlays: dict[str, TargetingInput] = {}
                 package_overlays: list[TargetingInput | None] = []
                 for pkg_update in req.packages:
                     if pkg_update.targeting_overlay is None:
@@ -1111,20 +1240,39 @@ def _update_media_buy_impl(
                     package_product_id = (media_package.package_config or {}).get("product_id")
                     if not package_product_id:
                         continue
-                    product = uow.products.get_by_id(package_product_id)
+                    product = media_package.booked_version
                     violation = validate_property_targeting_allowed(product, pkg_update.targeting_overlay)
                     if violation:
                         property_targeting_violations.append(violation)
                 raise_if_property_targeting_violations(property_targeting_violations)
 
             assert step is not None
-            assert persistent_ctx is not None
 
-            # Check if manual approval is required
-            manual_approval_required = adapter.manual_approval_required
-            manual_approval_operations = adapter.manual_approval_operations
+            inputs = _update_inputs(req, uow, media_buy_id_to_use, patched_overlays)
+            update_plans = _plan_placement_updates(uow, identity, media_buy_id_to_use, inputs.changes)
 
-            if manual_approval_required and "update_media_buy" in manual_approval_operations:
+            assert uow.connections is not None and uow.placements is not None
+            reviewed_connections = (
+                [batch.connection_id for batch in update_plans]
+                if update_plans
+                else [placed.connection_id for placed in uow.placements.list_for_buy(media_buy_id_to_use)]
+            )
+            review_required = tenant.human_review_required or uow.connections.requires_review(
+                reviewed_connections, "update_media_buy"
+            )
+            requires_review = False
+            if review_required or review_step_id is not None:
+                plan_hash = canonical_payload_hash(
+                    {
+                        "request": canonical_request_hash(req),
+                        "connections": {batch.connection_id: batch.plan.content_hash for batch in update_plans},
+                    }
+                )
+                requires_review = (
+                    review_step_id is None or (step.transaction_details or {}).get("update_plan_hash") != plan_hash
+                )
+
+            if requires_review:
                 # Store the original request alongside the response so the approval
                 # execution path can re-execute the update after human approval.
                 # This mirrors create_media_buy's raw_request pattern.
@@ -1136,13 +1284,13 @@ def _update_media_buy_impl(
                 approval_response = UpdateMediaBuySubmitted(
                     task_id=step.step_id,
                     message=f"Media buy update submitted for approval (task {step.step_id}).",
-                    errors=property_list_unsupported_advisories(req.packages, adapter),
                 )
-                ctx_manager.audit_workflow_step_result(
+                workflows.record_result(
                     step.step_id,
                     approval_response,
                     status="requires_approval",
                     request_obj=req,
+                    transaction_details={**(step.transaction_details or {}), "update_plan_hash": plan_hash},
                     add_comment={
                         "user": "system",
                         "comment": "Publisher requires manual approval for all media buy updates",
@@ -1151,13 +1299,13 @@ def _update_media_buy_impl(
 
                 # Create ObjectWorkflowMapping so the admin approval flow can
                 # find this update and execute it after human approval.
-                mapping = ObjectWorkflowMapping(
-                    step_id=step.step_id,
-                    object_type="media_buy",
-                    object_id=req.media_buy_id,
-                    action="update",
-                )
-                session.add(mapping)
+                if review_step_id is None:
+                    workflows.add_mapping(
+                        step_id=step.step_id,
+                        object_type="media_buy",
+                        object_id=req.media_buy_id,
+                        action="update",
+                    )
 
                 approval_response.status = AdcpTaskStatus.submitted
                 return approval_response
@@ -1564,105 +1712,16 @@ def _update_media_buy_impl(
                         # Track in affected_packages
                         _package_changes(changes_by_package, pkg_update.package_id)
 
-            # Then the flight, and every package the ad server loop below names, before anything
-            # reaches the ad server, for the transaction boundary cited above: a refusal that fires
-            # after an earlier package's pause or budget change has been sent leaves the ad server
-            # holding a change the seller refused. The dates write no package row.
-            # Handle start_time/end_time updates
-            if req.start_time is not None or req.end_time is not None:
-                # TODO: Sync date changes to GAM order
-                # Currently only updates database - does NOT sync to GAM API
-                # This creates data inconsistency between our database and GAM
-                # Need to implement: adapter.orders_manager.update_order_dates(order_id, start_time, end_time)
-
-                update_values: dict[str, Any] = {}
-                if req.start_time is not None:
-                    # Parse start_time (handle 'asap' and datetime strings)
-                    if isinstance(req.start_time, str):
-                        if req.start_time == "asap":
-                            update_values["start_time"] = datetime.now(UTC)
-                        else:
-                            update_values["start_time"] = datetime.fromisoformat(req.start_time.replace("Z", "+00:00"))
-                    elif isinstance(req.start_time, datetime):
-                        update_values["start_time"] = req.start_time
-
-                if req.end_time is not None:
-                    # Parse end_time (datetime string or datetime object)
-                    if isinstance(req.end_time, str):
-                        update_values["end_time"] = datetime.fromisoformat(req.end_time.replace("Z", "+00:00"))
-                    elif isinstance(req.end_time, datetime):
-                        update_values["end_time"] = req.end_time
-
-                if update_values:
-                    # Get existing media buy to check date range consistency
-                    existing_mb = uow.media_buys.get_by_id_or_raise(req.media_buy_id)
-
-                    # Validate date range: end_time must be after start_time
-                    # Type guard: Ensure we're working with datetime objects (not SQLAlchemy DateTime)
-                    start_val = update_values.get("start_time", existing_mb.start_time)
-                    end_val = update_values.get("end_time", existing_mb.end_time)
-
-                    # Convert to Python datetime if needed (handle SQLAlchemy DateTime)
-                    final_start_time: datetime | None = None
-                    final_end_time: datetime | None = None
-
-                    if start_val is not None:
-                        final_start_time = (
-                            start_val if isinstance(start_val, datetime) else datetime.fromisoformat(str(start_val))
-                        )
-                    if end_val is not None:
-                        final_end_time = (
-                            end_val if isinstance(end_val, datetime) else datetime.fromisoformat(str(end_val))
-                        )
-
-                    if final_start_time and final_end_time:
-                        refuse_inverted_flight(final_start_time, final_end_time)
-
-                    uow.media_buys.update_fields(req.media_buy_id, **update_values)
-                    logger.warning(
-                        f"Updated MediaBuy {req.media_buy_id} dates in database ONLY: "
-                        f"start_time={update_values.get('start_time')}, end_time={update_values.get('end_time')}"
-                    )
-                    logger.warning("GAM sync NOT implemented - GAM still has old dates")
+            if inputs.flight_fields:
+                uow.media_buys.update_fields(media_buy_id_to_use, **inputs.flight_fields)
 
             if req.packages:
-                # A package the buy does not hold, and a budget the seller does not take.
-                budgets: dict[int, float] = {}
-                for pkg_index, pkg_update in enumerate(req.packages):
-                    if pkg_update.budget is not None:
-                        budgets[pkg_index] = _validated_package_budget(uow, req, pkg_update, pkg_index)
-                    elif (
-                        pkg_update.paused is not None
-                        or pkg_update.targeting_overlay is not None
-                        or pkg_update.pacing is not None
-                        or pkg_update.catalogs is not None
-                    ):
-                        uow.media_buys.get_package_or_raise(req.media_buy_id, pkg_update.package_id)
-
                 # enumerate so a per-package rejection can name WHICH package failed:
                 # the pointer is packages[N].package_id, never packages[].package_id,
                 # which named neither the array nor an element.
                 for pkg_index, pkg_update in enumerate(req.packages):
                     # Handle paused state
                     if pkg_update.paused is not None:
-                        # the pinned SDK+: paused=True means pause, paused=False means resume
-                        action = "pause_package" if pkg_update.paused else "resume_package"
-                        # Failure is raised by the adapter, never returned.
-                        adapter.update_media_buy(
-                            media_buy_id=req.media_buy_id,
-                            action=action,
-                            package_id=pkg_update.package_id,
-                            budget=None,
-                            today=utc_flight_start(today),
-                            packages=_stored_packages(uow, req.media_buy_id),
-                        )
-
-                        # The seller's record of the pause, written here inside this unit of
-                        # work once the ad server has accepted it, as the budget below is:
-                        # get_media_buys serves package_config["paused"], and the write rolls
-                        # back with a later refusal of the same request. The mock used to
-                        # commit it in a session of its own, which survived that refusal, and
-                        # GAM, Kevel and Triton recorded no pause at all (#2647).
                         uow.media_buys.set_package_config_keys(
                             req.media_buy_id, pkg_update.package_id, paused=pkg_update.paused
                         )
@@ -1681,28 +1740,7 @@ def _update_media_buy_impl(
                         # Validate package_id is provided (required for budget updates)
                         if not pkg_update.package_id:
                             raise AdCPValidationError(field=package_field_path("package_id", pkg_index))
-                        budget_amount = budgets[pkg_index]
-
-                        # Failure is raised by the adapter, never returned.
-                        adapter.update_media_buy(
-                            media_buy_id=req.media_buy_id,
-                            action="update_package_budget",
-                            package_id=pkg_update.package_id,
-                            budget=int(budget_amount),
-                            today=utc_flight_start(today),
-                            packages=_stored_packages(uow, req.media_buy_id),
-                        )
-
-                        # The seller's budget column is written HERE, inside this request's
-                        # unit of work, once the ad server has accepted the change, and
-                        # nowhere else: no adapter writes a package's record (#2647). Pinned
-                        # update_media_buy.mdx (v3.2.7) makes the request "one atomic mutation"
-                        # in which no package field from a rejected update may change, and
-                        # "every mutating update increments revision": update_package_fields
-                        # writes the column and moves the revision, and both roll back with
-                        # the UoW. What the UoW cannot roll back is the ad server itself: the
-                        # adapter call above has already reached it when a later branch
-                        # refuses.
+                        budget_amount = inputs.budgets[pkg_index]
                         uow.media_buys.update_package_fields(
                             req.media_buy_id,
                             pkg_update.package_id,
@@ -1800,20 +1838,8 @@ def _update_media_buy_impl(
             # RETURN, so every package and date change sent beside it was dropped while the
             # buyer was told the update completed.
             if req.paused is not None:
-                # paused=True means pause, paused=False means resume.
-                pause_result = adapter.update_media_buy(
-                    media_buy_id=req.media_buy_id,
-                    action="pause_media_buy" if req.paused else "resume_media_buy",
-                    package_id=None,
-                    budget=None,
-                    today=utc_flight_start(today),
-                    packages=_stored_packages(uow, req.media_buy_id),
-                )
-                # A package the adapter paused with the buy goes through the one assembly
-                # point below like any other modified package, so it is reported as a full
-                # post-update snapshot rather than the adapter's package_id-and-paused stub.
-                for reported in pause_result.affected_packages:
-                    _package_changes(changes_by_package, reported.package_id).paused = req.paused
+                for package in uow.media_buys.get_stored_packages(req.media_buy_id):
+                    _package_changes(changes_by_package, package.package_id).paused = req.paused
                 # Persist the pause/resume OURSELVES: the adapter changes the ad server, not
                 # our row. ``is_paused`` is what _adcp_status_and_actions derives the
                 # reported status from, and update_fields bumps the revision the response
@@ -1826,20 +1852,32 @@ def _update_media_buy_impl(
             if req.name is not None:
                 uow.media_buys.update_fields(req.media_buy_id, name=req.name)
 
+            for batch in update_plans:
+                with adapter_execution_receipt(
+                    identity,
+                    connection_id=batch.connection_id,
+                    media_buy_id=media_buy_id_to_use,
+                    operation="execute_update",
+                    details=adapter_update_details(batch.changes),
+                ):
+                    updated = batch.adapter.execute_update(batch.plan)
+                assert uow.placements is not None
+                uow.placements.save(updated)
+
             # After every write above, so the coverage and the flight window it reads are
             # this update's result, and before the response reads the status back.
             assert uow.assignments is not None
             advance_past_pending_creatives(uow.media_buys, uow.assignments, req.media_buy_id or "")
 
-            # Create ObjectWorkflowMapping to link media buy update to workflow step
-            # This enables webhook delivery when the update completes
-            mapping = ObjectWorkflowMapping(
-                step_id=step.step_id,
-                object_type="media_buy",
-                object_id=req.media_buy_id,
-                action="update",
-            )
-            session.add(mapping)
+            # Link the durable attempt to the buy in the same transaction as its result.
+            # This initial response emits no task webhook (webhooks.mdx).
+            if review_step_id is None:
+                workflows.add_mapping(
+                    step_id=step.step_id,
+                    object_type="media_buy",
+                    object_id=req.media_buy_id,
+                    action="update",
+                )
 
             # THE ONE ASSEMBLY POINT for affected_packages: one snapshot per package this
             # update modified, built after every branch has run, so a package touched on
@@ -1871,7 +1909,6 @@ def _update_media_buy_impl(
                 implementation_date=_applied_instant(),
                 affected_packages=affected_packages_list,
                 valid_actions=_final_actions,
-                errors=property_list_unsupported_advisories(req.packages, adapter),
                 # sandbox.mdx: sellers "SHOULD include `sandbox: true` in success responses
                 # when processing a sandbox account request", as create_media_buy does. The
                 # same predicate get_adapter's sandbox selection reads (identity.in_sandbox).
@@ -1895,9 +1932,16 @@ def _update_media_buy_impl(
                 },
             )
 
-            # Persist success with response data, then return
-            # Use mode="json" to ensure enums are serialized as strings for JSONB storage
-            ctx_manager.audit_workflow_step_result(step.step_id, final_response)
+            # The initial result commits or rolls back with every seller-state write.
+            workflows.record_result(step.step_id, final_response)
+            if review_step_id is not None:
+                uow.media_buys.after_commit(
+                    partial(ctx_manager.notify_workflow_step, step.step_id, tenant_id=tenant.tenant_id),
+                    label="notify approved media buy update",
+                )
+            # Keep only the outer fallback across commit; its after-commit close
+            # accepts the vendor writes once seller state is durable.
+            while_locked.pop_all()
 
         # No status assignment: UpdateMediaBuySuccess IS the completed branch of
         # update-media-buy-response.json's oneOf, so its ``status`` is the const

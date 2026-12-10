@@ -128,11 +128,19 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
     And the buyer synced a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to package "pkg-banner-a"
     And Google Ad Manager refuses associations on line item "5000008" with "<reason>"
     When the Buyer Agent references library creative "cr-banner", without resending it, assigned to packages "pkg-two-a, pkg-two-b"
-    Then creative "cr-banner" reports package "pkg-two-a" in assignment_errors and not in assigned_to
-    And creative "cr-banner" reports package "pkg-two-b" in assignment_errors and not in assigned_to
+    Then creative "cr-banner" reports package "pkg-two-b" in assignment_errors and package "pkg-two-a" in assigned_to
     And the creatives entry for "cr-banner" has action "<action>"
     And <entry errors>
     And Google Ad Manager associated that creative with line items "5000001, 5000007"
+    And Google Ad Manager holds that creative on line items "5000001, 5000007" as serving
+    Given Google Ad Manager accepts associations on line item "5000008" again
+    When the Buyer Agent references library creative "cr-banner", without resending it, assigned to package "pkg-two-b"
+    Then creative "cr-banner" is assigned to package "pkg-two-b"
+    And the creatives entry for "cr-banner" omits the "assignment_errors" field
+    And the creatives entry for "cr-banner" omits the "errors" field
+    And Google Ad Manager created one image creative for advertiser "3000001" showing "https://example.com/banner.png"
+    And Google Ad Manager associated that creative with line items "5000001, 5000007, 5000008"
+    And Google Ad Manager holds that creative on line items "5000001, 5000007, 5000008" as serving
 
     Examples:
       | reason                                          | action    | entry errors                                                               |
@@ -282,6 +290,25 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
     And Google Ad Manager holds one creative, showing "https://example.com/banner-v2.png"
     And Google Ad Manager associated that creative with line items "5000005"
 
+  # A lost response is not proof of no write. The failed assignment restores
+  # its actual prior content, and a retry still updates the same vendor object.
+  @T-UC-006-local-gam-creative-update-response-loss
+  Scenario: A lost creative update response restores the same vendor creative before a safe retry
+    Given the buyer holds a buy booked in Google Ad Manager as order "6000005" in status "pending_start" whose package "pkg-live" is line item "5000005" accepting 300x250
+    And the buyer synced a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to package "pkg-live"
+    Then Google Ad Manager holds one creative, showing "https://example.com/banner.png"
+    Given Google Ad Manager loses the response after updating that creative with "QuotaError.EXCEEDED_QUOTA"
+    And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner-v2.png" assigned to package "pkg-live"
+    When the Buyer Agent syncs the creative with assignments
+    Then creative "cr-banner" failed with error RATE_LIMITED and recovery transient
+    And creative "cr-banner" reports package "pkg-live" in assignment_errors and not in assigned_to
+    And Google Ad Manager holds that same creative showing "https://example.com/banner.png"
+    And Google Ad Manager associated that creative with line items "5000005"
+    When the Buyer Agent references library creative "cr-banner", without resending it, assigned to package "pkg-live"
+    Then creative "cr-banner" is assigned to package "pkg-live"
+    And Google Ad Manager holds that same creative showing "https://example.com/banner-v2.png"
+    And Google Ad Manager associated that creative with line items "5000005"
+
   # An assignment row on another buyer's buy, written before #2417 scoped the package lookup,
   # reaches no ad server, so nothing is delivering it.
   @T-UC-006-local-gam-active-delivery-other-buyers-package
@@ -356,7 +383,7 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
     Given the buyer holds a buy awaiting the seller's approval, not booked in Google Ad Manager, with package "pkg-unbooked"
     And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to package "pkg-unbooked"
     When the Buyer Agent syncs the creative with assignments
-    Then creative "cr-banner" is assigned to package "pkg-unbooked"
+    Then creative "cr-banner" is assigned to the held package "pkg-unbooked"
     And Google Ad Manager created no creative
 
   # The seller approved the buy while its creative was under review, so nothing of it is in
@@ -365,8 +392,8 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
   @T-UC-006-local-gam-approval-books-held-buy
   Scenario: Approving the creative an unbooked buy waits for books the buy and places the creative on its line item
     Given the tenant has approval_mode "require-human"
-    And the buyer holds a buy the seller approved and holds for its creatives, not booked in Google Ad Manager, with package "pkg-unbooked"
-    And the buyer synced a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to package "pkg-unbooked"
+    And the buyer synced a 300x250 image creative "cr-banner" showing "https://example.com/banner.png"
+    And the buyer holds a buy the seller approved and holds for its creatives, not booked in Google Ad Manager, with package "pkg-unbooked" awaiting creative "cr-banner"
     When the seller approves creative "cr-banner"
     Then Google Ad Manager created one image creative for advertiser "3000001" showing "https://example.com/banner.png"
     And Google Ad Manager associated each creative it created with the line item it created
@@ -381,14 +408,6 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
     And Google Ad Manager created one image creative for advertiser "3000001" showing "https://example.com/banner.png"
     And Google Ad Manager associated that creative with line items "5000001"
 
-  # Broadstreet stores a line item id on each package too, and takes no creatives from the seller.
-  @T-UC-006-local-gam-other-ad-server-takes-no-creatives
-  Scenario: An ad server that takes no creatives from the seller leaves the assignment as reported
-    Given the seller's ad server is now "broadstreet", which takes no creatives from the seller
-    And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to package "pkg-banner-a"
-    When the Buyer Agent syncs the creative with assignments
-    Then creative "cr-banner" is assigned to package "pkg-banner-a"
-
   @T-UC-006-local-gam-creative-reused
   Scenario: A creative already in GAM is placed on a second package's line item, not created again
     Given the buyer holds a buy booked in Google Ad Manager as order "6000002" whose package "pkg-banner-b" is line item "5000002" accepting 300x250
@@ -398,11 +417,8 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
     And Google Ad Manager created one image creative for advertiser "3000001" showing "https://example.com/banner.png"
     And Google Ad Manager associated that creative with line items "5000001, 5000002"
 
-  # A display_tag creative takes its size from the line item it serves on (display_tag.json
-  # `sizes`, quoted above), so GAM created it at the first package's size.
-  # LineItemCreativeAssociation.sizes "Overrides the value set for Creative.size", so the second
-  # package's association states its own size; one stating none serves the creative at the
-  # first package's size (BG-01, PR #2582 review).
+  # RFC2529 §4 uses one vendor creative per accepted size. A later assignment
+  # creates its own size variant; it never broadens the first variant with LICA.sizes.
   @T-UC-006-local-gam-held-creative-other-size
   Scenario: A creative GAM holds at one package's size is placed on a package of another size at that package's size
     Given the buyer holds a buy booked in Google Ad Manager as order "6000009" whose package "pkg-tag-banner" is line item "5000011" accepting 300x250 and package "pkg-tag-leader" is line item "5000012" accepting 728x90, on a product selling '{"format_options": [{"format_kind": "display_tag", "format_option_id": "tag_url_multi", "params": {"sizes": [{"width": 300, "height": 250}, {"width": 728, "height": 90}], "supported_delivery_types": ["tag_url"], "slots": [{"asset_group_id": "serving_tag", "asset_type": "display_tag", "required": true}]}}]}'
@@ -411,9 +427,10 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
     Then creative "cr-tag" is assigned to package "pkg-tag-banner"
     When the Buyer Agent references library creative "cr-tag", without resending it, assigned to package "pkg-tag-leader"
     Then creative "cr-tag" is assigned to package "pkg-tag-leader"
-    And Google Ad Manager created that creative at size 300x250
-    And Google Ad Manager serves that creative on line item "5000011" at sizes "300x250" only
-    And Google Ad Manager serves that creative on line item "5000012" at sizes "728x90" only
+    And Google Ad Manager holds these distinct creative variants on their own serving line items
+      | line_item | size    |
+      | 5000011   | 300x250 |
+      | 5000012   | 728x90  |
 
   @T-UC-006-local-gam-dry-run-stays-local
   Scenario: A dry-run sync of an assignment sends nothing to GAM

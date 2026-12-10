@@ -65,7 +65,7 @@ def make_media_buy(tenant_id: str, principal_id: str, media_buy_id: str, **kwarg
 def make_package(media_buy_id: str, package_id: str, **kwargs) -> MediaPackage:
     """Helper to construct a MediaPackage ORM object."""
     defaults = {
-        "package_config": {"name": f"Package {package_id}", "test": True},
+        "package_config": {"name": f"Package {package_id}", "test": True, "product_id": "prod_1"},
     }
     defaults.update(kwargs)
     return MediaPackage(
@@ -179,6 +179,9 @@ def gam_oauth_configured(admin_client, monkeypatch, request):
     lists are emptied here, so a pass proves membership. The values are set on the
     live settings object the views read (the environment is loaded once).
     """
+    # Compose before patching settings: a later first import replaces the cached
+    # object and would discard the credentials and membership-only posture below.
+    import src.app  # noqa: F401
     from src.core.config import get_settings
     from tests.helpers.admin_session import no_configured_super_admins
 
@@ -532,6 +535,7 @@ def sample_products(integration_db, sample_tenant):
     from src.core.database.database_session import get_db_session
     from src.core.database.models import Product
     from tests.factories import PricingOptionFactory, StoredPlacementFactory
+    from tests.factories.product import bind_booking_products
 
     with get_db_session() as session:
         products = [
@@ -604,6 +608,7 @@ def sample_products(integration_db, sample_tenant):
 
         for product in products:
             session.add(product)
+        bind_booking_products(session, sample_tenant["tenant_id"], products=products)
         session.commit()
 
         # Create pricing_options for each product (required per AdCP PR #88)
@@ -719,7 +724,9 @@ def migration_db():
     conn.close()
 
     db_url = f"postgresql://{user}:{password}@{host}:{port}/{db_name}"
-    engine = create_engine(db_url, echo=False)
+    from src.core.database.database_session import _pydantic_json_serializer
+
+    engine = create_engine(db_url, echo=False, json_serializer=_pydantic_json_serializer)
 
     yield engine, db_url
 
@@ -1190,12 +1197,8 @@ def live_media_buy_env(integration_db):
     the "a live buy that a cancellation must actually cancel" setup exists
     once rather than per file.
 
-    Yields ``(env, media_buy)``. Callers that need the transport-generic
-    dispatcher wrap the env in ``AdCPTestClient`` themselves: the env's own
-    update dispatch flattens an ``UpdateMediaBuyRequest`` and pops
-    ``canceled``/``cancellation_reason`` on the way to the wire
-    (``tests/harness/media_buy_update.py`` ``_WRAPPER_UNSUPPORTED_FIELDS``),
-    which is the harness accommodating the very defect under test.
+    Yields ``(env, media_buy)``. The raw-wire tests use ``AdCPTestClient`` to send
+    their cancellation fields through production request validation.
     """
     from datetime import timedelta
 

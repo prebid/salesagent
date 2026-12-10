@@ -16,6 +16,7 @@ from typing import Any, Protocol
 
 import factory
 from factory import LazyAttribute, RelatedFactory, Sequence, SubFactory
+from sqlalchemy import select
 
 from src.core.database.models import (
     AdapterConfig,
@@ -48,7 +49,6 @@ def get_or_create(env: Any, model: type, filters: dict[str, Any], create: Any):
     factory kwargs stay independent (e.g. Principal filters use ``tenant_id``
     while ``PrincipalFactory`` takes the ``tenant`` object).
     """
-    from sqlalchemy import select
 
     session = getattr(env, "_session", None)
     if session is not None:
@@ -523,7 +523,7 @@ def set_adapter_type(env: Any, tenant_id: str, adapter_type: str) -> AdapterConf
     Factory-based upsert -- no raw model construction in step bodies.
     """
     session = env.get_session()
-    row = session.get(AdapterConfig, tenant_id)
+    row = session.scalars(select(AdapterConfig).filter_by(tenant_id=tenant_id)).one_or_none()
     if row is None:
         row = AdapterConfigFactory(tenant=session.get(Tenant, tenant_id), adapter_type=adapter_type)
     else:
@@ -547,19 +547,17 @@ def set_adapter_test_behavior(env: Any, tenant_id: str, **behavior: Any) -> Adap
     no raw model construction in step bodies.
     """
     session = env.get_session()
-    row = session.get(AdapterConfig, tenant_id)
+    row = session.scalars(select(AdapterConfig).filter_by(tenant_id=tenant_id)).one_or_none()
     if row is None:
         tenant = session.get(Tenant, tenant_id)
         row = AdapterConfigFactory(tenant=tenant, adapter_type="mock")
     config = dict(row.config_json or {})
-    test_behavior = dict(config.get("test_behavior", {}))
-    test_behavior.update(behavior)
-    config["test_behavior"] = test_behavior
-    row.config_json = config
     if "manual_approval_required" in behavior:
-        # Mirror to the typed column — adapter_helpers reads
-        # AdapterConfig.mock_manual_approval_required when constructing the
-        # real mock adapter from config (the E2E manual-approval read path).
-        row.mock_manual_approval_required = bool(behavior["manual_approval_required"])
+        row.requires_booking_review = bool(behavior.pop("manual_approval_required"))
+    if "manual_approval_operations" in behavior:
+        config["manual_approval_operations"] = list(behavior.pop("manual_approval_operations"))
+    if behavior:
+        config["test_behavior"] = {**(config.get("test_behavior") or {}), **behavior}
+    row.config_json = config
     env._commit_factory_data()
     return row

@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
@@ -129,12 +129,15 @@ class ConfiguredGamNetwork:
         self._harness_ids: set[str] = set()
         #: The network's creative template for each template id a scenario named.
         self._templates: dict[str, str] = {}
+        from src.adapters.gam.client import safe_get
+
         user = self._service("UserService").getCurrentUser()
         #: The service account's own user: the trafficker the adapter resolves when none is configured.
         self.trafficker_id = str(user["id"])
         current = self._service("NetworkService").getCurrentNetwork()
-        self._time_zone = str(current["timeZone"])
-        self._currency = str(current["currencyCode"])
+        self.time_zone = str(current["timeZone"])
+        self.currency_code = str(current["currencyCode"])
+        self.secondary_currencies = tuple(safe_get(current, "secondaryCurrencyCodes") or ())
         # A record of the network this scenario ran against, compared with nothing.
         logger.info("GAM e2e scenario %s on configured network %s", self.prefix, network.network_code)
 
@@ -185,10 +188,12 @@ class ConfiguredGamNetwork:
     def _scenario_named(self, objects: Sequence[Any]) -> list[dict[str, Any]]:
         return scenario_named(objects, self._scenario_ids)
 
-    def created(self, service: str, method: str, *, recorded_creative_ids: Sequence[str]) -> list[dict[str, Any]]:
+    def created(
+        self, service: str, method: str, *, recorded_creative_ids: Callable[[], Sequence[str]]
+    ) -> list[dict[str, Any]]:
         """What the seller created through ``service.method``, as the network holds it now.
 
-        *recorded_creative_ids* are the GAM ids the seller recorded on the tenant's creatives.
+        *recorded_creative_ids* reads the seller's GAM creative receipts only for a creative query.
         """
         from tests.harness._realize import E2EUnsupportedSetup
 
@@ -198,17 +203,17 @@ class ConfiguredGamNetwork:
                 f"a real network keeps no record of what the seller sent it through {service}.{method}, "
                 "only of what it holds"
             )
+        if subject == "creatives":
+            ids = ",".join(i for i in recorded_creative_ids() if i not in self._harness_ids)
+            return self._scenario_named(
+                self._select("CreativeService", "getCreativesByStatement", f"id IN ({ids})") if ids else []
+            )
         orders = self._orders()
         if subject == "orders":
             return self._scenario_named([o for o in orders if str(o["id"]) not in self._harness_ids])
         line_items = self._line_items(str(o["id"]) for o in orders)
         if subject == "line_items":
             return self._scenario_named([li for li in line_items if str(li["id"]) not in self._harness_ids])
-        if subject == "creatives":
-            ids = ",".join(i for i in recorded_creative_ids if i not in self._harness_ids)
-            return self._scenario_named(
-                self._select("CreativeService", "getCreativesByStatement", f"id IN ({ids})") if ids else []
-            )
         line_item_ids = ",".join(str(li["id"]) for li in line_items)
         if not line_item_ids:
             return []
@@ -226,6 +231,16 @@ class ConfiguredGamNetwork:
         (item,) = self._select("LineItemService", "getLineItemsByStatement", f"id = {int(network_id)}")
         return self._scenario_named([item])[0]
 
+    def archive_line_item(self, network_id: str) -> None:
+        """Archive one line item the scenario just created, preserving the rest of its order."""
+        from googleads import ad_manager
+
+        result = self._service("LineItemService").performLineItemAction(
+            {"xsi_type": "ArchiveLineItems"},
+            ad_manager.StatementBuilder().Where("id = :id").WithBindVariable("id", int(network_id)).ToStatement(),
+        )
+        assert result["numChanges"] == 1, "the scenario's line item was not archived"
+
     def book(self, *, order_id: str, line_items: Sequence[tuple[str, tuple[int, int]]]) -> tuple[str, dict[str, str]]:
         """An order of the configured advertiser, with one line item per (scenario id, size), on the network.
 
@@ -242,7 +257,7 @@ class ConfiguredGamNetwork:
                 }
             ]
         )
-        end = datetime.now(ZoneInfo(self._time_zone)) + timedelta(days=30)
+        end = datetime.now(ZoneInfo(self.time_zone)) + timedelta(days=30)
         created = self._service("LineItemService").createLineItems(
             [
                 {
@@ -257,7 +272,7 @@ class ConfiguredGamNetwork:
                     "lineItemType": "PRICE_PRIORITY",
                     "priority": 12,
                     "costType": "CPM",
-                    "costPerUnit": {"currencyCode": self._currency, "microAmount": 1_000_000},
+                    "costPerUnit": {"currencyCode": self.currency_code, "microAmount": 1_000_000},
                     "primaryGoal": {"goalType": "NONE"},
                     "creativeRotationType": "EVEN",
                     "startDateTimeType": "IMMEDIATELY",
@@ -266,7 +281,7 @@ class ConfiguredGamNetwork:
                         "hour": 23,
                         "minute": 59,
                         "second": 0,
-                        "timeZoneId": self._time_zone,
+                        "timeZoneId": self.time_zone,
                     },
                 }
                 for line_item_id, (width, height) in line_items
@@ -281,18 +296,10 @@ class ConfiguredGamNetwork:
 
     def hold_creative(self, *, creative_id: str, image_url: str) -> str:
         """A 300x250 image creative of the configured advertiser the network already holds, named *creative_id*."""
-        (creative,) = self._service("CreativeService").createCreatives(
-            [
-                {
-                    "xsi_type": "ImageRedirectCreative",
-                    "name": f"{self.prefix} held {creative_id}",
-                    "advertiserId": self.network.advertiser_id,
-                    "size": {"width": 300, "height": 250, "isAspectRatio": False},
-                    "imageUrl": image_url,
-                    "destinationUrl": image_url,
-                }
-            ]
-        )
+        from tests.helpers.gam_client import gam_image_creative
+
+        payload = gam_image_creative(f"{self.prefix} held {creative_id}", self.network.advertiser_id, image_url)
+        (creative,) = self._service("CreativeService").createCreatives([payload])
         self._harness_ids.add(str(creative["id"]))
         self.name(str(creative["id"]), creative_id)
         return str(creative["id"])

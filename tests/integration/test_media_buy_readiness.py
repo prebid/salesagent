@@ -12,7 +12,7 @@ from src.admin.services.media_buy_readiness_service import MediaBuyReadinessServ
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Creative, CreativeAssignment, MediaBuy, MediaPackage, Principal, Tenant
 from tests.factories import stamp_format_identity
-from tests.factories.media_buy import bare_package_row
+from tests.factories.media_buy import persist_purchase_packages, request_package
 from tests.factories.principal import plaintext_token_for
 from tests.utils.database_helpers import vhost_for
 
@@ -205,11 +205,11 @@ class TestMediaBuyReadinessService:
                 start_time=now + timedelta(days=1),
                 end_time=now + timedelta(days=7),
                 status="active",
-                raw_request={"packages": [{"package_id": "pkg_1", "product_id": "prod_1"}]},
+                raw_request={"packages": [request_package(package_id="pkg_1", product_id="prod_1")]},
             )
             session.add(media_buy)
             # An assignment's package is a foreign key to the buy's own package rows.
-            media_buy.packages.append(bare_package_row(media_buy_id, "pkg_1"))
+            persist_purchase_packages(session, media_buy)
             session.flush()  # Ensure media buy exists before creating creative assignment
 
             # Create approved creative
@@ -271,11 +271,11 @@ class TestMediaBuyReadinessService:
                 start_time=now - timedelta(days=1),
                 end_time=now + timedelta(days=6),
                 status="active",
-                raw_request={"packages": [{"package_id": "pkg_1", "product_id": "prod_1"}]},
+                raw_request={"packages": [request_package(package_id="pkg_1", product_id="prod_1")]},
             )
             session.add(media_buy)
             # An assignment's package is a foreign key to the buy's own package rows.
-            media_buy.packages.append(bare_package_row(media_buy_id, "pkg_1"))
+            persist_purchase_packages(session, media_buy)
             session.flush()  # Ensure media buy exists before creating creative assignment
 
             # Create approved creative

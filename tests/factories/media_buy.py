@@ -16,7 +16,13 @@ import factory
 from adcp.types import MediaBuyStatus
 from factory import LazyAttribute, Sequence, SubFactory
 
-from src.core.database.models import MediaBuy, MediaPackage, PricingOption, is_media_buy_seller_confirmed
+from src.core.database.models import (
+    MediaBuy,
+    MediaPackage,
+    PricingOption,
+    Product,
+    is_media_buy_seller_confirmed,
+)
 from src.core.helpers.pricing_helpers import pricing_info_for
 from src.core.schemas import GetMediaBuysMediaBuy
 from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID, seed_default_account
@@ -59,6 +65,17 @@ def request_package(index: int = 0, **overrides: Any) -> dict[str, Any]:
 def default_request_packages() -> list[dict[str, Any]]:
     """The ``packages`` a conformant create request leaves on ``MediaBuy.raw_request``."""
     return [request_package()]
+
+
+def booked_request(product, option, *package_ids: str) -> dict[str, Any]:
+    """The original request for a fixture that names its purchased product and price."""
+    return {
+        "packages": [
+            request_package(product_id=product.product_id, pricing_option_id=option.pricing_option_id, package_id=key)
+            for key in package_ids
+        ],
+        "account": {"account_id": DEFAULT_TEST_ACCOUNT_ID},
+    }
 
 
 def pricing_option_for(pricing_option_id: str) -> PricingOption | None:
@@ -281,9 +298,14 @@ class MediaBuyFactory(factory.alchemy.SQLAlchemyModelFactory):
     # (tenant_id, account_id), and many tests mint an ad-hoc tenant with no account, so a
     # bare id default is a ForeignKeyViolation on every one of them.
     account_id = LazyAttribute(lambda o: _ensure_default_account(o.tenant_id))
+
+    class Params:
+        # Multi-step fixtures add each accepted package with purchase_package().
+        package_requests = factory.LazyFunction(default_request_packages)
+
     raw_request = LazyAttribute(
         lambda o: {
-            "packages": default_request_packages(),
+            "packages": o.package_requests,
             "account": {"account_id": DEFAULT_TEST_ACCOUNT_ID},
         }
     )
@@ -339,8 +361,7 @@ class MediaBuyFactory(factory.alchemy.SQLAlchemyModelFactory):
         """
         if not create or MediaBuyFactory._meta.sqlalchemy_session is None:
             return
-        for package in persisted_request_packages((obj.raw_request or {}).get("packages", [])):
-            MediaPackageFactory(media_buy=obj, package_id=package["package_id"])
+        persist_purchase_packages(MediaBuyFactory._meta.sqlalchemy_session, obj)
 
 
 def _ensure_default_account(tenant_id: str) -> str:
@@ -383,6 +404,92 @@ def _first_request_package(media_buy) -> dict[str, Any]:
     return _request_package(media_buy, _first_package_id(media_buy))
 
 
+def withdraw_product(session, product: Product) -> None:
+    """Remove a catalog listing and let PostgreSQL cascade its live authoring rows."""
+    from sqlalchemy import delete
+
+    session.execute(
+        delete(Product).where(Product.tenant_id == product.tenant_id, Product.product_id == product.product_id)
+    )
+
+
+def _booked_version_id(session, buy, config):
+    """Publish the arranged offer before accepting it, including a product since withdrawn."""
+    from sqlalchemy import func, select
+
+    from src.core.database.repositories.connection import ConnectionRepository
+    from src.core.database.repositories.product import ProductRepository
+    from tests.factories.product import ProductFactory
+
+    product_id = config["product_id"]
+    key = (buy.tenant_id, product_id)
+    product = session.get(Product, key)
+    withdrawn = product is None
+    if withdrawn:
+        # Legacy purchase fixtures retain an offer without creating a catalog
+        # product that the scenario would then incorrectly discover.
+        connections = ConnectionRepository(session, buy.tenant_id).configured_adapters()
+        with session.no_autoflush:
+            product = ProductFactory.build(tenant=buy.tenant, product_id=product_id, properties=[])
+            option = pricing_option_for(config.get("pricing_option_id") or DEFAULT_PRICING_OPTION_ID)
+            if option is not None:
+                product.pricing_options = [option]
+            ProductRepository(session, buy.tenant_id).create(product, connection_ids=connections.keys())
+    # Deferred publisher triggers and an identity-mapped Product can each lag a
+    # fixture's in-transaction membership write. Use the actual database publisher.
+    session.flush()
+    session.execute(select(func.publish_product_version(*key)))
+    session.refresh(product, ["published_version_id"])
+    version_id = product.published_version_id
+    if withdrawn:
+        withdraw_product(session, product)
+    return version_id
+
+
+def persist_purchase_packages(session, buy):
+    """Create the version-bound rows a fixture buy already names in its stored request."""
+    from tests.utils.database_helpers import bind_factories_to_session
+
+    session.flush()
+    with bind_factories_to_session(session):
+        return [
+            MediaPackageFactory(media_buy=buy, package_id=package["package_id"])
+            for package in persisted_request_packages(_request_packages(buy))
+        ]
+
+
+def purchase_package(*, media_buy, package_config, package_id=None):
+    """Add the specific offer a multi-step fixture purchases to the request and its package rows."""
+    from sqlalchemy.orm import object_session
+
+    from tests.factories.mint import mint_id
+    from tests.factories.product import bind_booking_products
+
+    session = object_session(media_buy)
+    product = session.get(Product, (media_buy.tenant_id, package_config["product_id"]))
+    assert product is not None, "A new purchase must name a product offered by this seller"
+    if not product.connection_memberships:
+        bind_booking_products(session, media_buy.tenant_id, products=[product])
+    if product.pricing_options:
+        (option,) = product.pricing_options
+    else:
+        option = PricingOptionFactory(product=product)
+    packages = _request_packages(media_buy)
+    if package_id is None:
+        package_id = mint_id("pkg") if packages else "pkg_001"
+    package = request_package(
+        package_id=package_id, product_id=product.product_id, pricing_option_id=option.pricing_option_id
+    )
+    if "budget" in package_config:
+        package["budget"] = package_config["budget"]
+    media_buy.raw_request = {**media_buy.raw_request, "packages": [*packages, package]}
+    return MediaPackageFactory(
+        media_buy=media_buy,
+        package_id=package_id,
+        package_config=package_config_for({**package, **package_config}, option=option),
+    )
+
+
 class MediaPackageFactory(ParentRowsFactory):
     class Meta:
         model = MediaPackage
@@ -400,6 +507,11 @@ class MediaPackageFactory(ParentRowsFactory):
         if session is not None and "package_config" in kwargs:
             kwargs["package_config"] = _with_booked_contract(session, kwargs)
         existing = session.get(model_class, (kwargs["media_buy_id"], kwargs["package_id"])) if session else None
+        if existing is None and session is not None and "booked_version_id" not in kwargs:
+            buy = kwargs.get("media_buy") or session.get(MediaBuy, kwargs["media_buy_id"])
+            product_id = kwargs["package_config"].get("product_id") or FIXTURE_PRODUCT_ID
+            kwargs["package_config"] = {**kwargs["package_config"], "product_id": product_id}
+            kwargs["booked_version_id"] = _booked_version_id(session, buy, kwargs["package_config"])
         if existing is None:
             return super()._create(model_class, *args, **kwargs)
         for field, value in kwargs.items():

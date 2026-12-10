@@ -32,9 +32,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src.core.schemas import AssetStatus
+from src.core.adapter_transaction import register_vendor_rollback
+from src.core.adapter_types import CreativePlan, CreativeTrafficSuccess, PlatformCreative, TraffickedCreative
 from src.core.tools.media_buy_create import push_creative_to_existing_buy
 from tests.helpers.media_buy_approval import uploadable_creative
+from tests.helpers.placement_reporting import seed_reporting_placement
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -46,22 +48,25 @@ PLATFORM_CONCEPT_ID = "gam-order-90210"
 PLATFORM_CREATIVE_ID = "gam_creative_4242"
 
 
-def _seed_live_buy_with_assigned_creative():
+def _seed_live_buy_with_assigned_creative(session):
     """A creative approved but not yet pushed, assigned to a package on a LIVE buy.
 
     Returns (tenant_id, creative_id, media_buy_id, principal_id) -- the principal because
     the buyer-path repository read used for the assertion is principal-scoped.
     """
     from tests.factories import (
+        AdapterConfigFactory,
         CreativeAssignmentFactory,
         CreativeFactory,
         MediaBuyFactory,
-        MediaPackageFactory,
         PrincipalFactory,
+        ProductFactory,
         TenantFactory,
     )
+    from tests.factories.media_buy import purchase_package
 
     tenant = TenantFactory(ad_server="mock")
+    AdapterConfigFactory(tenant=tenant, adapter_type="mock")
     principal = PrincipalFactory(tenant=tenant)
     # ``uploadable_creative`` supplies the format + assets that get through the push's read
     # (``_read_for_push``); the factory defaults do not.
@@ -71,29 +76,33 @@ def _seed_live_buy_with_assigned_creative():
         principal=principal,
         status="approved",
     )
-    media_buy = MediaBuyFactory(tenant=tenant, principal=principal, status="active")
-    # platform_order_id is what the function refuses to push without: it is the live ad
-    # server order the creative is being attached to.
-    MediaPackageFactory(
+    product = ProductFactory(tenant=tenant)
+    media_buy = MediaBuyFactory(tenant=tenant, principal=principal, status="active", package_requests=[])
+    purchase_package(
         media_buy=media_buy,
         package_id="pkg_live",
-        package_config={"product_id": "prod_001", "platform_order_id": "gam_order_777"},
+        package_config={"product_id": product.product_id},
     )
     CreativeAssignmentFactory(creative=creative, media_buy=media_buy, package_id="pkg_live")
+    seed_reporting_placement(session, media_buy)
+    session.commit()
     return tenant.tenant_id, creative.creative_id, media_buy.media_buy_id, principal.principal_id
 
 
 def _adapter_reporting(creative_id: str) -> MagicMock:
-    """An adapter whose creatives_manager accepts the asset and reports enrichment back."""
+    """A vendor that accepts the booked assignment and returns its enrichment."""
     adapter = MagicMock()
-    adapter.creatives_manager.add_creative_assets.return_value = [
-        AssetStatus(
+    adapter.plan_creatives.return_value = CreativePlan()
+    adapter.execute_creatives.return_value = [
+        TraffickedCreative(
+            package_id="pkg_live",
             creative_id=creative_id,
-            platform_creative_id=PLATFORM_CREATIVE_ID,
-            status="active",
-            concept_id=PLATFORM_CONCEPT_ID,
-            concept_name="Q4 Brand Push",
-            concept_source="gam_order",
+            outcome=CreativeTrafficSuccess(
+                platform_creatives=(PlatformCreative(platform_creative_id=PLATFORM_CREATIVE_ID),),
+                concept_id=PLATFORM_CONCEPT_ID,
+                concept_name="Q4 Brand Push",
+                concept_source="gam_order",
+            ),
         )
     ]
     return adapter
@@ -123,7 +132,7 @@ def _persisted_creative_data(tenant_id: str, creative_id: str, principal_id: str
 
 def test_push_persists_the_adapter_enrichment(integration_db, factory_session):
     """The enrichment the adapter reported is on the ROW after the push returns."""
-    tenant_id, creative_id, media_buy_id, principal_id = _seed_live_buy_with_assigned_creative()
+    tenant_id, creative_id, media_buy_id, principal_id = _seed_live_buy_with_assigned_creative(factory_session)
 
     with patch(
         "src.core.tools.media_buy_create.get_adapter",
@@ -147,3 +156,30 @@ def test_push_persists_the_adapter_enrichment(integration_db, factory_session):
         "ad_server_creative_id is what the function's own re-approval guard reads; without "
         "it a second approval pushes this creative to the ad server again"
     )
+
+
+def test_push_undoes_vendor_write_if_the_seller_cannot_persist_enrichment(integration_db, factory_session):
+    from src.core.database.repositories.creative import CreativeRepository
+
+    tenant_id, creative_id, media_buy_id, principal_id = _seed_live_buy_with_assigned_creative(factory_session)
+    vendor = _adapter_reporting(creative_id)
+    active = set()
+    executed = []
+
+    def upload(plan):
+        executed.append(plan)
+        active.add(creative_id)
+        register_vendor_rollback(lambda: active.remove(creative_id))
+        return vendor.execute_creatives.return_value
+
+    vendor.execute_creatives.side_effect = upload
+    with (
+        patch("src.core.tools.media_buy_create.get_adapter", return_value=vendor),
+        patch.object(CreativeRepository, "update_data", side_effect=RuntimeError("seller write failed")),
+    ):
+        failure = push_creative_to_existing_buy(creative_id=creative_id, media_buy_id=media_buy_id, tenant_id=tenant_id)
+
+    assert failure is not None
+    assert executed == [vendor.plan_creatives.return_value]
+    assert active == set()
+    assert "ad_server_creative_id" not in _persisted_creative_data(tenant_id, creative_id, principal_id)

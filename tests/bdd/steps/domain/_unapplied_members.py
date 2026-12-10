@@ -81,6 +81,5 @@ CREATE_PACKAGE_MEMBERS: dict[str, Any] = {
     "daily_budget_cap": 100,
     "end_time": "2099-02-01T00:00:00Z",
     "impressions": 1000,
-    "pacing": "even",
     "start_time": "2099-01-15T00:00:00Z",
 }

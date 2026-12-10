@@ -19,11 +19,9 @@ from src.core.tools.media_buy_create import CreativePushFailure
 from tests.factories import stamp_format_identity
 from tests.factories.principal import plaintext_token_for
 from tests.helpers.media_buy_approval import (
-    ADAPTER_BOUNDARY,
-    adapter_success,
     login_as,
+    run_approval,
     seed_pending_buy,
-    uploadable_creative,
 )
 from tests.helpers.media_buy_write_seam import MediaBuyState, assert_status_move_carried_bookkeeping
 from tests.utils.database_helpers import create_tenant_with_timestamps
@@ -253,7 +251,11 @@ def _create_active_media_buy(session, tenant_id: str, status: str = "active", **
     mb = MediaBuyFactory(tenant=tenant, principal=principal, status=status, **columns)
     pkg = MediaPackageFactory(
         media_buy=mb,
-        package_config={"platform_order_id": "gam_order_test", "platform_line_item_id": "gam_li_test"},
+        package_config={
+            **mb.packages[0].package_config,
+            "platform_order_id": "gam_order_test",
+            "platform_line_item_id": "gam_li_test",
+        },
     )
     return mb.media_buy_id, pkg.package_id
 
@@ -304,17 +306,21 @@ def _seed_buy_held_on_one_creative(*, starts_in_days: int) -> _HeldBuy:
     the buy's own package, as every production writer assigns one: the approval reads each
     assigned creative for the package it is assigned to.
     """
-    from tests.factories import CreativeAssignmentFactory, CreativeFactory
+    from sqlalchemy.orm import object_session
 
-    buy = seed_pending_buy(starts_in_days=starts_in_days, status="pending_creatives")
-    creative = uploadable_creative(
-        CreativeFactory,
-        tenant=buy.tenant,
-        principal=buy.principal,
-        status="pending_review",
-    )
-    (package,) = buy.media_buy.packages
-    CreativeAssignmentFactory(creative=creative, media_buy=buy.media_buy, package_id=package.package_id)
+    from src.core.database.repositories.creative import CreativeRepository
+
+    creative_id = f"cr_held_{uuid.uuid4().hex[:8]}"
+    buy = seed_pending_buy(starts_in_days=starts_in_days, creative_id=creative_id)
+    session = object_session(buy.media_buy)
+    assert session is not None
+    creative = CreativeRepository(session, buy.tenant_id).get_by_id(creative_id, buy.principal.principal_id)
+    assert creative is not None
+    creative.status = "pending_review"
+    session.commit()
+    held = run_approval(buy.media_buy_id, buy.tenant_id)
+    assert held.status == "pending_creatives", held.error
+    session.expire_all()
     return _HeldBuy(buy, creative)
 
 
@@ -513,13 +519,7 @@ class TestCreativeApprovalUnblocksMediaBuy:
             "fixture must start from a HELD, uncommitted status carrying no commitment instant"
         )
 
-        # execute_approved_media_buy is the SOLE writer of the status below, so mocking
-        # it would remove the only writer and leave nothing for these assertions to
-        # grade. The ad-server boundary is the one seam stubbed.
-        with (
-            patch(_SIDE_EFFECTS_PATCH),
-            patch(ADAPTER_BOUNDARY, side_effect=adapter_success),
-        ):
+        with patch(_SIDE_EFFECTS_PATCH):
             response = client.post(
                 f"/tenant/{seeded.tenant_id}/creatives/review/{creative_id}/approve",
                 content_type="application/json",
@@ -560,10 +560,13 @@ class TestCreativeApprovalUnblocksMediaBuy:
         seeded = _seed_buy_held_on_one_creative(starts_in_days=-60)
         login_as(client, tenant_id=seeded.tenant_id)
 
+        # This vendor accepts the backdated booking. Its simulator sees the
+        # booked flight; the seller still resolves the status at approval time.
         with (
             patch(_SIDE_EFFECTS_PATCH),
-            patch(ADAPTER_BOUNDARY, side_effect=adapter_success),
+            patch("src.adapters.mock_operations.datetime", wraps=datetime) as vendor_clock,
         ):
+            vendor_clock.now.return_value = seeded.buy.media_buy.start_time
             response = client.post(
                 f"/tenant/{seeded.tenant_id}/creatives/review/{seeded.creative.creative_id}/approve",
                 content_type="application/json",

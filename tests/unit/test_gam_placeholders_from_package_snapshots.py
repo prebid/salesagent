@@ -1,31 +1,7 @@
-"""The GAM creative placeholder a package's RECORDED format declarations imply.
-
-WHY A UNIT TEST, against ``tests/CLAUDE.md``'s default of BDD, and this is the epic's own
-recorded exception rather than a shortcut: ``salesagent-ol033.8`` states that stage 7 "is the
-only stage where a non-BDD test is the right instrument, because an adapter's translation to
-a vendor payload is not buyer-visible behaviour". A buyer never sees a
-``creativePlaceholder``; GAM does. What a buyer sees of this change -- that a canonical-only
-package is placed at all -- is graded by the create scenarios the earlier stages own.
-
-THE SUBJECT is ``GAMOrdersManager.create_line_items``, one level up from the derivation, so
-the claim is about the payload GAM is actually asked to create and not about a helper's
-return value. The only stub is the GAM SOAP client, which is the one patch target
-CLAUDE.md allows ("a system we do not own and a test cannot call -- the ad server").
-
-EVERY EXPECTED SIZE DIFFERS FROM THE SEEDED FALLBACK ON PURPOSE, and here that is the whole
-design of the instrument rather than a convention inherited from
-``test_gam_creative_placeholder_derivation.py``. The fixtures seed
-``implementation_config["creative_placeholders"]`` with 300x250 and declare something else
-in the package's snapshot, because 300x250 is precisely what the adapter answered BEFORE this
-change: ``managers/orders.py`` fell back to the product's seeded config for a package naming
-no ``format_ids``, which is exactly the canonical-only package. So an assertion expecting the
-declared size fails with the fallback's size if the snapshot read is dead, which is the
-failure mode worth catching -- and it is the one that was live, because a canonical-only
-declaration asserting no ``v1_format_ref`` could not be named in ``MediaPackage.format_ids``
-at all before the carrier grew ``formats_to_provide``.
-"""
+"""The native GAM plan translates the recorded package format contract into line-item placeholders."""
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -33,37 +9,19 @@ import adcp
 import pytest
 from adcp.types.domains.core.package_format_snapshot import PackageFormatSnapshot
 
-from src.adapters.gam.managers.orders import GAMOrdersManager
-from src.core.exceptions import AdCPCapabilityNotSupportedError
+from src.adapters.gam.buy_plan import GAMBuyPlan, plan_gam_buy
+from src.adapters.gam.connection_config import GAMConnectionConfig
+from src.adapters.gam.managers.targeting import GAMTargetingManager
+from src.adapters.gam_implementation_config_schema import GAMProductConfig
+from src.core.adapter_types import BuyToPlace, PackagePricing, PackageToPlace, PlanRefusal
 from src.core.format_resolver import package_format_snapshot
 from src.core.schemas import MediaPackage
 from src.services.gam_product_config_service import _GAM_FAMILY_BY_KIND
+from tests.factories.product import PricingOptionRequestFactory
 
 #: The slot the GAM config seeder defaults to, and therefore the value this file must never
 #: expect from a declaration: it is what a dead snapshot read answers.
 SEEDED_FALLBACK = {"width": 300, "height": 250, "expected_creative_count": 1, "is_native": False}
-
-
-class _RecordingLineItemService:
-    """The GAM ``LineItemService``, recording what it was asked to create."""
-
-    def __init__(self) -> None:
-        self.created: list[dict[str, Any]] = []
-
-    def createLineItems(self, line_items: list[dict[str, Any]]) -> list[dict[str, Any]]:  # noqa: N802
-        self.created.extend(line_items)
-        return [{"id": 11111111 + index} for index, _ in enumerate(line_items)]
-
-
-class _StubClientManager:
-    """A GAM client that serves only the one service this path calls."""
-
-    def __init__(self, line_item_service: _RecordingLineItemService) -> None:
-        self._line_item_service = line_item_service
-
-    def get_service(self, name: str):
-        assert name == "LineItemService", f"unexpected GAM service requested: {name}"
-        return self._line_item_service
 
 
 def _snapshot(**document: Any) -> PackageFormatSnapshot:
@@ -83,41 +41,43 @@ def _snapshot(**document: Any) -> PackageFormatSnapshot:
     return package_format_snapshot(document, product_id="prod_1")
 
 
-def _placed_line_item(package: MediaPackage, impl_config: dict[str, Any] | None = None) -> dict[str, Any]:
-    """The single line item GAM was asked to create for *package*.
-
-    ``targeted_ad_unit_ids`` and ``package_pricing_info`` are present because
-    ``create_line_items`` refuses a product with no inventory targeting and a package with no
-    pricing before it reaches any format work. Both are fixture plumbing and nothing here
-    asserts on either.
-    """
-    from datetime import UTC, datetime
-
-    service = _RecordingLineItemService()
-    manager = GAMOrdersManager(_StubClientManager(service), advertiser_id="adv_1", trafficker_id="traf_1")
-
-    config: dict[str, Any] = {"targeted_ad_unit_ids": ["23312403859"]}
-    config.update(impl_config or {})
-
-    manager.create_line_items(
-        order_id="99887766",
-        packages=[package],
-        start_time=datetime(2026, 1, 1, tzinfo=UTC),
-        end_time=datetime(2026, 1, 31, tzinfo=UTC),
-        network_time_zone="America/New_York",
-        products_map={package.package_id: {"implementation_config": config}},
-        package_pricing_info={
-            package.package_id: {
-                "pricing_model": "cpm",
-                "rate": 5.0,
-                "currency": "USD",
-                "is_fixed": True,
-            }
-        },
+def _booking_plan(package: MediaPackage, impl_config: dict[str, Any]) -> GAMBuyPlan | PlanRefusal:
+    config = GAMProductConfig.model_validate({"targeted_ad_unit_ids": ["123"], **impl_config})
+    selected = PackageToPlace(
+        package_id=package.package_id,
+        name=package.name,
+        product_id=package.product_id,
+        delivery_type=package.delivery_type,
+        formats_to_provide=tuple(package.formats_to_provide or ()),
+        format_ids=tuple(package.format_ids),
+        product_config=config,
+        pricing=PackagePricing(option=PricingOptionRequestFactory.build()),
+        budget=5,
+        unit_cost=5,
+        volume=1000,
     )
+    buy = BuyToPlace(
+        media_buy_id="buy",
+        connection_id="connection",
+        advertiser_id="123",
+        currency="USD",
+        total_budget=selected.budget,
+        start_time="asap",
+        end_time=datetime(2030, 1, 1, tzinfo=UTC),
+        packages=(selected,),
+    )
+    connection = GAMConnectionConfig(
+        network_code="123", network_time_zone="UTC", network_currency_code="USD", trafficker_id="456"
+    )
+    targeting = GAMTargetingManager("detached", gam_client=None, targeting_config={})
+    return plan_gam_buy(buy, connection, targeting)
 
-    assert len(service.created) == 1, f"expected one line item, got {len(service.created)}"
-    return service.created[0]
+
+def _planned_line_item(package: MediaPackage, impl_config: dict[str, Any]) -> dict[str, Any]:
+    plan = _booking_plan(package, impl_config)
+    assert isinstance(plan, GAMBuyPlan), plan
+    [item] = plan.line_items
+    return item.line_item
 
 
 def _canonical_only_package(*snapshots: PackageFormatSnapshot) -> MediaPackage:
@@ -148,7 +108,7 @@ def test_a_canonical_only_package_is_placed_at_the_size_its_snapshot_declares():
     the package snapshot". The seeded 300x250 in this fixture IS that substitution, and it is
     what the adapter answered with before.
     """
-    line_item = _placed_line_item(
+    line_item = _planned_line_item(
         _canonical_only_package(_snapshot(format_kind="image", params={"width": 970, "height": 250})),
         impl_config={"creative_placeholders": [SEEDED_FALLBACK]},
     )
@@ -164,7 +124,7 @@ def test_a_canonical_size_list_becomes_one_placeholder_per_declared_size():
     A package accepting several fixed sizes is several GAM slots, and GAM waits for one
     creative per placeholder -- which is why each is emitted separately rather than merged.
     """
-    line_item = _placed_line_item(
+    line_item = _planned_line_item(
         _canonical_only_package(
             _snapshot(
                 format_kind="image",
@@ -187,7 +147,7 @@ def test_a_native_declaration_is_placed_as_a_1x1_native_slot():
     rendered size, which is why ``_GAM_FAMILY_BY_KIND``'s native row and not a declared
     width answers here.
     """
-    line_item = _placed_line_item(
+    line_item = _planned_line_item(
         _canonical_only_package(_snapshot(format_kind="native_in_feed", params={})),
         impl_config={"creative_placeholders": [SEEDED_FALLBACK]},
     )
@@ -200,11 +160,10 @@ def test_a_native_declaration_is_placed_as_a_1x1_native_slot():
 def test_a_native_slot_names_the_products_native_style_id_as_its_creative_template():
     """A placeholder typed NATIVE names the product's ``native_style_id`` as its creative template.
 
-    The stored digits are sent as the integer GAM takes (``line_item_placeholders`` cites the
-    Ad Manager API reference). Only the placeholder typed NATIVE takes it: the display slot
+    The stored digits are sent as the integer GAM takes. Only the placeholder typed NATIVE takes it: the display slot
     beside it stays as it was.
     """
-    line_item = _placed_line_item(
+    line_item = _planned_line_item(
         _canonical_only_package(
             _snapshot(format_kind="native_in_feed", params={}),
             _snapshot(format_kind="image", params={"width": 970, "height": 250}),
@@ -250,7 +209,7 @@ def test_the_snapshot_answers_before_the_packages_deprecated_references():
         product_id="prod_1",
     )
 
-    line_item = _placed_line_item(package, impl_config={"creative_placeholders": [SEEDED_FALLBACK]})
+    line_item = _planned_line_item(package, impl_config={"creative_placeholders": [SEEDED_FALLBACK]})
 
     assert line_item["creativePlaceholders"] == [
         {"size": {"width": 970, "height": 250}, "expectedCreativeCount": 1, "creativeSizeType": "PIXEL"}
@@ -266,7 +225,7 @@ def test_a_declaration_stating_only_a_range_falls_through_to_the_products_config
     operator can see and correct -- answers. This is the one test here that EXPECTS the
     fallback, which is why it names the range explicitly.
     """
-    line_item = _placed_line_item(
+    line_item = _planned_line_item(
         _canonical_only_package(_snapshot(format_kind="image", params={"min_width": 300, "max_width": 970})),
         impl_config={"creative_placeholders": [SEEDED_FALLBACK]},
     )
@@ -285,11 +244,12 @@ def test_an_audio_declaration_is_refused_rather_than_placed_on_a_display_slot():
     line item for an audio buy, which is the quiet failure
     ``.claude/rules/patterns/code-patterns.md`` forbids.
     """
-    with pytest.raises(AdCPCapabilityNotSupportedError):
-        _placed_line_item(
-            _canonical_only_package(_snapshot(format_kind="audio_hosted", params={})),
-            impl_config={"creative_placeholders": [SEEDED_FALLBACK]},
-        )
+    refusal = _booking_plan(
+        _canonical_only_package(_snapshot(format_kind="audio_hosted", params={})),
+        impl_config={"creative_placeholders": [SEEDED_FALLBACK]},
+    )
+    assert isinstance(refusal, PlanRefusal)
+    assert [(p.code, p.rejected_value) for p in refusal.problems] == [("UNSUPPORTED_FEATURE", "audio_hosted")]
 
 
 def test_a_declared_family_the_product_excluded_is_refused():
@@ -300,14 +260,15 @@ def test_a_declared_family_the_product_excluded_is_refused():
     both arms. This is that gate on the canonical arm, keyed on the family rather than on a
     substring of a format's name.
     """
-    with pytest.raises(AdCPCapabilityNotSupportedError):
-        _placed_line_item(
-            _canonical_only_package(_snapshot(format_kind="video_hosted", params={"width": 640, "height": 480})),
-            impl_config={
-                "creative_placeholders": [SEEDED_FALLBACK],
-                "supported_format_types": ["display"],
-            },
-        )
+    refusal = _booking_plan(
+        _canonical_only_package(_snapshot(format_kind="video_hosted", params={"width": 640, "height": 480})),
+        impl_config={
+            "creative_placeholders": [SEEDED_FALLBACK],
+            "supported_format_types": ["display"],
+        },
+    )
+    assert isinstance(refusal, PlanRefusal)
+    assert [(p.code, p.rejected_value) for p in refusal.problems] == [("UNSUPPORTED_FEATURE", "video_hosted")]
 
 
 def test_a_kind_with_no_gam_family_is_not_refused_and_contributes_no_slot():
@@ -318,7 +279,7 @@ def test_a_kind_with_no_gam_family_is_not_refused_and_contributes_no_slot():
     states the opposite. Such a declaration contributes no slot and the product's seeded
     config answers, which is why the fallback size is expected here.
     """
-    line_item = _placed_line_item(
+    line_item = _planned_line_item(
         _canonical_only_package(_snapshot(format_kind="custom", params={}, format_shape="display")),
         impl_config={"creative_placeholders": [SEEDED_FALLBACK]},
     )

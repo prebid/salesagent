@@ -12,63 +12,32 @@ from src.core.utils.frequency_cap import suppress_cooldown_minutes
 from tests.factories import FrequencyCapFactory
 
 
-def _make_principal(adapter_key: str = "kevel") -> MagicMock:
-    """Create a minimal mock Principal for adapter construction."""
-    principal = MagicMock()
-    principal.get_adapter_id.return_value = "12345"
-    principal.name = "test_principal"
-    principal.principal_id = "test_001"
-    principal.platform_mappings = {adapter_key: {"advertiser_id": "12345"}}
-    return principal
-
-
 class TestKevelV3GeoFields:
-    """Test Kevel adapter reads v3 structured geo fields."""
-
-    def _make_kevel(self):
+    def test_build_targeting_v3_geo_countries(self):
         from src.adapters.kevel import Kevel
 
-        principal = _make_principal("kevel")
-        config = {"network_id": "1", "api_key": "test"}
-        # No dry_run: adapters take (config, principal, creative_engine, tenant_id).
-        # These tests call _build_targeting directly and issue no request, so the flag
-        # never gated anything here.
-        return Kevel(config, principal, tenant_id="test_tenant")
-
-    def test_build_targeting_v3_geo_countries(self):
-        kevel = self._make_kevel()
-        targeting = Targeting(geo_countries=["US", "CA"])
-        result = kevel._build_targeting(targeting)
-        assert result["geo"]["countries"] == ["US", "CA"]
+        rows = Kevel._geo(Targeting(geo_countries=["US", "CA"]))
+        assert rows == [{"CountryCode": "US", "IsExclude": False}, {"CountryCode": "CA", "IsExclude": False}]
 
     def test_build_targeting_v3_geo_regions(self):
-        kevel = self._make_kevel()
-        targeting = Targeting(geo_countries=["US"], geo_regions=["US-NY", "US-CA"])
-        result = kevel._build_targeting(targeting)
-        assert result["geo"]["regions"] == ["US-NY", "US-CA"]
+        from src.adapters.kevel import Kevel
+
+        rows = Kevel._geo(Targeting(geo_countries=["US"], geo_regions=["US-NY", "US-CA"]))
+        assert [(row["CountryCode"], row["Region"]) for row in rows] == [("US", "NY"), ("US", "CA")]
 
     def test_build_targeting_v3_geo_metros_cast_to_int(self):
-        kevel = self._make_kevel()
-        targeting = Targeting(
-            geo_countries=["US"],
-            geo_metros=[{"system": "nielsen_dma", "values": ["501", "803"]}],
+        from src.adapters.kevel import Kevel
+
+        rows = Kevel._geo(
+            Targeting(geo_countries=["US"], geo_metros=[{"system": "nielsen_dma", "values": ["501", "803"]}])
         )
-        result = kevel._build_targeting(targeting)
-        assert result["geo"]["metros"] == [501, 803]
+        assert [row["MetroCode"] for row in rows] == [501, 803]
 
     def test_build_targeting_no_city_field(self):
-        """geo_city_any_of was removed in v3; _build_targeting should not reference it."""
-        kevel = self._make_kevel()
-        targeting = Targeting(geo_countries=["US"])
-        result = kevel._build_targeting(targeting)
-        # No "cities" key in result since city targeting was removed
-        assert "cities" not in result.get("geo", {})
+        from src.adapters.kevel import Kevel
 
-    # These three read the cooldown through the SHARED helper the adapters now call, rather
-    # than restating Kevel's ``// 60`` inline: a test that recomputes the production
-    # expression grades its own copy of it. The ``scope="package"`` each cap used to carry is
-    # gone with the field — ``core/frequency-cap.json`` declares no ``scope``, and the pin
-    # decides the level positionally.
+        assert "City" not in Kevel._geo(Targeting(geo_countries=["US"]))[0]
+
     def test_freq_cap_duration_is_int(self):
         """The cooldown is a float; Kevel's FreqCapDuration must be int."""
         cooldown = suppress_cooldown_minutes(FrequencyCap(suppress_minutes=120.0))
@@ -110,36 +79,26 @@ class TestKevelV3GeoFields:
 
 
 class TestTritonV3GeoFields:
-    """Test Triton Digital adapter reads v3 structured geo fields."""
-
-    def _make_triton(self):
+    def test_build_targeting_v3_geo_countries(self):
         from src.adapters.triton_digital import TritonDigital
 
-        principal = _make_principal("triton")
-        config = {"auth_token": "test"}
-        return TritonDigital(config, principal, tenant_id="test_tenant")
-
-    def test_build_targeting_v3_geo_countries(self):
-        triton = self._make_triton()
-        targeting = Targeting(geo_countries=["US", "CA"])
-        result = triton._build_targeting(targeting)
-        assert result["targeting"]["countries"] == ["US", "CA"]
+        rules = TritonDigital._listener_targeting(Targeting(geo_countries=["US", "CA"]))
+        assert rules["fields"] == [{"type": "in", "dimension": "country", "values": ["US", "CA"]}]
 
     def test_build_targeting_v3_geo_regions(self):
-        triton = self._make_triton()
-        targeting = Targeting(geo_countries=["US"], geo_regions=["US-NY", "US-CA"])
-        result = triton._build_targeting(targeting)
-        assert result["targeting"]["states"] == ["US-NY", "US-CA"]
+        from src.adapters.triton_digital import TritonDigital
+
+        rules = TritonDigital._listener_targeting(Targeting(geo_countries=["US"], geo_regions=["US-NY", "US-CA"]))
+        assert rules["type"] == "and"
+        assert rules["fields"][1] == {"type": "in", "dimension": "region-iso", "values": ["US-NY", "US-CA"]}
 
     def test_build_targeting_v3_geo_metros(self):
-        triton = self._make_triton()
-        targeting = Targeting(
-            geo_countries=["US"],
-            geo_metros=[{"system": "nielsen_dma", "values": ["501"]}],
+        from src.adapters.triton_digital import TritonDigital
+
+        rules = TritonDigital._listener_targeting(
+            Targeting(geo_countries=["US"], geo_metros=[{"system": "nielsen_dma", "values": ["501"]}])
         )
-        result = triton._build_targeting(targeting)
-        # Triton maps metros to markets (empty list since no mapping exists)
-        assert "markets" in result["targeting"]
+        assert rules["fields"][1] == {"type": "in", "dimension": "dma", "values": ["501"]}
 
 
 class TestXandrV3GeoFields:

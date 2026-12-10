@@ -824,14 +824,15 @@ Feature: BR-UC-006 Sync Creative Assets
   # ``id``; a ``format_id`` key is a shape the pin does not define, so the
   # invariant asserted tolerance for something no conformant buyer sends.
 
+  # The accepted version identifies the product after withdrawal (#2529).
   @T-UC-006-rule-039-inv6 @invariant @BR-RULE-039
-  Scenario: INV-6 — no product_id on package skips format check
+  Scenario: INV-6 — assignment honors an unrestricted offer withdrawn after purchase
     Given the Buyer is authenticated
     And a creative with any format_id
-    And assignments to a package that has no product_id
+    And an assignment to a package whose unrestricted product was withdrawn after purchase
     When the Buyer Agent syncs the creative
     Then the response is compliant with the sync_creatives success spec
-    And the format compatibility check should be skipped
+    And the unrestricted booked product version still identifies the withdrawn product
     And the assignment should be created successfully
 
   @T-UC-006-rule-039-inv5-lenient @invariant @BR-RULE-039
@@ -1076,7 +1077,7 @@ Feature: BR-UC-006 Sync Creative Assets
       | partition       | product_setup                              | expected                                       |
       | format_matches  | product accepting the creative's format    | the assignment should be created successfully  |
       | no_restrictions | product with empty format_ids              | the assignment should be created successfully  |
-      | no_product_id   | package with no product_id                 | the assignment should be created successfully  |
+      | retired_product | unrestricted product withdrawn after purchase                 | the assignment should be created successfully  |
       | format_mismatch | product accepting only a different format  | the error code should be "VALIDATION_ERROR"    |
 
   @T-UC-006-partition-mb-status @partition @media-buy-status
@@ -1396,7 +1397,7 @@ Feature: BR-UC-006 Sync Creative Assets
       | boundary_point                              | assignment_state                                                     | expected                                              |
       | format matches (exact)                      | an assignment to a package whose product accepts this format         | the assignment should be created successfully         |
       | no product format restrictions              | assignments to a package whose product has empty format_ids        | the assignment should be created (all formats allowed)|
-      | no product_id on package                    | an assignment to a package with no product_id                        | the assignment should be created successfully         |
+      | unrestricted product withdrawn after purchase | an assignment to a package whose unrestricted product was withdrawn after purchase                        | the assignment should be created successfully         |
       | format mismatch                             | an assignment to a package whose product does not accept this format | the error should include "suggestion" field           |
 
   @T-UC-006-boundary-principal @boundary @authentication

@@ -103,10 +103,8 @@ buyer's DTO and not a dict.
 **Illustration.** `_create_media_buy_impl` takes a `CreateMediaBuyRequest` and
 returns a `CreateMediaBuyResult`; it never sees the JSON-RPC params, the HTTP
 body, or a `kwargs` dict of loose fields. Going outward, it hands the adapter
-an `AdapterCreateRequest` — what the adapters read, and nothing a buyer must
-send — and reads back an `AdapterCreateResult` (`src/adapters/base.py`). Both
-carriers are `extra="forbid"`, so a stale keyword raises at construction
-instead of being dropped.
+a `BuyToPlace` for the selected connection. The adapter returns a plan or a typed
+refusal. Executing the approved plan returns a `Placement` for the seller to persist.
 
 **Consequence.** The type checker and the schema guards see every field access.
 The `ToolImpl` protocol checks the DTO on a registry row and the `req` parameter

@@ -43,8 +43,9 @@ from tests.bdd.steps.generic._table import comma_list
 from tests.factories import PricingOptionFactory, ProductFactory, StoredPlacementFactory
 from tests.factories.creative import DEFAULT_CREATIVE_AGENT_URL
 from tests.factories.creative_asset import build_assets, make_legacy_image_assets, manifest_image_spec
+from tests.factories.media_buy import booked_request
 from tests.factories.mint import mint_id
-from tests.factories.product import authorize_publishers, default_publisher_properties
+from tests.factories.product import authorize_publishers, bind_booking_products, default_publisher_properties
 
 #: The legacy arm every product here also carries, matching ``MediaBuyCreateEnv``'s own
 #: seeded default so the deprecated selector route and the rest of the create flow behave
@@ -1462,6 +1463,7 @@ def _store_product(
         **({"properties": properties} if properties else {}),
         inventory_profile_id=inventory_profile_id,
     )
+    bind_booking_products(ctx["env"].get_session(), ctx["tenant"].tenant_id, products=[product])
     ctx["default_pricing_option"] = PricingOptionFactory(
         product=product, pricing_model="cpm", currency="USD", is_fixed=True
     )
@@ -1834,6 +1836,7 @@ def given_existing_media_buy(ctx: dict) -> None:
         tenant=ctx["tenant"],
         principal=ctx["principal"],
         status="pending_approval",
+        raw_request=booked_request(ctx["default_product"], ctx["default_pricing_option"], "pkg_001"),
         currency="USD",
         start_time=datetime.now(UTC),
         end_time=datetime.now(UTC) + timedelta(days=30),
@@ -2176,8 +2179,11 @@ def _seed_sync_chain(
         format_options=format_options,
         placements=placements,
     )
-    PricingOptionFactory(product=product, pricing_model="cpm", currency="USD", is_fixed=True)
-    media_buy = MediaBuyFactory(tenant=tenant, principal=principal)
+    option = PricingOptionFactory(product=product, pricing_model="cpm", currency="USD", is_fixed=True)
+    bind_booking_products(ctx["env"].get_session(), tenant.tenant_id, products=[product])
+    media_buy = MediaBuyFactory(
+        tenant=tenant, principal=principal, raw_request=booked_request(product, option, "pkg_001")
+    )
     package = MediaPackageFactory(media_buy=media_buy, package_config={"product_id": product.product_id})
     ctx["env"]._commit_factory_data()
     ctx["default_product"] = product
@@ -3802,9 +3808,9 @@ def then_adapter_trafficks_dimensions(ctx: dict, width: int, height: int) -> Non
         "it asked the ad server to traffic."
     )
     adapter = ctx["env"].mock["adapter"].return_value
-    calls = adapter.create_media_buy.call_args_list
+    calls = adapter.execute.call_args_list
     assert calls, "the create never reached the ad server, so there is nothing to grade"
-    media_packages = calls[-1].kwargs.get("packages") or calls[-1].args[1]
+    media_packages = calls[-1].args[0].buy.packages
     dimensions = [(f.width, f.height) for pkg in media_packages for f in (pkg.format_ids or [])]
     assert (width, height) in dimensions, (
         f"the ad server was asked to traffic {dimensions!r}, which does not include the "
@@ -3832,12 +3838,12 @@ def _approval_media_packages(ctx: dict) -> list[Any]:
     """
     approval = ctx.get("approval_result")
     assert approval is not None, "no approval was run — the When must dispatch it before this Then"
-    calls = ctx["env"].mock["adapter"].return_value.create_media_buy.call_args_list
+    calls = ctx["env"].mock["adapter"].return_value.execute.call_args_list
     assert calls, (
         f"the approval never reached the ad server, so there is nothing to grade "
         f"(approval outcome={getattr(approval, 'outcome', approval)!r})"
     )
-    return list(calls[-1].kwargs.get("packages") or calls[-1].args[1])
+    return list(calls[-1].args[0].buy.packages)
 
 
 @then("the approval executes the order")

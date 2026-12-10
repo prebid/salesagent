@@ -32,6 +32,7 @@ from src.core.database.models import (
 from tests.factories import PricingOptionFactory
 from tests.factories.account import seed_default_account
 from tests.factories.principal import plaintext_token_for
+from tests.factories.product import bind_booking_products
 from tests.helpers.adcp_factories import create_test_media_buy_request, create_test_package_request
 from tests.helpers.gam_client import stub_gam_client_manager
 from tests.integration.media_buy_helpers import assert_created, make_media_buy_identity
@@ -92,7 +93,7 @@ def setup_gam_tenant_with_all_pricing_models(integration_db):
             tenant_id="test_gam_pricing_tenant",
             name="GAM Pricing Test Publisher",
             subdomain="gam-pricing-test",
-            trafficker_id="gam_traffic_456",
+            trafficker_id="2000001",
         )
 
         # Add currency limit
@@ -380,6 +381,7 @@ def setup_gam_tenant_with_all_pricing_models(integration_db):
         )
         session.add(pricing_flat)
 
+        bind_booking_products(session, tenant.tenant_id)
         session.commit()
 
     yield

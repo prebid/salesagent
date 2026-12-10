@@ -156,8 +156,8 @@ def approve_workflow_step(tenant_id, workflow_id, step_id):
     # unit of its own: opened inside this one, it would run on this unit's session and close it.
     with WorkflowUoW(tenant_id) as uow:
         assert uow.workflows is not None
-        uow.workflows.require(uow.workflows.update_status, step_id, status="approved")
-
+        step = uow.workflows.require(uow.workflows.get_by_step_id, step_id)
+        update_review = step.tool_name == "update_media_buy"
         # Check if this is a media buy creation workflow step
         media_buy_id = next(
             (m.object_id for m in uow.workflows.get_mappings_for_step(step_id) if m.object_type == "media_buy"), None
@@ -168,6 +168,14 @@ def approve_workflow_step(tenant_id, workflow_id, step_id):
             assert media_buys is not None
             media_buy = media_buys.get_by_id(media_buy_id)
             media_buy_status = media_buy.status if media_buy else None
+        if not update_review and (step.tool_name != "create_media_buy" or not media_buy_id):
+            uow.workflows.require(uow.workflows.update_status, step_id, status="approved")
+
+    if update_review:
+        from src.admin.utils.helpers import approve_media_buy_update
+
+        applied = approve_media_buy_update(tenant_id, step_id)
+        return jsonify({"success": applied, "requires_approval": not applied}), 200
 
     logger.info(f"[APPROVAL] Checking for ObjectWorkflowMapping: step_id={step_id}, found={media_buy_id is not None}")
 
@@ -178,6 +186,8 @@ def approve_workflow_step(tenant_id, workflow_id, step_id):
         if media_buy_status == "pending_approval":
             approval = approve_media_buy_through_writer(media_buy_id, tenant_id, approved_by=user_email)
 
+            if approval.outcome is ApprovalOutcome.REVIEW_REQUIRED:
+                return jsonify({"success": False, "requires_approval": True}), 200
             if approval.outcome is ApprovalOutcome.HELD_PENDING_CREATIVES:
                 return jsonify({"success": True}), 200
 

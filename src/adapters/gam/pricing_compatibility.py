@@ -75,7 +75,7 @@ class PricingCompatibility:
     }
 
     @classmethod
-    def is_compatible(cls, line_item_type: LineItemType, pricing_model: PricingModel) -> bool:
+    def is_compatible(cls, line_item_type: LineItemType, pricing_model: str) -> bool:
         """Check if pricing model is compatible with line item type.
 
         Args:
@@ -91,7 +91,7 @@ class PricingCompatibility:
         return gam_cost_type in cls.COMPATIBILITY_MATRIX.get(line_item_type, set())
 
     @classmethod
-    def get_compatible_line_item_types(cls, pricing_model: PricingModel) -> set[str]:
+    def get_compatible_line_item_types(cls, pricing_model: str) -> set[str]:
         """Get all line item types compatible with pricing model.
 
         Args:
@@ -112,7 +112,7 @@ class PricingCompatibility:
 
     @classmethod
     def select_line_item_type(
-        cls, pricing_model: PricingModel, is_guaranteed: bool = False, override_type: LineItemType | None = None
+        cls, pricing_model: str, is_guaranteed: bool = False, override_type: LineItemType | None = None
     ) -> LineItemType:
         """Select the line item type a package is booked as.
 
@@ -165,7 +165,7 @@ class PricingCompatibility:
     @classmethod
     def plan_line_item(
         cls,
-        pricing_model: PricingModel,
+        pricing_model: str,
         *,
         is_guaranteed: bool,
         implementation_config: Mapping[str, Any],
@@ -238,7 +238,7 @@ class PricingCompatibility:
         return lifetime_units
 
     @classmethod
-    def get_gam_cost_type(cls, pricing_model: PricingModel) -> str:
+    def get_gam_cost_type(cls, pricing_model: str) -> str:
         """Convert AdCP pricing model to GAM cost type.
 
         Args:
@@ -256,7 +256,12 @@ class PricingCompatibility:
         cost_type = cls.ADCP_TO_GAM_COST_TYPE.get(pricing_model)
         if not cost_type:
             raise AdCPCapabilityNotSupportedError(
-                details=CapabilityRefusalDetails(capability="pricing_model", rejected_value=pricing_model)
+                field="pricing_option_id",
+                details=CapabilityRefusalDetails(
+                    capability="pricing_model",
+                    rejected_value=pricing_model,
+                    accepted_values=sorted(cls.ADCP_TO_GAM_COST_TYPE),
+                ),
             )
         return cost_type
 

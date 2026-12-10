@@ -178,53 +178,47 @@ Feature: A Google Ad Manager seller creates each creative as the GAM creative it
     And Google Ad Manager received no order and no line item
     And Google Ad Manager created no creative
 
-  # A GAM creative has one size for life. The first size the option declares that a line item
-  # placeholder takes is the creative's; the association carries every declared size a
-  # placeholder takes, the creative's own among them, because its sizes "override" Creative.size.
-  # The association's sizes are a set: a real network does not keep the order they were sent in.
-  # The 160x600 placeholder is no size the option declares, so it is not one.
+  # RFC2529 §4: one distinct GAM creative per accepted size, with no association
+  # size override. The 160x600 placeholder is outside this option and gets no variant.
   @T-UC-002-local-gam-creative-multi-size @extension
-  Scenario: A multi-size display_tag creative is created at its first declared size, and its association carries both
+  Scenario: A multi-size display_tag creative creates a distinct vendor variant at each accepted size
     Given the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product formats '{"format_options": [{"format_kind": "display_tag", "format_option_id": "tag_inline_multi", "params": {"sizes": [{"width": 728, "height": 90}, {"width": 300, "height": 250}], "supported_delivery_types": ["inline_markup"], "slots": [{"asset_group_id": "serving_tag", "asset_type": "display_tag", "required": true}]}}]}', with product settings '{"creative_placeholders": [{"width": 160, "height": 600}, {"width": 300, "height": 250}, {"width": 728, "height": 90}]}'
     And the package references the buyer's approved display_tag creative "cr-multi" carrying the inline markup "<div>Example tag</div>" of type "standard"
     When the Buyer Agent sends the create_media_buy request
     Then the response should succeed
-    And Google Ad Manager created one third-party creative for advertiser "3000001" whose snippet is "<div>Example tag</div>" and which names no image URL
-    And Google Ad Manager created that creative at size 728x90
-    And Google Ad Manager associated that creative with the line item it created, overriding its size with "728x90,300x250"
+    And Google Ad Manager created 2 third-party creatives for advertiser "3000001" whose snippet is "<div>Example tag</div>" and which names no image URL
+    And Google Ad Manager holds these distinct creative variants on their own serving line items
+      | line_item | size    |
+      | created   | 300x250 |
+      | created   | 728x90  |
 
-  # A responsive option states bounds, not sizes ("Minimum accepted width for responsive
-  # third-party tags. Pair with `max_width`"). Every placeholder inside them, each bound
-  # inclusive, is a size the tag accepts: 728x90 sits on the width and height bounds, 300x250 on
-  # the others, and 160x600 is outside. They are taken smallest width first, then smallest
-  # height, never in the line item's order: GAM does not answer a line item's placeholders in
-  # the order they were written (R9's e2e run 025d613f wrote [300x600, 728x90] and read
-  # [728x90, 300x600]), so the order written cannot survive the round trip, and the seller's
-  # check before booking and its upload after must pick the same size. The association carries
-  # both, the creative's own size among them.
+  # Responsive bounds are inclusive: 300x250 and 728x90 get their own variants;
+  # the 160x600 placeholder outside the bounds must never serve this creative.
   @T-UC-002-local-gam-creative-responsive-size @extension
-  Scenario: A responsive display_tag creative is created at the smallest-width placeholder inside its bounds, and its association carries every one
+  Scenario: A responsive display_tag creative creates one vendor variant at every placeholder inside its bounds
     Given the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product formats '{"format_options": [{"format_kind": "display_tag", "format_option_id": "tag_url_responsive", "params": {"min_width": 300, "max_width": 728, "min_height": 90, "max_height": 250, "supported_delivery_types": ["tag_url"], "slots": [{"asset_group_id": "serving_tag", "asset_type": "display_tag", "required": true}]}}]}', with product settings '{"creative_placeholders": [{"width": 160, "height": 600}, {"width": 728, "height": 90}, {"width": 300, "height": 250}]}'
     And the package references the buyer's approved display_tag creative "cr-responsive" carrying the tag URL "https://ads.example.com/responsive.js"
     When the Buyer Agent sends the create_media_buy request
     Then the response should succeed
-    And Google Ad Manager created one third-party creative for advertiser "3000001" whose snippet is '<script src="https://ads.example.com/responsive.js"></script>' and which names no image URL
-    And Google Ad Manager created that creative at size 300x250
-    And Google Ad Manager associated that creative with the line item it created, overriding its size with "300x250,728x90"
+    And Google Ad Manager created 2 third-party creatives for advertiser "3000001" whose snippet is '<script src="https://ads.example.com/responsive.js"></script>' and which names no image URL
+    And Google Ad Manager holds these distinct creative variants on their own serving line items
+      | line_item | size    |
+      | created   | 300x250 |
+      | created   | 728x90  |
 
-  # An option stating no size mode "accepts any dimensions": every placeholder of the line item
-  # is a size the tag accepts. They are taken smallest width first, then smallest height, for
-  # the reason the responsive scenario above gives (GAM reorders a line item's placeholders,
-  # run 025d613f); the first is the creative's own, and the association carries them all.
+  # No declared size mode accepts every actual placeholder, each at its own
+  # vendor creative size rather than a widened association override.
   @T-UC-002-local-gam-creative-any-size @extension
-  Scenario: A display_tag creative whose option states no size is created at the line item's smallest-width placeholder, and its association carries every placeholder
+  Scenario: A display_tag creative whose option states no size creates one vendor variant at every line-item placeholder
     Given the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product formats '{"format_options": [{"format_kind": "display_tag", "format_option_id": "tag_url_any", "params": {"supported_delivery_types": ["tag_url"], "slots": [{"asset_group_id": "serving_tag", "asset_type": "display_tag", "required": true}]}}]}', with product settings '{"creative_placeholders": [{"width": 300, "height": 600}, {"width": 728, "height": 90}]}'
     And the package references the buyer's approved display_tag creative "cr-any" carrying the tag URL "https://ads.example.com/any.js"
     When the Buyer Agent sends the create_media_buy request
     Then the response should succeed
-    And Google Ad Manager created one third-party creative for advertiser "3000001" whose snippet is '<script src="https://ads.example.com/any.js"></script>' and which names no image URL
-    And Google Ad Manager created that creative at size 300x600
-    And Google Ad Manager associated that creative with the line item it created, overriding its size with "300x600,728x90"
+    And Google Ad Manager created 2 third-party creatives for advertiser "3000001" whose snippet is '<script src="https://ads.example.com/any.js"></script>' and which names no image URL
+    And Google Ad Manager holds these distinct creative variants on their own serving line items
+      | line_item | size    |
+      | created   | 300x600 |
+      | created   | 728x90  |
 
   # The option declares 300x250 and the seller's line items take 728x90 only: there is no size
   # to create the creative at, and none is invented. The refusal comes before GAM is written to,
@@ -277,46 +271,31 @@ Feature: A Google Ad Manager seller creates each creative as the GAM creative it
     And Google Ad Manager created that creative at size 300x250
     And Google Ad Manager associated that creative with the line item it created, at its own size
 
-  # The seller's approval is what books a held buy's order, so the refusal comes before it:
-  # the approval fails, GAM is not written to, and the buy still awaits approval, as it does
-  # when the seller's own creative check refuses it: nothing was booked, so there is nothing
-  # that failed, and the seller can retry once the creative is fixed.
-  #
-  # F2 (PR #2582 review): the same non-overlap as @T-UC-002-local-gam-creative-size-mismatch,
-  # so the same code, CONFIGURATION_ERROR, quoted there. The seller's approval carries the
-  # typed error a create answers with (ApprovalResult.error), so it names the creative where
-  # the held buy names it, packages[0].creative_ids[0], as the create scenario does.
+  # Plan before seller review: already-invalid creative/slot configuration is
+  # refused at create under manual policy too, with the same precise wire error.
   @T-UC-002-local-gam-creative-size-mismatch-on-approval @extension
-  Scenario: A held buy whose creative's option sizes overlap no line item placeholder is refused at the seller's approval as the seller's configuration, and nothing is created in GAM
+  Scenario: Manual approval policy refuses incompatible creative and placeholder sizes before submitting a buy
     Given the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product formats '{"format_options": [{"format_kind": "display_tag", "format_option_id": "tag_url_300x250", "params": {"width": 300, "height": 250, "supported_delivery_types": ["tag_url"], "slots": [{"asset_group_id": "serving_tag", "asset_type": "display_tag", "required": true}]}}]}', with product settings '{"creative_placeholders": [{"width": 728, "height": 90}]}'
     And the tenant requires manual approval
     And the package references the buyer's approved display_tag creative "cr-tag" carrying the tag URL "https://ads.example.com/tag.js?slot=1"
     When the Buyer Agent sends the create_media_buy request
-    Then the response status should be "submitted"
-    When the seller approves the media buy
-    Then the seller's approval fails with error code "CONFIGURATION_ERROR" naming field "packages[0].creative_ids[0]"
-    And the media buy still awaits approval
+    Then the request is refused on the wire with code "CONFIGURATION_ERROR" recovery "terminal" naming field "packages[0].creative_ids[0]"
+    And no media buy is persisted for the tenant
     And Google Ad Manager received no order and no line item
     And Google Ad Manager created no creative
 
-  # The same rule when GAM's check refuses the package rather than the creative: the product's
-  # GAM settings exclude the display family the selected display_tag option declares, so GAM's
-  # placeholder computation refuses it as a capability the product does not offer, before the
-  # order is written. Nothing was booked, so the buy still awaits approval. adcp/_schemas/3.2/
-  # enums/error-code.json:149 UNSUPPORTED_FEATURE: "A requested feature or field is not
-  # supported by this seller". That the buy stays pending is the seller's own approval rule,
-  # ungraded by the storyboard runner.
+  # The same pre-review gate refuses a display family excluded by the seller's
+  # product document. Manual policy cannot admit a plan already known invalid.
   @T-UC-002-local-gam-family-excluded-on-approval @extension
-  Scenario: A held buy selecting a display_tag option whose family the product's GAM settings exclude is refused at the seller's approval, and the buy still awaits approval
+  Scenario: Manual approval policy refuses an excluded display_tag family before submitting a buy
     Given the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product formats '{"format_options": [{"format_kind": "display_tag", "format_option_id": "tag_url_728x90", "params": {"width": 728, "height": 90, "supported_delivery_types": ["tag_url"], "slots": [{"asset_group_id": "serving_tag", "asset_type": "display_tag", "required": true}]}}]}', with product settings '{"supported_format_types": ["video"]}'
     And the package references the buyer's approved display_tag creative "cr-tag" carrying the tag URL "https://ads.example.com/tag.js?slot=1"
     And the package selects that format option by its format_option_ref
     And the tenant requires manual approval
     When the Buyer Agent sends the create_media_buy request
-    Then the response status should be "submitted"
-    When the seller approves the media buy
-    Then the seller's approval fails with error code "UNSUPPORTED_FEATURE"
-    And the media buy still awaits approval
+    Then the operation should fail with error code "UNSUPPORTED_FEATURE"
+    And the error recovery should be "correctable"
+    And no media buy is persisted for the tenant
     And Google Ad Manager received no order and no line item
     And Google Ad Manager created no creative
 
@@ -371,18 +350,8 @@ Feature: A Google Ad Manager seller creates each creative as the GAM creative it
     And Google Ad Manager created one image redirect creative for advertiser "3000001" showing "https://cdn.example.com/banner-300x250.png" and clicking through to "https://prebid.org/landing"
     And Google Ad Manager created that creative at size 300x250
 
-  # F1 (PR #2582 review): the seller's approval reads the creative once for the union of its
-  # packages, so GAM plans it against every line item's placeholders together; the "prod_a"
-  # line item then takes the creative at 728x90 too, a size only prod_b's option accepts.
-  # Each package's product states its own sizes (core/product.json format_options), and
-  # enums/error-code.json CREATIVE_SIZE_MISMATCH asks for "a size accepted by every selected
-  # package that may serve it". LineItemCreativeAssociation.sizes "Overrides the value set for
-  # Creative.size", so what a line item serves is its association's sizes, else the creative's.
-  #
-  # The create books the buy on an auto-approving seller, and the seller's approval books it
-  # otherwise. Both push the creative to GAM, so both are graded: on create the creative was
-  # pushed once per package, and the second package's line item served it at the first
-  # package's size (BG-01, PR #2582 review).
+  # Both booking paths keep each package's accepted size separate: two exact
+  # vendor variants and one serving association on each package's own line item.
   @T-UC-002-local-gam-creative-two-packages-own-sizes @extension
   Scenario Outline: A creative on two packages whose products accept different sizes serves on each package's line item only at the sizes that package's product accepts - <approval>
     Given the seller's guaranteed products have pricing options:
@@ -400,10 +369,13 @@ Feature: A Google Ad Manager seller creates each creative as the GAM creative it
     And the package references the buyer's approved display_tag creative "cr-both" carrying the tag URL "https://ads.example.com/tag.js?slot=5"
     And creative "cr-both" is named on every package of the request
     When the Buyer Agent sends the create_media_buy request, which the seller books <booked>
-    Then the response status should be "<status>"
-    And Google Ad Manager created one third-party creative for advertiser "3000001" whose snippet is '<script src="https://ads.example.com/tag.js?slot=5"></script>' and which names no image URL
-    And Google Ad Manager serves that creative on the "prod_a" package's line item at sizes "300x250" only
-    And Google Ad Manager serves that creative on the "prod_b" package's line item at sizes "728x90" only
+    Then the response should succeed
+    And the response status should be "<status>"
+    And Google Ad Manager created 2 third-party creatives for advertiser "3000001" whose snippet is '<script src="https://ads.example.com/tag.js?slot=5"></script>' and which names no image URL
+    And Google Ad Manager holds these distinct creative variants on their own serving line items
+      | product | size    |
+      | prod_a  | 300x250 |
+      | prod_b  | 728x90  |
 
     Examples:
       | approval      | booked          | status    |
@@ -498,14 +470,16 @@ Feature: A Google Ad Manager seller creates each creative as the GAM creative it
   # @T-UC-002-local-gam-creative-multi-size requires. preview_creative.mdx: "Every render's
   # `preview_url` returns an untrusted HTML page for cross-origin iframe embedding".
   @T-UC-002-local-gam-creative-multi-size-preview-backfill @extension
-  Scenario: A multi-size display_tag creative recorded with the preview back-fill is created at its first declared size, and its association carries both
+  Scenario: A multi-size display_tag creative recorded with preview back-fill creates a distinct vendor variant at each accepted size
     Given the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product formats '{"format_options": [{"format_kind": "display_tag", "format_option_id": "tag_inline_multi", "params": {"sizes": [{"width": 728, "height": 90}, {"width": 300, "height": 250}], "supported_delivery_types": ["inline_markup"], "slots": [{"asset_group_id": "serving_tag", "asset_type": "display_tag", "required": true}]}}]}', with product settings '{"creative_placeholders": [{"width": 160, "height": 600}, {"width": 300, "height": 250}, {"width": 728, "height": 90}]}'
     And the package references the buyer's approved display_tag creative "cr-multi" carrying the inline markup "<div>Example tag</div>" of type "standard", recorded with the creative agent's preview page "https://creative.adcontextprotocol.org/preview/cr-multi/desktop.html" as its url at 300x250
     When the Buyer Agent sends the create_media_buy request
     Then the response should succeed
-    And Google Ad Manager created one third-party creative for advertiser "3000001" whose snippet is "<div>Example tag</div>" and which names no image URL
-    And Google Ad Manager created that creative at size 728x90
-    And Google Ad Manager associated that creative with the line item it created, overriding its size with "728x90,300x250"
+    And Google Ad Manager created 2 third-party creatives for advertiser "3000001" whose snippet is "<div>Example tag</div>" and which names no image URL
+    And Google Ad Manager holds these distinct creative variants on their own serving line items
+      | line_item | size    |
+      | created   | 300x250 |
+      | created   | 728x90  |
 
 
   @T-UC-002-local-gam-html5-create-reuses-expired-bundle @extension
@@ -513,7 +487,8 @@ Feature: A Google Ad Manager seller creates each creative as the GAM creative it
     Given the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product formats '{"format_options": [{"format_kind": "html5", "format_option_id": "html5_300x250", "params": {"width": 300, "height": 250}}]}'
     And the package references the buyer's approved html5 creative "cr-bundle-reused-buy" bundled by the buyer's bundle host, with backup image "https://cdn.example.com/backup.png"
     When the Buyer Agent sends the create_media_buy request
-    Then Google Ad Manager created one HTML5 creative for advertiser "3000001" whose html5 asset is the buyer's zip bundle, in a file with a zip extension, and which names no image URL
+    Then the response should succeed
+    And Google Ad Manager created one HTML5 creative for advertiser "3000001" whose html5 asset is the buyer's zip bundle, in a file with a zip extension, and which names no image URL
     When the buyer's bundle host stops serving its bundle
     And the Buyer Agent creates another buy with the same creative
     Then Google Ad Manager created one HTML5 creative for advertiser "3000001" whose html5 asset is the buyer's zip bundle, in a file with a zip extension, and which names no image URL
@@ -524,11 +499,13 @@ Feature: A Google Ad Manager seller creates each creative as the GAM creative it
     Given the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product formats '{"format_options": [{"format_kind": "html5", "format_option_id": "html5_300x250", "params": {"width": 300, "height": 250}}]}'
     And the package references the buyer's approved html5 creative "cr-bundle-reused-buy" bundled by the buyer's bundle host, with backup image "https://cdn.example.com/backup.png"
     When the Buyer Agent sends the create_media_buy request
-    Then Google Ad Manager created one HTML5 creative for advertiser "3000001" whose html5 asset is the buyer's zip bundle, in a file with a zip extension, and which names no image URL
+    Then the response should succeed
+    And Google Ad Manager created one HTML5 creative for advertiser "3000001" whose html5 asset is the buyer's zip bundle, in a file with a zip extension, and which names no image URL
     When the buyer's bundle host stops serving its bundle
     Given the tenant requires manual approval
     When the Buyer Agent creates another buy with the same creative
     Then the response status should be "submitted"
     When the seller approves the media buy
-    Then Google Ad Manager created one HTML5 creative for advertiser "3000001" whose html5 asset is the buyer's zip bundle, in a file with a zip extension, and which names no image URL
+    Then the seller's approval books the media buy
+    And Google Ad Manager created one HTML5 creative for advertiser "3000001" whose html5 asset is the buyer's zip bundle, in a file with a zip extension, and which names no image URL
     And Google Ad Manager associated that creative with both line items it created

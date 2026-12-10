@@ -35,13 +35,9 @@ from src.core.exceptions import AdCPValidationError
 from src.core.helpers import enum_value
 from src.core.resolved_identity import ResolvedIdentity
 from src.core.schemas import (
-    AdapterGetMediaBuyDeliveryResponse,
-    AdapterPackageDelivery,
     AggregatedTotals,
-    DeliveryTotals,
     GetMediaBuyDeliveryRequest,
     GetMediaBuyDeliveryResponse,
-    ReportingPeriod,
 )
 from src.core.tools.media_buy_delivery import _get_media_buy_delivery_impl
 from src.services.webhook_delivery_service import CircuitBreaker, CircuitState, WebhookDeliveryService
@@ -52,6 +48,7 @@ from tests.factories.media_buy import (
 from tests.factories.principal import PrincipalFactory
 from tests.harness._mock_uow import delivery_mock_uow
 from tests.harness.delivery_poll_unit import DeliveryPollEnv
+from tests.helpers.placement_reporting import delivery_report
 
 # ---------------------------------------------------------------------------
 # Fixtures (shared across all test classes)
@@ -109,41 +106,6 @@ def _make_mock_media_buy(
     # the impl rightly refuses to report delivery it cannot price.
     buy.raw_request = raw_request or {"packages": default_request_packages()}
     return buy
-
-
-def _make_adapter_response(
-    media_buy_id: str = "mb_001",
-    impressions: int = 5000,
-    spend: float = 250.0,
-    clicks: int = 50,
-    packages: list[dict] | None = None,
-) -> AdapterGetMediaBuyDeliveryResponse:
-    if packages is None:
-        packages = [{"package_id": "pkg_001", "impressions": impressions, "spend": spend}]
-
-    by_package = [
-        AdapterPackageDelivery(
-            package_id=p["package_id"],
-            impressions=p["impressions"],
-            spend=p["spend"],
-        )
-        for p in packages
-    ]
-
-    return AdapterGetMediaBuyDeliveryResponse(
-        media_buy_id=media_buy_id,
-        reporting_period=ReportingPeriod(
-            start=datetime(2025, 1, 1, tzinfo=UTC),
-            end=datetime(2025, 12, 31, tzinfo=UTC),
-        ),
-        totals=DeliveryTotals(
-            impressions=float(impressions),
-            spend=spend,
-            clicks=float(clicks),
-        ),
-        by_package=by_package,
-        currency="USD",
-    )
 
 
 def _standard_patches(
@@ -255,7 +217,7 @@ class TestDeliveryPollingSingleBuy:
         )
 
         mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.return_value = _make_adapter_response(
+        mock_adapter.report.return_value = delivery_report(
             media_buy_id="mb_single",
             impressions=8000,
             spend=400.0,
@@ -341,15 +303,15 @@ class TestDeliveryPollingMultiBuy:
         )
 
         mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.side_effect = [
-            _make_adapter_response(
+        mock_adapter.report.side_effect = [
+            delivery_report(
                 media_buy_id="mb_agg_1",
                 impressions=3000,
                 spend=150.0,
                 clicks=30,
                 packages=[{"package_id": "pkg_1a", "impressions": 3000, "spend": 150.0}],
             ),
-            _make_adapter_response(
+            delivery_report(
                 media_buy_id="mb_agg_2",
                 impressions=7000,
                 spend=350.0,
@@ -407,7 +369,7 @@ class TestDeliveryIdentificationModes:
         # Request 3 IDs, only 1 found
         buy = _make_mock_media_buy(media_buy_id="mb_found")
         mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.return_value = _make_adapter_response(
+        mock_adapter.report.return_value = delivery_report(
             media_buy_id="mb_found",
             impressions=100,
             spend=10.0,
@@ -1033,7 +995,7 @@ class TestDeliveryInvalidDateRange:
                 _get_media_buy_delivery_impl(req, identity)
 
         # No adapter calls or target media buy lookups occurred
-        mock_adapter.get_media_buy_delivery.assert_not_called()
+        mock_adapter.report.assert_not_called()
         mock_target.assert_not_called()
 
 
@@ -1055,7 +1017,7 @@ class TestDeliveryAdapterError:
         """
         buy = _make_mock_media_buy(media_buy_id="mb_err")
         mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.side_effect = RuntimeError("GAM API timeout")
+        mock_adapter.report.side_effect = RuntimeError("GAM API timeout")
 
         req = GetMediaBuyDeliveryRequest(media_buy_ids=["mb_err"])
 
@@ -1076,7 +1038,7 @@ class TestDeliveryAdapterError:
         """
         buy = _make_mock_media_buy(media_buy_id="mb_err2", currency="EUR")
         mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.side_effect = ConnectionError("Network down")
+        mock_adapter.report.side_effect = ConnectionError("Network down")
 
         req = GetMediaBuyDeliveryRequest(
             media_buy_ids=["mb_err2"],
@@ -1123,7 +1085,7 @@ class TestDeliveryAdapterError:
         good = _make_mock_media_buy(media_buy_id="mb_good")
         bad = _make_mock_media_buy(media_buy_id="mb_bad")
         mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.return_value = _make_adapter_response(media_buy_id="mb_good")
+        mock_adapter.report.return_value = delivery_report(media_buy_id="mb_good")
 
         req = GetMediaBuyDeliveryRequest(media_buy_ids=["mb_good", "mb_bad"])
 
@@ -1190,7 +1152,7 @@ class TestDeliveryAdapterError:
         """
         buy = _make_mock_media_buy(media_buy_id="mb_log")
         mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.side_effect = RuntimeError("GAM timeout")
+        mock_adapter.report.side_effect = RuntimeError("GAM timeout")
 
         req = GetMediaBuyDeliveryRequest(media_buy_ids=["mb_log"])
 
@@ -1216,7 +1178,7 @@ class TestDeliveryAdapterError:
         """
         buy = _make_mock_media_buy(media_buy_id="mb_nowrite")
         mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.side_effect = ConnectionError("Network down")
+        mock_adapter.report.side_effect = ConnectionError("Network down")
 
         req = GetMediaBuyDeliveryRequest(
             media_buy_ids=["mb_nowrite"],
@@ -1606,7 +1568,7 @@ class TestDeliveryProtocol:
         """
         buy = _make_mock_media_buy(media_buy_id="mb_optional")
         mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.return_value = _make_adapter_response(
+        mock_adapter.report.return_value = delivery_report(
             media_buy_id="mb_optional",
             impressions=100,
             spend=5.0,
@@ -1650,7 +1612,7 @@ class TestCircuitBreakerDoesNotMaskTerminalStatus:
             end_date=date(2025, 12, 31),
         )
         mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.return_value = _make_adapter_response(media_buy_id="mb_cancelled")
+        mock_adapter.report.return_value = delivery_report(media_buy_id="mb_cancelled")
 
         req = GetMediaBuyDeliveryRequest(media_buy_ids=["mb_cancelled"])
 
@@ -1672,7 +1634,7 @@ class TestCircuitBreakerDoesNotMaskTerminalStatus:
             end_date=date(2027, 12, 31),
         )
         mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.return_value = _make_adapter_response(media_buy_id="mb_live")
+        mock_adapter.report.return_value = delivery_report(media_buy_id="mb_live")
 
         req = GetMediaBuyDeliveryRequest(media_buy_ids=["mb_live"])
 
@@ -1699,7 +1661,7 @@ class TestCircuitBreakerDoesNotMaskTerminalStatus:
             end_date=date(2027, 12, 31),
         )
         mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.return_value = _make_adapter_response(media_buy_id="mb_pending")
+        mock_adapter.report.return_value = delivery_report(media_buy_id="mb_pending")
 
         req = GetMediaBuyDeliveryRequest(media_buy_ids=["mb_pending"])
 
@@ -1737,7 +1699,7 @@ class TestNotificationTypeTerminality:
             end_date=date(2025, 12, 31),
         )
         mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.return_value = _make_adapter_response(media_buy_id=f"mb_{status}")
+        mock_adapter.report.return_value = delivery_report(media_buy_id=f"mb_{status}")
         req = GetMediaBuyDeliveryRequest(media_buy_ids=[f"mb_{status}"])
         return _run_impl_with_patches(req, adapter=mock_adapter, target_buys=[(f"mb_{status}", buy)])
 
@@ -1774,9 +1736,9 @@ class TestNotificationTypeTerminality:
             end_date=date(2027, 12, 31),
         )
         mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.side_effect = [
-            _make_adapter_response(media_buy_id="mb_done"),
-            _make_adapter_response(media_buy_id="mb_live"),
+        mock_adapter.report.side_effect = [
+            delivery_report(media_buy_id="mb_done"),
+            delivery_report(media_buy_id="mb_live"),
         ]
         req = GetMediaBuyDeliveryRequest(media_buy_ids=["mb_done", "mb_live"])
 
@@ -1804,9 +1766,9 @@ class TestNotificationTypeTerminality:
             end_date=date(2025, 3, 31),
         )
         mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.side_effect = [
-            _make_adapter_response(media_buy_id="mb_a"),
-            _make_adapter_response(media_buy_id="mb_b"),
+        mock_adapter.report.side_effect = [
+            delivery_report(media_buy_id="mb_a"),
+            delivery_report(media_buy_id="mb_b"),
         ]
         req = GetMediaBuyDeliveryRequest(media_buy_ids=["mb_a", "mb_b"])
 
@@ -1849,7 +1811,7 @@ class TestPersistedLifecycleIsAuthoritative:
             end_date=date(2025, 3, 31),
         )
         mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.return_value = _make_adapter_response(media_buy_id="mb_real")
+        mock_adapter.report.return_value = delivery_report(media_buy_id="mb_real")
 
         req = GetMediaBuyDeliveryRequest(media_buy_ids=["mb_real"], start_date="2025-05-01", end_date="2025-06-01")
 

@@ -7,7 +7,7 @@ making. That rule has to hold on both surfaces a stored registration can reach,
 and the two surfaces are NOT symmetric:
 
   SEAT 1 — the ORM-row senders (``webhook_delivery_service``,
-    ``protocol_webhook_service``, ``order_approval_service``,
+    ``protocol_webhook_service``,
     ``core/webhook_delivery``). They read ``authentication_type`` /
     ``authentication_token`` off a stored row and hand those primitives to
     ``deliver_webhook``, so the refusal happens AT THE SEAM and comes back as a

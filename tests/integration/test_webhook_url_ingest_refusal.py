@@ -421,7 +421,9 @@ class TestUpdateMediaBuyRefusedWebhookUrls:
 
     @pytest.fixture
     def env_with_media_buy(self, integration_db):
-        from tests.factories import MediaBuyFactory, MediaPackageFactory
+        from tests.factories import MediaBuyFactory
+        from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
+        from tests.factories.media_buy import request_package
 
         with MediaBuyDualEnv() as env:
             tenant, principal, product, _ = env.setup_media_buy_data()
@@ -432,10 +434,12 @@ class TestUpdateMediaBuyRefusedWebhookUrls:
                 currency="USD",
                 start_time=datetime.now(UTC),
                 end_time=datetime.now(UTC) + timedelta(days=30),
-            )
-            MediaPackageFactory(
-                media_buy=mb,
-                package_config={"package_id": _SEEDED_PACKAGE_ID, "product_id": product.product_id, "budget": 5000.0},
+                raw_request={
+                    "account": {"account_id": DEFAULT_TEST_ACCOUNT_ID},
+                    "packages": [
+                        request_package(package_id=_SEEDED_PACKAGE_ID, product_id=product.product_id, budget=5000.0)
+                    ],
+                },
             )
             env._commit_factory_data()
             env._seeded_media_buy_id = mb.media_buy_id

@@ -15,11 +15,7 @@ Honesty notes:
   (``env.last_a2a_task``), because the harness's parsed submitted response is
   SYNTHESIZED from Task state + id (tests/harness/_base.py) and by itself
   cannot prove that the server attached no artifacts.
-- Only the ad-server adapter is mocked (the external boundary — flipped to
-  manual-approval mode) plus the audit/context-manager seams MediaBuyDualEnv
-  always patches; message parsing, skill routing, auth, the shared
-  ``_update_media_buy_impl``, and Task/artifact framing are all real, and the
-  media buy row lives in real PostgreSQL.
+- The update reads its review policy and booked placement from PostgreSQL.
 """
 
 from __future__ import annotations
@@ -28,8 +24,7 @@ import pytest
 from a2a.types import TaskState
 
 from src.core.schemas import UpdateMediaBuyRequest, UpdateMediaBuySubmitted
-from tests.factories import MediaBuyFactory
-from tests.harness.media_buy_dual import MediaBuyDualEnv
+from tests.harness.media_buy_dual import MediaBuyDualEnv, seed_reviewed_update_buy
 
 pytestmark = pytest.mark.integration
 
@@ -48,19 +43,7 @@ def test_manual_approval_update_via_real_a2a_pipeline_is_submitted_task_without_
     reconstruction branch dead, and it must hold after that branch is removed.
     """
     with MediaBuyDualEnv() as env:
-        tenant, principal, _product, _pricing_option = env.setup_media_buy_data()
-        MediaBuyFactory(
-            tenant=tenant,
-            principal=principal,
-            media_buy_id=_MEDIA_BUY_ID,
-            status="active",
-        )
-        env._commit_factory_data()
-
-        # External boundary: the ad-server adapter requires human approval for updates.
-        adapter = env.mock["update_adapter"].return_value
-        adapter.manual_approval_required = True
-        adapter.manual_approval_operations = ["update_media_buy"]
+        seed_reviewed_update_buy(env, _MEDIA_BUY_ID)
 
         result = env.call_a2a(
             req=UpdateMediaBuyRequest(

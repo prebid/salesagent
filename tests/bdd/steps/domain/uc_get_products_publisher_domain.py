@@ -22,9 +22,16 @@ from tests.bdd.steps.generic._table import comma_list
 from tests.factories import InventoryProfileFactory, PricingOptionFactory, ProductFactory
 
 
-def _offer(ctx: dict, product_id: str, selectors: list[dict]) -> None:
+def _offer(ctx: dict, product_id: str, selectors: list[dict], **formats) -> None:
     """Store a priced product selling the publishers *selectors* name."""
-    product = ProductFactory(tenant=ctx["tenant"], product_id=product_id, properties=selectors)
+    from src.core.database.repositories.product import ProductRepository
+
+    tenant = ctx["tenant"]
+    product = ProductFactory(tenant=tenant, product_id=product_id, properties=selectors, **formats)
+    if tenant.adapter_config is not None:
+        ProductRepository(ctx["env"].get_session(), tenant.tenant_id).add_connection(
+            product_id, tenant.adapter_config.connection_id
+        )
     PricingOptionFactory(product=product)
 
 
@@ -99,14 +106,13 @@ def _offer_with_options(ctx: dict, product_id: str, selectors: list[dict], optio
     Owner decision 2: the product stores ``{publisher_domain, format_option_id}`` and nothing
     else; the publisher's catalog supplies ``format_kind`` and ``params`` on every read.
     """
-    product = ProductFactory(
-        tenant=ctx["tenant"],
-        product_id=product_id,
-        properties=selectors,
+    _offer(
+        ctx,
+        product_id,
+        selectors,
         format_ids=None,
         format_options=[{"publisher_domain": option_domain, "format_option_id": option_id}],
     )
-    PricingOptionFactory(product=product)
 
 
 @given(parsers.parse('the seller offers product "{product_id}" migrated from legacy property tags "{tags}"'))

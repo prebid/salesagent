@@ -228,19 +228,13 @@ database, and why reads are trusted rather than re-validated, are in
 
 An adapter translates AdCP operations into one ad server's API. All adapters
 implement `AdServerAdapter` (`src/adapters/base.py`); the registry in
-`src/adapters/__init__.py` selects one per tenant.
+`src/adapters/__init__.py` resolves the adapter for each product’s owning connection.
 
-The seam declares types in both directions, so main-app models do not reach
-adapters and adapter internals do not reach back:
-
-- `create_media_buy` takes `AdapterCreateRequest` — the buy to place, not the
-  buyer's request DTO — and returns `AdapterCreateResult`;
-- `update_media_buy` takes primitives and returns `AdapterUpdateResult`;
-- both carriers are `extra="forbid"`, and neither is ever serialized to a
-  buyer, so a carrier can hold a seller-internal value (the per-package
-  ad-server line-item ids) without a wire model having to strip it;
-- an adapter raises failures as `AdCPSalesAgentError` subclasses and never
-  returns them.
+The seller groups packages by connection and calls `plan(BuyToPlace)` on each
+adapter. Once the seller has approved the plans, `execute` returns the actual
+placement for each connection. Update and creative operations follow the same
+plan/execute split. Reporting takes the persisted placement, which identifies
+the vendor objects. Platform-specific decisions and vendor calls belong to the adapter.
 
 An adapter owns the following responsibilities:
 

@@ -3,7 +3,7 @@
 import logging
 
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import attributes
 
@@ -86,6 +86,7 @@ def mock_config(tenant_id, product_id, **kwargs):
 
             product.implementation_config = config
             attributes.flag_modified(product, "implementation_config")
+            products.sync_product_config(product)
             session.commit()
 
             flash("Mock adapter configuration saved successfully!", "success")
@@ -100,6 +101,13 @@ def mock_config(tenant_id, product_id, **kwargs):
             product=product,
             config=config,
         )
+
+
+class _ConnectionReviewPolicy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    manual_approval_required: bool = False
+    manual_approval_operations: list[str] | None = None
 
 
 @adapters_bp.route("/api/tenant/<tenant_id>/adapter-config", methods=["POST"])
@@ -124,6 +132,14 @@ def save_adapter_config(tenant_id, **kwargs):
         data = {}
     [adapter_type] = required_values(data, "adapter_type")
     config_data = data.get("config", {})
+    if not isinstance(config_data, dict):
+        raise InvalidFormInput(FormIssue("config", "config must be a JSON object"))
+    config_data = config_data.copy()
+    review_fields = {key: config_data.pop(key) for key in _ConnectionReviewPolicy.model_fields if key in config_data}
+    try:
+        review = _ConnectionReviewPolicy.model_validate(review_fields)
+    except ValidationError as error:
+        raise InvalidFormInput(*FormIssue.from_validation_error("config", error, review_fields)) from error
 
     # Validate config against adapter schema (keeps Pydantic model flowing)
     schemas = get_adapter_schemas(adapter_type)
@@ -138,11 +154,18 @@ def save_adapter_config(tenant_id, **kwargs):
 
     # Use the validated model for DB write (JSONType + engine json_serializer
     # handle BaseModel serialization). Fall back to raw dict if no schema.
-    config_value = validated_config if validated_config is not None else config_data
+    config_value = validated_config.model_dump(mode="json") if validated_config is not None else config_data
+    if review.manual_approval_operations is not None:
+        config_value["manual_approval_operations"] = review.manual_approval_operations
 
     with get_db_session() as session:
         stmt = select(AdapterConfig).filter_by(tenant_id=tenant_id)
-        adapter_config = session.scalars(stmt).first()
+        if connection_id := data.get("connection_id"):
+            stmt = stmt.where(AdapterConfig.connection_id == connection_id)
+        configured = list(session.scalars(stmt))
+        if len(configured) > 1 or (connection_id and not configured):
+            raise InvalidFormInput(FormIssue("connection_id", "Select an existing ad server connection"))
+        adapter_config = configured[0] if configured else None
 
         if not adapter_config:
             adapter_config = AdapterConfig(
@@ -156,10 +179,8 @@ def save_adapter_config(tenant_id, **kwargs):
             adapter_config.config_json = config_value
             attributes.flag_modified(adapter_config, "config_json")
 
-        # Write to legacy columns for backwards compatibility
-        if adapter_type == "mock" and validated_config is not None:
-            adapter_config.mock_manual_approval_required = getattr(validated_config, "manual_approval_required", False)
-        # Note: GAM, Kevel, Triton will be added as their schemas are created
+        if "manual_approval_required" in review_fields:
+            adapter_config.requires_booking_review = review.manual_approval_required
 
         session.commit()
         logger.info(f"Saved adapter config for tenant {tenant_id}: {adapter_type}")

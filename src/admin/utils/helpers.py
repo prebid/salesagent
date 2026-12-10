@@ -804,6 +804,21 @@ def execute_limited(db_session: Session, stmt: Select, limit: int) -> LimitedRes
     return LimitedResult(rows=rows, truncated=len(rows) >= limit)
 
 
+def approve_media_buy_update(tenant_id: str, step_id: str) -> bool:
+    """Apply the reviewed change, or display the new plan that needs review."""
+    from flask import flash
+
+    from src.core.schemas import UpdateMediaBuySubmitted
+    from src.core.tools.media_buy_update import apply_approved_update
+
+    result = apply_approved_update(tenant_id, step_id)
+    if isinstance(result, UpdateMediaBuySubmitted):
+        flash("The update plan changed. Review it again before applying the changes.", "warning")
+        return False
+    flash("Media buy update applied successfully", "success")
+    return True
+
+
 def approve_media_buy_through_writer(media_buy_id: str, tenant_id: str, *, approved_by: str) -> ApprovalResult:
     """Run an approval through the single post-adapter writer and report it to the user.
 
@@ -837,6 +852,8 @@ def approve_media_buy_through_writer(media_buy_id: str, tenant_id: str, *, appro
             f"({describe_approval_error(approval.error)}).",
             "info",
         )
+    elif approval.outcome is ApprovalOutcome.REVIEW_REQUIRED:
+        flash("The booking plan changed. Review it again before placing the order.", "warning")
     elif not approval.ok:
         described = describe_approval_error(approval.error)
         logger.error(log_safe(f"[APPROVAL] Adapter creation failed for {media_buy_id}: {described}"))

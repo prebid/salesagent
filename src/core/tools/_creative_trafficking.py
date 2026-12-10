@@ -124,6 +124,7 @@ def _package_creatives(
     packages: "Sequence[MediaPackage] | Sequence[_AssignedPackage]",
     creatives_list: "Sequence[Any]",
     stored: "Mapping[str, DBMediaPackage] | None",
+    version_ids: Sequence[int] = (),
 ) -> list[tuple[int, Any, "FormatContract", list[Any]]]:
     """``(package index, product row, contract, creative rows)`` for every package naming creatives and a stored product.
 
@@ -134,22 +135,14 @@ def _package_creatives(
     with different products. A requested id with no row is left out; the existence gate
     refuses it before either question is asked.
 
-    The contract is the one each package was booked on. For a buy already stored (the
-    approval and the retroactive push), *stored* holds each package's row by package id, and
-    the contract is read off it (``format_resolver.booked_format_contract``),
-    only for a package whose product still exists, as only those are paired. *stored* is None
-    only on create, where the buy is being booked now, so the product's contract now IS the
-    booking-time one.
+    On create, version_ids are the publications selected together during validation.
+    An existing package reads its own version and any narrower format selection it bought.
     """
     from src.core.format_resolver import booked_format_contract
 
-    product_ids_needed = {
-        package.product_id for package in packages if _get_creative_ids(package) and package.product_id
-    }
-    if not product_ids_needed:
+    if not any(_get_creative_ids(package) for package in packages):
         return []
-
-    products_by_id = {product.product_id: product for product in products.list_by_ids(list(product_ids_needed))}
+    selected = {row.product_id: row for row in products.versions_by_id(version_ids)} if version_ids else {}
     creatives_by_id = {creative.creative_id: creative for creative in creatives_list}
 
     pairings: list[tuple[int, Any, FormatContract, list[Any]]] = []
@@ -158,10 +151,11 @@ def _package_creatives(
     for index in range(len(packages)):
         package = packages[index]
         pkg_creative_ids = _get_creative_ids(package)
-        product = products_by_id.get(package.product_id) if package.product_id else None
+        booked = stored.get(package.package_id) if stored is not None else None
+        product = booked.booked_version if booked is not None else selected.get(package.product_id or "")
         if not pkg_creative_ids or product is None:
             continue
-        contract = product.format_contract if stored is None else booked_format_contract(stored[package.package_id])
+        contract = booked_format_contract(booked) if booked is not None else product.format_contract
         pairings.append(
             (index, product, contract, [creatives_by_id[cid] for cid in pkg_creative_ids if cid in creatives_by_id])
         )
@@ -207,6 +201,7 @@ def _validate_creatives_before_adapter_call(
     session: "Session",
     *,
     stored: "Mapping[str, DBMediaPackage] | None",
+    version_ids: Sequence[int] = (),
 ) -> dict[CarrierKey, CreativeToTraffic]:
     """Validate all creatives have required fields BEFORE calling adapter.
 
@@ -278,7 +273,9 @@ def _validate_creatives_before_adapter_call(
     # moved up with the computation. One computation, consumed twice.
     from src.core.database.repositories.product import ProductRepository
 
-    package_creatives = _package_creatives(ProductRepository(session, tenant_id), packages, creatives_list, stored)
+    package_creatives = _package_creatives(
+        ProductRepository(session, tenant_id), packages, creatives_list, stored, version_ids
+    )
     pairing_verdicts = _pairing_verdicts(package_creatives)
     verdict_at = _verdict_at(pairing_verdicts)
 
@@ -566,16 +563,35 @@ def _adapter_refusal(
     were classified over follow the order the creatives were read in.
     """
     index_of = {package.package_id: index for index, package in enumerate(named_packages)}
+    from src.core.validation_helpers import package_field_path
+
+    details = {}
+    if (
+        len(problems) == 1
+        and problems[0].code == ErrorCode.UNSUPPORTED_FEATURE
+        and problems[0].subject_type == "package"
+    ):
+        details["capability"] = problems[0].field
+    problems = [
+        problem.model_copy(update={"field": package_field_path(problem.field, index_of[problem.package_id])})
+        if problem.code != ErrorCode.CONFIGURATION_ERROR
+        and problem.subject_type == "package"
+        and problem.package_id is not None
+        and problem.package_id in index_of
+        and problem.field
+        else problem
+        for problem in problems
+    ]
     named_at = [
         (index, _creative_position(named_packages[index], p.subject_id), p.subject_id)
         for p in problems
         if p.subject_type == "creative" and p.subject_id and (index := index_of.get(p.package_id or "")) is not None
     ]
-    field = None
+    field = next((p.field for p in problems if p.subject_type == "package"), None)
     if named_at:
         index, _position, creative_id = min(named_at)
         field = _creative_path(named_packages, index, creative_id)
-    return problems_refusal(problems, field=field)
+    return problems_refusal(problems, field=field, **details)
 
 
 async def _with_html5_bundles(
@@ -602,8 +618,13 @@ async def _with_html5_bundles(
     """
     naming: dict[str, list[CarrierKey]] = {}
     for key, carrier in carriers.items():
-        if isinstance(carrier.representation, Html5BundleRepresentation) and carrier.requires_upload:
-            naming.setdefault(carrier.representation.url, []).append(key)
+        representation = carrier.representation
+        if (
+            isinstance(representation, Html5BundleRepresentation)
+            and carrier.requires_upload
+            and representation.bundle is None
+        ):
+            naming.setdefault(representation.url, []).append(key)
     if not naming or not adapter.capabilities.uploads_html5_bundles:
         return carriers
     bundles = {url: await _usable_bundle(url) for url in naming}
@@ -699,6 +720,7 @@ def _pre_validate_package_creatives(
     principal_id: str,
     ctx_manager: Any,
     step: Any,
+    version_ids: Sequence[int],
 ) -> dict[CarrierKey, CreativeToTraffic]:
     """Run pre-adapter creative validation inside its own UoW, and return the creatives it read.
 
@@ -717,7 +739,12 @@ def _pre_validate_package_creatives(
             assert pre_validate_uow.session is not None
             # On create the buy is being booked now: its products' contracts are the booked ones.
             return _validate_creatives_before_adapter_call(
-                packages, tenant_id, principal_id, session=pre_validate_uow.session, stored=None
+                packages,
+                tenant_id,
+                principal_id,
+                session=pre_validate_uow.session,
+                stored=None,
+                version_ids=version_ids,
             )
     except AdCPSalesAgentError:
         # Validation failed - creative validation errors already logged

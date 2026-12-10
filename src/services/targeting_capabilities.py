@@ -45,7 +45,7 @@ from src.core.schemas import AdCPPackageUpdate, AnyTargeting, Error, Targeting
 from src.core.validation_helpers import PACKAGES_FIELD, campaign_interval_violated, package_field_path
 
 if TYPE_CHECKING:
-    from src.core.database.models import Product
+    from src.core.database.models import Product, ProductVersion
 
 #: Whether a buyer can sync catalogs to this seller. False until a sync_catalogs tool
 #: ships. ONE fact with two readers: get_adcp_capabilities declares it as
@@ -182,10 +182,14 @@ def build_property_list_unsupported_advisories(
     if capability_supported or not packages:
         return []
 
+    return _property_list_advisories([(package, False) for package in packages])
+
+
+def _property_list_advisories(package_support: list[tuple[Any, bool]]) -> list[Error]:
     advisories: list[Error] = []
-    for index, package in enumerate(packages):
+    for index, (package, supported) in enumerate(package_support):
         overlay = getattr(package, "targeting_overlay", None)
-        if overlay is None or getattr(overlay, "property_list", None) is None:
+        if supported or overlay is None or getattr(overlay, "property_list", None) is None:
             continue
         advisories.append(
             # message, suggestion and recovery all come from CODE_TABLE via the
@@ -218,8 +222,21 @@ def property_list_unsupported_advisories(
     return advisories or None
 
 
+def booked_property_list_advisories(packages, adapters_by_product) -> list[Error] | None:
+    """Keep request positions when each package has its own selected adapter."""
+    return (
+        _property_list_advisories(
+            [
+                (package, supports_property_list_filtering(adapters_by_product[package.product_id]))
+                for package in packages
+            ]
+        )
+        or None
+    )
+
+
 def validate_property_targeting_allowed(
-    product: "Product | None", targeting_overlay: AnyTargeting | None
+    product: "Product | ProductVersion | None", targeting_overlay: AnyTargeting | None
 ) -> str | None:
     """Reject property_list targeting against products that disallow it.
 

@@ -130,8 +130,10 @@ def _seed_buy(env: MediaBuyCreateUpdateListEnv, tenant: Any, principal: Any, *, 
     cannot be mistaken for a real read.
     """
     from tests.factories import MediaBuyFactory
+    from tests.helpers.placement_reporting import seed_reporting_placement
 
     buy = MediaBuyFactory(tenant=tenant, principal=principal, status=status, revision=_SEEDED_REVISION)
+    seed_reporting_placement(env.get_session(), buy)
     env._commit_factory_data()  # noqa: SLF001 — the harness's factory/session flush seam
     return buy
 
@@ -441,11 +443,8 @@ def test_pause_resume_reports_media_buy_not_found_when_the_row_vanishes_mid_tran
     ``AttributeError`` — an untyped INTERNAL_ERROR on the wire for a condition the
     buyer can act on.
 
-    The seam that branches the disappearance is the adapter call, not a repository
-    write: the toggle branch delegates the state change to the ad server and
-    writes no column of its own, so the adapter call IS its write. Arming there
-    reproduces a DELETE landing between the ad server accepting the toggle and
-    the response being built.
+    Arm after the actual registered Mock accepts the toggle, before the seller reads
+    the updated row for its response.
     """
     vanish = _VanishingRow()
 
@@ -453,10 +452,10 @@ def test_pause_resume_reports_media_buy_not_found_when_the_row_vanishes_mid_tran
         tenant, principal, _product, _pricing = env.setup_media_buy_data()
         buy = _seed_buy(env, tenant, principal, status=seeded_status)
 
-        adapter = env.mock["update_adapter"].return_value
-        adapter.update_media_buy.side_effect = vanish.arming(adapter.update_media_buy.side_effect)
+        from src.adapters.mock_ad_server import MockAdServer
 
-        with vanish.patched():
+        with vanish.patched() as patcher:
+            patcher.setattr(MockAdServer, "execute_update", vanish.arming(MockAdServer.execute_update))
             result = env.call_via(
                 transport,
                 req=UpdateMediaBuyRequest(

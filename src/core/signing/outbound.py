@@ -415,14 +415,7 @@ def delivery_signer_for_tenant(tenant_id: str | None, *, now: datetime | None = 
 
     The open-read-close composition every sender on the egress seam (GH #1802) needs
     verbatim: own a signing session, consume it eagerly, close it, hand back primitives.
-    It lives HERE, beside the decision it composes, because three senders —
-    ``webhook_delivery_service``, ``order_approval_service`` and
-    ``protocol_webhook_service`` — each wrote it independently and each left a docstring
-    saying it belonged in one place. Three copies of "which session resolves which
-    tenant's key" is how one transport signs with a key another transport does not have,
-    which is the exact failure :func:`webhook_delivery_signer` exists to prevent one level
-    down. ``signing_repo`` is defined above in this module and resolved at call time; it is
-    named here rather than reimplemented so the session lifetime has one owner.
+    Both delivery reports and protocol notifications use this key lookup.
 
     **The session never spans a socket.** :func:`signing_repo` owns it (it accepts none
     from a caller) and :func:`webhook_delivery_signer` consumes it EAGERLY — origin,
@@ -448,13 +441,8 @@ def delivery_signer_for_tenant(tenant_id: str | None, *, now: datetime | None = 
       verifying — the silent downgrade the seam exists to remove. The raise escapes before
       anything is serialized, so nothing is sent.
 
-    What each caller does with that raise is deliberately NOT unified here, because the
-    three senders genuinely differ and flattening them would change behaviour:
-    ``protocol_webhook_service`` catches it at its own delivery boundary and books an
-    ``unexpected`` outcome with zero attempts (delivery-log row plus audit warning);
-    ``webhook_delivery_service`` lets it reach ``_send_webhook_enhanced``'s outermost
-    handler; ``order_approval_service`` lets it propagate to the two polling-thread
-    callers that already wrap their call. All three send nothing.
+    Protocol notifications record an unexpected delivery outcome, and delivery reports
+    handle it in ``_send_webhook_enhanced``. Both paths withhold the notification.
 
     Callers pass the signer UNCONDITIONALLY, without first asking whether the receiver's
     registration selects a legacy arm: ``_headers_for`` owns that selection and IGNORES

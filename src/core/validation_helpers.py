@@ -8,16 +8,18 @@ import asyncio
 import concurrent.futures
 import json
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import datetime
 
 from adcp.types import Catalog, Duration
+from adcp.types import CreativeAssignment as LibraryCreativeAssignment
 from pydantic import ValidationError
 
 from src.core.enum_helpers import enum_value
-from src.core.errors.details import TimeWindowDetails
+from src.core.errors.details import CapabilityRefusalDetails, TimeWindowDetails
 from src.core.exceptions import (
+    AdCPCapabilityNotSupportedError,
     AdCPInvalidRequestError,
     AdCPValidationError,
     adcp_error_for,
@@ -27,6 +29,30 @@ from src.core.exceptions import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def refuse_unsupported_assignment_terms(
+    assignments: Iterable[LibraryCreativeAssignment],
+    *,
+    source_fields: Mapping[tuple[int, str], tuple[str, ...]] | None = None,
+    package_index: int | None = None,
+) -> None:
+    """Preflight terms storage cannot retain, reusable before inline or vendor effects.
+
+    The caller owns request positions. This layer knows the actual assignment field and
+    requested creative, so it reports those facts without manufacturing a package index.
+    """
+    for assignment in assignments:
+        for field in ("rotation_mode", "group_id", "sequence_position"):
+            if getattr(assignment, field) is not None:
+                source_field = field
+                if source_fields is not None and package_index is not None:
+                    path = source_fields[(package_index, assignment.creative_id)][-1]
+                    source_field = f"{path.removesuffix('.creative_id')}.{field}"
+                raise AdCPCapabilityNotSupportedError(
+                    details=CapabilityRefusalDetails(capability=field, creative_id=assignment.creative_id),
+                    field=source_field,
+                )
 
 
 def _qualified_field(error: ValidationError, field_prefix: str | None) -> str | None:

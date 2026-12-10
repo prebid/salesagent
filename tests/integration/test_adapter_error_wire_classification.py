@@ -1,42 +1,8 @@
-"""An adapter classifies its failure, then nothing converts the classification.
-
-The GAM adapter computes a precise diagnosis for every upstream fault --
-``map_gam_exception`` (src/adapters/gam/utils/error_handler.py) sorts a SOAP fault
-into quota, permission, not-found, auth, validation, network, timeout, or
-duplicate. It returns a ``GAMError``, a class the rest of the system has never
-heard of: no ``except GAMError`` exists outside the module that defines it, so
-the diagnosis dies inside the adapter.
-
-The buyer whose campaign failed on a GAM quota is told the seller is
-unavailable. So is the buyer who lacks permission on the advertiser, and the
-buyer who named an ad unit that does not exist. Three different remedies -- wait
-and retry, contact the seller, fix the reference -- collapse into one.
-
-Two tests, at the two different loci this defect spans:
-
-``TestTypedAdapterErrorReachesTheBuyer`` grades the WIRE. It passes today, and
-that is the point: the tool layer already re-raises a typed ``AdCPSalesAgentError``
-untouched (``except AdCPSalesAgentError as adcp_err: raise`` at
-src/core/tools/media_buy_create.py:4214, ahead of the ``except Exception`` that
-collapses everything else to SERVICE_UNAVAILABLE). So the buyer-facing half of
-the contract is sound and the fix does not need to touch it -- this test pins
-that, because deleting the passthrough branch would silently undo the whole fix.
-
-``TestRawFaultIsClassified`` grades the ADAPTER, and is the reproduction. It runs
-the real ``GAMOrdersManager`` over a mocked GAM client, so the fault travels the
-production path. A mocked adapter cannot grade this: mocking the adapter replaces
-the very code that must do the classifying.
-
-The seam ABOVE the manager -- ``GoogleAdManager.create_media_buy`` -- is pinned by
-``TestGAMAdapterSeamPreservesClassification`` in
-tests/unit/test_gam_workflow_packages.py, which reuses that file's adapter wiring
-instead of duplicating it here.
-"""
+"""The native GAM executor classifies SOAP faults and the media-buy boundary preserves typed errors."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
@@ -81,7 +47,7 @@ class TestTypedAdapterErrorReachesTheBuyer:
         now = datetime.now(UTC)
         with MediaBuyCreateEnv() as env:
             env.setup_media_buy_data()
-            env.mock["adapter"].return_value.create_media_buy.side_effect = error
+            env.mock["adapter"].return_value.execute.side_effect = error
 
             result = env.call_via(
                 transport,
@@ -102,51 +68,25 @@ class TestTypedAdapterErrorReachesTheBuyer:
 class TestRawFaultIsClassified:
     """A raw upstream fault out of the GAM API becomes the typed AdCP error."""
 
-    # (fault, the AdCP class the adapter must raise) -- one row per remedy.
-    _FAULTS = [
-        pytest.param(
-            GoogleAdsServerFault("QuotaError.EXCEEDED_QUOTA: too many requests"),
-            AdCPRateLimitError,
-            id="quota_exceeded",
-        ),
-        pytest.param(
-            GoogleAdsServerFault("PermissionError.PERMISSION_DENIED on advertiser 12345"),
-            AdCPAuthorizationError,
-            id="permission_denied",
-        ),
-        pytest.param(
-            GoogleAdsServerFault("NotFoundError: ad unit 99999 not found"),
-            AdCPAdapterResourceNotFoundError,
-            id="not_found",
-        ),
-    ]
+    @pytest.mark.parametrize(
+        ("reason", "expected_class"),
+        [
+            ("QuotaError.EXCEEDED_QUOTA", AdCPRateLimitError),
+            ("PermissionError.PERMISSION_DENIED", AdCPAuthorizationError),
+            ("CommonError.NOT_FOUND", AdCPAdapterResourceNotFoundError),
+        ],
+    )
+    def test_order_creation_fault_is_classified(self, integration_db, reason, expected_class):
+        from tests.harness.gam_native import NativeGamEnv
+        from tests.helpers.gam_client import gam_fault
 
-    @pytest.mark.parametrize("fault,expected_class", _FAULTS)
-    def test_order_creation_fault_is_classified(self, fault, expected_class):
-        """``createOrders`` refusing must raise the AdCP class for that refusal.
-
-        The classification is the adapter's job and this is where it must happen.
-        Graded on the type raised out of the real manager, over a mocked GAM
-        client -- the boundary the fix changes.
-        """
-        from src.adapters.gam.managers.orders import GAMOrdersManager
-
-        order_service = MagicMock()
-        order_service.createOrders.side_effect = fault
-        client_manager = MagicMock()
-        client_manager.get_service.return_value = order_service
-
-        manager = GAMOrdersManager(
-            client_manager=client_manager,
-            advertiser_id="12345",
-            trafficker_id="67890",
-        )
-
-        with pytest.raises(expected_class):
-            manager.create_order(
-                order_name="test-order",
-                total_budget=5000.0,
-            )
+        with NativeGamEnv() as env:
+            env.arrange()
+            plan = env.adapter.plan(env.display_buy())
+            env.client.GetService("OrderService").createOrders.side_effect = gam_fault(reason)
+            with pytest.raises(expected_class):
+                env.adapter.execute(plan)
+            assert not env.client.created_objects.get(("LineItemService", "createLineItems"))
 
 
 class TestNoUpstreamTextOnTheWire:

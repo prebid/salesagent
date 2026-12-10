@@ -392,6 +392,9 @@ def edit_inventory_profile(tenant_id: str, profile_id: int):
             # Update inventory config
             inventory_config = _inventory_config_from_form(form_data)
             profile.inventory_config = inventory_config
+            from src.core.database.repositories.product import ProductRepository
+
+            ProductRepository(session, tenant_id).sync_profile_products(profile_id)
 
             if session.get(Tenant, tenant_id) is None:
                 abort(404)

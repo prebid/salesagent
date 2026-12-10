@@ -241,6 +241,12 @@ class TestSchemaMatchesLibrary:
             assert (lib_req.brief is None) == (our_req.brief is None), f"brief mismatch for {case}"
             assert (lib_req.brand is None) == (our_req.brand is None), f"brand mismatch for {case}"
 
+    def test_create_success_has_no_request_buyer_ref_or_vendor_identifiers(self):
+        from src.core.schemas import CreateMediaBuySuccess
+
+        response_fields = CreateMediaBuySuccess.model_json_schema(mode="serialization")["properties"]
+        assert {"buyer_ref", "order_id", "line_items"}.isdisjoint(response_fields)
+
     @pytest.mark.parametrize(
         "field_name",
         ["account", "sandbox", "creative_deadline", "valid_actions", "context"],

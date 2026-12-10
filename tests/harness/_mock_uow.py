@@ -95,14 +95,21 @@ def make_mock_uow(
     return mock_uow_cls, mock_uow
 
 
-def serve_package_rows(repo: MagicMock, rows_by_buy: Mapping[str, list[Any]]) -> None:
-    """Answer the mocked repo's ``get_packages_for_ids`` with *rows_by_buy*, for the buys asked for.
+def serve_package_rows(uow: MagicMock, rows_by_buy: Mapping[str, list[Any]]) -> None:
+    """The package rows and normalized booked lines for the buys in this fixture."""
+    from tests.helpers.placement_reporting import booked_placement
 
-    A buy's rows are its packages. Left unset, the mock hands back a ``MagicMock``, which
-    the delivery service reads as a buy with no packages only by accident. *rows_by_buy* is
-    read at call time, so rows registered after this call are served too.
-    """
-    repo.get_packages_for_ids.side_effect = lambda ids: {i: rows_by_buy[i] for i in ids if i in rows_by_buy}
+    uow.media_buys.get_packages_for_ids.side_effect = lambda ids: {
+        key: rows_by_buy[key] for key in ids if key in rows_by_buy
+    }
+
+    def placements_for(media_buy_id: str):
+        if media_buy_id not in rows_by_buy:
+            return []
+        rows = rows_by_buy[media_buy_id]
+        return [booked_placement(media_buy_id, (row.package_id for row in rows), "test-connection")]
+
+    uow.placements.list_for_buy.side_effect = placements_for
 
 
 def delivery_mock_uow(target_buys: Iterable[tuple[str, Any]]) -> MagicMock:
@@ -114,7 +121,7 @@ def delivery_mock_uow(target_buys: Iterable[tuple[str, Any]]) -> MagicMock:
     """
     _, mock_uow = make_mock_uow()
     serve_package_rows(
-        mock_uow.media_buys,
+        mock_uow,
         {mb_id: package_rows_for(mb_id, (buy.raw_request or {}).get("packages", [])) for mb_id, buy in target_buys},
     )
     return mock_uow

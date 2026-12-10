@@ -22,13 +22,7 @@ REPOSITORY_FILE = "src/core/database/repositories/media_buy.py"
 # Model names that represent MediaPackage in select() calls
 MEDIA_PACKAGE_MODELS = {"MediaPackage", "DBMediaPackage", "MediaPackageModel"}
 
-# Pre-existing violations: (file_path, function_name)
-# These existed before the guard was created. Allowlist shrinks as they're fixed.
-# FIXME(#1119): these should be migrated to repository calls
-ALLOWLIST = {
-    # media_buy_create.py — raw select missed by UoW migration
-    ("src/core/tools/media_buy_create.py", "execute_approved_media_buy"),
-}
+ALLOWLIST: set[tuple[str, str]] = set()
 
 EXPECTED_VIOLATION_COUNT = len(ALLOWLIST)
 

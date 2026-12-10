@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import Engine, delete, func, select
 from sqlalchemy.orm import Session
 
 from src.core.database.models import (
@@ -178,7 +178,7 @@ def bind_factories_to_session(session):
 
 
 @contextmanager
-def bound_factory_session() -> Iterator[Session]:
+def bound_factory_session(*, bind: Engine | None = None) -> Iterator[Session]:
     """A session on the current engine, bound to every factory for the block, then closed.
 
     Owns the session as well as the binding: it creates it, binds it through
@@ -190,7 +190,7 @@ def bound_factory_session() -> Iterator[Session]:
     """
     from src.core.database.database_session import get_engine
 
-    session = Session(bind=get_engine())
+    session = Session(bind=bind if bind is not None else get_engine())
     try:
         with bind_factories_to_session(session):
             yield session

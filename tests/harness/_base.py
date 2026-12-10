@@ -3380,11 +3380,8 @@ class BaseTestEnv:
         wire observable and production violates it (see that step's removal note in
         tests/bdd/steps/generic/then_success.py), so this property currently has no
         caller. It is kept here, at the base, because the original reasoning holds for
-        any future one: Five env classes in
-        ``tests/harness/`` extend ``BaseTestEnv`` directly (the ``*_unit.py`` variants of
-        ProductEnv / DeliveryPollEnv / WebhookEnv / CircuitBreakerEnv, plus
-        MediaBuyUpdateEnv), and on ``IntegrationEnv`` this property was an
-        ``AttributeError`` waiting for the first route that sent one of them through the
+        any future one: unit environments extend BaseTestEnv directly, so a property
+        declared only on IntegrationEnv would be missing when a route sent them through this
         step. Here every env has it.
 
         The e2e branch needs ``get_audit_logs``, which only ``IntegrationEnv`` can offer,

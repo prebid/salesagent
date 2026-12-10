@@ -161,6 +161,9 @@ def get_business_activities(tenant_id: str, limit: int = 50) -> list[dict]:
                     title = f"{principal_name} searched for products"
                 elif "create_media_buy" in operation:
                     title = f"{principal_name} created media buy"
+                elif operation == "adapter.execute_creatives":
+                    count = details.get("creative_count")
+                    title = f"{principal_name} submitted {count} creative(s) to the ad server"
                 elif "upload_creative" in operation or "sync_creative" in operation:
                     title = f"{principal_name} uploaded creative"
                 elif "policy_check" in operation and not log.success:

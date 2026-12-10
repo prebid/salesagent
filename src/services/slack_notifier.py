@@ -376,6 +376,7 @@ class SlackNotifier:
         error_message: str | None = None,
         details: dict[str, Any] | None = None,
         security_alert: bool = False,
+        tenant_id: str | None = None,
     ) -> bool:
         """
         Send audit log entry to Slack audit channel.
@@ -473,7 +474,7 @@ class SlackNotifier:
             max_retries=3,
             timeout=10,
             event_type="slack.audit_log",
-            tenant_id=tenant_name,  # Use tenant_name as identifier
+            tenant_id=tenant_id,
         )
 
         success_delivery, result = deliver_webhook_with_retry(delivery)
@@ -748,7 +749,7 @@ class SlackNotifier:
             max_retries=3,
             timeout=10,
             event_type="slack.media_buy_event",
-            tenant_id=tenant_name,
+            tenant_id=tenant_id,
             object_id=media_buy_id,
         )
 

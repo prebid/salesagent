@@ -231,20 +231,19 @@ class TestSellerConceptEnrichmentIsFilterable:
     ``test_execute_approved_platform_ids.py``."""
 
     def _enriched_data(self, order_id: str):
-        from src.core.schemas import AssetStatus
-        from src.core.tools.media_buy_create import _merge_creative_enrichment
+        from src.core.adapter_types import CreativeTrafficSuccess
+        from src.core.tools._creative_delivery import _merge_creative_enrichment
 
-        # The AssetStatus the GAM producer surfaces for a creative pushed into an order,
+        # The success result the GAM producer surfaces for a creative pushed into an order,
         # run through the real merge helper directly (the production writeback sites are
         # covered by test_execute_approved_platform_ids.py).
-        status = AssetStatus(
-            creative_id=f"gam_{order_id}",
-            status="approved",
+        status = CreativeTrafficSuccess(
+            platform_creatives=(),
             concept_id=f"gam-order-{order_id}",
             concept_name=f"GAM Order {order_id}",
             concept_source="gam_order",
         )
-        return _merge_creative_enrichment({"assets": {}}, status)
+        return _merge_creative_enrichment({"assets": {}}, status, sole_connection=True)
 
     def test_gam_order_concept_is_filterable_end_to_end(self, integration_db):
         from tests.factories import CreativeFactory

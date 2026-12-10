@@ -1,26 +1,11 @@
-"""MediaBuyDualEnv — composite environment for UC-026 and UC-003 BDD scenarios.
-
-UC-026 scenarios use both create and update flows within the same test:
-Given steps create a media buy (create path), then When steps update it
-(update path). UC-003 (PR #1567) drives the update path directly against
-a pre-seeded media buy to grade the manual-approval UpdateMediaBuySubmitted
-envelope cross-transport. This env extends MediaBuyCreateEnv with update-module
-patches and delegates update requests to the appropriate production code —
-A2A/MCP go through the real on_message_send / FastMCP Client pipelines so the
-serialized wire (and the A2A submitted payload) are genuinely exercised.
-
-Introduced by PR #1567.
-"""
+"""Create and update media buys through the seller and read its durable dispatch receipts."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
-from unittest.mock import MagicMock
 
 from src.core.schemas import UpdateMediaBuyRequest
 from tests.factories.request import OMIT
-from tests.harness._mixins import make_adapter_update_side_effect
-from tests.harness._realize import realize_e2e
 from tests.harness.media_buy_create import (
     OMIT_ACCOUNT,
     OMIT_IDEMPOTENCY_KEY,
@@ -32,30 +17,45 @@ from tests.harness.transport import DeliverResult
 if TYPE_CHECKING:
     from tests.helpers.signing import SignatureRealization
 
-_UPDATE_MODULE = "src.core.tools.media_buy_update"
+
+def seed_booked_update_package(env: Any, buy: Any, product: Any, pricing_option: Any, **fields: Any) -> Any:
+    """Seed the package's booked price and the placement the registered adapter updates."""
+    from src.core.helpers.pricing_helpers import pricing_info_for
+    from tests.factories import MediaPackageFactory
+    from tests.helpers.placement_reporting import seed_reporting_placement
+
+    package = MediaPackageFactory(
+        media_buy=buy,
+        package_config={
+            "product_id": product.product_id,
+            "budget": 5000.0,
+            "pricing_info": pricing_info_for(pricing_option),
+        },
+        **fields,
+    )
+    seed_reporting_placement(env.get_session(), buy)
+    env._commit_factory_data()
+    return package
 
 
-def _adapter_update_actions_on_the_live_stack(self: MediaBuyDualEnv) -> list[str]:
-    """The actions the SERVER's ad server was handed, read off the receipts it wrote."""
-    return [details["action"] for details in _adapter_operation_receipts(self, "update_media_buy")]
-
-
-def _refuse_update_action_on_the_live_stack(self: MediaBuyDualEnv, action: str) -> None:
-    """Realize ``refuse_adapter_update_action`` on the live stack: the ``test_behavior`` row.
-
-    The live server runs the real ``MockAdServer``, which fails the one ``update_media_buy``
-    action named by ``fail_on_update_action`` and lets every other action through.
-    """
+def seed_reviewed_update_buy(env: MediaBuyDualEnv, media_buy_id: str) -> None:
+    """Book a package on a Mock connection configured to review updates."""
+    from tests.factories import MediaBuyFactory
     from tests.factories.core import set_adapter_test_behavior
+    from tests.factories.media_buy import booked_request
 
-    set_adapter_test_behavior(self, self.tenant_id, fail_on_update_action=action)
-
-
-_UPDATE_PATCHES = {
-    "update_adapter": f"{_UPDATE_MODULE}.build_adapter",
-    "update_audit": f"{_UPDATE_MODULE}.get_audit_logger",
-    "update_context_mgr": f"{_UPDATE_MODULE}.get_context_manager",
-}
+    tenant, principal, product, option = env.setup_media_buy_data()
+    buy = MediaBuyFactory(
+        tenant=tenant,
+        principal=principal,
+        media_buy_id=media_buy_id,
+        status="active",
+        raw_request=booked_request(product, option, "pkg_001"),
+    )
+    seed_booked_update_package(env, buy, product, option)
+    set_adapter_test_behavior(
+        env, tenant.tenant_id, manual_approval_required=True, manual_approval_operations=["update_media_buy"]
+    )
 
 
 def _is_update_request(kwargs: dict[str, Any]) -> bool:
@@ -82,73 +82,20 @@ def _is_update_request(kwargs: dict[str, Any]) -> bool:
 
 
 class MediaBuyDualEnv(MediaBuyCreateEnv):
-    """Extends MediaBuyCreateEnv with update-path dispatch for UC-026 scenarios.
-
-    Adds patches for the update module (adapter, audit, context_mgr) alongside
-    the create module patches. Routes UpdateMediaBuyRequest through update
-    wrappers instead of create wrappers.
-    """
+    """Dispatch both tools against the same seller, identity and PostgreSQL state."""
 
     _seeded_media_buy_id: str = "NOT_SEEDED"
 
-    # The update patches ride the base's own patch loop rather than a second
-    # registry of their own — the sibling precedent is
-    # ``MediaBuyCreateEnv.EXTERNAL_PATCHES``. The base starts them, registers
-    # each with ``_guard``, and collects teardown errors instead of swallowing
-    # them, so no hook is needed here at all.
-    EXTERNAL_PATCHES = {**MediaBuyCreateEnv.EXTERNAL_PATCHES, **_UPDATE_PATCHES}
+    def adapter_update_changes(self) -> list[dict[str, Any]]:
+        """Changes handed to the adapter, including attempts the adapter refused."""
+        receipts = _adapter_operation_receipts(self, "execute_update")
+        return [change for receipt in receipts for change in receipt["changes"]]
 
-    def _configure_mocks(self) -> None:
-        super()._configure_mocks()
-        self._configure_update_mocks()
-
-    @realize_e2e(_adapter_update_actions_on_the_live_stack)
-    def adapter_update_actions(self) -> list[str]:
-        """The ``action`` of each ``update_media_buy`` the ad server was handed, in order."""
-        calls = self.mock["update_adapter"].return_value.update_media_buy.call_args_list
-        return [call.kwargs["action"] for call in calls]
-
-    @realize_e2e(_refuse_update_action_on_the_live_stack)
     def refuse_adapter_update_action(self, action: str) -> None:
-        """Make the ad server refuse the ``update_media_buy`` call carrying *action*, and accept the rest.
+        """Configure the registered Mock ad server to refuse one change in the batch."""
+        from tests.factories.core import set_adapter_test_behavior
 
-        The update tool calls the ad server once per package change and once for the campaign
-        pause, so this is what lets one request reach the ad server and then be refused on a
-        later call. The refusal is the transient ad-server failure (``SERVICE_UNAVAILABLE``),
-        the same class ``MockAdServer`` raises for the ``test_behavior`` knob the live branch sets.
-        """
-        from src.core.exceptions import AdCPAdapterError
-
-        accept = make_adapter_update_side_effect()
-
-        def _refuse_one_action(*args: Any, **kwargs: Any) -> Any:
-            if kwargs["action"] == action:
-                raise AdCPAdapterError()
-            return accept(*args, **kwargs)
-
-        self.mock["update_adapter"].return_value.update_media_buy.side_effect = _refuse_one_action
-
-    def adapter_mocks(self) -> list[MagicMock]:
-        """The create module's adapter, then the update module's (``_UPDATE_PATCHES``)."""
-        return [*super().adapter_mocks(), self.mock["update_adapter"].return_value]
-
-    def _configure_update_mocks(self) -> None:
-        mock_adapter = MagicMock()
-        mock_adapter.manual_approval_required = False
-        mock_adapter.manual_approval_operations = []
-        mock_adapter.validate_media_buy_request.return_value = None
-        mock_adapter.add_creative_assets.return_value = None
-        mock_adapter.associate_creatives.return_value = None
-
-        mock_adapter.update_media_buy.side_effect = make_adapter_update_side_effect()
-        self.mock["update_adapter"].return_value = mock_adapter
-
-        mock_audit = MagicMock()
-        mock_audit.log_operation.return_value = None
-        mock_audit.log_security_violation.return_value = None
-        self.mock["update_audit"].return_value = mock_audit
-
-        self.mock["update_context_mgr"].return_value = self._build_mock_context_manager(tool_name="update_media_buy")
+        set_adapter_test_behavior(self, self.tenant_id, fail_on_update_action=action)
 
     # -- Update dispatch methods -----------------------------------------------
 

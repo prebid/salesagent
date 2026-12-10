@@ -37,9 +37,9 @@ class TestUpdateMediaBuyWireTransportStatus:
         from tests.harness.media_buy_dual import MediaBuyDualEnv
 
         with MediaBuyDualEnv() as env:
-            tenant, principal, product, _ = env.setup_media_buy_data()
+            tenant, principal, product, option = env.setup_media_buy_data()
             ctx: dict = {}
-            _setup_existing_media_buy(ctx, env, tenant, principal, product)
+            _setup_existing_media_buy(ctx, env, tenant, principal, product, option)
             env._seeded_media_buy_id = ctx["existing_media_buy"].media_buy_id
             yield env, ctx["existing_media_buy"]
 

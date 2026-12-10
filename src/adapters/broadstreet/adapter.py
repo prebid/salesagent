@@ -1,21 +1,6 @@
-"""Broadstreet Ads Adapter.
+"""Broadstreet campaigns, zone inventory, and seller-advertised creative formats."""
 
-Full-featured adapter for Broadstreet Ads supporting:
-- CPM and FLAT_RATE pricing
-- HTML, static image, and text ad formats
-- HITL workflows
-- Inventory sync
-
-Entity Mapping:
-- AdCP Media Buy → Broadstreet Campaign
-- AdCP Package → Broadstreet Placement (linked to Zone)
-- AdCP Creative → Broadstreet Advertisement
-- AdCP Product → Zone configuration (via implementation_config)
-"""
-
-import logging
-from collections.abc import Sequence
-from datetime import UTC, datetime
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 from adcp.types import (
@@ -28,56 +13,27 @@ from adcp.types import (
 )
 from adcp.types.domains.core.canonical_projection_ref import CanonicalProjectionReference
 
-from src.adapters.base import (
-    AdapterCapabilities,
-    AdapterCreateRequest,
-    AdapterCreateResult,
-    AdapterUpdateResult,
-    AdServerAdapter,
-    CreativeEngineAdapter,
-    TargetingCapabilities,
-)
+from src.adapters.base import AdapterCapabilities, AdServerAdapter, CreativeEngineAdapter, TargetingCapabilities
+from src.adapters.broadstreet import operations
 from src.adapters.broadstreet.client import BroadstreetClient
-from src.adapters.broadstreet.config_schema import parse_implementation_config
-from src.adapters.broadstreet.managers import (
-    BroadstreetAdvertisementManager,
-    BroadstreetCampaignManager,
-    BroadstreetInventoryManager,
-    BroadstreetPlacementManager,
-    BroadstreetWorkflowManager,
-)
 from src.adapters.broadstreet.schemas import BroadstreetConnectionConfig, BroadstreetProductConfig
-from src.adapters.constants import require_supported_update_action
-from src.core.errors.codes import AppErrorCode
-from src.core.errors.details import (
-    AdapterFailureDetails,
-    ConfigurationDetails,
-    EntityRefDetails,
-    ErrorProblem,
-    ValidationDetails,
+from src.core.adapter_types import (
+    AssignmentToTraffic,
+    BuyToPlace,
+    CatalogEntry,
+    CreativePlan,
+    DeliveryReport,
+    PackageChange,
+    Placement,
+    Plan,
+    PlanRefusal,
+    SnapshotReport,
+    TraffickedCreative,
+    UpdatePlan,
 )
-from src.core.exceptions import (
-    AdCPBulkUpdateError,
-    AdCPConfigurationError,
-    AdCPPackageNotFoundError,
-    AdCPValidationError,
-)
-from src.core.schemas import (
-    AdapterGetMediaBuyDeliveryResponse,
-    AffectedPackage,
-    AssetStatus,
-    CheckMediaBuyStatusResponse,
-    DeliveryTotals,
-    Format,
-    FormatId,
-    MediaPackage,
-    Principal,
-    ReportingPeriod,
-)
-from src.core.stored_package import StoredPackage, stored_package
-from src.core.traffic_carrier import AdapterCreativeAsset, CreativesByPackage
-
-logger = logging.getLogger(__name__)
+from src.core.errors.details import ConfigurationDetails
+from src.core.exceptions import AdCPConfigurationError
+from src.core.schemas import Format, FormatId, Principal, ReportingPeriod
 
 # Each pinned ``Format.assets`` variant carries a Literal ``asset_type`` discriminator, so
 # the class IS the asset type and there is no enum to pass. Six of the twenty-one the union
@@ -126,7 +82,7 @@ def _make_format_asset(
     )
 
 
-class BroadstreetAdapter(AdServerAdapter):
+class BroadstreetAdapter(AdServerAdapter[BroadstreetProductConfig]):
     """Adapter for interacting with the Broadstreet Ads API.
 
     Broadstreet is a simple ad server focused on local and B2B publishers.
@@ -146,9 +102,9 @@ class BroadstreetAdapter(AdServerAdapter):
         supports_inventory_profiles=True,
         inventory_entity_label="Zones",
         supports_custom_targeting=False,
-        supports_geo_targeting=True,
+        supports_geo_targeting=False,
         supports_dynamic_products=False,
-        supported_pricing_models=["cpm", "flat_rate"],
+        supported_pricing_models=sorted(operations.pricing_models()),
         supports_webhooks=False,
         supports_realtime_reporting=True,
     )
@@ -170,126 +126,51 @@ class BroadstreetAdapter(AdServerAdapter):
         """
         super().__init__(config, principal, creative_engine, tenant_id)
 
-        # Get Broadstreet-specific principal ID
-        self.advertiser_id = self.principal.get_adapter_id("broadstreet")
-        if not self.advertiser_id:
-            # Fall back to default advertiser from config
-            self.advertiser_id = self.config.get("default_advertiser_id")
-            self.advertiser_id = self._require_config(self.advertiser_id, field="advertiser_id")
-
-        # Get Broadstreet configuration
-        self.network_id = self.config.get("network_id")
-        self.api_key = self.config.get("api_key")
-
-        # Initialize client
-        self.network_id = self._require_config(self.network_id, field="network_id")
-        self.api_key = self._require_config(self.api_key, field="api_key")
-        self.client = BroadstreetClient(access_token=self.api_key, network_id=self.network_id)
-
-        # Initialize managers
-        self.campaign_manager = BroadstreetCampaignManager(
-            client=self.client, advertiser_id=self.advertiser_id or "", log_func=self.log
-        )
-        self.placement_manager = BroadstreetPlacementManager(
-            client=self.client, advertiser_id=self.advertiser_id or "", log_func=self.log
-        )
-        self.advertisement_manager = BroadstreetAdvertisementManager(
-            client=self.client, advertiser_id=self.advertiser_id or "", log_func=self.log
-        )
-        self.workflow_manager = BroadstreetWorkflowManager(
-            tenant_id=self.tenant_id, principal=self.principal, audit_logger=self.audit_logger, log_func=self.log
-        )
-        self.inventory_manager = BroadstreetInventoryManager(
-            client=self.client, network_id=self.network_id or "", log_func=self.log
+        # Catalog discovery requires only the selected network's credentials. Buy
+        # operations take the advertiser from their carrier or stored placement.
+        self.client = BroadstreetClient(
+            access_token=self._require_config(config.get("api_key"), field="api_key"),
+            network_id=self._require_config(config.get("network_id"), field="network_id"),
         )
 
-    def _extract_campaign_id(self, media_buy_id: str) -> str:
-        """Extract Broadstreet campaign ID from media_buy_id.
+    def sync_catalog(self) -> Iterator[CatalogEntry]:
+        return operations.catalog(self.client)
 
-        Args:
-            media_buy_id: Media buy ID (format: "bs_<campaign_id>" or "mb_<id>")
+    def plan(self, buy: BuyToPlace[BroadstreetProductConfig]) -> Plan | PlanRefusal:
+        self._require_connection(buy.connection_id)
+        return operations.plan_buy(buy)
 
-        Returns:
-            The extracted campaign ID
+    def execute(self, plan: Plan) -> Placement:
+        if isinstance(plan, operations.CampaignPlan):
+            self._require_connection(plan.buy.connection_id)
+        return operations.execute_buy(self.client, plan)
 
-        Raises:
-            AdCPValidationError: If media_buy_id is empty.
-        """
-        if not media_buy_id:
-            raise AdCPValidationError()
+    def plan_update(self, placed: Placement, changes: Sequence[PackageChange]) -> UpdatePlan | PlanRefusal:
+        self._require_connection(placed.connection_id)
+        return operations.plan_update(placed, changes)
 
-        if media_buy_id.startswith("bs_"):
-            return media_buy_id[3:]  # Remove "bs_" prefix
-        elif media_buy_id.startswith("mb_"):
-            # Legacy format or dry-run generated ID
-            return media_buy_id[3:]
-        else:
-            # Assume it's already a raw campaign ID
-            logger.warning(f"Unexpected media_buy_id format: {media_buy_id}, using as-is")
-            return media_buy_id
+    def execute_update(self, plan: UpdatePlan) -> Placement:
+        if isinstance(plan, operations.CampaignUpdate):
+            self._require_connection(plan.placed.connection_id)
+        return operations.execute_update(self.client, plan)
 
-    def _persist_advertisement_ids(self, media_buy_id: str, advertisement_ids: list[str]) -> None:
-        """Persist Broadstreet advertisement IDs to package_config in the database.
+    def plan_creatives(
+        self, placed: Placement, assignments: Sequence[AssignmentToTraffic]
+    ) -> CreativePlan | PlanRefusal:
+        self._require_connection(placed.connection_id)
+        return operations.plan_creatives(assignments)
 
-        Stores the IDs so that update_media_buy can toggle their active state
-        for pause/resume operations across requests.
+    def execute_creatives(self, plan: CreativePlan) -> Sequence[TraffickedCreative]:
+        return operations.execute_creatives(plan)
 
-        Args:
-            media_buy_id: Media buy ID
-            advertisement_ids: List of Broadstreet advertisement IDs
-        """
-        from sqlalchemy.orm import attributes
+    def report(self, placed: Placement, period: ReportingPeriod) -> DeliveryReport:
+        self._require_connection(placed.connection_id)
+        return operations.report(self.client, placed, period)
 
-        from src.core.database.database_session import get_db_session
-        from src.core.database.repositories.media_buy import MediaBuyRepository
-
-        try:
-            assert self.tenant_id is not None, "tenant_id required for DB operations"
-            with get_db_session() as session:
-                repo = MediaBuyRepository(session, self.tenant_id)
-                packages = repo.get_packages(media_buy_id)
-
-                for pkg in packages:
-                    existing_ids = pkg.package_config.get("broadstreet_advertisement_ids", [])
-                    # Merge without duplicates
-                    merged = list(set(existing_ids + advertisement_ids))
-                    pkg.package_config["broadstreet_advertisement_ids"] = merged
-                    attributes.flag_modified(pkg, "package_config")
-
-                session.commit()
-                self.log(f"Persisted {len(advertisement_ids)} Broadstreet ad IDs to {len(packages)} packages")
-        except Exception as e:
-            logger.error(f"Failed to persist advertisement IDs: {e}", exc_info=True)
-
-    def _toggle_advertisements(self, advertisement_ids: list[str], active: bool) -> list[str]:
-        """Toggle active state on Broadstreet advertisements.
-
-        Args:
-            advertisement_ids: Broadstreet advertisement IDs to toggle
-            active: True to activate, False to deactivate
-
-        Returns:
-            List of advertisement IDs that failed to update
-        """
-        if not self.client or not self.advertiser_id:
-            return []
-
-        failed: list[str] = []
-        active_value = 1 if active else 0
-        action_verb = "Activating" if active else "Deactivating"
-        advertiser_id = self.advertiser_id
-
-        for ad_id in advertisement_ids:
-            try:
-                self.client.update_advertisement(
-                    advertiser_id=advertiser_id, advertisement_id=ad_id, params={"active": active_value}
-                )
-                self.log(f"{action_verb} advertisement {ad_id}")
-            except Exception as e:
-                logger.error(f"Failed to update advertisement {ad_id}: {e}", exc_info=True)
-                failed.append(ad_id)
-
-        return failed
+    def snapshot(self, placed: Sequence[Placement]) -> SnapshotReport:
+        for placement in placed:
+            self._require_connection(placement.connection_id)
+        return operations.snapshot(self.client, placed)
 
     @staticmethod
     def get_supported_pricing_models() -> set[str]:
@@ -297,424 +178,12 @@ class BroadstreetAdapter(AdServerAdapter):
 
         Broadstreet supports CPM and flat rate pricing.
         """
-        return {"cpm", "flat_rate"}
+        return operations.pricing_models()
 
     @staticmethod
     def get_targeting_capabilities() -> TargetingCapabilities:
-        """Return targeting capabilities.
-
-        Broadstreet has limited targeting - primarily zone-based.
-        Geographic targeting may be available depending on configuration.
-        """
-        return TargetingCapabilities(
-            geo_countries=True,
-            geo_regions=False,
-            nielsen_dma=False,
-            eurostat_nuts2=False,
-            us_zip=False,
-            us_zip_plus_four=False,
-            ca_fsa=False,
-            ca_full=False,
-            gb_outward=False,
-            gb_full=False,
-            de_plz=False,
-            fr_code_postal=False,
-            au_postcode=False,
-        )
-
-    def validate_product_config(self, config: dict[str, Any]) -> tuple[bool, str | None]:
-        """Validate product implementation config.
-
-        Args:
-            config: Product implementation_config
-
-        Returns:
-            Tuple of (is_valid, error_message)
-        """
-        try:
-            parsed = parse_implementation_config(config)
-
-            # Check that at least one zone is configured
-            if not parsed.get_zone_ids():
-                return False, "No zones configured. Set targeted_zone_ids or zone_targeting."
-
-            return True, None
-        except Exception as e:
-            return False, f"Invalid configuration: {e}"
-
-    def create_media_buy(
-        self,
-        request: AdapterCreateRequest,
-        packages: list[MediaPackage],
-        start_time: datetime,
-        end_time: datetime,
-        package_pricing_info: dict[str, dict] | None = None,
-        *,
-        creatives_by_package: CreativesByPackage | None = None,
-    ) -> AdapterCreateResult:
-        """Create a new media buy (campaign) in Broadstreet.
-
-        Args:
-            request: Full create media buy request
-            packages: Simplified package models
-            start_time: Campaign start time
-            end_time: Campaign end time
-            package_pricing_info: Optional validated pricing per package
-
-        Returns:
-            AdapterCreateResult with media buy details
-        """
-        # Log operation
-        self.audit_logger.log_operation(
-            operation="create_media_buy",
-            principal_name=self.principal.name,
-            principal_id=self.principal.principal_id,
-            adapter_id=self.advertiser_id or "unknown",
-            success=True,
-            details={
-                "po_number": request.po_number,
-                "flight_dates": f"{start_time.date()} to {end_time.date()}",
-            },
-        )
-
-        self.log(
-            f"Broadstreet.create_media_buy for principal '{self.principal.name}' "
-            f"(Broadstreet advertiser ID: {self.advertiser_id})",
-        )
-
-        # Build products map from packages
-        products_map: dict[str, dict[str, Any]] = {}
-        for package in packages:
-            if package.product_id:
-                products_map[package.product_id] = {
-                    "product_id": package.product_id,
-                    "name": package.name,
-                    "implementation_config": getattr(package, "implementation_config", None) or {},
-                }
-
-        # Validate zones are configured
-        all_zone_ids: set[str] = set()
-        for product_id, product_info in products_map.items():
-            impl_config = parse_implementation_config(product_info.get("implementation_config"))
-            zone_ids = impl_config.get_zone_ids()
-            if not zone_ids:
-                raise AdCPValidationError(
-                    details=ValidationDetails(product_id=product_id),
-                )
-            all_zone_ids.update(zone_ids)
-
-        self.log(f"Targeting zones: {sorted(all_zone_ids)}")
-
-        # Determine automation mode from first product's config
-        first_impl_config = parse_implementation_config(
-            next(iter(products_map.values()), {}).get("implementation_config")
-        )
-        automation_mode = first_impl_config.automation_mode.lower()
-        self.log(f"Automation mode: {automation_mode}")
-
-        # Generate media buy ID
-        media_buy_id = f"bs_{request.po_number or int(datetime.now(UTC).timestamp())}"
-
-        # Handle manual mode - create workflow step instead of campaign
-        if automation_mode == "manual":
-            self.log("Manual mode - creating workflow step for human intervention")
-
-            self.workflow_manager.create_manual_campaign_workflow_step(
-                request=request, packages=packages, start_time=start_time, end_time=end_time, media_buy_id=media_buy_id
-            )
-
-            return self._build_create_success(media_buy_id, packages, paused=True)
-
-        # Build campaign name
-        first_product_name = next(iter(products_map.values()), {}).get("name", "Campaign")
-        campaign_name = self.campaign_manager.build_campaign_name(
-            template="AdCP-{po_number}-{product_name}",
-            po_number=request.po_number,
-            product_name=first_product_name,
-            advertiser_name=self.principal.name,
-        )
-
-        # Create campaign
-        campaign_data = self.campaign_manager.create_campaign(
-            name=campaign_name, start_date=start_time, end_date=end_time
-        )
-
-        # Update media_buy_id with actual campaign ID
-        media_buy_id = f"bs_{campaign_data.get('id', media_buy_id)}"
-
-        # Register packages with placement manager for tracking
-        # Full placement creation happens when creatives are added
-        for pkg in packages:
-            self.placement_manager.register_package(
-                media_buy_id=media_buy_id,
-                package_id=pkg.package_id,
-                product_id=pkg.product_id,
-                impl_config=products_map.get(pkg.product_id or "", {}).get("implementation_config"),
-            )
-
-        # Handle confirmation_required mode - create campaign but require activation approval
-        if automation_mode == "confirmation_required":
-            self.log("Confirmation required mode - creating activation workflow step")
-            self.workflow_manager.create_activation_workflow_step(media_buy_id=media_buy_id, packages=packages)
-
-        # Persist campaign ID so update_media_buy can reconstruct state from DB
-        # Core layer (media_buy_create.py) stores this as package_config["platform_line_item_id"]
-        campaign_id = self._extract_campaign_id(media_buy_id)
-        return self._build_create_success(
-            media_buy_id,
-            packages,
-            platform_line_item_ids={pkg.package_id: campaign_id for pkg in packages},
-        )
-
-    def add_creative_assets(
-        self, media_buy_id: str, assets: list[AdapterCreativeAsset], today: datetime
-    ) -> list[AssetStatus]:
-        """Add creative assets to a media buy.
-
-        Creates advertisements in Broadstreet and links them to zones.
-
-        Args:
-            media_buy_id: Media buy (campaign) ID
-            assets: List of creative asset data
-            today: Current date for validation
-
-        Returns:
-            List of asset statuses
-        """
-        self.log(f"Broadstreet.add_creative_assets for media buy '{media_buy_id}'")
-
-        results: list[AssetStatus] = []
-
-        # Use advertisement manager to create ads.
-        # FIXME(#2416): the manager reads keys the core never sets (format, html, media_url), so
-        # it reads each asset as a plain dict until it reads the carrier.
-        unread_assets: list[dict[str, Any]] = [dict(asset) for asset in assets]
-        ad_infos = self.advertisement_manager.create_advertisements(media_buy_id, unread_assets)
-
-        for info in ad_infos:
-            if info.status == "failed":
-                results.append(AssetStatus(creative_id=info.creative_id, status="failed"))
-            else:
-                results.append(AssetStatus(creative_id=info.creative_id, status="approved"))
-
-        # Get Broadstreet advertisement IDs for placement creation
-        broadstreet_ad_ids = self.advertisement_manager.get_broadstreet_ids(media_buy_id)
-
-        # Create placements linking ads to zones for each registered package
-        campaign_id = self._extract_campaign_id(media_buy_id)
-        for pkg_info in self.placement_manager.get_all_packages(media_buy_id):
-            if broadstreet_ad_ids:
-                self.placement_manager.create_placements(
-                    campaign_id=campaign_id,
-                    media_buy_id=media_buy_id,
-                    package_id=pkg_info.package_id,
-                    advertisement_ids=broadstreet_ad_ids,
-                )
-
-        # Persist Broadstreet advertisement IDs to package_config for cross-request access
-        # (update_media_buy needs these IDs to toggle active state for pause/resume)
-        if broadstreet_ad_ids:
-            self._persist_advertisement_ids(media_buy_id, broadstreet_ad_ids)
-
-        return results
-
-    def associate_creatives(self, line_item_ids: list[str], platform_creative_ids: list[str]) -> list[dict[str, Any]]:
-        """Associate already-uploaded creatives with placements.
-
-        In Broadstreet, this creates placements linking ads to zones.
-
-        Args:
-            line_item_ids: Zone IDs (Broadstreet doesn't have line items)
-            platform_creative_ids: Advertisement IDs
-
-        Returns:
-            List of association results
-        """
-        self.log(
-            f"Broadstreet.associate_creatives: {len(platform_creative_ids)} creatives to {len(line_item_ids)} zones",
-        )
-
-        results = []
-
-        for zone_id in line_item_ids:
-            for creative_id in platform_creative_ids:
-                # Note: Broadstreet placements require a campaign context
-                # This method may need to be called with campaign ID
-                self.log("[yellow]Broadstreet: Association requires campaign context[/yellow]")
-                results.append(
-                    {
-                        "line_item_id": zone_id,
-                        "creative_id": creative_id,
-                        "status": "skipped",
-                        "message": "Broadstreet requires campaign context for placements",
-                    }
-                )
-
-        return results
-
-    def check_media_buy_status(self, media_buy_id: str, today: datetime) -> CheckMediaBuyStatusResponse:
-        """Check the status of a media buy.
-
-        Args:
-            media_buy_id: Media buy (campaign) ID
-            today: Current date
-
-        Returns:
-            Status response
-        """
-        self.log(f"Broadstreet.check_media_buy_status for '{media_buy_id}'")
-
-        # In production, would query campaign status from Broadstreet
-        # For now, return active
-        return CheckMediaBuyStatusResponse(media_buy_id=media_buy_id, status="active")
-
-    def get_media_buy_delivery(
-        self, media_buy_id: str, date_range: ReportingPeriod, today: datetime
-    ) -> AdapterGetMediaBuyDeliveryResponse:
-        """Get delivery data for a media buy.
-
-        Broadstreet reporting is synchronous - no polling required.
-
-        Args:
-            media_buy_id: Media buy (campaign) ID
-            date_range: Reporting date range
-            today: Current date
-
-        Returns:
-            Delivery data response
-        """
-        self.log(f"Broadstreet.get_media_buy_delivery for '{media_buy_id}'")
-        self.log(f"Date range: {date_range.start} to {date_range.end}")
-
-        # In production, would query advertisement records
-        # and aggregate across all ads in the campaign
-        return AdapterGetMediaBuyDeliveryResponse(
-            media_buy_id=media_buy_id,
-            reporting_period=date_range,
-            totals=DeliveryTotals(impressions=0, spend=0, clicks=0, ctr=0.0, completed_views=0, completion_rate=0.0),
-            by_package=[],
-            currency="USD",
-        )
-
-    def update_media_buy(
-        self,
-        media_buy_id: str,
-        action: str,
-        package_id: str | None,
-        budget: int | None,
-        today: datetime,
-        *,
-        packages: Sequence[StoredPackage],
-    ) -> AdapterUpdateResult:
-        """Update a media buy with a specific action.
-
-        For pause/resume, toggles the active flag on the Broadstreet advertisements the
-        stored packages carry, via the Broadstreet API. The advertisements come from
-        *packages*, which the update tool reads inside its unit of work: this opens no
-        session (#2647).
-
-        Broadstreet has no budget or impressions API, so those two actions change nothing
-        at the ad server and write nothing here: the update tool records the package's
-        budget column itself, and it never sends ``update_package_impressions``.
-
-        Args:
-            media_buy_id: Media buy (campaign) ID
-            action: Action to perform
-            package_id: Package ID (for package-level actions)
-            budget: New budget or impressions (for budget/impression updates)
-            today: Current date
-            packages: Every stored package of the buy
-
-        Returns:
-            Update response
-        """
-        self.log(f"Broadstreet.update_media_buy for '{media_buy_id}' with action '{action}'")
-
-        require_supported_update_action(action)
-
-        is_pause = action in ("pause_media_buy", "pause_package")
-        is_resume = action in ("resume_media_buy", "resume_package")
-
-        # Campaign-level pause/resume: toggle all advertisements across all packages
-        if action in ("pause_media_buy", "resume_media_buy"):
-            action_verb = "Pausing" if is_pause else "Resuming"
-
-            if not packages:
-                raise AdCPPackageNotFoundError(details=EntityRefDetails(media_buy_id=media_buy_id))
-
-            # Deduplicate (ads are shared across packages)
-            unique_ad_ids = list({ad_id for pkg in packages for ad_id in pkg.broadstreet_advertisement_ids})
-
-            if unique_ad_ids:
-                self.log(f"{action_verb} {len(unique_ad_ids)} advertisements")
-                self._toggle_or_refuse(media_buy_id, unique_ad_ids, active=is_resume)
-            else:
-                self.log(f"[yellow]No Broadstreet advertisement IDs found for {media_buy_id}[/yellow]")
-
-            affected = [AffectedPackage(package_id=pkg.package_id, paused=is_pause) for pkg in packages]
-            return AdapterUpdateResult(media_buy_id=media_buy_id, affected_packages=affected)
-
-        # Package-level pause/resume
-        if action in ("pause_package", "resume_package"):
-            if not package_id:
-                raise AdCPValidationError(details=ValidationDetails(rejected_value=action), field="package_id")
-
-            action_verb = "Pausing" if is_pause else "Resuming"
-            ad_ids = list(stored_package(packages, media_buy_id, package_id).broadstreet_advertisement_ids)
-
-            if ad_ids:
-                self.log(f"{action_verb} {len(ad_ids)} advertisements for package {package_id}")
-                self._toggle_or_refuse(media_buy_id, ad_ids, active=is_resume)
-            else:
-                self.log(f"[yellow]No Broadstreet advertisement IDs for package {package_id}[/yellow]")
-
-            return AdapterUpdateResult(
-                media_buy_id=media_buy_id,
-                affected_packages=[AffectedPackage(package_id=package_id, paused=is_pause)],
-            )
-
-        # Budget and impressions: Broadstreet has no API for either, so nothing changes at
-        # the ad server. The package must exist; the update tool records the budget.
-        if action in ("update_package_budget", "update_package_impressions"):
-            if not package_id:
-                raise AdCPValidationError(field="package_id")
-            if budget is None:
-                raise AdCPValidationError(field="budget")
-            changed = stored_package(packages, media_buy_id, package_id)
-            return AdapterUpdateResult(
-                media_buy_id=media_buy_id,
-                affected_packages=[AffectedPackage(package_id=package_id, paused=changed.paused)],
-            )
-
-        # Should not reach here - all actions are handled above
-        return AdapterUpdateResult(media_buy_id=media_buy_id, affected_packages=[])
-
-    def _toggle_or_refuse(self, media_buy_id: str, ad_ids: list[str], *, active: bool) -> None:
-        """Toggle *ad_ids*, and refuse with every advertisement Broadstreet did not change."""
-        failed = self._toggle_advertisements(ad_ids, active=active)
-        if failed:
-            raise AdCPBulkUpdateError(
-                details=AdapterFailureDetails(
-                    media_buy_id=media_buy_id,
-                    problems=[
-                        ErrorProblem(
-                            code=AppErrorCode.AD_SERVER_UPDATE_FAILED,
-                            subject_type="creative",
-                            subject_id=str(ad_id),
-                        )
-                        for ad_id in failed
-                    ],
-                ),
-            )
-
-    async def get_available_inventory(self) -> dict[str, Any]:
-        """Fetch available inventory (zones) from Broadstreet.
-
-        Returns:
-            Dictionary with zones and their properties
-        """
-        self.log("Fetching available inventory from Broadstreet")
-        return self.inventory_manager.build_inventory_response()
+        """Products select zones. The campaign planner accepts no buyer targeting overlay."""
+        return TargetingCapabilities()
 
     @classmethod
     def creative_formats(cls, tenant_id: str) -> list[Format]:

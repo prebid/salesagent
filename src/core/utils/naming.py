@@ -19,8 +19,12 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Sequence
 from datetime import datetime
-from typing import TYPE_CHECKING
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any, Literal, Protocol
+
+from adcp.types import BrandReference as LibraryBrandReference
 
 from src.core.helpers.brand_key import brand_key_parts
 from src.core.logging_config import log_safe
@@ -29,8 +33,21 @@ if TYPE_CHECKING:
     # The caller is always an adapter (or an adapter's workflow manager), so `request`
     # here is the adapter carrier, never the buyer's DTO. TYPE_CHECKING-only: this
     # module is under src/core and the carrier lives with the adapters.
-    from src.adapters.base import AdapterCreateRequest
     from src.services.ai.config import SellerAIConfig
+
+
+class NamingRequest(Protocol):
+    @property
+    def brand(self) -> LibraryBrandReference | dict[str, Any] | str | None: ...
+
+    @property
+    def total_budget(self) -> Decimal: ...
+
+
+class NamingPackage(Protocol):
+    @property
+    def product_id(self) -> str | None: ...
+
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +93,7 @@ def format_month_year(start_time: datetime) -> str:
     return start_time.strftime("%b %Y")
 
 
-def _extract_brand_name(request: AdapterCreateRequest) -> str | None:
+def _extract_brand_name(request: NamingRequest) -> str | None:
     """Read the brand's domain, through the canonical accessor.
 
     ``brand`` is the widened union (BrandReference | dict | str | None), and
@@ -87,15 +104,15 @@ def _extract_brand_name(request: AdapterCreateRequest) -> str | None:
     return brand_key_parts(request.brand)[0]
 
 
-def _get_fallback_name(request: AdapterCreateRequest) -> str:
+def _get_fallback_name(request: NamingRequest) -> str:
     """Get fallback name when AI is unavailable."""
     brand_name = _extract_brand_name(request)
     return brand_name or "Campaign"
 
 
 def generate_auto_name(
-    request: AdapterCreateRequest,
-    packages: list,
+    request: NamingRequest,
+    packages: Sequence[NamingPackage],
     start_time: datetime,
     end_time: datetime,
     tenant_ai_config: SellerAIConfig = None,
@@ -161,7 +178,7 @@ def generate_auto_name(
                 brand_name=brand_name if brand_name != "N/A" else None,
                 budget_info=budget_info,
                 date_range=format_date_range(start_time, end_time),
-                products=[pkg.product_id for pkg in packages],
+                products=[pkg.product_id for pkg in packages if pkg.product_id is not None],
                 objectives=objectives,
                 max_length=max_length,
             )
@@ -231,8 +248,8 @@ def apply_naming_template(
 
 
 def _build_order_name_context(
-    request: AdapterCreateRequest,
-    packages: list,
+    request: NamingRequest,
+    packages: Sequence[NamingPackage],
     start_time: datetime,
     end_time: datetime,
     *,
@@ -270,6 +287,19 @@ def _build_order_name_context(
         else None
     )
 
+    return order_name_context(request, packages, start_time, end_time, auto_name=auto_name, media_buy_id=media_buy_id)
+
+
+def order_name_context(
+    request: NamingRequest,
+    packages: Sequence[NamingPackage],
+    start_time: datetime | Literal["asap"],
+    end_time: datetime,
+    *,
+    auto_name: str | None,
+    media_buy_id: str | None = None,
+) -> dict:
+    """Detached template facts, shared by pure plans and execution-time naming."""
     # Extract brand name from brand (BrandReference)
     brand_name = _extract_brand_name(request)
 
@@ -282,19 +312,21 @@ def _build_order_name_context(
         "brand_name": brand_name or "N/A",
         "promoted_offering": brand_name or "N/A",  # Backward compatibility alias
         "auto_name": auto_name,
-        "date_range": format_date_range(start_time, end_time),
-        "month_year": format_month_year(start_time),
+        "date_range": f"asap - {end_time:%b %d, %Y}"
+        if start_time == "asap"
+        else format_date_range(start_time, end_time),
+        "month_year": None if start_time == "asap" else format_month_year(start_time),
         "media_buy_id": media_buy_id or "",
         "package_count": len(packages),
-        "start_date": start_time.strftime("%Y-%m-%d"),
+        "start_date": "asap" if start_time == "asap" else start_time.strftime("%Y-%m-%d"),
         "end_date": end_time.strftime("%Y-%m-%d"),
     }
 
 
 def render_order_name(
     template: str | None,
-    request: AdapterCreateRequest,
-    packages: list,
+    request: NamingRequest,
+    packages: Sequence[NamingPackage],
     start_time: datetime,
     end_time: datetime,
     *,

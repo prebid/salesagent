@@ -4,10 +4,7 @@ Grades, as a Gherkin scenario across a2a/mcp/rest/e2e_rest, the obligation that 
 error code a seller DECLARES is the code the buyer RECEIVES — no table, no translator,
 no collapse between the raise site and the envelope.
 
-Given: reuses the shared create_media_buy defaults, then names a brand domain carrying
-    the mock adapter's ``[REJECT:...]`` keyword so the rejection is DETERMINISTIC. The
-    adapter's other rejection path (``_simulate_approval``) is driven by
-    ``random.random()`` and would make this scenario flaky.
+Given: the registered Mock adapter is configured to reject this booking with the seller's reason.
 When: the existing "the Buyer Agent sends the create_media_buy request" step —
     dispatch_request is the ONE sanctioned writer of ctx["result"].
 Then: assert_wire_error on the real envelope. Recovery is pinned by the shared
@@ -25,7 +22,6 @@ from __future__ import annotations
 
 from pytest_bdd import given, parsers, then
 
-from src.core.errors.details import RejectionReasonDetails
 from tests.bdd.steps._outcome_helpers import wire_error_envelope_or_none
 
 # Surfaced to the buyer in the rejection details by the mock adapter.
@@ -34,50 +30,15 @@ _REJECTION_REASON = "Budget too low for this campaign"
 
 @given("the buyer requests a media buy the seller will reject")
 def given_seller_will_reject(ctx: dict) -> None:
-    """Make the seller reject this create, on EVERY transport.
-
-    Two mechanisms, because the transports genuinely differ and one alone grades half
-    the matrix:
-
-    IN-PROCESS (mcp/a2a/rest): MediaBuyCreateEnv patches ``get_adapter`` with a MagicMock,
-    so the real adapter never runs — the rejection has to be the mock's side_effect. Same
-    shape as the "ad server adapter returns an error" Given.
-
-    E2E_REST: the live server has no patches and runs the REAL mock adapter inside Docker,
-    reachable only through ``AdapterConfig.config_json["test_behavior"]`` — the sanctioned
-    cross-transport channel (``set_adapter_test_behavior``), which exists precisely "so the
-    same BDD Given steps also drive the real adapter over E2E". A bespoke poke at the
-    principal's platform_mappings would bypass that layer AND be inert: the adapter's
-    ``approval_simulation`` is only consulted on the sync-with-delay and async paths, never
-    from ``_create_media_buy_immediate``, which is what an immediate create dispatches.
-
-    Keyed on ``env._tenant_id``, NOT ``ctx["tenant"]``. Those can differ: a Given earlier in
-    a scenario may replace ctx["tenant"] with a tenant of its own, and then this row lands on
-    a tenant the request never dispatches as — the live server reads the real row for the
-    tenant it DOES use, finds nothing, and completes the buy. The env is the authority for
-    which tenant this scenario runs as.
-
-    Auto-approval is deliberately NOT seeded here: MediaBuyCreateEnv already seeds its own
-    tenant ``human_review_required=False``, precisely because "the live e2e_rest server has no
-    patches and reads the REAL tenant row". A second seeding call would be redundant, and if
-    aimed at the wrong tenant it would appear to work while doing nothing.
-    """
-    from src.core.exceptions import AdCPMediaBuyRejectedError
+    """Run the registered Mock adapter with a persisted seller rejection on every transport."""
     from tests.bdd.steps.generic.given_media_buy import _ensure_request_defaults
     from tests.factories.core import set_adapter_test_behavior
 
     env = ctx["env"]
-
-    # In-process branch.
-    mock_adapter = env.mock["adapter"].return_value
-    mock_adapter.create_media_buy.side_effect = AdCPMediaBuyRejectedError(
-        details=RejectionReasonDetails(rejection_reason=_REJECTION_REASON)
-    )
-
-    # Live-server branch: the sanctioned injection channel, keyed on the env's own tenant.
+    env.sell_through_tenant_adapter()
     set_adapter_test_behavior(
         env,
-        env._tenant_id,
+        env.tenant_id,
         reject_on_create=True,
         rejection_reason=_REJECTION_REASON,
         manual_approval_required=False,

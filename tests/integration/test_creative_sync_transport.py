@@ -339,7 +339,9 @@ class TestSyncFormatValidationTransport:
         assert len(result.payload.creatives) == 1
         creative_result = result.payload.creatives[0]
         assert creative_result.action == "failed"
-        assert "REFERENCE_NOT_FOUND" in _error_codes(creative_result.errors)
+        assert creative_result.creative_id == "c_bad_fmt"
+        assert _error_codes(creative_result.errors) == ["REFERENCE_NOT_FOUND"]
+        assert creative_result.errors[0].details["format_id"] == unknown["id"]
 
 
 @pytest.mark.requires_db
@@ -810,6 +812,7 @@ class TestFormatValidationUnreachable:
                 "one were indistinguishable. Both fallbacks are gone; graduating this means "
                 "making A2A emit the envelope, never restoring a fallback."
             )
+        from src.core.errors.details import AdapterFailureDetails
         from src.core.exceptions import AdCPServiceUnavailableError
 
         with CreativeSyncEnv() as env:
@@ -818,7 +821,9 @@ class TestFormatValidationUnreachable:
             # The fault goes on production's own get_format: it raises the typed error
             # the registry raises for a connect failure or timeout, rather than a
             # stand-in answering in its place.
-            env.fail_format_fetch(AdCPServiceUnavailableError())
+            env.fail_format_fetch(
+                AdCPServiceUnavailableError(details=AdapterFailureDetails(status="Connection failed"))
+            )
 
             result = env.call_via(
                 transport,
@@ -834,7 +839,9 @@ class TestFormatValidationUnreachable:
             # IMPL-synthesized envelope, which is the tautology the xfail above
             # describes; tests/unit/test_architecture_one_wire_error_assertion.py
             # requires this spelling for a TransportResult.
-            result.assert_wire_error("SERVICE_UNAVAILABLE", recovery="transient")
+            result.assert_wire_error(
+                "SERVICE_UNAVAILABLE", recovery="transient", details={"status": "Connection failed"}
+            )
 
 
 @pytest.mark.requires_db
@@ -1203,17 +1210,13 @@ class TestStaticPreviewFailed:
                 ],
             )
 
-        if result.is_error:
-            # MCP: TypeAdapter rejects missing assets field — correct schema rejection
-            from tests.harness.assertions import assert_rejected
-
-            assert_rejected(result, field="assets", keyword="required")
-        else:
-            # impl/a2a/rest: _impl handles it, returns action=failed
-            assert_envelope(result, transport)
-            creative_result = result.payload.creatives[0]
-            assert creative_result.action == "failed"
-            assert "CREATIVE_REJECTED" in _error_codes(creative_result.errors)
+        assert result.is_success
+        assert_envelope(result, transport)
+        assert len(result.payload.creatives) == 1
+        creative_result = result.payload.creatives[0]
+        assert creative_result.creative_id == "c_no_preview"
+        assert creative_result.action == "failed"
+        assert "CREATIVE_REJECTED" in _error_codes(creative_result.errors)
 
 
 @pytest.mark.requires_db

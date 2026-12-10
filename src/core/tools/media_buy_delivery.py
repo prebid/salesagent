@@ -9,6 +9,7 @@ Handles delivery metrics reporting including:
 """
 
 import logging
+from collections.abc import Iterable, Mapping
 from datetime import UTC, date, datetime, timedelta
 from math import floor
 from typing import Any, cast
@@ -79,12 +80,16 @@ PLATFORM_DEFAULT_ATTRIBUTION_MODEL = AttributionModel.last_touch
 # The media-buy-specific ReportingPeriod has identical fields (start, end) but different identity.
 # Adapters are typed to accept schemas.ReportingPeriod, so we use that here.
 
+from src.core.adapter_types import AdServerConnection, DeliveryReport, Placement
 from src.core.database.models import MediaBuy
 from src.core.database.repositories import MediaBuyRepository, MediaBuyUoW
 from src.core.database.repositories.delivery import POLL_SEQUENCE_TASK_TYPE, DeliveryRepository
 from src.core.helpers.adapter_helpers import get_adapter
+from src.core.helpers.placement_helpers import placed_connections
+from src.core.placement_reporting import delivery_totals, package_delivery
 from src.core.resolved_identity import ResolvedIdentity, identity_of
 from src.core.schemas import (
+    AdapterGetMediaBuyDeliveryResponse,
     AggregatedTotals,
     DeliveryTotals,
     DeviceTypeBreakdown,
@@ -115,6 +120,19 @@ def _is_circuit_breaker_open(tenant_id: str) -> bool:
     from src.services.webhook_delivery_service import webhook_delivery_service
 
     return webhook_delivery_service.has_open_circuit_breaker(tenant_id)
+
+
+def read_delivery_reports(
+    identity: ResolvedIdentity,
+    connections: Iterable[tuple[AdServerConnection, list[Placement]]],
+    period: MediaBuyReportingPeriod,
+    simulation_reports: Mapping[str, AdapterGetMediaBuyDeliveryResponse],
+) -> list[tuple[Placement, DeliveryReport]]:
+    reports: list[tuple[Placement, DeliveryReport]] = []
+    for connection, placements in connections:
+        adapter = get_adapter(identity, connection, simulation_reports=simulation_reports)
+        reports.extend((placed, adapter.report(placed, period)) for placed in placements)
+    return reports
 
 
 def _get_media_buy_delivery_impl(
@@ -183,7 +201,6 @@ def get_media_buy_delivery(
     """
     principal_id = identity.principal.principal_id
     tenant = identity.tenant
-    adapter = get_adapter(identity)
 
     # Determine reporting period
     if req.start_date and req.end_date:
@@ -254,14 +271,16 @@ def get_media_buy_delivery(
         # - the circuit breaker is tenant-scoped, so one check covers every buy;
         # - packages are fetched in one batch query instead of one per buy.
         reporting_circuit_open = _is_circuit_breaker_open(tenant.tenant_id)
-        packages_by_buy = repo.get_packages_for_ids([buy_id for buy_id, _ in target_media_buys])
+        buy_ids = [buy_id for buy_id, _ in target_media_buys]
+        packages_by_buy = repo.get_packages_for_ids(buy_ids)
+        simulation_reports = repo.simulation_reports(buy_ids)
 
         # Collect delivery data for each media buy
         deliveries = []
         total_spend = 0.0
         total_impressions = 0
         media_buy_count = 0
-        total_clicks = 0
+        total_clicks = 0.0
         # Spec-optional ("if applicable") — stay None (omitted) unless at least
         # one buy reports the metric; never zeroed.
         total_conversions: float | None = None
@@ -300,58 +319,29 @@ def get_media_buy_delivery(
                 if status == "active" and reporting_circuit_open:
                     status = "reporting_delayed"
 
-                # Get delivery metrics from adapter
-                adapter_package_metrics = {}  # Map package_id -> {impressions, spend, clicks}
-                adapter_ext: dict[str, Any] = {}  # Ext data from adapter response
-                total_spend_from_adapter = 0.0
-                total_impressions_from_adapter = 0
-                adapter_conversions: float | None = None
-                adapter_conversion_value: float | None = None
-                adapter_viewability: float | None = None
                 expected_availability: datetime | None = None
-
-                # Call adapter to get per-package delivery metrics
-                # Note: Mock adapter returns simulated data, GAM adapter returns real data from Reporting API
                 try:
-                    adapter_response = adapter.get_media_buy_delivery(
-                        media_buy_id=media_buy_id,
-                        date_range=reporting_period,
-                        today=end_dt,
+                    reports = read_delivery_reports(
+                        identity, placed_connections(uow, [media_buy_id]), reporting_period, simulation_reports
                     )
-
-                    # Map adapter's by_package to package_id -> metrics
-                    for adapter_pkg in adapter_response.by_package:
-                        adapter_package_metrics[adapter_pkg.package_id] = {
-                            "impressions": float(adapter_pkg.impressions),
-                            "spend": float(adapter_pkg.spend),
-                            "clicks": None,  # AdapterPackageDelivery doesn't have clicks yet
-                            "by_placement": adapter_pkg.by_placement,
-                            "by_geo": adapter_pkg.by_geo,
-                            "by_device_type": adapter_pkg.by_device_type,
-                        }
-                        total_spend_from_adapter += float(adapter_pkg.spend)
-                        total_impressions_from_adapter += int(adapter_pkg.impressions)
-
-                    # media-buy-delivery-webhook-result.json makes both required on
-                    # `totals`, but the SDK types them optional, so a None here is a
-                    # non-conformant adapter response rather than a value to coerce.
-                    # `or 0` would silently report zero delivery for one.
-                    totals = adapter_response.totals
+                    if len({report.currency for _, report in reports}) > 1:
+                        raise AdCPInternalError(details=EntityRefDetails(media_buy_id=media_buy_id))
+                    package_rows = package_delivery(reports)
+                    totals = delivery_totals([report.totals for _, report in reports])
                     if totals.spend is None or totals.impressions is None:
                         raise AdCPInternalError(details=EntityRefDetails(media_buy_id=media_buy_id))
                     spend = float(totals.spend)
                     impressions = int(totals.impressions)
-                    raw_conversions = getattr(adapter_response.totals, "conversions", None)
-                    adapter_conversions = float(raw_conversions) if raw_conversions is not None else None
-                    raw_conversion_value = getattr(adapter_response.totals, "conversion_value", None)
-                    adapter_conversion_value = float(raw_conversion_value) if raw_conversion_value is not None else None
-                    adapter_viewability = getattr(adapter_response.totals, "viewability", None)
-
-                    # The ad server has not finished reporting the period. Any buy, not only an
-                    # active one: a buy that completed yesterday still has figures to come.
-                    if webhook_context and adapter_response.expected_availability is not None:
-                        status = "reporting_delayed"
-                        expected_availability = adapter_response.expected_availability
+                    adapter_conversions = totals.conversions
+                    adapter_conversion_value = totals.conversion_value
+                    adapter_viewability = totals.viewability
+                    if webhook_context:
+                        expected_availability = max(
+                            (r.expected_availability for _, r in reports if r.expected_availability is not None),
+                            default=None,
+                        )
+                        if expected_availability is not None:
+                            status = "reporting_delayed"
 
                 except Exception as e:
                     logger.error("Error getting delivery for %s: %s", media_buy_id, e)
@@ -388,30 +378,19 @@ def get_media_buy_delivery(
                     package_id = media_pkg.package_id
                     pricing = _package_pricing(package_id, media_pkg.package_config.get("pricing_info"))
 
-                    raw_placements: list[dict[str, Any]] | None = None
-                    raw_geo: list[dict[str, Any]] | None = None
-                    raw_device_type: list[dict[str, Any]] | None = None
-                    pkg_metrics = adapter_package_metrics.get(package_id)
-                    if pkg_metrics is not None:
-                        package_spend = pkg_metrics["spend"]
-                        package_impressions = pkg_metrics["impressions"]
-                        _raw = pkg_metrics.get("by_placement")
-                        raw_placements = _raw if isinstance(_raw, list) else None
-                        _raw_geo = pkg_metrics.get("by_geo")
-                        raw_geo = _raw_geo if isinstance(_raw_geo, list) else None
-                        _raw_dt = pkg_metrics.get("by_device_type")
-                        raw_device_type = _raw_dt if isinstance(_raw_dt, list) else None
-                    else:
-                        # Fallback: divide equally if adapter didn't return this package
-                        package_spend = spend / len(media_packages)
-                        package_impressions = impressions / len(media_packages)
-
-                    package_clicks = (
-                        # FIXME(#2394): the base is the buy's spend, not the package's.
-                        floor(spend / pricing["rate"])
-                        if pricing["pricing_model"] == PricingModel.cpc.value and pricing["rate"]
-                        else None
-                    )
+                    row = package_rows.get(package_id)
+                    package_spend = float(row.metrics.spend or 0) if row else 0.0
+                    package_impressions = float(row.metrics.impressions or 0) if row else 0.0
+                    raw_placements = list(row.by_placement) if row and row.by_placement else None
+                    raw_geo = list(row.by_geo) if row and row.by_geo else None
+                    raw_device_type = list(row.by_device_type) if row and row.by_device_type else None
+                    package_clicks = row.metrics.clicks if row else None
+                    if (
+                        package_clicks is None
+                        and pricing["pricing_model"] == PricingModel.cpc.value
+                        and pricing["rate"]
+                    ):
+                        package_clicks = floor(package_spend / pricing["rate"])
 
                     # Build placement breakdown if reporting_dimensions includes "placement"
                     placement_dim = req.reporting_dimensions.placement if req.reporting_dimensions else None
@@ -446,7 +425,7 @@ def get_media_buy_delivery(
 
                 # Calculate clicks and CTR (click-through rate) where applicable
 
-                clicks = 0
+                clicks = totals.clicks
 
                 ctr = (clicks / impressions) if clicks is not None and impressions > 0 else None
 

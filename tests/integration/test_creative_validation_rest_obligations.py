@@ -21,7 +21,7 @@ from tests.harness import (
     Transport,
     assert_envelope,
 )
-from tests.helpers.creative_test_helpers import DEFAULT_FORMAT_REFERENCE, sync_creatives_request
+from tests.helpers.creative_test_helpers import DEFAULT_FORMAT_REFERENCE, creative_payload, sync_creatives_request
 
 #: The committed capture's own reference -- the only ``(agent_url, id)`` pair that
 #: resolves through production's two routes (``find_format``'s pair match and
@@ -101,39 +101,24 @@ class TestMissingFormatIdRejectedAtTheRequestBoundary:
 class TestCreativeIdsScopeFiltering:
     """creative_ids filter scopes which creatives are processed."""
 
-    def test_creative_ids_filter_scopes_to_matching(self, integration_db):
-        """Covers: UC-006-CREATIVE-IDS-SCOPE-01 — creative_ids limits processing scope.
-
-        When creative_ids is provided with specific IDs, only creatives whose
-        IDs appear in both the payload AND the filter are processed. Creatives
-        not in the filter are silently skipped.
-        Unlike the unit test which only constructs a SyncCreativesRequest schema,
-        this exercises the actual _sync_creatives_impl filtering logic with real DB.
-        """
+    @pytest.mark.parametrize("dry_run", [True, False], ids=["preview", "commit"])
+    def test_creative_ids_filter_scopes_to_matching(self, integration_db, dry_run):
+        """Only selected creatives appear on the wire and only a committed sync stores them."""
         with CreativeSyncEnv() as env:
             env.setup_default_data()
-
-            response = env.call_impl(
-                creatives=[
-                    {
-                        "creative_id": "c_included",
-                        "name": "Should Be Included",
-                        "format_id": dict(DEFAULT_FORMAT_REFERENCE),
-                        "assets": build_assets(image_spec("banner")),
-                    },
-                    {
-                        "creative_id": "c_excluded",
-                        "name": "Should Be Excluded",
-                        "format_id": dict(DEFAULT_FORMAT_REFERENCE),
-                        "assets": build_assets(image_spec("banner")),
-                    },
-                ],
-                creative_ids=["c_included"],  # Only process c_included
+            selected = ["included-first", "included-last"]
+            result = env.call_via(
+                Transport.REST,
+                creatives=[creative_payload(creative_id=key) for key in [selected[0], "excluded", selected[1]]],
+                creative_ids=selected,
+                dry_run=dry_run,
             )
 
-        # Only the creative matching the filter should be processed
-        assert len(response.creatives) == 1
-        assert response.creatives[0].creative_id == "c_included"
+            assert result.is_success
+            assert_envelope(result, Transport.REST)
+            assert {item.creative_id for item in result.payload.creatives} == set(selected)
+            assert all(item.action == "created" for item in result.payload.creatives)
+            assert set(env.committed_creative_fingerprints()) == (set() if dry_run else set(selected))
 
 
 # ---------------------------------------------------------------------------
@@ -145,22 +130,16 @@ class TestCreativeIdsScopeFiltering:
 class TestCreativeFormatsRESTRoute:
     """creative_formats REST endpoint returns real response."""
 
-    def test_creative_formats_rest_returns_response(self, integration_db):
-        """Covers: UC-006-MAIN-REST-01 — POST /api/v1/creative-formats returns 200.
-
-        Unlike the unit test which just checks route registration via
-        introspection, this dispatches an actual HTTP request through
-        FastAPI TestClient and verifies a real JSON response.
-        """
+    @pytest.mark.parametrize("anonymous", [False, True], ids=["authenticated", "anonymous"])
+    def test_creative_formats_rest_returns_response(self, integration_db, anonymous):
+        """The addressed seller serves the discovery response with or without a bearer token."""
         with CreativeFormatsEnv() as env:
             env.setup_default_data()
+            credential = env.credential(token=None) if anonymous else env.credential()
+            result = env.call_via(Transport.REST, credential=credential)
 
-            result = env.call_via(Transport.REST)
-
-        assert result.is_success, f"Expected success but got error: {result.error}"
+        assert result.is_success
         assert_envelope(result, Transport.REST)
-        # Response should have a formats list (empty is fine — no agents configured)
-        assert hasattr(result.payload, "formats")
         assert isinstance(result.payload.formats, list)
 
 

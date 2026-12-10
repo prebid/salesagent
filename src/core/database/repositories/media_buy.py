@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, delete, select
 from sqlalchemy.orm import Session, joinedload
 
 from src.core.database.models import (
@@ -26,9 +26,12 @@ from src.core.database.models import (
     MediaPackage,
     PersistedMediaBuyStatus,
 )
+from src.core.database.repositories.delivery_simulation import DeliverySimulationConfigRepository
 from src.core.database.repositories.effects import SessionEffectsMixin
-from src.core.errors.details import EntityRefDetails
+from src.core.errors.details import ConfigurationDetails, EntityRefDetails
+from src.core.exceptions import AdCPPersistedStateError
 from src.core.idempotency_canonical import canonical_request_hash
+from src.core.schemas import AdapterGetMediaBuyDeliveryResponse
 from src.core.stored_package import StoredPackage
 
 if TYPE_CHECKING:
@@ -61,35 +64,27 @@ class RequestedPackage:
     package_id: str
     request: PackageRequest
     pricing_info: dict[str, Any] | None
+    booked_version_id: int
     paused: bool = False
     formats_to_provide: list[LibraryPackageFormatSnapshot] | None = None
     format_ids_to_provide: list[LibraryFormatId] | None = None
     booked_format_contract: dict[str, list[Any]] | None = None
+    connection_id: str | None = None
 
 
-def stored_line_item_id(package: MediaPackage) -> str | None:
-    """The ad server line item a package row stores, None for a package not booked as one."""
-    return (package.package_config or {}).get("platform_line_item_id")
+def line_items_by_connection(package: MediaPackage) -> dict[str, tuple[str, ...]]:
+    """Detach a package's explicit connection membership and vendor IDs on the caller's session."""
+    return {placement.connection_id: tuple(placement.line_item_ids) for placement in package.placements}
 
 
 def stored_package_of(package: MediaPackage) -> StoredPackage:
-    """The adapter's view of the package *package*: the one reader of the row for ``StoredPackage``.
-
-    Pricing comes from ``pricing_info``, the terms ``_requested_package_row`` stores
-    (``pricing_helpers`` writes ``pricing_model`` and ``currency``). A package stored without
-    them is read as CPM in USD, the defaults the GAM budget sync has always applied.
-    """
+    """Read the seller's recorded terms without resolving a vendor placement."""
     config = package.package_config or {}
-    pricing = config.get("pricing_info") or {}
     return StoredPackage(
         package_id=package.package_id,
-        platform_line_item_id=stored_line_item_id(package),
-        pricing_model=str(pricing.get("pricing_model") or "cpm").lower(),
-        currency=pricing.get("currency") or "USD",
         paused=bool(config.get("paused", False)),
         product_id=config.get("product_id"),
         budget=float(package.budget) if package.budget is not None else None,
-        broadstreet_advertisement_ids=tuple(config.get("broadstreet_advertisement_ids") or ()),
     )
 
 
@@ -121,6 +116,9 @@ class MediaBuyRepository(SessionEffectsMixin):
     def __init__(self, session: Session, tenant_id: str) -> None:
         self._session = session
         self._tenant_id = tenant_id
+
+    def simulation_reports(self, media_buy_ids: Sequence[str]) -> dict[str, AdapterGetMediaBuyDeliveryResponse]:
+        return DeliverySimulationConfigRepository(self._session, self._tenant_id).reports_for(media_buy_ids)
 
     @property
     def tenant_id(self) -> str:
@@ -228,6 +226,7 @@ class MediaBuyRepository(SessionEffectsMixin):
         stmt = select(MediaBuy).where(
             MediaBuy.tenant_id == self._tenant_id,
             MediaBuy.principal_id == principal_id,
+            MediaBuy.initial_booking_failed.is_(False),
         )
         if media_buy_ids is not None:
             stmt = stmt.where(MediaBuy.media_buy_id.in_(media_buy_ids))
@@ -270,7 +269,7 @@ class MediaBuyRepository(SessionEffectsMixin):
         )
 
     def get_stored_packages(self, media_buy_id: str) -> list[StoredPackage]:
-        """Every package of the buy as an adapter reads it (``stored_package_of``)."""
+        """The seller terms of each package belonging to this buy."""
         return [stored_package_of(package) for package in self.get_packages(media_buy_id)]
 
     def buy_packages_of_creative(self, creative_id: str, principal_id: str) -> list[tuple[MediaBuy, MediaPackage]]:
@@ -546,17 +545,16 @@ class MediaBuyRepository(SessionEffectsMixin):
         self._stamp_confirmation_if_needed(media_buy, seller_committed=seller_committed)
         self._session.add(media_buy)
         for requested in packages:
-            self._session.add(self._requested_package_row(media_buy_id, requested, currency))
+            self._session.add(self._requested_package_row(media_buy_id, requested))
         self._session.flush()
         return media_buy
 
     @staticmethod
-    def _requested_package_row(media_buy_id: str, requested: RequestedPackage, currency: str) -> MediaPackage:
+    def _requested_package_row(media_buy_id: str, requested: RequestedPackage) -> MediaPackage:
         """The package row for one requested package: what the buyer booked, as the request carried it.
 
-        The budget is stored as ``{"total", "currency"}``, its currency the pricing option's when
-        the seller resolved one and the buy's otherwise; the ``budget`` and ``bid_price`` columns
-        carry the same values.
+        Budget and bid price live in their dedicated columns. Currency remains in
+        ``pricing_info``; no creation-time budget mirror is kept in ``package_config``.
 
         ``pricing_option_id`` and ``catalogs`` are here because update_media_buy's
         ``affected_packages`` report them off the row (``core/package.json``;
@@ -567,16 +565,13 @@ class MediaBuyRepository(SessionEffectsMixin):
 
         request = requested.request
         pricing_info = requested.pricing_info
-        budget: dict[str, Any] | None = None
-        if request.budget is not None:
-            budget = {"total": float(request.budget), "currency": (pricing_info or {}).get("currency", currency)}
+        budget = float(request.budget) if request.budget is not None else None
         bid_price = (pricing_info or {}).get("bid_price")
         package_config = {
             "package_id": requested.package_id,
             "paused": requested.paused,
             "product_id": request.product_id,
             "pricing_option_id": request.pricing_option_id,
-            "budget": budget,
             "targeting_overlay": request.targeting_overlay,
             "creative_ids": request.creative_ids,
             "format_ids": request.format_ids,
@@ -585,13 +580,15 @@ class MediaBuyRepository(SessionEffectsMixin):
             "format_ids_to_provide": requested.format_ids_to_provide,
             BOOKED_FORMAT_CONTRACT: requested.booked_format_contract,
             "pricing_info": pricing_info,
+            "connection_id": requested.connection_id,
             "impressions": request.impressions,
         }
         return MediaPackage(
             media_buy_id=media_buy_id,
             package_id=requested.package_id,
+            booked_version_id=requested.booked_version_id,
             package_config=package_config,
-            budget=Decimal(str(budget["total"])) if budget is not None else None,
+            budget=Decimal(str(budget)) if budget is not None else None,
             bid_price=Decimal(str(bid_price)) if bid_price is not None else None,
         )
 
@@ -704,6 +701,44 @@ class MediaBuyRepository(SessionEffectsMixin):
         media_buy.confirmed_at = datetime.datetime.now(datetime.UTC)
         return True
 
+    def fail_initial_booking(self, media_buy_id: str, *, safe_to_retry: bool) -> None:
+        """Keep the failed booking for the operator and release a fully compensated request's key."""
+        buy = self.get_by_id_or_raise(media_buy_id)
+        if buy.confirmed_at is not None or buy.status != PersistedMediaBuyStatus.PENDING:
+            raise AdCPPersistedStateError(field="status", details=ConfigurationDetails(media_buy_id=media_buy_id))
+        if safe_to_retry and not buy.placements:
+            self._session.execute(
+                delete(CreativeAssignment).where(
+                    CreativeAssignment.tenant_id == self._tenant_id, CreativeAssignment.media_buy_id == media_buy_id
+                )
+            )
+            self._session.delete(buy)
+            self._session.flush()
+            return
+        buy.status = PersistedMediaBuyStatus.FAILED
+        buy.initial_booking_failed = True
+        self._session.flush()
+
+    def fail_booking_approval(self, media_buy_id: str) -> MediaBuy | None:
+        """Keep a failed seller approval for reconciliation and its buyer task for polling."""
+        buy = self.update_status(media_buy_id, PersistedMediaBuyStatus.FAILED)
+        if buy is not None:
+            buy.initial_booking_failed = True
+        return buy
+
+    def confirm_initial_booking(
+        self, media_buy_id: str, status: PersistedMediaBuyStatus, creative_deadline: datetime.datetime | None = None
+    ) -> MediaBuy:
+        """Complete the reserved create without charging the buyer an update revision."""
+        buy = self.get_by_id_or_raise(media_buy_id)
+        if buy.status != PersistedMediaBuyStatus.PENDING:
+            raise AdCPPersistedStateError(field="status", details=ConfigurationDetails(media_buy_id=media_buy_id))
+        buy.status = status
+        buy.creative_deadline = creative_deadline
+        self._stamp_confirmation_if_needed(buy, seller_committed=True)
+        self._session.flush()
+        return buy
+
     def update_status(
         self,
         media_buy_id: str,
@@ -813,6 +848,7 @@ class MediaBuyRepository(SessionEffectsMixin):
         package_id: str,
         package_config: dict,
         *,
+        booked_version_id: int,
         budget: Decimal | None = None,
         bid_price: Decimal | None = None,
         pacing: str | None = None,
@@ -829,6 +865,7 @@ class MediaBuyRepository(SessionEffectsMixin):
             media_buy_id=media_buy_id,
             package_id=package_id,
             package_config=package_config,
+            booked_version_id=booked_version_id,
             budget=budget,
             bid_price=bid_price,
             pacing=pacing,

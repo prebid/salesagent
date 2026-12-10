@@ -26,6 +26,7 @@ from src.core.tools.media_buy_create import _create_media_buy_impl
 from tests.factories import PricingOptionFactory
 from tests.factories.account import seed_default_account
 from tests.factories.principal import plaintext_token_for
+from tests.factories.product import bind_booking_products
 from tests.factories.publisher import held_selections
 from tests.helpers.adcp_factories import create_test_db_product, create_test_package_request
 from tests.integration.media_buy_helpers import make_media_buy_identity
@@ -53,6 +54,7 @@ def _seed_account_access(session, tenant_id: str, principal_id: str) -> None:
     the innermost block exits, so opening a second one here would detach the rows the
     test is still holding.
     """
+    bind_booking_products(session, tenant_id)
     with bind_factories_to_session(session):
         seed_default_account(tenant_id, principal_id)
 

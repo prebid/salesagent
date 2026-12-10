@@ -113,6 +113,7 @@ Feature: BR-UC-003 Update Media Buy
     # POST-S4: Unambiguous success
     # POST-S5: Request completed
 
+  @booked_placement_inventory
   @T-UC-003-alt-creative-assignments @alt-flow @creatives @post-s1 @post-s2 @post-s4 @post-s5
   Scenario: Update creative assignments -- replacement semantics
     Given the tenant is configured for auto-approval
@@ -324,7 +325,7 @@ Feature: BR-UC-003 Update Media Buy
   @T-UC-003-partial-update @invariant @BR-RULE-022
   Scenario: Partial update -- omitted fields remain unchanged
     Given the tenant is configured for auto-approval
-    And the existing media buy has start_time "2026-04-01T00:00:00Z" and end_time "2026-06-30T23:59:59Z"
+    And the existing media buy has a flight from yesterday through 30 days from today
     And a valid update_media_buy request with:
     | field        | value       |
     | media_buy_id | mb_existing |
@@ -344,7 +345,7 @@ Feature: BR-UC-003 Update Media Buy
   @T-UC-003-empty-update @invariant @BR-RULE-022
   Scenario: Empty update -- no updatable fields specified
     Given the tenant is configured for auto-approval
-    And the existing media buy has start_time "2026-04-01T00:00:00Z" and end_time "2026-06-30T23:59:59Z"
+    And the existing media buy has a flight from yesterday through 30 days from today
     And a valid update_media_buy request with:
     | field        | value       |
     | media_buy_id | mb_existing |
@@ -1093,6 +1094,7 @@ Feature: BR-UC-003 Update Media Buy
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json pointer=/enumDescriptions/PACKAGE_NOT_FOUND
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/error.json pointer=/properties/field
 
+  @booked_placement_inventory
   @T-UC-003-ext-m @extension @ext-m @error @post-f1 @post-f2 @post-f3
   Scenario: Invalid placement IDs -- placement not valid for product
     Given a valid update_media_buy request with:
@@ -2640,14 +2642,19 @@ Feature: BR-UC-003 Update Media Buy
     Then the response is compliant with the update_media_buy spec
     And the result should be <outcome>
 
+    @booked_placement_inventory
     Examples: Valid partitions
       | partition               | placement_config                       | outcome                                                           |
       | all_valid_for_product   | placement_ids=[plc_a, plc_b] (valid)   | success with each assignment's placement_ids stored as requested |
       | no_placement_ids        | no placement_ids specified             | success with each assignment's placement_ids stored as requested |
 
+    @booked_placement_inventory
     Examples: Invalid partitions
       | partition                    | placement_config                              | outcome                                          |
       | invalid_placement_id         | placement_ids=[plc_invalid] (not in product)  | error "VALIDATION_ERROR" with suggestion     |
+
+    Examples: Product without placement inventory
+      | partition                    | placement_config                              | outcome                                          |
       | product_no_placement_support | placement_ids=[plc_a] (product unsupported)   | error "UNSUPPORTED_FEATURE" with suggestion     |
     # LOCAL CORRECTION: the two valid rows read "success", which checked only that some
     # response came back. A placement_id routes a creative "within already-purchased
@@ -2673,10 +2680,14 @@ Feature: BR-UC-003 Update Media Buy
     Then the response is compliant with the update_media_buy spec
     And the result should be <outcome>
 
+    @booked_placement_inventory
     Examples: Boundary values
       | boundary_point                       | placement_config                              | outcome                                      |
       | all placement IDs valid              | placement_ids=[plc_a, plc_b] (valid)          | success                                      |
       | no placement IDs (untargeted)        | no placement_ids specified                    | success                                      |
+
+    Examples: Product without placement inventory
+      | boundary_point                       | placement_config                              | outcome                                      |
       | product without placement support    | placement_ids=[plc_a] (product unsupported)   | error "UNSUPPORTED_FEATURE" with suggestion |
 
   @T-UC-003-partition-adapter-dispatch @partition @adapter_dispatch

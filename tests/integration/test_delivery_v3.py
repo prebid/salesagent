@@ -20,18 +20,17 @@ from src.core.database.models import (
     Principal,
     Product,
 )
+from src.core.database.repositories.placement import PlacementRepository
 from src.core.resolved_identity import ResolvedIdentity
 from src.core.schemas import (
-    AdapterGetMediaBuyDeliveryResponse,
-    AdapterPackageDelivery,
-    DeliveryTotals,
     GetMediaBuyDeliveryRequest,
-    ReportingPeriod,
 )
 from src.core.tools.media_buy_delivery import _get_media_buy_delivery_impl
-from tests.factories import PricingOptionFactory
-from tests.factories.media_buy import package_rows_for, request_package
+from tests.factories import AdapterConfigFactory, PricingOptionFactory
+from tests.factories.media_buy import persist_purchase_packages, request_package
 from tests.factories.principal import PrincipalFactory, plaintext_token_for
+from tests.factories.product import bind_booking_products
+from tests.helpers.placement_reporting import booked_placement, delivery_report
 from tests.utils.database_helpers import add_product_prerequisites, create_tenant_with_timestamps
 
 # ---------------------------------------------------------------------------
@@ -49,41 +48,6 @@ def _make_identity(
         principal_id=principal_id,
         tenant_id=tenant_id,
         tenant={"tenant_id": tenant_id, "name": "Test Tenant"},
-    )
-
-
-def _make_adapter_response(
-    media_buy_id: str = "mb_001",
-    impressions: int = 5000,
-    spend: float = 250.0,
-    clicks: int = 50,
-    packages: list[dict] | None = None,
-) -> AdapterGetMediaBuyDeliveryResponse:
-    if packages is None:
-        packages = [{"package_id": "pkg_001", "impressions": impressions, "spend": spend}]
-
-    by_package = [
-        AdapterPackageDelivery(
-            package_id=p["package_id"],
-            impressions=p["impressions"],
-            spend=p["spend"],
-        )
-        for p in packages
-    ]
-
-    return AdapterGetMediaBuyDeliveryResponse(
-        media_buy_id=media_buy_id,
-        reporting_period=ReportingPeriod(
-            start=datetime(2025, 1, 1, tzinfo=UTC),
-            end=datetime(2025, 12, 31, tzinfo=UTC),
-        ),
-        totals=DeliveryTotals(
-            impressions=float(impressions),
-            spend=spend,
-            clicks=float(clicks),
-        ),
-        by_package=by_package,
-        currency="USD",
     )
 
 
@@ -111,6 +75,7 @@ def _setup_base_state(session) -> dict:
         authorized_emails=["test@example.com"],
     )
     session.add(tenant)
+    session.add(AdapterConfigFactory.build(tenant=tenant, connection_id=f"delivery-{tenant_id}"))
     session.flush()
 
     add_product_prerequisites(
@@ -156,6 +121,7 @@ def _setup_base_state(session) -> dict:
     )
     session.add(pricing_option)
     session.flush()
+    bind_booking_products(session, tenant_id, products=[product], connection_id=f"delivery-{tenant_id}")
 
     session.commit()
 
@@ -204,7 +170,11 @@ def _create_media_buy(
 
     # Also create the MediaPackage rows, which are the buy's packages: each carries the
     # pricing_info create stores with it, the terms the delivery report prices it from.
-    session.add_all(package_rows_for(media_buy_id, raw_request.get("packages", [])))
+    packages = persist_purchase_packages(session, buy)
+    session.flush()
+    PlacementRepository(session, tenant_id).save(
+        booked_placement(media_buy_id, (row.package_id for row in packages), f"delivery-{tenant_id}")
+    )
 
     return buy
 
@@ -240,7 +210,7 @@ class TestDeliverySingleBuyIntegration:
             session.commit()
 
         mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.return_value = _make_adapter_response(
+        mock_adapter.report.return_value = delivery_report(
             media_buy_id="mb_int_single",
             impressions=8000,
             spend=400.0,
@@ -309,7 +279,7 @@ class TestDeliverySingleBuyIntegration:
             session.commit()
 
         mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.return_value = _make_adapter_response(
+        mock_adapter.report.return_value = delivery_report(
             media_buy_id="mb_lookup_1",
             impressions=100,
             spend=10.0,
@@ -370,8 +340,8 @@ class TestDeliveryStatusFilterIntegration:
 
         mock_adapter = MagicMock()
         # Adapter will be called for each buy found
-        mock_adapter.get_media_buy_delivery.side_effect = [
-            _make_adapter_response(
+        mock_adapter.report.side_effect = [
+            delivery_report(
                 media_buy_id=mid,
                 impressions=100,
                 spend=10.0,
@@ -431,7 +401,7 @@ class TestDeliveryStatusFilterIntegration:
             session.commit()
 
         mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.return_value = _make_adapter_response(
+        mock_adapter.report.return_value = delivery_report(
             media_buy_id="mb_active_only",
             impressions=100,
             spend=10.0,
@@ -630,7 +600,7 @@ class TestDeliveryOwnershipIntegration:
             session.commit()
 
         mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.return_value = _make_adapter_response(
+        mock_adapter.report.return_value = delivery_report(
             media_buy_id="mb_owned",
             impressions=100,
             spend=10.0,
@@ -685,7 +655,7 @@ class TestDeliverySerializationIntegration:
             session.commit()
 
         mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.return_value = _make_adapter_response(
+        mock_adapter.report.return_value = delivery_report(
             media_buy_id="mb_serial",
             impressions=2000,
             spend=100.0,

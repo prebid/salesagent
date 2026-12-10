@@ -38,6 +38,10 @@ from types import ModuleType
 from typing import Any
 from unittest.mock import patch
 
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
+from sqlalchemy.sql.dml import Update
+
 
 def operator_answer(client: Any, response: Any) -> tuple[int, str | None, list[Any]]:
     """What the operator actually sees: status, redirect target, flashed messages.
@@ -61,10 +65,7 @@ def rival_fires_in_session_write_window(
 ) -> Iterator[None]:
     """Fire ``rival`` once, at a LIVE session's write instant.
 
-    Sibling of :func:`concurrent_commit_in_write_window` for managers that hold
-    a long-lived session (``DatabaseManager.session``) instead of opening one
-    per call via ``get_db_session`` — there is no module attribute to patch, so
-    the trigger method is patched on the session object itself. ``rival`` must
+    The trigger method is patched on the session object itself. ``rival`` must
     run on its OWN session (e.g. inside a fresh thread, whose thread-local
     scoped session is a genuinely separate transaction).
 
@@ -123,3 +124,26 @@ def concurrent_commit_in_write_window(
 
     with patch.object(module, "get_db_session", racing_get_db_session):
         yield
+
+
+@contextmanager
+def concurrent_commit_before_update(engine: Engine, rival: Callable[[], object]) -> Iterator[None]:
+    """Commit an independent rival just before the real UPDATE reaches PostgreSQL.
+
+    SQLAlchemy owns the connection and statement execution. The one-shot guard
+    prevents the rival's own UPDATE from recursively starting another rival.
+    """
+    fired = False
+
+    def before_execute(_connection, statement, _multiparams, _params, _options):
+        nonlocal fired
+        if not fired and isinstance(statement, Update):
+            fired = True
+            rival()
+
+    event.listen(engine, "before_execute", before_execute)
+    try:
+        yield
+        assert fired, "the operation never reached its real UPDATE"
+    finally:
+        event.remove(engine, "before_execute", before_execute)
