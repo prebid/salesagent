@@ -10,6 +10,9 @@ permissions: {}
 
 jobs:
   ipr-check:
+    # On the job, not the step, so an issue comment other than the signing
+    # phrase is skipped without taking a runner.
+    if: github.event_name == 'pull_request_target' || github.event.comment.body == 'I have read the IPR Policy'
     runs-on: ubuntu-latest
     # Exactly what contributor-assistant/github-action v2.6.1 calls with this
     # token. It never calls the commit-status API, so no statuses: write.
@@ -19,7 +22,6 @@ jobs:
       pull-requests: write  # post and update the IPR comment on the PR
     steps:
       - name: CLA Assistant
-        if: (github.event.comment.body == 'I have read the IPR Policy' || github.event_name == 'pull_request_target')
         uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08 # v2.6.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
