@@ -19,6 +19,10 @@ GitHub is reached through the ``gh`` CLI (``gh api``), authenticated by
 for the run and retried on transient failure. PR CI never runs this: it needs the
 network. The coverage-scoreboard workflow runs it on its own checkout before the
 generators, and never commits the result.
+
+The weekly storyboard-issue-map-cleanup workflow runs it on the committed file with
+``--report``, which also writes a Markdown list of what closed each dropped issue,
+and opens or updates one pull request with the result.
 """
 
 from __future__ import annotations
@@ -63,9 +67,37 @@ class MapFormatError(Exception):
     """The map has an ``issues`` value this script cannot rewrite in place."""
 
 
-#: ``api path -> parsed JSON``, or None when the resource does not exist.
+#: ``gh api`` arguments -> parsed JSON, or None when the resource does not exist.
 #: Raises TransientLookupError for a failure worth retrying.
-Fetch = Callable[[str], dict[str, Any] | None]
+Fetch = Callable[[list[str]], Any]
+
+#: How an issue was closed: the closing pull request or commit when GitHub recorded
+#: one, otherwise who closed it, plus any pull requests that declared they close it.
+_CLOSING_QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      timelineItems(itemTypes: [CLOSED_EVENT], last: 1) {
+        nodes {
+          ... on ClosedEvent {
+            createdAt
+            stateReason
+            actor { login }
+            closer {
+              __typename
+              ... on PullRequest { number }
+              ... on Commit { abbreviatedOid url }
+            }
+          }
+        }
+      }
+      closedByPullRequestsReferences(first: 10, includeClosedPrs: true) {
+        nodes { number merged }
+      }
+    }
+  }
+}
+"""
 
 
 @dataclass(frozen=True)
@@ -81,17 +113,17 @@ class Dropped:
 GH_TIMEOUT = 60
 
 
-def gh_fetch(path: str) -> dict[str, Any] | None:
-    """GET ``path`` from the GitHub REST API through ``gh api``."""
+def gh_fetch(args: list[str]) -> Any:
+    """Run ``gh api <args>`` and parse its JSON output."""
     try:
-        result = subprocess.run(["gh", "api", path], capture_output=True, text=True, check=False, timeout=GH_TIMEOUT)
+        result = subprocess.run(["gh", "api", *args], capture_output=True, text=True, check=False, timeout=GH_TIMEOUT)
     except subprocess.TimeoutExpired as exc:
-        raise TransientLookupError(f"gh api {path}: no answer in {GH_TIMEOUT}s") from exc
+        raise TransientLookupError(f"gh api {args[0]}: no answer in {GH_TIMEOUT}s") from exc
     if result.returncode == 0:
         return json.loads(result.stdout)
     if "HTTP 404" in result.stderr or "HTTP 410" in result.stderr:
         return None
-    raise TransientLookupError(f"gh api {path}: {result.stderr.strip() or f'exit {result.returncode}'}")
+    raise TransientLookupError(f"gh api {args[0]}: {result.stderr.strip() or f'exit {result.returncode}'}")
 
 
 class IssueStates:
@@ -113,19 +145,58 @@ class IssueStates:
     def state(self, number: int) -> str:
         """``open``, ``closed`` or ``missing``. Raises LookupFailed when retries run out."""
         if number not in self._cache:
-            issue = self._get(f"repos/{self._repo}/issues/{number}")
+            issue = self._get([f"repos/{self._repo}/issues/{number}"])
             self._cache[number] = MISSING if issue is None else str(issue["state"])
         return self._cache[number]
 
-    def _get(self, path: str) -> dict[str, Any] | None:
+    def closing(self, number: int) -> str:
+        """One Markdown line saying what closed ``number``, for the cleanup PR's reviewer."""
+        if self.state(number) == MISSING:
+            return f"no issue #{number} exists in {self._repo}; check the number for a typo"
+        owner, name = self._repo.split("/")
+        found = self._get(
+            ["graphql", "-f", f"query={_CLOSING_QUERY}", "-f", f"owner={owner}", "-f", f"name={name}"]
+            + ["-F", f"number={number}"]
+        )
+        issue = found["data"]["repository"]["issue"]
+        events = issue["timelineItems"]["nodes"]
+        linked = issue["closedByPullRequestsReferences"]["nodes"]
+        return describe_closing(events[-1] if events else None, linked)
+
+    def _get(self, args: list[str]) -> Any:
         for attempt in range(1, self._attempts + 1):
             try:
-                return self._fetch(path)
+                return self._fetch(args)
             except TransientLookupError as exc:
                 if attempt == self._attempts:
-                    raise LookupFailed(f"{path}: gave up after {attempt} attempts: {exc}") from exc
+                    raise LookupFailed(f"{args[0]}: gave up after {attempt} attempts: {exc}") from exc
                 self._sleep(2.0 * attempt)
         raise AssertionError("unreachable")
+
+
+def describe_closing(event: dict[str, Any] | None, linked: list[dict[str, Any]]) -> str:
+    """What closed an issue, from its last ClosedEvent and the PRs that declared they close it.
+
+    Logins are written in backticks so the cleanup PR does not notify anyone.
+    """
+    if event is None:
+        return "closed; GitHub recorded no close event"
+    closer = event.get("closer") or {}
+    if closer.get("__typename") == "PullRequest":
+        how = f"closed by #{closer['number']}"
+    elif closer.get("__typename") == "Commit":
+        how = f"closed by commit [{closer['abbreviatedOid']}]({closer['url']})"
+    else:
+        actor = (event.get("actor") or {}).get("login", "a deleted user")
+        how = f"closed by `{actor}`, with no closing PR or commit recorded"
+    reason = (event.get("stateReason") or "").lower().replace("_", " ")
+    when = (event.get("createdAt") or "")[:10]
+    detail = ", ".join(part for part in (reason, when) if part)
+    line = f"{how} ({detail})" if detail else how
+    if linked and closer.get("__typename") != "PullRequest":
+        prs = ", ".join(f"#{pr['number']}{'' if pr['merged'] else ' (not merged)'}" for pr in linked)
+        line += f"; PRs that say they close it: {prs}"
+    return line
 
 
 def mapped_issues(text: str) -> dict[str, list[int]]:
@@ -193,6 +264,18 @@ def describe(path: Path, dropped: Iterable[Dropped]) -> list[str]:
     return lines
 
 
+def report(dropped: Iterable[Dropped], states: IssueStates) -> str:
+    """The cleanup PR's list: each dropped issue, what closed it, and the rows it left."""
+    rows: dict[int, list[str]] = {}
+    for d in dropped:
+        rows.setdefault(d.number, []).append(d.storyboard)
+    lines = []
+    for number in sorted(rows):
+        storyboards = ", ".join(f"`{s}`" for s in rows[number])
+        lines.append(f"- #{number}: {states.closing(number)}. Removed from {storyboards}.")
+    return "\n".join(lines) + "\n"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--repo", type=Path, default=Path("."), help="repository root (default: .)")
@@ -206,9 +289,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--github-repo", default=UPSTREAM, help=f"repository the issue numbers belong to (default: {UPSTREAM})"
     )
+    parser.add_argument(
+        "--report",
+        type=Path,
+        help="also write a Markdown list of the dropped issues and what closed each one",
+    )
     args = parser.parse_args(argv)
 
     states = IssueStates(args.github_repo)
+    every_dropped: list[Dropped] = []
     for relative in args.maps or [ISSUE_MAP]:
         path = args.repo / relative
         try:
@@ -217,6 +306,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{path}: not rewritten: {exc}", file=sys.stderr)
             return 1
         print("\n".join(describe(relative, dropped)))
+        every_dropped += dropped
+    if args.report:
+        try:
+            text = report(every_dropped, states)
+        except LookupFailed as exc:
+            print(f"report not written: {exc}", file=sys.stderr)
+            return 1
+        args.report.write_text(text, encoding="utf-8")
     return 0
 
 
