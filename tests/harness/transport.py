@@ -694,15 +694,12 @@ class TransportResult:
         """Grade the real HTTP bearer refusal, including its supported scheme.
 
         AdCP security storyboard probe_unauth requires a challenge on 401.
-        This seller uses Bearer and distinguishes an invalid token per RFC 6750.
         """
-        expected = {"AUTH_MISSING": "Bearer", "AUTH_INVALID": 'Bearer error="invalid_token"'}
-        assert code in expected, f"Unsupported bearer refusal code: {code!r}"
+        assert code == "AUTH_MISSING", f"Unsupported bearer refusal code: {code!r}"
         response = self._challenge_response(code)
         assert response.status_code == 401, f"Expected HTTP 401 for {code}, got {response.status_code}"
-        assert response.headers.get("WWW-Authenticate") == expected[code], (
-            f"Expected {expected[code]!r}, got {response.headers.get('WWW-Authenticate')!r}"
-        )
+        challenge = response.headers.get("WWW-Authenticate")
+        assert challenge == "Bearer", f"Expected 'Bearer', got {challenge!r}"
 
     def assert_signature_challenge(self, code: str, *, recovery: str) -> None:
         """Assert the VERIFIER refused this dispatch with ``WWW-Authenticate: Signature error="<code>"``.

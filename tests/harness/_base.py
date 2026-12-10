@@ -23,9 +23,12 @@ Multi-transport support (subclasses may also override):
 from __future__ import annotations
 
 import os
+import shutil
+import socket
 import uuid
 from collections.abc import Callable, Sequence
 from contextlib import suppress
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self, cast, get_type_hints
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -36,6 +39,10 @@ from tests.harness._realize import e2e_unsupported, realize_e2e
 #: production's SSRF gate. The e2e answer is a capture-origin key — see
 #: :meth:`BaseTestEnv.webhook_destination`.
 IN_PROCESS_WEBHOOK_URL = "https://buyer.example.com/webhook"
+
+#: Shared per-worker files served by publisher-origin (repository bind-mounted in the stack).
+#: run_all_tests.sh creates and empties this directory.
+PUBLISHER_FILES_DIR = Path(__file__).resolve().parents[2] / ".test-publishers"
 
 # The MCP transport boots the real FastMCP app lifespan, which starts the
 # background schedulers. Those run a batch immediately on the *real* wall clock
@@ -67,6 +74,7 @@ INVALID_TOKEN = "invalid-token-harness"
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
+    from src.core.database.models import AuditLog
     from src.core.resolved_identity import PublicIdentity, ResolvedIdentity
     from tests.harness.transport import E2EConfig, Transport, TransportResult
     from tests.helpers.signing import SignatureRealization
@@ -465,12 +473,12 @@ def _jsonrpc_error_envelope(frame: dict[str, Any]) -> dict | None:
 def _mcp_frame_result(frame: Any, response: Any = None) -> dict[str, Any]:
     """Read the pinned MCP detection paths in order, preserving the received body."""
     if not isinstance(frame, dict):
-        raise WireRefusal(f"/mcp returned a non-object frame: {frame!r}", response)
+        raise WireRefusal(f"{_MCP_PATH} returned a non-object frame: {frame!r}", response)
     result = frame.get("result") or {}
     failed = isinstance(result, dict) and result.get("isError") is True
     if "error" not in frame and not failed:
         if not isinstance(result, dict):
-            raise WireRefusal(f"/mcp returned a non-object result: {result!r}", response)
+            raise WireRefusal(f"{_MCP_PATH} returned a non-object result: {result!r}", response)
         return result
 
     structured = result.get("structuredContent") if failed else None
@@ -492,12 +500,12 @@ def _mcp_frame_result(frame: Any, response: Any = None) -> dict[str, Any]:
         wire = _wire_envelope(structured) or _wire_envelope(result) or next(iter(text_payloads), None)
     if wire is not None:
         raise WireError(wire, response)
-    raise WireRefusal(f"/mcp answered without a structured AdCP error: {frame!r}", response)
+    raise WireRefusal(f"{_MCP_PATH} answered without a structured AdCP error: {frame!r}", response)
 
 
 def _mcp_jsonrpc_result(response: Any) -> dict[str, Any]:
     """Read one received HTTP frame through the shared MCP error reader."""
-    return _mcp_frame_result(_jsonrpc_body(response, surface="/mcp"), response)
+    return _mcp_frame_result(_jsonrpc_body(response, surface=_MCP_PATH), response)
 
 
 async def _call_mcp_tool(client: Any, name: str, arguments: dict[str, Any]) -> Any:
@@ -849,6 +857,7 @@ class BaseTestEnv:
         self._tenant_overrides = tenant_overrides
         self.mock: dict[str, MagicMock] = {}
         self._enter_cleanups: list[tuple[str, Callable[[], None]]] = []
+        self._server_files: Path | None = None
         self._session: Session | None = None
         # Unit mode has no Principal row to read a token from, so the env holds the
         # principal the factory BUILT for it, keyed by the (principal, tenant) pair so a
@@ -881,6 +890,10 @@ class BaseTestEnv:
         # override that omits the declaration leaks ``signed`` into the body —
         # that defect has happened; the declaration is the contract.
         self._signed_dispatch: SignatureRealization = False
+        # Whether ``wire_request`` names this env's tenant by ``x-adcp-tenant`` on the
+        # dialed origin's own ``Host`` instead of by the tenant's ``Host``. Set only by
+        # :meth:`name_tenant_by_header`, for the scenario that grades the header.
+        self._names_tenant_by_header = False
 
     # -- Transport mode -----------------------------------------------------
 
@@ -998,6 +1011,22 @@ class BaseTestEnv:
         seller can actually reach on every transport.
         """
         return publisher
+
+    def _registered_server_files(self) -> Path:
+        """This worker's directory at ``publisher-origin``: the address of the server it drives.
+
+        Resolved from the server's own container name (``E2EConfig.server_host``), never
+        written or computed. Creating it is the registration ``publisher-origin`` checks: a
+        request from an address no runner registered is refused, naming the address.
+        """
+        if self._server_files is None:
+            server_host = self.e2e_config.server_host if self.e2e_config is not None else None
+            assert server_host, "the e2e stack names no server container (E2E_SERVER_HOST), so no file can be served"
+            files = PUBLISHER_FILES_DIR / socket.gethostbyname(server_host)
+            files.mkdir(parents=True, exist_ok=True)
+            self._guard(f"publisher_origin:{files.name}", lambda: shutil.rmtree(files, ignore_errors=True))
+            self._server_files = files
+        return self._server_files
 
     def _tenant_virtual_host(self) -> str | None:
         """The host this env's tenant answers on, READ off the row.
@@ -1400,6 +1429,46 @@ class BaseTestEnv:
         if self.__dict__.get("_signing") is None:
             self.__dict__["_signing"] = build_signing_capability(self)
         return self.__dict__["_signing"]
+
+    def name_tenant_by_header(self) -> None:
+        """Address this env's tenant by ``x-adcp-tenant`` on a ``Host`` that names no tenant.
+
+        Every other wire request names the tenant by its ``Host`` (``wire_request``). This
+        one dials the transport's default origin (``testserver`` in process, the stack's
+        own address over e2e) and carries the tenant id in the header, so the request
+        differs from the ``Host``-routed one by how it names its seller and nothing else.
+        """
+        self._names_tenant_by_header = True
+
+    def onboard_signing_keyid(self) -> None:
+        """Onboard this env's signing key for its own principal (the keyid -> agent mapping)."""
+        from tests.harness.signing_capability import onboard_signing_keyid
+
+        onboard_signing_keyid(self)
+
+    def onboard_buyer_agent_key_for_another_counterparty(self, tenant: Any) -> None:
+        """Onboard this env's signing key for a different principal of *tenant*."""
+        from tests.harness.signing_capability import onboard_buyer_agent_key_for_another_counterparty
+
+        onboard_buyer_agent_key_for_another_counterparty(self, tenant)
+
+    def attach_agent_url(self, agent_url: str | None) -> str:
+        """Record *agent_url* (``None``: no agent URL) on this env's principal; return its token."""
+        from tests.harness.signing_capability import attach_agent_url
+
+        return attach_agent_url(self, agent_url)
+
+    def declare_signed_requests_grading(self, *, replay_cap: int | None = None) -> None:
+        """Make this env's principal the signed-requests test counterparty accepting this env's keys."""
+        from tests.harness.signing_capability import declare_signed_requests_grading
+
+        declare_signed_requests_grading(self, replay_cap=replay_cap)
+
+    def declare_another_signed_requests_test_counterparty(self, *, replay_cap: int) -> None:
+        """Make a different principal of this env's tenant the test counterparty, with its own key."""
+        from tests.harness.signing_capability import declare_another_signed_requests_test_counterparty
+
+        declare_another_signed_requests_test_counterparty(self, replay_cap=replay_cap)
 
     def repoint_signing_agent_url(self, agent_url: str) -> Any:
         """Move this buyer's PUBLISHED ``agent_url`` to *agent_url*, keeping its key.
@@ -2605,15 +2674,15 @@ class BaseTestEnv:
            wire carries and is refused as ``request_signature_digest_mismatch`` —
            a fixture bug wearing a verifier bug's clothes, the trap
            ``tests/helpers/signing.py`` warns about in its own docstring.
-        2. **Once the env CAN sign, EVERY request carries the credential and the
-           tenant hint, signed or not.** Otherwise ``signed=False`` is not a
-           control: with no ``x-adcp-tenant`` the middleware never resolves the
-           tenant whose posture was declared, falls to the ``none`` bucket and
-           answers 200 — which reads as "unsigned was accepted" when in truth the
-           verifier was never engaged. Measured on the first spike run, where it
-           produced exactly that false green.
+        2. **Once the env CAN sign, EVERY request carries the credential and names
+           the env's tenant by its ``Host``, signed or not.** A signed request names
+           its tenant by the ``Host`` alone (``resolved_identity._detect_tenant``:
+           the signature covers ``@authority``, and ``x-adcp-tenant`` is unsigned
+           routing metadata, security.mdx L1172-1174), so the request dials the
+           tenant's own host and signs for it. The unsigned control does the same,
+           or ``signed=False`` would differ from ``True`` by more than the signature.
         3. **One identity, on the spec-canonical header** (owner decision D3/D4), and
-           ONE tenant hint — the env's own, set here so no leg can send a different one.
+           ONE tenant — the env's own, set here so no leg can name a different one.
            ``signed_headers``/``request_headers`` put the capability's token in
            ``Authorization: Bearer`` and set no ``x-adcp-auth``: the alias appears
            nowhere in the pinned 3.1 schemas, and the pinned SDK calls Bearer "the
@@ -2630,15 +2699,16 @@ class BaseTestEnv:
         signature was computed over is byte-identical to the one sent — rule 1
         applied to headers instead of to the body.
 
-        *origin* is the scheme+authority the signature's ``@target-uri`` covers,
-        and defaults to the in-process ASGI client's ``http://testserver`` — right
-        for the three in-process legs and wrong for the one that leaves the
-        process. The capture's ``_target_uri`` (``src/core/signing/capture.py``) rebuilds
-        the authority from the ``Host`` header the proxy forwards VERBATIM, so an e2e
-        caller must pass the real origin INCLUDING THE PORT or the signature
-        covers a different target-uri than the verifier reconstructs and is
-        refused as ``request_signature_invalid`` — a fixture bug wearing a
-        verifier bug's clothes.
+        *origin* is the origin the leg dials, and defaults to the in-process ASGI
+        client's ``http://testserver`` — right for the three in-process legs and
+        wrong for the one that leaves the process. Its host is replaced by the
+        tenant's (rule 2); its scheme and port are kept, because the capture's
+        ``_target_uri`` (``src/core/signing/capture.py``) rebuilds the authority from
+        the ``Host`` header the proxy forwards VERBATIM, so an e2e caller must pass
+        the real origin INCLUDING THE PORT or the signature covers a different
+        target-uri than the verifier reconstructs and is refused as
+        ``request_signature_invalid`` — a fixture bug wearing a verifier bug's
+        clothes.
 
         *credentialed* exists for exactly one case, and it is a case rule 2 does
         not cover: grading the REFUSAL. security.mdx :1269 says an unsigned
@@ -2652,8 +2722,8 @@ class BaseTestEnv:
 
         *signed* is a REALIZATION, not a flag
         (:data:`tests.helpers.signing.SIGNATURE_REALIZATIONS`). This is the one place
-        any leg signs, so it is the one place the four realizations are spelled out,
-        and every leg gets all four for free:
+        any leg signs, so it is the one place the seven realizations are spelled out,
+        and every leg gets all seven for free:
 
         * ``False`` — no signature headers at all;
         * ``True`` — a real signature over exactly the bytes returned;
@@ -2669,7 +2739,10 @@ class BaseTestEnv:
         * ``"unknown_key"`` — a real signature over exactly the bytes returned, under a
           ``keyid`` the trust root does not publish;
         * ``"wrong_key"`` — a signature over exactly the bytes returned, under the published
-          ``keyid``, by a private key other than the published one.
+          ``keyid``, by a private key other than the published one;
+        * ``"extra_label"`` — the ``True`` signature with
+          :func:`~tests.helpers.signing.prepend_unverified_label` applied: a second,
+          unverified label ahead of ``sig1`` naming a key nobody onboarded.
 
         Rule 2 above holds for all of them: the credential and the tenant hint are carried
         whether or not a signature is, so a realization is the ONLY variable.
@@ -2680,13 +2753,15 @@ class BaseTestEnv:
         import json as _json
 
         from tests.helpers.signing import (
+            ASGI_CLIENT_ORIGIN,
             MALFORMED_SIGNATURE_HEADERS,
-            WIRE_ORIGIN,
             keypair_for,
+            prepend_unverified_label,
             realization,
             request_headers,
             signed_headers,
             tampered_signing_body,
+            tenant_origin,
         )
 
         # Re-checked here rather than trusted from ``call_via``: this seam is also
@@ -2699,29 +2774,35 @@ class BaseTestEnv:
         # empty JSON document: it must sign — and send — zero bytes, or the
         # content-digest covers a ``{}`` the wire does not carry.
         raw = b"" if body is None else _json.dumps(body).encode()
-        # The tenant hint names THIS env's tenant on every leg. ``request_headers``
-        # otherwise injects the module-level ``sig_tenant``, which is a lie for any
-        # env whose tenant comes from its own Givens — and a lie inside the signed
-        # byte range, one ladder reordering away from collapsing the posture bucket
-        # to ``none`` and answering an unverified pass-through with a 200. Stated
-        # once here rather than per-leg, so no leg can forget it (``RestE2EDispatcher``
-        # used to carry its own copy).
-        merged = {"Content-Type": "application/json", "x-adcp-tenant": self._tenant_id, **(extra or {})}
+        # WHERE the request goes names THIS env's tenant, on every leg: the tenant's own
+        # host on the dialed origin's scheme and port, sent as the ``Host`` and signed as
+        # ``@authority``. Stated once here rather than per-leg, so no leg can name a
+        # different tenant (``RestE2EDispatcher`` used to carry its own copy).
+        # ``name_tenant_by_header`` keeps the dialed origin and names the tenant by
+        # ``x-adcp-tenant`` instead.
+        address: dict[str, Any] = {"origin": origin or ASGI_CLIENT_ORIGIN}
+        if self._names_tenant_by_header:
+            address["tenant_header"] = self._tenant_id
+        else:
+            host = self._tenant_virtual_host()
+            assert host is not None, f"tenant {self._tenant_id!r} has no row to read its virtual_host from"
+            address["origin"] = tenant_origin(address["origin"], host)
+        merged = {"Content-Type": "application/json", **(extra or {})}
         if signed is False:
-            return raw, request_headers(token, merged)
+            return raw, request_headers(token, merged, **address)
         if signed == "malformed":
             # No real signature is computed at all: the shape under test is headers
             # that cannot be PARSED, and a parseable one beside them would be graded
             # instead. Merged onto the same base every other realization carries, so
             # the malformed request differs from the True control by the signature
             # headers alone.
-            return raw, {**request_headers(token, merged), **MALFORMED_SIGNATURE_HEADERS}
+            return raw, {**request_headers(token, merged, **address), **MALFORMED_SIGNATURE_HEADERS}
         # ``"tampered"`` signs over a MUTATED COPY and sends the caller's own bytes;
         # ``True`` signs over exactly what it sends. One call, because everything else
         # about the two — key, kid, origin, method, header set — must be identical or
         # the mismatch would not be attributable to the body.
         signed_over = tampered_signing_body(raw) if signed == "tampered" else raw
-        return raw, signed_headers(
+        headers = signed_headers(
             keypair_for(f"{capability.key_id}-other")[0] if signed == "wrong_key" else capability.private_key,
             token,
             # ``@method`` is inside the signature base, so a signature made as
@@ -2731,8 +2812,11 @@ class BaseTestEnv:
             body=signed_over,
             extra=merged,
             key_id=f"{capability.key_id}-unpublished" if signed == "unknown_key" else capability.key_id,
-            origin=origin or WIRE_ORIGIN,
+            **address,
         )
+        # ``"extra_label"`` is the ``True`` signature plus one unverified label ahead of it,
+        # so the two differ by that label alone.
+        return raw, prepend_unverified_label(headers) if signed == "extra_label" else headers
 
     def call_rest(self, **kwargs: Any) -> Any:
         """Call the REST endpoint and parse the response.
@@ -3151,6 +3235,7 @@ class BaseTestEnv:
         before ``_configure_mocks`` runs — ``CircuitBreakerEnv._configure_mocks``
         programs ``self.origin``.
         """
+        self._server_files = None
 
     def _enter_post(self) -> None:
         """Setup that needs the entered base and the configured mocks.
@@ -3479,9 +3564,6 @@ class IntegrationEnv(BaseTestEnv):
 
         account = self._session.scalars(select(Account).filter_by(tenant_id=self._tenant_id)).first()
         if account is None:
-            # tenant_id, never tenant= -- Account.tenant is a real relationship, so handing
-            # it a SubFactory's throwaway Tenant makes SQLAlchemy re-sync tenant_id FROM
-            # that object at flush and silently relocate the row (see AccountFactory.Meta).
             # A DETERMINISTIC id, not the factory Sequence: tests name this account by
             # literal (``{"account_id": "acct_test"}``) in ~120 request constructions, and a
             # sequence id would parse in all of them and resolve in none.
@@ -3584,8 +3666,13 @@ class IntegrationEnv(BaseTestEnv):
         return self._tenant_id
 
     @property
-    def principal_id(self) -> str:
-        """The principal whose credential this environment presents."""
+    def principal_id(self) -> str | None:
+        """The principal this env presents on the wire — public so tests never read ``env._principal_id``.
+
+        The sibling of :attr:`tenant_id`: a step that seeds the caller's Principal row, or
+        checks a persisted row names the caller, reads it here so it follows the env's
+        default and any ``switch_principal`` instead of restating a literal.
+        """
         return self._principal_id
 
     def get_session(self) -> Session:
@@ -3627,7 +3714,7 @@ class IntegrationEnv(BaseTestEnv):
         stmt = select(WorkflowStep).join(WorkflowStep.context).where(Context.tenant_id == self._tenant_id)
         return list(self.get_session().scalars(stmt).all())
 
-    def get_audit_logs(self, operation_substring: str | None = None) -> list:
+    def get_audit_logs(self, operation_substring: str | None = None, *, operation: str | None = None) -> list[AuditLog]:
         """``AuditLog`` rows this tenant accumulated, oldest first.
 
         The audit trail is a DATABASE table by design -- "the database is the audit
@@ -3649,7 +3736,11 @@ class IntegrationEnv(BaseTestEnv):
 
         ``operation_substring`` matches against ``AuditLog.operation``, which production
         stores adapter-prefixed (``AdCP.list_creatives``), so a caller naming the bare
-        tool name still matches.
+        tool name still matches -- and so does ``AdCP.list_creatives_failure``.
+        ``operation`` is the exact match: the bare tool name after the adapter prefix,
+        so ``operation="policy_check"`` returns ``AdCP.policy_check`` rows and not
+        ``AdCP.policy_check_failure`` ones. A caller that needs one operation passes it
+        here instead of narrowing the result again.
         """
         from sqlalchemy import select
 
@@ -3658,10 +3749,12 @@ class IntegrationEnv(BaseTestEnv):
         session = self.get_session()
         session.expire_all()
         stmt = select(AuditLog).filter_by(tenant_id=self._tenant_id).order_by(AuditLog.timestamp)
+        if operation is not None:
+            stmt = stmt.where(AuditLog.operation.endswith(f".{operation}", autoescape=True))
         rows = list(session.scalars(stmt).all())
         if operation_substring is None:
             return rows
-        return [row for row in rows if operation_substring in (row.operation or "")]
+        return [row for row in rows if operation_substring in row.operation]
 
     def get_rest_client(self) -> Any:
         """Return the FastAPI TestClient. NO auth dependency override.

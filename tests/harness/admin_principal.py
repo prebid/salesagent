@@ -54,8 +54,8 @@ class AdminPrincipalEnv:
         """Create the tenant and one principal, returning the principal id.
 
         Factories are bound to the session this method owns, every one of them, because
-        ``PrincipalFactory`` declares ``tenant = SubFactory(TenantFactory)`` and reaches
-        siblings (see :func:`tests.utils.database_helpers.bind_factories_to_session`).
+        ``PrincipalFactory`` reaches ``TenantFactory`` through its parent declaration, and
+        siblings beyond it (see :func:`tests.utils.database_helpers.bind_factories_to_session`).
         """
         from tests.factories import PrincipalFactory, TenantFactory
         from tests.utils.database_helpers import bind_factories_to_session

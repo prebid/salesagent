@@ -9,6 +9,7 @@ import pytest
 from tests.harness import _base
 from tests.harness.transport import E2EConfig
 from tests.harness.wire_fixtures import wire_error_result
+from tests.helpers.mcp_http import mcp_tool_server
 
 
 @pytest.mark.parametrize("sse", [False, True])
@@ -288,35 +289,21 @@ def test_unrecognized_stack_probe_error_propagates(configured_stack, monkeypatch
 
 
 def test_mcp_ignores_failed_optional_discovery_when_call_succeeds(monkeypatch):
-    import httpx2
-
-    from tests.harness._base import BaseTestEnv
     from tests.harness.address_table import ADDRESS_TABLE
     from tests.harness.client import _deliver_e2e_mcp
     from tests.harness.transport import Transport
-    from tests.helpers.mcp_http import mcp_handshake_response, mock_mcp_http
 
-    def respond(request):
-        if request.method != "POST":
-            return httpx2.Response(405)
-        frame = json.loads(request.content)
-        handshake = mcp_handshake_response(frame, discover_status=404)
-        if handshake is not None:
-            return handshake
-        return httpx2.Response(
-            200,
-            json={
-                "jsonrpc": "2.0",
-                "id": frame["id"],
-                "result": {
-                    "content": [{"type": "text", "text": "{}"}],
-                    "structuredContent": {"products": []},
-                },
+    env = mcp_tool_server(
+        monkeypatch,
+        {
+            "jsonrpc": "2.0",
+            "result": {
+                "content": [{"type": "text", "text": "{}"}],
+                "structuredContent": {"products": []},
             },
-        )
-
-    mock_mcp_http(monkeypatch, respond)
-    env = BaseTestEnv(e2e_config=E2EConfig(base_url="http://transport-test", postgres_url="postgresql://unused/db"))
+        },
+        discover_status=404,
+    )
     result = _deliver_e2e_mcp(env, ADDRESS_TABLE.resolve("get_products", Transport.E2E_MCP), {}, {})
     assert result.wire_response == {"products": []}
 
@@ -347,39 +334,25 @@ def test_mcp_payload_fallback_does_not_preempt_transport_error_text():
 @pytest.mark.parametrize("placement", ["structured", "jsonrpc"])
 @pytest.mark.parametrize("status", [200, 401])
 def test_sdk_error_preserves_received_envelope_before_text(monkeypatch, text, placement, status):
-    import httpx2
-
-    from tests.harness._base import BaseTestEnv
     from tests.harness.address_table import ADDRESS_TABLE
     from tests.harness.client import _deliver_e2e_mcp
     from tests.harness.transport import Transport
-    from tests.helpers.mcp_http import mcp_handshake_response, mock_mcp_http
 
     entry = {"code": "RATE_LIMITED", "message": "Rate limited", "recovery": "transient", "retry_after": 5}
     structured = {"adcp_error": entry, "errors": [entry], "marker": "received structured body"}
 
-    def respond(request):
-        if request.method != "POST":
-            return httpx2.Response(405)
-        frame = json.loads(request.content)
-        handshake = mcp_handshake_response(frame)
-        if handshake is not None:
-            return handshake
-        body = (
-            {
-                "result": {
-                    "isError": True,
-                    "structuredContent": structured,
-                    "content": [{"type": "text", "text": text}],
-                }
+    body = (
+        {
+            "result": {
+                "isError": True,
+                "structuredContent": structured,
+                "content": [{"type": "text", "text": text}],
             }
-            if placement == "structured"
-            else {"error": {"code": -32028, "message": text, "data": structured}}
-        )
-        return httpx2.Response(status, json={"jsonrpc": "2.0", "id": frame["id"], **body})
-
-    mock_mcp_http(monkeypatch, respond)
-    env = BaseTestEnv(e2e_config=E2EConfig(base_url="http://transport-test", postgres_url="postgresql://unused/db"))
+        }
+        if placement == "structured"
+        else {"error": {"code": -32028, "message": text, "data": structured}}
+    )
+    env = mcp_tool_server(monkeypatch, {"jsonrpc": "2.0", **body}, status=status)
     with pytest.raises(_base.WireError) as caught:
         _deliver_e2e_mcp(env, ADDRESS_TABLE.resolve("get_products", Transport.E2E_MCP), {}, {})
     assert caught.value.envelope == structured

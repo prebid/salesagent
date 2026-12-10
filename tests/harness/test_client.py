@@ -23,7 +23,7 @@ from tests.harness.address_table import NoAddressForTransport, ToolAddress
 from tests.harness.client import AdCPTestClient, _wrap_rest, unwrap_rest_response
 from tests.harness.transport import Transport
 from tests.helpers.credentials import credential_headers
-from tests.helpers.mcp_http import mcp_handshake_response, mock_mcp_http
+from tests.helpers.mcp_http import mcp_tool_server
 
 
 class TestClientMcpDispatchNoDb:
@@ -507,8 +507,7 @@ class TestClientE2eMcpHttpRefusals:
 
         result.assert_wire_error("AUTH_MISSING", recovery="correctable")
         assert result.wire_error_envelope == envelope
-        assert result.raw_response.status_code == 401
-        assert result.raw_response.headers["www-authenticate"] == "Bearer"
+        result.assert_auth_challenge("AUTH_MISSING")
 
     @pytest.mark.parametrize(
         "body",
@@ -522,7 +521,7 @@ class TestClientE2eMcpHttpRefusals:
     def test_http_status_alone_never_becomes_an_adcp_error(self, monkeypatch, body):
         result = self._dispatch(monkeypatch, body)
 
-        assert result.raw_response.status_code == 401
+        result.assert_auth_challenge("AUTH_MISSING")
         assert result.wire_error_envelope is None
 
     def test_legacy_tuple_in_an_mcp_error_frame_has_no_invented_envelope(self, monkeypatch):
@@ -536,38 +535,17 @@ class TestClientE2eMcpHttpRefusals:
         )
         assert result.is_error is True
         assert result.wire_error_envelope is None
-        assert result.raw_response.status_code == 401
-        assert result.raw_response.headers["www-authenticate"] == "Bearer"
+        result.assert_auth_challenge("AUTH_MISSING")
 
     @staticmethod
     def _dispatch(monkeypatch, refusal):
-        import json
-
-        import httpx2 as httpx
-
-        from tests.harness._base import BaseTestEnv
-        from tests.harness.transport import E2EConfig
-
-        def respond(request):
-            if request.method != "POST":
-                return httpx.Response(405)
-            frame = json.loads(request.content)
-            handshake = mcp_handshake_response(frame)
-            if handshake is not None:
-                return handshake
-            headers = {"content-type": "application/json", "www-authenticate": "Bearer"}
-            if isinstance(refusal, bytes):
-                payload_bytes = refusal
-            else:
-                payload_bytes = json.dumps({**refusal, "id": frame["id"]}).encode()
-
-            async def _body(data: bytes):
-                yield data
-
-            return httpx.Response(401, content=_body(payload_bytes), headers=headers)
-
-        mock_mcp_http(monkeypatch, respond)
-        env = BaseTestEnv(e2e_config=E2EConfig(base_url="http://refusal-test", postgres_url="postgresql://unused/db"))
+        env = mcp_tool_server(
+            monkeypatch,
+            refusal,
+            status=401,
+            headers={"content-type": "application/json", "www-authenticate": "Bearer"},
+            streaming=True,
+        )
         return AdCPTestClient(env).call("list_accounts", {}, Transport.E2E_MCP, credential={})
 
 

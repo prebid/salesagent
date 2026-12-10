@@ -2,83 +2,45 @@
 
 import json
 import logging
-from dataclasses import dataclass
-from datetime import UTC, datetime
 
 from flask import Blueprint, jsonify, render_template
+from google.auth.exceptions import RefreshError
 from googleads import ad_manager, oauth2
 from sqlalchemy import select
 
-from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS
+from src.adapters.gam.client import (
+    GAMCallFailed,
+    GAMClientManager,
+    accessible_networks,
+    current_network,
+    current_network_user,
+)
 from src.adapters.gam_inventory_discovery import GAMInventoryDiscovery
-from src.adapters.gam_reporting_service import GAMReportingService
 from src.admin.form_validation import json_object_body, parse_json_field
-from src.admin.gam_utils import GAMOAuthNotConfigured
+from src.admin.gam_utils import GAMOAuthNotConfigured, InvalidGAMRefreshToken
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
-from src.core.database.models import AdapterConfig, GAMLineItem, GAMOrder, Tenant, UserRole
+from src.core.database.models import Tenant, UserRole, usable_client_email
 from src.core.database.repositories.adapter_config import AdapterConfigRepository, read_adapter_config
+from src.core.database.repositories.gam_order import GAMLineItemRepository, GAMOrderRepository
 from src.core.database.repositories.sync_job import SyncJobRepository
+from src.core.database.repositories.tenant_config import TenantConfigRepository
+from src.core.exceptions import AdCPSalesAgentError
 from src.core.operator_errors import (
     ConnectionTestFailed,
     FormIssue,
     InvalidFormInput,
     StateConflict,
     TenantNotFound,
-    safe_error_message,
 )
 
 logger = logging.getLogger(__name__)
 
 # Create blueprint
 gam_bp = Blueprint("gam", __name__, url_prefix="/tenant/<tenant_id>/gam")
-
-
-@dataclass(frozen=True)
-class _GamLineItemView:
-    """Display-only view of a line item fetched live from GAM.
-
-    NOT an ORM instance on purpose: the fetch-from-GAM fallback of
-    ``view_gam_line_item`` only needs attribute access for the template and
-    the order lookup, and constructing a ``GAMLineItem`` here both risked
-    accidental persistence and drifted from the mapper (seven phantom kwargs
-    raised TypeError — salesagent-3pj8). Attribute names mirror the real
-    ``GAMLineItem`` columns so templates cannot tell the two apart.
-    """
-
-    tenant_id: str
-    line_item_id: str
-    name: str
-    order_id: str
-    status: str
-    start_date: object
-    end_date: object
-    line_item_type: str
-    priority: int | None
-    cost_type: str | None
-    cost_per_unit: int | None
-    goal_type: str | None
-    primary_goal_units: int | None
-    stats_impressions: int
-    stats_clicks: int
-    stats_ctr: float
-    targeting: dict | None
-    last_synced: datetime
-
-
-def _validate_gam_config(session, tenant_id: str) -> tuple[AdapterConfig | None, str | None]:
-    """Validate that a tenant has a complete GAM configuration.
-
-    Returns (adapter_config, None) on success, or (None, error_message) on failure.
-    """
-    repo = AdapterConfigRepository(session, tenant_id)
-    config = repo.find_by_tenant()
-    if not config or not config.gam_network_code or not repo.has_gam_credentials(config):
-        return None, "Please connect your GAM account first. Go to Ad Server settings to configure GAM."
-    return config, None
 
 
 def _presented_or_stored_refresh_token(tenant_id: str, presented: object) -> str:
@@ -98,6 +60,14 @@ def _presented_or_stored_refresh_token(tenant_id: str, presented: object) -> str
     return config.gam_refresh_token or ""
 
 
+def _refresh_or_refuse(oauth2_client: oauth2.GoogleRefreshTokenClient) -> None:
+    """Exchange the refresh token for an access token; Google refusing it is the operator's to fix."""
+    try:
+        oauth2_client.Refresh()
+    except RefreshError as e:
+        raise InvalidGAMRefreshToken("Google refused the GAM refresh token") from e
+
+
 def validate_gam_network_response(network) -> tuple[bool, str | None]:
     """Validate GAM network response structure."""
     if not network:
@@ -112,27 +82,28 @@ def validate_gam_network_response(network) -> tuple[bool, str | None]:
     return True, None
 
 
-def validate_gam_user_response(user) -> tuple[bool, str | None]:
-    """Validate GAM user response structure."""
-    if not user:
-        return False, "User response is None"
+def _service_account_key_issue(key_data: object) -> str | None:
+    """What is wrong with a parsed service-account key document, or ``None`` when it can be stored.
 
-    # Check required fields
-    if "id" not in user:
-        return False, "Missing required field: id"
-
-    return True, None
-
-
-def safe_get(obj, key, default=None):
-    """Get value from dict or zeep SOAP object.
-
-    GAM API returns zeep objects which support bracket notation (obj["key"])
-    but not .get() method. This helper handles both dict and zeep objects.
+    Its ``client_email`` becomes ``gam_service_account_email`` (the ``AdapterConfig`` setter),
+    which ``tenant_status`` needs, so an empty or null one is refused rather than stored.
     """
-    if hasattr(obj, "get"):
-        return obj.get(key, default)
-    return getattr(obj, key, default)
+    if not isinstance(key_data, dict):
+        return "Service account JSON must be a JSON object"
+    required_fields = ["type", "project_id", "private_key_id", "private_key", "client_email"]
+    missing_fields = [field for field in required_fields if field not in key_data]
+    if missing_fields:
+        return f"Service account JSON missing required fields: {', '.join(missing_fields)}"
+    if key_data.get("type") != "service_account":
+        return "Service account JSON must be of type 'service_account'"
+    client_email = usable_client_email(key_data)
+    if not client_email:
+        return "Service account JSON client_email must not be empty"
+    if len(client_email) > 255:
+        # gam_service_account_email is String(255); refuse here with a 400 rather than let the
+        # setter store it and the commit fail with a 500.
+        return "Service account JSON client_email is too long"
+    return None
 
 
 def validate_gam_config(data: dict) -> None:
@@ -169,19 +140,8 @@ def validate_gam_config(data: dict) -> None:
                 import json
 
                 key_data = json.loads(service_account_json)
-                required_fields = ["type", "project_id", "private_key_id", "private_key", "client_email"]
-                missing_fields = [field for field in required_fields if field not in key_data]
-                if missing_fields:
-                    errors.append(
-                        FormIssue(
-                            "service_account_json",
-                            f"Service account JSON missing required fields: {', '.join(missing_fields)}",
-                        )
-                    )
-                elif key_data.get("type") != "service_account":
-                    errors.append(
-                        FormIssue("service_account_json", "Service account JSON must be of type 'service_account'")
-                    )
+                if issue := _service_account_key_issue(key_data):
+                    errors.append(FormIssue("service_account_json", issue))
             except json.JSONDecodeError:
                 errors.append(FormIssue("service_account_json", "Invalid JSON format in service account JSON"))
 
@@ -228,7 +188,7 @@ def detect_gam_network(tenant_id):
     )
 
     # Test if credentials are valid
-    oauth2_client.Refresh()
+    _refresh_or_refuse(oauth2_client)
 
     # Create GAM client
     client = ad_manager.AdManagerClient(oauth2_client, "AdCP-Sales-Agent")
@@ -237,118 +197,83 @@ def detect_gam_network(tenant_id):
     # get trafficker ID and network currency for that network
     if network_code_provided:
         client.network_code = network_code_provided
-        user_service = client.GetService("UserService")
-        current_user = user_service.getCurrentUser()
-
-        trafficker_id = None
-        if current_user:
-            is_valid, error_msg = validate_gam_user_response(current_user)
-            if is_valid:
-                trafficker_id = str(current_user["id"])
-            else:
-                logger.warning(f"Invalid user response: {error_msg}")
-
-        # Also get network info for currency and timezone
-        network_service = client.GetService("NetworkService")
-        current_network = network_service.getCurrentNetwork()
-        currency_code = safe_get(current_network, "currencyCode", "USD") if current_network else "USD"
-        secondary_currencies = safe_get(current_network, "secondaryCurrencyCodes") or [] if current_network else []
-        timezone = safe_get(current_network, "timeZone") if current_network else None
-
+        user = current_network_user(client)
+        network = current_network(client)
         return jsonify(
             {
                 "success": True,
                 "network_code": network_code_provided,
-                "trafficker_id": trafficker_id,
-                "currency_code": currency_code,
-                "secondary_currencies": secondary_currencies,
-                "timezone": timezone,
+                "trafficker_id": str(user.id),
+                "currency_code": network["currencyCode"],
+                "secondary_currencies": network["secondaryCurrencyCodes"],
+                "timezone": network["timeZone"],
             }
         )
 
-    # Get network service and retrieve network info
-    network_service = client.GetService("NetworkService")
-
-    # Try getAllNetworks first (doesn't require network_code)
-    try:
-        all_networks = network_service.getAllNetworks()
-        logger.info(f"getAllNetworks() returned: {all_networks}")
-        if all_networks and len(all_networks) > 0:
-            # Validate all networks
-            validated_networks = []
-            for network in all_networks:
-                is_valid, error_msg = validate_gam_network_response(network)
-                if is_valid:
-                    validated_networks.append(
-                        {
-                            "network_code": str(network["networkCode"]),
-                            "network_name": network["displayName"],
-                            "network_id": str(network["id"]),
-                            "currency_code": safe_get(network, "currencyCode", "USD"),
-                            "secondary_currencies": safe_get(network, "secondaryCurrencyCodes") or [],
-                            "timezone": safe_get(network, "timeZone"),
-                        }
-                    )
-                else:
-                    logger.warning(f"Invalid network in list: {error_msg}")
-
-            if not validated_networks:
-                raise ConnectionTestFailed(
-                    f"GAM network detection for tenant {tenant_id}: no network validated",
-                    details=("No valid networks found in GAM account",),
-                )
-
-            # If multiple networks, return list for user to choose
-            if len(validated_networks) > 1:
-                return jsonify(
+    all_networks = accessible_networks(client, "oauth")
+    if all_networks:
+        # Validate all networks
+        validated_networks = []
+        for network in all_networks:
+            is_valid, error_msg = validate_gam_network_response(network)
+            if is_valid:
+                validated_networks.append(
                     {
-                        "success": True,
-                        "multiple_networks": True,
-                        "networks": validated_networks,
-                        "network_count": len(validated_networks),
+                        "network_code": str(network["networkCode"]),
+                        "network_name": network["displayName"],
+                        "network_id": str(network["id"]),
+                        "currency_code": network["currencyCode"],
+                        "secondary_currencies": network["secondaryCurrencyCodes"],
+                        "timezone": network["timeZone"],
                     }
                 )
+            else:
+                logger.warning(f"Invalid network in list: {error_msg}")
 
-            # Single network - auto-select and get trafficker ID
-            network = all_networks[0]
-            trafficker_id = None
-            try:
-                # Set the network code in the client so we can get user info
-                client.network_code = str(network["networkCode"])
-                user_service = client.GetService("UserService")
-                current_user = user_service.getCurrentUser()
+        if not validated_networks:
+            raise ConnectionTestFailed(
+                f"GAM network detection for tenant {tenant_id}: no network validated",
+                details=("No valid networks found in GAM account",),
+            )
 
-                if current_user:
-                    # Validate user response
-                    is_valid, error_msg = validate_gam_user_response(current_user)
-                    if is_valid:
-                        trafficker_id = str(current_user["id"])
-                        logger.info(f"Detected current user ID: {trafficker_id}")
-                    else:
-                        logger.warning(f"Invalid user response: {error_msg}")
-            except GAM_CALL_ERRORS:
-                # The trafficker id is optional here: the operator can enter it.
-                logger.warning("Could not get the current GAM user; trafficker id left unset", exc_info=True)
-
+        # If multiple networks, return list for user to choose
+        if len(validated_networks) > 1:
             return jsonify(
                 {
                     "success": True,
-                    "network_code": str(network["networkCode"]),
-                    "network_name": network["displayName"],
-                    "network_id": str(network["id"]),
-                    "network_count": 1,
-                    "trafficker_id": trafficker_id,
-                    "currency_code": safe_get(network, "currencyCode", "USD"),
-                    "secondary_currencies": safe_get(network, "secondaryCurrencyCodes") or [],
-                    "timezone": safe_get(network, "timeZone"),
+                    "multiple_networks": True,
+                    "networks": validated_networks,
+                    "network_count": len(validated_networks),
                 }
             )
-    except AttributeError as e:
-        # getAllNetworks might not be available in this GAM version
-        logger.info(f"getAllNetworks AttributeError: {e}")
-        pass
 
-    # If getAllNetworks didn't work, we can't get the network without a network_code
+        # Single network - auto-select and get trafficker ID
+        network = all_networks[0]
+        trafficker_id = None
+        try:
+            # Set the network code in the client so we can get user info
+            client.network_code = str(network["networkCode"])
+            trafficker_id = str(current_network_user(client).id)
+            logger.info(f"Detected current user ID: {trafficker_id}")
+        except GAMCallFailed:
+            # The trafficker id is optional here: the operator can enter it. The fault is logged.
+            logger.warning("Could not get the current GAM user; trafficker id left unset")
+
+        return jsonify(
+            {
+                "success": True,
+                "network_code": str(network["networkCode"]),
+                "network_name": network["displayName"],
+                "network_id": str(network["id"]),
+                "network_count": 1,
+                "trafficker_id": trafficker_id,
+                "currency_code": network["currencyCode"],
+                "secondary_currencies": network["secondaryCurrencyCodes"],
+                "timezone": network["timeZone"],
+            }
+        )
+
+    # getAllNetworks() answered no network, and without a network_code there is nothing else to ask for
     raise ConnectionTestFailed(
         f"GAM network detection for tenant {tenant_id}: getAllNetworks() returned nothing",
         details=(
@@ -479,81 +404,13 @@ def configure_gam(tenant_id):
 @gam_bp.route("/line-item/<line_item_id>")
 @require_tenant_access()
 def view_gam_line_item(tenant_id, line_item_id):
-    """View details of a GAM line item."""
+    """View details of a GAM line item the orders sync stored."""
     with get_db_session() as db_session:
-        # Get the line item (falls back to a live-GAM display view below)
-        line_item: GAMLineItem | _GamLineItemView | None = db_session.scalars(
-            select(GAMLineItem).filter_by(tenant_id=tenant_id, line_item_id=line_item_id)
-        ).first()
-
-        if not line_item:
-            # Try to fetch from GAM if not in database
-            tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
-
-            if not tenant:
-                return render_template("error.html", error="Tenant not found"), 404
-
-            # Validate GAM configuration via repository
-            adapter_config, gam_error = _validate_gam_config(db_session, tenant_id)
-            if gam_error:
-                return render_template("error.html", error=gam_error), 400
-
-            # Initialize GAM reporting service
-            reporting_service = GAMReportingService(
-                network_code=adapter_config.gam_network_code,
-                refresh_token=adapter_config.gam_refresh_token,
-            )
-
-            # Fetch line item details from GAM
-            line_item_data = reporting_service.get_line_item_details(line_item_id)
-
-            if not line_item_data:
-                return render_template("error.html", error="Line item not found in GAM"), 404
-
-            # Display-only view — deliberately not an ORM instance (see
-            # _GamLineItemView). No delivery stats: this item was never
-            # synced locally.
-            line_item = _GamLineItemView(
-                tenant_id=tenant_id,
-                line_item_id=line_item_id,
-                name=line_item_data.get("name", "Unknown"),
-                order_id=str(line_item_data.get("orderId", "")),
-                status=line_item_data.get("status", "UNKNOWN"),
-                start_date=line_item_data.get("startDateTime"),
-                end_date=line_item_data.get("endDateTime"),
-                line_item_type=line_item_data.get("lineItemType", "UNKNOWN"),
-                priority=line_item_data.get("priority"),
-                cost_type=line_item_data.get("costType"),
-                cost_per_unit=line_item_data.get("costPerUnit", {}).get("microAmount"),
-                goal_type=line_item_data.get("primaryGoal", {}).get("goalType"),
-                primary_goal_units=line_item_data.get("primaryGoal", {}).get("units"),
-                stats_impressions=0,
-                stats_clicks=0,
-                stats_ctr=0.0,
-                targeting=line_item_data.get("targeting"),
-                last_synced=datetime.now(UTC),
-            )
-
-            # Get the order if available
-            if line_item.order_id:
-                order = db_session.scalars(
-                    select(GAMOrder).filter_by(tenant_id=tenant_id, order_id=line_item.order_id)
-                ).first()
-            else:
-                order = None
-
-        else:
-            # Get the associated order
-            order = (
-                db_session.scalars(select(GAMOrder).filter_by(tenant_id=tenant_id, order_id=line_item.order_id)).first()
-                if line_item.order_id
-                else None
-            )
-
-        # Get tenant for template
-        tenant_obj = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
-        if not tenant_obj:
-            return render_template("error.html", error="Tenant not found"), 404
+        line_items = GAMLineItemRepository(db_session, tenant_id)
+        line_item = line_items.require(line_items.get, line_item_id)
+        order = GAMOrderRepository(db_session, tenant_id).get(line_item.order_id) if line_item.order_id else None
+        tenants = TenantConfigRepository(db_session, tenant_id)
+        tenant_obj = tenants.require(tenants.get_tenant)
 
         return render_template(
             "gam_line_item_viewer.html",
@@ -573,30 +430,10 @@ def view_gam_line_item(tenant_id, line_item_id):
 def get_gam_custom_targeting_keys(tenant_id):
     """Get GAM custom targeting keys."""
     with get_db_session() as db_session:
-        tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
-
-        if not tenant:
-            return jsonify({"error": "Tenant not found"}), 404
-
-        # Validate GAM configuration via repository
-        adapter_config, gam_error = _validate_gam_config(db_session, tenant_id)
-        if gam_error:
-            return jsonify({"error": gam_error}), 400
-
-        # Create OAuth2 client
-        gam_auth = get_settings().auth
-        oauth2_client = oauth2.GoogleRefreshTokenClient(
-            client_id=gam_auth.gam_oauth_client_id,
-            client_secret=gam_auth.gam_oauth_client_secret,
-            refresh_token=adapter_config.gam_refresh_token,
-        )
-
-        # Create GAM client
-        client = ad_manager.AdManagerClient(
-            oauth2_client, "Prebid Sales Agent", network_code=adapter_config.gam_network_code
-        )
-
-        # Initialize GAM inventory discovery
+        tenants = TenantConfigRepository(db_session, tenant_id)
+        tenants.require(tenants.get_tenant)
+        adapter_config = AdapterConfigRepository(db_session, tenant_id).require_gam_config()
+        client = GAMClientManager.for_adapter_config(adapter_config).get_client()
         discovery = GAMInventoryDiscovery(client=client, tenant_id=tenant_id)
 
         # Get custom targeting keys
@@ -685,22 +522,18 @@ def reset_stuck_sync(tenant_id):
     Marks any running inventory sync as failed and allows a new sync to start.
     Use this when a sync appears to be hanging or frozen.
     """
-    with get_db_session() as db_session:
-        from src.core.database.models import SyncJob
+    from src.core.database.repositories.uow import SyncJobUoW
+
+    with SyncJobUoW(tenant_id) as uow:
+        assert uow.sync_jobs is not None
 
         # Find running inventory sync
-        running_sync = db_session.scalars(
-            select(SyncJob).where(
-                SyncJob.tenant_id == tenant_id, SyncJob.status == "running", SyncJob.sync_type == "inventory"
-            )
-        ).first()
+        running_sync = uow.sync_jobs.find_running("inventory")
 
         if not running_sync:
             raise NoRunningSyncToReset(f"Stuck-sync reset for tenant {tenant_id}: no inventory sync is running")
 
-        running_sync.mark_failed("Manually reset by admin (sync appeared to be stuck)")
-
-        db_session.commit()
+        uow.sync_jobs.record_failure(running_sync.sync_id, "Manually reset by admin (sync appeared to be stuck)")
 
         logger.info(
             f"Admin reset stuck sync {running_sync.sync_id} for tenant {tenant_id} "
@@ -761,38 +594,6 @@ def get_service_account_email(tenant_id):
         return jsonify({"success": True, "service_account_email": None, "message": "No service account created"})
 
 
-def _network_summary(network) -> dict:
-    """The fields of a GAM ``Network`` the connection test reports (GAM's camelCase names)."""
-    return {
-        "id": network["id"],
-        "displayName": network["displayName"],
-        "networkCode": network["networkCode"],
-        "currencyCode": safe_get(network, "currencyCode", "USD"),
-        "secondaryCurrencyCodes": safe_get(network, "secondaryCurrencyCodes") or [],
-        "timeZone": safe_get(network, "timeZone"),
-    }
-
-
-def _accessible_networks(network_service, auth_method: str) -> list[dict]:
-    """The networks the credentials reach; raises one of :data:`GAM_CALL_ERRORS` when GAM fails.
-
-    A service account has its network code set already, so it asks for the current network.
-    OAuth asks for all networks, and falls back to the current one when this API version
-    has no ``getAllNetworks``.
-    """
-    if auth_method != "service_account":
-        try:
-            all_networks = network_service.getAllNetworks()
-        except AttributeError:
-            logger.info("getAllNetworks not available, falling back to getCurrentNetwork")
-        else:
-            logger.info(f"getAllNetworks() returned {len(all_networks or [])} networks")
-            return [_network_summary(network) for network in all_networks or []]
-    current_network = network_service.getCurrentNetwork()
-    logger.info(f"getCurrentNetwork() returned: {current_network}")
-    return [_network_summary(current_network)]
-
-
 @gam_bp.route("/test-connection", methods=["POST"])
 @log_admin_action("test_gam_connection")
 @require_tenant_access()
@@ -844,7 +645,7 @@ def test_gam_connection(tenant_id):
         )
 
         # Test if credentials are valid by trying to refresh
-        oauth2_client.Refresh()
+        _refresh_or_refuse(oauth2_client)
         # The adapter config keys GAMAuthManager reads (build_gam_config_from_adapter's).
         gam_config = {"refresh_token": refresh_token}
 
@@ -901,17 +702,9 @@ def test_gam_connection(tenant_id):
     else:
         client = ad_manager.AdManagerClient(oauth2_client, "AdCP-Sales-Agent-Setup")
 
-    # Get network service
-    network_service = client.GetService("NetworkService")
-
-    # Get all networks user has access to. A failed lookup is reported below with the
-    # reference it was logged under.
-    networks: list[dict] = []
-    network_error = None
-    try:
-        networks = _accessible_networks(network_service, auth_method)
-    except GAM_CALL_ERRORS as e:
-        network_error = safe_error_message(e, f"Network lookup failed for tenant {tenant_id}")
+    # Get all networks user has access to. A failed lookup raises GAMCallFailed, which the
+    # error handler answers.
+    networks = accessible_networks(client, auth_method)
 
     # If no network is accessible, the connection test must fail.
     # The OAuth / service-account handshake can succeed while the
@@ -939,7 +732,7 @@ def test_gam_connection(tenant_id):
             )
         raise ConnectionTestFailed(
             f"GAM connection test for tenant {tenant_id}: no accessible network",
-            details=(error_msg, network_error) if network_error else (error_msg,),
+            details=(error_msg,),
         )
 
     result = {
@@ -989,17 +782,21 @@ def test_gam_connection(tenant_id):
             result["companies"] = companies
 
             # Get current user info
-            user_service = client.GetService("UserService")
-            current_user = user_service.getCurrentUser()
+            current_user = current_network_user(client)
             result["current_user"] = {
                 "id": current_user.id,
                 "name": current_user.name,
                 "email": current_user.email,
             }
 
-        except GAM_CALL_ERRORS as e:
-            # It's okay if we can't fetch companies/users.
-            result["warning"] = safe_error_message(e, "Connected but couldn't fetch all resources")
+        except GAMCallFailed as e:
+            # It's okay if we can't fetch companies/users. The detail names the logged fault.
+            result["warning"] = " ".join(("Connected but couldn't fetch all resources.", *e.details()))
+        except AdCPSalesAgentError as e:
+            # Building the adapter refused the configuration: still a working connection. The
+            # warning is the error's code-table sentence, never the cause's text.
+            logger.warning("GAM connection test for tenant %s: resource fetch refused", tenant_id, exc_info=True)
+            result["warning"] = f"Connected but couldn't fetch all resources. {e.message}"
 
     return jsonify(result)
 
@@ -1007,48 +804,25 @@ def test_gam_connection(tenant_id):
 @gam_bp.route("/api/line-item/<line_item_id>", methods=["GET"])
 @require_tenant_access()
 def get_gam_line_item_api(tenant_id, line_item_id):
-    """API endpoint to get GAM line item details."""
+    """The GAM line item the orders sync stored, as JSON."""
     with get_db_session() as db_session:
-        # Get the line item
-        line_item = db_session.scalars(
-            select(GAMLineItem).filter_by(tenant_id=tenant_id, line_item_id=line_item_id)
-        ).first()
-
-        if not line_item:
-            # Try to fetch from GAM if not in database
-            tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
-
-            if not tenant:
-                return jsonify({"error": "Tenant not found"}), 404
-
-            # Validate GAM configuration via repository
-            adapter_config, gam_error = _validate_gam_config(db_session, tenant_id)
-            if gam_error:
-                return jsonify({"error": gam_error}), 400
-
-            # Initialize GAM reporting service
-            reporting_service = GAMReportingService(
-                network_code=adapter_config.gam_network_code,
-                refresh_token=adapter_config.gam_refresh_token,
-            )
-
-            # Fetch line item details from GAM
-            line_item_data = reporting_service.get_line_item_details(line_item_id)
-
-            if not line_item_data:
-                return jsonify({"error": "Line item not found"}), 404
-
-            return jsonify(
-                {
-                    "success": True,
-                    "line_item": line_item_data,
-                }
-            )
-
-        # Return the line item data
+        line_items = GAMLineItemRepository(db_session, tenant_id)
+        line_item = line_items.require(line_items.get, line_item_id)
+        order = GAMOrderRepository(db_session, tenant_id).get(line_item.order_id) if line_item.order_id else None
         return jsonify(
             {
                 "success": True,
+                "order": (
+                    {
+                        "id": order.order_id,
+                        "name": order.name,
+                        "advertiser_name": order.advertiser_name,
+                        "trafficker_name": order.trafficker_name,
+                        "status": order.status,
+                    }
+                    if order
+                    else None
+                ),
                 "line_item": {
                     "id": line_item.line_item_id,
                     "name": line_item.name,
@@ -1060,13 +834,19 @@ def get_gam_line_item_api(tenant_id, line_item_id):
                     "priority": line_item.priority,
                     "cost_type": line_item.cost_type,
                     "cost_per_unit": line_item.cost_per_unit,
-                    "currency": line_item.currency_code,
                     "goal_type": line_item.goal_type,
-                    "goal_units": line_item.goal_units,
-                    "units_delivered": line_item.units_delivered,
-                    "impressions_delivered": line_item.impressions_delivered,
-                    "clicks_delivered": line_item.clicks_delivered,
-                    "ctr": line_item.ctr,
+                    "goal_units": line_item.primary_goal_units,
+                    "impressions_delivered": line_item.stats_impressions,
+                    "clicks_delivered": line_item.stats_clicks,
+                    "ctr": line_item.stats_ctr,
+                    "delivery_rate_type": line_item.delivery_rate_type,
+                    "allow_overbook": line_item.allow_overbook,
+                    "skip_inventory_check": line_item.skip_inventory_check,
+                    "reserve_at_creation": line_item.reserve_at_creation,
+                    # As the orders sync stored them: GAM's own objects, serialized.
+                    "targeting": line_item.targeting,
+                    "creative_placeholders": line_item.creative_placeholders,
+                    "frequency_caps": line_item.frequency_caps,
                     "last_synced": line_item.last_synced.isoformat() if line_item.last_synced else None,
                 },
             }
