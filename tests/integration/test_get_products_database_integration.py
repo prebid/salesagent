@@ -173,6 +173,7 @@ class TestDatabasePerformanceOptimization:
 
     def test_large_dataset_conversion_performance(self, integration_db):
         """Test database conversion performance with large datasets."""
+        expected_rates = {}
         with IntegrationEnv() as _env:
             tenant = TenantFactory(tenant_id="perf-test", subdomain="perf-test")
             for i in range(100):
@@ -182,10 +183,12 @@ class TestDatabasePerformanceOptimization:
                     name=f"Performance Test Product {i}",
                     delivery_type="non_guaranteed",
                 )
+                rate = Decimal("5.0") + Decimal(i) * Decimal("0.1")
+                expected_rates[product.product_id] = rate
                 PricingOptionFactory(
                     product=product,
                     pricing_model="cpm",
-                    rate=Decimal("5.0") + (Decimal(str(i)) * Decimal("0.1")),
+                    rate=rate,
                     is_fixed=False,
                 )
 
@@ -201,10 +204,8 @@ class TestDatabasePerformanceOptimization:
         assert len(products) == 100
         assert query_time < 2.0, f"Query took {query_time:.2f}s, expected < 2.0s"
 
-        for i, product in enumerate(products):
-            assert len(product.pricing_options) == 1
-            expected_rate = Decimal("5.0") + (Decimal(str(i)) * Decimal("0.1"))
-            assert product.pricing_options[0].rate == expected_rate
+        assert all(len(product.pricing_options) == 1 for product in products)
+        assert {product.product_id: product.pricing_options[0].rate for product in products} == expected_rates
 
     def test_concurrent_field_access(self, integration_db):
         """Test concurrent access to database fields to catch race conditions."""
