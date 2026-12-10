@@ -613,7 +613,9 @@ class GamSellerMixin:
         from tests.factories import GAMInventoryFactory, ProductInventoryMappingFactory
 
         network_id = self.gam_inventory(kind, inventory_id)
-        GAMInventoryFactory(tenant_id=product.tenant_id, inventory_type=kind, inventory_id=network_id)
+        # The seller's own ad unit is synced already (``sell_through_gam``); any other is synced here.
+        if (kind, network_id) != ("ad_unit", self._gam_ad_unit_id):
+            GAMInventoryFactory(tenant_id=product.tenant_id, inventory_type=kind, inventory_id=network_id)
         ProductInventoryMappingFactory(product=product, inventory_type=kind, inventory_id=network_id)
         self._commit_factory_data()
 

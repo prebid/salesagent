@@ -3373,7 +3373,7 @@ async def _create_media_buy_impl(
 
         # GAM books a line item per package from the product's resolved implementation config,
         # so for GAM each package carries that value to the adapter; no other adapter reads it.
-        books_gam_line_items = _adapter_books_gam_line_items(type(adapter))
+        books_gam_line_items = _adapter_books_gam_line_items(adapter.__class__)
 
         # Validate and auto-generate GAM implementation_config for each product if needed
         if books_gam_line_items:
