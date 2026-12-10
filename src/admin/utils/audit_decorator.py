@@ -17,12 +17,19 @@ from typing import Any
 
 from flask import g, request, session
 
+from src.admin.utils.helpers import mark_wrapper, recorded_marks
 from src.core.exceptions import AdCPSalesAgentError
-from src.core.operator_errors import best_effort
+from src.core.operator_errors import OperatorRefusal, best_effort
 from src.core.webhook_validator import UNPARSEABLE_WEBHOOK_URL_FOR_LOG, url_for_record
 
+#: The attribute :func:`log_admin_action` sets on the wrapper it returns: the operation name.
+#: Only :func:`audit_operations` reads it; nothing on the request path does.
+_AUDIT_OPERATION_ATTRIBUTE = "audit_operation"
+
 #: What the audit row of an action that raised records. The exception itself is logged
-#: under a reference by the admin error handler; its text never reaches the audit log.
+#: under a reference by the admin error handler; its text never reaches the audit log. A
+#: raised OperatorRefusal records its own MESSAGE instead: refusals are logged with no
+#: reference, so there is nothing in the log for this text to point to.
 _RAISED_MESSAGE = "The action failed with an error; the server log has the details"
 
 # Which field names mark a secret. Names are normalised first (see _normalize_field_name),
@@ -252,6 +259,9 @@ def log_admin_action(
             try:
                 result = f(*args, **kwargs)
                 success, error_message = True, None
+            except OperatorRefusal as refusal:
+                error_message = refusal.MESSAGE
+                raise
             finally:
                 # A handler that CAUGHT its own refusal returned normally, so the block
                 # above marked it a success. Without this, such a refusal audits as a
@@ -293,6 +303,11 @@ def log_admin_action(
 
             return result
 
-        return decorated_function
+        return mark_wrapper(decorated_function, _AUDIT_OPERATION_ATTRIBUTE, operation_name)
 
     return decorator
+
+
+def audit_operations(view: Callable[..., Any]) -> tuple[str, ...]:
+    """The operations :func:`log_admin_action` records on *view*, outermost first, each once."""
+    return recorded_marks(view, _AUDIT_OPERATION_ATTRIBUTE)

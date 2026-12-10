@@ -40,9 +40,6 @@ def synced(integration_db, bound_factory_session):
     """
     from tests.factories import PrincipalFactory, TenantFactory
 
-    # The TENANT OBJECT is passed, not just its id: tenant_id on these factories is a
-    # LazyAttribute off a SubFactory, so supplying the id alone still builds a second
-    # tenant and collides on the (tenant_id, currency_code) key.
     tenant = TenantFactory(tenant_id=TENANT_ID, subdomain="sync-idem", ad_server="mock", approval_mode="auto-approve")
     # No CurrencyLimitFactory call: TenantFactory already creates the USD limit, and a
     # second one violates uq_currency_limit.

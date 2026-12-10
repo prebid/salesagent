@@ -20,7 +20,15 @@ from __future__ import annotations
 import pytest
 from pydantic import BaseModel
 
-from tests.bdd.steps._outcome_helpers import WIRE_MISSING, wire_absent, wire_dict, wire_field, wire_lookup
+from tests.bdd.steps._outcome_helpers import (
+    WIRE_MISSING,
+    assert_refusal_problems,
+    wire_absent,
+    wire_absent_or_false,
+    wire_dict,
+    wire_field,
+    wire_lookup,
+)
 from tests.harness.transport import Transport, TransportResult
 from tests.harness.wire_fixtures import wire_error_result
 from tests.helpers.envelope_assertions import assert_envelope_shape
@@ -108,6 +116,22 @@ class TestWireAbsent:
             wire_absent(_ctx(_WIRE), "media_buy.features.targeting")
 
 
+class TestWireAbsentOrFalse:
+    @pytest.mark.parametrize("path", ["catalog_applied", "media_buy.features.catalog_applied"])
+    def test_absent_passes(self, path):
+        wire_absent_or_false(_ctx(_WIRE), path)
+
+    @pytest.mark.parametrize("path", ["catalog_applied", "features.catalog_applied"])
+    def test_false_passes(self, path):
+        wire = {"catalog_applied": False, "features": {"catalog_applied": False}}
+        wire_absent_or_false(_ctx(wire), path)
+
+    @pytest.mark.parametrize("value", [True, None, 0, 1, "", "false", [], {}])
+    def test_present_value_other_than_false_fails(self, value):
+        with pytest.raises(AssertionError, match="expected absent or false on the wire"):
+            wire_absent_or_false(_ctx({"catalog_applied": value}), "catalog_applied")
+
+
 class TestWireLookup:
     """The tri-state primitive: absent vs present-with-a-value, asserting nothing.
 
@@ -160,7 +184,7 @@ class TestLoudGuardSurvivesTheExtension:
     typed payload instead of grading the wire.
     """
 
-    @pytest.mark.parametrize("helper", [wire_field, wire_absent])
+    @pytest.mark.parametrize("helper", [wire_field, wire_absent, wire_absent_or_false])
     def test_missing_wire_on_real_transport_raises(self, helper):
         with pytest.raises(AssertionError, match="does not stash success-path wire"):
             helper({"transport": Transport.MCP}, "adcp_version")
@@ -206,7 +230,7 @@ class TestMissingWireRaisesLoudly:
     """
 
     @pytest.mark.parametrize("base_ctx", [{}, {"transport": None}], ids=["key-absent", "explicit-none"])
-    @pytest.mark.parametrize("helper", [wire_field, wire_absent])
+    @pytest.mark.parametrize("helper", [wire_field, wire_absent, wire_absent_or_false])
     def test_missing_wire_raises_and_names_the_defect(self, base_ctx, helper):
         ctx = {**base_ctx, "response": _TypedPayload()}
         with pytest.raises(AssertionError, match=r"wire_response missing.*no no-wire fallback"):
@@ -698,6 +722,123 @@ class TestWireEntry:
             wire_entry(_ctx(_ACCOUNTS_WIRE), "creatives", index=0)
 
 
+class TestWireEntryPosition:
+    def test_match_returns_the_original_position(self):
+        from tests.bdd.steps._outcome_helpers import wire_entry_position
+
+        entries = [
+            None,
+            {"brand": None},
+            {"brand": {"domain": "nike.com"}, "action": "failed"},
+            {"brand": {"domain": "nike.com"}, "action": "created"},
+        ]
+        assert wire_entry_position(entries, "accounts", action="created", **{"brand.domain": "nike.com"}) == 3
+
+    def test_duplicate_matches_fail(self):
+        from tests.bdd.steps._outcome_helpers import wire_entry_position
+
+        entries = [*_ACCOUNTS_WIRE["accounts"], {"account_id": "acct_adidas"}]
+        with pytest.raises(AssertionError, match="expected exactly one"):
+            wire_entry_position(entries, "accounts", account_id="acct_adidas")
+
+
+class TestQueryMediaBuysWirePackagePosition:
+    @pytest.mark.parametrize("mb_id", [None, "target-buy"])
+    def test_package_position_is_relative_to_its_buy(self, mb_id):
+        from tests.bdd.steps.domain.uc019_query_media_buys import _wire_package_position
+
+        ctx = _ctx(
+            {
+                "media_buys": [
+                    {"media_buy_id": "buy-1", "packages": [{"package_id": "pkg-1"}, {"package_id": "pkg-2"}]},
+                    {"media_buy_id": "buy-2", "packages": []},
+                    {"media_buy_id": "buy-3", "packages": [{"package_id": "pkg-3"}, {"package_id": "pkg-target"}]},
+                ]
+            }
+        )
+        ctx["media_buy_labels"] = {"target-buy": "buy-3"}
+        assert _wire_package_position(ctx, "pkg-target", mb_id=mb_id) == (2, 1)
+
+    def test_missing_package_reports_the_package_ids_present(self):
+        from tests.bdd.steps.domain.uc019_query_media_buys import _wire_package_position
+
+        ctx = _ctx({"media_buys": [{"media_buy_id": "buy-1", "packages": [{"package_id": "pkg-present"}]}]})
+        with pytest.raises(AssertionError, match="pkg-present"):
+            _wire_package_position(ctx, "pkg-missing")
+
+
+class TestWireAdvisory:
+    @pytest.mark.parametrize("details", [None, [], {}])
+    def test_locator_ignores_an_unrelated_advisory_without_an_identity(self, details):
+        from tests.bdd.steps._outcome_helpers import wire_advisory
+
+        entries = [
+            {"code": "OTHER", "details": details},
+            {"code": "X_PREBID_PERSISTED_VALUE_UNRENDERABLE", "details": {"creative_id": "creative-bad"}},
+        ]
+        actual = wire_advisory(entries, **{"details.creative_id": "creative-bad"})
+        assert actual["code"] == "X_PREBID_PERSISTED_VALUE_UNRENDERABLE"
+
+    def test_locator_requires_the_field_and_both_entity_ids(self):
+        from tests.bdd.steps._outcome_helpers import wire_advisory
+
+        target = {
+            "field": "media_buys[1].packages[2].targeting_overlay",
+            "details": {"media_buy_id": "buy-bad", "package_id": "pkg-bad"},
+            "message": "operator-facing evidence",
+        }
+        entries = [
+            {**target, "field": "media_buys[0].packages[2].targeting_overlay"},
+            {**target, "details": {"media_buy_id": "buy-good", "package_id": "pkg-bad"}},
+            {**target, "details": {"media_buy_id": "buy-bad", "package_id": "pkg-good"}},
+            target,
+        ]
+        actual = wire_advisory(
+            entries,
+            field="media_buys[1].packages[2].targeting_overlay",
+            **{"details.media_buy_id": "buy-bad", "details.package_id": "pkg-bad"},
+        )
+        assert actual is target
+        assert actual["message"] == "operator-facing evidence"
+
+    @pytest.mark.parametrize("count", [0, 2])
+    def test_locator_refuses_missing_and_duplicate_matches(self, count):
+        from tests.bdd.steps._outcome_helpers import wire_advisory
+
+        entries = [{"details": {"creative_id": "creative-other"}}] + [
+            {"details": {"creative_id": "creative-bad"}} for _ in range(count)
+        ]
+        with pytest.raises(AssertionError, match="creative-other" if count == 0 else "expected exactly one"):
+            wire_advisory(entries, **{"details.creative_id": "creative-bad"})
+
+    def test_absent_nested_identity_is_distinct_from_an_explicit_null(self):
+        from tests.bdd.steps._outcome_helpers import wire_matching_entries
+
+        explicit_null = {"details": {"media_buy_id": None}}
+        entries = [{}, {"details": None}, {"details": []}, explicit_null]
+        assert wire_matching_entries(entries, **{"details.media_buy_id": None}) == [explicit_null]
+
+    def test_negative_delivery_step_rejects_only_the_named_buy(self):
+        from tests.bdd.steps.domain.uc004_delivery import then_no_error_for_mb
+
+        wire = {"errors": [{"details": None}, {"details": {"media_buy_id": "buy-other"}}]}
+        then_no_error_for_mb(_ctx(wire), "buy-delivered")
+
+        wire["errors"].append({"details": {"media_buy_id": "buy-delivered"}})
+        with pytest.raises(AssertionError, match="buy-delivered"):
+            then_no_error_for_mb(_ctx(wire), "buy-delivered")
+
+    def test_bdd_reader_strips_message_before_matching_without_mutating_the_wire(self):
+        from tests.bdd.steps._outcome_helpers import wire_advisory, wire_advisory_errors
+
+        original = {"details": {"creative_id": "creative-bad"}, "message": "buyer prose"}
+        advisory = wire_advisory(
+            wire_advisory_errors(_ctx({"errors": [original]})), **{"details.creative_id": "creative-bad"}
+        )
+        assert advisory == {"details": {"creative_id": "creative-bad"}}
+        assert original["message"] == "buyer prose"
+
+
 class TestWireEntryErrors:
     def test_returns_the_entry_error_array(self):
         from tests.bdd.steps._outcome_helpers import wire_entry_errors
@@ -751,3 +892,61 @@ class TestEntryHelpersInheritTheLoudGuard:
         ctx = {"transport": Transport.REST, "error": RuntimeError("AUTH_REQUIRED")}
         with pytest.raises(AssertionError, match="expected a success response, got error"):
             wire_entry(ctx, "accounts", index=0)
+
+
+def _refused_ctx(*problems: dict) -> dict:
+    """A ctx whose dispatch was refused VALIDATION_ERROR, carrying *problems* in ``details.problems``."""
+    envelope = _error_envelope(None)
+    for layer in (envelope["adcp_error"], envelope["errors"][0]):
+        layer["details"] = {"problems": list(problems)}
+    return {"result": wire_error_result(envelope)}
+
+
+_PRICING = {
+    "code": "UNSUPPORTED_FEATURE",
+    "subject_type": "package",
+    "subject_id": "pkg_minted_1",
+    "field": "packages[0].pricing_option_id",
+    "rejected_value": "cpcv",
+}
+_NO_FIELD = {"code": "CREATIVE_REJECTED", "subject_type": "creative", "subject_id": "cr-1"}
+_PRICING_ROW = {"field": "packages[0].pricing_option_id", "code": "UNSUPPORTED_FEATURE"}
+
+
+class TestRefusalProblems:
+    """``assert_refusal_problems``: the whole list, on the keys the rows name, and only ``ErrorProblem`` keys."""
+
+    def test_rows_that_state_every_problem_pass_whatever_the_keys_they_leave_out_hold(self):
+        assert_refusal_problems(_refused_ctx(_PRICING), "VALIDATION_ERROR", [_PRICING_ROW])
+
+    def test_an_empty_cell_is_a_problem_that_states_no_such_key(self):
+        row = {"subject_type": "creative", "subject_id": "cr-1", "field": "", "code": "CREATIVE_REJECTED"}
+        assert_refusal_problems(_refused_ctx(_NO_FIELD), "VALIDATION_ERROR", [row])
+
+    @pytest.mark.parametrize(
+        "problems",
+        [
+            pytest.param([], id="missing"),
+            pytest.param([_PRICING, _NO_FIELD], id="extra"),
+            pytest.param([_PRICING, _PRICING], id="repeated"),
+            pytest.param([_PRICING | {"field": "packages[1].pricing_option_id"}], id="another-field"),
+        ],
+    )
+    def test_a_list_that_is_not_exactly_the_rows_fails(self, problems: list[dict]):
+        with pytest.raises(AssertionError, match="refusal's problems are"):
+            assert_refusal_problems(_refused_ctx(*problems), "VALIDATION_ERROR", [_PRICING_ROW])
+
+    def test_a_column_that_is_no_problem_key_fails(self):
+        row = {"fields": "packages[0].pricing_option_id", "code": "UNSUPPORTED_FEATURE"}
+        with pytest.raises(AssertionError, match="fields"):
+            assert_refusal_problems(_refused_ctx(_PRICING), "VALIDATION_ERROR", [row])
+
+    def test_rows_that_name_no_code_fail(self):
+        with pytest.raises(AssertionError, match="no 'code'"):
+            assert_refusal_problems(
+                _refused_ctx(_PRICING), "VALIDATION_ERROR", [{"field": "packages[0].pricing_option_id"}]
+            )
+
+    def test_the_problems_of_another_refusal_are_not_read(self):
+        with pytest.raises(AssertionError):
+            assert_refusal_problems(_refused_ctx(_PRICING), "CONFIGURATION_ERROR", [_PRICING_ROW])

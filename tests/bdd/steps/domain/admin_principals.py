@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from pytest_bdd import given, parsers, then, when
 
 from src.core.credentials import hash_token
+from src.core.platform_mappings import mock_platform_mapping
 from tests.bdd.steps.domain.admin_accounts import _require_admin_page
 from tests.helpers.credentials import displayed_token
 
@@ -55,7 +56,7 @@ def accepted(ctx, id):
     (row,) = env.principals(name="Created Advertiser")
     assert row.principal_id == json.loads(id)
     assert row.token_hash == hash_token(token)
-    assert row.platform_mappings["mock"]["advertiser_id"] == f"mock_{row.principal_id}"
+    assert row.platform_mappings["mock"]["advertiser_id"] == mock_platform_mapping(row.principal_id)["advertiser_id"]
     assert token.encode() not in env.follow(response).data, "The plaintext token is shown once"
 
 

@@ -18,6 +18,7 @@ from scripts.ops.gam_helper import get_ad_manager_client_for_tenant
 from src.adapters.gam_reporting_service import GAMReportingService
 from src.admin.utils.helpers import require_tenant_access
 from src.core.database.repositories.uow import PrincipalUoW, TenantConfigUoW
+from src.core.principal_ids import PRINCIPAL_ID_CHARACTERS
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +27,7 @@ gam_reporting_api = Blueprint("gam_reporting_api", __name__)
 
 # Input validation patterns
 TENANT_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
-PRINCIPAL_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
+PRINCIPAL_ID_PATTERN = re.compile(rf"^{PRINCIPAL_ID_CHARACTERS}+$")
 ID_PATTERN = re.compile(r"^\d+$")  # For advertiser_id, order_id, line_item_id
 
 
@@ -121,10 +122,6 @@ def get_gam_reporting(tenant_id: str):
     # Get the GAM client for this tenant
     logger.info(f"Getting GAM client for tenant {tenant_id}")
     gam_client = get_ad_manager_client_for_tenant(tenant_id)
-
-    if not gam_client:
-        logger.error(f"Failed to get GAM client for tenant {tenant_id}")
-        return jsonify({"error": "GAM client not configured for this tenant"}), 500
 
     # Get the network timezone (fetching if necessary)
     from scripts.ops.gam_helper import ensure_network_timezone
@@ -350,9 +347,6 @@ def get_country_breakdown(tenant_id: str):
     # Get the GAM client for this tenant
     gam_client = get_ad_manager_client_for_tenant(tenant_id)
 
-    if not gam_client:
-        return jsonify({"error": "GAM client not configured for this tenant"}), 500
-
     # Get the network timezone
     from scripts.ops.gam_helper import ensure_network_timezone
 
@@ -424,9 +418,6 @@ def get_ad_unit_breakdown(tenant_id: str):
 
     # Get the GAM client for this tenant
     gam_client = get_ad_manager_client_for_tenant(tenant_id)
-
-    if not gam_client:
-        return jsonify({"error": "GAM client not configured for this tenant"}), 500
 
     # Get the network timezone
     from scripts.ops.gam_helper import ensure_network_timezone

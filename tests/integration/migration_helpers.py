@@ -19,6 +19,7 @@ import re
 from typing import Any
 
 from sqlalchemy import inspect, text
+from sqlalchemy.engine import Engine
 
 from src.core.http_utils import hostname_of
 from tests.utils.database_helpers import vhost_for
@@ -90,6 +91,20 @@ def run_alembic_downgrade(db_url: str, target_revision: str) -> None:
     _run_alembic_command(db_url, command.downgrade, target_revision)
 
 
+def reset_migration_db(migration_db: tuple[Engine, str], revision: str) -> tuple[Engine, str]:
+    """Rewind a private migration database and clear the previous test's tenants."""
+    engine, db_url = migration_db
+    # Clear the previous test's rows before changing revisions: a downgrade can
+    # legitimately reject its encrypted tokens under this test's encryption key.
+    # CASCADE removes every tenant child, including tables added after this helper.
+    with engine.begin() as conn:
+        if inspect(conn).has_table("tenants"):
+            conn.execute(text("TRUNCATE TABLE tenants CASCADE"))
+    run_alembic_upgrade(db_url, revision)
+    run_alembic_downgrade(db_url, revision)
+    return engine, db_url
+
+
 def reset_to_revision(
     migration_db,
     *,
@@ -111,9 +126,7 @@ def reset_to_revision(
 
     Returns ``(engine, db_url)``.
     """
-    engine, db_url = migration_db
-    run_alembic_upgrade(db_url, revision)
-    run_alembic_downgrade(db_url, revision)
+    engine, db_url = reset_migration_db(migration_db, revision)
     # virtual_host is NOT NULL from revision 7f31c0ab94d2, which also adds virtual_host_name
     # (NOT NULL, UNIQUE). The host is derived from the tenant_id so it stays distinct across
     # seeded tenants, and the name is derived from the host by the function production uses.
@@ -123,11 +136,6 @@ def reset_to_revision(
     with engine.begin() as conn:
         if any(column["name"] == "virtual_host_name" for column in inspect(conn).get_columns("tenants")):
             row["virtual_host_name"] = hostname_of(vhost)
-        # CASCADE, not a DELETE per known child table: every row a previous test seeded
-        # belongs to a tenant (accounts, products, ...), and a DELETE list names only the
-        # children its author knew of -- the placements tests' products outlived it and
-        # every later reset failed on products_tenant_id_fkey.
-        conn.execute(text("TRUNCATE TABLE tenants CASCADE"))
         conn.execute(
             text(
                 f"INSERT INTO tenants ({', '.join(row)}, ad_server, is_active) "
@@ -245,23 +253,29 @@ def _json_or_null(value: Any) -> str | None:
     return None if value is None else json.dumps(value)
 
 
+#: ``seed_inventory_profile``'s default for ``publisher_properties``: leave the column out.
+_OMITTED = object()
+
+
 def seed_inventory_profile(
-    engine, *, tenant_id: str, profile_id: str, format_options: Any, publisher_properties: Any
+    engine, *, tenant_id: str, profile_id: str, format_options: Any, publisher_properties: Any = _OMITTED
 ) -> int:
-    """Insert an inventory_profiles row with raw SQL, as the schema under test stores it; return its id."""
+    """Insert an inventory_profiles row with raw SQL, as the schema under test stores it; return its id.
+
+    ``publisher_properties`` is written only when given, so a revision after the column was
+    dropped is seeded without it.
+    """
+    names = ["tenant_id", "profile_id", "name", "inventory_config", "format_options", "created_at", "updated_at"]
+    values = [":tid", ":pid", ":pid", "'{}'::jsonb", "CAST(:options AS jsonb)", "now()", "now()"]
+    params = {"tid": tenant_id, "pid": profile_id, "options": _json_or_null(format_options)}
+    if publisher_properties is not _OMITTED:
+        names.append("publisher_properties")
+        values.append("CAST(:properties AS jsonb)")
+        params["properties"] = _json_or_null(publisher_properties)
     with engine.begin() as conn:
         return conn.execute(
-            text(
-                "INSERT INTO inventory_profiles (tenant_id, profile_id, name, inventory_config, format_options, "
-                "publisher_properties, created_at, updated_at) VALUES (:tid, :pid, :pid, '{}'::jsonb, "
-                "CAST(:options AS jsonb), CAST(:properties AS jsonb), now(), now()) RETURNING id"
-            ),
-            {
-                "tid": tenant_id,
-                "pid": profile_id,
-                "options": _json_or_null(format_options),
-                "properties": _json_or_null(publisher_properties),
-            },
+            text(f"INSERT INTO inventory_profiles ({', '.join(names)}) VALUES ({', '.join(values)}) RETURNING id"),
+            params,
         ).scalar_one()
 
 

@@ -340,8 +340,9 @@ The Prebid Sales Agent is a Python application with the following components:
 - **Admin UI**: Google OAuth secured interface (via nginx at `/admin/` or `/tenant/<name>`)
 - **A2A Server**: python-a2a agent-to-agent communication (via nginx at `/a2a`)
 - **Multi-Tenant**: Database-backed isolation. A request names its tenant in one of two ways, and a
-  request that names neither is refused with `CONFIGURATION_ERROR`: the `Host`, matched against the
+  request that names neither is refused with `TENANT_UNDEFINED` (HTTP 421): the `Host`, matched against the
   `virtual_host` the tenant declares, or an explicit `x-adcp-tenant` header carrying the tenant id.
+  A signed request (RFC 9421 `Signature`/`Signature-Input`) names it by the `Host` alone.
   Every tenant declares a `virtual_host`; the column refuses `NULL`, and no code derives a host from
   a subdomain.
 - **PostgreSQL**: Production-ready with Docker deployment
@@ -353,8 +354,8 @@ The Prebid Sales Agent is a Python application with the following components:
 
 ### Run locally
 Migrations run automatically on container startup. The local-run walkthrough, access points, and
-test login are in [docs/quickstart.md](docs/quickstart.md); MCP client usage and the
-`uvx adcp ... list_tools` smoke test are in `.claude/rules/patterns/mcp-patterns.md`.
+OAuth sign-in setup (there is no password login) are in [docs/quickstart.md](docs/quickstart.md). The MCP smoke
+test is quickstart step 7.
 
 ### Testing
 Test orchestration uses **tox** (with tox-uv): `uv tool install tox --with tox-uv`.
@@ -380,7 +381,7 @@ uv run alembic revision -m "description"        # Create migration
 docker compose exec admin-ui python scripts/ops/migrate.py
 ```
 
-**A migration changes the structure in `upgrade()` and reverts it in `downgrade()`.** Do not preserve data across a migration. Never stack a revision to fix one that has not shipped — edit or delete it (`git cat-file -e main:alembic/versions/<file>` checks). If a revision you are editing has children on the branch, re-point the child's `down_revision` in the same change. A migration that has shipped is immutable.
+**A migration changes the structure in `upgrade()` and reverts it in `downgrade()`.** Preserve useful data when feasible. A downgrade need not reconstruct data that an upgrade irreversibly transformed or discarded. Round-trip tests must check supported schema and data behavior rather than require impossible data restoration. Never stack a revision to fix one that has not shipped — edit or delete it (`git cat-file -e main:alembic/versions/<file>` checks). If a revision you are editing has children on the branch, re-point the child's `down_revision` in the same change. A migration that has shipped is immutable.
 
 ### Tenant setup dependencies
 ```
@@ -445,10 +446,10 @@ Follow these rules:
 
 ## Configuration
 
-Local secrets live in `.env` (required for a working stack: Gemini, Google OAuth,
-GAM OAuth, super-admin emails, Approximated);
-[Secrets configuration](docs/security.md#secrets-configuration) says which file each Docker
-Compose file reads.
+Local settings and secrets live in `.env` (copied from `.env.template`). A working stack needs
+the Google OAuth client, `SUPER_ADMIN_EMAILS` and `ENCRYPTION_KEY` there; see
+[docs/quickstart.md](docs/quickstart.md). Other compose files and production:
+[docs/security.md § Which file holds secrets](docs/security.md#which-file-holds-secrets).
 [docs/deployment/environment-variables.md](docs/deployment/environment-variables.md) documents
 every variable — read it before touching credentials or auth configuration.
 

@@ -6,7 +6,7 @@ management across the entire application.
 """
 
 import logging
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from typing import Any
 from urllib.parse import urlparse
@@ -188,6 +188,17 @@ def reset_health_state():
     _last_health_check = 0
 
 
+def _failing_fast() -> bool:
+    """Whether the database is marked unhealthy and the fail-fast window is still open.
+
+    Reads the health state without changing it, so a caller that only asks cannot extend
+    the window.
+    """
+    import time
+
+    return not _is_healthy and time.time() - _last_health_check < FAIL_FAST_WINDOW_S
+
+
 def get_scoped_session():
     """Get the scoped session factory (lazy initialization)."""
     # Calling get_engine() ensures all globals are initialized
@@ -273,19 +284,67 @@ def get_db_session() -> Generator[Session, None, None]:
 
     Note: Query timeout is enforced at the database level via statement_timeout.
     Queries exceeding DATABASE_QUERY_TIMEOUT will raise OperationalError.
+
+    This is the THREAD'S scoped session. Inside an open unit of work it is the unit's
+    session, and this exit closes it and takes it out of the registry (#1644). A unit of
+    work that must not touch the caller's transaction runs on :func:`get_separate_session`.
+    """
+    scoped: scoped_session[Session] | None = None
+
+    def acquire() -> Session:
+        nonlocal scoped
+        scoped = get_scoped_session()
+        return scoped()
+
+    def release(session: Session) -> None:
+        session.close()
+        assert scoped is not None
+        scoped.remove()
+
+    with _guarded_session(acquire, release) as session:
+        yield session
+
+
+@contextmanager
+def get_separate_session() -> Generator[Session, None, None]:
+    """A session of its own, outside the thread's scoped registry, for a unit of work that stands alone.
+
+    Its one caller is ``AuditUoW``, whose record must neither join nor end the caller's
+    transaction: an audit record of an ad-server call is written while the request that
+    made the call holds its unit of work open, and must stay recorded if that request is
+    refused. Through :func:`get_db_session` the record would be written on the unit's own
+    session, and the exit would close it, releasing the unit's locks and detaching its rows
+    (#1644). Commits are the unit's, as with :func:`get_db_session`.
+    """
+    with _guarded_session(_new_unscoped_session, Session.close) as session:
+        yield session
+
+
+def _new_unscoped_session() -> Session:
+    get_engine()  # initializes the session factory
+    assert _session_factory is not None
+    return _session_factory()
+
+
+@contextmanager
+def _guarded_session(
+    acquire: Callable[[], Session], release: Callable[[Session], None]
+) -> Generator[Session, None, None]:
+    """The fail-fast, rollback and health bookkeeping every session opener shares.
+
+    Refuses while the database is marked unhealthy, rolls back on a database error
+    (marking the database unhealthy when the server never answered), and releases the
+    session however the block ends.
     """
     import time
 
     global _is_healthy, _last_health_check
 
     # Check if we should fail fast due to repeated database failures
-    if not _is_healthy:
-        time_since_check = time.time() - _last_health_check
-        if time_since_check < FAIL_FAST_WINDOW_S:
-            raise RuntimeError("Database is unhealthy - failing fast to prevent cascading failures")
+    if _failing_fast():
+        raise RuntimeError("Database is unhealthy - failing fast to prevent cascading failures")
 
-    scoped = get_scoped_session()
-    session = scoped()
+    session = acquire()
     try:
         yield session
     except SQLAlchemyError as e:
@@ -296,8 +355,7 @@ def get_db_session() -> Generator[Session, None, None]:
             _last_health_check = time.time()
         raise
     finally:
-        session.close()
-        scoped.remove()
+        release(session)
 
 
 def execute_with_retry(func, max_retries: int = 3) -> Any:
@@ -456,6 +514,12 @@ def check_database_health(force: bool = False) -> tuple[bool, str]:
     if not force and time.time() - _last_health_check < _health_check_interval:
         return _is_healthy, "cached"
 
+    # Inside the fail-fast window get_db_session refuses without trying the database. Answer
+    # that without touching the timestamp: a probe that reset it on every refusal would keep
+    # the window open for as long as something polls faster than FAIL_FAST_WINDOW_S.
+    if _failing_fast():
+        return False, "Database unhealthy: failing fast"
+
     try:
         # Use a very short timeout for health check
         with get_db_session() as session:
@@ -468,8 +532,9 @@ def check_database_health(force: bool = False) -> tuple[bool, str]:
         return True, "healthy"
 
     except Exception as e:
-        _is_healthy = False
-        _last_health_check = time.time()
+        # No state write here: get_db_session has already marked a connect the server never
+        # answered. Anything else (a pool-checkout or statement timeout) is not an outage and
+        # must not make every session in the process refuse.
         error_msg = f"Database unhealthy: {type(e).__name__}: {str(e)[:100]}"
         logger.error(error_msg)
         return False, error_msg
