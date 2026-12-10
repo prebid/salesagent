@@ -77,9 +77,11 @@ jobs:
 
           pr=$(gh pr list -R "$REPO" --head "$BRANCH" --base "$BASE" --state open --json number --jq '.[0].number // empty')
           # A reviewer who remapped issues on the branch has work this run would overwrite.
+          # The lookup runs on its own line so that, under `set -e`, a failed lookup stops
+          # the job before the branch is touched instead of reading as "no other authors".
           if [ -n "$pr" ]; then
-            others=$(gh pr view "$pr" -R "$REPO" --json commits --jq '.commits[].authors[].email' \
-              | grep -cvxF "$bot_email" || true)
+            authors=$(gh pr view "$pr" -R "$REPO" --json commits --jq '.commits[].authors[].email')
+            others=$(grep -cvxF "$bot_email" <<<"$authors" || true)
             if [ "$others" != "0" ]; then
               echo "::warning::#$pr has commits from someone other than this workflow; leaving it as it is."
               exit 0
