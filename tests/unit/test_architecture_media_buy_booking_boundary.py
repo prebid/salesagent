@@ -2,7 +2,7 @@
 
 import ast
 
-from tests.unit._architecture_helpers import REPO_ROOT, iter_module_trees
+from tests.unit._architecture_helpers import REPO_ROOT, iter_module_trees, parse_module
 
 _RFC_OPERATIONS = {
     "sync_catalog": (),
@@ -58,12 +58,12 @@ def test_media_buy_tools_do_not_reach_into_vendor_managers():
     paths.extend((REPO_ROOT / "src/services").glob("*approval_service.py"))
     smoke = REPO_ROOT / "tests/manual/_gam_smoke_helpers.py"
     for path in [smoke, *sorted((REPO_ROOT / "src/adapters").rglob("*.py"))]:
-        for node in ast.walk(ast.parse(path.read_text())):
+        for node in ast.walk(parse_module(path)):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
                 assert node.func.attr not in _RETIRED, f"{path.relative_to(REPO_ROOT)}:{node.lineno} {node.func.attr}"
     violations = []
     for path in paths:
-        for node in ast.walk(ast.parse(path.read_text())):
+        for node in ast.walk(parse_module(path)):
             if isinstance(node, (ast.stmt, ast.expr)) and _is_vendor_access(node):
                 violations.append(f"{path.relative_to(REPO_ROOT)}:{node.lineno}: {ast.unparse(node)}")
     assert not violations, "\n".join(violations)
@@ -76,7 +76,7 @@ def test_only_the_shared_booking_service_invokes_the_booking_operations():
         tools / "media_buy_create.py",
         tools / "_adapter_booking.py",
     ):
-        for function in ast.walk(ast.parse(path.read_text())):
+        for function in ast.walk(parse_module(path)):
             if not isinstance(function, (ast.AsyncFunctionDef, ast.FunctionDef)):
                 continue
             for node in ast.walk(function):
