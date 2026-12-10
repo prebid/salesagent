@@ -51,6 +51,22 @@ plus the aggregate `CI / BDD Tests` status proxy (replacing PR3's single BDD job
 | `CI / Coverage` | `--fail-under` from `.coverage-baseline` using unit + BDD artifacts |
 | `CI / Summary` | aggregation gate |
 
+## Job order: quick gates first
+
+Quality Gate, Type Check and Unit Tests start at once. The heavy suites wait for
+all three to pass: the Integration shards, E2E Tests, BDD In-Network, Storyboard
+Conformance, Admin UI Tests and the BDD shards each list them under `needs`. A
+lint, type or unit failure therefore stops the run before it takes a runner for
+any of them. Schema Contract, Security Audit, Quickstart, Smoke Tests and
+Migration Roundtrip are short and still start at once.
+
+When a gate fails, the heavy suites show as skipped and the run fails. Branch
+protection still blocks the merge: the BDD Tests aggregate fails because its
+shards did not succeed, and a matrix job skipped this way reports no
+`Integration (...)` or `BDD Tests (Shard n/4)` check at all, so those required
+checks stay pending. The cost is latency: on a green run the heavy suites start
+about ten minutes later, once Unit Tests has finished.
+
 ## BDD Test Shards
 
 BDD tests (`tests/bdd/test_*.py`, 13 files) run in **2 parallel shards** via
