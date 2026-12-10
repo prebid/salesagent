@@ -89,6 +89,18 @@ def _update_held(
     return answered
 
 
+def gam_image_creative(name: str, advertiser_id: str | int, image_url: str) -> dict[str, Any]:
+    """The image redirect creative held by the real or in-process GAM network."""
+    return {
+        "xsi_type": "ImageRedirectCreative",
+        "name": name,
+        "advertiserId": advertiser_id,
+        "size": {"width": 300, "height": 250, "isAspectRatio": False},
+        "imageUrl": image_url,
+        "destinationUrl": image_url,
+    }
+
+
 def gam_line_item(name: str, *, item_id: str = "1001", sizes: tuple[tuple[int, int], ...] = ((728, 90),)) -> SoapObject:
     """One line item in a GAM order, carrying the creative sizes it accepts."""
     return SoapObject(
@@ -268,6 +280,7 @@ def stub_gam_client(
     client = MagicMock()
     client.line_items = list(line_items)
     client.orders = []
+    client.creatives = []
     client.refused_line_items = {}
     client.line_item_action_faults = {}
     client.creative_update_fault = None
@@ -429,12 +442,15 @@ def stub_gam_client(
     updates = itertools.count(1)
     first_update = datetime.now(UTC)
 
+    def _held_creatives() -> list[SoapObject]:
+        return [*client.creatives, *created.get(("CreativeService", "createCreatives"), [])]
+
     def _update_creatives(objects: list[Any], *_args: Any, **_kwargs: Any) -> list[SoapObject]:
         if client.creative_update_fault is not None:
             raise gam_fault(client.creative_update_fault)
         stamp = format_datetime_for_gam(first_update + timedelta(seconds=next(updates)), network_time_zone)
         answered = _update_held(
-            created.setdefault(("CreativeService", "createCreatives"), []),
+            _held_creatives(),
             [{**obj, "lastModifiedDateTime": stamp} for obj in objects],
         )
         if client.creative_update_fault_after_write is not None:
@@ -444,7 +460,7 @@ def stub_gam_client(
         return answered
 
     services["CreativeService"].getCreativesByStatement = MagicMock(
-        side_effect=lambda statement, *_args: _page(created.get(("CreativeService", "createCreatives"), []), statement)
+        side_effect=lambda statement, *_args: _page(_held_creatives(), statement)
     )
     services["CreativeService"].updateCreatives = MagicMock(side_effect=_update_creatives)
     lica = "LineItemCreativeAssociationService"

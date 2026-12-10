@@ -658,7 +658,7 @@ class TestPartialEnterUnwind:
     def test_fast_backoff_mixin_unwinds_on_failed_enter(self):
         """A failed enter must not leave production's retry backoff shortened.
 
-        ``OrderApprovalWebhookEnv`` shortens the egress seam's retry base to
+        ``ProtocolWebhookEnv`` shortens the egress seam's retry base to
         10ms so its retry cases do not cost wall time. The knob is the SETTINGS
         field the seam reads (``limits.adcp_outbound_backoff_base_seconds``) --
         the environment is read once at startup, so the variable this case used
@@ -669,11 +669,11 @@ class TestPartialEnterUnwind:
         import pytest
 
         from src.core.config import get_settings
-        from tests.harness.order_approval_webhook import OrderApprovalWebhookEnv
+        from tests.harness.protocol_webhook import ProtocolWebhookEnv
 
         limits = get_settings().limits
         before = limits.adcp_outbound_backoff_base_seconds
-        env = OrderApprovalWebhookEnv()
+        env = ProtocolWebhookEnv()
         try:
             with (
                 patch(
@@ -704,7 +704,7 @@ class TestPartialEnterUnwind:
         from tests.harness.egress import FastOutboundBackoffMixin
 
         assert FastOutboundBackoffMixin in type(env).__mro__, (
-            "OrderApprovalWebhookEnv must get its fast backoff from FastOutboundBackoffMixin"
+            "ProtocolWebhookEnv must get its fast backoff from FastOutboundBackoffMixin"
         )
 
     def test_admin_env_failed_enter_releases_client(self):
@@ -745,10 +745,10 @@ class TestPartialEnterUnwind:
         """
         from src.core.security.egress import attempts
         from tests.harness.egress import FastOutboundBackoffMixin
-        from tests.harness.order_approval_webhook import OrderApprovalWebhookEnv
+        from tests.harness.protocol_webhook import ProtocolWebhookEnv
 
-        assert FastOutboundBackoffMixin in OrderApprovalWebhookEnv.__mro__, (
-            "OrderApprovalWebhookEnv must compose FastOutboundBackoffMixin"
+        assert FastOutboundBackoffMixin in ProtocolWebhookEnv.__mro__, (
+            "ProtocolWebhookEnv must compose FastOutboundBackoffMixin"
         )
 
         with (
@@ -756,7 +756,7 @@ class TestPartialEnterUnwind:
             patch("tests.factories.ALL_FACTORIES", []),
         ):
             mock_engine.return_value = MagicMock()
-            with OrderApprovalWebhookEnv() as env:
+            with ProtocolWebhookEnv() as env:
                 assert env is not None
                 with patch("src.core.security.egress.attempts.random.uniform", return_value=0.0):
                     assert attempts._backoff_seconds(1) == 0.01
@@ -904,7 +904,7 @@ def test_external_patch_targets_name_production_seams(env_name: str, env_cls: ty
     companion clause the BDD step also carried -- "every env declares at least one
     production seam" -- is FALSE here: seven env classes declare no patches at all
     (IntegrationEnv, BareIntegrationEnv, MediaBuyAccountEnv, MediaBuyListEnv,
-    OrderApprovalWebhookEnv, ProtocolWebhookEnv, TaskManagementEnv), because they drive a
+    ProtocolWebhookEnv, TaskManagementEnv), because they drive a
     real database and a real wire and have no external collaborator to displace. Asserting
     it would assert something untrue of a quarter of the envs; it only ever passed in the
     step because the five envs that step could reach happened to declare something -- and

@@ -294,18 +294,10 @@ class ConfiguredGamNetwork:
 
     def hold_creative(self, *, creative_id: str, image_url: str) -> str:
         """A 300x250 image creative of the configured advertiser the network already holds, named *creative_id*."""
-        (creative,) = self._service("CreativeService").createCreatives(
-            [
-                {
-                    "xsi_type": "ImageRedirectCreative",
-                    "name": f"{self.prefix} held {creative_id}",
-                    "advertiserId": self.network.advertiser_id,
-                    "size": {"width": 300, "height": 250, "isAspectRatio": False},
-                    "imageUrl": image_url,
-                    "destinationUrl": image_url,
-                }
-            ]
-        )
+        from tests.helpers.gam_client import gam_image_creative
+
+        payload = gam_image_creative(f"{self.prefix} held {creative_id}", self.network.advertiser_id, image_url)
+        (creative,) = self._service("CreativeService").createCreatives([payload])
         self._harness_ids.add(str(creative["id"]))
         self.name(str(creative["id"]), creative_id)
         return str(creative["id"])

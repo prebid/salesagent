@@ -132,9 +132,7 @@ class GAMAutomationTester:
             placed = adapter.execute(plan_booking(adapter, buy))
             self.created_orders.append(placed)
             assert placed.line_items[package_id], "GAM returned no line-item ID for the booked package"
-            run_async_in_sync_context(
-                activate_placements([placed], {placed.connection_id: adapter}, wait_for_activation=True)
-            )
+            run_async_in_sync_context(activate_placements([placed], {placed.connection_id: adapter}))
         return placed
 
     def test_automatic_activation(self) -> dict[str, Any]:

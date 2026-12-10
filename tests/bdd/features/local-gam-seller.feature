@@ -97,11 +97,12 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     Then the response should succeed
     And Google Ad Manager created one image creative for advertiser "3000001" showing "https://example.com/ready.png"
     And Google Ad Manager associated each creative it created with the line item it created
+    And Google Ad Manager holds the order it created as approved
     When the seller approves creative "cr-held"
     Then the buyer holds a media buy booked in Google Ad Manager as one order, for advertiser "3000001", trafficked by "2000001"
     And Google Ad Manager created image creatives for advertiser "3000001" showing "https://example.com/ready.png, https://example.com/held.png"
     And Google Ad Manager associated each creative it created with the line item it created
-    And Google Ad Manager was asked to approve the order it created, on booking and on the creative's approval
+    And Google Ad Manager holds the order it created as approved
 
   # A creative GAM holds from an earlier buy is placed on the new line item, not created
   # again. A re-sync with changed content puts such a creative back under review; it is then

@@ -166,8 +166,9 @@ def _resolve_platform_sizes(
                 identity = platform.platform_creative_id
                 if identity not in sizes:
                     row = _creative_row(manager, placed.advertiser_id, identity)
+                    size = safe_get(row, "size")
                     try:
-                        sizes[identity] = TrafficSize.model_validate(safe_get(row, "size"), from_attributes=True)
+                        sizes[identity] = TrafficSize(width=safe_get(size, "width"), height=safe_get(size, "height"))
                     except ValidationError as fault:
                         raise AdCPAdapterError(field="platform_creative_id", internal_detail=fault) from fault
                 platform = platform.model_copy(update={"size": sizes[identity]})
@@ -429,6 +430,7 @@ def _traffic_assignment(
     ids: dict[int, str],
 ) -> CreativeTrafficSuccess | CreativeTrafficFailure:
     undo = ExitStack()
+    resolved_here: list[int] = []
     platforms = []
     held = _assignment_holds(plan.held_associations, package_id, creative_id)
     try:
@@ -437,6 +439,7 @@ def _traffic_assignment(
         for association in associations:
             if association.creative_index not in ids:
                 ids[association.creative_index] = _creative(manager, plan, association.creative_index, undo)
+                resolved_here.append(association.creative_index)
             identity = ids[association.creative_index]
             intent = plan.creatives[association.creative_index]
             platforms.append(
@@ -449,6 +452,10 @@ def _traffic_assignment(
         for retired in _assignment_holds(plan.replaced_associations, package_id, creative_id):
             _set_serving(manager, retired, undo, active=False)
     except Exception as fault:
+        # Undo may restore old content. Later siblings must resolve this
+        # assignment's IDs again; earlier successful assignments remain cached.
+        for index in resolved_here:
+            ids.pop(index)
         return _failed_outcome(fault, undo)
     register_vendor_rollback(undo.pop_all().close)
     return CreativeTrafficSuccess(

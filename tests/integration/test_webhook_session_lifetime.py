@@ -44,18 +44,8 @@ through this project's one capture point
 (``tests.helpers.webhook_wire.capture_outbound_webhooks``) — the network is the true
 external here, and the capture is what lets a probe run AT the moment of the POST.
 
-**Which sender.** :func:`src.services.order_approval_service._send_approval_webhook`, one
-of the three production senders that compose ``delivery_signer_for_tenant`` +
-``deliver_webhook``, and the one whose frame holds NO session of its own: its registration
-lookup (``_lookup_approval_webhook_auth``) opens and closes a session before the signer is
-resolved, so the only connection that could be checked out when the POST fires is the
-signing one. The other two are deliberately not driven here:
-``webhook_delivery_service.send_delivery_webhook`` holds its own ``db`` session across
-``_deliver_to_config`` (a real and separate question, not this one — measuring the union
-would make this module red for a defect it does not describe), and
-``protocol_webhook_service`` needs an async task context that adds scaffolding without
-adding grading power. One sender is enough because the composition under test lives in
-``delivery_signer_for_tenant``, which all three call.
+**Which sender.** The protocol notification sender resolves the seller's signing key before
+posting the registered task callback.
 
 **Two legs, and neither may pass vacuously.**
 
@@ -102,7 +92,7 @@ from uuid import uuid4
 
 import pytest
 
-from tests.harness._base import BareIntegrationEnv
+from tests.harness.protocol_webhook import ProtocolWebhookEnv
 from tests.helpers.signing import deployment_kek, provision_key, signing_key_repo
 from tests.helpers.webhook_wire import CapturedWebhook, capture_outbound_webhooks, signature_input_params
 
@@ -143,7 +133,7 @@ class _Probe(NamedTuple):
 
 
 @pytest.fixture
-def signing_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[BareIntegrationEnv]:
+def signing_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[ProtocolWebhookEnv]:
     """A tenant env that can mint a real key, with the provider cache isolated.
 
     ``deployment_kek`` first: a ``db:`` mint REFUSES without the deployment KEK, so without
@@ -157,13 +147,13 @@ def signing_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[BareIntegrationEnv]
     clear_signing_provider_cache()
     with (
         deployment_kek(monkeypatch),
-        BareIntegrationEnv(tenant_id=_TENANT_ID, principal_id=_PRINCIPAL_ID) as env,
+        ProtocolWebhookEnv(tenant_id=_TENANT_ID, principal_id=_PRINCIPAL_ID) as env,
     ):
         yield env
     clear_signing_provider_cache()
 
 
-def _seed_tenant_with_key(env: BareIntegrationEnv) -> str:
+def _seed_tenant_with_key(env: ProtocolWebhookEnv) -> str:
     """Create the tenant/principal, mint their signing key through production, return the kid.
 
     COMMITTED, not merely flushed: ``signing_repo`` opens its OWN session, and an
@@ -229,28 +219,21 @@ class TestSigningSessionClosesBeforeTheOutboundPost:
     def test_signing_session_is_closed_before_the_webhook_leaves(self, integration_db, signing_env) -> None:
         """One real, signed delivery: open, close, THEN POST — and no pinned connection.
 
-        No ``PushNotificationConfig`` row is registered for this URL, so
-        ``_lookup_approval_webhook_auth`` resolves ``(None, None, None)`` and
-        ``_authentication_or_refusal`` reports "no ``authentication`` block" — the pinned
-        schema's own selector for the RFC 9421 profile (security.mdx @ v3.1.1 :1424). That
-        is the arm that consumes the signer, and therefore the only arm on which this
-        module's subject exists at all.
+        A registration without explicit credentials uses the tenant's RFC 9421 signing key.
         """
+        import asyncio
+
         from src.core.database.database_session import get_pool_status
-        from src.services.order_approval_service import _send_approval_webhook
+        from src.core.webhooks.registration import ValidatedWebhookRegistration
 
         kid = _seed_tenant_with_key(signing_env)
+        registration = ValidatedWebhookRegistration.from_stash(
+            {"url": _WEBHOOK_URL, "operation_id": "op-signed-session-lifetime"}
+        )
 
         with _session_lifetime_probe() as probe:
             checked_out_before = get_pool_status()["checked_out"]
-            outcome = _send_approval_webhook(
-                webhook_url=_WEBHOOK_URL,
-                tenant_id=_TENANT_ID,
-                principal_id=_PRINCIPAL_ID,
-                media_buy_id=_MEDIA_BUY_ID,
-                status="approved",
-                message="Order approved successfully",
-            )
+            delivered = asyncio.run(signing_env.send(config=registration, media_buy_id=_MEDIA_BUY_ID))
 
         # -- Control 1: the probe was ENTERED, so neither leg below is vacuous. --------
         assert REPO_OPENED in probe.order, (
@@ -266,11 +249,7 @@ class TestSigningSessionClosesBeforeTheOutboundPost:
             f"expected exactly 1 webhook POSTed to {_WEBHOOK_URL}, got {len(probe.captured)} — "
             "an ordering assertion over a delivery that never happened grades nothing"
         )
-        assert outcome is not None and outcome.kind == "delivered", (
-            "the probed delivery did not land: the sender reported "
-            f"{outcome if outcome is None else outcome.kind!r} — "
-            f"{outcome if outcome is None else outcome.detail!r}"
-        )
+        assert delivered, "the protocol service must record the signed delivery as successful"
 
         # -- Control 3: it was really signed with THIS tenant's key, off THIS session. --
         assert signature_input_params(probe.captured[0])["keyid"] == kid, (

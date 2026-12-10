@@ -20,7 +20,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, InstanceOf, Se
 
 from src.core.adapter_product import ProductAuthoringInputs
 from src.core.errors.details import ErrorProblem
-from src.core.exceptions import AdCPAdapterError, AdCPSalesAgentError
+from src.core.exceptions import AdCPSalesAgentError
 from src.core.idempotency_canonical import canonical_plan_hash
 from src.core.schemas._base import Snapshot
 from src.core.schemas._base import Targeting as ResolvedTargeting
@@ -290,10 +290,6 @@ class TraffickedCreative(_AdapterValue):
     package_id: str
     creative_id: str
     outcome: Annotated[CreativeTrafficSuccess | CreativeTrafficFailure, Field(discriminator="kind")]
-
-
-class ActivationPending(AdCPAdapterError):
-    """The vendor accepted the booking and is still preparing its activation."""
 
 
 class PartialPlacementFault(Exception):

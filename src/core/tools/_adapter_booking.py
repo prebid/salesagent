@@ -2,19 +2,18 @@
 
 from __future__ import annotations
 
-import asyncio
 from builtins import BaseExceptionGroup
 from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
 
 from adcp.types.domains.enums.pacing import Pacing
 
-from src.core.adapter_transaction import vendor_commit_scope, vendor_rollback_scope
+from src.core.adapter_transaction import run_vendor_operation, vendor_commit_scope, vendor_rollback_scope
 from src.core.adapter_types import (
     Activate,
-    ActivationPending,
     BuyToPlace,
     Cancel,
     PackagePricing,
@@ -189,10 +188,8 @@ async def activate_placements(
     placements: Sequence[Placement],
     adapters: Mapping[str, AdServerAdapter],
     packages: Sequence[MediaPackage] = (),
-    *,
-    wait_for_activation: bool = False,
 ) -> None:
-    """Preflight every activation, then retry only the placement that is still preparing."""
+    """Preflight every placement, then execute each accepted activation once."""
     plans = []
     for placed in placements:
         executor = adapters[placed.connection_id]
@@ -200,16 +197,8 @@ async def activate_placements(
         if isinstance(plan, PlanRefusal):
             raise _adapter_refusal(plan.problems, packages)
         plans.append((executor, plan))
-    attempts = 40 if wait_for_activation else 1
     for executor, plan in plans:
-        for attempt in range(attempts):
-            try:
-                executor.execute_update(plan)
-                break
-            except ActivationPending:
-                if attempt + 1 == attempts:
-                    raise
-                await asyncio.sleep(15)
+        await run_vendor_operation(partial(executor.execute_update, plan))
 
 
 class _ConnectionBookingFault(PartialPlacementFault):

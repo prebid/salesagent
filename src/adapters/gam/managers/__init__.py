@@ -17,13 +17,11 @@ from .orders import GAMOrdersManager
 from .reporting import GAMReportingManager
 from .sync import GAMSyncManager
 from .targeting import GAMTargetingManager
-from .workflow import GAMWorkflowManager
 
 __all__ = [
     "GAMOrdersManager",
     "GAMTargetingManager",
     "GAMInventoryManager",
     "GAMSyncManager",
-    "GAMWorkflowManager",
     "GAMReportingManager",
 ]

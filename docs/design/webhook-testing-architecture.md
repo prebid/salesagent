@@ -303,7 +303,6 @@ outbound transport.
 | `WebhookEnv` (`tests/harness/delivery_webhook.py:35-59`) | `deliver_webhook_with_retry` (`src/core/webhook_delivery.py:80`), through `env.call_deliver(...)` | The seam's `time.sleep` only |
 | `CircuitBreakerEnv` (`tests/harness/delivery_circuit_breaker.py:56-172`) | `WebhookDeliveryService.send_delivery_webhook` (`env.call_send`) and `_send_webhook_enhanced` (`env.call_send_enhanced`) | The seam's `time.sleep` and the attempts module's `random.uniform` |
 | `ProtocolWebhookEnv` (`tests/harness/protocol_webhook.py:76-216`) | `ProtocolWebhookService.send_notification`, through `await env.send(...)` | Nothing |
-| `OrderApprovalWebhookEnv` (`tests/harness/order_approval_webhook.py:48-101`) | `_send_approval_webhook`, through `env.call_send_approval_webhook(...)` | Nothing |
 | `MediaBuyPushRegistrationEnv` (`tests/harness/webhook_registration.py:75-259`) | The whole path from a buyer's `create_media_buy` / `update_media_buy` registration to the workflow step's delivery, driven by `env.complete_step(step)` | Inherited from the media-buy envs |
 
 `ProtocolWebhookEnv` keeps **one** service instance per env (`:107-119`) because
@@ -315,7 +314,7 @@ deliveries share an instance.
 - **`FastOutboundBackoffMixin`** (`tests/harness/egress.py:89-129`) shortens the
   seam's backoff **base** to 0.01s for the env's lifetime, overriding neither the
   shape nor the jitter. Only an env whose tests do not observe the seam's sleep
-  may compose it. `ProtocolWebhookEnv` and `OrderApprovalWebhookEnv` do; the two
+  may compose it. `ProtocolWebhookEnv` does. The two
   delivery envs must not, because they mock the seam's `time.sleep` and grade
   magnitudes against the `(1.0, 2.0, 4.0)` constant, so a shortened base
   silently invalidates those assertions rather than failing them.

@@ -9,7 +9,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from src.core.database.models import AdapterConfig, MediaBuyPlacement, SyncJob
+from src.core.database.models import SyncJob
 from src.core.database.repositories.base import Repository
 from src.core.database.repositories.effects import SessionEffectsMixin
 from src.core.operator_errors import SyncJobNotFound
@@ -63,37 +63,9 @@ class SyncJobRepository(SessionEffectsMixin, Repository):
         """The job *sync_id* of this tenant, or ``None``."""
         return self._session.scalars(select(SyncJob).filter_by(tenant_id=self._tenant_id, sync_id=sync_id)).first()
 
-    def activation_connection(
-        self, media_buy_id: str, order_id: str, connection_id: str | None
-    ) -> tuple[str, str] | None:
-        """Identify the connection that owns a booked order on this seller buy."""
-        stmt = (
-            select(AdapterConfig.connection_id, AdapterConfig.adapter_type)
-            .select_from(MediaBuyPlacement)
-            .join(MediaBuyPlacement.connection)
-            .where(
-                MediaBuyPlacement.tenant_id == self._tenant_id,
-                MediaBuyPlacement.media_buy_id == media_buy_id,
-                MediaBuyPlacement.order_id == order_id,
-            )
-        )
-        if connection_id is not None:
-            stmt = stmt.where(MediaBuyPlacement.connection_id == connection_id)
-        # Serialize starts for this external order until its job row is committed.
-        row = self._session.execute(stmt.with_for_update(of=MediaBuyPlacement)).one_or_none()
-        return (row.connection_id, row.adapter_type) if row is not None else None
-
-    def find_running(
-        self, sync_type: str, *, order_id: str | None = None, connection_id: str | None = None
-    ) -> SyncJob | None:
+    def find_running(self, sync_type: str) -> SyncJob | None:
         """This tenant's running job of *sync_type*, or ``None``."""
         stmt = select(SyncJob).filter_by(tenant_id=self._tenant_id, sync_type=sync_type, status="running")
-        if order_id is not None:
-            stmt = stmt.where(SyncJob.progress["order_id"].as_string() == order_id)
-        if connection_id is not None:
-            recorded_owner = SyncJob.progress["connection_id"].as_string()
-            # Jobs written before connection routing carry only the tenant and order ID.
-            stmt = stmt.where((recorded_owner == connection_id) | recorded_owner.is_(None))
         return self._session.scalars(stmt).first()
 
     def find_recent(self, sync_type: str, since: datetime) -> SyncJob | None:

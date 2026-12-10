@@ -129,3 +129,85 @@ def test_planning_refuses_currency_outside_the_networks_primary_and_secondary_cu
         assert (problem.code, problem.field, problem.rejected_value) == ("UNSUPPORTED_FEATURE", "currency", "JPY")
         assert set(problem.accepted_values) == {"USD", "EUR", "GBP"}
         assert not env.client.created_objects.get(("OrderService", "createOrders"))
+
+
+@pytest.mark.parametrize("applied_before_fault", [False, True])
+def test_native_activation_reconciles_pending_forecast_before_replaying_the_order_action(
+    integration_db, applied_before_fault
+):
+    from src.core.adapter_types import Activate
+    from tests.helpers.gam_client import gam_fault
+
+    with NativeGamEnv() as env:
+        env.arrange()
+        placed = env.adapter.execute(env.adapter.plan(env.display_buy()))
+        service = env.client.GetService("OrderService")
+        action = service.performOrderAction
+        apply = action.side_effect
+
+        def forecast_pending_once(*args):
+            if action.call_count == 1:
+                if applied_before_fault:
+                    apply(*args)
+                raise gam_fault("ForecastingError.NO_FORECAST_YET")
+            return apply(*args)
+
+        action.side_effect = forecast_pending_once
+        plan = env.adapter.plan_update(placed, (Activate(),))
+        assert not isinstance(plan, PlanRefusal), plan
+        assert env.adapter.execute_update(plan) == placed
+        [order] = env.client.created_objects[("OrderService", "createOrders")]
+        assert order["status"] == "APPROVED"
+        assert action.call_count == (1 if applied_before_fault else 2)
+
+
+@pytest.mark.parametrize("applied", [False, True], ids=["pending-forecast", "applied-in-flight"])
+def test_seller_cancellation_joins_gam_activation_before_compensation(integration_db, applied):
+    import asyncio
+    import threading
+
+    from src.core.tools._adapter_booking import activate_placements
+    from tests.helpers.gam_client import gam_fault
+
+    with NativeGamEnv() as env:
+        env.arrange()
+        placed = env.adapter.execute(env.adapter.plan(env.display_buy()))
+        service = env.client.GetService("OrderService")
+        [order] = env.client.created_objects[("OrderService", "createOrders")]
+        # Disapproved is a restorable GAM state. Its approval must acquire real undo.
+        order["status"] = "DISAPPROVED"
+        apply = service.performOrderAction.side_effect
+        started = threading.Event()
+        release = threading.Event()
+
+        def held_action(action, statement):
+            if action["xsi_type"] == "ApproveAndOverbookOrders":
+                started.set()
+                assert release.wait(5), "the seller event loop was blocked by the synchronous vendor call"
+                if not applied:
+                    raise gam_fault("ForecastingError.NO_FORECAST_YET")
+            return apply(action, statement)
+
+        service.performOrderAction.side_effect = held_action
+
+        async def activate():
+            with vendor_transaction():
+                await activate_placements([placed], {placed.connection_id: env.adapter})
+
+        async def cancel_activation():
+            operation = asyncio.create_task(activate())
+            try:
+                assert await asyncio.to_thread(started.wait, 5)
+                operation.cancel()
+                await asyncio.sleep(0)
+                assert not operation.done(), "seller rollback must wait for the in-flight SOAP response"
+            finally:
+                release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(operation, timeout=5)
+
+        asyncio.run(cancel_activation())
+        assert order["status"] == "DISAPPROVED"
+        assert [call.args[0]["xsi_type"] for call in service.performOrderAction.call_args_list] == (
+            ["ApproveAndOverbookOrders", "DisapproveOrders"] if applied else ["ApproveAndOverbookOrders"]
+        )

@@ -58,9 +58,8 @@ insertion order is caught too. This is #1441, fixed by construction now that
 rebuilds the request and re-invokes ``sign`` per attempt. That placement is the whole
 obligation, and it is the same obligation as before the merge — only its owner changed.
 
-``order_approval_service`` is the fourth sender and is graded by
-``tests/integration/test_order_approval_webhook_signing.py`` on the legacy HMAC leg
-of the same contract; it is not repeated here. ``notification_proof_service`` (C2)
+The admin approval and rejection callbacks are covered by
+``tests/integration/test_admin_media_buy_reject_webhook.py``. ``notification_proof_service`` (C2)
 and the mock adapter are graded structurally by
 ``tests/unit/test_architecture_webhook_sender_boundary.py``, which enumerates SENDERS
 rather than signing calls.
@@ -828,16 +827,7 @@ class TestSignatureFreshnessAcrossTheRetryLadder:
     rather than in the seam's own suite because only a real sender can show that the
     signer it hands over is re-invoked.
 
-    ONE LOOP, NAMED. This class drives ``WebhookDeliveryService``
-    (``src/services/webhook_delivery_service.py``); ``_send_approval_webhook``
-    (``src/services/order_approval_service.py``) stays a KNOWN-UNGRADED call site for
-    signature freshness — one test, one sender.
-
-    The ladder shape is borrowed rather than invented:
-    ``tests/unit/test_order_approval_service.py::test_webhook_retries_on_failure``
-    already drives ``(500, 500, 200)`` and pins the count and the single
-    ``idempotency_key`` on the UNSIGNED arm. What is new here is the SIGNED arm and
-    the freshness of the signature parameters.
+    This retry ladder drives the delivery-report sender on two 500 responses followed by a 200.
     """
 
     @staticmethod

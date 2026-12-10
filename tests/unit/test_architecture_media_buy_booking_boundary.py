@@ -75,7 +75,6 @@ def test_only_the_shared_booking_service_invokes_the_booking_operations():
     for path in (
         tools / "media_buy_create.py",
         tools / "_adapter_booking.py",
-        REPO_ROOT / "src/services/order_approval_service.py",
     ):
         for function in ast.walk(ast.parse(path.read_text())):
             if not isinstance(function, (ast.AsyncFunctionDef, ast.FunctionDef)):

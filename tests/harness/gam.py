@@ -1041,10 +1041,13 @@ class GamSellerMixin:
 
     @realize_e2e(_hold_on_the_configured_network)
     def hold_gam_creative(self, gam_id: str, image_url: str) -> str:
-        """A creative GAM already holds as *gam_id*, showing *image_url*: the id the seller records for it.
+        """Seed the advertiser's existing creative separately from creations by the seller."""
+        from tests.helpers.gam_client import SoapObject, gam_image_creative
 
-        In process the stand-in network holds any id; on e2e the creative is made on the configured network.
-        """
+        tenant, buyer = self.setup_default_data()
+        advertiser_id = buyer.get_adapter_id(tenant.adapter_config.adapter_type)
+        asset = gam_image_creative(f"held {gam_id}", advertiser_id, image_url)
+        self.mock["gam_client"].return_value.creatives.append(SoapObject(asset, id=gam_id))
         return gam_id
 
     def _configured_network(self) -> ConfiguredGamNetwork:

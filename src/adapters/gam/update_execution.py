@@ -18,10 +18,9 @@ from src.adapters.gam.compensation import restore_and_verify
 from src.adapters.gam.pricing_compatibility import SHARE_OF_VOICE_TYPES, LineItemPlan, PricingCompatibility
 from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_exception
 from src.adapters.gam.utils.formatters import format_datetime_for_gam
-from src.core.adapter_transaction import register_vendor_rollback
+from src.core.adapter_transaction import VendorOperationCancelled, register_vendor_rollback, vendor_stop_signal
 from src.core.adapter_types import (
     Activate,
-    ActivationPending,
     Budget,
     Cancel,
     Flight,
@@ -261,9 +260,8 @@ def _restore_approval(manager: GAMClientManager, placed: Placement, previous: st
         )
 
 
-def _approve(manager: GAMClientManager, placed: Placement) -> None:
-    # Forecast readiness is transient execution refusal. Core's approval worker
-    # owns cancellable retry; no sleep can outlive that worker's cancellation.
+def _request_approval(manager: GAMClientManager, placed: Placement) -> Exception | None:
+    """Only GAM's explicit pending-forecast response makes an unchanged order retryable."""
     try:
         _action(
             manager,
@@ -274,19 +272,30 @@ def _approve(manager: GAMClientManager, placed: Placement) -> None:
             advertiserId=int(placed.advertiser_id),
         )
     except GAM_CALL_ERRORS as fault:
-        if "NO_FORECAST_YET" in str(fault):
-            raise ActivationPending(internal_detail=fault) from fault
-        raise
+        if "NO_FORECAST_YET" not in str(fault):
+            raise
+        return fault
+    return None
 
 
 def _activate(manager: GAMClientManager, placed: Placement, undo: ExitStack) -> None:
     previous = str(safe_get(_order(manager, placed), "status"))
-    if previous in {"APPROVED", "PAUSED"}:
+    serving = {"APPROVED", "PAUSED"}
+    if previous in serving:
         return
     undo.callback(_restore_approval, manager, placed, previous)
-    _approve(manager, placed)
-    if safe_get(_order(manager, placed), "status") not in {"APPROVED", "PAUSED"}:
-        raise AdCPAdapterError(field="activation")
+    stop = vendor_stop_signal()
+    for remaining_attempts in reversed(range(40)):
+        if stop.is_set():
+            raise VendorOperationCancelled()
+        fault = _request_approval(manager, placed)
+        observed = safe_get(_order(manager, placed), "status")
+        if observed in serving:
+            return
+        if fault is None or observed != previous or remaining_attempts == 0:
+            raise AdCPAdapterError(field="activation", internal_detail=fault) from fault
+        if stop.wait(15):
+            raise VendorOperationCancelled() from fault
 
 
 def _restore_archive(

@@ -66,7 +66,7 @@ def make_pending_media_buy(integration_db):
     engine = get_engine()
     session = SASession(bind=engine)
 
-    def _make(request_data_context: dict | None = None):
+    def _make(request_data_context: dict | None = None, *, hmac_secret: str | None = None):
         tenant = TenantFactory(tenant_id="reject_wh_tenant")
         PropertyTagFactory(tenant=tenant, tag_id="all_inventory", name="All Inventory")
         principal = PrincipalFactory(
@@ -109,6 +109,8 @@ def make_pending_media_buy(integration_db):
             tenant=tenant,
             principal=principal,
             url=WEBHOOK_URL,
+            authentication_type="HMAC-SHA256" if hmac_secret else None,
+            authentication_token=hmac_secret,
             is_active=True,
         )
 
@@ -116,6 +118,11 @@ def make_pending_media_buy(integration_db):
         request_data = {
             "push_notification_config": {"url": WEBHOOK_URL, "operation_id": registration.operation_id},
         }
+        if hmac_secret:
+            request_data["push_notification_config"]["authentication"] = {
+                "schemes": ["HMAC-SHA256"],
+                "credentials": hmac_secret,
+            }
         if request_data_context is not None:
             request_data["context"] = request_data_context
         cm = ContextManager()
@@ -495,3 +502,30 @@ class TestAdminMediaBuyRejectWebhook:
             f"approve webhook must echo the buyer's request context verbatim, "
             f"got {embedded.get('context')!r} (expected {buyer_context!r})"
         )
+
+
+@pytest.mark.parametrize("action", ["approve", "reject"])
+def test_signed_seller_decision_is_delivered_once_over_the_received_bytes(
+    authenticated_admin_session, make_pending_media_buy, action
+):
+    import hashlib
+    import hmac
+    import json
+
+    from tests.helpers.webhook_wire import capture_outbound_webhooks
+
+    marker = "Česká nabídka"
+    secret = "buyer-controlled-approval-signing-secret-1234"
+    ids = make_pending_media_buy(request_data_context={"offer": marker}, hmac_secret=secret)
+    with capture_outbound_webhooks() as captured:
+        _post_approval_action(authenticated_admin_session, ids, {"action": action, "reason": marker})
+
+    [request] = captured
+    payload = json.loads(request.content)
+    assert payload["task_id"] == ids["step_id"]
+    assert payload["status"] == ("completed" if action == "approve" else "rejected")
+    if action == "approve":
+        assert payload["result"]["context"]["offer"] == marker
+    signed = request.headers["x-adcp-timestamp"].encode() + b"." + request.content
+    expected = hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
+    assert request.headers["x-adcp-signature"] == "sha256=" + expected

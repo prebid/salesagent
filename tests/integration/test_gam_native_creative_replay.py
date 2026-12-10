@@ -26,10 +26,18 @@ def _bundle_bytes(content):
     return stream.getvalue()
 
 
-def _book_and_traffic(env, representation=None):
+def _book_and_traffic(env, representation=None, *, with_sibling=False):
     env.arrange()
-    placed = env.adapter.execute(env.adapter.plan(env.display_buy()))
-    package_id = next(iter(placed.line_items))
+    buy = env.display_buy()
+    if with_sibling:
+        [first] = buy.packages
+        buy = buy.model_copy(
+            update={
+                "packages": (first, first.model_copy(update={"package_id": first.package_id + "-sibling"})),
+            }
+        )
+    placed = env.adapter.execute(env.adapter.plan(buy))
+    package_id = buy.packages[-1].package_id
     creative = gam_tag_asset("native-banner", size=(300, 250))
     if representation is not None:
         creative = creative.model_copy(update={"format_kind": "html5", "representation": representation})
@@ -126,3 +134,43 @@ def test_known_empty_slot_receipt_stays_a_refusal_despite_vendor_placeholders(in
         assert isinstance(plan, PlanRefusal)
         assert {problem.code for problem in plan.problems} == {"CONFIGURATION_ERROR"}
         assert len(env.client.created_objects[("CreativeService", "createCreatives")]) == 1
+
+
+def test_failed_assignment_restores_before_a_later_sibling_reapplies_the_revision(integration_db):
+    """A private execution-journal companion to the public wire refusal/rollback control."""
+    with NativeGamEnv() as env:
+        placed, assignment, platforms = _book_and_traffic(env, with_sibling=True)
+        failed_package = next(package for package in placed.line_items if package != assignment.package_id)
+        [failed_line] = placed.line_items[failed_package]
+        env.client.refused_line_items[failed_line] = "QuotaError.EXCEEDED_QUOTA"
+        revised = assignment.model_copy(
+            update={
+                "creative": assignment.creative.model_copy(
+                    update={
+                        "representation": TagUrlRepresentation(url="https://ads.example.com/revised.js"),
+                        "requires_upload": True,
+                    }
+                ),
+                "platform_creatives": tuple(platform.model_copy(update={"outdated": True}) for platform in platforms),
+            }
+        )
+        plan = env.adapter.plan_creatives(placed, [revised.model_copy(update={"package_id": failed_package}), revised])
+        assert not isinstance(plan, PlanRefusal), plan
+        failed, successful = env.adapter.execute_creatives(plan)
+        assert failed.package_id == failed_package and not isinstance(failed.outcome, CreativeTrafficSuccess)
+        assert successful.package_id == assignment.package_id and isinstance(successful.outcome, CreativeTrafficSuccess)
+        assert successful.outcome.platform_creatives == platforms
+        [held] = env.client.created_objects[("CreativeService", "createCreatives")]
+        assert held["id"] == int(platforms[0].platform_creative_id)
+        assert held["snippet"] == '<script src="https://ads.example.com/revised.js"></script>'
+        writes = env.client.GetService("CreativeService").updateCreatives.call_args_list
+        assert [(str(call.args[0][0]["id"]), call.args[0][0]["snippet"]) for call in writes] == [
+            (platforms[0].platform_creative_id, '<script src="https://ads.example.com/revised.js"></script>'),
+            (platforms[0].platform_creative_id, '<script src="https://ads.example.com/native-banner.js"></script>'),
+            (platforms[0].platform_creative_id, '<script src="https://ads.example.com/revised.js"></script>'),
+        ]
+        [association] = env.client.created_objects[
+            ("LineItemCreativeAssociationService", "createLineItemCreativeAssociations")
+        ]
+        assert str(association["lineItemId"]) == placed.line_items[assignment.package_id][0]
+        assert str(association["creativeId"]) == platforms[0].platform_creative_id

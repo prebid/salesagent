@@ -558,16 +558,33 @@ def given_pending_buy_without_pricing_info(ctx: dict) -> None:
     ctx["env"]._commit_factory_data()
 
 
-@when(parsers.parse("{days:d} days pass before the seller approves the media buy"))
-def when_days_pass_before_approval(ctx: dict, days: int) -> None:
-    """Record the time elapsed since the buyer submitted the original flight for approval."""
-    ctx["approval_delay_days"] = days
+@given(parsers.parse("the buyer submitted the packages for seller review {days:d} days ago"))
+def given_historical_review(ctx: dict, days: int) -> None:
+    from tests.factories.mint import mint_id
+    from tests.harness.transport import Transport
+
+    ctx["review_name"] = mint_id("pending-review")
+    request = {**ctx["request_kwargs"], "name": ctx["review_name"]}
+    ctx["result"] = ctx["env"].submit_reviewed_flight(Transport(ctx["transport"]), request, days)
+
+
+@when("the buyer queries the media buy awaiting seller review")
+def when_buyer_queries_pending_review(ctx: dict) -> None:
+    from src.core.schemas._base import GetMediaBuysRequest
+    from tests.bdd.steps.generic._dispatch import dispatch_request
+
+    dispatch_request(ctx, req=GetMediaBuysRequest(status_filter=["pending_start"]))
+
+
+@then("the buyer sees its media buy awaiting seller review")
+def then_pending_review_visible(ctx: dict) -> None:
+    assert wire_entry(ctx, "media_buys", name=ctx["review_name"])["status"] == "pending_start"
 
 
 @when("the seller approves the media buy")
 def when_seller_approves_media_buy(ctx: dict) -> None:
     """The seller approves the one buy awaiting approval, as every Admin UI approval route does."""
-    ctx["approval_result"] = ctx["env"].approve_pending_media_buy(days_later=ctx.get("approval_delay_days", 0))
+    ctx["approval_result"] = ctx["env"].approve_pending_media_buy()
 
 
 @when(
@@ -1566,20 +1583,6 @@ def then_gam_associated_each_creative_with_created_line_item(ctx: dict) -> None:
     line_item_id = str(_line_item_created(ctx)["id"])
     expected = [(str(c["id"]), line_item_id) for c in _creatives_created(ctx)]
     assert _associations(ctx) == expected, f"expected GAM to hold {expected}; it holds {_associations(ctx)}"
-
-
-@then("Google Ad Manager was asked to approve the order it created, on booking and on the creative's approval")
-def then_gam_approved_created_order_twice(ctx: dict) -> None:
-    """Both approvals the seller sent GAM name the one order GAM created."""
-    (order,) = _orders_created(ctx)
-    approvals = [
-        str(bound["value"]["value"])
-        for action, statement in ctx["env"].gam_actions_performed("OrderService", "performOrderAction")
-        if action["xsi_type"].startswith("Approve")
-        for bound in statement["values"]
-        if bound["key"] == "orderId"
-    ]
-    assert approvals == [str(order["id"])] * 2, f"expected two approvals of order {order['id']}; GAM got {approvals}"
 
 
 @then("Google Ad Manager associated that creative with both line items it created")

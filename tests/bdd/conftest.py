@@ -6771,7 +6771,16 @@ ENV_ROUTES: list[EnvRoute] = [
     # ahead of the UC rows, so neither uc002-not-wired nor uc004-poll claims these tags.
     EnvRoute(
         tag="local-buy-readback",
-        when=lambda m: any(t.startswith(("T-UC-002-local-initial-status-", "T-UC-004-local-gam-readback-")) for t in m),
+        when=lambda m: any(
+            tag.startswith(
+                (
+                    "T-UC-002-local-initial-status-",
+                    "T-UC-002-local-gam-approved-after-start",
+                    "T-UC-004-local-gam-readback-",
+                )
+            )
+            for tag in m
+        ),
         env_builder=_build_media_buy_create_list_env,
         seed=_seed_buy_readback,
     ),

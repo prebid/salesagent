@@ -39,9 +39,7 @@ def login_as(client: Any, *, tenant_id: str, email: str = "test@example.com", su
         sess["test_tenant_id"] = tenant_id
 
 
-def run_approval(
-    media_buy_id: str, tenant_id: str, *, approved_by: str = "approver@example.com", approved_at: datetime | None = None
-) -> Any:
+def run_approval(media_buy_id: str, tenant_id: str, *, approved_by: str = "approver@example.com") -> Any:
     """Call the single post-adapter writer the way a route does, and return its result.
 
     ``execute_approved_media_buy`` returns a typed ``ApprovalResult``; it used to return
@@ -55,27 +53,8 @@ def run_approval(
         media_buy_id,
         tenant_id,
         approved_by=approved_by,
-        approved_at=approved_at or datetime.now(UTC),
+        approved_at=datetime.now(UTC),
     )
-
-
-def finish_order_approval_workers(env: Any, tenant_id: str, *, cancel: bool) -> list[Any]:
-    """Join only this fixture's real approval workers, including on an assertion failure."""
-    import threading
-
-    from src.core.database.models import SyncJob
-    from src.services.order_approval_service import cancel_order_approval
-
-    jobs = env.query(SyncJob, tenant_id=tenant_id, sync_type="order_approval")
-    for job in jobs:
-        if cancel:
-            cancel_order_approval(job.sync_id)
-        for thread in threading.enumerate():
-            if thread.name == f"approval-{job.sync_id}":
-                thread.join(timeout=30)
-                assert not thread.is_alive(), "the owned approval worker did not finish"
-    env.get_session().expire_all()
-    return env.query(SyncJob, tenant_id=tenant_id, sync_type="order_approval")
 
 
 def uploadable_creative(creative_factory: Any, **kwargs: Any) -> Any:
@@ -281,7 +260,6 @@ def booking_controller_env(*, auto_create: bool, package_count: int = 1, forecas
         tenant.slack_webhook_url = receiver.base_url
         env.get_session().commit()
         tenant_id = tenant.tenant_id
-        env._guard("controller approval workers", lambda: finish_order_approval_workers(env, tenant_id, cancel=True))
         payload = CreateMediaBuyRequestFactory.payload(
             account={"account_id": DEFAULT_TEST_ACCOUNT_ID},
             packages=[

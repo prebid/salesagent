@@ -235,8 +235,8 @@ class TestNoCallSiteBackoff:
         new call site grew its own schedule, which is the thing the guard
         exists to prevent.
         """
-        assert len(NON_HTTP_BACKOFF) == 3, (
-            f"NON_HTTP_BACKOFF is {len(NON_HTTP_BACKOFF)} entries, expected exactly 3 — a call-site backoff was "
+        assert len(NON_HTTP_BACKOFF) == 2, (
+            f"NON_HTTP_BACKOFF is {len(NON_HTTP_BACKOFF)} entries, expected exactly 2 — a call-site backoff was "
             f"added or removed without updating this pin. {FIX_HINT}"
         )
 

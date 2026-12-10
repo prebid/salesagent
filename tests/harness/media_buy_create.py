@@ -32,12 +32,13 @@ from tests.harness.admin_client import AdminOperatorMixin
 from tests.harness.gam import GAM_CLIENT_PATCH, GamSellerMixin
 from tests.harness.peer_agent import PeerCreativeAgentMixin
 from tests.harness.publisher_authorization import PublisherAdagentsMixin
-from tests.harness.transport import DeliverResult
+from tests.harness.transport import DeliverResult, Transport
 
 if TYPE_CHECKING:
     from src.core.adapter_types import AdServerConnection, Placement, Plan
     from src.core.resolved_identity import ResolvedIdentity
     from src.core.tools.media_buy_create import ApprovalResult
+    from tests.harness.transport import TransportResult
 
 # Sentinel for missing-key tests: pass idempotency_key=OMIT_IDEMPOTENCY_KEY to send a
 # request with NO key (the schema rejects it as "Field required" — AdCP 3.0.1).
@@ -416,31 +417,33 @@ class MediaBuyCreateEnv(
             [PersistedMediaBuyStatus.PENDING_APPROVAL]
         )
 
-    def approve_pending_media_buy(self, *, days_later: int = 0) -> ApprovalResult:
-        """Approve the one media buy of this env's tenant that awaits approval, as an Admin UI route does.
-
-        Every admin approval route calls ``execute_approved_media_buy``; ``run_approval`` is
-        the one spelling of that call in tests. Raises ``RuntimeError`` unless exactly one
-        buy awaits approval.
-        """
-        from contextlib import ExitStack
+    def submit_reviewed_flight(self, transport: Transport, request: dict[str, Any], days_ago: int) -> TransportResult:
+        """Create the original pending review at its submission instant, before GAM is contacted."""
         from datetime import UTC
-        from unittest.mock import patch
 
+        from freezegun import freeze_time
+
+        if not days_ago:
+            return self.call_via(transport, **request)
+        age = timedelta(days=days_ago)
+        historical = dict(request)
+        for field in ("start_time", "end_time"):
+            historical[field] = mint(datetime.fromisoformat(request[field]) - age).isoformat()
+        # The external server cannot travel four days back. Arrange the historical
+        # review on the same database through the actual in-process protocol. The
+        # buyer polls that buy on its scenario transport before the real approval.
+        protocol = Transport(transport.value.removeprefix("e2e_"))
+        with freeze_time(datetime.now(UTC) - age, real_asyncio=True):
+            return self.call_via(protocol, **historical)
+
+    def approve_pending_media_buy(self) -> ApprovalResult:
+        """Approve the one pending buy through the normal seller service at the current time."""
         from tests.helpers.media_buy_approval import run_approval
 
         pending = self.media_buys_awaiting_approval()
         if len(pending) != 1:
             raise RuntimeError(f"expected exactly one media buy awaiting approval; found {len(pending)}")
-        approved_at = datetime.now(UTC) + timedelta(days=days_later)
-        with ExitStack() as clocks:
-            if days_later:
-                # The two consumers of wall time during approval see the later instant.
-                # A process-wide freeze also dates the real Google credential into the future.
-                for module in ("src.core.tools.media_buy_create", "src.adapters.google_ad_manager"):
-                    clock = clocks.enter_context(patch(f"{module}.datetime", wraps=datetime))
-                    clock.now.return_value = approved_at
-            return run_approval(pending[0].media_buy_id, self._tenant_id, approved_at=approved_at)
+        return run_approval(pending[0].media_buy_id, self._tenant_id)
 
     def _configure_mocks(self) -> None:
         """Set up happy-path defaults for external mocks."""

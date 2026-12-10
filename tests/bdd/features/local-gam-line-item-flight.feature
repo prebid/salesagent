@@ -89,10 +89,11 @@ Feature: A Google Ad Manager seller books the buyer's flight in the network's ti
     And the buyer's packages, over a 14-day flight, are:
       | product_id | pricing_option_id | budget   | bid_price |
       | prod_a     | <option>          | <budget> | <bid>     |
-    When the Buyer Agent sends the create_media_buy request
+    And the buyer submitted the packages for seller review <passed> days ago
     Then the response status should be "submitted"
-    When <passed> days pass before the seller approves the media buy
-    And the seller approves the media buy
+    When the buyer queries the media buy awaiting seller review
+    Then the buyer sees its media buy awaiting seller review
+    When the seller approves the media buy
     Then the seller's approval books the media buy
     And Google Ad Manager received one line item, which starts serving <starts>
     And Google Ad Manager received these line items, in package order:

@@ -19,7 +19,6 @@ that real callers use, not through the ThreadRegistry class directly
 service                       list accessor        membership accessor    match kind
 ============================  ===================  =====================  ==========
 background_sync_service       get_active_syncs     is_sync_running        exact
-order_approval_service        get_active_approvals is_approval_running    exact
 composite registry            list_active          contains_substring     substring
 ============================  ===================  =====================  ==========
 
@@ -45,7 +44,7 @@ from dataclasses import dataclass
 import pytest
 
 from src.core.thread_registry import ThreadRegistry
-from src.services import background_sync_service, order_approval_service
+from src.services import background_sync_service
 
 from ._thread_registry_helpers import dead_thread, live_thread, release
 
@@ -78,15 +77,6 @@ CASES: list[ReaperCase] = [
         registry=background_sync_service._active_syncs,
         list_active=background_sync_service.get_active_syncs,
         is_running=background_sync_service.is_sync_running,
-        key_for=lambda x: x,
-        query_for=lambda x: x,
-        substring=False,
-    ),
-    ReaperCase(
-        id="order_approval_service",
-        registry=order_approval_service._active_approvals,
-        list_active=order_approval_service.get_active_approvals,
-        is_running=order_approval_service.is_approval_running,
         key_for=lambda x: x,
         query_for=lambda x: x,
         substring=False,

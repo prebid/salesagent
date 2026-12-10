@@ -5,7 +5,6 @@ an attached row and an uncommitted revision lock across an adapter method.
 Only the external GAM client is replaced, using the existing SOAP harness.
 """
 
-import threading
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -19,15 +18,13 @@ from src.core.adapter_transaction import vendor_transaction
 from src.core.adapter_types import BuyToPlace, PackagePricing, Plan
 from src.core.database.models import MediaBuy, SyncJob, WorkflowStep
 from src.core.database.repositories.product import ProductRepository
-from src.core.database.repositories.uow import MediaBuyUoW, SyncJobUoW
+from src.core.database.repositories.uow import MediaBuyUoW
 from src.core.format_resolver import get_format
 from src.core.helpers.adapter_helpers import get_adapter
-from src.core.operator_errors import OrderNotFound
 from src.core.security.outbound_http import CounterpartyUrl
 from src.core.tenant_context import TenantContext
 from src.core.tools._adapter_booking import activate_placements, execute_bookings, package_to_place, plan_booking
 from src.core.validation_helpers import run_async_in_sync_context
-from src.services.order_approval_service import start_order_approval_background
 from tests.factories import (
     GAMInventoryFactory,
     MediaBuyFactory,
@@ -43,7 +40,6 @@ from tests.harness._base import BareIntegrationEnv
 from tests.harness.gam import GAM_CLIENT_PATCH, GamSellerMixin
 from tests.harness.peer_agent import PeerCreativeAgentMixin
 from tests.helpers.gam_client import gam_tag_asset
-from tests.helpers.media_buy_approval import finish_order_approval_workers
 from tests.helpers.tls_material import start_tls_origin
 from tests.utils.tenant_setup import onboard_gam
 
@@ -124,7 +120,6 @@ def booking_env(integration_db, request):
                 adapter_config.connection_id, decode_config=decode_connection_config
             )
         adapter = get_adapter(identity, connection)
-        env._guard("owned approval workers", lambda: finish_order_approval_workers(env, tenant.tenant_id, cancel=True))
         yield (
             env,
             tenant.tenant_id,
@@ -241,9 +236,7 @@ def test_gam_booking_preserves_caller_transaction(booking_env, operation, rollba
                     package_owners={"booking-package": adapter.connection_id},
                 )
                 result = placements[0]
-                run_async_in_sync_context(
-                    activate_placements(placements, {adapter.connection_id: adapter}, wait_for_activation=True)
-                )
+                run_async_in_sync_context(activate_placements(placements, {adapter.connection_id: adapter}))
         assert session.get_transaction() is transaction, "GAM ended the caller's transaction"
         assert object_session(buy) is session, "GAM detached the caller's row"
         assert object_session(product) is session, "GAM detached the caller's product"
@@ -331,34 +324,3 @@ def test_combined_booking_requirements_are_discarded_when_owner_raises(booking_e
     assert receiver.hits == 0
     [order] = env.gam_objects_created("OrderService", "createOrders")
     assert order["isArchived"] is True
-
-
-def test_two_tenants_can_record_same_order_in_same_second(integration_db, monkeypatch):
-    """The scoped duplicate check must not collide on the globally unique job id."""
-    import src.services.order_approval_service as approval_service
-
-    class FrozenApprovalClock(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return datetime(2026, 12, 8, 12, tzinfo=UTC)
-
-    monkeypatch.setattr(approval_service, "datetime", FrozenApprovalClock)
-    with BareIntegrationEnv() as env:
-        tenants = [TenantFactory(), TenantFactory()]
-        ids = []
-        for tenant in tenants:
-            with SyncJobUoW(tenant.tenant_id) as unit:
-                assert unit.sync_jobs is not None
-                approval_id = start_order_approval_background(
-                    unit.sync_jobs, order_id="12345", media_buy_id="mb_123", principal_id="principal_1"
-                )
-                ids.append(approval_id)
-                assert env.query(SyncJob, tenant_id=tenant.tenant_id) == []
-                assert not any(thread.name == f"approval-{approval_id}" for thread in threading.enumerate())
-            [job] = finish_order_approval_workers(env, tenant.tenant_id, cancel=False)
-            # This existing service failure path terminates real workers without
-            # requiring a vendor dial; the job creation/release is the subject.
-            assert job.status == "failed"
-            assert job.error_message == OrderNotFound.MESSAGE
-        assert len(set(ids)) == 2
-        assert {job.sync_id for job in env.query(SyncJob)} == set(ids)

@@ -7,7 +7,6 @@ egress seam, so one capture spans them all:
 
 * ``protocol_webhook_service._send_with_retry_and_logging`` — ``adeliver_webhook``
 * ``webhook_delivery_service._send_webhook_enhanced`` — ``deliver_webhook``
-* ``order_approval_service`` (approval notifications) — ``deliver_webhook``
 * ``core.webhook_delivery`` (operator notifications) — ``deliver_webhook``
 * ``mock_ad_server`` (dev adapter) — ``deliver_webhook``
 * ``signing.outbound.send_signed_challenge`` — ``outbound_http.asend`` directly. The

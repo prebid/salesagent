@@ -554,7 +554,7 @@ async def _traffic_booking(
             package_owners=package_owners,
         )
     await deliver_booked_creatives(identity, media_buy_id, placements, adapters, carriers, uow=uow)
-    await activate_placements(placements, adapters, packages, wait_for_activation=True)
+    await activate_placements(placements, adapters, packages)
     return min((p.creative_deadline for p in placements if p.creative_deadline is not None), default=None)
 
 

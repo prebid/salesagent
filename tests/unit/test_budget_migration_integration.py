@@ -188,23 +188,6 @@ class TestBudgetMigrationInAdapters:
 
         assert total_budget_amount == 20000.0
 
-    def test_gam_workflow_manual_creation_with_float(self):
-        """Test GAM workflow manager manual creation with float budget (v1.8.0)."""
-
-        # Simulate the logic from gam/managers/workflow.py lines 170-187
-        class MockRequest:
-            budget = 50000.0
-            currency = "USD"
-
-        request = MockRequest()
-
-        total_budget_amount, _ = extract_budget_amount(request.budget, request.currency or "USD")
-
-        # This would be used in action_details
-        instruction = f"Set total budget to: ${total_budget_amount:,.2f}"
-
-        assert instruction == "Set total budget to: $50,000.00"
-
     def test_xandr_adapter_io_creation_with_float(self):
         """Test Xandr adapter insertion order creation with float budget (v1.8.0)."""
 

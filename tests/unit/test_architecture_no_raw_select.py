@@ -260,8 +260,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     # _run_approval_thread removed — uses AdapterConfigRepository (salesagent-zj9)
     # _send_approval_webhook removed — auth lookup moved to _build_approval_webhook_headers
     # which routes through PushNotificationConfigRepository (C901 ratchet fix)
-    ("src/services/order_approval_service.py", "_update_approval_progress"),
-    ("src/services/order_approval_service.py", "get_approval_status"),
     ("src/services/policy_service.py", "_update_currencies"),
     ("src/services/policy_service.py", "get_policies"),
     ("src/services/policy_service.py", "update_policies"),

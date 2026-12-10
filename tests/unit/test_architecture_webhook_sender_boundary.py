@@ -114,7 +114,6 @@ ADCP_WEBHOOK_SENDERS: frozenset[tuple[str, str]] = frozenset(
     {
         ("src/services/protocol_webhook_service.py", "url"),
         ("src/services/webhook_delivery_service.py", "config.url"),
-        ("src/services/order_approval_service.py", "webhook_url"),
         ("src/adapters/mock_ad_server.py", "self.async_webhook_url"),
     }
 )
