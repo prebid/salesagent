@@ -6,6 +6,7 @@ Defines connection and product configuration for the admin UI schema system.
 from pydantic import Field
 
 from src.adapters.base import BaseConnectionConfig, BaseProductConfig
+from src.adapters.broadstreet.config_schema import BroadstreetImplementationConfig
 
 
 class BroadstreetConnectionConfig(BaseConnectionConfig):
@@ -31,12 +32,16 @@ class BroadstreetConnectionConfig(BaseConnectionConfig):
     )
 
 
-class BroadstreetProductConfig(BaseProductConfig):
+class BroadstreetProductConfig(BroadstreetImplementationConfig, BaseProductConfig):
     """Product-level configuration for Broadstreet.
 
     Stored in Product.implementation_config. Controls how campaigns
     are created in Broadstreet when a media buy is executed.
     """
+
+    @property
+    def requires_booking_review(self) -> bool:
+        return self.automation_mode in {"manual", "confirmation_required"}
 
     # Zone targeting (core Broadstreet concept)
     targeted_zone_ids: list[str] = Field(

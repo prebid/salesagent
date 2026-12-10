@@ -52,7 +52,7 @@ from src.adapters.gam.managers.orders import (
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
 from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_exception
 from src.adapters.gam_data_freshness import GAMDataFreshnessValidator
-from src.adapters.gam_implementation_config_schema import CustomTargeting
+from src.adapters.gam_implementation_config_schema import CustomTargeting, GAMProductConfig
 from src.core.audit_logger import AuditLogger
 from src.core.errors.codes import AppErrorCode
 from src.core.errors.details import (
@@ -97,6 +97,7 @@ class GoogleAdManager(AdServerAdapter):
     """Google Ad Manager adapter using modular architecture."""
 
     adapter_name = "google_ad_manager"
+    product_config_class = GAMProductConfig
 
     capabilities = AdapterCapabilities(
         supports_realtime_reporting=True,  # Snapshots via cached GAM line item stats

@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from typing import cast
 
+from src.core.adapter_types import ProductConfig
 from src.core.exceptions import AdCPConfigurationError
 
 from .base import AdapterCapabilities as AdapterCapabilities
@@ -36,7 +37,7 @@ class AdapterSchemas:
     """Container for an adapter's schema classes and capabilities."""
 
     connection_config: type[BaseConnectionConfig] | None
-    product_config: type[BaseProductConfig] | None
+    product_config: type[ProductConfig] | None
     capabilities: AdapterCapabilities | None
 
 

@@ -88,7 +88,7 @@ def render_super_admin_index():
     from datetime import timedelta
 
     from sqlalchemy import func
-    from sqlalchemy.orm import joinedload
+    from sqlalchemy.orm import selectinload
 
     from src.core.database.models import MediaBuy
     from src.core.database.repositories.tenant_counts import count_by_tenant
@@ -136,8 +136,8 @@ def render_super_admin_index():
         total_pages = (total_tenants + per_page - 1) // per_page if total_tenants > 0 else 1
         offset = (page - 1) * per_page
 
-        # Eager load adapter_config to avoid N+1 queries
-        stmt = select(Tenant).options(joinedload(Tenant.adapter_config)).filter_by(is_active=True).order_by(Tenant.name)
+        # Load the connections for every tenant on this page in one query.
+        stmt = select(Tenant).options(selectinload(Tenant.connections)).filter_by(is_active=True).order_by(Tenant.name)
 
         # Apply same filters to main query
         stmt = apply_tenant_filters(stmt, config_filter, activity_filter)

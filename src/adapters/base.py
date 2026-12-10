@@ -21,6 +21,7 @@ from adcp.types.legacy import LegacyPackage as ResponsePackage
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from rich.console import Console
 
+from src.core.adapter_types import ProductConfig
 from src.core.audit_logger import get_audit_logger
 from src.core.enum_helpers import enum_value
 from src.core.errors.codes import ErrorCode
@@ -182,7 +183,7 @@ class BaseConnectionConfig(BaseModel):
     )
 
 
-class BaseProductConfig(BaseModel):
+class BaseProductConfig(ProductConfig):
     """Base schema for product-level adapter configuration."""
 
     model_config = ConfigDict(extra="forbid")
@@ -348,7 +349,7 @@ class AdServerAdapter(ABC):
     connection_config_class: type[BaseConnectionConfig] | None = BaseConnectionConfig
 
     # Product config schema - override in subclasses (optional)
-    product_config_class: type[BaseProductConfig] | None = None
+    product_config_class: type[ProductConfig] | None = None
 
     def __init__(
         self,

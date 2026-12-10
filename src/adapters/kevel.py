@@ -4,13 +4,14 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from pydantic import JsonValue
+from pydantic import Field, JsonValue
 
 from src.adapters.base import (
     AdapterCreateRequest,
     AdapterCreateResult,
     AdapterUpdateResult,
     AdServerAdapter,
+    BaseProductConfig,
     CreativeEngineAdapter,
     StoredPackage,
 )
@@ -28,12 +29,19 @@ from src.core.traffic_carrier import CreativesByPackage
 from src.core.utils.frequency_cap import suppress_cooldown_minutes
 
 
+class KevelProductConfig(BaseProductConfig):
+    """The actual priority ID configured on this Kevel network."""
+
+    priority_id: int | None = Field(default=None, gt=0)
+
+
 class Kevel(AdServerAdapter):
     """
     Adapter for interacting with the Kevel Management API.
     """
 
     adapter_name = "kevel"
+    product_config_class = KevelProductConfig
 
     # Kevel specializes in social and retail_media
     # V3 channel names: native → social, retail → retail_media
