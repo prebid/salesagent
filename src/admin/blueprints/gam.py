@@ -14,6 +14,7 @@ from src.adapters.gam.client import (
     accessible_networks,
     current_network,
     current_network_user,
+    network_advertisers,
 )
 from src.adapters.gam_inventory_discovery import GAMInventoryDiscovery
 from src.admin.form_validation import json_object_body, parse_json_field
@@ -28,7 +29,7 @@ from src.core.database.repositories.adapter_config import AdapterConfigRepositor
 from src.core.database.repositories.gam_order import GAMLineItemRepository, GAMOrderRepository
 from src.core.database.repositories.sync_job import SyncJobRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
-from src.core.exceptions import AdCPSalesAgentError
+from src.core.exceptions import AdCPConfigurationError
 from src.core.operator_errors import (
     ConnectionTestFailed,
     FormIssue,
@@ -646,8 +647,6 @@ def test_gam_connection(tenant_id):
 
         # Test if credentials are valid by trying to refresh
         _refresh_or_refuse(oauth2_client)
-        # The adapter config keys GAMAuthManager reads (build_gam_config_from_adapter's).
-        gam_config = {"refresh_token": refresh_token}
 
     elif auth_method == "service_account":
         # Service account flow
@@ -689,7 +688,6 @@ def test_gam_connection(tenant_id):
             )
             # Wrap in GoogleCredentialsClient for AdManagerClient compatibility
             oauth2_client = oauth2.GoogleCredentialsClient(credentials)
-            gam_config = {"service_account_json": adapter_config.gam_service_account_json}
 
     else:
         return jsonify({"error": f"Invalid auth_method: {auth_method}"}), 400
@@ -746,40 +744,13 @@ def test_gam_connection(tenant_id):
         try:
             # Reinitialize client with network code for subsequent calls
             network_code = networks[0]["networkCode"]
+            if not network_code:
+                raise AdCPConfigurationError()
             logger.info(f"Reinitializing client with network code: {network_code}")
 
             client = ad_manager.AdManagerClient(oauth2_client, "AdCP-Sales-Agent-Setup", network_code=network_code)
 
-            # Use GoogleAdManager adapter to fetch advertisers (eliminates code duplication)
-            from src.adapters.google_ad_manager import GoogleAdManager
-            from src.core.schemas import Principal
-
-            # Create mock principal for adapter initialization (not used for get_advertisers)
-            mock_principal = Principal(
-                principal_id="system",
-                name="System",
-                platform_mappings={
-                    "google_ad_manager": {
-                        "advertiser_id": "system_temp",
-                        "advertiser_name": "System (temp)",
-                    }
-                },
-            )
-
-            # Initialize adapter with the credentials just tested
-            adapter = GoogleAdManager(
-                config=gam_config,
-                principal=mock_principal,
-                network_code=network_code,
-                advertiser_id=None,
-                trafficker_id=None,
-                tenant_id=tenant_id,
-                tenant_ai_config=None,  # names no order, so no AI configuration is read
-            )
-
-            # Fetch ALL advertisers using shared implementation (with pagination)
-            companies = adapter.get_advertisers(fetch_all=True)
-            result["companies"] = companies
+            result["companies"] = network_advertisers(client.GetService, fetch_all=True)
 
             # Get current user info
             current_user = current_network_user(client)
@@ -792,9 +763,8 @@ def test_gam_connection(tenant_id):
         except GAMCallFailed as e:
             # It's okay if we can't fetch companies/users. The detail names the logged fault.
             result["warning"] = " ".join(("Connected but couldn't fetch all resources.", *e.details()))
-        except AdCPSalesAgentError as e:
-            # Building the adapter refused the configuration: still a working connection. The
-            # warning is the error's code-table sentence, never the cause's text.
+        except AdCPConfigurationError as e:
+            # Authentication succeeded, but the network has no code for scoped resource lookups.
             logger.warning("GAM connection test for tenant %s: resource fetch refused", tenant_id, exc_info=True)
             result["warning"] = f"Connected but couldn't fetch all resources. {e.message}"
 

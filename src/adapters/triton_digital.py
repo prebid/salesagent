@@ -1,38 +1,79 @@
 import logging
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any
+from functools import cached_property
+from typing import Any, ClassVar
 
-from pydantic import JsonValue
+from pydantic import AliasChoices, AliasPath, ConfigDict, Field, JsonValue
 
 from src.adapters.base import (
     AdapterCreateRequest,
     AdapterCreateResult,
     AdapterUpdateResult,
-    AdServerAdapter,
     CreativeEngineAdapter,
+    LegacyAdServerAdapter,
     StoredPackage,
+    _legacy_association_ids,
+    _legacy_created_id,
+    _legacy_media_assets,
 )
+from src.adapters.connection_config import ConnectionReadiness, ManagedConnection, ManagedConnectionField
 from src.adapters.constants import require_supported_update_action
 from src.adapters.utils.pricing import resolve_package_rate
 from src.adapters.vendor_http import VendorHttpClient, require_vendor
-from src.core.errors.details import CapabilityRefusalDetails, EntityRefDetails
+from src.core.adapter_delivery import MediaBuyDeliveryInputs
+from src.core.adapter_product import LegacyProductInputs
+from src.core.adapter_types import ConnectionConfig, NoProductConfig
+from src.core.adapter_types import Placement as AdapterPlacement
+from src.core.errors.details import EntityRefDetails
 from src.core.exceptions import (
     AdCPAdapterError,
-    AdCPCapabilityNotSupportedError,
     AdCPPackageNotFoundError,
 )
 from src.core.schemas import *
 from src.core.security.outbound_http import OperatorEndpoint, OutboundError, send
-from src.core.traffic_carrier import CreativesByPackage
+from src.core.stored_package import stored_package
+from src.core.traffic_carrier import AdapterCreativeAsset, CreativesByPackage
 
 
-class TritonDigital(AdServerAdapter):
+class TritonConnectionConfig(ConnectionConfig):
+    model_config = ConfigDict(validate_by_name=True)
+
+    base_url: str = Field(
+        default="https://tap-api.tritondigital.com/v1",
+        validation_alias=AliasChoices("base_url", AliasPath("config_document", "base_url")),
+    )
+    auth_token: str | None = Field(
+        default=None,
+        repr=False,
+        validation_alias=AliasChoices("auth_token", AliasPath("config_document", "auth_token")),
+    )
+
+
+class TritonDigital(LegacyAdServerAdapter[NoProductConfig]):
     """
     Adapter for interacting with the Triton Digital TAP API.
     """
 
+    key = "triton"
+    aliases = ("triton_digital",)
+    legacy_review_required_field: ClassVar[str | None] = None
+    managed_connection = ManagedConnection(
+        fields=(
+            ManagedConnectionField("triton_station_id", "station_id"),
+            ManagedConnectionField("triton_api_key", "api_key", presence_key="has_api_key"),
+        ),
+        principal_platform=key,
+        management_advertiser="placeholder",
+    )
+    connection_config_class = TritonConnectionConfig
     adapter_name = "triton"
+    legacy_requires_line_items = True
+    update_handlers = {**LegacyAdServerAdapter.update_handlers, "budget": "_legacy_change_goal"}
+    legacy_media_types = frozenset({"audio"})
+
+    def _legacy_upload_assets(self, placed: AdapterPlacement, assets: list[AdapterCreativeAsset]) -> list[AssetStatus]:
+        return self.add_creative_assets(placed.order_id, assets, datetime.now(UTC), line_items=placed.line_items)
 
     # Triton Digital specializes in streaming_audio and podcast advertising
     # V3 channel names: audio → streaming_audio
@@ -40,24 +81,45 @@ class TritonDigital(AdServerAdapter):
 
     def __init__(
         self,
-        config: dict[str, Any],
+        config: Mapping[str, Any] | ConnectionConfig,
         principal: Principal,
         creative_engine: CreativeEngineAdapter | None = None,
         tenant_id: str | None = None,
+        *,
+        advertiser_id: str | None = None,
     ):
-        super().__init__(config, principal, creative_engine, tenant_id)
+        super().__init__(config, principal, creative_engine, tenant_id, advertiser_id=advertiser_id)
 
         # Get Triton-specific principal ID
-        self.advertiser_id = self._require_config(self.principal.get_adapter_id("triton"), field="advertiser_id")
+        self.advertiser_id = self.adapter_principal_id
+        if self.connection_config is None:
+            self.advertiser_id = self._require_config(self.advertiser_id, field="advertiser_id")
 
         # Get Triton configuration
         self.base_url = self.config.get("base_url", "https://tap-api.tritondigital.com/v1")
         self.auth_token = self.config.get("auth_token")
 
-        self.auth_token = self._require_config(self.auth_token, field="auth_token")
-        self._vendor: VendorHttpClient | None = VendorHttpClient(
+        # Legacy callers retain eager validation; typed construction is pure.
+        if self.connection_config is None:
+            _ = self._vendor
+
+    @classmethod
+    def connection_readiness(cls, config: ConnectionConfig) -> ConnectionReadiness:
+        cls._check_connection_config(config)
+        # The persisted Triton connector is not executable until #2539.
+        return ConnectionReadiness(missing_fields=("live_connector",))
+
+    @cached_property
+    def _vendor(self) -> VendorHttpClient:
+        if self.connection_config is not None:
+            from src.core.exceptions import AdCPConfigurationError
+
+            raise AdCPConfigurationError(field="live_connector")
+        self._require_config(self.advertiser_id, field="advertiser_id")
+        auth_token = self._require_config(self.auth_token, field="auth_token")
+        return VendorHttpClient(
             base_url=self.base_url,
-            headers={"Authorization": f"Bearer {self.auth_token}", "Content-Type": "application/json"},
+            headers={"Authorization": f"Bearer {auth_token}", "Content-Type": "application/json"},
         )
 
     # Only audio device types supported
@@ -139,8 +201,10 @@ class TritonDigital(AdServerAdapter):
         package_pricing_info: dict[str, dict[str, Any]] | None = None,
         *,
         creatives_by_package: CreativesByPackage | None = None,
+        product_inputs: Mapping[str, LegacyProductInputs] | None = None,
     ) -> AdapterCreateResult:
         """Creates a new Campaign and Flights in the Triton TAP API."""
+        self._validate_package_targeting(packages)
         # Log operation
         self.audit_logger.log_operation(
             operation="create_media_buy",
@@ -154,19 +218,6 @@ class TritonDigital(AdServerAdapter):
         self.log(
             f"TritonDigital.create_media_buy for principal '{self.principal.name}' (Triton advertiser ID: {self.advertiser_id})",
         )
-
-        # Validate targeting from MediaPackage objects (targeting_overlay is populated from request)
-        unsupported_features = []
-        for package in packages:
-            if package.targeting_overlay:
-                features = self._validate_targeting(package.targeting_overlay)
-                if features:
-                    unsupported_features.extend(features)
-
-        if unsupported_features:
-            error_msg = f"Unsupported targeting features for Triton Digital: {'; '.join(unsupported_features)}"
-            self.log(f"[red]Error: {error_msg}[/red]")
-            raise AdCPCapabilityNotSupportedError(details=CapabilityRefusalDetails(rejected_value=unsupported_features))
 
         # Generate a media buy ID
         media_buy_id = (
@@ -192,13 +243,14 @@ class TritonDigital(AdServerAdapter):
             "POST", "/campaigns", json=campaign_payload
         )
         campaign_data = response.json()
-        campaign_id = campaign_data["id"]
+        campaign_id = _legacy_created_id(campaign_data, "id")
 
+        platform_line_item_ids: dict[str, str] = {}
         # Create flights for each package
         for package in packages:
             rate = resolve_package_rate(package, package_pricing_info)
 
-            flight_payload = {
+            flight_payload: dict[str, JsonValue] = {
                 "name": package.name,
                 "campaignId": campaign_id,
                 "type": "STANDARD",
@@ -220,32 +272,32 @@ class TritonDigital(AdServerAdapter):
                 if targeting and "stationIds" in targeting:
                     flight_payload["stationIds"] = targeting["stationIds"]
 
-            require_vendor(self._vendor, vendor="Triton Digital").call("POST", "/flights", json=flight_payload)
+            flight_response = require_vendor(self._vendor, vendor="Triton Digital").call(
+                "POST", "/flights", json=flight_payload
+            )
+            platform_line_item_ids[package.package_id] = str(_legacy_created_id(flight_response.json(), "id"))
 
         # Use the actual campaign ID from Triton
         media_buy_id = f"triton_{campaign_id}"
 
-        return self._build_create_success(media_buy_id, packages)
+        return self._build_create_success(media_buy_id, packages, platform_line_item_ids=platform_line_item_ids)
 
     def add_creative_assets(
-        self, media_buy_id: str, assets: Sequence[Mapping[str, Any]], today: datetime
+        self,
+        media_buy_id: str,
+        assets: Sequence[Mapping[str, Any]],
+        today: datetime,
+        *,
+        line_items: Mapping[str, Sequence[str]] | None = None,
     ) -> list[AssetStatus]:
         """Uploads creatives and associates them with flights in a campaign."""
         self.log(f"TritonDigital.add_creative_assets for media buy '{media_buy_id}'")
         created_asset_statuses = []
 
         try:
-            # Extract campaign ID from media_buy_id (format: triton_{campaign_id})
-            campaign_id = media_buy_id.replace("triton_", "")
+            planned = [(asset, _legacy_association_ids(asset, line_items)) for asset in _legacy_media_assets(assets)]
 
-            # Get all flights for the campaign to map package names to flight IDs
-            flights_response = require_vendor(self._vendor, vendor="Triton Digital").call(
-                "GET", "/flights", params={"campaignId": campaign_id}
-            )
-            flights = flights_response.json()
-            flight_map = {flight["name"]: flight["id"] for flight in flights}
-
-            for asset in assets:
+            for asset, flight_ids_to_associate in planned:
                 if asset["format"] != "audio":
                     self.log(
                         f"Skipping asset {asset['creative_id']} with unsupported format for Triton: {asset['format']}"
@@ -258,12 +310,7 @@ class TritonDigital(AdServerAdapter):
                     "POST", "/creatives", json=creative_payload
                 )
                 creative_data = creative_response.json()
-                creative_id: JsonValue = creative_data["id"]
-
-                # Associate the creative with the assigned flights
-                flight_ids_to_associate = [
-                    flight_map[pkg_id] for pkg_id in asset.get("package_assignments", []) if pkg_id in flight_map
-                ]
+                creative_id = _legacy_created_id(creative_data, "id")
 
                 if flight_ids_to_associate:
                     for flight_id in flight_ids_to_associate:
@@ -272,13 +319,17 @@ class TritonDigital(AdServerAdapter):
                             "PUT", f"/flights/{flight_id}", json=association_payload
                         )
 
-                created_asset_statuses.append(AssetStatus(creative_id=asset["creative_id"], status="approved"))
+                created_asset_statuses.append(
+                    AssetStatus(
+                        creative_id=asset["creative_id"], platform_creative_id=str(creative_id), status="approved"
+                    )
+                )
 
         except OutboundError as e:
             self.log(f"Error creating Triton Creative: {e}")
-            for asset in assets:
-                if not any(s.creative_id == asset["creative_id"] for s in created_asset_statuses):
-                    created_asset_statuses.append(AssetStatus(creative_id=asset["creative_id"], status="failed"))
+            for failed_asset in assets:
+                if not any(s.creative_id == failed_asset["creative_id"] for s in created_asset_statuses):
+                    created_asset_statuses.append(AssetStatus(creative_id=failed_asset["creative_id"], status="failed"))
 
         return created_asset_statuses
 
@@ -329,7 +380,12 @@ class TritonDigital(AdServerAdapter):
             return CheckMediaBuyStatusResponse(media_buy_id=media_buy_id, status="unknown")
 
     def get_media_buy_delivery(
-        self, media_buy_id: str, date_range: ReportingPeriod, today: datetime
+        self,
+        media_buy_id: str,
+        date_range: ReportingPeriod,
+        today: datetime,
+        *,
+        delivery_inputs: MediaBuyDeliveryInputs | None,
     ) -> AdapterGetMediaBuyDeliveryResponse:
         """Runs and parses a delivery report from the Triton TAP API."""
         self.log(
@@ -415,10 +471,12 @@ class TritonDigital(AdServerAdapter):
         media_buy_id: str,
         action: str,
         package_id: str | None,
-        budget: int | None,
+        budget: int | float | None,
         today: datetime,
         *,
         packages: Sequence[StoredPackage],
+        already_approved: bool = False,
+        expected_goal_units: int | None = None,
     ) -> AdapterUpdateResult:
         """Updates a media buy in Triton Digital using standardized actions."""
         self.log(f"TritonDigital.update_media_buy for {media_buy_id} with action {action}")
@@ -436,21 +494,16 @@ class TritonDigital(AdServerAdapter):
                 )
 
             elif action in ["pause_package", "resume_package"] and package_id:
-                # Get flight ID by name
-                flights_response = require_vendor(self._vendor, vendor="Triton Digital").call(
-                    "GET", "/flights", params={"campaignId": campaign_id}
+                flight_id = self._require_config(
+                    stored_package(packages, media_buy_id, package_id).platform_line_item_id,
+                    field="platform_line_item_id",
                 )
-                flights = flights_response.json()
-
-                flight = next((f for f in flights if f["name"] == package_id), None)
-                if not flight:
-                    raise AdCPPackageNotFoundError(details=EntityRefDetails(package_id=package_id))
 
                 # Update flight status
                 is_resume = action == "resume_package"
                 flight_update_payload: dict[str, Any] = {"active": is_resume}
                 require_vendor(self._vendor, vendor="Triton Digital").call(
-                    "PUT", f"/flights/{flight['id']}", json=flight_update_payload
+                    "PUT", f"/flights/{flight_id}", json=flight_update_payload
                 )
 
                 # Return affected package with paused state
@@ -467,27 +520,27 @@ class TritonDigital(AdServerAdapter):
             elif (
                 action in ["update_package_budget", "update_package_impressions"] and package_id and budget is not None
             ):
-                # Get flight and update goal
-                flights_response = require_vendor(self._vendor, vendor="Triton Digital").call(
-                    "GET", "/flights", params={"campaignId": campaign_id}
+                flight_id = self._require_config(
+                    stored_package(packages, media_buy_id, package_id).platform_line_item_id,
+                    field="platform_line_item_id",
                 )
-                flights = flights_response.json()
-
-                flight = next((f for f in flights if f["name"] == package_id), None)
-                if not flight:
-                    raise AdCPPackageNotFoundError(details=EntityRefDetails(package_id=package_id))
-
-                # Calculate impressions based on action
                 if action == "update_package_budget":
-                    # Get current CPM from flight
-                    cpm = flight.get("rate", 25.0)  # Default to $25 CPM
+                    # Compatibility for unmigrated old callers; the bridge passes volume.
+                    flights_response = require_vendor(self._vendor, vendor="Triton Digital").call(
+                        "GET", "/flights", params={"campaignId": campaign_id}
+                    )
+                    flights = flights_response.json()
+                    flight = next((f for f in flights if str(f["id"]) == flight_id), None)
+                    if not flight:
+                        raise AdCPPackageNotFoundError(details=EntityRefDetails(package_id=package_id))
+                    cpm = flight.get("rate", 25.0)
                     new_impressions = int((budget / cpm) * 1000)
-                else:  # update_package_impressions
-                    new_impressions = budget  # budget param contains impressions
+                else:
+                    new_impressions = int(budget)
 
                 goal_update_payload: dict[str, Any] = {"goal": {"type": "IMPRESSIONS", "value": new_impressions}}
                 require_vendor(self._vendor, vendor="Triton Digital").call(
-                    "PUT", f"/flights/{flight['id']}", json=goal_update_payload
+                    "PUT", f"/flights/{flight_id}", json=goal_update_payload
                 )
 
             return AdapterUpdateResult(

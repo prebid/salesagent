@@ -17,6 +17,8 @@
 #   scripts/creative-agent-stack.sh origin  # print CREATIVE_AGENT_ORIGIN (the agent's identity)
 #   scripts/creative-agent-stack.sh env     # print the exports a host process needs to dial it:
 #                                           #   eval "$(scripts/creative-agent-stack.sh env)"
+#   scripts/creative-agent-stack.sh env <mcp-url> # same exports for a project-owned front
+#   scripts/creative-agent-stack.sh verify <health-url> # verify that front with this checkout's CA
 #   scripts/creative-agent-stack.sh publish # build+push pin-keyed image to ghcr.io (CI publish workflow)
 set -euo pipefail
 
@@ -80,7 +82,18 @@ CREATIVE_AGENT_URL="https://agent.localhost:${TLS_PORT}/api/creative-agent/mcp"
 CREATIVE_AGENT_ORIGIN="https://creative.adcontextprotocol.org"
 
 _healthy() { curl -sf -m 3 "$HEALTH" >/dev/null 2>&1; }
-_tls_healthy() { curl -sf -m 3 --cacert .test-tls/ca.pem "$HEALTH_TLS" >/dev/null 2>&1; }
+_tls_healthy() { curl -fsS -m 3 --cacert .test-tls/ca.pem "${1:-$HEALTH_TLS}" >/dev/null; }
+
+_wait_for_tls() {
+    local health_url="${1:-$HEALTH_TLS}"
+    echo "[creative-agent] waiting for TLS handshake at $health_url..."
+    for _ in $(seq 1 60); do
+        if _tls_healthy "$health_url"; then return 0; fi
+        sleep 2
+    done
+    echo "[creative-agent] TLS front FAILED to complete a verified handshake at $health_url" >&2
+    return 1
+}
 
 # Retry transient network failures (ECONNRESET during npm/tarball fetch in CI).
 _retry() {
@@ -376,9 +389,10 @@ cmd_origin() { echo "$CREATIVE_AGENT_ORIGIN"; }
 # It deliberately does not open ADCP_OUTBOUND_ALLOW_PRIVATE: that setting is being
 # deleted (salesagent-0o5xs), and the egress guard pins the files that may still set it.
 cmd_env() {
-    echo "export CREATIVE_AGENT_URL=\"${CREATIVE_AGENT_URL}\""
-    echo "export CREATIVE_AGENT_ORIGIN=\"${CREATIVE_AGENT_ORIGIN}\""
-    echo "export SSL_CERT_FILE=\"$(pwd)/.test-tls/combined-ca.pem\""
+    printf 'export %s=%q\n' \
+        CREATIVE_AGENT_URL "${1:-$CREATIVE_AGENT_URL}" \
+        CREATIVE_AGENT_ORIGIN "$CREATIVE_AGENT_ORIGIN" \
+        SSL_CERT_FILE "$(pwd)/.test-tls/combined-ca.pem"
 }
 
 # Fetch the pinned source + build the image only. Idempotent. Shared by `up`
@@ -458,16 +472,11 @@ cmd_up() {
             nginx:stable >/dev/null
     fi
 
-    echo "[creative-agent] waiting for TLS handshake..."
-    for _ in $(seq 1 60); do
-        if _tls_healthy; then
-            echo "[creative-agent] https ready on agent.localhost:${TLS_PORT}"
-            _emit_url_output
-            return 0
-        fi
-        sleep 2
-    done
-    echo "[creative-agent] TLS front FAILED to complete a verified handshake at $HEALTH_TLS" >&2
+    if _wait_for_tls; then
+        echo "[creative-agent] https ready on agent.localhost:${TLS_PORT}"
+        _emit_url_output
+        return 0
+    fi
     docker logs "$TLS_PROXY" 2>&1 | tail -30 >&2
     return 1
 }
@@ -486,7 +495,8 @@ case "${1:-}" in
     down) cmd_down ;;
     url) cmd_url ;;
     origin) cmd_origin ;;
-    env) cmd_env ;;
+    env) cmd_env "${2:-}" ;;
+    verify) _wait_for_tls "${2:-}" ;;
     publish) cmd_publish ;;
-    *) echo "usage: $0 {up|build|down|url|origin|env|publish}" >&2; exit 2 ;;
+    *) echo "usage: $0 {up|build|down|url|origin|env [mcp-url]|verify [health-url]|publish}" >&2; exit 2 ;;
 esac

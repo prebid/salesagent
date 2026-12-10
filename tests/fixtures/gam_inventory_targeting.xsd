@@ -1,0 +1,38 @@
+<?xml version='1.0' encoding='utf-8'?>
+<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:tns="https://www.google.com/apis/ads/publisher/v202602" targetNamespace="https://www.google.com/apis/ads/publisher/v202602" elementFormDefault="qualified"><!--Captured from https://ads.google.com/apis/ads/publisher/v202602/LineItemService?wsdl ; whole source SHA256 85be032301cee242b0c5c663114d37f512dc91f8c1d1f35a5c44ab972fae8dac. Only these authoritative types retained; documentation annotations removed.--><xsd:complexType name="AdUnitTargeting">
+
+        <xsd:sequence>
+
+          <xsd:element maxOccurs="1" minOccurs="0" name="adUnitId" type="xsd:string">
+
+            </xsd:element>
+
+          <xsd:element maxOccurs="1" minOccurs="0" name="includeDescendants" type="xsd:boolean">
+
+            </xsd:element>
+
+        </xsd:sequence>
+
+      </xsd:complexType>
+
+      <xsd:complexType name="InventoryTargeting">
+
+        <xsd:sequence>
+
+          <xsd:element maxOccurs="unbounded" minOccurs="0" name="targetedAdUnits" type="tns:AdUnitTargeting">
+
+            </xsd:element>
+
+          <xsd:element maxOccurs="unbounded" minOccurs="0" name="excludedAdUnits" type="tns:AdUnitTargeting">
+
+            </xsd:element>
+
+          <xsd:element maxOccurs="unbounded" minOccurs="0" name="targetedPlacementIds" type="xsd:long">
+
+            </xsd:element>
+
+        </xsd:sequence>
+
+      </xsd:complexType>
+
+      <xsd:element name="InventoryTargeting" type="tns:InventoryTargeting"/></xsd:schema>

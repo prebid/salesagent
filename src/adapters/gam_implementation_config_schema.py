@@ -8,7 +8,7 @@ Based on analysis of Prebid Line Item Manager patterns.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import (
     BaseModel,
@@ -21,7 +21,11 @@ from pydantic import (
     TypeAdapter,
     field_serializer,
     field_validator,
+    model_validator,
 )
+from pydantic_core import PydanticCustomError
+
+from src.core.adapter_types import ProductConfig
 
 
 class CreativePlaceholder(BaseModel):
@@ -149,7 +153,7 @@ class CustomTargeting(BaseModel):
         names = _LEGACY_KEY_VALUES.validate_python(key_values)
         criteria = tuple(
             CustomCriterion(key_id=_gam_id(key.removeprefix("NOT_")), values=(name,), exclude=key.startswith("NOT_"))
-            for key, name in names.items()
+            for key, name in sorted(names.items())
         )
         return cls(branches=(criteria,) if criteria else ())
 
@@ -298,41 +302,33 @@ class GamBookingSettings(BaseModel):
         return custom_targeting.to_stored()
 
 
-class GAMImplementationConfig(GamBookingSettings):
-    """
-    Complete configuration for creating GAM line items.
-    This config is stored in the products table implementation_config field.
-    """
+class _GAMProductTemplate(GamBookingSettings):
+    """The product fields shared while native and legacy configuration coexist."""
 
-    # Order-level settings
-    order_name_template: str = Field(
-        "AdCP-{po_number}-{product_name}-{timestamp}",
-        description="Template for order naming. Variables: {po_number}, {product_name}, {timestamp}, {principal_name}",
+    _line_item_types: ClassVar[frozenset[str]] = frozenset(
+        {"STANDARD", "SPONSORSHIP", "NETWORK", "HOUSE", "PRICE_PRIORITY"}
     )
-    applied_team_ids: list[int] = Field(default_factory=list, description="GAM team IDs for access control")
+
+    @classmethod
+    def _accepted_line_item_types(cls) -> frozenset[str]:
+        return cls._line_item_types
 
     # Line item basic settings
-    line_item_type: str = Field("STANDARD", description="Type: STANDARD, SPONSORSHIP, NETWORK, HOUSE, PRICE_PRIORITY")
-    priority: int = Field(
-        8, description="Priority level (1-16, lower number = higher priority). Standard is 8, Deals are 4-6"
-    )
+    line_item_type: str | None = Field(None, description="Optional GAM line item type override")
+    priority: int | None = Field(None, description="Optional priority within the selected line item type range")
 
     # Delivery settings
     creative_rotation_type: str = Field(
         "EVEN", description="How to rotate creatives: EVEN, OPTIMIZED, MANUAL, SEQUENTIAL"
     )
-    delivery_rate_type: str = Field("EVENLY", description="Delivery pacing: EVENLY, FRONTLOADED, AS_FAST_AS_POSSIBLE")
+    delivery_rate_type: str | None = Field(
+        None, description="Delivery pacing: EVENLY, FRONTLOADED, AS_FAST_AS_POSSIBLE"
+    )
 
     # Pricing and goals
-    cost_type: str = Field("CPM", description="Pricing model: CPM, CPC, CPD, CPA")
     discount_type: str | None = Field(None, description="Discount type if applicable: PERCENTAGE, ABSOLUTE_VALUE")
     discount_value: float | None = Field(
         None, description="Discount value (percentage or absolute based on discount_type)"
-    )
-
-    primary_goal_type: str = Field("LIFETIME", description="Goal type: LIFETIME, DAILY, NONE")
-    primary_goal_unit_type: str = Field(
-        "IMPRESSIONS", description="Goal unit: IMPRESSIONS, CLICKS, VIEWABLE_IMPRESSIONS"
     )
 
     # Creative specifications
@@ -373,37 +369,17 @@ class GAMImplementationConfig(GamBookingSettings):
         description="Creative-level targeting for placements. Maps placement_ids to GAM targeting rules.",
     )
 
-    # Automation settings for non-guaranteed orders
-    non_guaranteed_automation: str = Field(
-        "manual",
-        description="Automation mode for non-guaranteed line item types: 'automatic' (instant activation), 'confirmation_required' (human approval then auto-activation), 'manual' (human handles all steps)",
-    )
-
     @field_validator("line_item_type")
     def validate_line_item_type(cls, v):
-        valid_types = {"STANDARD", "SPONSORSHIP", "NETWORK", "HOUSE", "PRICE_PRIORITY"}
-        if v not in valid_types:
+        valid_types = cls._accepted_line_item_types()
+        if v is not None and v not in valid_types:
             raise ValueError(f"Invalid line_item_type. Must be one of: {valid_types}")
         return v
 
     @field_validator("priority")
     def validate_priority(cls, v):
-        if not 1 <= v <= 16:
+        if v is not None and not 1 <= v <= 16:
             raise ValueError("Priority must be between 1 and 16")
-        return v
-
-    @field_validator("cost_type")
-    def validate_cost_type(cls, v):
-        valid_types = {"CPM", "CPC", "CPD", "CPA"}
-        if v not in valid_types:
-            raise ValueError(f"Invalid cost_type. Must be one of: {valid_types}")
-        return v
-
-    @field_validator("non_guaranteed_automation")
-    def validate_non_guaranteed_automation(cls, v):
-        valid_modes = {"automatic", "confirmation_required", "manual"}
-        if v not in valid_modes:
-            raise ValueError(f"Invalid non_guaranteed_automation. Must be one of: {valid_modes}")
         return v
 
 
@@ -443,3 +419,75 @@ EXAMPLE_VIDEO_CONFIG = {
     "companion_delivery_option": "OPTIONAL",
     "include_descendants": True,
 }
+
+
+GAMFormatType = Literal["display", "video", "native"]
+GAM_TEMPLATE_FORMAT_TYPES: tuple[GAMFormatType, ...] = ("display", "video", "native")
+
+
+class GAMProductConfig(_GAMProductTemplate, ProductConfig):
+    """The native GAM product template; connection and pricing facts have other owners."""
+
+    @classmethod
+    def _accepted_line_item_types(cls) -> frozenset[str]:
+        from src.adapters.gam.pricing_compatibility import PricingCompatibility
+
+        return frozenset(PricingCompatibility.COMPATIBILITY_MATRIX)
+
+    supported_format_types: tuple[GAMFormatType, ...] = GAM_TEMPLATE_FORMAT_TYPES
+
+    @field_validator(
+        "targeted_ad_unit_ids", "excluded_ad_unit_ids", "targeted_placement_ids", "competitive_exclusion_labels"
+    )
+    @classmethod
+    def numeric_vendor_ids(cls, values: Sequence[str]) -> Sequence[str]:
+        if any(not value.isascii() or not value.isdecimal() for value in values):
+            raise PydanticCustomError("gam_id", "GAM identifiers must contain ASCII digits")
+        return values
+
+    @model_validator(mode="after")
+    def inventory_is_configured(self) -> GAMProductConfig:
+        if not self.targeted_ad_unit_ids and not self.targeted_placement_ids:
+            raise PydanticCustomError("gam_inventory", "GAM products require targeted ad units or placements")
+        return self
+
+
+class GAMImplementationConfig(_GAMProductTemplate):
+    """Legacy authoring schema, retained until the native configuration conversion."""
+
+    delivery_rate_type: str = Field("EVENLY", description="Legacy delivery pacing default")
+    line_item_type: str = Field("STANDARD", description="Configured legacy line item type")
+    priority: int = Field(8, description="Legacy priority default; native planning resolves priority explicitly")
+    order_name_template: str = Field(
+        "AdCP-{po_number}-{product_name}-{timestamp}",
+        description="Template for order naming. Variables: {po_number}, {product_name}, {timestamp}, {principal_name}",
+    )
+
+    applied_team_ids: list[int] = Field(default_factory=list, description="GAM team IDs for access control")
+
+    cost_type: str = Field("CPM", description="Pricing model: CPM, CPC, CPD, CPA")
+
+    primary_goal_type: str = Field("LIFETIME", description="Goal type: LIFETIME, DAILY, NONE")
+
+    primary_goal_unit_type: str = Field(
+        "IMPRESSIONS", description="Goal unit: IMPRESSIONS, CLICKS, VIEWABLE_IMPRESSIONS"
+    )
+
+    non_guaranteed_automation: str = Field(
+        "manual",
+        description="Automation mode for non-guaranteed line item types: 'automatic' (instant activation), 'confirmation_required' (human approval then auto-activation), 'manual' (human handles all steps)",
+    )
+
+    @field_validator("cost_type")
+    def validate_cost_type(cls, v):
+        valid_types = {"CPM", "CPC", "CPD", "CPA"}
+        if v not in valid_types:
+            raise ValueError(f"Invalid cost_type. Must be one of: {valid_types}")
+        return v
+
+    @field_validator("non_guaranteed_automation")
+    def validate_non_guaranteed_automation(cls, v):
+        valid_modes = {"automatic", "confirmation_required", "manual"}
+        if v not in valid_modes:
+            raise ValueError(f"Invalid non_guaranteed_automation. Must be one of: {valid_modes}")
+        return v

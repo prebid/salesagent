@@ -21,9 +21,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from src.adapters.gam.client import GAMClientManager
 from src.adapters.gam.managers.inventory import GAMInventoryManager
-from src.adapters.gam.managers.orders import GAMOrdersManager
 from src.adapters.gam_inventory_discovery import GAMInventoryDiscovery
 from src.core.database.models import SyncJob
 from src.services.sync_jobs import recording_job_failure
@@ -34,32 +32,16 @@ logger = logging.getLogger(__name__)
 class GAMSyncManager:
     """Manages sync operations between GAM and database with scheduling and error handling."""
 
-    def __init__(
-        self,
-        client_manager: GAMClientManager,
-        inventory_manager: GAMInventoryManager,
-        orders_manager: GAMOrdersManager,
-        tenant_id: str,
-    ):
-        """Initialize sync manager.
-
-        Args:
-            client_manager: GAM client manager instance
-            inventory_manager: GAM inventory manager instance
-            orders_manager: GAM orders manager instance
-            tenant_id: Tenant identifier
-        """
-        self.client_manager = client_manager
+    def __init__(self, inventory_manager: GAMInventoryManager):
         self.inventory_manager = inventory_manager
-        self.orders_manager = orders_manager
-        self.tenant_id = tenant_id
+        self.tenant_id = inventory_manager.tenant_id
 
         # Sync configuration
         self.sync_timeout = timedelta(minutes=30)  # Maximum sync time
         self.retry_attempts = 3
         self.retry_delay = timedelta(minutes=5)
 
-        logger.info(f"Initialized GAMSyncManager for tenant {tenant_id}")
+        logger.info("Initialized GAMSyncManager for tenant %s", self.tenant_id)
 
     def sync_inventory(
         self,

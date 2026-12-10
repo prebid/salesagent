@@ -210,6 +210,39 @@ class TestSelfServiceSignupFlow:
             db_session.delete(tenant)
             db_session.commit()
 
+    @pytest.mark.parametrize(
+        ("adapter", "network", "key", "expected", "warning"),
+        [
+            ("kevel", " 12 ", " operator-key ", ("12", "operator-key"), False),
+            ("kevel", "12", "", (None, None), True),
+            ("gam", "12", "operator-key", (None, None), False),
+        ],
+    )
+    def test_signup_applies_only_the_selected_connection_fields(
+        self, integration_db, client, adapter, network, key, expected, warning
+    ):
+        from src.core.database.repositories.adapter_config import read_adapter_config
+
+        with client.session_transaction() as state:
+            state.update(signup_flow=True, user="operator@publisher.example")
+        response = client.post(
+            "/signup/provision",
+            data={
+                "publisher_name": "Publisher",
+                "adapter": adapter,
+                "kevel_network_id": network,
+                "kevel_api_key": key,
+                # OAuth credentials are issued by the callback, never accepted from this signup form.
+                "gam_refresh_token": "untrusted-form-token",
+            },
+        )
+        tenant_id = _provisioned_tenant_id(response)
+        row = read_adapter_config(tenant_id)
+        assert row.adapter_type == adapter
+        assert (row.kevel_network_id, row.kevel_api_key) == expected
+        assert row.gam_refresh_token is None
+        assert ("Kevel configuration incomplete" in response.get_data(as_text=True)) is warning
+
     def test_provision_tenant_kevel_adapter_with_credentials(self, integration_db, client):
         """Test tenant provisioning with Kevel adapter and credentials."""
         with client.session_transaction() as sess:

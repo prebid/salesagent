@@ -43,7 +43,7 @@ LEDGER = Path(__file__).parent.parent / "integration" / "known_failures.txt"
 #: module scans the one app ``create_app()`` composes in every environment. How a first
 #: admin reaches a fresh deployment is answered outside the serving app: the operator's
 #: setup command and SUPER_ADMIN_EMAILS over the deployment's OAuth (GH #2260).
-CEILING = 39
+CEILING = 38
 
 EXPECTED_LEDGER: frozenset[str] = frozenset(
     {
@@ -85,7 +85,6 @@ EXPECTED_LEDGER: frozenset[str] = frozenset(
         "tests/integration/test_vendor_egress.py::test_a_dry_run_adapter_holds_no_vendor_client[kevel]",
         "tests/integration/test_vendor_egress.py::test_a_dry_run_adapter_holds_no_vendor_client[triton]",
         # Cluster H (salesagent-e30o7.8) — wire and status expectations that drifted
-        "tests/integration/test_admin_media_buy_reject_webhook.py::TestAdminMediaBuyRejectWebhook::test_approve_webhook_echoes_buyer_request_context",
         "tests/integration/test_create_media_buy_pending_approval_wire.py::test_config_approval_create_emits_submitted_not_confirmed",
         "tests/integration/test_create_media_buy_pending_approval_wire.py::test_submitted_create_replays_verbatim_without_second_workflow_step",
         "tests/integration/test_delivery_poll_behavioral.py::TestPrincipalNotFoundReturnsError::test_principal_not_found_returns_error_in_response",

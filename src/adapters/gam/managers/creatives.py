@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Any
 
 from src.core.errors.details import ErrorProblem
-from src.core.exceptions import AdCPSalesAgentError, problems_refusal
+from src.core.exceptions import AdCPAdapterError, AdCPSalesAgentError, problems_refusal
 from src.core.schemas import AssetStatus
 from src.core.traffic_carrier import AdapterCreativeAsset, PackageAssignmentDict, creative_requires_upload
 
@@ -74,6 +74,30 @@ def _placement_targeting_name(
             f"only supports one targetingName. Using first: {first_placement_id}"
         )
     return placement_targeting_map[first_placement_id], first_placement_id
+
+
+def _association_resume_ids(
+    associations: Sequence[Any] | None, creative_id: str, line_item_ids: Sequence[str]
+) -> tuple[str, ...]:
+    """All requested associations must have known returned serving states."""
+    resume_ids = []
+    for line_item_id in line_item_ids:
+        if not associations:
+            raise AdCPAdapterError()
+        try:
+            association = next(
+                row
+                for row in associations
+                if str(row["creativeId"]) == str(creative_id) and str(row["lineItemId"]) == line_item_id
+            )
+            status = association["status"]
+        except (KeyError, StopIteration, TypeError) as error:
+            raise AdCPAdapterError(internal_detail=error) from error
+        if status not in ("ACTIVE", "INACTIVE"):
+            raise AdCPAdapterError()
+        if status == "INACTIVE":
+            resume_ids.append(line_item_id)
+    return tuple(resume_ids)
 
 
 class GAMCreativesManager:
@@ -141,15 +165,15 @@ class GAMCreativesManager:
                 concept_source="gam_order",
             )
 
-        # Creative placeholders of the order's line items, keyed by line item id
+        # Read each line item's placeholders and rotation once from the same order.
         try:
-            creative_placeholders = self._get_line_item_placeholders(media_buy_id, line_item_service)
+            creative_placeholders, manual_line_items = self._get_line_item_inputs(media_buy_id, line_item_service)
         except Exception as fault:
             raise map_gam_exception(fault) from fault
 
         # Check if any creatives have non-default weights
         # If so, update affected line items to use MANUAL rotation
-        self._update_line_items_for_weighted_creatives(assets, line_item_service)
+        manual_line_items.update(self._update_line_items_for_weighted_creatives(assets, line_item_service))
 
         for asset in assets:
             try:
@@ -184,21 +208,22 @@ class GAMCreativesManager:
 
                 assert gam_creative_id is not None, "an uploaded or reused creative has a GAM id"
                 # Associate creative with line items (includes placement targeting if configured)
-                self._associate_creative_with_line_items(
+                resume_ids = self._associate_creative_with_line_items(
                     gam_creative_id,
                     asset,
                     lica_service,
                     placement_targeting_map,
                     # A creative GAM held before this push may have been created at another
                     # package's size, so every association states its own.
+                    manual_line_items=manual_line_items,
                     lica_sizes=self._lica_sizes_by_line_item(
                         plans, None if asset.get("platform_creative_id") else plan.creative["size"]
                     ),
                 )
-                # Content that changed was held from serving while it was under review
-                # (``set_creative_serving``); its approval is what this push carries.
-                if asset.get("platform_creative_outdated"):
-                    self.set_creative_serving(str(gam_creative_id), serving=True)
+                # Already-active associations need no action. Only this push's assigned
+                # associations that GAM reported inactive are resumed.
+                if resume_ids:
+                    self.set_creative_serving(str(gam_creative_id), serving=True, line_item_ids=resume_ids)
 
                 created_asset_statuses.append(_approved(asset["creative_id"], str(gam_creative_id)))
 
@@ -294,36 +319,45 @@ class GAMCreativesManager:
             by_line_item[line_item_id] = [] if sizes == [creative_size] else sizes
         return by_line_item
 
-    def set_creative_serving(self, gam_creative_id: str, *, serving: bool) -> None:
-        """Activate or deactivate every line item creative association of a GAM creative.
+    def set_creative_serving(
+        self, gam_creative_id: str, *, serving: bool, line_item_ids: Sequence[str] | None = None
+    ) -> None:
+        """Activate or deactivate a creative's associations, optionally scoped to explicit line IDs.
 
         GAM API LineItemCreativeAssociation.Status: ACTIVE "the associated Creative can be
         served"; INACTIVE "the associated Creative is ineligible for being served".
         LineItemCreativeAssociationService.performLineItemCreativeAssociationAction applies
         ActivateLineItemCreativeAssociations or DeactivateLineItemCreativeAssociations to the
-        associations its statement matches, here every one naming the creative. Nobody has
+        associations its statement matches. None retains the whole-creative hold scope;
+        explicit IDs constrain it, and an empty scope does nothing. Nobody has
         tried this against real GAM. Ceiling: one page of the statement builder's default
         limit (500) associations.
         """
+        if line_item_ids is not None and not line_item_ids:
+            return
         lica_service = self.client_manager.get_service("LineItemCreativeAssociationService")
         statement = (
             self.client_manager.get_statement_builder()
             .Where("creativeId = :creativeId")
             .WithBindVariable("creativeId", int(gam_creative_id))
         )
+        if line_item_ids is not None:
+            statement.Where("creativeId = :creativeId AND lineItemId IN (:lineItemIds)").WithBindVariable(
+                "lineItemIds", [int(line_item_id) for line_item_id in line_item_ids]
+            )
         action = "ActivateLineItemCreativeAssociations" if serving else "DeactivateLineItemCreativeAssociations"
         lica_service.performLineItemCreativeAssociationAction({"xsi_type": action}, statement.ToStatement())
         logger.info(f"{action} for GAM creative {gam_creative_id}")
 
-    def _get_line_item_placeholders(self, media_buy_id: str, line_item_service) -> dict[str, list]:
-        """The creative placeholders of each line item in an order, keyed by line item id.
+    def _get_line_item_inputs(self, media_buy_id: str, line_item_service) -> tuple[dict[str, list], set[str]]:
+        """The order's creative placeholders and MANUAL line-item IDs from one read.
 
         Args:
             media_buy_id: GAM order ID
             line_item_service: GAM LineItemService
 
         Returns:
-            ``{line_item_id: creativePlaceholders}``
+            ``({line_item_id: creativePlaceholders}, manual_line_item_ids)``
         """
         statement = (
             self.client_manager.get_statement_builder()
@@ -333,11 +367,14 @@ class GAMCreativesManager:
         response = line_item_service.getLineItemsByStatement(statement.ToStatement())
         # GAM API returns a LineItemPage object (Zeep SOAP), not a dict
         line_items = getattr(response, "results", [])
-        return {str(item["id"]): getattr(item, "creativePlaceholders", []) for item in line_items}
+        return (
+            {str(item["id"]): getattr(item, "creativePlaceholders", []) for item in line_items},
+            {str(item["id"]) for item in line_items if getattr(item, "creativeRotationType", None) == "MANUAL"},
+        )
 
     def _update_line_items_for_weighted_creatives(
         self, assets: Sequence[AdapterCreativeAsset], line_item_service
-    ) -> None:
+    ) -> set[str]:
         """Update line items to use MANUAL rotation if creatives have non-default weights.
 
         The spec supports creative rotation weights. When weights differ from the default (100),
@@ -364,12 +401,11 @@ class GAMCreativesManager:
                 logger.info(f"Line item {line_item_id} has non-default weights {weights} - will use MANUAL rotation")
 
         if not line_items_needing_manual:
-            logger.info("All creatives have default weights - keeping EVEN rotation")
-            return
+            logger.info("All creatives have default weights - keeping existing rotation")
+            return set()
 
         if not line_item_service:
-            logger.warning("No line item service available - cannot update rotation type")
-            return
+            raise AdCPAdapterError()
 
         # Fetch and update line items
         for line_item_id in line_items_needing_manual:
@@ -384,8 +420,7 @@ class GAMCreativesManager:
                 line_items = getattr(response, "results", [])
 
                 if not line_items:
-                    logger.warning(f"Line item {line_item_id} not found for rotation update")
-                    continue
+                    raise AdCPAdapterError()
 
                 line_item = line_items[0]
                 # GAM Zeep objects support dict-style access for both read and write
@@ -399,10 +434,11 @@ class GAMCreativesManager:
                 else:
                     logger.info(f"Line item {line_item_id} already uses MANUAL rotation")
 
-            except Exception as e:
-                # Log full traceback for debugging, but don't fail the whole operation
-                # Weights will still be set on LICAs even if rotation type update fails
-                logger.error(f"Failed to update rotation type for line item {line_item_id}: {e}", exc_info=True)
+            except AdCPSalesAgentError:
+                raise
+            except Exception as fault:
+                raise map_gam_exception(fault) from fault
+        return set(line_items_needing_manual)
 
     def _associate_creative_with_line_items(
         self,
@@ -411,8 +447,9 @@ class GAMCreativesManager:
         lica_service,
         placement_targeting_map: dict[str, str] | None = None,
         lica_sizes: dict[str, list[dict[str, int]]] | None = None,
-    ) -> None:
-        """Associate creative with those of its assigned line items it is not on yet.
+        manual_line_items: set[str] | None = None,
+    ) -> tuple[str, ...]:
+        """Create missing associations, apply weights, and return assigned INACTIVE line IDs.
 
         Supports creative rotation weights. When weights differ from the default (100),
         the weight is passed to GAM's manualCreativeRotationWeight field for MANUAL rotation.
@@ -427,6 +464,7 @@ class GAMCreativesManager:
             lica_service: GAM LICA service
             placement_targeting_map: Optional map of placement_id → targeting_name for
                 creative-level targeting. Built from product impl_config.placement_targeting.
+            manual_line_items: IDs whose actual rotation is MANUAL, including successful switches.
             lica_sizes: Optional line item id → the association's ``sizes``, which
                 "Overrides the value set for Creative.size" (Ad Manager API v202608). A line
                 item with none states none.
@@ -438,7 +476,8 @@ class GAMCreativesManager:
         # (500). An association past it is not seen, its create is sent again, and the asset
         # comes back failed; a creative on more line items than that needs paging. An
         # inactive association counts as held.
-        held: set[tuple[str, str]] = set()
+        held: dict[tuple[str, str], Any] = {}
+        resume_ids: list[str] = []
         if asset.get("platform_creative_id"):
             statement = (
                 self.client_manager.get_statement_builder()
@@ -446,11 +485,28 @@ class GAMCreativesManager:
                 .WithBindVariable("creativeId", int(gam_creative_id))
             )
             page = lica_service.getLineItemCreativeAssociationsByStatement(statement.ToStatement())
-            held = {(str(a["creativeId"]), str(a["lineItemId"])) for a in getattr(page, "results", None) or []}
+            held = {(str(a["creativeId"]), str(a["lineItemId"])): a for a in getattr(page, "results", None) or []}
 
-        for line_item_id, weight in _line_item_weights(asset.get("package_assignments", [])):
+        line_item_weights = _line_item_weights(asset.get("package_assignments", []))
+        # Validate all already-read assigned states before the first LICA mutation.
+        resume_ids.extend(
+            _association_resume_ids(
+                list(held.values()),
+                gam_creative_id,
+                [
+                    line_item_id
+                    for line_item_id, _weight in line_item_weights
+                    if (str(gam_creative_id), line_item_id) in held
+                ],
+            )
+        )
+        for line_item_id, weight in line_item_weights:
+            manual_weight = weight != 100 or line_item_id in (manual_line_items or ())
             if (str(gam_creative_id), line_item_id) in held:
-                logger.info(f"Creative {gam_creative_id} is already on line item {line_item_id}")
+                existing_association = held[(str(gam_creative_id), line_item_id)]
+                if manual_weight:
+                    existing_association["manualCreativeRotationWeight"] = weight
+                    lica_service.updateLineItemCreativeAssociations([existing_association])
                 continue
 
             targeting_name, first_placement_id = _placement_targeting_name(asset, placement_targeting_map)
@@ -463,9 +519,9 @@ class GAMCreativesManager:
             if sizes := (lica_sizes or {}).get(line_item_id):
                 association["sizes"] = sizes
 
-            # Add weight for manual rotation if not default
-            # GAM uses manualCreativeRotationWeight for MANUAL rotation type
-            if weight != 100:
+            # A MANUAL line needs even the carrier's default100 stated explicitly:
+            # the SOAP field's omitted default is10 (Ad Manager API v202602).
+            if manual_weight:
                 association["manualCreativeRotationWeight"] = weight
                 logger.info(f"Setting creative weight to {weight} for LICA")
 
@@ -476,7 +532,8 @@ class GAMCreativesManager:
                 logger.info(f"Setting targetingName '{targeting_name}' for LICA (placement: {first_placement_id})")
 
             try:
-                lica_service.createLineItemCreativeAssociations([association])
+                created = lica_service.createLineItemCreativeAssociations([association])
+                resume_ids.extend(_association_resume_ids(created, gam_creative_id, (line_item_id,)))
                 weight_info = f" (weight: {weight})" if weight != 100 else ""
                 targeting_info = f" (targetingName: {targeting_name})" if targeting_name else ""
                 logger.info(
@@ -485,3 +542,4 @@ class GAMCreativesManager:
             except Exception as e:
                 logger.error(f"Failed to associate creative {gam_creative_id} with line item {line_item_id}: {e}")
                 raise
+        return tuple(dict.fromkeys(resume_ids))

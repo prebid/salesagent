@@ -34,7 +34,7 @@ def _extract_select_calls_in_function(file_path: str, func_name: str) -> list[di
 
 
 def _function_calls_repo_get_by_ids(file_path: str, func_name: str) -> bool:
-    """True if *func_name* calls CreativeRepository(...).get_by_ids(...).
+    """Recognize a creative repository read, either constructed directly or obtained from the UoW.
 
     The repository pins tenant_id in its constructor and requires
     principal_id, so routing through it IS the tenant-isolation fix —
@@ -46,6 +46,15 @@ def _function_calls_repo_get_by_ids(file_path: str, func_name: str) -> bool:
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node.name != func_name:
             continue
+        units = {
+            item.optional_vars.id
+            for item in ast.walk(node)
+            if isinstance(item, ast.withitem)
+            and isinstance(item.optional_vars, ast.Name)
+            and isinstance(item.context_expr, ast.Call)
+            and isinstance(item.context_expr.func, ast.Name)
+            and item.context_expr.func.id == "MediaBuyUoW"
+        }
         for child in ast.walk(node):
             if not isinstance(child, ast.Call):
                 continue
@@ -53,6 +62,13 @@ def _function_calls_repo_get_by_ids(file_path: str, func_name: str) -> bool:
             if not (isinstance(func, ast.Attribute) and func.attr == "get_by_ids"):
                 continue
             base = func.value
+            if (
+                isinstance(base, ast.Attribute)
+                and base.attr == "creatives"
+                and isinstance(base.value, ast.Name)
+                and base.value.id in units
+            ):
+                return True
             if isinstance(base, ast.Call) and isinstance(base.func, ast.Name) and base.func.id == "CreativeRepository":
                 return True
     return False

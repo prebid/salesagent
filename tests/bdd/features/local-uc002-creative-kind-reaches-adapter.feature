@@ -161,6 +161,37 @@ Feature: The ad server receives each creative as its canonical kind and the repr
     And the ad server receives creative "cr-html" of kind "html5" as inline html "<div>Example ad</div>"
     And the ad server receives creative "cr-html" sized "300x250"
 
+  # AdCP core/assets/html-asset.json declares content as the markup. Broadstreet's
+  # advertisement format and placement are seller behavior, ungraded by a storyboard.
+  @T-UC-002-local-creative-kind-broadstreet-html @extension @creative
+  Scenario: A Broadstreet seller books the buyer's inline HTML on its product's zone
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the Broadstreet seller books this product in zone "301" for advertiser "789"
+    And the package references the buyer's approved "display_300x250_html" creative "cr-html" whose only asset is html "<div title='A &amp; B'>%%CACHEBUSTER%%</div>"
+    When the Buyer Agent sends the create_media_buy request
+    Then Broadstreet receives the HTML advertisement "<div title='A &amp; B'>%%CACHEBUSTER%%</div>" and places it in zone "301"
+    And the response should succeed
+
+  @T-UC-002-local-creative-kind-broadstreet-review @extension @creative
+  Scenario Outline: Broadstreet books the buyer's inline HTML once after seller approval
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the Broadstreet seller books this product in zone "301" for advertiser "789" with "<mode>" review
+    And the package references the buyer's approved "display_300x250_html" creative "cr-html" whose only asset is html "<div title='A &amp; B'>%%CACHEBUSTER%%</div>"
+    When the Buyer Agent sends the create_media_buy request
+    Then the response status should be "submitted"
+    And Broadstreet has received no booking requests
+    When the operator approves the pending Broadstreet buy
+    Then the operator's approval releases the Broadstreet buy
+    And Broadstreet receives the HTML advertisement "<div title='A &amp; B'>%%CACHEBUSTER%%</div>" and places it in zone "301"
+    And the response should succeed
+
+    Examples:
+      | mode                  |
+      | manual                |
+      | confirmation_required |
+
   # #2545
   @T-UC-002-local-creative-kind-html5-bundle @extension @creative
   Scenario: An html5 creative reaches the ad server as its zip bundle, not as its backup image

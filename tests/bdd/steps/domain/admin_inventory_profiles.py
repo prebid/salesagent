@@ -542,3 +542,21 @@ def then_modal_fields(ctx: dict) -> None:
     # it takes a browser, which this suite does not have.
     assert "formPayload.append('format_options'" in page, "the modal's script does not send format_options"
     assert "formPayload.append('formats'" not in page, "the modal's script still sends formats"
+
+
+@then("the inventory page offers publisher, profile, browser and sync controls")
+def then_broadstreet_inventory_controls(ctx: dict) -> None:
+    response = ctx["admin_response"]
+    assert response.status_code == 200
+    page = BeautifulSoup(response.data, "html.parser")
+    controls = (
+        "publishers-tab",
+        "publishers-pane",
+        "profiles-tab",
+        "profiles-pane",
+        "browser-tab",
+        "browser-pane",
+        "syncBtn",
+    )
+    for element in controls:
+        assert page.find(id=element) is not None, element

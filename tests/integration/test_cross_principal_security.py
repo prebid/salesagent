@@ -48,6 +48,10 @@ class TestCrossPrincipalSecurity:
                 human_review_required=False,
             )
             session.add(tenant)
+            session.flush()
+            from tests.utils.tenant_setup import seed_legacy_connection
+
+            seed_legacy_connection(session, tenant)
 
             # Create two different principals (advertisers)
             principal_a = Principal.with_token(
@@ -151,13 +155,13 @@ class TestCrossPrincipalSecurity:
         SECURITY: Principal B should NOT be able to update Principal A's media buy.
         """
 
+        from src.core.resolved_identity import identity_of
         from src.core.tools.media_buy_update import _update_media_buy_impl
+        from tests.harness._base import BareIntegrationEnv
 
-        identity_b = PrincipalFactory.make_identity(
-            principal_id="advertiser_b",
-            tenant_id="security_test_tenant",
-            tenant={"tenant_id": "security_test_tenant"},
-        )
+        with BareIntegrationEnv(tenant_id="security_test_tenant", principal_id="advertiser_b") as env:
+            account = env.setup_default_account()
+            identity_b = identity_of(env.tenant_id, "advertiser_b", account.account_id)
 
         # Principal B tries to update Principal A's media buy
         # _verify_principal answers as if the buy were absent: L1/security.mdx (3.2.7)

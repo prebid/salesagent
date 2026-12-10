@@ -274,14 +274,14 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
   @T-ADMIN-REFUSAL-014 @json @adapter-config
   Scenario: An adapter config the adapter's schema refuses is answered with where, not with the value
     # pydantic's own text and error dicts echo the submitted value, which can be a credential.
-    When the adapter settings save a "mock" config with "manual_approval_required" set to "sk-live-0123456789abcdef"
+    When the adapter settings save a "mock" config with "test_behavior" set to "sk-live-0123456789abcdef"
     Then the page returns status 400
     And the JSON response has "success" as false
     And the JSON error is the "InvalidFormInput" refusal
     And the JSON issues are:
       | field  | text                                                          |
-      | config | config.manual_approval_required: This field is the wrong type. |
-    And the answer does not echo the submitted "manual_approval_required"
+      | config | config.test_behavior: This field is the wrong type. |
+    And the answer does not echo the submitted "test_behavior"
 
   @T-ADMIN-REFUSAL-015 @browser @referrer
   Scenario Outline: A refusal from a page the browser reads as another site's is shown on the error page
@@ -314,8 +314,8 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
 
   @T-ADMIN-REFUSAL-006 @product-form @pricing
   Scenario: A pricing option the product form refuses is named on the form
-    # The add form renders itself again rather than going back, so the GAM form can keep
-    # what the operator typed.
+    # The add form renders itself again, preserving what the operator typed.
+    Given this tenant has a configured Mock adapter
     When the operator submits the add product form from its page with:
       | field           | value                 |
       | name            | Refused Pricing Probe |
@@ -330,6 +330,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
   Scenario: A pricing option the product edit form refuses is named on the edit form
     # The edit form is answered by the error handler: back to the page it came from.
     Given another tenant of this seller
+    And that tenant has a configured Mock adapter
     And that tenant has a product
     When the operator submits that product's edit form from its page with:
       | field           | value     |
@@ -456,10 +457,8 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     And the JSON response has "success" as false
     And the JSON error is the "InvalidGAMRefreshToken" refusal
 
-  # Once the connection works, the test builds the GAM adapter to fetch companies and the
-  # current user, which is optional. A network GAM lists with no network code yet makes the
-  # adapter refuse its configuration (AdCPConfigurationError): the test still succeeds, with
-  # a warning that carries the error's code-table message.
+  # The connection worked, but a listed network without a code cannot supply
+  # its companies or current user. The response keeps success and names that missing configuration.
   @T-ADMIN-REFUSAL-064 @json @connection-test @gam-oauth @gam
   Scenario: A GAM connection test whose optional resource fetch is refused still succeeds, with a warning
     Given another tenant of this seller
@@ -518,6 +517,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
   @T-ADMIN-REFUSAL-042 @json @product-form @format-options
   Scenario: A product edit that scopes a format option to one of the product's two publishers is refused
     Given another tenant of this seller
+    And that tenant has a configured Mock adapter
     And that tenant has a product "two_publishers" sold across two publishers
     When a script saves that product's edit form adding the first publisher's leaderboard option
     Then the page returns status 400

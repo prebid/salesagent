@@ -61,6 +61,7 @@ from src.core.signing.algorithms import (
 from src.core.signing.grading import SignedRequestsGrading
 
 if TYPE_CHECKING:
+    from src.adapters import AdapterCapabilities
     from src.core.format_resolver import FormatContract
     from src.core.helpers.publisher_property_helpers import SelectableProperty
 
@@ -360,24 +361,20 @@ class Tenant(Base, JSONValidatorMixin):
         return canonical_agent_url(self)
 
     @property
-    def is_gam_tenant(self) -> bool:
-        """Check if this tenant is using Google Ad Manager adapter.
+    def selected_adapter_key(self) -> str | None:
+        from src.core.helpers.adapter_helpers import adapter_context_of
 
-        Checks both legacy ad_server field and current adapter_config.adapter_type.
-        This is the single source of truth for GAM tenant detection.
+        if self.adapter_config is None and not self.ad_server:
+            return None
+        return adapter_context_of(self, self.adapter_config).adapter_type
 
-        Returns:
-            bool: True if tenant is using GAM, False otherwise
-        """
-        # Check legacy ad_server field
-        if self.ad_server == "google_ad_manager":
-            return True
+    @property
+    def adapter_capabilities(self) -> "AdapterCapabilities | None":
+        """Capabilities of the connection selected for this tenant in the current session."""
+        from src.adapters import ADAPTER_REGISTRY
 
-        # Check adapter_config relationship
-        if self.adapter_config and self.adapter_config.adapter_type == "google_ad_manager":
-            return True
-
-        return False
+        adapter = ADAPTER_REGISTRY.get((self.selected_adapter_key or "").lower())
+        return adapter.capabilities if adapter else None
 
 
 # There is no CreativeFormat model and no formats table: creative formats are fetched from

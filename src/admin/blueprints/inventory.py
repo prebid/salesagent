@@ -6,6 +6,7 @@ import logging
 from flask import Blueprint, jsonify, render_template, request
 from sqlalchemy import String, func, or_, select
 
+from src.adapters import get_adapter_schemas
 from src.admin.form_validation import json_object_body
 from src.admin.utils import execute_limited, get_tenant_config_from_db, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
@@ -240,12 +241,9 @@ def inventory_browser(tenant_id):
         if not row:
             return "Tenant not found", 404
 
-        # Check adapter type - GAM inventory features (ad units, placements) only for GAM
-        # But Publishers & Properties tab is available for all adapters
-        adapter_type = tenant.ad_server or "mock"
-        is_gam = adapter_type == "google_ad_manager"
-
-        # Note: We allow non-GAM tenants to access this page for the Publishers & Properties tab
+        adapter_config = AdapterConfigRepository(db_session, tenant_id).find_by_tenant()
+        adapter_type = adapter_config.adapter_type if adapter_config is not None else None
+        adapter_schemas = get_adapter_schemas(adapter_type) if adapter_type else None
 
     tenant_dict = {"tenant_id": row[0], "name": row[1], "virtual_host": tenant.virtual_host if tenant else None}
 
@@ -258,7 +256,7 @@ def inventory_browser(tenant_id):
         tenant_id=tenant_id,
         tenant_name=row[1],
         inventory_type=inventory_type,
-        is_gam=is_gam,
+        inventory_capabilities=adapter_schemas.capabilities if adapter_schemas is not None else None,
         adapter_type=adapter_type,
     )
 
@@ -506,9 +504,6 @@ def analyze_ad_server_inventory(tenant_id):
 
     # TODO: Get adapter instance and call actual discovery methods
     # For now, return mock analysis data
-    # from src.adapters import get_adapter
-    # adapter = get_adapter(adapter_type, config, principal)
-
     # Mock analysis (real adapters would implement actual discovery)
     analysis = {
         "audiences": [
@@ -557,9 +552,9 @@ def sync_inventory(tenant_id):
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 
-        # Check adapter type - inventory sync is only for GAM
-        adapter_type = tenant.ad_server or "mock"
-        if adapter_type != "google_ad_manager":
+        capabilities = tenant.adapter_capabilities
+        if not (capabilities and capabilities.supports_inventory_sync):
+            adapter_type = tenant.selected_adapter_key or "unconfigured"
             return (
                 jsonify(
                     {

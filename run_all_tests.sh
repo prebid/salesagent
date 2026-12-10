@@ -188,12 +188,6 @@ case "${1:-ci}" in
     ci) if [ -n "${2:-}" ]; then DELEGATE=1; else SUITES="$ALL_SUITES"; fi ;;
     *) SUITES="$1" ;;
 esac
-# `<suites> -- <args>`: <args> reach every selected tox env's pytest as its {posargs}, so a
-# caller can narrow a suite (a later -k replaces the env's own). gam-nightly.yml runs the
-# GAM scenarios of bdd_e2e this way.
-_tox_posargs=()
-if [ "$DELEGATE" = 0 ] && [ "${2:-}" = "--" ]; then _tox_posargs=("${@:3}"); fi
-
 # Testability seam: resolve the argument contract and exit before any stack is
 # built. The `docker info` memory probe above still runs, so the tests that use
 # this seam put a stub `docker` first on PATH.
@@ -205,6 +199,11 @@ fi
 if [ "$DELEGATE" = 1 ]; then
     exec "$(dirname "$0")/run_all_tests_host.sh" "$@"
 fi
+
+# The suite selector belongs to this runner; remaining arguments belong to pytest.
+# Preserve each argument, including a quoted -k expression, through tox's separator.
+if [ "$#" -gt 0 ]; then shift; fi
+if [ "$#" -gt 0 ] && [ "$1" != -- ]; then set -- -- "$@"; fi
 
 # Fast bdd path: when per-worker e2e stacks are provisioned (E2E_WORKERS>0), swap
 # the plain serial `bdd` env for the sharded split — bdd-inprocess-s1..sN (the
@@ -837,7 +836,7 @@ printf '%s\n' "$SUITES" > "$RESULTS_DIR/.suites"
 # is a nuisance for everything that reads this run afterwards.
 mkdir -p "$RESULTS_DIR/$PAYLOAD_SUBDIR"
 
-dc run --rm --use-aliases $E2E_ENV_ARGS tests tox -p -e "$SUITES" ${_tox_posargs[@]+-- "${_tox_posargs[@]}"} || RC=$?
+dc run --rm --use-aliases $E2E_ENV_ARGS tests tox -p -e "$SUITES" "$@" || RC=$?
 
 # Every suite this invocation ran must have left its report in $RESULTS_DIR, where tox
 # wrote it (SUITE_REPORT_DIR above). The directory is fresh, so a report found there is

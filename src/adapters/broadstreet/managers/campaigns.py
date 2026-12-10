@@ -74,11 +74,17 @@ class BroadstreetCampaignManager:
             end_date=end_date.isoformat(),
         )
 
-        campaign_id = result.get("id") or result.get("Id")
+        for field in ("id", "Id"):
+            value = result.get(field)
+            if type(value) is int or (isinstance(value, str) and value.strip()):
+                campaign_id = str(value)
+                break
+        else:
+            raise AdCPConfigurationError(field="campaign_id")
         self.log(f"Created Broadstreet campaign: {campaign_id}")
 
         return {
-            "id": str(campaign_id),
+            "id": campaign_id,
             "name": campaign_name,
             "start_date": start_date.isoformat(),
             "end_date": end_date.isoformat(),

@@ -27,7 +27,7 @@ from typing import Any
 
 from pytest_bdd import given, parsers, then, when
 
-from tests.bdd.steps._outcome_helpers import wire_field
+from tests.bdd.steps._outcome_helpers import wire_absent, wire_field
 from tests.bdd.steps.generic._dispatch import dispatch_via_client
 from tests.factories import ContextFactory, WorkflowStepFactory
 from tests.harness.admin_workflow_step_review import (
@@ -96,12 +96,15 @@ def given_seeded_tasks(ctx: dict) -> None:
     """Seed the six tasks under the caller's own principal, keyed by their step id.
 
     Through the env-bound factories, so on e2e_rest the rows land in the live server's
-    database. One context owns them all: list_tasks scopes by the context's principal.
+    database. Every task has the caller's principal and selected account.
     """
+    account = ctx["env"].setup_default_account()
+    ctx["task_query"] = {"account": {"account_id": account.account_id}}
     context = ContextFactory(principal=ctx["principal"])
     seeded: dict[str, _SeededTask] = {}
     for task in _seed_table(datetime.now(UTC)):
-        step = WorkflowStepFactory(
+        step = WorkflowStepFactory.for_account(
+            account,
             context=context,
             tool_name=task.tool_name,
             status=task.stored_status,
@@ -251,7 +254,10 @@ def given_task_with_webhook_secrets(ctx: dict, tool: str, document: str, registr
     """
     request_data, response_data = stored_webhook_documents(document, registration)
     now = datetime.now(UTC)
-    step = WorkflowStepFactory(
+    account = ctx["env"].setup_default_account()
+    ctx["history_account_id"] = account.account_id
+    step = WorkflowStepFactory.for_account(
+        account,
         context=ContextFactory(principal=ctx["principal"]),
         tool_name=tool,
         status="completed",
@@ -266,7 +272,15 @@ def given_task_with_webhook_secrets(ctx: dict, tool: str, document: str, registr
 @when("the Buyer Agent reads that task with include_history true")
 def when_read_task_history(ctx: dict) -> None:
     """Send get_task_status for the seeded task with include_history, on the scenario's transport."""
-    dispatch_via_client(ctx, "get_task_status", {"task_id": ctx["history_task_id"], "include_history": True})
+    dispatch_via_client(
+        ctx,
+        "get_task_status",
+        {
+            "task_id": ctx["history_task_id"],
+            "account": {"account_id": ctx["history_account_id"]},
+            "include_history": True,
+        },
+    )
 
 
 @then(parsers.parse("the task history shows the {registration} url the task stores"))
@@ -284,3 +298,41 @@ def then_history_hides_webhook_secrets(ctx: dict, registration: str) -> None:
         name for name, value in (("token", WEBHOOK_TOKEN), ("credentials", WEBHOOK_CREDENTIAL)) if value in history
     )
     assert shown == [], f"the task history shows the {registration} secrets {shown}: {history}"
+
+
+@then("the sandbox buy is submitted with a workflow task ID")
+def then_sandbox_buy_submitted(ctx: dict) -> None:
+    assert wire_field(ctx, "status") == "submitted"
+    task_id = wire_field(ctx, "task_id")
+    assert isinstance(task_id, str) and task_id.strip()
+    for field in ("media_buy_id", "packages", "confirmed_at", "revision"):
+        wire_absent(ctx, field)
+    ctx["submitted_review_id"] = task_id
+
+
+@when("the buyer polls that task and lists submitted tasks for the same sandbox account")
+def when_reconcile_sandbox_task(ctx: dict) -> None:
+    task_id = ctx["submitted_review_id"]
+    account = {"account_id": ctx["selected_account_id"]}
+    detail = {key: ctx[key] for key in ("env", "client", "transport")}
+    listing = detail.copy()
+    dispatch_via_client(detail, "get_task_status", {"task_id": task_id, "account": account})
+    dispatch_via_client(listing, "list_tasks", {"account": account, "filters": {"status": "submitted"}})
+    ctx["review_detail"] = detail
+    ctx["review_listing"] = listing
+
+
+@then("the polled and listed tasks identify the same submitted buy review")
+def then_sandbox_review_task_matches(ctx: dict) -> None:
+    task_id = ctx["submitted_review_id"]
+    detail = ctx["review_detail"]
+    assert wire_field(detail, "task_id") == task_id
+    assert wire_field(detail, "task_type") == "create_media_buy"
+    assert wire_field(detail, "status") == "submitted"
+    assert wire_field(detail, "context_id") == ctx["env"].approval_context_id(
+        task_id, ctx["principal"].principal_id, ctx["selected_account_id"]
+    )
+    matches = [task for task in wire_field(ctx["review_listing"], "tasks") if task["task_id"] == task_id]
+    assert len(matches) == 1
+    assert matches[0]["status"] == "submitted"
+    assert matches[0]["task_type"] == "create_media_buy"

@@ -309,7 +309,7 @@ def get_db_session() -> Generator[Session, None, None]:
 def get_separate_session() -> Generator[Session, None, None]:
     """A session of its own, outside the thread's scoped registry, for a unit of work that stands alone.
 
-    Its one caller is ``AuditUoW``, whose record must neither join nor end the caller's
+    For example, an ``AuditUoW`` record must neither join nor end the caller's
     transaction: an audit record of an ad-server call is written while the request that
     made the call holds its unit of work open, and must stay recorded if that request is
     refused. Through :func:`get_db_session` the record would be written on the unit's own

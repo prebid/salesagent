@@ -20,13 +20,18 @@ from pydantic import TypeAdapter
 
 from src.core.audit_logger import get_audit_logger
 from src.core.database.repositories.uow import WorkflowUoW
-from src.core.database.repositories.workflow import StepOrder
+from src.core.database.repositories.workflow import (
+    INCOMPLETE_TASK_STATUSES,
+    TASK_STATUS_ORDER,
+    StepOrder,
+)
 from src.core.errors.details import ConflictDetails, ValidationDetails
 from src.core.exceptions import (
     AdCPConflictError,
+    AdCPInvalidRequestError,
     AdCPValidationError,
 )
-from src.core.resolved_identity import ResolvedIdentity
+from src.core.resolved_identity import AccountIdentity, ResolvedIdentity
 from src.core.schemas import (
     CompleteTaskRequest,
     CompleteTaskResponse,
@@ -97,32 +102,16 @@ _DOMAIN_BY_TASK_TYPE: dict[str, str] = {
 #: protocol sort can be stated in the column the repository holds.
 _DOMAIN_BY_TOOL: dict[str, str] = {tool: _DOMAIN_BY_TASK_TYPE[task] for tool, task in _TASK_TYPE_BY_TOOL.items()}
 
-#: The workflow-step status this repo stores -> the spec TaskStatus a buyer reads and filters
-#: on. The two vocabularies are genuinely different: enums/task-status.json is
-#: submitted/working/input-required/completed/canceled/failed/rejected/auth-required/unknown.
-#:
-#: ONE map serves the response, the filter and the sort. The filter used to read a second,
-#: hand-inverted copy, so a status added to one direction was missing from the other;
-#: ``rejected`` was, which the admin writes when it declines a step (operations.py) and the
-#: pin defines as "The agent declined the request". A stored status not listed here is the
-#: enum's own ``unknown``. canceled and auth-required have no stored equivalent, so a filter
-#: naming only those matches nothing rather than being dropped -- dropping the filter would
-#: return EVERY task for a status the buyer meant to narrow by.
-_WORKFLOW_STATUS_TO_SPEC_STATUS: dict[str, str] = {
-    "pending": "submitted",
-    "in_progress": "working",
-    "requires_approval": "input-required",
-    "completed": "completed",
-    "failed": "failed",
-    "rejected": "rejected",
-}
+#: TASK_STATUS_ORDER owns the row-aware status label for responses, SQL filters,
+#: sorting and caller-action writes. A saved submitted receipt identifies seller
+#: review despite the legacy update producer's principal owner.
 
 #: list-tasks-request.json ``sort.field`` -> how the repository orders the rows. The three
 #: categorical fields sort by the value the BUYER reads, not by what is stored.
 _STEP_ORDER_BY_SORT_FIELD: dict[str, StepOrder] = {
     "created_at": StepOrder(column="created_at"),
     "updated_at": StepOrder(column="updated_at"),
-    "status": StepOrder(column="status", labels=_WORKFLOW_STATUS_TO_SPEC_STATUS, unlabelled="unknown"),
+    "status": TASK_STATUS_ORDER,
     "task_type": StepOrder(column="tool_name", labels=_TASK_TYPE_BY_TOOL),
     "protocol": StepOrder(column="tool_name", labels=_DOMAIN_BY_TOOL),
 }
@@ -181,7 +170,7 @@ def _spec_task_status(step: Any) -> str:
     """The pinned ``status`` for *step*. Unknown workflow statuses map to the enum's own
     ``unknown`` member rather than raising: TaskStatus DEFINES that member for exactly this,
     and a status we cannot name is not a reason to refuse the whole read."""
-    return _WORKFLOW_STATUS_TO_SPEC_STATUS.get(getattr(step, "status", "") or "", "unknown")
+    return _STEP_ORDER_BY_SORT_FIELD["status"].label_for(step)
 
 
 def _task_timestamps(step: Any) -> tuple[Any, Any, Any]:
@@ -223,16 +212,24 @@ def _list_tasks_response(tasks: list[TaskSummary], *, total: int | None, limit: 
     )
 
 
+def _task_account_id(identity: ResolvedIdentity) -> str:
+    """Use the already-resolved account, refusing omission before any task lookup."""
+    if identity.account is None:
+        raise AdCPInvalidRequestError(field="account")
+    return identity.account.account_id
+
+
 async def _list_tasks_impl(
     req: ListTasksRequest,
     identity: ResolvedIdentity,
 ) -> ListTasksResponse:
-    """The transport-agnostic implementation of ``list_tasks``.
+    """List tasks for the explicitly selected account.
 
-    Split out of the MCP wrapper, which used to be both. Without a ``req``-shaped
-    callable this tool could not be dispatched over A2A or routed over REST -- one
-    missing boundary showing up as two absent transports.
+    This seller requires account: its credentials identify an agent, with no
+    credential-bound singleton account. The inherited optional SDK field remains
+    unchanged; omission policy is namespace-specific under L1/security.
     """
+    account_id = _task_account_id(identity)
 
     # The spec filters, restated in the columns the repository holds. Each dimension is the
     # union of its singular and plural spellings (list-tasks-request.json declares both). A
@@ -245,7 +242,8 @@ async def _list_tasks_impl(
     step_ids: list[str] | None = None
     if req.filters is not None:
         filters = req.filters
-        statuses = _stored_matching(_WORKFLOW_STATUS_TO_SPEC_STATUS, _requested(filters.status, filters.statuses))
+        requested_statuses = _requested(filters.status, filters.statuses)
+        statuses = None if requested_statuses is None else sorted(requested_statuses)
         by_type = _stored_matching(_TASK_TYPE_BY_TOOL, _requested(filters.task_type, filters.task_types))
         by_protocol = _stored_matching(_DOMAIN_BY_TOOL, _requested(filters.protocol, filters.protocols))
         tool_names = by_type if by_protocol is None else [t for t in by_protocol if by_type is None or t in by_type]
@@ -280,15 +278,18 @@ async def _list_tasks_impl(
         # principal-scoped page discloses how many tasks the others hold.
         total = uow.workflows.count_by_tenant(
             statuses=statuses,
+            status_labels=_STEP_ORDER_BY_SORT_FIELD["status"],
             tool_names=tool_names,
             step_ids=step_ids,
             object_type=object_type,
             object_id=object_id,
             principal_id=principal_id,
+            account_id=account_id,
         )
 
         tasks = uow.workflows.list_by_tenant(
             statuses=statuses,
+            status_labels=_STEP_ORDER_BY_SORT_FIELD["status"],
             tool_names=tool_names,
             step_ids=step_ids,
             object_type=object_type,
@@ -296,6 +297,7 @@ async def _list_tasks_impl(
             offset=offset,
             limit=limit,
             principal_id=principal_id,
+            account_id=account_id,
             order=order,
         )
 
@@ -328,12 +330,12 @@ async def _get_task_status_impl(
     req: GetTaskStatusRequest,
     identity: ResolvedIdentity,
 ) -> GetTaskStatusResponse:
-    """The transport-agnostic implementation of ``get_task_status``.
+    """Read a task for the explicitly selected account.
 
-    Split out of the MCP wrapper, which used to be both. Without a ``req``-shaped
-    callable this tool could not be dispatched over A2A or routed over REST -- one
-    missing boundary showing up as two absent transports.
+    Account is required by this seller's namespace policy; credentials identify
+    an agent rather than a credential-bound singleton account.
     """
+    account_id = _task_account_id(identity)
     tenant = identity.tenant
     # F-03: an authenticated principal is required; the ResolvedIdentity carries one by type
     principal_id = identity.principal.principal_id
@@ -341,13 +343,12 @@ async def _get_task_status_impl(
     with WorkflowUoW(tenant.tenant_id) as uow:
         assert uow.workflows is not None
 
-        # SCOPED TO THE CALLER'S PRINCIPAL, which is what req.account's obligation amounts
-        # to here: "Sellers MUST return REFERENCE_NOT_FOUND for a task_id that exists only
+        # Scoped to BOTH canonical account and principal: "Sellers MUST return REFERENCE_NOT_FOUND for a task_id that exists only
         # under a different account or principal" (get-task-status-status-request.json @ 3.1.1).
         # The lookup was tenant-scoped only, so any authenticated principal could read
         # another's task by id -- the opening request and response_data included. The raised
         # error is identical to the absent case, so it does not reveal that the task exists.
-        task = uow.workflows.get_by_step_id_or_raise(req.task_id, principal_id=principal_id)
+        task = uow.workflows.get_by_step_id_or_raise(req.task_id, principal_id=principal_id, account_id=account_id)
 
         # No mapping read. The object mappings fed a non-spec ``associated_objects`` field
         # this response no longer declares (see the class docstring), so fetching them was
@@ -449,7 +450,7 @@ def _task_history(task: Any) -> list[dict[str, Any]]:
 
 async def _complete_task_impl(
     req: CompleteTaskRequest,
-    identity: ResolvedIdentity,
+    identity: AccountIdentity,
 ) -> CompleteTaskResponse:
     """The transport-agnostic implementation of ``complete_task``.
 
@@ -470,9 +471,14 @@ async def _complete_task_impl(
 
         # SCOPED, like the read. The same unscoped lookup made this a cross-principal
         # WRITE: principal A could complete principal B's task (#1808).
-        task = uow.workflows.get_by_step_id_or_raise(task_id, principal_id=principal_id)
+        task = uow.workflows.get_by_step_id_or_raise(
+            task_id,
+            principal_id=principal_id,
+            account_id=identity.account.account_id,
+            caller_action_only=True,
+        )
 
-        if task.status not in ["pending", "in_progress", "requires_approval"]:
+        if task.status not in INCOMPLETE_TASK_STATUSES:
             # `resource_id` is conflict.json's own name; `task_id` was a local synonym.
             # FIXME(#2099): `status` is not in the pinned shape -- the pin models a
             # conflict as expected_version vs current_version, not a status string.

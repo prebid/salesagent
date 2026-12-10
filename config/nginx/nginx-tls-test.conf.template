@@ -66,6 +66,7 @@ map $ssl_server_name $tls_upstream_named {
     # comment here silently truncates their view of the routes below it.)
     proxy.adcp.test            adcp-server:8080;
     creative-agent.adcp.test   creative-agent:8080;
+    creative-agent.localhost   creative-agent:8080;
     # The storyboard agent. Fronted for A2A's sake: A2A is card-first, and the
     # card renders https for any non-loopback host, so dialed plaintext on :8080
     # it published `https://adcp-server-storyboard:8080/a2a` and every

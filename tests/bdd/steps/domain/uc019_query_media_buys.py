@@ -364,6 +364,11 @@ def _seed_simple_media_buy(ctx: dict, principal_id: str, mb_id: str, status: str
     return mb
 
 
+@given(parsers.parse('the principal "{principal_id}" owns media buy "{mb_id}" in the selected account'))
+def given_selected_account_buy(ctx: dict, principal_id: str, mb_id: str) -> None:
+    _seed_simple_media_buy(ctx, principal_id, mb_id, account_id=ctx["selected_account_id"])
+
+
 @given(parsers.parse('the principal "{principal_id}" owns media buy "{mb_id}" with status "{status}"'))
 def given_owns_media_buy_with_status(ctx: dict, principal_id: str, mb_id: str, status: str) -> None:
     """Seed a buy carrying a specific status and REGISTER its label.
@@ -1116,8 +1121,9 @@ def _dispatch_query(ctx: dict, **extra_kwargs: Any) -> None:
     """
     if ctx.get("error") is not None:
         return
-    query_kwargs = ctx.get("query_kwargs", {})
-    query_kwargs.update(extra_kwargs)
+    query_kwargs = {**ctx.get("query_kwargs", {}), **extra_kwargs}
+    if "selected_account_id" in ctx and "account" not in query_kwargs:
+        query_kwargs["account"] = ctx["account_ref"].model_dump(mode="json", exclude_none=True)
 
     dispatch_request(ctx, **query_kwargs)
 
@@ -1128,6 +1134,7 @@ def when_query_with_snapshot(ctx: dict) -> None:
     _dispatch_query(ctx, include_snapshot=True)
 
 
+@when("the Buyer Agent queries media buys for the selected account")
 @when("the Buyer Agent sends a get_media_buys request with no filters")
 @when("the Buyer Agent sends a get_media_buys request")
 @when("the Buyer Agent sends a get_media_buys request with no include_snapshot param")
@@ -2118,34 +2125,6 @@ def then_response_has_media_buys_array(ctx: dict) -> None:
     buys = getattr(resp, "media_buys", None)
     assert buys is not None, "Response missing media_buys field"
     assert isinstance(buys, list), f"Expected media_buys to be a list (array), got {type(buys).__name__}"
-
-
-@then("the response should include sandbox equals true")
-def then_sandbox_true(ctx: dict) -> None:
-    """Assert response includes sandbox=true.
-
-    Scenario-level xfail (T-UC-019-sandbox-happy) handles the expected failure
-    when sandbox mode is not yet implemented in production.
-    """
-    resp = require_payload(ctx)
-    sandbox = getattr(resp, "sandbox", None)
-    assert sandbox is True, f"Expected sandbox=true, got {sandbox!r}"
-
-
-@then("the response should not include a sandbox field")
-def then_no_sandbox_field(ctx: dict) -> None:
-    """Assert response does not include sandbox field for production accounts.
-
-    Step text: 'should not include a sandbox field'. If production includes
-    it anyway, this is a spec-production gap.
-    """
-
-    resp = require_payload(ctx)
-    sandbox = getattr(resp, "sandbox", None)
-    # Violation path: sandbox IS present when it should NOT be
-    assert sandbox is None, (
-        f"Production response includes sandbox={sandbox!r} for production account — should be absent"
-    )
 
 
 @then("the error should be a real validation error, not simulated")

@@ -142,19 +142,16 @@ def then_no_sandbox_field(ctx: dict) -> None:
 
 @then("the reference should resolve to the sandbox account for that brand and operator")
 def then_natural_key_resolves_to_sandbox(ctx: dict) -> None:
-    """Assert the natural-key reference resolved to a sandbox account on success.
+    """Read back the created buy and compare its owner to the account that was declared."""
+    from src.core.database.repositories.uow import MediaBuyUoW
+    from tests.bdd.steps._outcome_helpers import wire_field
 
-    BR-RULE-209 INV-8: a brand+operator+sandbox:true reference resolves to the
-    sandbox account WITHOUT prior provisioning. The create must succeed (no
-    error) and the response must carry the resolved media buy.
-    """
-    assert "error" not in ctx, (
-        f"Expected the natural-key reference to resolve to a sandbox account, but the create failed: "
-        f"{ctx.get('error')!r}"
-    )
-    resp = require_payload(ctx)
-    media_buy_id = getattr(resp, "media_buy_id", None)
-    assert media_buy_id, f"Expected a media_buy_id from the sandbox-account create, got {media_buy_id!r}"
+    media_buy_id = wire_field(ctx, "media_buy_id")
+    with MediaBuyUoW(ctx["tenant"].tenant_id) as uow:
+        assert uow.media_buys is not None
+        buy = uow.media_buys.get_by_id(media_buy_id)
+        assert buy is not None, media_buy_id
+        assert buy.account_id == ctx["selected_account_id"]
 
 
 # then_no_real_orders_created is DELETED, and its two scenario lines in

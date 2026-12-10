@@ -725,7 +725,9 @@ def test_triton_delivery_report_csv_decodes_the_vendors_charset(local_origin_tls
     adapter = _triton(local_origin_tls)
     date_range = ReportingPeriod(start=_TODAY - timedelta(days=7), end=_TODAY)
 
-    result = adapter.get_media_buy_delivery(media_buy_id="triton_999", date_range=date_range, today=_TODAY)
+    result = adapter.get_media_buy_delivery(
+        media_buy_id="triton_999", date_range=date_range, today=_TODAY, delivery_inputs=None
+    )
 
     assert local_origin_tls.hits == 3, f"expected 3 dials (submit, poll, download); origin saw {local_origin_tls.hits}"
     assert result.totals.impressions == 50000

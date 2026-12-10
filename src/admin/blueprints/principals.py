@@ -131,14 +131,13 @@ def create_principal(tenant_id):
                 flash("Tenant not found", "error")
                 return redirect(url_for("core.index"))
 
-            # Check if GAM is configured (uses centralized tenant.is_gam_tenant property)
-            has_gam = tenant.is_gam_tenant
+            capabilities = tenant.adapter_capabilities
 
             return render_template(
                 "create_principal.html",
                 tenant_id=tenant_id,
                 tenant_name=tenant.name,
-                has_gam=has_gam,
+                show_gam_advertiser_picker=bool(capabilities and capabilities.supports_gam_advertiser_picker),
             )
 
     # POST - Create the principal
@@ -214,8 +213,7 @@ def edit_principal(tenant_id, principal_id):
                 flash("Advertiser not found", "error")
                 return redirect(url_for("tenants.dashboard", tenant_id=tenant_id))
 
-            # Check if GAM is configured (uses centralized tenant.is_gam_tenant property)
-            has_gam = tenant.is_gam_tenant
+            capabilities = tenant.adapter_capabilities
 
             # Extract existing GAM advertiser ID if present
             existing_gam_id = None
@@ -228,7 +226,7 @@ def edit_principal(tenant_id, principal_id):
                 "create_principal.html",
                 tenant_id=tenant_id,
                 tenant_name=tenant.name,
-                has_gam=has_gam,
+                show_gam_advertiser_picker=bool(capabilities and capabilities.supports_gam_advertiser_picker),
                 edit_mode=True,
                 principal=principal,
                 existing_gam_id=existing_gam_id,
@@ -379,7 +377,7 @@ def get_gam_advertisers(tenant_id):
         - fetch_all=true can take 5-10 seconds for networks with thousands of advertisers
         - Default behavior (limit=500) is fast but may not return all advertisers
     """
-    from src.adapters.google_ad_manager import GoogleAdManager
+    from src.adapters.gam.client import GAMClientManager, network_advertisers
 
     # Get request parameters
     data = json_object_body()
@@ -399,42 +397,8 @@ def get_gam_advertisers(tenant_id):
             f"search={search_query}, limit={limit}, fetch_all={fetch_all}"
         )
 
-        # Initialize GAM adapter with adapter config
-        # Import Principal model
-        from src.core.schemas import Principal
-
-        # Create a mock principal for GAM initialization
-        # Need dummy advertiser_id for GAM adapter validation, even though get_advertisers() doesn't use it
-        mock_principal = Principal(
-            principal_id="system",
-            name="System",
-            platform_mappings={
-                "google_ad_manager": {
-                    "advertiser_id": "system_temp_advertiser_id",  # Dummy ID for validation only
-                    "advertiser_name": "System (temp)",
-                }
-            },
-        )
-
-        # Use build_gam_config_from_adapter to handle both OAuth and service account
-        from src.adapters.gam import build_gam_config_from_adapter
-
-        gam_config = build_gam_config_from_adapter(adapter_config)
-
-        adapter = GoogleAdManager(
-            config=gam_config,
-            principal=mock_principal,
-            network_code=adapter_config.gam_network_code,
-            advertiser_id=None,
-            trafficker_id=adapter_config.gam_trafficker_id,
-            tenant_id=tenant_id,
-            tenant_ai_config=None,  # names no order, so no AI configuration is read
-        )
-
-        # Get advertisers (companies) from GAM with filtering support
-        advertisers = adapter.orders_manager.get_advertisers(
-            search_query=search_query, limit=limit, fetch_all=fetch_all
-        )
+        manager = GAMClientManager.for_adapter_config(adapter_config)
+        advertisers = network_advertisers(manager.get_service, search_query, limit, fetch_all)
 
         return jsonify(
             {

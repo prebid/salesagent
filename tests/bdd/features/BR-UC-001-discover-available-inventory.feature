@@ -1690,68 +1690,46 @@ Feature: BR-UC-001 Discover Available Inventory
     And LLM calls (policy check, ranking) should have timeout guards
     And external calls (property list, signals agents) should have timeout guards
 
+  # Pinned sandbox.mdx: account selection governs success markers and preserves real validation.
   @T-UC-001-sandbox-happy @invariant @br-rule-209 @sandbox
   Scenario: Sandbox account receives simulated products with sandbox flag
     Given the Buyer is authenticated with a valid principal_id
     And the request targets a sandbox account
-    When the Buyer Agent sends a get_products request with:
-    | field       | value                            |
-    | buying_mode | brief                            |
-    | brief       | Display ads for tech audience Q4 |
-    | brand       | {"domain": "acme.com"}           |
-    Then the response status should be "completed"
-    And the response should contain "products" array
+    When the buyer discovers products for the selected account with a brief
+    Then the discovery result should be products prod_a_banner
     And the response should include sandbox equals true
-    And no real billing records should have been created
-    # BR-RULE-209 INV-1: inputs validated same as production
-    # BR-RULE-209 INV-2: real ad platform calls suppressed
-    # BR-RULE-209 INV-3: real billing suppressed
-    # BR-RULE-209 INV-4: response includes sandbox: true
-    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
+    And product discovery has booked no media buy on the selected account
 
   @T-UC-001-sandbox-production @invariant @br-rule-209 @sandbox
   Scenario: Production account response does not include sandbox flag
     Given the Buyer is authenticated with a valid principal_id
     And the request targets a production account
-    When the Buyer Agent sends a get_products request with:
-    | field       | value                            |
-    | buying_mode | brief                            |
-    | brief       | Display ads for tech audience Q4 |
-    | brand       | {"domain": "acme.com"}           |
-    Then the response status should be "completed"
-    And the response should contain "products" array
+    When the buyer discovers products for the selected account with a brief
+    Then the discovery result should be products prod_a_banner
     And the response should not include a sandbox field
-    # BR-RULE-209 INV-5: production account -> sandbox absent
-    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-sandbox-validation @invariant @br-rule-209 @sandbox
   Scenario: Sandbox account with invalid input returns real validation error
     Given the Buyer is authenticated with a valid principal_id
     And the request targets a sandbox account
-    When the Buyer Agent sends a get_products request with:
-    | field       | value     |
-    | buying_mode | brief     |
-    Then the response should indicate a validation error
-    And the error should be a real validation error, not simulated
+    When the buyer discovers products for the selected account without the required brief
+    Then the discovery result should be error INVALID_REQUEST
     And the error should include a suggestion for how to fix the issue
-    # BR-RULE-209 INV-7: sandbox validation errors are real
-    # POST-F3: suggestion field present
-    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
+    And product discovery has booked no media buy on the selected account
 
   @T-UC-001-boundary-sandbox-response @boundary @sandbox @schema-v3.1
   Scenario Outline: sandbox response flag boundary validation - <boundary_point>
     Given the Buyer is authenticated with a valid principal_id
-    When the get_products response is assembled at boundary <boundary_point>
-    Then the sandbox-flag result should be <outcome>
-    # v3.1: sandbox response-flag boundaries for get_products. Cross-operation sandbox boundaries
-    #       (list_accounts filter, sync_accounts request item, capability declaration, media-buy
-    #       budget) belong to UC-010 (get_adcp_capabilities) and UC-011 (list/sync_accounts) features.
+    And the request targets <account>
+    When the buyer discovers products for the selected account with a brief
+    Then the discovery result should be products prod_a_banner
+    And <marker>
 
-    Examples: Boundary values
-      | boundary_point                                     | outcome |
-      | sandbox: true in response (sandbox account)        | valid   |
-      | sandbox absent in response (production account)    | valid   |
-      | sandbox: false in response (explicit production)   | valid   |
+    Examples:
+      | boundary_point      | account                                   | marker                                         |
+      | sandbox by key      | a declared sandbox account by natural key | the response should include sandbox equals true |
+      | production by ID    | a production account                      | the response should not include a sandbox field |
+      | explicit production | an explicit production account            | the response should not include a sandbox field |
 
   @T-UC-001-v31-collection-product @v3.1 @collection @schema-v3.1
   Scenario: Product references a publisher-declared collection with kind and cadence

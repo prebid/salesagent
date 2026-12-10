@@ -32,6 +32,20 @@ if TYPE_CHECKING:
     from src.core.config import GamSuiteNetwork
 
 
+def seed_legacy_connection(session: Any, tenant: Any) -> None:
+    """The initial persisted connection every real tenant-creation path writes."""
+    from src.core.database.repositories.adapter_config import AdapterConfigRepository
+    from tests.factories import AdapterConfigFactory
+
+    if (
+        tenant is not None
+        and tenant.ad_server
+        and AdapterConfigRepository(session, tenant.tenant_id).find_by_tenant() is None
+    ):
+        with bind_factories_to_session(session):
+            AdapterConfigFactory(tenant=tenant, adapter_type=tenant.ad_server)
+
+
 def seed_gam_tenant(
     session: Any,
     *,
@@ -118,7 +132,17 @@ def onboard_gam(
         else {}
     )
     tenant.ad_server = "google_ad_manager"
-    return AdapterConfigFactory(tenant=tenant, gam_trafficker_id=trafficker_id, **network_columns, **names)
+    from src.core.database.repositories.adapter_config import AdapterConfigRepository
+
+    session = AdapterConfigFactory._meta.sqlalchemy_session
+    assert session is not None, "GAM onboarding requires the caller's bound factory session"
+    existing = AdapterConfigRepository(session, tenant.tenant_id).find_by_tenant()
+    if existing is None:
+        return AdapterConfigFactory(tenant=tenant, gam_trafficker_id=trafficker_id, **network_columns, **names)
+    for field, value in {**network_columns, **names, "gam_trafficker_id": trafficker_id}.items():
+        setattr(existing, field, value)
+    session.commit()
+    return existing
 
 
 def seed_setup_checklist_rows(session: Any, tenant: Any) -> None:
@@ -133,6 +157,7 @@ def seed_setup_checklist_rows(session: Any, tenant: Any) -> None:
     from tests.factories.publisher import authorize_publishers
 
     with bind_factories_to_session(session):
+        seed_legacy_connection(session, tenant)
         # The default publisher (the one create_test_db_product's products name) authorizes
         # the tenant in its stored adagents.json.
         authorize_publishers(tenant, DEFAULT_PUBLISHER_DOMAIN)

@@ -108,9 +108,7 @@ def mock_config(tenant_id, product_id, **kwargs):
 def save_adapter_config(tenant_id, **kwargs):
     """Save adapter connection configuration.
 
-    Validates config using Pydantic schema, then writes to both:
-    - Legacy columns (for backwards compatibility)
-    - config_json column (for schema-driven access)
+    Validates and stores the connection document. Business rules are edited separately.
 
     Request body:
     {
@@ -155,11 +153,6 @@ def save_adapter_config(tenant_id, **kwargs):
             adapter_config.adapter_type = adapter_type
             adapter_config.config_json = config_value
             attributes.flag_modified(adapter_config, "config_json")
-
-        # Write to legacy columns for backwards compatibility
-        if adapter_type == "mock" and validated_config is not None:
-            adapter_config.mock_manual_approval_required = getattr(validated_config, "manual_approval_required", False)
-        # Note: GAM, Kevel, Triton will be added as their schemas are created
 
         session.commit()
         logger.info(f"Saved adapter config for tenant {tenant_id}: {adapter_type}")

@@ -52,22 +52,37 @@ class SoapObject(dict):
             raise AttributeError(name) from exc
 
 
-def _bound(statement: Mapping[str, Any]) -> dict[str, str]:
-    """The bind variables of a PQL *statement* GAM was sent, by name, each value as text."""
-    return {v["key"]: str(v["value"]["value"]) for v in statement.get("values") or []}
+def _bound(statement: Mapping[str, Any]) -> dict[str, str | tuple[str, ...]]:
+    """The SDK's scalar and SetValue bind variables, by name, with numeric values as text."""
+    return {
+        entry["key"]: tuple(str(value["value"]) for value in entry["value"]["values"])
+        if entry["value"].get("xsi_type") == "SetValue"
+        else str(entry["value"]["value"])
+        for entry in statement.get("values") or []
+    }
 
 
-def _update_held(held: list[SoapObject], objects: list[Any], *, readonly: tuple[str, ...] = ()) -> list[SoapObject]:
-    """GAM's ``update*``: each sent object replaces the one *held* under its ``id``, except its *readonly* fields.
+def _update_held(
+    held: list[SoapObject],
+    objects: list[Any],
+    *,
+    readonly: tuple[str, ...] = (),
+    key_fields: tuple[str, ...] = ("id",),
+) -> list[SoapObject]:
+    """GAM's ``update*`` replaces the held identity (``id`` by default), keeping readonly fields.
 
     A *readonly* field keeps the value the network holds, or stays absent, whatever was sent.
 
-    An id the network does not hold raises ``gam_fault``. Each answer is a copy.
+    An identity the network does not hold raises ``gam_fault``. Each answer is a copy.
     """
-    by_id = {str(item["id"]): item for item in held}
+
+    def identity(item: Mapping[str, Any]) -> tuple[str, ...]:
+        return tuple(str(item[field]) for field in key_fields)
+
+    by_id = {identity(item): item for item in held}
     answered = []
     for obj in objects:
-        item = by_id.get(str(obj["id"]))
+        item = by_id.get(identity(obj))
         if item is None:
             raise gam_fault("CommonError.NOT_FOUND")
         kept = {key: item[key] for key in readonly if key in item}
@@ -115,17 +130,20 @@ def gam_tag_asset(
     )
 
 
-def _custom_targeting_values(values: dict[tuple[int, str], int]) -> Callable[[dict[str, str]], SoapObject]:
+def _custom_targeting_values(values: dict[tuple[int, str], int]) -> Callable[[Mapping[str, Any]], SoapObject]:
     """``getCustomTargetingValuesByStatement`` answering the key id and name it is filtered on.
 
-    Production looks a value up by ``customTargetingKeyId = <id> AND name = '<name>'`` and
-    reads ``results[0].id``. An unknown pair answers no results.
+    Production binds ``keyId`` and ``name`` through the SDK and reads ``results[0].id``.
+    This handler models that two-parameter lookup; an unknown pair answers no results.
     """
 
-    def lookup(statement: dict[str, str]) -> SoapObject:
-        query = statement["query"]
-        key_id = int(query.split("customTargetingKeyId = ", 1)[1].split(" ", 1)[0])
-        name = query.split("name = '", 1)[1].rstrip("'")
+    def lookup(statement: Mapping[str, Any]) -> SoapObject:
+        bound = _bound(statement)
+        key_value = bound["keyId"]
+        name = bound["name"]
+        if not isinstance(key_value, str) or not isinstance(name, str):
+            raise ValueError("Custom targeting lookup requires scalar keyId and name")
+        key_id = int(key_value)
         found = [SoapObject(id=values[(key_id, name)])] if (key_id, name) in values else []
         return SoapObject(results=found)
 
@@ -232,15 +250,18 @@ def stub_gam_client(
     * ``LineItemCreativeAssociationService.performLineItemCreativeAssociationAction`` sets
       ``status`` (ACTIVE for ActivateLineItemCreativeAssociations, INACTIVE for
       DeactivateLineItemCreativeAssociations) on the associations it created for the statement's
-      ``creativeId``; an association it has not acted on carries no status, which GAM reads as
-      ACTIVE at creation. Ceiling: it reads the one bind variable and no other PQL.
+      ``creativeId`` and optional ``lineItemId IN (:lineItemIds)``. New associations return
+      their actual network state, ACTIVE, rather than omitting the readonly status.
     * ``LineItemCreativeAssociationService.getLineItemCreativeAssociationsByStatement``
-      answers the associations the network created, read at call time.
+      answers copies of the associations matching those same supported clauses.
+    * ``LineItemCreativeAssociationService.updateLineItemCreativeAssociations`` replaces
+      the association keyed by ``(creativeId, lineItemId)`` while retaining readonly
+      ``status`` and ``stats``. Serving changes still require the action above.
 
     Ceilings:
 
-    * ``getLineItemsByStatement`` and ``getLineItemCreativeAssociationsByStatement`` answer
-      every line item and every association the network holds; they do not evaluate PQL.
+    * ``getLineItemsByStatement`` answers every line item the network holds. The LICA
+      matcher evaluates only the two stated clauses, not arbitrary PQL.
     * A test must not drive the adapter's background approval path
       (``google_ad_manager.py`` starts it when the in-request approval fails): its daemon
       thread polls for minutes and can construct a client after the test has released the
@@ -256,7 +277,8 @@ def stub_gam_client(
 
     def _creates(service: str, method: str) -> Callable[..., list[SoapObject]]:
         def _answer(objects: list[Any], *_args: Any, **_kwargs: Any) -> list[SoapObject]:
-            answered = [SoapObject(obj, id=next(ids)) for obj in objects]
+            readonly = {"status": "ACTIVE"} if service == "LineItemCreativeAssociationService" else {}
+            answered = [SoapObject(obj, id=next(ids), **readonly) for obj in objects]
             created.setdefault((service, method), []).extend(answered)
             return answered
 
@@ -355,22 +377,35 @@ def stub_gam_client(
 
     _serving = {"ActivateLineItemCreativeAssociations": "ACTIVE", "DeactivateLineItemCreativeAssociations": "INACTIVE"}
 
+    def _association_rows(statement: Mapping[str, Any]) -> list[SoapObject]:
+        bound = _bound(statement)
+        query = statement.get("query", "")
+        held = created.get((lica, "createLineItemCreativeAssociations"), [])
+        if "creativeId = :creativeId" in query:
+            held = [a for a in held if str(a["creativeId"]) == bound["creativeId"]]
+        if "lineItemId IN (:lineItemIds)" in query:
+            line_ids = bound["lineItemIds"]
+            assert isinstance(line_ids, tuple), "the real SDK supplies a SetValue for the IN clause"
+            held = [a for a in held if str(a["lineItemId"]) in line_ids]
+        return held
+
     def _association_action(action: Mapping[str, Any], statement: Mapping[str, Any], *_a: Any, **_k: Any) -> SoapObject:
-        creative_id = _bound(statement)["creativeId"]
-        held = [
-            a
-            for a in created.get((lica, "createLineItemCreativeAssociations"), [])
-            if str(a["creativeId"]) == creative_id
-        ]
+        held = _association_rows(statement)
         for association in held:
             association["status"] = _serving[action["xsi_type"]]
         return SoapObject(numChanges=len(held))
 
+    services[lica].updateLineItemCreativeAssociations = MagicMock(
+        side_effect=lambda objects, *_a, **_k: _update_held(
+            created.setdefault((lica, "createLineItemCreativeAssociations"), []),
+            objects,
+            readonly=("status", "stats"),
+            key_fields=("creativeId", "lineItemId"),
+        )
+    )
     services[lica].performLineItemCreativeAssociationAction = MagicMock(side_effect=_association_action)
     services[lica].getLineItemCreativeAssociationsByStatement = MagicMock(
-        side_effect=lambda *_args: SoapObject(
-            results=list(created.get((lica, "createLineItemCreativeAssociations"), []))
-        )
+        side_effect=lambda statement: SoapObject(results=[SoapObject(item) for item in _association_rows(statement)])
     )
 
     client.GetService.side_effect = lambda name, *_args, **_kwargs: services.setdefault(name, MagicMock())

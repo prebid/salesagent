@@ -33,6 +33,7 @@ import pytest
 from werkzeug.exceptions import NotFound
 
 from tests.factories import (
+    AdapterConfigFactory,
     PricingOptionFactory,
     ProductFactory,
     TenantFactory,
@@ -59,6 +60,7 @@ def editable_product(factory_session):
     this module injects.
     """
     tenant = TenantFactory(ad_server="mock")
+    AdapterConfigFactory(tenant=tenant, adapter_type="mock")
     selection = seed_property_tag_selection(tenant)
     product = ProductFactory(tenant=tenant, product_id="edit_me")
     PricingOptionFactory(product=product, pricing_model="cpm", currency="USD", is_fixed=True)

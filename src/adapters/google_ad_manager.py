@@ -14,9 +14,15 @@ __all__ = [
 
 import logging
 import uuid
-from collections.abc import Sequence
-from datetime import datetime
-from typing import TYPE_CHECKING, Any, Literal, cast
+from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime
+from functools import cached_property, partial
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, cast
+
+from src.adapters.connection_config import ConnectionConfigView, ConnectionReadiness, ManagedConnectionField
+from src.adapters.gam.connection_config import GAMConnectionConfig, GAMManagedConnection
+from src.core.adapter_types import ConnectionConfig
+from src.core.resolved_identity import ResolvedIdentity
 
 if TYPE_CHECKING:
     from src.core.schemas import Snapshot
@@ -27,7 +33,7 @@ from src.adapters.base import (
     AdapterCreateRequest,
     AdapterCreateResult,
     AdapterUpdateResult,
-    AdServerAdapter,
+    LegacyAdServerAdapter,
     TargetingCapabilities,
 )
 
@@ -48,11 +54,16 @@ from src.adapters.gam.managers.orders import (
     GUARANTEED_LINE_ITEM_TYPES,
     NON_GUARANTEED_LINE_ITEM_TYPES,
     read_product_settings,
+    refuse_skip_offset,
 )
+from src.adapters.gam.managers.targeting import refuse_unsupported_targeting
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
 from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_exception
 from src.adapters.gam_data_freshness import GAMDataFreshnessValidator
-from src.adapters.gam_implementation_config_schema import CustomTargeting
+from src.adapters.gam_implementation_config_schema import GAM_TEMPLATE_FORMAT_TYPES, CustomTargeting, GAMProductConfig
+from src.core.adapter_delivery import CachedLineItemStats, MediaBuyDeliveryInputs
+from src.core.adapter_product import LegacyProductInputs
+from src.core.adapter_types import Activate, BuyToPlace, Placement, Plan, PlanRefusal
 from src.core.audit_logger import AuditLogger
 from src.core.errors.codes import AppErrorCode
 from src.core.errors.details import (
@@ -65,6 +76,7 @@ from src.core.errors.details import (
 )
 from src.core.exceptions import (
     AdCPActivationWorkflowError,
+    AdCPAdapterError,
     AdCPAuthorizationError,
     AdCPBulkUpdateError,
     AdCPCapabilityNotSupportedError,
@@ -84,7 +96,9 @@ from src.core.schemas import (
     CheckMediaBuyStatusResponse,
     MediaPackage,
     ReportingPeriod,
+    Snapshot,
 )
+from src.core.schemas import Product as CatalogProduct
 from src.core.stored_package import StoredPackage, stored_package
 from src.core.traffic_carrier import AdapterCreativeAsset, CreativesByPackage
 from src.services.ai.config import SellerAIConfig
@@ -93,12 +107,67 @@ from src.services.ai.config import SellerAIConfig
 logger = logging.getLogger(__name__)
 
 
-class GoogleAdManager(AdServerAdapter):
+class GoogleAdManager(LegacyAdServerAdapter[GAMProductConfig]):
     """Google Ad Manager adapter using modular architecture."""
 
+    key = "google_ad_manager"
+    aliases = ("gam",)
+    legacy_review_required_field: ClassVar[str] = "gam_manual_approval_required"
+    managed_connection = GAMManagedConnection(
+        fields=(
+            ManagedConnectionField("gam_network_code", "network_code"),
+            ManagedConnectionField("gam_trafficker_id", "trafficker_id"),
+            ManagedConnectionField(
+                "gam_refresh_token", presence_key="has_refresh_token", presence_column="_gam_refresh_token"
+            ),
+            ManagedConnectionField(legacy_review_required_field, "manual_approval_required", boolean=True),
+        ),
+        principal_platform=key,
+        management_advertiser="placeholder",
+        provisioning_advertiser_template="",
+        settings_review=("gam_manual_approval", legacy_review_required_field),
+        operator_creation=("gam_network_code", "gam_refresh_token"),
+    )
+    connection_config_class = GAMConnectionConfig
     adapter_name = "google_ad_manager"
+    product_config_class = GAMProductConfig
+    legacy_serving_holds = True
+    legacy_creative_trackers = True
+    legacy_creative_weights = True
+    legacy_creative_reuse = True
+    legacy_requires_line_items = True
+
+    def _legacy_activate(self, placed: Placement, change: Activate) -> None:
+        if not self.orders_manager.approve_order(placed.order_id):
+            raise AdCPAdapterError()
+
+    def _legacy_upload_assets(self, placed: Placement, assets: list[AdapterCreativeAsset]) -> list[AssetStatus]:
+        # Core already decided approval. The old public method still retains its
+        # workflow branch for unmigrated callers; the bridge uses the same manager.
+        if self.creatives_manager is None:
+            raise AdCPConfigurationError(field="advertiser_id")
+        return self.creatives_manager.add_creative_assets(
+            placed.order_id,
+            assets,
+            datetime.now(UTC),
+            placement_targeting_map=getattr(self, "_placement_targeting_map", None),
+        )
+
+    def _legacy_set_serving(self, platform_creative_id: str, *, serving: bool) -> None:
+        if self.creatives_manager is None:
+            raise AdCPConfigurationError(field="advertiser_id")
+        self.creatives_manager.set_creative_serving(platform_creative_id, serving=serving)
 
     capabilities = AdapterCapabilities(
+        gam_inventory_product_template="add_product_gam.html",
+        supported_template_types=GAM_TEMPLATE_FORMAT_TYPES,
+        supports_inventory_sync=True,
+        requires_inventory_cache=True,
+        supports_inventory_profiles=True,
+        supports_gam_advertiser_picker=True,
+        requires_measurement_provider=False,
+        uses_synced_gam_orders=True,
+        supports_gam_reporting=True,
         supports_realtime_reporting=True,  # Snapshots via cached GAM line item stats
         supports_creative_trafficking=True,
         uploads_html5_bundles=True,  # Html5Creative.html5Asset.assetByteArray
@@ -116,15 +185,15 @@ class GoogleAdManager(AdServerAdapter):
 
     def __init__(
         self,
-        config: dict[str, Any],
+        config: Mapping[str, Any] | ConnectionConfig,
         principal,
         *,
-        network_code: str,
+        network_code: str | None,
         advertiser_id: str | None = None,
         trafficker_id: str | None = None,
         audit_logger: AuditLogger | None = None,
         tenant_id: str | None = None,
-        targeting_config: dict[str, Any] | None = None,
+        targeting_config: Mapping[str, Any] | None = None,
         naming_templates: tuple[str | None, str | None] | None = None,
         tenant_ai_config: SellerAIConfig,
     ):
@@ -146,19 +215,20 @@ class GoogleAdManager(AdServerAdapter):
                 for the order name's ``{auto_name}``. Required: ``None`` means the seller
                 configured nothing, so it is stated, never defaulted.
         """
-        super().__init__(config, principal, None, tenant_id)
+        super().__init__(config, principal, None, tenant_id, advertiser_id=advertiser_id)
         assert self.tenant_id is not None  # Guaranteed by base class validation
 
-        self.network_code = network_code
-        self.advertiser_id = advertiser_id
+        self._network_code = network_code
+        self.advertiser_id = self.adapter_principal_id if self.connection_config is not None else advertiser_id
         self.trafficker_id = trafficker_id
-        self.refresh_token = config.get("refresh_token")
-        self.key_file = config.get("service_account_key_file")
-        self.service_account_json = config.get("service_account_json")
+        self.refresh_token = self.config.get("refresh_token")
+        self.key_file = self.config.get("service_account_key_file")
+        self.service_account_json = self.config.get("service_account_json")
         self.principal = principal
 
         # Validate configuration
-        self.network_code = self._require_config(self.network_code, field="network_code")
+        if self.connection_config is None:
+            self._require_config(self._network_code, field="network_code")
 
         # Validate advertiser_id is numeric if provided (GAM expects integer company IDs)
         if advertiser_id is not None and advertiser_id != "":
@@ -181,39 +251,82 @@ class GoogleAdManager(AdServerAdapter):
         self._tenant_ai_config = tenant_ai_config
         self._placement_targeting_map: dict[str, str] = {}
 
-        if not self.key_file and not self.service_account_json and not self.refresh_token:
-            raise AdCPConfigurationError(
-                field="authentication",
-            )
-
-        # Initialize modular components
-        self.client_manager = GAMClientManager(self.config, self.network_code)
-        # Legacy client property for backward compatibility
-        self.client = self.client_manager.get_client()
-
-        # Initialize manager components with pre-loaded config
-        self.targeting_manager = GAMTargetingManager(
-            self.tenant_id, gam_client=self.client, targeting_config=self._targeting_config
-        )
-
-        # Initialize orders manager (advertiser_id/trafficker_id optional for query operations)
-        self.orders_manager = GAMOrdersManager(self.client_manager, self.advertiser_id, self.trafficker_id)
-
-        # Only initialize creative manager if we have advertiser_id (required for creative operations)
-        # Note: trafficker_id is NOT required for creative operations - only for order creation
-        if self.advertiser_id:
-            self.creatives_manager = GAMCreativesManager(self.client_manager, self.advertiser_id)
-        else:
-            self.creatives_manager = None  # type: ignore[assignment]
-
-        # Inventory manager doesn't need advertiser_id
-        self.inventory_manager = GAMInventoryManager(self.client_manager, self.tenant_id)
-
-        # Sync manager only needs inventory manager for inventory sync
-        self.sync_manager = GAMSyncManager(
-            self.client_manager, self.inventory_manager, self.orders_manager, self.tenant_id
-        )
+        if self.connection_config is None:
+            if not self.key_file and not self.service_account_json and not self.refresh_token:
+                raise AdCPConfigurationError(field="authentication")
+            # Preserve the old constructor contract until its callers migrate.
+            _ = self.client
         self.workflow_manager = GAMWorkflowManager(self.tenant_id, principal, audit_logger, self.log)
+
+    @classmethod
+    def from_connection_config(
+        cls, config: ConnectionConfig, *, identity: ResolvedIdentity, advertiser_id: str | None = None
+    ) -> Self:
+        cls._check_connection_config(config)
+        assert isinstance(config, GAMConnectionConfig)
+        adapter = cls(
+            config,
+            identity.principal,
+            tenant_id=identity.tenant_id,
+            network_code=config.network_code,
+            trafficker_id=config.trafficker_id,
+            advertiser_id=advertiser_id,
+            targeting_config=ConnectionConfigView(config),
+            naming_templates=(config.order_name_template, config.line_item_name_template),
+            tenant_ai_config=identity.tenant.ai_config,
+        )
+
+        # Packaged geo data belongs to normal construction, never the pure plan.
+        _ = adapter.targeting_manager
+        return adapter
+
+    @classmethod
+    def connection_readiness(cls, config: ConnectionConfig) -> ConnectionReadiness:
+        cls._check_connection_config(config)
+        assert isinstance(config, GAMConnectionConfig)
+        missing = tuple(
+            name
+            for name, value in (
+                ("network_code", config.network_code),
+                ("authentication", getattr(config, config.credential_field)),
+            )
+            if not value
+        )
+        return ConnectionReadiness(missing_fields=missing)
+
+    @property
+    def network_code(self) -> str:
+        return self._require_config(self._network_code, field="network_code")
+
+    @cached_property
+    def client_manager(self):
+        return GAMClientManager(self.config, self.network_code)
+
+    @cached_property
+    def client(self):
+        return self.client_manager.get_client()
+
+    @cached_property
+    def targeting_manager(self):
+        return GAMTargetingManager(
+            self.tenant_id, targeting_config=self._targeting_config, client_factory=lambda: self.client
+        )
+
+    @cached_property
+    def orders_manager(self):
+        return GAMOrdersManager(self.client_manager, self.advertiser_id, self.trafficker_id)
+
+    @cached_property
+    def creatives_manager(self):
+        return GAMCreativesManager(self.client_manager, self.advertiser_id) if self.advertiser_id else None
+
+    @cached_property
+    def inventory_manager(self):
+        return GAMInventoryManager(self.client_manager, self.tenant_id)
+
+    @cached_property
+    def sync_manager(self):
+        return GAMSyncManager(self.inventory_manager)
 
     def _ensure_trafficker_id(self) -> None:
         """Take the GAM user the adapter signs in as for trafficker_id, when the tenant configured none.
@@ -232,6 +345,14 @@ class GoogleAdManager(AdServerAdapter):
         # A zeep User reads by item; it has no ``.get``.
         self.trafficker_id = self.orders_manager.trafficker_id = str(current_user["id"])
         logger.info(f"Auto-detected trafficker_id: {self.trafficker_id} ({current_user['name']})")
+
+    def plan(self, buy: BuyToPlace[GAMProductConfig]) -> Plan | PlanRefusal:
+        from src.adapters.gam.buy_plan import plan_gam_buy
+        from src.core.errors.codes import ErrorCode
+
+        if not isinstance(self.connection_config, GAMConnectionConfig):
+            return PlanRefusal(problems=(ErrorProblem(code=ErrorCode.CONFIGURATION_ERROR, field="connection_config"),))
+        return plan_gam_buy(buy, self.connection_config, self.targeting_manager)
 
     # Legacy methods for backward compatibility - delegated to managers
     def _init_client(self):
@@ -307,7 +428,11 @@ class GoogleAdManager(AdServerAdapter):
         Returns:
             Set of pricing model strings supported by this adapter
         """
-        return {"cpm", "vcpm", "cpc", "flat_rate"}
+        return {
+            model
+            for model in PricingCompatibility.ADCP_TO_GAM_COST_TYPE
+            if PricingCompatibility.get_compatible_line_item_types(model)
+        }
 
     @staticmethod
     def get_targeting_capabilities() -> TargetingCapabilities:
@@ -320,10 +445,12 @@ class GoogleAdManager(AdServerAdapter):
         Returns:
             TargetingCapabilities describing GAM's targeting support
         """
+        from src.adapters.gam.buy_plan import TARGETING_HANDLERS
+
         return TargetingCapabilities(
-            geo_countries=True,
-            geo_regions=True,
-            nielsen_dma=True,
+            geo_countries={"geo_countries", "geo_countries_exclude"} <= TARGETING_HANDLERS.keys(),
+            geo_regions={"geo_regions", "geo_regions_exclude"} <= TARGETING_HANDLERS.keys(),
+            nielsen_dma={"geo_metros", "geo_metros_exclude"} <= TARGETING_HANDLERS.keys(),
         )
 
     # Legacy properties for backward compatibility
@@ -347,15 +474,45 @@ class GoogleAdManager(AdServerAdapter):
     def SUPPORTED_MEDIA_TYPES(self):
         return self.targeting_manager.SUPPORTED_MEDIA_TYPES
 
+    def _validate_package_targeting(self, packages: Sequence[MediaPackage]) -> None:
+        """Keep preflight on the pure C14 policy, without constructing a manager."""
+        for package in packages:
+            if package.targeting_overlay:
+                refuse_unsupported_targeting(package.targeting_overlay)
+
+    def prepare_booking_products(
+        self, products: Sequence[CatalogProduct], save_defaults: Callable[[CatalogProduct], None]
+    ) -> None:
+        from src.core.helpers import enum_value
+        from src.services.gam_product_config_service import GAMProductConfigService
+
+        errors = []
+        for product in products:
+            if not product.implementation_config:
+                product.implementation_config = GAMProductConfigService.generate_default_config(
+                    delivery_type=enum_value(product.delivery_type) or "non_guaranteed",
+                    formats=product.format_ids,
+                    format_options=product.format_options,
+                )
+                save_defaults(product)
+            valid, reason = GAMProductConfigService.validate_config(product.implementation_config)
+            if not valid:
+                errors.append(
+                    f"Product '{product.name}' ({product.product_id}) has invalid GAM configuration: {reason}"
+                )
+        if errors:
+            raise AdCPValidationError(details=ValidationDetails(reasons=errors))
+
     def validate_media_buy_request(
         self,
         request: AdapterCreateRequest,
         packages: list[MediaPackage],
-        start_time: datetime,
+        start_time: datetime | Literal["asap"],
         end_time: datetime,
         package_pricing_info: dict[str, dict] | None = None,
         *,
         creatives_by_package: CreativesByPackage,
+        product_inputs: Mapping[str, LegacyProductInputs] | None = None,
     ) -> list[ErrorProblem]:
         """The base checks, plus each creative GAM has no creative for on its package's line item.
 
@@ -392,16 +549,20 @@ class GoogleAdManager(AdServerAdapter):
 
         # Read and closed before the placeholders are computed: the computation opens a
         # session of its own, which would close one still open here.
-        with ProductUoW(self.tenant_id) as uow:
-            assert uow.products is not None
-            impl_configs = {}
-            for package in packages:
-                product = uow.products.get_by_id(package.product_id) if package.product_id else None
-                impl_configs[package.package_id] = dict((product.implementation_config if product else None) or {})
+        product_ids = [package.product_id for package in packages if package.product_id]
+        impl_configs = {}
+        if product_ids:
+            with ProductUoW(self.tenant_id) as uow:
+                assert uow.products is not None
+                impl_configs = {
+                    product.product_id: dict(product.implementation_config or {})
+                    for product in uow.products.list_by_ids(product_ids)
+                }
         for package in packages:
             creatives = creatives_by_package.get(package.package_id, ())
-            placeholders = self.orders_manager.line_item_placeholders(
-                package, impl_configs[package.package_id], creatives, tenant_id=self.tenant_id, log=self.log
+            config = impl_configs.get(package.product_id, {}) if package.product_id else {}
+            placeholders = GAMOrdersManager.line_item_placeholders(
+                package, config, creatives, tenant_id=self.tenant_id, log=self.log
             )
             plans = [plan_or_refuse(creative, placeholders, package.package_id) for creative in creatives]
             problems.extend(plan for plan in plans if isinstance(plan, ErrorProblem))
@@ -416,6 +577,7 @@ class GoogleAdManager(AdServerAdapter):
         package_pricing_info: dict[str, dict] | None = None,
         *,
         creatives_by_package: CreativesByPackage | None = None,
+        product_inputs: Mapping[str, LegacyProductInputs] | None = None,
     ) -> AdapterCreateResult:
         """Create a new media buy (order) in GAM - main orchestration method.
 
@@ -578,6 +740,7 @@ class GoogleAdManager(AdServerAdapter):
 
             # Cast to dict to satisfy mypy (products_map values are dict[str, Any])
             product_impl_config = cast(dict[str, Any], product_config.get("implementation_config", {}))
+            refuse_skip_offset(product_impl_config.get("skip_offset"))
             has_ad_units = product_impl_config.get("targeted_ad_unit_ids")
             has_placements = product_impl_config.get("targeted_placement_ids")
 
@@ -995,7 +1158,12 @@ class GoogleAdManager(AdServerAdapter):
         )
 
     def get_media_buy_delivery(
-        self, media_buy_id: str, date_range: ReportingPeriod, today: datetime
+        self,
+        media_buy_id: str,
+        date_range: ReportingPeriod,
+        today: datetime,
+        *,
+        delivery_inputs: MediaBuyDeliveryInputs | None,
     ) -> AdapterGetMediaBuyDeliveryResponse:
         """Get delivery metrics for a media buy from GAM using ReportService.
 
@@ -1008,8 +1176,6 @@ class GoogleAdManager(AdServerAdapter):
             AdapterGetMediaBuyDeliveryResponse with real metrics from GAM
         """
         from src.adapters.gam_reporting_service import GAMReportingService
-        from src.core.database.database_session import get_db_session
-        from src.core.database.repositories.media_buy import MediaBuyRepository
         from src.core.schemas import AdapterPackageDelivery, DeliveryTotals
 
         # Input validation
@@ -1038,36 +1204,18 @@ class GoogleAdManager(AdServerAdapter):
                 currency="USD",
             )
 
-        # The buy's packages are its persisted rows, each carrying the line item create
-        # booked for it. Read through the repository, as update_media_buy does; nothing
-        # here reads a row after the session closes.
-        with get_db_session() as session:
-            repo = MediaBuyRepository(session, self.tenant_id)
-            media_buy = repo.get_by_id(media_buy_id)
-
-            if not media_buy:
-                logger.error(f"Media buy {media_buy_id} not found in database")
-                return AdapterGetMediaBuyDeliveryResponse(
-                    media_buy_id=media_buy_id,
-                    reporting_period=date_range,
-                    by_package=[],
-                    totals=DeliveryTotals(
-                        impressions=0,
-                        spend=0,
-                        clicks=0,
-                        ctr=0.0,
-                        completed_views=None,
-                        completion_rate=None,
-                    ),
-                    currency="USD",
-                )
-
-            currency = str(media_buy.currency or "USD")
-            package_by_line_item = {
-                str(package.package_config["platform_line_item_id"]): package.package_id
-                for package in repo.get_packages(media_buy_id)
-                if package.package_config.get("platform_line_item_id")
-            }
+        if delivery_inputs is None:
+            logger.error(f"Media buy {media_buy_id} not found in caller's delivery inputs")
+            return AdapterGetMediaBuyDeliveryResponse(
+                media_buy_id=media_buy_id,
+                reporting_period=date_range,
+                by_package=[],
+                totals=DeliveryTotals(
+                    impressions=0, spend=0, clicks=0, ctr=0.0, completed_views=None, completion_rate=None
+                ),
+                currency="USD",
+            )
+        currency = delivery_inputs.currency
 
         # Initialize GAM reporting service
         reporting_service = GAMReportingService(self.client)
@@ -1149,14 +1297,19 @@ class GoogleAdManager(AdServerAdapter):
                 metrics = line_item_metrics.setdefault(line_item_id, {"impressions": 0, "spend": 0.0})
                 metrics["impressions"] += row.get("impressions", 0)
                 metrics["spend"] += row.get("spend", 0.0)
-        zero = {"impressions": 0, "spend": 0.0}
+        # A package can own several vendor line items. Keep every mapping and
+        # aggregate their reported figures into the one package result.
+        package_metrics: dict[str, dict[str, float]] = {}
+        for package_id, line_item_id in delivery_inputs.package_line_item_ids:
+            metrics = package_metrics.setdefault(package_id, {"impressions": 0, "spend": 0.0})
+            reported = line_item_metrics.get(line_item_id, {})
+            metrics["impressions"] += reported.get("impressions", 0)
+            metrics["spend"] += reported.get("spend", 0.0)
         by_package = [
             AdapterPackageDelivery(
-                package_id=package_id,
-                impressions=int(line_item_metrics.get(line_item_id, zero)["impressions"]),
-                spend=line_item_metrics.get(line_item_id, zero)["spend"],
+                package_id=package_id, impressions=int(metrics["impressions"]), spend=metrics["spend"]
             )
-            for line_item_id, package_id in package_by_line_item.items()
+            for package_id, metrics in package_metrics.items()
         ]
 
         return AdapterGetMediaBuyDeliveryResponse(
@@ -1177,7 +1330,10 @@ class GoogleAdManager(AdServerAdapter):
         )
 
     def get_packages_snapshot(
-        self, package_refs: list[tuple[str, str, str | None]]
+        self,
+        package_refs: list[tuple[str, str, str | None]],
+        *,
+        cached_stats: tuple[CachedLineItemStats, ...],
     ) -> dict[str, dict[str, "Snapshot | None"]]:
         """Return near-real-time delivery snapshots using cached GAM line item stats.
 
@@ -1186,75 +1342,58 @@ class GoogleAdManager(AdServerAdapter):
         """
         from datetime import UTC
 
-        from sqlalchemy import select
-
-        from src.core.database.database_session import get_db_session
-        from src.core.database.models import GAMLineItem
         from src.core.schemas import DeliveryStatus, Snapshot
 
         result: dict[str, dict[str, Snapshot | None]] = {}
         now = datetime.now(UTC)
 
-        # Collect all line item IDs we need to look up
-        line_item_ids = [ref[2] for ref in package_refs if ref[2] is not None]
+        line_items = {row.line_item_id: row for row in cached_stats}
 
-        if not line_item_ids:
-            for media_buy_id, package_id, _ in package_refs:
+        for media_buy_id, package_id, line_item_id in package_refs:
+            if line_item_id is None or line_item_id not in line_items:
                 result.setdefault(media_buy_id, {})[package_id] = None
-            return result
+                continue
 
-        with get_db_session() as session:
-            stmt = select(GAMLineItem).where(
-                GAMLineItem.tenant_id == self.tenant_id,
-                GAMLineItem.line_item_id.in_(line_item_ids),
+            li = line_items[line_item_id]
+            impressions = float(li.stats_impressions or 0)
+            clicks = float(li.stats_clicks or 0) if li.stats_clicks else None
+
+            # Compute spend from impressions and cost_per_unit.
+            # TODO: add CPC (clicks * cost_per_unit) and flat-rate spend calculation.
+            if li.cost_per_unit and li.cost_type in ("CPM", "VCPM"):
+                spend = impressions / 1000.0 * float(li.cost_per_unit)
+            else:
+                spend = 0.0
+
+            # Staleness from last_synced timestamp
+            last_synced = li.last_synced
+            if last_synced.tzinfo is None:
+                last_synced = last_synced.replace(tzinfo=UTC)
+            staleness_seconds = max(0, int((now - last_synced).total_seconds()))
+
+            # Delivery status from GAM line item status
+            gam_status = (li.status or "").upper()
+            if gam_status in ("DELIVERING", "READY"):
+                if impressions == 0 and staleness_seconds > 900:
+                    delivery_status = DeliveryStatus.not_delivering
+                else:
+                    delivery_status = DeliveryStatus.delivering
+            elif gam_status in ("COMPLETED",):
+                delivery_status = DeliveryStatus.completed
+            elif gam_status in ("EXHAUSTED",):
+                delivery_status = DeliveryStatus.budget_exhausted
+            else:
+                delivery_status = None
+
+            snapshot = Snapshot(
+                as_of=last_synced,
+                impressions=impressions,
+                spend=spend,
+                clicks=clicks,
+                delivery_status=delivery_status,
+                staleness_seconds=staleness_seconds,
             )
-            line_items = {li.line_item_id: li for li in session.scalars(stmt).all()}
-
-            for media_buy_id, package_id, line_item_id in package_refs:
-                if line_item_id is None or line_item_id not in line_items:
-                    result.setdefault(media_buy_id, {})[package_id] = None
-                    continue
-
-                li = line_items[line_item_id]
-                impressions = float(li.stats_impressions or 0)
-                clicks = float(li.stats_clicks or 0) if li.stats_clicks else None
-
-                # Compute spend from impressions and cost_per_unit.
-                # TODO: add CPC (clicks * cost_per_unit) and flat-rate spend calculation.
-                if li.cost_per_unit and li.cost_type in ("CPM", "VCPM"):
-                    spend = impressions / 1000.0 * float(li.cost_per_unit)
-                else:
-                    spend = 0.0
-
-                # Staleness from last_synced timestamp
-                last_synced = li.last_synced
-                if last_synced.tzinfo is None:
-                    last_synced = last_synced.replace(tzinfo=UTC)
-                staleness_seconds = max(0, int((now - last_synced).total_seconds()))
-
-                # Delivery status from GAM line item status
-                gam_status = (li.status or "").upper()
-                if gam_status in ("DELIVERING", "READY"):
-                    if impressions == 0 and staleness_seconds > 900:
-                        delivery_status = DeliveryStatus.not_delivering
-                    else:
-                        delivery_status = DeliveryStatus.delivering
-                elif gam_status in ("COMPLETED",):
-                    delivery_status = DeliveryStatus.completed
-                elif gam_status in ("EXHAUSTED",):
-                    delivery_status = DeliveryStatus.budget_exhausted
-                else:
-                    delivery_status = None
-
-                snapshot = Snapshot(
-                    as_of=last_synced,
-                    impressions=impressions,
-                    spend=spend,
-                    clicks=clicks,
-                    delivery_status=delivery_status,
-                    staleness_seconds=staleness_seconds,
-                )
-                result.setdefault(media_buy_id, {})[package_id] = snapshot
+            result.setdefault(media_buy_id, {})[package_id] = snapshot
 
         return result
 
@@ -1263,10 +1402,12 @@ class GoogleAdManager(AdServerAdapter):
         media_buy_id: str,
         action: str,
         package_id: str | None,
-        budget: int | None,
+        budget: int | float | None,
         today: datetime,
         *,
         packages: Sequence[StoredPackage],
+        already_approved: bool = False,
+        expected_goal_units: int | None = None,
     ) -> AdapterUpdateResult:
         """Update a media buy in GAM.
 
@@ -1281,7 +1422,7 @@ class GoogleAdManager(AdServerAdapter):
             raise AdCPAuthorizationError()
 
         # Check if manual approval is required for media buy updates
-        if self._requires_manual_approval("update_media_buy"):
+        if self._requires_manual_approval("update_media_buy") and not already_approved:
             self.log("[yellow]Manual approval mode - creating workflow step for media buy update approval[/yellow]")
 
             # Create approval workflow step for the update action
@@ -1341,7 +1482,10 @@ class GoogleAdManager(AdServerAdapter):
 
             # Sync budget change to GAM line item
             self.log(f"[GAM] Syncing budget change to GAM line item {platform_line_item_id}")
-            success = self.orders_manager.update_line_item_budget(
+            update_budget = self.orders_manager.update_line_item_budget
+            if expected_goal_units is not None:
+                update_budget = partial(update_budget, expected_goal_units=expected_goal_units)
+            success = update_budget(
                 line_item_id=platform_line_item_id,
                 new_budget=float(budget),
                 pricing_model=stored.pricing_model,

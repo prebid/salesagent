@@ -10,7 +10,7 @@ These tests verify the creative-level placement targeting implementation:
 from unittest.mock import MagicMock
 
 from tests.factories.creative import stamp_format_identity
-from tests.factories.principal import PrincipalFactory
+from tests.helpers.unit_identity import fabricated_account_identity
 
 
 class TestPlacementTargetingSchema:
@@ -111,7 +111,7 @@ class TestPlacementIdsValidation:
     def test_invalid_placement_ids_returns_error(self):
         """When creative_assignments reference placement_ids not defined on the product,
         _update_media_buy_impl returns UpdateMediaBuyError with code='invalid_placement_ids'."""
-        from unittest.mock import MagicMock, Mock, patch
+        from unittest.mock import Mock, patch
 
         from src.core.schemas import UpdateMediaBuyRequest
         from src.core.tools.media_buy_update import _update_media_buy_impl
@@ -119,7 +119,8 @@ class TestPlacementIdsValidation:
         MODULE = "src.core.tools.media_buy_update"
         DB_MODULE = "src.core.database.database_session"
 
-        identity = PrincipalFactory.make_identity(
+        identity = fabricated_account_identity(
+            account_id="acct_test",
             principal_id="principal_test",
             tenant_id="t1",
             tenant={"tenant_id": "t1", "name": "Test"},
@@ -225,7 +226,7 @@ class TestPlacementIdsValidation:
     def test_placement_targeting_not_supported_returns_error(self):
         """When product has no placements defined but creative_assignments reference placement_ids,
         _update_media_buy_impl returns UpdateMediaBuyError with code='placement_targeting_not_supported'."""
-        from unittest.mock import MagicMock, Mock, patch
+        from unittest.mock import Mock, patch
 
         from src.core.schemas import UpdateMediaBuyRequest
         from src.core.tools.media_buy_update import _update_media_buy_impl
@@ -233,7 +234,8 @@ class TestPlacementIdsValidation:
         MODULE = "src.core.tools.media_buy_update"
         DB_MODULE = "src.core.database.database_session"
 
-        identity = PrincipalFactory.make_identity(
+        identity = fabricated_account_identity(
+            account_id="acct_test",
             principal_id="principal_test",
             tenant_id="t1",
             tenant={"tenant_id": "t1", "name": "Test"},
@@ -381,9 +383,11 @@ class TestTargetingNameOnLICA:
     def _associate(asset, placement_targeting_map):
         """Run the association against a stand-in LICA service and return it."""
         from src.adapters.gam.managers.creatives import GAMCreativesManager
+        from tests.helpers.gam_client import stub_gam_client_manager
 
-        lica_service = MagicMock()
-        manager = GAMCreativesManager(client_manager=MagicMock(), advertiser_id="123")
+        client_manager = stub_gam_client_manager()
+        lica_service = client_manager.get_client().GetService("LineItemCreativeAssociationService")
+        manager = GAMCreativesManager(client_manager=client_manager, advertiser_id="123")
         manager._associate_creative_with_line_items(
             gam_creative_id="999",
             asset=asset,

@@ -148,6 +148,7 @@ class ErrorProblem(BaseModel):
     # creative states ARE the list, and a joined string is one a machine has to split.
     rejected_value: str | list[str] | None = None
     accepted_values: list[str] | None = None
+    capability: str | None = None
     package_id: str | None = Field(default=None, exclude=True)
 
 

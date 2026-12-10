@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql import Select
 from werkzeug.exceptions import Forbidden
 
+from src.adapters.connection_config import managed_connection
 from src.admin.csrf import SAFE_METHODS
 from src.core.config import get_settings, split_csv
 from src.core.database.database_session import get_db_session
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
 
     from flask import Response
 
+    from src.core.database.models import AdapterConfig
     from src.core.exceptions import AdCPSalesAgentError
     from src.core.tools.media_buy_create import ApprovalResult
 
@@ -49,7 +51,22 @@ def is_admin_production() -> bool:
     return get_settings().runtime.is_production
 
 
-#: The blueprint name of the test-credential login path (src/admin/blueprints/test_auth.py).
+def public_connection_fields(row: AdapterConfig) -> dict:
+    result = {}
+    for field in managed_connection(row.adapter_type).fields:
+        value = getattr(row, field.presence_column or field.column)
+        result[field.presence_key or field.column] = bool(value) if field.presence_key or field.boolean else value
+    return result
+
+
+def _legacy_connection_fields(row: AdapterConfig) -> dict:
+    result: dict[str, object] = {"enabled": True}
+    for field in managed_connection(row.adapter_type).fields:
+        if field.legacy_name:
+            value = getattr(row, field.column)
+            if value or field.boolean:
+                result[field.legacy_name] = bool(value) if field.boolean else value
+    return result
 
 
 def get_tenant_config_from_db(tenant_id):
@@ -82,37 +99,8 @@ def get_tenant_config_from_db(tenant_id):
 
         # Build adapter config from relationship
         if tenant.adapter_config:
-            adapter_obj = tenant.adapter_config
-            adapter_type = adapter_obj.adapter_type
-
-            # Build the legacy JSON structure for backward compatibility
-            adapter_config = {adapter_type: {"enabled": True}}
-
-            # Add adapter-specific fields
-            if adapter_type == "google_ad_manager":
-                if adapter_obj.gam_network_code:
-                    adapter_config[adapter_type]["network_code"] = adapter_obj.gam_network_code
-                # NOTE: gam_company_id removed - advertiser_id is per-principal
-                if adapter_obj.gam_trafficker_id:
-                    adapter_config[adapter_type]["trafficker_id"] = adapter_obj.gam_trafficker_id
-                adapter_config[adapter_type]["manual_approval_required"] = (
-                    adapter_obj.gam_manual_approval_required or False
-                )
-            elif adapter_type == "kevel":
-                if adapter_obj.kevel_network_id:
-                    adapter_config[adapter_type]["network_id"] = adapter_obj.kevel_network_id
-                if adapter_obj.kevel_api_key:
-                    adapter_config[adapter_type]["api_key"] = adapter_obj.kevel_api_key
-                adapter_config[adapter_type]["manual_approval_required"] = (
-                    adapter_obj.kevel_manual_approval_required or False
-                )
-            elif adapter_type == "triton":
-                if adapter_obj.triton_station_id:
-                    adapter_config[adapter_type]["station_id"] = adapter_obj.triton_station_id
-                if adapter_obj.triton_api_key:
-                    adapter_config[adapter_type]["api_key"] = adapter_obj.triton_api_key
-
-            config["adapters"] = adapter_config
+            row = tenant.adapter_config
+            config["adapters"] = {row.adapter_type: _legacy_connection_fields(row)}
 
         # Build features config from individual columns
         # Note: max_daily_budget moved to currency_limits table (per-currency limits)

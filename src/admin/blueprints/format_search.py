@@ -9,6 +9,8 @@ import asyncio
 from flask import Blueprint, Response, jsonify, request
 from pydantic import BaseModel
 
+from src.adapters import ADAPTER_REGISTRY
+from src.adapters.gam_implementation_config_schema import GAM_TEMPLATE_FORMAT_TYPES
 from src.admin.utils import require_auth, tenant_access_refusal
 from src.core.creative_agent_registry import get_creative_agent_registry
 from src.core.database.database_session import get_db_session
@@ -176,7 +178,7 @@ def get_format_templates():
     that can be configured with width/height/duration parameters.
 
     Query parameters:
-        adapter_type: Optional adapter type filter ('gam' or 'mock')
+        adapter_type: Optional registered adapter key or alias
 
     Returns:
         JSON object with templates and common sizes from GAM_STANDARD_SIZES
@@ -197,7 +199,6 @@ def get_format_templates():
             "description": "Display banner ads (image, JS, or HTML5 - auto-detected at upload)",
             "type": "display",
             "parameter_type": "dimensions",
-            "gam_supported": True,
         },
         "video_hosted": {
             "id": "video_hosted",
@@ -205,7 +206,6 @@ def get_format_templates():
             "description": "Video ads hosted on creative agent (MP4, WebM)",
             "type": "video",
             "parameter_type": "both",
-            "gam_supported": True,
         },
         "video_vast": {
             "id": "video_vast",
@@ -213,7 +213,6 @@ def get_format_templates():
             "description": "Video ads served via VAST XML redirect",
             "type": "video",
             "parameter_type": "both",
-            "gam_supported": True,
         },
         "native": {
             "id": "native",
@@ -221,7 +220,6 @@ def get_format_templates():
             "description": "Native content ads that match the look of the site",
             "type": "native",
             "parameter_type": "none",
-            "gam_supported": True,
         },
         "audio": {
             "id": "audio",
@@ -229,13 +227,16 @@ def get_format_templates():
             "description": "Audio-only ads for podcasts and streaming",
             "type": "audio",
             "parameter_type": "duration",
-            "gam_supported": False,
         },
     }
 
-    # Filter for GAM adapter (no audio support)
-    if adapter_type == "gam":
-        templates = {k: v for k, v in templates.items() if v.get("gam_supported", True)}
+    selected = ADAPTER_REGISTRY.get(adapter_type.lower())
+    supported = selected.capabilities.supported_template_types if selected else None
+    available_templates = {
+        key: {**template, "gam_supported": template["type"] in GAM_TEMPLATE_FORMAT_TYPES}
+        for key, template in templates.items()
+        if supported is None or template["type"] in supported
+    }
 
     # Convert GAM_STANDARD_SIZES to list format
     common_sizes = []
@@ -254,7 +255,7 @@ def get_format_templates():
 
     return jsonify(
         {
-            "templates": templates,
+            "templates": available_templates,
             "common_sizes": common_sizes,
             "default_agent_url": "https://creative.adcontextprotocol.org",
         }

@@ -39,6 +39,13 @@ def _submitted(ctx: dict, datatable: list) -> dict[str, str]:
     return ctx["admin_submitted"]
 
 
+@given(parsers.re(r"(?P<target>this|that) tenant has a configured Mock adapter"))
+def given_tenant_has_configured_mock_adapter(ctx: dict, target: str) -> None:
+    env = _env(ctx)
+    tenant_id = env.tenant_id if target == "this" else _other_tenant_id(ctx)
+    env.configure_mock_adapter(tenant_id)
+
+
 @given(parsers.parse('the operator is signed in as "{email}", an admin of the tenant'))
 def given_signed_in_as_tenant_admin(ctx: dict, email: str) -> None:
     _env(ctx).authenticate_as_tenant_user(email)

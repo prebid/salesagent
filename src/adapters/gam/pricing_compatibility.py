@@ -17,7 +17,7 @@ from collections.abc import Mapping
 from typing import Any, Literal, NamedTuple
 
 from src.core.errors.details import CapabilityRefusalDetails
-from src.core.exceptions import AdCPCapabilityNotSupportedError
+from src.core.exceptions import AdCPCapabilityNotSupportedError, AdCPConfigurationError
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +36,17 @@ GOAL_TYPES: dict[str, tuple[str, ...]] = {
     "STANDARD": ("LIFETIME",),
     "BULK": ("LIFETIME",),
     "PRICE_PRIORITY": ("LIFETIME", "DAILY", "NONE"),
+}
+
+# Google's pinned LineItem.priority table; permission to customize is network-owned.
+# https://developers.google.com/ad-manager/api/reference/v202602/LineItemService.LineItem#priority
+PRIORITY_RANGES: dict[LineItemType, tuple[int, int]] = {
+    "SPONSORSHIP": (2, 5),
+    "STANDARD": (6, 10),
+    "NETWORK": (11, 14),
+    "BULK": (11, 14),
+    "PRICE_PRIORITY": (11, 14),
+    "HOUSE": (15, 16),
 }
 
 
@@ -67,7 +78,7 @@ class PricingCompatibility:
     }
 
     # AdCP to GAM cost type mapping (internal translation)
-    ADCP_TO_GAM_COST_TYPE = {
+    ADCP_TO_GAM_COST_TYPE: dict[str, GAMCostType] = {
         "cpm": "CPM",
         "vcpm": "VCPM",
         "cpc": "CPC",
@@ -75,7 +86,7 @@ class PricingCompatibility:
     }
 
     @classmethod
-    def is_compatible(cls, line_item_type: LineItemType, pricing_model: PricingModel) -> bool:
+    def is_compatible(cls, line_item_type: LineItemType, pricing_model: str) -> bool:
         """Check if pricing model is compatible with line item type.
 
         Args:
@@ -91,7 +102,7 @@ class PricingCompatibility:
         return gam_cost_type in cls.COMPATIBILITY_MATRIX.get(line_item_type, set())
 
     @classmethod
-    def get_compatible_line_item_types(cls, pricing_model: PricingModel) -> set[str]:
+    def get_compatible_line_item_types(cls, pricing_model: str) -> set[str]:
         """Get all line item types compatible with pricing model.
 
         Args:
@@ -112,7 +123,7 @@ class PricingCompatibility:
 
     @classmethod
     def select_line_item_type(
-        cls, pricing_model: PricingModel, is_guaranteed: bool = False, override_type: LineItemType | None = None
+        cls, pricing_model: str, is_guaranteed: bool = False, override_type: LineItemType | None = None
     ) -> LineItemType:
         """Select the line item type a package is booked as.
 
@@ -165,11 +176,12 @@ class PricingCompatibility:
     @classmethod
     def plan_line_item(
         cls,
-        pricing_model: PricingModel,
+        pricing_model: str,
         *,
         is_guaranteed: bool,
         implementation_config: Mapping[str, Any],
         product_id: str,
+        priority: int | None = None,
     ) -> LineItemPlan:
         """Decide a package's line item type, priority, goal type and unit type, in that order.
 
@@ -177,7 +189,8 @@ class PricingCompatibility:
         ``primary_goal_unit_type``.
 
         1. Type: ``select_line_item_type`` with the configured type as the override.
-        2. Priority: the booked type's default (``get_default_priority``).
+        2. Priority: the explicit native override within the booked type's range, or
+           that type's default. The legacy config's implicit priority is not an override.
         3. Goal type: the configured ``primary_goal_type`` when GAM accepts it on the booked
            type (DAILY on a share-of-voice type, ``GOAL_TYPES`` otherwise); otherwise the
            type's goal.
@@ -216,7 +229,14 @@ class PricingCompatibility:
         else:
             unit_type = implementation_config.get("primary_goal_unit_type", "IMPRESSIONS")
 
-        return LineItemPlan(line_item_type, cls.get_default_priority(line_item_type), goal_type, unit_type)
+        if priority is None:
+            priority = cls.get_default_priority(line_item_type)
+        else:
+            minimum, maximum = PRIORITY_RANGES[line_item_type]
+            if not minimum <= priority <= maximum:
+                raise AdCPConfigurationError()
+
+        return LineItemPlan(line_item_type, priority, goal_type, unit_type)
 
     @classmethod
     def goal_units(cls, plan: LineItemPlan, *, lifetime_units: int, flight_days: int) -> int:
@@ -238,7 +258,7 @@ class PricingCompatibility:
         return lifetime_units
 
     @classmethod
-    def get_gam_cost_type(cls, pricing_model: PricingModel) -> str:
+    def get_gam_cost_type(cls, pricing_model: str) -> GAMCostType:
         """Convert AdCP pricing model to GAM cost type.
 
         Args:

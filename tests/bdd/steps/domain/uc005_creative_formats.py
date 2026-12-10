@@ -92,3 +92,58 @@ def then_wire_formats_exactly(ctx: dict, name: str) -> None:
     assert isinstance(formats, list), f"formats is not a JSON array on the wire: {formats!r}"
     names = [entry.get("name") for entry in formats]
     assert names == [name], f"expected the listing to name exactly {name!r}, got {names}"
+
+
+@then("the listing contains only the hosted banner")
+def then_only_hosted_banner(ctx: dict) -> None:
+    (banner,) = ctx["registry_formats"]
+    (listed,) = wire_field(ctx, "formats")
+    assert listed["name"] == banner.name
+    assert listed["format_id"] == {"agent_url": str(banner.format_id.agent_url), "id": banner.format_id.id}
+
+
+@given("the seller uses a Broadstreet connection for format discovery")
+def given_broadstreet_connection(ctx: dict) -> None:
+    from tests.factories.core import set_adapter_type
+
+    env = ctx["env"]
+    set_adapter_type(env, env.tenant_id, "broadstreet")
+
+
+@given("the seller's product declares the hosted banner and the Broadstreet templates")
+def given_broadstreet_and_peer_declarations(ctx: dict) -> None:
+    from src.adapters.broadstreet.config_schema import BROADSTREET_TEMPLATES
+    from src.core.schemas import FormatId
+
+    env = ctx["env"]
+    (banner,) = ctx["registry_formats"]
+    env.declare_formats(
+        [
+            banner.format_id,
+            *(
+                FormatId(agent_url=f"broadstreet://{env.tenant_id}", id=f"broadstreet_{key}")
+                for key in BROADSTREET_TEMPLATES
+            ),
+        ]
+    )
+
+
+@then("the listing contains exactly the hosted banner and the Broadstreet templates with their declared assets")
+def then_catalog_wire_templates(ctx: dict) -> None:
+    from src.adapters.broadstreet.config_schema import BROADSTREET_TEMPLATES
+
+    formats = wire_field(ctx, "formats")
+    by_id = {entry["format_id"]["id"]: entry for entry in formats}
+    (banner,) = ctx["registry_formats"]
+    assert len(formats) == len(by_id)
+    assert set(by_id) == {banner.format_id.id, *(f"broadstreet_{key}" for key in BROADSTREET_TEMPLATES)}
+    external = by_id[banner.format_id.id]
+    assert external["name"] == "hosted banner"
+    assert external["format_id"]["agent_url"] == str(banner.format_id.agent_url)
+    for template_id, template in BROADSTREET_TEMPLATES.items():
+        entry = by_id[f"broadstreet_{template_id}"]
+        assert entry["format_id"]["agent_url"] == f"broadstreet://{ctx['env'].tenant_id}"
+        assert entry["canonical"]["kind"] == template["canonical_kind"]
+        expected = [(asset, True) for asset in template["required_assets"]]
+        expected.extend((asset, False) for asset in template.get("optional_assets", []))
+        assert [(asset["asset_id"], asset["required"]) for asset in entry["assets"]] == expected

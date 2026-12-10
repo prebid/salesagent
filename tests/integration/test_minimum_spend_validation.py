@@ -118,6 +118,10 @@ class TestMinimumSpendValidation:
                 advertising_policy=AdvertisingPolicyFactory(enabled=False),  # policy saved (#2698)
             )
             session.add(tenant)
+            session.flush()
+            from tests.utils.tenant_setup import seed_legacy_connection
+
+            seed_legacy_connection(session, tenant)
 
             # Create currency limits for USD
             currency_limit_usd = CurrencyLimit(

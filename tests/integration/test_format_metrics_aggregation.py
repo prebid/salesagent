@@ -50,9 +50,10 @@ def _onboard_service_account_tenant(tenant_id: str, token_endpoint):
     return config
 
 
-@pytest.fixture
-def service_account_tenant(factory_session, token_endpoint):
-    _onboard_service_account_tenant("metrics_sa_tenant", token_endpoint)
+@pytest.fixture(params=["google_ad_manager", "gam"])
+def service_account_tenant(factory_session, token_endpoint, request):
+    config = _onboard_service_account_tenant("metrics_sa_tenant", token_endpoint)
+    config.adapter_type = request.param
     factory_session.commit()
 
 

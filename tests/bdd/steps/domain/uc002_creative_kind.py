@@ -21,7 +21,7 @@ from pytest_bdd import given, parsers, then, when
 
 from src.core.format_resolver import registry_projects
 from src.core.schemas import FormatId
-from tests.bdd.steps._outcome_helpers import assert_refusal_problems
+from tests.bdd.steps._outcome_helpers import assert_refusal_problems, wire_field
 from tests.bdd.steps.generic._creative_seeding import store_creative, store_package_creative
 from tests.bdd.steps.generic._table import comma_list
 from tests.bdd.steps.generic._table import rows as table_rows
@@ -372,6 +372,50 @@ def given_html_only_creative(ctx: dict, format_id: str, creative_id: str, conten
     (asset_id,) = named_format_assets(format_id)
     store_package_creative(ctx, creative_id, build_assets(html_spec(asset_id, content=content)), fmt=format_id)
     accept_on_default_product(ctx, format_id)
+
+
+@given(parsers.parse('the Broadstreet seller books this product in zone "{zone}" for advertiser "{advertiser}"'))
+@given(
+    parsers.parse(
+        'the Broadstreet seller books this product in zone "{zone}" for advertiser "{advertiser}" with "{mode}" review'
+    )
+)
+def given_broadstreet_product(ctx: dict, zone: str, advertiser: str, mode: str = "automatic") -> None:
+    ctx["env"].sell_through_broadstreet(ctx["default_product"], advertiser_id=advertiser, zone_id=zone, mode=mode)
+
+
+@when("the operator approves the pending Broadstreet buy")
+def when_approve_broadstreet_buy(ctx: dict) -> None:
+    task_id = wire_field(ctx, "task_id")
+    assert isinstance(task_id, str) and task_id
+    ctx["operator_approval"] = ctx["env"].approve_task_by_id(task_id)
+
+
+@then("the operator's approval releases the Broadstreet buy")
+def then_broadstreet_buy_released(ctx: dict) -> None:
+    response = ctx["operator_approval"]
+    assert response.status_code == 200, response.data
+    assert response.get_json()["success"] is True
+    assert ctx["env"].media_buys_awaiting_approval() == []
+
+
+@then("Broadstreet has received no booking requests")
+def then_no_broadstreet_booking(ctx: dict) -> None:
+    assert ctx["env"].broadstreet_receipts() == []
+
+
+@then(parsers.parse('Broadstreet receives the HTML advertisement "{markup}" and places it in zone "{zone}"'))
+def then_broadstreet_books_html(ctx: dict, markup: str, zone: str) -> None:
+    receipts = ctx["env"].broadstreet_receipts()
+    operations = [row["operation"] for row in receipts]
+    assert operations == ["campaigns", "advertisements", "campaigns/501/placements"]
+    assert receipts[1]["body"] == {
+        "name": "Test Creative cr-html",
+        "type": "html",
+        "active": 1,
+        "html": markup,
+    }
+    assert receipts[2]["body"] == {"zone_id": zone, "advertisement_id": "601"}
 
 
 @given(

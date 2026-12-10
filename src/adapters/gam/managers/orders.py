@@ -5,17 +5,19 @@ Handles order creation, management, status checking, and lifecycle operations
 for Google Ad Manager orders.
 """
 
+import copy
 import logging
 import math
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any, NotRequired, TypedDict
+from typing import Any, NotRequired, Required, TypedDict
 
 from adcp.types.domains.core.format_id import FormatReferenceStructuredObject as LibraryFormatId
 from googleads import ad_manager
 from pydantic import ValidationError
 from rich.markup import escape
 
+from src.adapters.gam.client import network_advertisers
 from src.adapters.gam.creative_plan import placed_sizes, placeholder_sizes
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
 from src.adapters.gam.utils.error_handler import map_gam_exception
@@ -40,6 +42,135 @@ logger = logging.getLogger(__name__)
 # Line item type constants for GAM automation
 GUARANTEED_LINE_ITEM_TYPES = {"STANDARD", "SPONSORSHIP"}
 NON_GUARANTEED_LINE_ITEM_TYPES = {"NETWORK", "BULK", "PRICE_PRIORITY", "HOUSE"}
+
+
+class GAMFrequencyCap(TypedDict):
+    maxImpressions: int
+    numTimeUnits: int
+    timeUnit: str
+
+
+class GAMVideoSettings(TypedDict, total=False):
+    companionDeliveryOption: str
+    videoMaxDuration: int
+
+
+class GAMProductSettings(GAMVideoSettings, total=False):
+    creativeRotationType: Required[str]
+    environmentType: Required[str]
+    frequencyCaps: list[GAMFrequencyCap]
+    appliedLabels: list[dict[str, int | str]]
+    discount: float
+    discountType: str
+    allowOverbook: bool
+    skipInventoryCheck: bool
+    disableViewabilityAvgRevenueOptimization: bool
+    creativeTargetings: list[dict[str, Any]]
+
+
+def refuse_skip_offset(skip_offset: object) -> None:
+    """An authored offset has no GAM WSDL field; the seller must repair its template.
+
+    Pinned spec compliance-error-codes.mdx#configuration-error: this is seller-owned,
+    not buyer-correctable. Refuse before any write, including a configured zero.
+    """
+    if skip_offset is not None:
+        raise AdCPConfigurationError(field="skip_offset")
+
+
+def frequency_cap_payload(max_impressions: int, time_range: int, time_unit: str) -> GAMFrequencyCap:
+    return {"maxImpressions": max_impressions, "numTimeUnits": time_range, "timeUnit": time_unit}
+
+
+def _video_product_settings(
+    environment_type: str, companion_delivery_option: str | None, video_max_duration: int | None
+) -> GAMVideoSettings:
+    result: GAMVideoSettings = {}
+    if environment_type == "VIDEO_PLAYER":
+        if companion_delivery_option is not None:
+            result["companionDeliveryOption"] = companion_delivery_option
+        if video_max_duration is not None:
+            result["videoMaxDuration"] = video_max_duration
+    return result
+
+
+def product_line_item_settings(
+    *,
+    creative_rotation_type: str,
+    environment_type: str,
+    frequency_caps: Sequence[GAMFrequencyCap] = (),
+    labels: Sequence[int | str] = (),
+    discount: float | None = None,
+    discount_type: str | None = None,
+    companion_delivery_option: str | None = None,
+    video_max_duration: int | None = None,
+    allow_overbook: bool = False,
+    skip_inventory_check: bool = False,
+    disable_viewability_avg_revenue_optimization: bool = False,
+    creative_targetings: Sequence[tuple[str, Mapping[str, Any]]] = (),
+) -> GAMProductSettings:
+    """Project the same product settings once, from explicit native/legacy inputs.
+
+    Callers retain their validation and omission policies. Only writable appliedLabels
+    carries authored labels. Nested values are copied so materialization never aliases
+    approved input targeting.
+    """
+    result: GAMProductSettings = {
+        "creativeRotationType": creative_rotation_type,
+        "environmentType": environment_type,
+    }
+    if frequency_caps:
+        result["frequencyCaps"] = copy.deepcopy(list(frequency_caps))
+    if labels:
+        result["appliedLabels"] = [{"labelId": label} for label in labels]
+    if discount_type is not None and discount is not None:
+        result["discount"], result["discountType"] = discount, discount_type
+    result.update(_video_product_settings(environment_type, companion_delivery_option, video_max_duration))
+    if allow_overbook:
+        result["allowOverbook"] = True
+    if skip_inventory_check:
+        result["skipInventoryCheck"] = True
+    if disable_viewability_avg_revenue_optimization:
+        result["disableViewabilityAvgRevenueOptimization"] = True
+    if creative_targetings:
+        result["creativeTargetings"] = [
+            {"name": name, "targeting": copy.deepcopy(dict(targeting))} for name, targeting in creative_targetings
+        ]
+    return result
+
+
+def _gam_id(value: str | int, field: str) -> int:
+    """Normalize an owned numeric GAM ID, preserving the field on refusal."""
+    text = str(value)
+    if not text.isascii() or not text.isdecimal():
+        raise AdCPConfigurationError(field=field)
+    return int(text)
+
+
+def inventory_targeting(
+    *,
+    targeted_ad_unit_ids: Sequence[str | int] = (),
+    excluded_ad_unit_ids: Sequence[str | int] = (),
+    targeted_placement_ids: Sequence[str | int] = (),
+    include_descendants: bool = True,
+) -> dict[str, Any]:
+    """The v202602 InventoryTargeting shape, shared by native and legacy buys.
+
+    AdUnitTargeting uses string IDs; targetedPlacementIds is an xsd:long array.
+    Build owned values so neither path mutates a caller's approved targeting.
+    """
+    result: dict[str, Any] = {}
+    for field, key, values in (
+        ("targeted_ad_unit_ids", "targetedAdUnits", targeted_ad_unit_ids),
+        ("excluded_ad_unit_ids", "excludedAdUnits", excluded_ad_unit_ids),
+    ):
+        if values:
+            result[key] = [
+                {"adUnitId": str(_gam_id(value, field)), "includeDescendants": include_descendants} for value in values
+            ]
+    if targeted_placement_ids:
+        result["targetedPlacementIds"] = [_gam_id(value, "targeted_placement_ids") for value in targeted_placement_ids]
+    return result
 
 
 def read_product_settings(
@@ -713,8 +844,9 @@ class GAMOrdersManager:
         statement_builder.WithBindVariable("orderId", order_id)
         return statement_builder.ToStatement()
 
+    @classmethod
     def line_item_placeholders(
-        self,
+        cls,
         package: MediaPackage,
         impl_config: dict[str, Any],
         creatives: Sequence[CreativeToTraffic],
@@ -783,7 +915,7 @@ class GAMOrdersManager:
         # gated the moment the snapshot answered first. The gate reads the same way on
         # either arm; what differs is the input, and on this arm it is the kind the seller
         # recorded rather than a substring of a format's name.
-        self._refuse_unsupported_declared_families(package, impl_config, log)
+        cls._refuse_unsupported_declared_families(package, impl_config, log)
         template_id = read_product_settings(impl_config, package, log).native_style_id
 
         creative_placeholders: list[GamCreativePlaceholder] = [
@@ -874,6 +1006,14 @@ class GAMOrdersManager:
         if not line_item_name_template:
             line_item_name_template = "{product_name}"
 
+        implementation_configs = {
+            package.package_id: (products_map.get(package.package_id) or {}).get("implementation_config", {})
+            for package in packages
+        }
+        # Direct manager callers receive the same complete prewrite refusal as the adapter.
+        for config in implementation_configs.values():
+            refuse_skip_offset(config.get("skip_offset"))
+
         created_line_item_ids: list[str] = []
         # The line item serves from this instant, so its per-day figures are sized from it too. Part
         # of a day counts as a day: rounding down would spread more than was sold over the days served.
@@ -883,43 +1023,21 @@ class GAMOrdersManager:
         for package_index, package in enumerate(packages, start=1):
             # Get product-specific configuration
             product = products_map.get(package.package_id)
-            impl_config = product.get("implementation_config", {}) if product else {}
+            impl_config = implementation_configs[package.package_id]
 
             # Get pre-built targeting for this package (built by adapter from targeting_overlay)
             line_item_targeting = {}
             if package_targeting and package.package_id in package_targeting:
-                line_item_targeting = package_targeting[package.package_id]
+                line_item_targeting = copy.deepcopy(package_targeting[package.package_id])
 
-            # Add ad unit/placement targeting from product config
-            if impl_config.get("targeted_ad_unit_ids"):
-                if "inventoryTargeting" not in line_item_targeting:
-                    line_item_targeting["inventoryTargeting"] = {}
-
-                # Validate ad unit IDs are numeric (GAM requires numeric IDs, not codes/names)
-                ad_unit_ids = impl_config["targeted_ad_unit_ids"]
-                invalid_ids = [id for id in ad_unit_ids if not str(id).isdigit()]
-                if invalid_ids:
-                    error_msg = (
-                        f"Product '{package.package_id}' has invalid ad unit IDs: {invalid_ids}. "
-                        f"GAM requires numeric ad unit IDs (e.g., '23312403859'), not ad unit codes or names. "
-                        f"\n\nInvalid values found: {', '.join(str(id) for id in invalid_ids)}"
-                        f"\n\nTo fix: Update the product's targeted_ad_unit_ids to use numeric IDs from GAM."
-                        f"\nFind IDs in GAM Admin UI → Inventory → Ad Units (the numeric ID column)."
-                    )
-                    log(f"[red]Error: {error_msg}[/red]")
-                    raise AdCPConfigurationError()
-
-                line_item_targeting["inventoryTargeting"]["targetedAdUnits"] = [
-                    {"adUnitId": ad_unit_id, "includeDescendants": impl_config.get("include_descendants", True)}
-                    for ad_unit_id in ad_unit_ids
-                ]
-
-            if impl_config.get("targeted_placement_ids"):
-                if "inventoryTargeting" not in line_item_targeting:
-                    line_item_targeting["inventoryTargeting"] = {}
-                line_item_targeting["inventoryTargeting"]["targetedPlacements"] = [
-                    {"placementId": placement_id} for placement_id in impl_config["targeted_placement_ids"]
-                ]
+            inventory = inventory_targeting(
+                targeted_ad_unit_ids=impl_config.get("targeted_ad_unit_ids", ()),
+                excluded_ad_unit_ids=impl_config.get("excluded_ad_unit_ids", ()),
+                targeted_placement_ids=impl_config.get("targeted_placement_ids", ()),
+                include_descendants=impl_config.get("include_descendants", True),
+            )
+            if inventory:
+                line_item_targeting.setdefault("inventoryTargeting", {}).update(inventory)
 
             # Require inventory targeting - no fallback
             if "inventoryTargeting" not in line_item_targeting or not line_item_targeting["inventoryTargeting"]:
@@ -1019,7 +1137,6 @@ class GAMOrdersManager:
                 "costType": cost_type,
                 "costPerUnit": {"currencyCode": currency, "microAmount": cost_per_unit_micro},
                 "primaryGoal": goal,
-                "creativeRotationType": impl_config.get("creative_rotation_type", "EVEN"),
                 "deliveryRateType": impl_config.get("delivery_rate_type", "EVENLY"),
                 **_line_item_flight(serving_start, end_time, network_time_zone),
                 # READY = ready to serve once creatives are added; PAUSED = created held,
@@ -1037,11 +1154,7 @@ class GAMOrdersManager:
             if impl_config.get("frequency_caps"):
                 for cap in impl_config["frequency_caps"]:
                     frequency_caps.append(
-                        {
-                            "maxImpressions": cap["max_impressions"],
-                            "numTimeUnits": cap["time_range"],
-                            "timeUnit": cap["time_unit"],
-                        }
+                        frequency_cap_payload(cap["max_impressions"], cap["time_range"], cap["time_unit"])
                     )
 
             # Then, add buyer's frequency cap from package's targeting_overlay if present
@@ -1075,74 +1188,37 @@ class GAMOrdersManager:
                         time_unit = "DAY"
                         num_time_units = int(cooldown_minutes // 1440)
 
-                    frequency_caps.append(
-                        {
-                            "maxImpressions": 1,  # Suppress after 1 impression
-                            "numTimeUnits": num_time_units,
-                            "timeUnit": time_unit,
-                        }
-                    )
+                    frequency_caps.append(frequency_cap_payload(1, num_time_units, time_unit))
                     log(f"Added buyer frequency cap: 1 impression per {num_time_units} {time_unit.lower()}(s)")
 
-            if frequency_caps:
-                line_item["frequencyCaps"] = frequency_caps
-
-            # Add competitive exclusion labels
-            if impl_config.get("competitive_exclusion_labels"):
-                line_item["effectiveAppliedLabels"] = [
-                    {"labelId": label} for label in impl_config["competitive_exclusion_labels"]
-                ]
-
-            # Add discount if configured
-            if impl_config.get("discount_type") and impl_config.get("discount_value"):
-                line_item["discount"] = impl_config["discount_value"]
-                line_item["discountType"] = impl_config["discount_type"]
-
-            # Determine environment type - prefer buyer's media_type, fallback to product config
-            environment_type = line_item_targeting.get("_media_type_environment")  # From targeting overlay
-            if not environment_type:
-                environment_type = impl_config.get("environment_type", "BROWSER")
-
-            # Clean up internal field from targeting
-            if "_media_type_environment" in line_item_targeting:
-                del line_item_targeting["_media_type_environment"]
-
-            # Add video-specific settings
-            if environment_type == "VIDEO_PLAYER":
-                line_item["environmentType"] = "VIDEO_PLAYER"
-                if impl_config.get("companion_delivery_option"):
-                    line_item["companionDeliveryOption"] = impl_config["companion_delivery_option"]
-                if impl_config.get("video_max_duration"):
-                    line_item["videoMaxDuration"] = impl_config["video_max_duration"]
-                if impl_config.get("skip_offset"):
-                    line_item["videoSkippableAdType"] = "ENABLED"
-                    line_item["videoSkipOffset"] = impl_config["skip_offset"]
-            else:
-                line_item["environmentType"] = environment_type
-
-            # Advanced settings
-            if impl_config.get("allow_overbook"):
-                line_item["allowOverbook"] = True
-            if impl_config.get("skip_inventory_check"):
-                line_item["skipInventoryCheck"] = True
-            if impl_config.get("disable_viewability_avg_revenue_optimization"):
-                line_item["disableViewabilityAvgRevenueOptimization"] = True
-
-            # Creative-level placement targeting (adcp#208)
-            # Build creativeTargetings from placement_targeting in impl_config
-            if impl_config.get("placement_targeting"):
-                creative_targetings = []
-                for pt in impl_config["placement_targeting"]:
-                    creative_targeting = {
-                        "name": pt["targeting_name"],
-                        "targeting": pt.get("targeting", {}),
-                    }
-                    creative_targetings.append(creative_targeting)
-
-                if creative_targetings:
-                    line_item["creativeTargetings"] = creative_targetings
-                    log(f"Added {len(creative_targetings)} creative targeting rule(s) for placement targeting")
-
+            environment_type = line_item_targeting.pop("_media_type_environment", None) or impl_config.get(
+                "environment_type", "BROWSER"
+            )
+            line_item.update(
+                product_line_item_settings(
+                    creative_rotation_type=impl_config.get("creative_rotation_type", "EVEN"),
+                    environment_type=environment_type,
+                    frequency_caps=frequency_caps,
+                    labels=impl_config.get("competitive_exclusion_labels", ()),
+                    discount=(
+                        impl_config["discount_value"]
+                        if impl_config.get("discount_type") and impl_config.get("discount_value")
+                        else None
+                    ),
+                    discount_type=impl_config.get("discount_type"),
+                    companion_delivery_option=impl_config.get("companion_delivery_option") or None,
+                    video_max_duration=impl_config.get("video_max_duration") or None,
+                    allow_overbook=bool(impl_config.get("allow_overbook")),
+                    skip_inventory_check=bool(impl_config.get("skip_inventory_check")),
+                    disable_viewability_avg_revenue_optimization=bool(
+                        impl_config.get("disable_viewability_avg_revenue_optimization")
+                    ),
+                    creative_targetings=[
+                        (pt["targeting_name"], pt.get("targeting", {}))
+                        for pt in impl_config.get("placement_targeting", ())
+                    ],
+                )
+            )
             try:
                 line_item_service = self.client_manager.get_service("LineItemService")
                 created_line_items = line_item_service.createLineItems([line_item])
@@ -1185,21 +1261,36 @@ class GAMOrdersManager:
         return current if current is not None else default
 
     def update_line_item_budget(
-        self, line_item_id: str, new_budget: float, pricing_model: str, currency: str = "USD", max_retries: int = 5
+        self,
+        line_item_id: str,
+        new_budget: float,
+        pricing_model: str,
+        currency: str = "USD",
+        max_retries: int = 5,
+        *,
+        expected_goal_units: int | None = None,
     ) -> bool:
-        """Update line item budget in GAM by modifying costPerUnit and primaryGoal.
+        """Update a quantity-priced line item's goal from its budget.
 
         Args:
             line_item_id: GAM line item ID
             new_budget: New budget amount
-            pricing_model: Pricing model (cpm, cpc, vcpm, flat_rate)
+            pricing_model: Pricing model; flat-rate budget changes are unsupported.
             currency: Currency code (default: USD)
             max_retries: Maximum number of retries for NO_FORECAST_YET errors (default: 5)
+            expected_goal_units: Core's declared quantity, when supplied by the final bridge.
 
         Returns:
             True if update successful, False otherwise
         """
         import time
+
+        # This old carrier has no period/price terms for repricing a flat fee.
+        # Keeping the existing goal and rate would not apply the requested budget.
+        if pricing_model == "flat_rate":
+            raise AdCPCapabilityNotSupportedError(
+                field="budget", details=CapabilityRefusalDetails(capability="flat_rate_budget_update")
+            )
 
         for attempt in range(max_retries):
             try:
@@ -1238,12 +1329,14 @@ class GAMOrdersManager:
                 elif pricing_model == "cpc":
                     # CPC: budget = rate * clicks → clicks = budget / rate
                     new_goal_units = int(new_budget / current_cost_per_unit)
-                elif pricing_model == "flat_rate":
-                    # FLAT_RATE: Keep existing goal units (100% for sponsorship)
-                    new_goal_units = self._safe_get_nested(line_item, "primaryGoal", "units", default=100)
                 else:
                     logger.error(f"Unsupported pricing model for budget update: {pricing_model}")
                     return False
+
+                # A changed backend price cannot silently alter an approved goal.
+                # Preserve the old budget-only path when no quantity was supplied.
+                if expected_goal_units is not None and new_goal_units != expected_goal_units:
+                    raise AdCPConfigurationError(field="budget")
 
                 # Update line item (works for both dict and object)
                 if isinstance(line_item, dict):
@@ -1264,6 +1357,8 @@ class GAMOrdersManager:
                     logger.error(f"Failed to update line item {line_item_id} - GAM API returned no results")
                     return False
 
+            except AdCPSalesAgentError:
+                raise
             except Exception as e:
                 error_str = str(e)
                 # Check if this is a NO_FORECAST_YET error
@@ -1356,106 +1451,5 @@ class GAMOrdersManager:
     def get_advertisers(
         self, search_query: str | None = None, limit: int = 500, fetch_all: bool = False
     ) -> list[dict[str, Any]]:
-        """Get list of advertisers (companies) from GAM for advertiser selection.
-
-        Args:
-            search_query: Optional search string to filter by name (uses LIKE '%query%')
-            limit: Maximum number of results per page (default: 500, max: 500)
-            fetch_all: If True, fetches ALL advertisers with pagination (can be slow for large networks)
-
-        Returns:
-            List of advertisers with id, name, and type for dropdown selection
-
-        Performance Notes:
-            - For networks with 1000+ advertisers, use search_query to filter results
-            - fetch_all=True can take 5-10 seconds for networks with thousands of advertisers
-            - Default behavior (limit=500, no search) is fast but may not return all advertisers
-        """
-        logger.info(f"Loading GAM advertisers (search={search_query}, limit={limit}, fetch_all={fetch_all})")
-
-        try:
-            company_service = self.client_manager.get_service("CompanyService")
-            statement_builder = ad_manager.StatementBuilder()
-
-            # Sanitize and validate search query
-            if search_query:
-                # Strip whitespace and limit length to prevent abuse
-                search_query = search_query.strip()[:100]
-                if not search_query:
-                    # If query is empty after stripping, treat as no search
-                    search_query = None
-
-            # Build WHERE clause
-            if search_query:
-                # Use LIKE filter for name search (case-insensitive wildcard matching)
-                # Note: WithBindVariable() properly escapes the search string, preventing SQL injection
-                statement_builder.Where("type = :type AND name LIKE :search")
-                statement_builder.WithBindVariable("type", "ADVERTISER")
-                statement_builder.WithBindVariable("search", f"%{search_query}%")
-                logger.info(f"Filtering advertisers by name LIKE '%{search_query}%'")
-            else:
-                statement_builder.Where("type = :type")
-                statement_builder.WithBindVariable("type", "ADVERTISER")
-
-            # Enforce max limit per page
-            limit = min(limit, 500)
-
-            advertisers = []
-            total_result_set_size = 0
-
-            if fetch_all:
-                # Fetch ALL advertisers with pagination (can be slow for large networks)
-                logger.info("Fetching all advertisers with pagination...")
-                while True:
-                    result = company_service.getCompaniesByStatement(statement_builder.ToStatement())
-
-                    if result and hasattr(result, "results"):
-                        total_result_set_size = int(getattr(result, "totalResultSetSize", 0))
-                        logger.info(
-                            f"Fetched {len(result.results)} advertisers "
-                            f"(offset: {statement_builder.offset}, total: {total_result_set_size})"
-                        )
-
-                        for company in result.results:
-                            advertisers.append(
-                                {
-                                    "id": str(company.id),
-                                    "name": company.name,
-                                    "type": company.type,
-                                }
-                            )
-
-                        statement_builder.offset += len(result.results)
-
-                        # Check if we've fetched all results
-                        if statement_builder.offset >= total_result_set_size:
-                            break
-                    else:
-                        logger.info("No advertisers found")
-                        break
-            else:
-                # Fetch first page only (fast, but may not return all advertisers)
-                statement_builder.Limit(limit)
-                result = company_service.getCompaniesByStatement(statement_builder.ToStatement())
-
-                if result and hasattr(result, "results"):
-                    total_result_set_size = int(getattr(result, "totalResultSetSize", 0))
-                    logger.info(
-                        f"Fetched {len(result.results)} of {total_result_set_size} total advertisers (limited to {limit})"
-                    )
-
-                    for company in result.results:
-                        advertisers.append(
-                            {
-                                "id": str(company.id),
-                                "name": company.name,
-                                "type": company.type,
-                            }
-                        )
-
-            logger.info(f"✓ Loaded {len(advertisers)} advertisers from GAM")
-            return sorted(advertisers, key=lambda x: x["name"])
-
-        except Exception as e:
-            logger.error(f"Error loading advertisers: {str(e)}")
-            return []
+        """Read advertisers from this manager's network, independently of the order's advertiser."""
+        return network_advertisers(self.client_manager.get_service, search_query, limit, fetch_all)

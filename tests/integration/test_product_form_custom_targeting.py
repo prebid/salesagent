@@ -17,7 +17,7 @@ import pytest
 
 from src.adapters.gam_implementation_config_schema import CustomTargeting
 from src.core.database.repositories.uow import ProductUoW
-from tests.factories import ProductFactory, TenantFactory
+from tests.factories import AdapterConfigFactory, ProductFactory, TenantFactory
 from tests.factories.core import seed_property_tag_selection
 from tests.helpers.admin_product_form import minimal_product_create_form, minimal_product_edit_form
 
@@ -33,7 +33,9 @@ IMAGE_300X250 = json.dumps([{"format_kind": "image", "params": {"width": 300, "h
 
 @pytest.fixture
 def gam_tenant(bound_factory_session):
-    return TenantFactory(tenant_id=TENANT_ID, ad_server="google_ad_manager")
+    tenant = TenantFactory(tenant_id=TENANT_ID, ad_server="google_ad_manager")
+    AdapterConfigFactory(tenant=tenant, adapter_type="google_ad_manager")
+    return tenant
 
 
 def _stored_products() -> dict[str, dict]:

@@ -9,6 +9,7 @@ This module provides:
 """
 
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
@@ -60,8 +61,9 @@ class HealthCheckResult:
 class GAMHealthChecker:
     """Health checker for Google Ad Manager integration."""
 
-    def __init__(self, config: dict[str, Any]):
+    def __init__(self, config: Mapping[str, Any], *, network_code: str | None = None):
         self.config = config
+        self.network_code = network_code if network_code is not None else config.get("network_code")
         self.client: ad_manager.AdManagerClient | None = None
         self.last_check_time: datetime | None = None
         self.last_results: list[HealthCheckResult] = []
@@ -78,9 +80,7 @@ class GAMHealthChecker:
             auth_manager = GAMAuthManager(self.config)
             oauth2_client = auth_manager.get_credentials()
 
-            self.client = ad_manager.AdManagerClient(
-                oauth2_client, "AdCP Health Check", network_code=self.config.get("network_code")
-            )
+            self.client = ad_manager.AdManagerClient(oauth2_client, "AdCP Health Check", network_code=self.network_code)
             return True
 
         except Exception as e:

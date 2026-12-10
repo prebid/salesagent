@@ -66,11 +66,7 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/adapters/gam/managers/targeting.py", "_load_custom_targeting_key_ids"),
     # sync_custom_targeting_keys removed — uses AdapterConfigRepository
     ("src/adapters/google_ad_manager.py", "create_media_buy"),
-    ("src/adapters/google_ad_manager.py", "get_packages_snapshot"),
     ("src/adapters/xandr.py", "_create_human_task"),
-    # ── Admin app ──
-    ("src/admin/app.py", "create_app"),
-    ("src/admin/app.py", "inject_context"),
     # ── Admin blueprints ──
     ("src/admin/blueprints/activity_stream.py", "get_recent_activities"),
     ("src/admin/blueprints/adapters.py", "list_broadstreet_zones"),
@@ -217,7 +213,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/core/context_manager.py", "get_pending_steps"),
     ("src/core/context_manager.py", "link_workflow_to_object"),
     ("src/core/context_manager.py", "update_activity"),
-    ("src/core/context_manager.py", "update_workflow_step"),
     ("src/core/database/queries.py", "get_ai_accuracy_metrics"),
     ("src/core/database/queries.py", "get_ai_review_stats"),
     ("src/core/database/queries.py", "get_creative_reviews"),
@@ -225,8 +220,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/core/database/queries.py", "get_creatives_needing_human_review"),
     ("src/core/database/queries.py", "get_recent_reviews"),
     # adapter_helpers.py removed — now uses AdapterConfigRepository
-    ("src/core/tenant_status.py", "get_tenant_status"),
-    ("src/core/tenant_status.py", "is_tenant_ad_server_configured"),
     # ── Core tools ──
     ("src/core/tools/media_buy_create.py", "_create_media_buy_impl"),
     ("src/core/tools/media_buy_create.py", "execute_approved_media_buy"),
@@ -280,7 +273,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/services/policy_service.py", "update_policies"),
     # _check_critical_tasks, _check_optional_tasks and get_bulk_setup_status removed — the
     # tenant, its auth config and its verified partners come through the repositories
-    ("src/services/setup_checklist_service.py", "get_setup_status"),
 }
 
 EXPECTED_VIOLATION_COUNT = len(ALLOWLIST)

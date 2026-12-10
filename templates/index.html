@@ -108,9 +108,7 @@
                     {% endif %}
                 </td>
                 <td>
-                    {% if tenant.ad_server == 'google_ad_manager' %}
-                    <span style="color: #1a73e8;">Google Ad Manager</span>
-                    {% elif tenant.ad_server %}
+                    {% if tenant.ad_server %}
                     {{ tenant.ad_server|replace('_', ' ')|title }}
                     {% else %}
                     <span style="color: #999;">Not configured</span>

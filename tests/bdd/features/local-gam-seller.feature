@@ -143,12 +143,8 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
       | 300x250 | PIXEL            |                    |
       | 1x1     | NATIVE           | 987654             |
 
-  # A format that names a GAM creative template of its own
-  # (implementation_config.format_overrides, platform_config.gam.creative_placeholder) is booked
-  # with that template. It states no size type, which GAM reads as PIXEL
-  # (CreativePlaceholder.creativeSizeType, Ad Manager API v202602). The product's
-  # native_style_id goes to the placeholders typed NATIVE, and this one is not, so it keeps
-  # its own.
+  # CreativePlaceholder.creativeTemplateId names a native creative template in GAM
+  # v202608. The 1x1 NATIVE slot keeps the format's template ahead of the product default.
   @T-UC-002-local-gam-format-template-kept @extension
   Scenario: A format that names its own creative template is booked with it, not with the product's native_style_id
     Given a valid create_media_buy request

@@ -687,7 +687,7 @@ class CreativeSyncEnv(GamSellerMixin, PeerCreativeAgentMixin, IntegrationEnv):
         return SQLAlchemySession(bind=self.get_session().get_bind())
 
     def _committed_workflow_rows(self, *, tenant_id: str) -> tuple[list[str], list[str]]:
-        """``(step_ids, mapped object_ids)`` COMMITTED for *tenant_id*, both sorted.
+        """``(step_ids, mapped creative_ids)`` COMMITTED for *tenant_id*, both sorted.
 
         WorkflowStep carries no tenant_id column, so tenant scoping goes through
         its Context relationship -- the same join BaseTestEnv.get_workflow_steps
@@ -706,7 +706,9 @@ class CreativeSyncEnv(GamSellerMixin, PeerCreativeAgentMixin, IntegrationEnv):
             object_ids = (
                 sorted(
                     session.scalars(
-                        select(ObjectWorkflowMapping.object_id).where(ObjectWorkflowMapping.step_id.in_(step_ids))
+                        select(ObjectWorkflowMapping.object_id).where(
+                            ObjectWorkflowMapping.step_id.in_(step_ids), ObjectWorkflowMapping.object_type == "creative"
+                        )
                     ).all()
                 )
                 if step_ids

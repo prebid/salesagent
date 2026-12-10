@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from src.adapters.mock_ad_server import MockAdServer
+from src.core.adapter_delivery import MediaBuyDeliveryInputs
 from src.core.database.repositories import DeliverySimulationConfigRepository
 from src.core.schemas import Principal
 from src.core.schemas.delivery import (
@@ -124,11 +125,19 @@ class TestAdapterReadsSeededRow:
         # No in-memory entry: if the DB read failed, this would hit the random fallback.
         adapter._media_buys = {}
 
+        row = DeliverySimulationConfigRepository(bound_factory_session, tenant.tenant_id).get("mb_adapter")
+        assert row is not None
+        inputs = MediaBuyDeliveryInputs(
+            currency="USD",
+            package_line_item_ids=(),
+            simulated_response=AdapterGetMediaBuyDeliveryResponse.model_validate(row.response_payload),
+        )
         today = datetime(2026, 1, 5, tzinfo=UTC)
         result = adapter.get_media_buy_delivery(
             "mb_adapter",
             ReportingPeriod(start=datetime(2026, 1, 1, tzinfo=UTC), end=today),
             today,
+            delivery_inputs=inputs,
         )
 
         assert result.totals.impressions == 12345
@@ -151,9 +160,7 @@ class TestAdapterReadsSeededRow:
 
         today = datetime(2026, 1, 5, tzinfo=UTC)
         result = adapter.get_media_buy_delivery(
-            "mb_absent",
-            ReportingPeriod(start=datetime(2026, 1, 1, tzinfo=UTC), end=today),
-            today,
+            "mb_absent", ReportingPeriod(start=datetime(2026, 1, 1, tzinfo=UTC), end=today), today, delivery_inputs=None
         )
 
         assert result.media_buy_id == "mb_absent"

@@ -1,26 +1,44 @@
 import logging
 import random
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from datetime import UTC, datetime
-from typing import Any
+from decimal import Decimal
+from typing import Any, ClassVar, Literal, Self
+from uuid import uuid4
 
 logger = logging.getLogger(__name__)
 
 # the pinned SDK: BrandManifest removed from CreateMediaBuyRequest; now uses BrandReference (brand field)
-from pydantic import Field
+from pydantic import AliasChoices, AliasPath, Field, JsonValue
 
 from src.adapters.base import (
     AdapterCapabilities,
     AdapterCreateRequest,
     AdapterCreateResult,
     AdapterUpdateResult,
-    AdServerAdapter,
     BaseConnectionConfig,
     BaseProductConfig,
+    LegacyAdServerAdapter,
     TargetingCapabilities,
 )
+from src.adapters.connection_config import ManagedConnection
 from src.adapters.constants import REQUIRED_UPDATE_ACTIONS
 from src.adapters.utils.pricing import resolve_package_rate
+from src.core.adapter_delivery import CachedLineItemStats, MediaBuyDeliveryInputs
+from src.core.adapter_product import LegacyProductInputs
+from src.core.adapter_types import (
+    AssignmentToTraffic,
+    BuyToPlace,
+    ConnectionConfig,
+    CreativeTrafficSuccess,
+    NoProductConfig,
+    PackageToPlace,
+    Placement,
+    PlatformCreative,
+    ProductConfig,
+    TraffickedCreative,
+)
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import (
     CapabilityRefusalDetails,
@@ -28,10 +46,12 @@ from src.core.errors.details import (
     EntityRefDetails,
     ErrorProblem,
     RejectionReasonDetails,
+    ValidationDetails,
 )
 from src.core.exceptions import (
     AdCPAdapterError,
     AdCPCapabilityNotSupportedError,
+    AdCPConfigurationError,
     AdCPCreativeRejectedError,
     AdCPMediaBuyNotFoundError,
     AdCPMediaBuyRejectedError,
@@ -39,6 +59,7 @@ from src.core.exceptions import (
     AdCPValidationError,
 )
 from src.core.helpers.brand_key import brand_key_parts
+from src.core.resolved_identity import ResolvedIdentity
 from src.core.schemas import (
     AdapterGetMediaBuyDeliveryResponse,
     AffectedPackage,
@@ -51,7 +72,7 @@ from src.core.schemas import (
 )
 from src.core.security.webhook_egress import deliver_webhook
 from src.core.stored_package import StoredPackage, stored_package
-from src.core.traffic_carrier import AdapterCreativeAsset, CreativesByPackage
+from src.core.traffic_carrier import AdapterCreativeAsset, CreativesByPackage, TrafficSize
 from src.core.validation_helpers import package_field_path
 from src.services.ai.config import SellerAIConfig
 
@@ -103,13 +124,18 @@ def simulate_breakdowns(impressions: float, spend: float) -> tuple[list[dict], l
 
 
 class MockConnectionConfig(BaseConnectionConfig):
-    """Connection config for Mock adapter.
+    """Declared simulation inputs; approval policy belongs to core."""
 
-    Adds nothing to the base: ``manual_approval_required`` is the whole of the mock
-    adapter's connection configuration. It once carried ``dry_run``, which the
-    adapter stopped reading when the testing-hook channel went away (a1b79d22d);
-    the field and the adapter-config column behind it are gone.
-    """
+    test_behavior: dict[str, JsonValue] = Field(
+        default_factory=dict,
+        description="Explicit operation simulation behavior",
+        validation_alias=AliasChoices("test_behavior", AliasPath("config_document", "test_behavior")),
+    )
+    delivery_simulation: dict[str, JsonValue] = Field(
+        default_factory=dict,
+        description="Delivery simulation parameters",
+        validation_alias=AliasChoices("delivery_simulation", AliasPath("config_document", "delivery_simulation")),
+    )
 
 
 class MockProductConfig(BaseProductConfig):
@@ -122,13 +148,41 @@ class MockProductConfig(BaseProductConfig):
     scenario: str = Field(default="normal")
 
 
-class MockAdServer(AdServerAdapter):
+class MockAdServer(LegacyAdServerAdapter[NoProductConfig]):
     """
     A mock ad server that simulates the lifecycle of a media buy.
     It conforms to the AdServerAdapter interface.
     """
 
+    key = "mock"
+    managed_connection = ManagedConnection(
+        provisioning_advertiser_template="mock_{tenant_id}",
+        settings_review=("mock_manual_approval", "mock_manual_approval_required"),
+    )
+    legacy_review_required_field: ClassVar[str | None] = "mock_manual_approval_required"
     adapter_name = "mock"
+    legacy_core_only_changes = True
+    legacy_serving_holds = True
+    legacy_creative_trackers = True
+    legacy_creative_weights = True
+    legacy_creative_reuse = True
+    update_handlers = {
+        **LegacyAdServerAdapter.update_handlers,
+        "flight": "_legacy_core_change",
+        "targeting": "_legacy_core_change",
+        "pacing": "_legacy_core_change",
+        "cancel": "_legacy_core_change",
+    }
+
+    def _legacy_require_identity(self, advertiser_id: str) -> None:
+        # Typed instances honor core's selected binding. Mapping callers retain
+        # the legacy simulator's unbound execution until their cutover.
+        if self.connection_config is not None:
+            super()._legacy_require_identity(advertiser_id)
+
+    def _legacy_set_serving(self, platform_creative_id: str, *, serving: bool) -> None:
+        # The mock has no separate association state: core's hold/clear state is authoritative.
+        return None
 
     # Mock adapter supports all common channels for testing
     # V3 channel names: display, olv, streaming_audio, social
@@ -151,9 +205,9 @@ class MockAdServer(AdServerAdapter):
         supports_custom_targeting=False,
         supports_geo_targeting=True,
         supports_dynamic_products=False,
-        supported_pricing_models=["cpm", "vcpm", "cpcv", "cpp", "cpc", "cpv", "flat_rate"],
         supports_webhooks=False,
         supports_realtime_reporting=True,
+        supports_delivery_simulation=True,
     )
 
     # Supported targeting dimensions (mock supports everything)
@@ -169,6 +223,7 @@ class MockAdServer(AdServerAdapter):
         *,
         order_name_template: str | None,
         tenant_ai_config: SellerAIConfig,
+        advertiser_id: str | None = None,
     ):
         """Initialize mock adapter with GAM-like objects.
 
@@ -177,12 +232,26 @@ class MockAdServer(AdServerAdapter):
         "configured nothing". Both are required, so a construction that leaves them out
         is a type error rather than a seller whose template and AI are silently dropped.
         """
-        super().__init__(config, principal, creative_engine, tenant_id)
+        super().__init__(config, principal, creative_engine, tenant_id, advertiser_id=advertiser_id)
         self._order_name_template = order_name_template
         self._tenant_ai_config = tenant_ai_config
 
         # Initialize HITL configuration from principal's platform_mappings
         self._initialize_hitl_config()
+
+    @classmethod
+    def from_connection_config(
+        cls, config: ConnectionConfig, *, identity: ResolvedIdentity, advertiser_id: str | None = None
+    ) -> Self:
+        cls._check_connection_config(config)
+        return cls(
+            config,
+            identity.principal,
+            tenant_id=identity.tenant_id,
+            order_name_template=identity.tenant.order_name_template,
+            tenant_ai_config=identity.tenant.ai_config,
+            advertiser_id=advertiser_id,
+        )
 
     @staticmethod
     def get_supported_pricing_models() -> set[str]:
@@ -216,11 +285,12 @@ class MockAdServer(AdServerAdapter):
         self,
         request: AdapterCreateRequest,
         packages: list[MediaPackage],
-        start_time: datetime,
+        start_time: datetime | Literal["asap"],
         end_time: datetime,
         package_pricing_info: dict[str, dict] | None = None,
         *,
         creatives_by_package: CreativesByPackage,
+        product_inputs: Mapping[str, LegacyProductInputs] | None = None,
     ) -> list[ErrorProblem]:
         """Validate media buy request with GAM-like validation rules.
 
@@ -235,17 +305,7 @@ class MockAdServer(AdServerAdapter):
         )
 
         # Date validation (like GAM)
-        if start_time >= end_time:
-            problems.append(
-                ErrorProblem(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    field="end_time",
-                    rejected_value=end_time.isoformat(),
-                )
-            )
-
-        current_time = datetime.now(UTC)
-        if end_time <= current_time:
+        if start_time != "asap" and start_time >= end_time:
             problems.append(
                 ErrorProblem(
                     code=ErrorCode.VALIDATION_ERROR,
@@ -378,11 +438,7 @@ class MockAdServer(AdServerAdapter):
         pin classifies terminal". ``error_details``/``error_message`` from test
         behavior are server-side diagnostics and ride ``internal_detail``.
         """
-        from src.core.exceptions import (
-            AdCPAdapterError,
-            AdCPConfigurationError,
-            AdCPRateLimitError,
-        )
+        from src.core.exceptions import AdCPRateLimitError
 
         test_behavior = self._test_behavior
         fires = bool(test_behavior.get(flag))
@@ -458,8 +514,27 @@ class MockAdServer(AdServerAdapter):
         raise AdCPMediaBuyRejectedError(details=RejectionReasonDetails(rejection_reason=reason) if reason else None)
 
     def _validate_targeting(self, targeting_overlay):
-        """Mock adapter accepts all targeting."""
-        return []  # No unsupported features
+        """Apply the same simulation constraints during preflight and execution."""
+        if targeting_overlay.device_form_factors:
+            raise AdCPCapabilityNotSupportedError(
+                details=CapabilityRefusalDetails(
+                    capability="device_type_any_of" if targeting_overlay.device_type_any_of else "device_platform",
+                    rejected_value=targeting_overlay.device_form_factors,
+                )
+            )
+        for capability in ("os_any_of", "browser_any_of", "content_cat_any_of", "keywords_any_of"):
+            value = getattr(targeting_overlay, capability, None)
+            if value:
+                raise AdCPCapabilityNotSupportedError(
+                    details=CapabilityRefusalDetails(capability=capability, rejected_value=value)
+                )
+        return []
+
+    @staticmethod
+    def _require_unexpired_flight(end_time: datetime) -> None:
+        """Time advances after planning and during a synchronous approval wait."""
+        if end_time <= datetime.now(UTC):
+            raise AdCPValidationError(field="end_time", details=ValidationDetails(rejected_value=end_time.isoformat()))
 
     def _get_operation_mode(self, operation_name: str) -> str:
         """Get the HITL mode for a specific operation."""
@@ -648,6 +723,7 @@ class MockAdServer(AdServerAdapter):
         package_pricing_info: dict[str, dict] | None = None,
         *,
         creatives_by_package: CreativesByPackage | None = None,
+        product_inputs: Mapping[str, LegacyProductInputs] | None = None,
     ) -> AdapterCreateResult:
         """Simulates the creation of a media buy using GAM-like templates.
 
@@ -662,6 +738,9 @@ class MockAdServer(AdServerAdapter):
         Returns:
             AdapterCreateResult for the simulated media buy
         """
+        self._require_unexpired_flight(end_time)
+        self._validate_package_targeting(packages)
+
         from src.adapters.test_scenario_parser import has_test_keywords, parse_test_scenario
 
         # Check DB-driven test_behavior (injected by BDD Given steps for E2E)
@@ -737,46 +816,6 @@ class MockAdServer(AdServerAdapter):
                 finally:
                     self.sync_delay_ms = original_delay
                 return result
-
-        # NO QUIET FAILURES policy - Check for unsupported targeting at package level
-        # Per AdCP spec, targeting is at the package level (MediaPackage.targeting_overlay)
-        for package in packages:
-            targeting = package.targeting_overlay
-            if targeting:
-                # Mock adapter mirrors GAM behavior - these targeting types are not supported
-                if targeting.device_form_factors:
-                    raise AdCPCapabilityNotSupportedError(
-                        details=CapabilityRefusalDetails(
-                            capability="device_type_any_of" if targeting.device_type_any_of else "device_platform",
-                            rejected_value=targeting.device_form_factors,
-                        )
-                    )
-
-                if getattr(targeting, "os_any_of", None):
-                    raise AdCPCapabilityNotSupportedError(
-                        details=CapabilityRefusalDetails(capability="os_any_of", rejected_value=targeting.os_any_of)
-                    )
-
-                if getattr(targeting, "browser_any_of", None):
-                    raise AdCPCapabilityNotSupportedError(
-                        details=CapabilityRefusalDetails(
-                            capability="browser_any_of", rejected_value=targeting.browser_any_of
-                        )
-                    )
-
-                if getattr(targeting, "content_cat_any_of", None):
-                    raise AdCPCapabilityNotSupportedError(
-                        details=CapabilityRefusalDetails(
-                            capability="content_cat_any_of", rejected_value=targeting.content_cat_any_of
-                        )
-                    )
-
-                if getattr(targeting, "keywords_any_of", None):
-                    raise AdCPCapabilityNotSupportedError(
-                        details=CapabilityRefusalDetails(
-                            capability="keywords_any_of", rejected_value=targeting.keywords_any_of
-                        )
-                    )
 
         # If no AI scenario or scenario accepts, proceed with normal flow
         # HITL Mode Processing
@@ -880,6 +919,7 @@ class MockAdServer(AdServerAdapter):
         package_pricing_info: dict[str, dict] | None = None,
     ) -> AdapterCreateResult:
         """Create media buy immediately (original behavior)."""
+        self._require_unexpired_flight(end_time)
         # DEBUG: Log packages received
         self.log(f"[DEBUG] MockAdapter._create_media_buy_immediate called with {len(packages)} packages")
         for idx, pkg in enumerate(packages):
@@ -942,17 +982,16 @@ class MockAdServer(AdServerAdapter):
         self.log(f"Budget: ${total_budget:,.2f}")
         self.log(f"Flight dates: {start_time.date()} to {end_time.date()}")
 
-        self._media_buys[media_buy_id] = {
-            "id": media_buy_id,
-            "name": order_name,
-            "po_number": request.po_number,
-            "packages": packages,
-            "total_budget": total_budget,
-            "start_time": start_time,
-            "end_time": end_time,
-            "creatives": [],
-            "test_scenario": scenario.__dict__ if scenario else None,
-        }
+        self._record_media_buy(
+            media_buy_id=media_buy_id,
+            order_name=order_name,
+            po_number=request.po_number,
+            packages=packages,
+            total_budget=total_budget,
+            start_time=start_time,
+            end_time=end_time,
+            scenario=scenario.__dict__ if scenario else None,
+        )
         self.log("✓ Media buy created successfully")
         self.log(f"  Campaign ID: {media_buy_id}")
         self.log(f"  Campaign Name: {order_name}")
@@ -970,6 +1009,152 @@ class MockAdServer(AdServerAdapter):
 
         self.log(f"[DEBUG] MockAdapter: Returning {len(packages)} packages in response")
         return self._build_create_success(media_buy_id, packages)
+
+    def _record_media_buy[P: ProductConfig](
+        self,
+        *,
+        media_buy_id: str,
+        order_name: str,
+        po_number: str | None,
+        packages: list[MediaPackage] | tuple[PackageToPlace[P], ...],
+        total_budget: float | Decimal,
+        start_time: datetime,
+        end_time: datetime,
+        scenario: dict[str, Any] | None = None,
+        buy: BuyToPlace[P] | None = None,
+        placement: Placement | None = None,
+    ) -> None:
+        """The shared recording step; callers own validation and external effects."""
+        record: dict[str, Any] = {
+            "id": media_buy_id,
+            "name": order_name,
+            "owner": self._simulation_owner,
+            "po_number": po_number,
+            "packages": packages,
+            "total_budget": total_budget,
+            "start_time": start_time,
+            "end_time": end_time,
+            "creatives": [],
+            "test_scenario": scenario,
+        }
+        if buy is not None:
+            record["buy"] = buy
+            record["scope"] = (self.tenant_id, buy.advertiser_id, buy.connection_id)
+            record["placement"] = deepcopy(placement)
+        self._media_buys[media_buy_id] = record
+
+    def execute_validated_simulation[P: ProductConfig](
+        self,
+        buy: BuyToPlace[P],
+        *,
+        planned_line_sizes: tuple[tuple[str, tuple[TrafficSize, ...]], ...] | None = None,
+    ) -> Placement:
+        """Record an accepted real plan without revalidating it against Mock rules.
+
+        Only binding and execution-time expiry are checked here. Core retains
+        ownership of approval, audit, scheduling and notifications. Typed records
+        stay in the existing simulator store for scoped follow-up operations.
+        """
+        self._legacy_require_identity(buy.advertiser_id)
+        self._require_unexpired_flight(buy.end_time)
+        snapshot = deepcopy(buy)
+        order_id = f"SIM_ORDER_{uuid4().hex}"
+        # None leaves topology/slots unknown; an explicit empty projection
+        # records zero lines. Preserve each supplied line's own slots and order.
+        lines = (
+            tuple((package.package_id, ()) for package in snapshot.packages)
+            if planned_line_sizes is None
+            else planned_line_sizes
+        )
+        line_ids: dict[str, list[str]] = {package.package_id: [] for package in snapshot.packages}
+        sizes: dict[str, tuple[TrafficSize, ...]] | None = None if planned_line_sizes is None else {}
+        for package_id, slots in lines:
+            if package_id not in line_ids:
+                raise AdCPConfigurationError(field="package_id")
+            line_id = f"SIM_LINE_{uuid4().hex}"
+            line_ids[package_id].append(line_id)
+            if sizes is not None:
+                sizes[line_id] = slots
+        line_items = {package_id: tuple(ids) for package_id, ids in line_ids.items()}
+        placed = Placement(
+            connection_id=snapshot.connection_id,
+            media_buy_id=snapshot.media_buy_id,
+            advertiser_id=snapshot.advertiser_id,
+            order_id=order_id,
+            line_items=line_items,
+            line_item_creative_sizes=sizes,
+        )
+        self._record_media_buy(
+            media_buy_id=order_id,
+            order_name=snapshot.po_number or snapshot.media_buy_id,
+            po_number=snapshot.po_number,
+            packages=snapshot.packages,
+            total_budget=snapshot.total_budget,
+            start_time=datetime.now(UTC) if snapshot.start_time == "asap" else snapshot.start_time,
+            end_time=snapshot.end_time,
+            buy=snapshot,
+            placement=placed,
+        )
+        return placed
+
+    @staticmethod
+    def _record_creatives[T](buy: dict[str, Any], assets: Sequence[T]) -> list[T]:
+        """Record exact received assets beneath public workflow/validation."""
+        recorded = deepcopy(list(assets))
+        buy["creatives"].extend(recorded)
+        return recorded
+
+    @property
+    def _simulation_owner(self) -> tuple[str | None, str, str | None]:
+        return self.tenant_id, self.principal_id, self.adapter_principal_id
+
+    def known_simulation_buy(self, placed: Placement) -> dict[str, Any] | None:
+        self._legacy_require_identity(placed.advertiser_id)
+        buy = self._media_buys.get(placed.order_id)
+        if buy is None:
+            return None
+        if (
+            buy.get("owner") != self._simulation_owner
+            or buy.get("scope") != (self.tenant_id, placed.advertiser_id, placed.connection_id)
+            or buy.get("placement") != placed
+        ):
+            raise AdCPMediaBuyNotFoundError(details=EntityRefDetails(media_buy_id=placed.media_buy_id))
+        return buy
+
+    def require_simulation_buy(self, placed: Placement) -> dict[str, Any]:
+        buy = self.known_simulation_buy(placed)
+        if buy is None:
+            raise AdCPMediaBuyNotFoundError(details=EntityRefDetails(media_buy_id=placed.media_buy_id))
+        return buy
+
+    def execute_validated_simulation_update(self, placed: Placement) -> Placement:
+        """Acknowledge accepted changes; core owns the transactional state write."""
+        self.require_simulation_buy(placed)
+        return placed
+
+    def execute_validated_simulation_creatives(
+        self, placed: Placement, assignments: Sequence[AssignmentToTraffic]
+    ) -> tuple[TraffickedCreative, ...]:
+        """Record accepted uploads/reuse/holds without another content validator."""
+        buy = self.require_simulation_buy(placed)
+        results: list[TraffickedCreative] = []
+        for assignment in assignments:
+            references = assignment.platform_creatives
+            if assignment.serving and assignment.creative.requires_upload:
+                self._record_creatives(buy, (assignment.creative,))
+                references = (
+                    tuple(value.model_copy(update={"outdated": False}) for value in assignment.platform_creatives)
+                    if assignment.platform_creatives
+                    else (PlatformCreative(platform_creative_id=f"SIM_CREATIVE_{uuid4().hex}"),)
+                )
+            results.append(
+                TraffickedCreative(
+                    package_id=assignment.package_id,
+                    creative_id=assignment.creative.creative_id,
+                    outcome=CreativeTrafficSuccess(platform_creatives=references),
+                )
+            )
+        return tuple(results)
 
     def add_creative_assets(
         self, media_buy_id: str, assets: list[AdapterCreativeAsset], today: datetime
@@ -1092,6 +1277,13 @@ class MockAdServer(AdServerAdapter):
         self.log(f"✅ SYNC delay completed, proceeding with {len(approved_assets)} approved creatives")
         return self._add_creative_assets_immediate(media_buy_id, approved_assets, today)
 
+    @staticmethod
+    def _approved_creative_status(asset: AdapterCreativeAsset) -> AssetStatus:
+        # This uploader owns the simulated vendor object and its ID, including reuse.
+        identifier = asset.get("platform_creative_id") or f"mock_creative_{uuid4().hex}"
+        asset["platform_creative_id"] = identifier
+        return AssetStatus(creative_id=asset["creative_id"], platform_creative_id=identifier, status="approved")
+
     def _add_creative_assets_immediate(
         self, media_buy_id: str, assets: list[AdapterCreativeAsset], today: datetime
     ) -> list[AssetStatus]:
@@ -1135,13 +1327,13 @@ class MockAdServer(AdServerAdapter):
         if media_buy_id not in self._media_buys:
             raise AdCPMediaBuyNotFoundError(details=EntityRefDetails(media_buy_id=media_buy_id))
 
-        self._media_buys[media_buy_id]["creatives"].extend(assets)
+        recorded_assets = self._record_creatives(self._media_buys[media_buy_id], assets)
         self.log(f"✓ Successfully uploaded {len(assets)} creatives")
 
         # Process each creative individually with keyword-based test scenarios
         # Keywords: [APPROVE], [REJECT:reason], [ASK:field needed]
         results = []
-        for asset in assets:
+        for asset in recorded_assets:
             creative_name = asset.get("name", "")
 
             # Check for test keywords in creative name
@@ -1167,11 +1359,11 @@ class MockAdServer(AdServerAdapter):
                         continue
                     elif action_type == "approve":
                         self.log(f"   ✅ Approving creative '{creative_name}'")
-                        results.append(AssetStatus(creative_id=asset["creative_id"], status="approved"))
+                        results.append(self._approved_creative_status(asset))
                         continue
 
             # Default behavior - auto-approve
-            results.append(AssetStatus(creative_id=asset["creative_id"], status="approved"))
+            results.append(self._approved_creative_status(asset))
 
         return results
 
@@ -1201,39 +1393,69 @@ class MockAdServer(AdServerAdapter):
 
         return CheckMediaBuyStatusResponse(media_buy_id=media_buy_id, status=status)
 
-    def _load_delivery_simulation(self, media_buy_id: str) -> AdapterGetMediaBuyDeliveryResponse | None:
-        """Return a server-seeded delivery response for this media buy, or None (#1418).
+    def report_simulation(
+        self, placed: Placement, period: ReportingPeriod, delivery_inputs: MediaBuyDeliveryInputs | None
+    ) -> AdapterGetMediaBuyDeliveryResponse:
+        buy = self.known_simulation_buy(placed)
+        pacing = self._simulation_report_buy(placed.media_buy_id, delivery_inputs, buy)
+        return self._measure_delivery(placed.order_id, period, datetime.now(UTC), delivery_inputs, pacing)
 
-        The e2e harness writes the exact wire payload
-        (``AdapterGetMediaBuyDeliveryResponse.model_dump(mode="json")``) into a
-        ``delivery_simulation_configs`` row keyed by (tenant_id, media_buy_id).
-        The live server's Mock adapter reads it here so in-process and e2e
-        return byte-identical payloads. No row -> None -> legacy behavior.
+    def report_stored_simulation(
+        self,
+        media_buy_id: str,
+        period: ReportingPeriod,
+        today: datetime,
+        delivery_inputs: MediaBuyDeliveryInputs | None,
+    ) -> AdapterGetMediaBuyDeliveryResponse:
+        buy = self._media_buys.get(media_buy_id)
+        if buy is not None and buy.get("owner") != self._simulation_owner:
+            buy = None
+        pacing = self._simulation_report_buy(media_buy_id, delivery_inputs, buy)
+        return self._measure_delivery(media_buy_id, period, today, delivery_inputs, pacing)
 
-        Read only where the deployment allows it: the table has no production writer, so
-        the per-poll DB read is pure test plumbing — a production deployment must not
-        query it at all (#1430: simulation-read gating).
-        """
-        from src.core.config import get_settings
-
-        if not get_settings().mock_delivery_seed_enabled:
-            return None
-        if not self.tenant_id:
-            return None
-
-        from src.core.database.database_session import get_db_session
-        from src.core.database.repositories.delivery_simulation import DeliverySimulationConfigRepository
-
-        with get_db_session() as session:
-            row = DeliverySimulationConfigRepository(session, self.tenant_id).get(media_buy_id)
-            if row is None:
-                return None
-            return AdapterGetMediaBuyDeliveryResponse.model_validate(row.response_payload)
+    def _simulation_report_buy(
+        self, media_buy_id: str, delivery_inputs: MediaBuyDeliveryInputs | None, buy: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        if delivery_inputs is None:
+            raise AdCPConfigurationError(field="delivery_inputs")
+        stored = delivery_inputs.stored_simulation
+        if stored is not None and (
+            (stored.tenant_id, stored.principal_id, stored.account_id) != self._simulation_owner
+            or stored.media_buy_id != media_buy_id
+        ):
+            raise AdCPMediaBuyNotFoundError(details=EntityRefDetails(media_buy_id=media_buy_id))
+        if buy is not None:
+            return buy
+        if stored is None:
+            raise AdCPMediaBuyNotFoundError(details=EntityRefDetails(media_buy_id=media_buy_id))
+        budget = stored.budget
+        if budget is None and stored.packages and all(package.budget is not None for package in stored.packages):
+            budget = sum((Decimal(str(package.budget)) for package in stored.packages), Decimal(0))
+        if delivery_inputs.simulated_response is None and budget is None:
+            raise AdCPConfigurationError(field="budget")
+        return {"total_budget": budget, "start_time": stored.start, "end_time": stored.end, "packages": stored.packages}
 
     def get_media_buy_delivery(
-        self, media_buy_id: str, date_range: ReportingPeriod, today: datetime
+        self,
+        media_buy_id: str,
+        date_range: ReportingPeriod,
+        today: datetime,
+        *,
+        delivery_inputs: MediaBuyDeliveryInputs | None,
     ) -> AdapterGetMediaBuyDeliveryResponse:
-        """Simulates getting delivery data for a media buy with testing hooks support."""
+        return self._measure_delivery(
+            media_buy_id, date_range, today, delivery_inputs, self._media_buys.get(media_buy_id)
+        )
+
+    def _measure_delivery(
+        self,
+        media_buy_id: str,
+        date_range: ReportingPeriod,
+        today: datetime,
+        delivery_inputs: MediaBuyDeliveryInputs | None,
+        buy: dict[str, Any] | None,
+    ) -> AdapterGetMediaBuyDeliveryResponse:
+        """Measure the caller's saved flight or the simulator's booked order without mutating either."""
         self.log(
             f"[bold]MockAdServer.get_media_buy_delivery[/bold] for principal '{self.principal.name}' and media buy '{media_buy_id}'",
         )
@@ -1243,16 +1465,15 @@ class MockAdServer(AdServerAdapter):
         # row for this (tenant, media_buy), return it verbatim. This lets the
         # e2e harness set exact delivery numbers by writing a DB row instead of
         # patching an in-process MagicMock. Absent a row, behavior is unchanged.
-        seeded = self._load_delivery_simulation(media_buy_id)
+        seeded = delivery_inputs.simulated_response if delivery_inputs is not None else None
         if seeded is not None:
             return seeded
 
         self.log(f"Retrieving delivery data for campaign {media_buy_id}")
 
         # Get the media buy details
-        if media_buy_id in self._media_buys:
-            buy = self._media_buys[media_buy_id]
-            total_budget = buy["total_budget"]
+        if buy is not None:
+            total_budget = float(buy["total_budget"])
             start_time = buy["start_time"]
             end_time = buy["end_time"]
 
@@ -1333,8 +1554,7 @@ class MockAdServer(AdServerAdapter):
         from src.core.schemas import AdapterPackageDelivery
 
         by_package = []
-        if media_buy_id in self._media_buys:
-            buy = self._media_buys[media_buy_id]
+        if buy is not None:
             packages = buy.get("packages", [])
 
             if packages:
@@ -1377,11 +1597,14 @@ class MockAdServer(AdServerAdapter):
                 impressions=impressions, spend=spend, clicks=100, ctr=0.0, completed_views=5000, completion_rate=0.0
             ),
             by_package=by_package,
-            currency="USD",
+            currency=delivery_inputs.currency if delivery_inputs is not None else "USD",
         )
 
     def get_packages_snapshot(
-        self, package_refs: list[tuple[str, str, str | None]]
+        self,
+        package_refs: list[tuple[str, str, str | None]],
+        *,
+        cached_stats: tuple[CachedLineItemStats, ...],
     ) -> dict[str, dict[str, "Snapshot | None"]]:
         """Return simulated near-real-time delivery snapshots for packages."""
         from datetime import UTC, datetime
@@ -1438,10 +1661,12 @@ class MockAdServer(AdServerAdapter):
         media_buy_id: str,
         action: str,
         package_id: str | None,
-        budget: int | None,
+        budget: int | float | None,
         today: datetime,
         *,
         packages: Sequence[StoredPackage],
+        already_approved: bool = False,
+        expected_goal_units: int | None = None,
     ) -> AdapterUpdateResult:
         """Apply the update in the simulated ad server and report the package it changed.
 

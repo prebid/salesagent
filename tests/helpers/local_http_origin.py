@@ -104,9 +104,10 @@ def serve_in_thread(
     passes on a quieter one, which is exactly how a backlog-too-small bug hides
     until CI is busy.
 
-    ``ssl_context``, if given, wraps the listening socket in TLS before the
-    serving thread starts accepting — every accepted connection then comes
-    back already negotiated, so nothing downstream of ``accept()`` changes.
+    ``ssl_context``, if given, negotiates TLS on each accepted socket with a
+    one-second bound. An incomplete handshake must not hold the accept loop
+    inside TLS forever and prevent ``shutdown()`` from returning. Successful
+    handshakes restore the socket's normal blocking request behavior.
     Callers build the context from the SAME generated CA/leaf material the
     rest of the e2e stack trusts (``scripts/dev/gen_test_tls.py``); this
     helper does not generate or know about any certificate itself.
@@ -115,13 +116,26 @@ def serve_in_thread(
     # has to be a CLASS attribute present before construction — the same reason
     # server_attrs (setattr, post-construct) cannot carry it.
     base = _server_class_for(listen_host)
-    server_class = type(base.__name__, (base,), {"request_queue_size": request_queue_size})
+    attributes: dict[str, Any] = {"request_queue_size": request_queue_size}
+    if ssl_context is not None:
+        context = ssl_context
+
+        def get_request(server: ThreadingHTTPServer) -> tuple[ssl.SSLSocket, Any]:
+            connection, address = base.get_request(server)
+            connection.settimeout(1.0)
+            try:
+                secured = context.wrap_socket(connection, server_side=True)
+            except BaseException:
+                connection.close()
+                raise
+            secured.settimeout(None)
+            return secured, address
+
+        attributes["get_request"] = get_request
+    server_class = type(base.__name__, (base,), attributes)
     server = server_class((listen_host, port), handler_class)
     for name, value in (server_attrs or {}).items():
         setattr(server, name, value)
-    if ssl_context is not None:
-        server.socket = ssl_context.wrap_socket(server.socket, server_side=True)
-
     Thread(target=server.serve_forever, daemon=True).start()
     try:
         yield server

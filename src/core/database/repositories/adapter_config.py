@@ -20,15 +20,18 @@ Introduced in PR #1163, redesigned in PR #1171.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 
 from src.core.database.models import AdapterConfig, Tenant
 from src.core.errors.details import ConfigurationDetails
 from src.core.exceptions import AdCPConfigurationError
 from src.core.operator_errors import GAMNotConnected
+
+if TYPE_CHECKING:
+    from src.core.adapter_types import ConnectionConfig
 
 
 class TenantNotConfiguredError(AdCPConfigurationError):
@@ -126,19 +129,27 @@ class AdapterConfigRepository:
         return bool(config.gam_network_code) and cls.has_gam_credentials(config)
 
     @staticmethod
-    def has_gam_credentials(config: AdapterConfig) -> bool:
-        """Check if the config has valid GAM credentials (OAuth or service account).
+    def decode_connection(row: AdapterConfig) -> tuple[str, ConnectionConfig]:
+        """Decode stored columns on the caller's row, including raw credential ciphertext."""
+        from src.adapters.connection_config import decode_connection_config
 
-        This is the single source of truth for validation gates. Replaces scattered
-        inline checks like ``if not adapter_config.gam_refresh_token``.
+        columns = {attr.columns[0].name: getattr(row, attr.key) for attr in inspect(AdapterConfig).column_attrs}
+        return decode_connection_config(row.adapter_type, row.config_json, columns)
+
+    @staticmethod
+    def has_gam_credentials(config: AdapterConfig) -> bool:
+        """Report stored GAM credential presence without opening the credentials.
+
+        Presence is not live validity: execution validates the selected stored
+        credential. Invalid ciphertext still exists and must not be decrypted here.
 
         Pure logic — no DB access. Caller must pass a pre-loaded AdapterConfig. Reads whether a
         credential is stored, never decrypts one: a key this deployment cannot decrypt fails
         where the client is built, for that tenant alone.
         """
-        if config.adapter_type != "google_ad_manager":
-            return False
-        return bool(config._gam_refresh_token or config._gam_service_account_json)
+        from src.adapters.gam import has_stored_credentials
+
+        return has_stored_credentials(config)
 
     @staticmethod
     def get_gam_config(config: AdapterConfig) -> dict[str, Any]:
@@ -150,14 +161,11 @@ class AdapterConfigRepository:
         Pure logic — no DB access. Caller must pass a pre-loaded AdapterConfig.
 
         Raises:
-            ValueError: If the config is not a GAM adapter.
+            AdCPConfigurationError: If the connection belongs to another adapter.
         """
-        if config.adapter_type != "google_ad_manager":
-            raise ValueError(f"Tenant {config.tenant_id!r} is not a GAM adapter (adapter_type={config.adapter_type!r})")
+        from src.adapters.gam import client_config_for_connection
 
-        from src.adapters.gam import build_gam_config_from_adapter
-
-        return build_gam_config_from_adapter(config)
+        return client_config_for_connection(config)
 
     @staticmethod
     def get_gam_targeting_config(config: AdapterConfig) -> dict[str, Any]:
@@ -212,7 +220,7 @@ def list_gam_connected_tenants(session: Session) -> list[tuple[Tenant, AdapterCo
     stmt = (
         select(Tenant, AdapterConfig)
         .join(AdapterConfig, Tenant.tenant_id == AdapterConfig.tenant_id)
-        .where(Tenant.is_active, AdapterConfig.adapter_type == "google_ad_manager")
+        .where(Tenant.is_active, AdapterConfig.gam_network_code.is_not(None))
     )
     return [
         (tenant, config)

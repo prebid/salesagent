@@ -83,6 +83,10 @@ def test_tenant(integration_db):
             ad_server="mock",
         )
         session.add(tenant)
+        session.flush()
+        from tests.utils.tenant_setup import seed_legacy_connection
+
+        seed_legacy_connection(session, tenant)
         session.commit()
 
     yield tenant_id

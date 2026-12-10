@@ -36,7 +36,7 @@ from pytest_bdd import given, parsers, then, when
 from tests.bdd.steps._outcome_helpers import sole_audit_row, wire_field, wire_product_ids
 from tests.bdd.steps.domain.uc_get_products_inventory import given_tenant
 from tests.bdd.steps.generic._brand_param import parse_brand_gherkin_param
-from tests.bdd.steps.generic._dispatch import dispatch_request
+from tests.bdd.steps.generic._dispatch import dispatch_request, dispatch_via_client
 from tests.bdd.steps.generic._table import rows as table_rows
 from tests.factories import AdvertisingPolicyFactory, PrincipalFactory
 from tests.factories.product import priced_product
@@ -691,3 +691,23 @@ def when_get_products_buying_mode(ctx: dict, row: str) -> None:
     if token == "refine_mode_without_search_criterion":
         assert not {"brief", "brand", "filters"} & request.keys(), request
     dispatch_request(ctx, **request)
+
+
+@when(
+    parsers.re(
+        r"the buyer discovers products for the selected account (?P<brief_input>with a brief|without the required brief)"
+    )
+)
+def when_discover_products_for_account(ctx: dict, brief_input: str) -> None:
+    payload = {"account": ctx["account_ref"].model_dump(mode="json", exclude_none=True), "buying_mode": "brief"}
+    if brief_input == "with a brief":
+        payload.update(brief="Display ads for tech audience Q4", brand={"domain": "acme.com"})
+    dispatch_via_client(ctx, "get_products", payload)
+
+
+@then("product discovery has booked no media buy on the selected account")
+def then_product_discovery_created_no_buy(ctx: dict) -> None:
+    from src.core.database.repositories.uow import MediaBuyUoW
+
+    with MediaBuyUoW(ctx["tenant"].tenant_id) as uow:
+        assert not uow.media_buys.get_by_principal(ctx["principal"].principal_id, account_id=ctx["selected_account_id"])

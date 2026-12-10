@@ -22,21 +22,31 @@ which this test cannot make, and the GAM SOAP client, which it cannot reach.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from src.adapters.base import AdapterCreateRequest
+from src.adapters.mock_ad_server import MockAdServer
 from src.core.helpers.adapter_helpers import get_adapter
 from src.core.schemas import FormatId, MediaPackage
 from src.core.schemas.account import Account
 from src.core.tenant_context import TenantContext
+from tests.e2e.scripted_llm_origin_service import (
+    ANTHROPIC_MESSAGES_PATH,
+    GENERATE_CONTENT_RE,
+    _anthropic_answer,
+    _gemini_answer,
+)
 from tests.factories import PrincipalFactory
-from tests.helpers.gam_client import stub_gam_client_manager
+from tests.factories.mint import mint_id
+from tests.helpers.account_seeding import seed_account_with_access
+from tests.helpers.gam_client import stub_gam_client
 from tests.helpers.settings_injection import PlatformAICredential
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -65,10 +75,6 @@ def _seller_tenant(session, ai_config, gemini_api_key, order_name_template="{aut
     tenant.gemini_api_key = gemini_api_key
     session.commit()
     return tenant
-
-
-#: The account a sandbox request names; ``get_adapter`` answers it with the simulating adapter.
-_SANDBOX_ACCOUNT = Account(account_id="acc_sandbox_naming", name="Sandbox Account", status="active", sandbox=True)
 
 
 def _adapter_for(tenant, principal, account: Account | None = None):
@@ -123,19 +129,40 @@ def _model_call(failure: BaseException | None = None, *, platform_key: str | Non
         yield model_call
 
 
-def _create_mock_buy(
-    tenant, failure: BaseException | None = None, *, account: Account | None = None, platform_key: str | None = None
-):
+def _recorded_order_name(adapter):
+    start = datetime.now(UTC)
+    result = adapter.create_media_buy(_request(), [_package()], start, start + timedelta(days=30))
+    return MockAdServer._media_buys.pop(result.media_buy_id)["name"]
+
+
+def _create_mock_buy(tenant, failure: BaseException | None = None):
+    adapter = _adapter_for(tenant, PrincipalFactory(tenant=tenant))
+    with _model_call(failure) as model_call:
+        return _recorded_order_name(adapter), model_call
+
+
+@pytest.fixture
+def naming_origin(local_origin_tls, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", local_origin_tls.base_url)
+    monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", local_origin_tls.base_url)
+    return local_origin_tls
+
+
+def _sandbox_adapter(tenant):
     principal = PrincipalFactory(tenant=tenant)
-    adapter = _adapter_for(tenant, principal, account)
-    with _model_call(failure, platform_key=platform_key) as model_call:
-        result = adapter._create_media_buy_immediate(_request(), [_package()], _START, _END)
-    return adapter._media_buys[result.media_buy_id]["name"], model_call
+    account = seed_account_with_access(tenant, principal, account_id=mint_id("naming"), sandbox=True)
+    return _adapter_for(tenant, principal, Account.model_validate(account, from_attributes=True))
+
+
+def _create_sandbox_order(tenant, *, platform_key=None):
+    adapter = _sandbox_adapter(tenant)
+    with PlatformAICredential(platform_key):
+        return _recorded_order_name(adapter)
 
 
 @_SELLER_AI
 def test_mock_adapter_names_the_order_with_the_sellers_own_ai(bound_factory_session, ai_config, gemini_api_key):
-    name, model_call = _create_mock_buy(_seller_tenant(bound_factory_session, ai_config, gemini_api_key))
+    name, model_call = _create_mock_buy(_mock_seller(bound_factory_session, ai_config, gemini_api_key))
 
     assert model_call.await_count == 1, "order naming never asked the seller's AI"
     assert name == _AI_NAME
@@ -148,7 +175,7 @@ def test_a_template_without_auto_name_never_asks_the_model(bound_factory_session
     Naming runs on the create_media_buy write path and the model call blocks it, so a name
     the template then discards cost the seller a model call and the buyer the wait.
     """
-    tenant = _seller_tenant(
+    tenant = _mock_seller(
         bound_factory_session,
         ai_config,
         gemini_api_key,
@@ -165,7 +192,7 @@ def test_a_provider_failure_falls_back_to_the_brand_name(bound_factory_session):
     """The seller's provider failing the call (``AIProviderError``) names the order after the brand."""
     from src.services.ai.factory import AIProviderError
 
-    tenant = _seller_tenant(bound_factory_session, {"provider": "gemini", "api_key": "seller-key"}, None)
+    tenant = _mock_seller(bound_factory_session, {"provider": "gemini", "api_key": "seller-key"}, None)
 
     name, model_call = _create_mock_buy(tenant, AIProviderError("ModelHTTPError: 503"))
 
@@ -175,14 +202,14 @@ def test_a_provider_failure_falls_back_to_the_brand_name(bound_factory_session):
 
 def test_a_defect_in_the_naming_path_fails_the_buy(bound_factory_session):
     """Anything but a provider failure is a defect: it propagates instead of becoming a fallback name."""
-    tenant = _seller_tenant(bound_factory_session, {"provider": "gemini", "api_key": "seller-key"}, None)
+    tenant = _mock_seller(bound_factory_session, {"provider": "gemini", "api_key": "seller-key"}, None)
 
     with pytest.raises(ValueError, match="naming defect"):
         _create_mock_buy(tenant, ValueError("naming defect"))
 
 
-def _sandbox_seller(session, ai_config, gemini_api_key, order_name_template="{auto_name}", *, manual_approval=False):
-    """A seller tenant whose ``AdapterConfig`` row the sandbox branch reads, which refuses a tenant without one."""
+def _mock_seller(session, ai_config, gemini_api_key, order_name_template="{auto_name}", *, manual_approval=False):
+    """A seller with a persisted Mock connection and its configured approval policy."""
     from tests.factories import AdapterConfigFactory
 
     tenant = _seller_tenant(session, ai_config, gemini_api_key, order_name_template)
@@ -192,37 +219,48 @@ def _sandbox_seller(session, ai_config, gemini_api_key, order_name_template="{au
 
 
 @_SELLER_AI
-def test_a_sandbox_account_names_the_order_with_the_sellers_own_ai(bound_factory_session, ai_config, gemini_api_key):
+def test_a_sandbox_account_names_the_order_with_the_sellers_own_ai(
+    bound_factory_session, naming_origin, ai_config, gemini_api_key
+):
     """A request naming a sandbox account is answered by the mock adapter with the seller's AI."""
-    tenant = _sandbox_seller(bound_factory_session, ai_config, gemini_api_key)
+    tenant = _mock_seller(bound_factory_session, ai_config, gemini_api_key)
 
-    name, model_call = _create_mock_buy(tenant, account=_SANDBOX_ACCOUNT)
+    answer = _anthropic_answer if ai_config else _gemini_answer
+    naming_origin.respond_with(body=json.dumps(answer({"name": _AI_NAME}, {})).encode())
 
-    assert model_call.await_count == 1, "order naming never asked the seller's AI"
-    assert name == _AI_NAME
+    assert _create_sandbox_order(tenant) == _AI_NAME
+    (request,) = naming_origin.requests
+    assert request.method == "POST"
+    headers = {key.lower(): value for key, value in request.headers.items()}
+    path = request.path.split("?", 1)[0]
+    if ai_config:
+        assert path == ANTHROPIC_MESSAGES_PATH
+        assert headers["authorization"] == f"Bearer {ai_config['api_key']}"
+    else:
+        assert GENERATE_CONTENT_RE.fullmatch(path)
+        assert headers["x-goog-api-key"] == gemini_api_key
 
 
-def test_a_sandbox_account_keeps_the_sellers_order_name_template(bound_factory_session):
+def test_a_sandbox_account_keeps_the_sellers_order_name_template(bound_factory_session, naming_origin):
     """The seller's own ``order_name_template`` names a sandbox order, as it did on ``main``."""
-    tenant = _sandbox_seller(bound_factory_session, None, None, order_name_template="Sandbox {brand_name}")
+    tenant = _mock_seller(bound_factory_session, None, None, order_name_template="Sandbox {brand_name}")
 
-    name, _model = _create_mock_buy(tenant, account=_SANDBOX_ACCOUNT)
+    assert _create_sandbox_order(tenant) == "Sandbox naming.example.com"
+    assert naming_origin.hits == 0
 
-    assert name == "Sandbox naming.example.com"
 
-
-def test_a_sandbox_account_never_takes_the_platform_key_for_unusable_seller_ai(bound_factory_session):
+def test_a_sandbox_account_never_takes_the_platform_key_for_unusable_seller_ai(bound_factory_session, naming_origin):
     """A seller whose AI configuration cannot run has AI off, and the platform key does not stand in.
 
     The row names a provider with no key, so ``TenantAIConfig.from_tenant`` answers
     ``UNUSABLE_AI_CONFIG``. The platform credential is present, so an adapter built without
     the seller's configuration would read "configured nothing" and ask the platform's model.
     """
-    tenant = _sandbox_seller(bound_factory_session, {"provider": "anthropic", "model": "claude-x"}, None)
+    tenant = _mock_seller(bound_factory_session, {"provider": "anthropic", "model": "claude-x"}, None)
 
-    name, model_call = _create_mock_buy(tenant, account=_SANDBOX_ACCOUNT, platform_key="platform-gemini-key")
+    name = _create_sandbox_order(tenant, platform_key="platform-gemini-key")
 
-    assert model_call.await_count == 0, "the platform's model was asked for a seller whose AI is off"
+    assert naming_origin.hits == 0, "the platform's model was asked for a seller whose AI is off"
     assert name == "naming.example.com"
 
 
@@ -232,9 +270,9 @@ def test_a_sandbox_account_keeps_the_tenants_approval_posture(bound_factory_sess
     Naming is not the only thing the sandbox branch hands the mock adapter: a seller that
     requires manual approval keeps requiring it for a sandbox request.
     """
-    tenant = _sandbox_seller(bound_factory_session, None, None, manual_approval=True)
+    tenant = _mock_seller(bound_factory_session, None, None, manual_approval=True)
 
-    adapter = _adapter_for(tenant, PrincipalFactory(tenant=tenant), _SANDBOX_ACCOUNT)
+    adapter = _sandbox_adapter(tenant)
 
     assert adapter.manual_approval_required is True
 
@@ -278,11 +316,13 @@ def _create_gam_buy(session, ai_config, gemini_api_key, *, manual_approval: bool
     session.commit()
     package = _package()
 
-    gam_client = stub_gam_client_manager()
-    with patch("src.adapters.google_ad_manager.GAMClientManager", return_value=gam_client):
+    gam_client = stub_gam_client()
+    with (
+        patch("googleads.ad_manager.AdManagerClient", return_value=gam_client),
+        patch("googleads.oauth2.GoogleRefreshTokenClient"),
+        _model_call() as model_call,
+    ):
         adapter = _adapter_for(tenant, principal)
-
-    with _model_call() as model_call:
         result = adapter.create_media_buy(
             _request(),
             [package],
@@ -295,7 +335,7 @@ def _create_gam_buy(session, ai_config, gemini_api_key, *, manual_approval: bool
 
 
 def _orders_sent_to_gam(gam_client: MagicMock) -> list[dict]:
-    order_service = gam_client.get_service("OrderService")
+    order_service = gam_client.GetService("OrderService")
     return [order for call in order_service.createOrders.call_args_list for order in call.args[0]]
 
 

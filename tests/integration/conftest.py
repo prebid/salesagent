@@ -27,7 +27,7 @@ from tests.integration.conftest_ci_seed import ci_test_principal  # noqa: F401
 admin_app = create_app()
 from src.core.database.database_session import get_db_session
 from src.core.database.models import MediaBuy, MediaPackage, ProductPublisherSelection, Tenant
-from tests.factories import AdvertisingPolicyFactory
+from tests.factories import AdapterConfigFactory, AdvertisingPolicyFactory
 from tests.fixtures import TenantFactory
 from tests.helpers.local_http_origin import run_local_origin
 from tests.helpers.local_mcp_origin import MCPOrigin, run_mcp_origin
@@ -179,6 +179,9 @@ def gam_oauth_configured(admin_client, monkeypatch, request):
     lists are emptied here, so a pass proves membership. The values are set on the
     live settings object the views read (the environment is loaded once).
     """
+    # Compose before patching settings: a later first import replaces the cached
+    # object and would discard the credentials and membership-only posture below.
+    import src.app  # noqa: F401
     from src.core.config import get_settings
     from tests.helpers.admin_session import no_configured_super_admins
 
@@ -338,6 +341,11 @@ def test_tenant_with_data(integration_db):
 
         db_session.commit()
 
+        from tests.utils.database_helpers import bind_factories_to_session
+
+        with bind_factories_to_session(db_session):
+            AdapterConfigFactory(tenant=tenant, adapter_type="mock")
+
     return tenant_data
 
 
@@ -386,6 +394,10 @@ def sample_tenant(integration_db):
             updated_at=now,
         )
         session.add(tenant)
+        session.flush()
+        from tests.utils.tenant_setup import seed_legacy_connection
+
+        seed_legacy_connection(session, tenant)
         session.commit()
 
         # Add required CurrencyLimit (required for media buys)
@@ -974,6 +986,10 @@ def add_required_setup_data(session, tenant_id: str):
             tenant.advertising_policy = AdvertisingPolicyFactory(enabled=False)
         session.flush()
 
+    from tests.utils.tenant_setup import seed_legacy_connection
+
+    seed_legacy_connection(session, tenant)
+
     # TenantAuthConfig
     stmt_auth_config = select(TenantAuthConfig).filter_by(tenant_id=tenant_id)
     if not session.scalars(stmt_auth_config).first():
@@ -1086,13 +1102,14 @@ def seed_error_test_tenant(
     (``ResolvedIdentity`` bound to the principal, carrying the tenant derived from its own
     row), and ``principal_id`` / ``access_token`` for callers that need them separately.
     """
-    from src.core.tenant_context import TenantContext
+    from src.core.resolved_identity import identity_of
     from tests.factories import (
         PricingOptionFactory,
         PrincipalFactory,
         ProductFactory,
         TenantFactory,
     )
+    from tests.factories.account import seed_default_account
     from tests.factories.principal import plaintext_token_for
 
     # Keyword arguments on the factory, not a dict. There was a ``tenant_dict`` here that got
@@ -1125,25 +1142,11 @@ def seed_error_test_tenant(
     add_required_setup_data(session, tenant_id)
     session.commit()
 
-    # No set_current_tenant. The ambient-tenant ContextVar and its setter were deleted with
-    # the file-based config loader (76c2a96fb) -- tests/smoke/test_smoke_basic.py records it --
-    # so this import raised at collection and took every test in this helper's one consumer
-    # with it. The identity built below CARRIES the tenant, which is what production reads.
+    # Resolve the fixture's real canonical account and grant, like the stored-row
+    # server-initiated callers. No fabricated identity can disagree with these rows.
+    account_id = seed_default_account(tenant_id, principal_id)
+    identity = identity_of(tenant_id, principal_id, account_id)
 
-    # make_identity takes the principal and the tenant and nothing else. It refuses
-    # unknown keywords by design rather than dropping them, so auth_token= and
-    # protocol= are removed here instead of being silently ignored: the credential is
-    # presented in a header the harness builds, and the transport is the harness's
-    # choice, so neither is a property of the resolved identity.
-    # The tenant context DERIVED from the row, through production's own constructor, so the
-    # identity cannot describe a tenant the database disagrees with. It used to be built by
-    # ``make_tenant(**tenant_dict)`` from the same dict that made the row -- a second
-    # construction with its own defaults for every field the dict omitted.
-    identity = PrincipalFactory.make_identity(
-        principal_id=principal_id,
-        tenant_id=tenant_id,
-        tenant=TenantContext.from_orm_model(tenant),
-    )
     return {
         "tenant": tenant,
         "principal": principal,

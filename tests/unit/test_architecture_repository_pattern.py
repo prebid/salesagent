@@ -175,7 +175,6 @@ INTEGRATION_SESSION_ADD_ALLOWLIST = {
     ),
     ("tests/integration/test_delivery_webhooks_force.py", "test_trigger_report_fails_gracefully_no_webhook"),
     # tests/integration/test_delivery_webhooks_integration.py
-    ("tests/integration/test_delivery_webhooks_integration.py", "_create_test_tenant_and_principal"),
     ("tests/integration/test_delivery_webhooks_integration.py", "_create_basic_media_buy_with_webhook"),
     # tests/integration/test_format_conversion_approval.py
     ("tests/integration/test_format_conversion_approval.py", "test_tenant"),
@@ -339,9 +338,6 @@ INTEGRATION_SESSION_ADD_ALLOWLIST = {
     # tests/integration/test_tenant_utils.py
     ("tests/integration/test_tenant_utils.py", "test_serialize_tenant_json_fields_are_deserialized"),
     ("tests/integration/test_tenant_utils.py", "test_serialize_tenant_nullable_fields_have_defaults"),
-    # tests/integration/test_update_media_buy_persistence.py
-    ("tests/integration/test_update_media_buy_persistence.py", "test_tenant_setup"),
-    ("tests/integration/test_update_media_buy_persistence.py", "test_update_media_buy_with_database_persisted_buy"),
     # tests/integration/test_workflow_lifecycle.py
     ("tests/integration/test_workflow_lifecycle.py", "setup"),
     # tests/integration/conftest.py
@@ -400,12 +396,7 @@ INTEGRATION_SESSION_ADD_ALLOWLIST = {
     ("tests/integration/test_session_json_validation.py", "test_workflow_step_comments"),
     # tests/integration/test_tool_result_format.py — deleted (#1233 D11)
     # tests/integration/test_creative_formats_aggregation.py
-    ("tests/integration/test_creative_formats_aggregation.py", "test_broadstreet_formats_merged_with_agent_formats"),
-    ("tests/integration/test_creative_formats_aggregation.py", "test_broadstreet_formats_are_non_standard"),
     # tests/integration/test_creative_formats_validation_a.py
-    ("tests/integration/test_creative_formats_validation_a.py", "test_broadstreet_formats_merged_into_response"),
-    ("tests/integration/test_creative_formats_validation_a.py", "test_broadstreet_formats_have_correct_structure"),
-    ("tests/integration/test_creative_formats_validation_a.py", "test_non_broadstreet_adapter_no_extra_formats"),
     # tests/integration/test_dynamic_products.py
     ("tests/integration/test_dynamic_products.py", "_ensure_tenant"),
     ("tests/integration/test_dynamic_products.py", "_create_dynamic_template"),
@@ -689,11 +680,6 @@ GET_DB_SESSION_IN_TESTS_ALLOWLIST: set[tuple[str, str]] = {
     ("tests/integration/test_creative_async_lifecycle_obligations.py", "test_async_input_required_response"),
     ("tests/integration/test_creative_async_lifecycle_obligations.py", "test_async_submitted_response"),
     ("tests/integration/test_creative_async_lifecycle_obligations.py", "test_async_working_response"),
-    ("tests/integration/test_creative_formats_aggregation.py", "test_broadstreet_formats_are_non_standard"),
-    ("tests/integration/test_creative_formats_aggregation.py", "test_broadstreet_formats_merged_with_agent_formats"),
-    ("tests/integration/test_creative_formats_validation_a.py", "test_broadstreet_formats_have_correct_structure"),
-    ("tests/integration/test_creative_formats_validation_a.py", "test_broadstreet_formats_merged_into_response"),
-    ("tests/integration/test_creative_formats_validation_a.py", "test_non_broadstreet_adapter_no_extra_formats"),
     ("tests/integration/test_creative_lifecycle_mcp.py", "setup_test_data"),
     ("tests/integration/test_creative_lifecycle_mcp.py", "test_create_media_buy_with_creative_ids"),
     ("tests/integration/test_creative_lifecycle_mcp.py", "test_list_creatives_no_filters"),
@@ -804,7 +790,6 @@ GET_DB_SESSION_IN_TESTS_ALLOWLIST: set[tuple[str, str]] = {
     ("tests/integration/test_delivery_webhooks_force.py", "test_trigger_report_fails_gracefully_no_webhook"),
     ("tests/integration/test_delivery_webhooks_force.py", "test_trigger_report_for_media_buy_public_method"),
     ("tests/integration/test_delivery_webhooks_integration.py", "_create_basic_media_buy_with_webhook"),
-    ("tests/integration/test_delivery_webhooks_integration.py", "_create_test_tenant_and_principal"),
     ("tests/integration/test_dynamic_products.py", "_create_dynamic_template"),
     ("tests/integration/test_dynamic_products.py", "_ensure_tenant"),
     ("tests/integration/test_dynamic_products.py", "_get_variants"),
@@ -1106,8 +1091,6 @@ GET_DB_SESSION_IN_TESTS_ALLOWLIST: set[tuple[str, str]] = {
     ("tests/integration/test_tenant_settings_comprehensive.py", "test_database_queries"),
     ("tests/integration/test_tenant_utils.py", "test_serialize_tenant_json_fields_are_deserialized"),
     ("tests/integration/test_tenant_utils.py", "test_serialize_tenant_nullable_fields_have_defaults"),
-    ("tests/integration/test_update_media_buy_persistence.py", "test_tenant_setup"),
-    ("tests/integration/test_update_media_buy_persistence.py", "test_update_media_buy_with_database_persisted_buy"),
     ("tests/integration/test_workflow_approval.py", "test_approve_workflow_step"),
     ("tests/integration/test_workflow_approval.py", "test_create_approval_workflow"),
     ("tests/integration/test_workflow_approval.py", "test_get_pending_approvals"),

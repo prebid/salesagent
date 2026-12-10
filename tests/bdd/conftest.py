@@ -79,8 +79,10 @@ pytest_plugins = [
     "tests.bdd.steps.domain.uc002_nfr",
     "tests.bdd.steps.domain.uc002_task_query",
     "tests.bdd.steps.domain.uc002_v31_request",
+    "tests.bdd.steps.domain.uc002_registered_connection",
     "tests.bdd.steps.domain.uc002_v31_proposal_targeting",
     "tests.bdd.steps.domain.uc002_invariants",
+    "tests.bdd.steps.domain.uc002_product_review",
     "tests.bdd.steps.domain.uc002_creative_kind",
     "tests.bdd.steps.domain.gam_seller",
     "tests.bdd.steps.domain.uc003_update_media_buy",
@@ -111,6 +113,7 @@ pytest_plugins = [
     "tests.bdd.steps.domain.admin_inventory_profiles",
     "tests.bdd.steps.domain.admin_media_buy_page",
     "tests.bdd.steps.domain.admin_signing_keys",
+    "tests.bdd.steps.domain.admin_connection_readiness",
     "tests.bdd.steps.domain.uc_get_products_inventory",
     "tests.bdd.steps.domain.uc_get_products_pricing",
     "tests.bdd.steps.domain.uc_get_products_publisher_domain",
@@ -493,9 +496,6 @@ _XFAIL_TAGS: dict[str, str] = {
     # plumbing, and MCP was the transport that stopped threading the hash -- so replay was
     # dead there alone.
     # No sibling entry in e2e_rest_known_failures.txt.
-    # FIXME: UC-003 main/alt-timing — production doesn't populate these fields
-    # Steps have hard assertions now; xfail at scenario level until production catches up.
-    "T-UC-003-main": "implementation_date, budget, sandbox not populated in update response — spec-production gap",
     # FIXME: UC-003 pause — sandbox flag not populated in update response
     "T-UC-003-alt-pause": "sandbox not populated in pause response — spec-production gap",
     # FIXME: UC-003 optimization_goals — affected_packages empty in response
@@ -820,16 +820,6 @@ _XFAIL_TAGS: dict[str, str] = {
     # Graduated: T-UC-002-sandbox-happy. XPASS(strict) on a2a, mcp, rest and e2e_rest in
     # measure_innet_291026_1202, the first run that dispatched it: the Thens grade the success
     # branch, status "completed", sandbox true on the wire, and no billing records.
-    "T-UC-002-sandbox-validation": "sandbox mode not implemented in create_media_buy — spec-production gap",
-    # FIXME(production-gap bead): natural-key sandbox resolution
-    # without prior provisioning is unimplemented. _resolve_by_natural_key
-    # (account_helpers.py:110) requires the sandbox account to already exist —
-    # raises ACCOUNT_NOT_FOUND rather than auto-provisioning — and
-    # CreateMediaBuyResult exposes no sandbox field to echo. Step dispatches the
-    # real natural-key create on the wire; flips to a pass when sandbox
-    # auto-provisioning + the sandbox echo land. BR-RULE-209 INV-8.
-    "T-UC-002-sandbox-natural-key": "natural-key sandbox auto-provisioning + sandbox echo not implemented "
-    "in create_media_buy (ACCOUNT_NOT_FOUND without prior provisioning) — spec-production gap",
     # Graduated: T-UC-002-alt-creatives. The inline creatives and their assignment rows were
     # persisted all along; the failing Then was packages[0].creative_assignments on the
     # create response. c0085b9df reports each created package's assignments from the rows
@@ -942,10 +932,8 @@ _XFAIL_TAGS: dict[str, str] = {
     # creative section absent from the wire, which is the pin's answer for this seller.
     # Graduated (a recorded gap R2): CHANNEL_MAPPING now includes sponsored_intelligence,
     # the 20th canonical channel. T-UC-010-channel-all-canonical removed.
-    # Wired non-dormant + strengthened: each scenario executes and grades the
-    # spec-pinned shapes, then fails on a block the capabilities builder never emits (strict
-    # xfail on all transports).
-    "T-UC-010-features": "media_buy.content_standards / conversion_tracking / audience_targeting presence-objects not emitted (#1855) and the account block (account.sandbox) not emitted (#1856) by the capabilities builder",
+    # T-UC-010-features grades the real configured Mock seller: supported flags/pricing,
+    # persisted billing/sandbox settings, and absence of unsupported presence commitments.
     # _build_geo_postal_areas builds the native country-keyed map correctly --
     # geo_postal_areas is not part of the gap. The remaining gap is the non-geo
     # targeting dimensions never being built.
@@ -1186,19 +1174,8 @@ _SELECTIVE_XFAIL: list[tuple[str, set[str], str]] = [
     # it and none was run here -- graduating it on an in-process measurement would be citing
     # the wrong run, which is what the UC-005 baseline-format-id row in that file refuses on
     # the same grounds.
-    # #1721 M4: @T-UC-010-v31-account-sandbox newly wired. The true/false rows
-    # pass for real; the "absent" row expects the wire to OMIT account.sandbox
-    # (buyer applies the schema default) but _build_account_block
-    # (capabilities.py) always assigns an explicit tenant.get("account_sandbox",
-    # True) value and never conditionally omits it — same root as the other
-    # #1856 account-config-surface entries (require_operator_auth,
-    # required_for_products, authorization_endpoint).
-    (
-        "T-UC-010-v31-account-sandbox",
-        {"sandbox absent in response"},
-        "account.sandbox is always assigned an explicit boolean by _build_account_block, "
-        "never conditionally omitted — #1856 account-config surface",
-    ),
+    # T-UC-010-v31-account-sandbox grades the optional default as absent-or-false,
+    # retaining exact wire-value controls for explicit true and false configuration.
     # #1417 wiring surfaced pre-existing UC-003 targeting-overlay gaps
     # (tracked separately). The geo include/exclude overlap partitions DO reach the
     # converged update.py:444 raise and PASS (proving da07); these other partitions
@@ -2066,12 +2043,6 @@ _UC002_UC003_LEDGER: tuple[_CatchallXfail, ...] = (
         _LEDGER_DEVICE_OVERLAP_E2E,
         rows=("device_type_overlap",),
         transports=("e2e_rest",),
-    ),
-    _X(
-        "T-UC-002-storyboard-async-submitted-envelope-task-id-roundtrip",
-        _dormant(
-            'given a comply_test_controller directive registered force_create_media_buy_arm with branch "<>" and task_id "<>"'
-        ),
     ),
     _X(
         "T-UC-002-storyboard-governance-approved",
@@ -3326,9 +3297,6 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             # Graduated: T-UC-004-webhook-circuit-halfopen (merge from main fixed circuit breaker probe timing)
             # Graduated: T-UC-004-webhook-retry-5xx (production fixed: retry count now correct)
             # Graduated: T-UC-004-webhook-retry-network (ebb527c6 fixed the off-by-one)
-            # Sandbox: not yet in delivery _impl
-            "T-UC-004-sandbox-happy": ("sandbox mode not implemented in delivery", True),
-            "T-UC-004-sandbox-validation": ("sandbox mode not implemented in delivery", True),
         }
         for tag, (reason, strict) in _UC004_XFAIL_TAGS.items():
             if tag in marker_names:
@@ -4300,8 +4268,6 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             # inv-153-3/4/5 moved to _UC019_SNAPSHOT_HARNESS_GAP_TAGS (#1721 M4):
             # they were mislabeled here as production gaps but actually fail on the
             # Given (no adapter mock in this harness), never reaching graded behavior.
-            # Sandbox mode (response echo) — not implemented
-            "T-UC-019-sandbox-happy",
             # Graduated (6szx): T-UC-019-sandbox-validation — BR-RULE-209 INV-7:
             # invalid status_filter on a sandbox account yields a REAL rejection
             # (_resolve_status_filter → AdCPValidationError → VALIDATION_ERROR wire
@@ -4378,31 +4344,6 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
                     strict=False,
                 )
             )
-
-        # --- UC-019: selective boundary xfails for un-implemented sub-features ---
-        # These scenario outlines are mostly graduated; only the rows exercising a
-        # not-yet-implemented sub-feature are xfailed. All are pre-existing gaps
-        # unrelated to this PR's status-taxonomy work.
-        _UC019_BOUNDARY_SELECTIVE: list[tuple[str, set[str], str]] = [
-            # Graduated: T-UC-019-boundary-status-filter rows pending_activation and
-            # expired. The reason demanded a dedicated STATUS_FILTER_INVALID_VALUE code,
-            # which is not among the pin's 92; both rows now assert INVALID_REQUEST,
-            # the code 3.1.1 gives for a schema-constraint violation, and both xpass on
-            # a2a, mcp and rest. Graded by then_error_code_with_suggestion, which asserts
-            # through assert_wire_error with require_suggestion, so the suggestion must
-            # sit in error.json's own position rather than inside details.
-            # Sandbox echo (sandbox=true/false in the response) is not implemented;
-            # only the production-absent row is graded.
-            (
-                "T-UC-019-boundary-sandbox",
-                {"sandbox account", "explicit production"},
-                "sandbox response echo not implemented (BR-RULE-209)",
-            ),
-        ]
-        for tag, substrings, reason in _UC019_BOUNDARY_SELECTIVE:
-            if tag in marker_names and any(s in nodeid for s in substrings):
-                item.add_marker(pytest.mark.xfail(reason=reason, strict=False))
-                break
 
         # --- UC-019: the principal boundary rows this parked are gone ---
         # It matched three example names — "principal_id is null", "principal_id is empty
@@ -6100,6 +6041,12 @@ def _build_admin_signing_keys_env(e2e_config: object | None) -> AbstractContextM
     return AdminSigningKeysEnv(e2e_config=e2e_config)
 
 
+def _build_admin_connection_readiness_env(e2e_config: object | None) -> AbstractContextManager:
+    from tests.harness.admin_connection_readiness import AdminConnectionReadinessEnv
+
+    return AdminConnectionReadinessEnv(e2e_config=e2e_config)
+
+
 def _build_capabilities_env(e2e_config: object | None) -> AbstractContextManager:
     """UC-010 get_adcp_capabilities. Named rather than ``_env(...)``-generated so
     the parked/wired/not-wired rows below — and ``_uc010_dormancy_rows()`` above —
@@ -6937,6 +6884,12 @@ ENV_ROUTES: list[EnvRoute] = [
     # Every routable document addresses get_products, and a tenant plus its
     # principal is all a refusal made before any tool runs can need.
     EnvRoute(
+        tag="production-controller-surface",
+        when=lambda m: "T-UC-010-controller-absent-production" in m,
+        env_builder=_env("tests.harness._base.BareIntegrationEnv"),
+        seed=_seed_tenant_and_principal,
+    ),
+    EnvRoute(
         tag="predispatch",
         when=lambda m: "predispatch" in m,
         env_builder=_build_product_env,
@@ -7069,6 +7022,11 @@ ENV_ROUTES: list[EnvRoute] = [
         # has no factories.
         when=lambda m: "admin_signing_keys" in m,
         env_builder=_build_admin_signing_keys_env,
+    ),
+    EnvRoute(
+        tag="admin-connection-readiness",
+        when=lambda m: "admin_connection_readiness" in m,
+        env_builder=_build_admin_connection_readiness_env,
     ),
     EnvRoute(
         tag="get-products-format-options",
@@ -7241,6 +7199,40 @@ ENV_ROUTES: list[EnvRoute] = [
     ),
     # ── UC-002 ──────────────────────────────────────────────────────────────
     EnvRoute(
+        tag="uc001-sandbox-discovery",
+        when=_uc("UC-001", lambda markers: "sandbox" in markers),
+        env_builder=_env("tests.harness._base.BareIntegrationEnv"),
+    ),
+    EnvRoute(
+        tag="uc002-broadstreet-booking",
+        when=_uc("UC-002", lambda m: any(t.startswith("T-UC-002-local-creative-kind-broadstreet-") for t in m)),
+        env_builder=_env("tests.harness.task_review.TaskReviewEnv"),
+        seed=_seed_media_buy_chain_create_dispatch,
+    ),
+    EnvRoute(
+        tag="uc002-registered-connection",
+        when=_uc("UC-002", lambda markers: "registered-connection" in markers),
+        env_builder=_env("tests.harness.media_buy_create.ObservedCampaignCreateEnv"),
+        seed=_seed_media_buy_chain,
+    ),
+    EnvRoute(
+        tag="uc002-sandbox-account",
+        when=_uc(
+            "UC-002",
+            lambda m: bool(
+                {
+                    "T-UC-002-sandbox-key-absent",
+                    "T-UC-002-sandbox-natural-key",
+                    "T-UC-002-sandbox-task-reconciliation",
+                    "T-UC-002-sandbox-validation",
+                }
+                & m
+            ),
+        ),
+        env_builder=_env("tests.harness.media_buy_create.AccountCreateEnv"),
+        seed=_seed_media_buy_chain,
+    ),
+    EnvRoute(
         tag="uc002-account",
         when=_uc("UC-002", lambda m: "account" in m),
         env_builder=_env("tests.harness.media_buy_create.MediaBuyCreateEnv"),
@@ -7384,6 +7376,24 @@ ENV_ROUTES: list[EnvRoute] = [
     # passes without grading anything is parked in _UC002_UC003_VACUOUS_PARKS. The tag keeps
     # its old name because the census and the docs know the row by it.
     EnvRoute(
+        tag="uc002-product-review",
+        when=_uc("UC-002", lambda m: "T-UC-002-local-product-review" in m),
+        env_builder=_env("tests.harness.product_review.ProductReviewEnv"),
+        seed=_seed_media_buy_chain_create_dispatch,
+    ),
+    EnvRoute(
+        tag="uc002-task-webhook",
+        when=_uc("UC-002", lambda m: any(t.startswith("T-UC-002-local-task-webhook") for t in m)),
+        env_builder=_env("tests.harness.task_review.TaskReviewWebhookEnv"),
+        seed=_seed_media_buy_chain_create_dispatch,
+    ),
+    EnvRoute(
+        tag="uc002-task-review",
+        when=_uc("UC-002", lambda m: any(t.startswith("T-UC-002-local-task-") for t in m)),
+        env_builder=_env("tests.harness.task_review.TaskReviewEnv"),
+        seed=_seed_media_buy_chain_create_dispatch,
+    ),
+    EnvRoute(
         tag="uc002-not-wired",
         when=_uc("UC-002", lambda m: True),
         env_builder=_env("tests.harness.media_buy_create.MediaBuyCreateEnv"),
@@ -7450,7 +7460,34 @@ ENV_ROUTES: list[EnvRoute] = [
         env_builder=_env("tests.harness.media_buy_dual.MediaBuyDualEnv"),
         seed=_seed_update_with_existing_buy,
     ),
+    EnvRoute(
+        tag="uc005-broadstreet-declarations",
+        when=_uc("UC-005", lambda m: "T-UC-005-local-broadstreet-declarations" in m),
+        env_builder=_env("tests.harness.catalog_creative_sync.CatalogCreativeFormatsEnv"),
+        seed=_seed_default_data,
+    ),
     # ── UC-006 ──────────────────────────────────────────────────────────────
+    EnvRoute(
+        tag="uc006-catalog-no-upload",
+        when=_uc("UC-006", lambda m: "T-UC-006-local-gam-other-ad-server-takes-no-creatives" in m),
+        env_builder=_env("tests.harness.catalog_creative_sync.CatalogNoUploadCreativeSyncEnv"),
+    ),
+    EnvRoute(
+        tag="uc006-catalog-receiving",
+        when=_uc(
+            "UC-006",
+            lambda m: bool(
+                m
+                & {
+                    "T-UC-006-rule-035-static",
+                    "T-UC-006-rule-035-inv2",
+                    "T-UC-006-partition-format-id",
+                    "T-UC-006-boundary-format-id",
+                }
+            ),
+        ),
+        env_builder=_env("tests.harness.catalog_creative_sync.CatalogCreativeSyncEnv"),
+    ),
     # @request-signing scenarios (salesagent-n78j0.1.3) grade the INBOUND RFC 9421
     # enforcement ladder — the composition rule and the webhook-credential
     # escalation — on the same sync_creatives dispatch. They need nothing from this
@@ -7619,6 +7656,28 @@ ENV_ROUTES: list[EnvRoute] = [
     ),
     # ── UC-004 ──────────────────────────────────────────────────────────────
     EnvRoute(
+        tag="uc004-account-delivery",
+        when=_uc(
+            "UC-004",
+            lambda m: bool(
+                {
+                    "T-UC-004-sandbox-happy",
+                    "T-UC-004-sandbox-production",
+                    "T-UC-004-partition-account",
+                    "T-UC-004-boundary-account",
+                    "T-UC-004-sandbox-natural-key",
+                    "T-UC-004-sandbox-key-absent",
+                    "T-UC-004-boundary-sandbox",
+                    "T-UC-004-sandbox-validation",
+                    "T-UC-004-sandbox-date-order",
+                }
+                & m
+            ),
+        ),
+        env_builder=_env("tests.harness.delivery_poll.AccountDeliveryEnv", principal_id="buyer-001"),
+        seed=_seed_delivery_poll,
+    ),
+    EnvRoute(
         tag="uc004-create",
         when=_uc("UC-004", lambda m: storyboard_spec.uc004_harness(m) == "create"),
         env_builder=_env("tests.harness.media_buy_create.MediaBuyCreateEnv"),
@@ -7637,6 +7696,12 @@ ENV_ROUTES: list[EnvRoute] = [
         seed=_seed_delivery_poll,
     ),
     # ── UC-010 ──────────────────────────────────────────────────────────────
+    EnvRoute(
+        tag="uc010-configured-capabilities",
+        when=_uc("UC-010", lambda m: bool({"T-UC-010-features", "T-UC-010-v31-account-sandbox"} & m)),
+        env_builder=_env("tests.harness.capabilities.ConfiguredCapabilitiesEnv", principal_id="buyer-001"),
+        seed=_seed_tenant_and_principal,
+    ),
     EnvRoute(
         tag="uc010-capabilities",
         when=_uc("UC-010", lambda m: bool(m & _uc010_wired_tags())),

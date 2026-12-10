@@ -9,15 +9,17 @@ from flask import Blueprint, request
 from sqlalchemy import select
 
 from src.admin.utils import approve_media_buy_through_writer, require_tenant_access
-from src.core.database.models import PersistedMediaBuyStatus, PushNotificationConfig
+from src.core.database.models import PersistedMediaBuyStatus
 from src.core.database.repositories.media_buy import MediaBuyRepository
 from src.core.database.repositories.principal import PrincipalRepository
+from src.core.database.repositories.workflow import has_pending_initial_response, restore_initial_response_status
 from src.core.errors.details import RejectionReasonDetails
 from src.core.exceptions import AdCPMediaBuyRejectedError
 from src.core.operator_errors import best_effort
-from src.core.schemas import CreateMediaBuyError, CreateMediaBuySuccess, Error, Package
+from src.core.schemas import CreateMediaBuyError, Error
 from src.core.tools.media_buy_create import ApprovalOutcome
 from src.core.webhooks.delivery import WebhookTaskContext
+from src.core.webhooks.registration import ValidatedWebhookRegistration
 from src.services.protocol_webhook_service import get_protocol_webhook_service
 
 logger = logging.getLogger(__name__)
@@ -72,18 +74,18 @@ def reporting(tenant_id):
         tenant = {
             "tenant_id": tenant_obj.tenant_id,
             "name": tenant_obj.name,
-            "ad_server": tenant_obj.ad_server,
+            "ad_server": tenant_obj.selected_adapter_key,
             "subdomain": tenant_obj.subdomain,
             "is_active": tenant_obj.is_active,
         }
 
-        # Check if tenant is using Google Ad Manager
-        if tenant_obj.ad_server != "google_ad_manager":
+        capabilities = tenant_obj.adapter_capabilities
+        if not (capabilities and capabilities.supports_gam_reporting):
             return (
                 render_template(
                     "error.html",
                     error_title="GAM Reporting Not Available",
-                    error_message=f"This tenant is currently using {tenant_obj.ad_server or 'no ad server'}. GAM Reporting is only available for tenants using Google Ad Manager.",
+                    error_message=f"This tenant is currently using {tenant['ad_server'] or 'no ad server'}. GAM Reporting is only available for tenants using Google Ad Manager.",
                     back_url=f"{request.script_root}/tenant/{tenant_id}",
                 ),
                 400,
@@ -106,27 +108,32 @@ def media_buy_detail(tenant_id, media_buy_id):
         Product,
         WorkflowStep,
     )
+    from src.core.database.repositories.uow import MediaBuyUoW
+    from src.core.exceptions import AdCPConfigurationError
+    from src.core.resolved_identity import identity_of
+
+    # Resolve the owner before opening the transaction used to render the page.
+    with MediaBuyUoW(tenant_id) as uow:
+        assert uow.media_buys is not None
+        buy = uow.media_buys.get_by_id(media_buy_id)
+        if buy is None:
+            return "Media buy not found", 404
+        principal_id = buy.principal_id
+
+    owner = None
+    if principal_id:
+        try:
+            owner = identity_of(tenant_id, principal_id)
+        except AdCPConfigurationError:
+            pass
+    principal = owner.principal if owner else None
+    workflow_steps = ContextManager().get_object_lifecycle("media_buy", media_buy_id, tenant_id=tenant_id)
 
     with get_db_session() as db_session:
         repo = MediaBuyRepository(db_session, tenant_id)
         media_buy = repo.get_by_id(media_buy_id)
-
-        if not media_buy:
+        if media_buy is None:
             return "Media buy not found", 404
-
-        # The buy's owner, loaded ONCE: the same stored-ids resolution the approval
-        # path uses, so the template's principal and the adapter's identity are one
-        # load. A buy whose owner row is gone renders without one.
-        from src.core.exceptions import AdCPConfigurationError
-        from src.core.resolved_identity import identity_of
-
-        owner = None
-        if media_buy.principal_id:
-            try:
-                owner = identity_of(tenant_id, media_buy.principal_id)
-            except AdCPConfigurationError:
-                owner = None
-        principal = owner.principal if owner else None
 
         # Get packages for this media buy from MediaPackage table
         media_packages = repo.get_packages(media_buy_id)
@@ -177,10 +184,6 @@ def media_buy_detail(tenant_id, media_buy_id):
                 }
             )
 
-        # Get workflow steps associated with this media buy (tenant-scoped)
-        ctx_manager = ContextManager()
-        workflow_steps = ctx_manager.get_object_lifecycle("media_buy", media_buy_id, tenant_id=tenant_id)
-
         # Find if there's a pending approval step
         pending_approval_step = None
         for step in workflow_steps:
@@ -223,12 +226,13 @@ def media_buy_detail(tenant_id, media_buy_id):
             with best_effort(f"Could not fetch delivery metrics for media buy {media_buy_id}"):
                 from datetime import UTC, datetime, timedelta
 
-                from src.core.helpers.adapter_helpers import get_adapter
+                from src.core.config import get_settings
+                from src.core.helpers.adapter_helpers import build_adapter
                 from src.core.schemas import ReportingPeriod
 
                 if owner:
                     # The operator view acts as the buy's owner, resolved above.
-                    adapter = get_adapter(owner)
+                    adapter = build_adapter(owner, media_buy.tenant.adapter_config)
 
                     # Calculate date range (last 7 days or campaign duration) - always use UTC
                     end_date = datetime.now(UTC)
@@ -246,7 +250,14 @@ def media_buy_detail(tenant_id, media_buy_id):
 
                     # Fetch delivery metrics from adapter
                     delivery_response = adapter.get_media_buy_delivery(
-                        media_buy_id=media_buy_id, date_range=reporting_period, today=datetime.now(UTC)
+                        media_buy_id=media_buy_id,
+                        date_range=reporting_period,
+                        today=datetime.now(UTC),
+                        delivery_inputs=repo.delivery_inputs(
+                            media_buy,
+                            media_packages,
+                            include_simulation=get_settings().mock_delivery_seed_enabled,
+                        ),
                     )
 
                     delivery_metrics = {
@@ -298,18 +309,23 @@ def _media_buy_webhook_task(
         media_buy_id=media_buy_id,
         sequence_number=1,
         notification_type=None,
+        buyer_context=step_data["request_data"].get("context"),
     )
 
 
 def _notify_buyer(
-    webhook_config: PushNotificationConfig,
+    registration: dict[str, Any],
     task: WebhookTaskContext,
     status: AdcpTaskStatus,
-    result: CreateMediaBuySuccess | CreateMediaBuyError,
+    result: CreateMediaBuyError,
 ) -> None:
-    """Tell the buyer about the operator's decision. A failed send does not undo the decision."""
+    """Tell the buyer about rejection. A failed send does not undo the decision."""
     with best_effort(f"Failed to send webhook notification for media buy {task.media_buy_id}"):
-        asyncio.run(get_protocol_webhook_service().notify(webhook_config, task=task, status=status, result=result))
+        asyncio.run(
+            get_protocol_webhook_service().notify(
+                ValidatedWebhookRegistration.from_stash(registration), task=task, status=status, result=result
+            )
+        )
         logger.info(f"Sent webhook notification ({status.value}) for media buy {task.media_buy_id}")
 
 
@@ -348,6 +364,8 @@ def approve_media_buy(tenant_id, media_buy_id, **kwargs):
             flash("No pending approval found for this media buy", "warning")
             return redirect(url_for("operations.media_buy_detail", tenant_id=tenant_id, media_buy_id=media_buy_id))
 
+        restore_initial_response_status(db_session, step)
+
         # Extract step data to dict to avoid detached instance errors after commit/nested sessions.
         # JSONType columns are typed as dict|str|None; narrow before .get().
         request_data = _as_request_dict(step.request_data)
@@ -356,6 +374,7 @@ def approve_media_buy(tenant_id, media_buy_id, **kwargs):
             "context_id": step.context_id,
             "tool_name": step.tool_name,
             "request_data": request_data,
+            "can_notify": has_pending_initial_response(step),
         }
 
         # Get user info for audit
@@ -405,42 +424,8 @@ def approve_media_buy(tenant_id, media_buy_id, **kwargs):
 
                 logger.info(f"[APPROVAL] Adapter creation succeeded for {media_buy_id}")
 
-                # Send webhook notification to buyer
-                webhook_config = None
-                if media_buy_data and media_buy_data["push_notification_url"]:
-                    stmt_webhook = (
-                        select(PushNotificationConfig)
-                        .filter_by(
-                            tenant_id=tenant_id,
-                            principal_id=media_buy_data["principal_id"],
-                            url=media_buy_data["push_notification_url"],
-                            is_active=True,
-                        )
-                        .order_by(PushNotificationConfig.created_at.desc())
-                    )
-                    webhook_config = db_session.scalars(stmt_webhook).first()
-
-                if webhook_config and media_buy_data:
-                    approve_repo = MediaBuyRepository(db_session, tenant_id)
-                    all_packages = approve_repo.get_packages(media_buy_id)
-
-                    # Both columns come off the ApprovalResult, not a re-read. The
-                    # writer reports what it wrote; a route that re-reads the row after
-                    # the call is the shape that made a detached read possible here.
-                    create_media_buy_approved_result = CreateMediaBuySuccess.sync_success(
-                        media_buy_id=media_buy_id,
-                        message=f"Media buy {media_buy_id} created successfully.",
-                        packages=[Package(package_id=x.package_id) for x in all_packages],
-                        confirmed_at=approval.confirmed_at,
-                        revision=approval.revision,
-                    )
-                    _notify_buyer(
-                        webhook_config,
-                        _media_buy_webhook_task(step_data, tenant_id, media_buy_id, media_buy_data),
-                        AdcpTaskStatus.completed,
-                        create_media_buy_approved_result,
-                    )
-
+                # The shared approval writer commits the original task/result and
+                # releases its notification. Every approval entry point uses it.
                 flash("Media buy approved and order created successfully", "success")
             else:
                 db_session.commit()
@@ -464,22 +449,9 @@ def approve_media_buy(tenant_id, media_buy_id, **kwargs):
 
             db_session.commit()
 
-            # Send webhook notification to buyer
-            webhook_config = None
-            if media_buy_data and media_buy_data["push_notification_url"]:
-                stmt_webhook = (
-                    select(PushNotificationConfig)
-                    .filter_by(
-                        tenant_id=tenant_id,
-                        principal_id=media_buy_data["principal_id"],
-                        url=media_buy_data["push_notification_url"],
-                        is_active=True,
-                    )
-                    .order_by(PushNotificationConfig.created_at.desc())
-                )
-                webhook_config = db_session.scalars(stmt_webhook).first()
-
-            if webhook_config and media_buy_data:
+            # The originating operation owns its registration. A later request
+            # may share its URL, but has a different operation_id/token.
+            if media_buy_data and media_buy_data["push_notification_url"] and step_data["can_notify"]:
                 # A rejection is NOT a completed media buy. the pinned SDK defaults
                 # CreateMediaBuySuccess.status="completed"/confirmed_at, so embedding a
                 # Success here would assert the buy COMPLETED inside a status="rejected"
@@ -513,7 +485,7 @@ def approve_media_buy(tenant_id, media_buy_id, **kwargs):
                     message="Media buy creation encountered 1 error(s).",
                 )
                 _notify_buyer(
-                    webhook_config,
+                    request_data["push_notification_config"],
                     _media_buy_webhook_task(step_data, tenant_id, media_buy_id, media_buy_data),
                     AdcpTaskStatus.rejected,
                     create_media_buy_rejected_result,

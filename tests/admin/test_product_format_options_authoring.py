@@ -35,6 +35,7 @@ from src.core.database.models import InventoryProfile, Product
 from src.core.format_satisfaction import FormatOptionsOutsideCommonIntersection
 from src.core.product_conversion import convert_product_model_to_schema
 from tests.factories import (
+    AdapterConfigFactory,
     InventoryProfileFactory,
     ProductFactory,
     StoredPlacementFactory,
@@ -72,6 +73,7 @@ def seller(factory_session):
     underneath it and the product attached to that one instead.
     """
     tenant = TenantFactory(ad_server="mock")
+    AdapterConfigFactory(tenant=tenant, adapter_type="mock")
     selection = seed_property_tag_selection(tenant)
     factory_session.commit()
     return tenant, selection
@@ -106,6 +108,7 @@ TEMPLATE_SELECTING_ADAPTERS = ["mock", "google_ad_manager"]
 @pytest.mark.parametrize("ad_server", TEMPLATE_SELECTING_ADAPTERS)
 def test_the_create_form_carries_the_canonical_editor(factory_session, ad_server):
     tenant = TenantFactory(ad_server=ad_server)
+    AdapterConfigFactory(tenant=tenant, adapter_type=ad_server)
     factory_session.commit()
     app = admin_test_app()
     with app.test_client() as client:
@@ -120,6 +123,7 @@ def test_the_create_form_carries_the_canonical_editor(factory_session, ad_server
 def test_the_edit_form_shows_the_declaration_the_product_carries(factory_session, ad_server):
     """Pre-filled from the row: an editor that opens empty silently clears the arm."""
     tenant = TenantFactory(ad_server=ad_server)
+    AdapterConfigFactory(tenant=tenant, adapter_type=ad_server)
     ProductFactory(tenant=tenant, product_id="canonical_product", format_ids=None, format_options=[IMAGE_DECLARATION])
     factory_session.commit()
     app = admin_test_app()

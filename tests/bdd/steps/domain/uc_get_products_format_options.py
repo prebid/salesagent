@@ -19,10 +19,11 @@ from typing import Any
 
 from pytest_bdd import given, parsers, then
 
+from src.core.database.models import AdapterConfig as ModelAdapterConfig
 from src.core.format_satisfaction import FormatOptionsOutsideCommonIntersection
 from tests.bdd.steps._outcome_helpers import wire_advisory_errors, wire_entry, wire_product_ids
-from tests.factories import PricingOptionFactory, ProductFactory
-from tests.factories.core import seed_property_tag_selection
+from tests.factories import AdapterConfigFactory, PricingOptionFactory, ProductFactory
+from tests.factories.core import get_or_create, seed_property_tag_selection
 from tests.factories.creative import DEFAULT_CREATIVE_AGENT_URL
 from tests.factories.inventory_profile import InventoryProfileFactory
 from tests.factories.product import default_publisher_properties
@@ -412,6 +413,12 @@ _OPERATOR_PRODUCT_ID = "operator_authored"
 
 def _post_operator_product(ctx: dict, tag_selections: list[str], format_options: list[dict[str, Any]]) -> Any:
     """Post the admin product-create form on the env's own transport and return its response."""
+    get_or_create(
+        ctx["env"],
+        ModelAdapterConfig,
+        {"tenant_id": ctx["tenant"].tenant_id},
+        lambda: AdapterConfigFactory(tenant=ctx["tenant"], adapter_type="mock", config_json={}),
+    )
     form = minimal_product_create_form(
         tag_selections,
         product_id=_OPERATOR_PRODUCT_ID,

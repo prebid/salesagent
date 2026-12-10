@@ -26,16 +26,17 @@ Feature: BR-UC-003 Update Media Buy
     And the Buyer owns an existing media buy with media_buy_id "mb_existing"
     And the media buy is in "active" status
 
-  @T-UC-003-main @main-flow @post-s1 @post-s2 @post-s3 @post-s4 @post-s5 @post-s6
-  Scenario: Package budget update -- auto-applied via media_buy_id
+  @T-UC-003-main @main-flow @sandbox @post-s1 @post-s2 @post-s3 @post-s4 @post-s5 @post-s6
+  Scenario Outline: Package budget update -- auto-applied via media_buy_id for <account_context>
     Given the tenant is configured for auto-approval
+    And the account that owns the existing media buy is <account_context>
     And a valid update_media_buy request with:
     | field        | value       |
     | media_buy_id | mb_existing |
     And the request includes 1 package update with:
     | field      | value   |
     | package_id | pkg_001 |
-    | budget     | 5000    |
+    | budget     | 7500    |
     And the package "pkg_001" exists in the media buy
     And the updated daily spend does not exceed max_daily_package_spend
     When the Buyer Agent sends the update_media_buy request
@@ -45,14 +46,20 @@ Feature: BR-UC-003 Update Media Buy
     And the response should NOT contain "buyer_ref" field
     And the response should contain an implementation_date that is not null
     And the response should contain affected_packages including "pkg_001"
-    And the affected package should show the updated budget of 5000
-    And the response envelope should include a sandbox flag
+    And the affected package should show the updated budget of 7500
+    And the package budget should be persisted as 7500
+    And the sandbox response-field outcome should be <outcome>
     # POST-S1: Buyer knows media buy updated (response contains media_buy_id)
     # POST-S2: Buyer can see pkg_001 was affected (affected_packages)
     # POST-S3: Buyer knows implementation_date (not null)
     # POST-S4: Buyer receives unambiguous success (envelope status "completed")
     # POST-S5: Buyer knows request completed successfully (status "completed")
-    # POST-S6: Buyer knows sandbox mode (sandbox flag present)
+    # POST-S6: Buyer knows whether the owning account is a sandbox.
+
+    Examples:
+      | account_context      | outcome                       |
+      | a sandbox account    | sandbox flag present and true |
+      | a production account | sandbox flag not true         |
 
   @T-UC-003-alt-timing @alt-flow @timing @post-s1 @post-s3 @post-s4 @post-s5
   Scenario: Update timing -- extend end_time

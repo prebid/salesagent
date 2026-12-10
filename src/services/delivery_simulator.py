@@ -122,14 +122,9 @@ class DeliverySimulator:
                     if not product:
                         continue
 
-                    # Get tenant to check adapter type (adapter is configured at tenant level, not product level)
-                    tenant_stmt = select(Tenant).where(Tenant.tenant_id == media_buy.tenant_id)
-                    tenant = session.scalars(tenant_stmt).first()
-                    if not tenant:
-                        continue
-
-                    # Only restart for mock adapter tenants (simulations only run with mock adapter)
-                    if tenant.ad_server != "mock":
+                    tenant = session.get(Tenant, media_buy.tenant_id)
+                    capabilities = tenant.adapter_capabilities if tenant else None
+                    if not capabilities or not capabilities.supports_delivery_simulation:
                         continue
 
                     # Get simulation config from product

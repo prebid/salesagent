@@ -1,0 +1,2946 @@
+{
+  "vectors": [
+    {
+      "id": "canonical-cpm-volume",
+      "connection": {
+        "network_code": "123456",
+        "trafficker_id": "456",
+        "network_time_zone": "America/New_York",
+        "order_name_template": "{po_number}",
+        "line_item_name_template": "{package_name}",
+        "applied_team_ids": [
+          "7"
+        ],
+        "custom_targeting_keys": {
+          "segment": "89"
+        },
+        "custom_targeting_value_ids": {
+          "89": {
+            "sports": "90"
+          }
+        }
+      },
+      "buy": {
+        "media_buy_id": "buy-001",
+        "connection_id": "conn-001",
+        "advertiser_id": "101",
+        "po_number": "PO-42",
+        "currency": "USD",
+        "total_budget": "123.45",
+        "start_time": "2030-01-01T10:00:00Z",
+        "end_time": "2030-01-11T10:00:00Z",
+        "packages": [
+          {
+            "package_id": "pkg-001",
+            "product_id": "prod-001",
+            "name": "Leaderboard",
+            "delivery_type": "guaranteed",
+            "budget": "123.45",
+            "unit_cost": "5",
+            "volume": 32123,
+            "pricing": {
+              "option": {
+                "pricing_model": "cpm",
+                "pricing_option_id": "cpm-usd",
+                "currency": "USD",
+                "fixed_price": 5.0
+              }
+            },
+            "product_config": {
+              "targeted_ad_unit_ids": [
+                "123"
+              ],
+              "creative_placeholders": [
+                {
+                  "width": 300,
+                  "height": 250
+                }
+              ]
+            },
+            "formats_to_provide": [
+              {
+                "format_kind": "image",
+                "params": {
+                  "width": 970,
+                  "height": 250
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "plan": {
+          "media_buy_id": "buy-001",
+          "connection_id": "conn-001",
+          "network_code": "123456",
+          "order": {
+            "name": "PO-42 [adcp:conn-001:buy-001]",
+            "traffickerId": 456,
+            "poNumber": "PO-42",
+            "appliedTeamIds": [
+              7
+            ]
+          },
+          "line_items": [
+            {
+              "package_id": "pkg-001",
+              "line_item": {
+                "name": "Leaderboard",
+                "externalId": "pkg-001",
+                "targeting": {
+                  "inventoryTargeting": {
+                    "targetedAdUnits": [
+                      {
+                        "adUnitId": "123",
+                        "includeDescendants": true
+                      }
+                    ]
+                  }
+                },
+                "creativePlaceholders": [
+                  {
+                    "size": {
+                      "width": 970,
+                      "height": 250
+                    },
+                    "expectedCreativeCount": 1,
+                    "creativeSizeType": "PIXEL"
+                  }
+                ],
+                "lineItemType": "STANDARD",
+                "priority": 8,
+                "creativeRotationType": "EVEN",
+                "deliveryRateType": "EVENLY",
+                "environmentType": "BROWSER"
+              },
+              "flight": {
+                "start_time": "2030-01-01T10:00:00Z",
+                "end_time": "2030-01-11T10:00:00Z",
+                "time_zone": "America/New_York",
+                "day_count_rule": "ceil_remaining_duration_days_min_one"
+              },
+              "price_goal": {
+                "budget": "123.45",
+                "unit_cost": "5",
+                "volume": 32123,
+                "currency": "USD",
+                "cost_type": "CPM",
+                "goal_type": "LIFETIME",
+                "unit_type": "IMPRESSIONS"
+              },
+              "paused": false
+            }
+          ],
+          "advertiser_id": "101"
+        }
+      }
+    },
+    {
+      "id": "non-guaranteed-cpm",
+      "connection": {
+        "network_code": "123456",
+        "trafficker_id": "456",
+        "network_time_zone": "America/New_York",
+        "order_name_template": "{po_number}",
+        "line_item_name_template": "{package_name}",
+        "applied_team_ids": [
+          "7"
+        ],
+        "custom_targeting_keys": {
+          "segment": "89"
+        },
+        "custom_targeting_value_ids": {
+          "89": {
+            "sports": "90"
+          }
+        }
+      },
+      "buy": {
+        "media_buy_id": "buy-001",
+        "connection_id": "conn-001",
+        "advertiser_id": "101",
+        "po_number": "PO-42",
+        "currency": "USD",
+        "total_budget": "123.45",
+        "start_time": "2030-01-01T10:00:00Z",
+        "end_time": "2030-01-11T10:00:00Z",
+        "packages": [
+          {
+            "package_id": "pkg-001",
+            "product_id": "prod-001",
+            "name": "Leaderboard",
+            "delivery_type": "non_guaranteed",
+            "budget": "123.45",
+            "unit_cost": "5",
+            "volume": 24690,
+            "pricing": {
+              "option": {
+                "pricing_model": "cpm",
+                "pricing_option_id": "cpm-usd",
+                "currency": "USD",
+                "fixed_price": 5.0
+              }
+            },
+            "product_config": {
+              "targeted_ad_unit_ids": [
+                "123"
+              ],
+              "creative_placeholders": [
+                {
+                  "width": 300,
+                  "height": 250
+                }
+              ]
+            },
+            "formats_to_provide": [
+              {
+                "format_kind": "image",
+                "params": {
+                  "width": 970,
+                  "height": 250
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "plan": {
+          "media_buy_id": "buy-001",
+          "connection_id": "conn-001",
+          "network_code": "123456",
+          "order": {
+            "name": "PO-42 [adcp:conn-001:buy-001]",
+            "traffickerId": 456,
+            "poNumber": "PO-42",
+            "appliedTeamIds": [
+              7
+            ]
+          },
+          "line_items": [
+            {
+              "package_id": "pkg-001",
+              "line_item": {
+                "name": "Leaderboard",
+                "externalId": "pkg-001",
+                "targeting": {
+                  "inventoryTargeting": {
+                    "targetedAdUnits": [
+                      {
+                        "adUnitId": "123",
+                        "includeDescendants": true
+                      }
+                    ]
+                  }
+                },
+                "creativePlaceholders": [
+                  {
+                    "size": {
+                      "width": 970,
+                      "height": 250
+                    },
+                    "expectedCreativeCount": 1,
+                    "creativeSizeType": "PIXEL"
+                  }
+                ],
+                "lineItemType": "PRICE_PRIORITY",
+                "priority": 12,
+                "creativeRotationType": "EVEN",
+                "deliveryRateType": "EVENLY",
+                "environmentType": "BROWSER"
+              },
+              "flight": {
+                "start_time": "2030-01-01T10:00:00Z",
+                "end_time": "2030-01-11T10:00:00Z",
+                "time_zone": "America/New_York",
+                "day_count_rule": "ceil_remaining_duration_days_min_one"
+              },
+              "price_goal": {
+                "budget": "123.45",
+                "unit_cost": "5",
+                "volume": 24690,
+                "currency": "USD",
+                "cost_type": "CPM",
+                "goal_type": "LIFETIME",
+                "unit_type": "IMPRESSIONS"
+              },
+              "paused": false
+            }
+          ],
+          "advertiser_id": "101"
+        }
+      }
+    },
+    {
+      "id": "asap-keeps-intent",
+      "connection": {
+        "network_code": "123456",
+        "trafficker_id": "456",
+        "network_time_zone": "America/New_York",
+        "order_name_template": "{po_number}",
+        "line_item_name_template": "{package_name}",
+        "applied_team_ids": [
+          "7"
+        ],
+        "custom_targeting_keys": {
+          "segment": "89"
+        },
+        "custom_targeting_value_ids": {
+          "89": {
+            "sports": "90"
+          }
+        }
+      },
+      "buy": {
+        "media_buy_id": "buy-001",
+        "connection_id": "conn-001",
+        "advertiser_id": "101",
+        "po_number": "PO-42",
+        "currency": "USD",
+        "total_budget": "123.45",
+        "start_time": "asap",
+        "end_time": "2030-01-11T10:00:00Z",
+        "packages": [
+          {
+            "package_id": "pkg-001",
+            "product_id": "prod-001",
+            "name": "Leaderboard",
+            "delivery_type": "guaranteed",
+            "budget": "123.45",
+            "unit_cost": "5",
+            "volume": 24690,
+            "pricing": {
+              "option": {
+                "pricing_model": "cpm",
+                "pricing_option_id": "cpm-usd",
+                "currency": "USD",
+                "fixed_price": 5.0
+              }
+            },
+            "product_config": {
+              "targeted_ad_unit_ids": [
+                "123"
+              ],
+              "creative_placeholders": [
+                {
+                  "width": 300,
+                  "height": 250
+                }
+              ]
+            },
+            "formats_to_provide": [
+              {
+                "format_kind": "image",
+                "params": {
+                  "width": 970,
+                  "height": 250
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "plan": {
+          "media_buy_id": "buy-001",
+          "connection_id": "conn-001",
+          "network_code": "123456",
+          "order": {
+            "name": "PO-42 [adcp:conn-001:buy-001]",
+            "traffickerId": 456,
+            "poNumber": "PO-42",
+            "appliedTeamIds": [
+              7
+            ]
+          },
+          "line_items": [
+            {
+              "package_id": "pkg-001",
+              "line_item": {
+                "name": "Leaderboard",
+                "externalId": "pkg-001",
+                "targeting": {
+                  "inventoryTargeting": {
+                    "targetedAdUnits": [
+                      {
+                        "adUnitId": "123",
+                        "includeDescendants": true
+                      }
+                    ]
+                  }
+                },
+                "creativePlaceholders": [
+                  {
+                    "size": {
+                      "width": 970,
+                      "height": 250
+                    },
+                    "expectedCreativeCount": 1,
+                    "creativeSizeType": "PIXEL"
+                  }
+                ],
+                "lineItemType": "STANDARD",
+                "priority": 8,
+                "creativeRotationType": "EVEN",
+                "deliveryRateType": "EVENLY",
+                "environmentType": "BROWSER"
+              },
+              "flight": {
+                "start_time": "asap",
+                "end_time": "2030-01-11T10:00:00Z",
+                "time_zone": "America/New_York",
+                "day_count_rule": "ceil_remaining_duration_days_min_one"
+              },
+              "price_goal": {
+                "budget": "123.45",
+                "unit_cost": "5",
+                "volume": 24690,
+                "currency": "USD",
+                "cost_type": "CPM",
+                "goal_type": "LIFETIME",
+                "unit_type": "IMPRESSIONS"
+              },
+              "paused": false
+            }
+          ],
+          "advertiser_id": "101"
+        }
+      }
+    },
+    {
+      "id": "paused-is-execution-intent",
+      "connection": {
+        "network_code": "123456",
+        "trafficker_id": "456",
+        "network_time_zone": "America/New_York",
+        "order_name_template": "{po_number}",
+        "line_item_name_template": "{package_name}",
+        "applied_team_ids": [
+          "7"
+        ],
+        "custom_targeting_keys": {
+          "segment": "89"
+        },
+        "custom_targeting_value_ids": {
+          "89": {
+            "sports": "90"
+          }
+        }
+      },
+      "buy": {
+        "media_buy_id": "buy-001",
+        "connection_id": "conn-001",
+        "advertiser_id": "101",
+        "po_number": "PO-42",
+        "currency": "USD",
+        "total_budget": "123.45",
+        "start_time": "2030-01-01T10:00:00Z",
+        "end_time": "2030-01-11T10:00:00Z",
+        "packages": [
+          {
+            "package_id": "pkg-001",
+            "product_id": "prod-001",
+            "name": "Leaderboard",
+            "delivery_type": "guaranteed",
+            "budget": "123.45",
+            "unit_cost": "5",
+            "volume": 24690,
+            "pricing": {
+              "option": {
+                "pricing_model": "cpm",
+                "pricing_option_id": "cpm-usd",
+                "currency": "USD",
+                "fixed_price": 5.0
+              }
+            },
+            "product_config": {
+              "targeted_ad_unit_ids": [
+                "123"
+              ],
+              "creative_placeholders": [
+                {
+                  "width": 300,
+                  "height": 250
+                }
+              ]
+            },
+            "formats_to_provide": [
+              {
+                "format_kind": "image",
+                "params": {
+                  "width": 970,
+                  "height": 250
+                }
+              }
+            ],
+            "paused": true
+          }
+        ]
+      },
+      "expected": {
+        "plan": {
+          "media_buy_id": "buy-001",
+          "connection_id": "conn-001",
+          "network_code": "123456",
+          "order": {
+            "name": "PO-42 [adcp:conn-001:buy-001]",
+            "traffickerId": 456,
+            "poNumber": "PO-42",
+            "appliedTeamIds": [
+              7
+            ]
+          },
+          "line_items": [
+            {
+              "package_id": "pkg-001",
+              "line_item": {
+                "name": "Leaderboard",
+                "externalId": "pkg-001",
+                "targeting": {
+                  "inventoryTargeting": {
+                    "targetedAdUnits": [
+                      {
+                        "adUnitId": "123",
+                        "includeDescendants": true
+                      }
+                    ]
+                  }
+                },
+                "creativePlaceholders": [
+                  {
+                    "size": {
+                      "width": 970,
+                      "height": 250
+                    },
+                    "expectedCreativeCount": 1,
+                    "creativeSizeType": "PIXEL"
+                  }
+                ],
+                "lineItemType": "STANDARD",
+                "priority": 8,
+                "creativeRotationType": "EVEN",
+                "deliveryRateType": "EVENLY",
+                "environmentType": "BROWSER"
+              },
+              "flight": {
+                "start_time": "2030-01-01T10:00:00Z",
+                "end_time": "2030-01-11T10:00:00Z",
+                "time_zone": "America/New_York",
+                "day_count_rule": "ceil_remaining_duration_days_min_one"
+              },
+              "price_goal": {
+                "budget": "123.45",
+                "unit_cost": "5",
+                "volume": 24690,
+                "currency": "USD",
+                "cost_type": "CPM",
+                "goal_type": "LIFETIME",
+                "unit_type": "IMPRESSIONS"
+              },
+              "paused": true
+            }
+          ],
+          "advertiser_id": "101"
+        }
+      }
+    },
+    {
+      "id": "front-loaded-carrier-pacing",
+      "connection": {
+        "network_code": "123456",
+        "trafficker_id": "456",
+        "network_time_zone": "America/New_York",
+        "order_name_template": "{po_number}",
+        "line_item_name_template": "{package_name}",
+        "applied_team_ids": [
+          "7"
+        ],
+        "custom_targeting_keys": {
+          "segment": "89"
+        },
+        "custom_targeting_value_ids": {
+          "89": {
+            "sports": "90"
+          }
+        }
+      },
+      "buy": {
+        "media_buy_id": "buy-001",
+        "connection_id": "conn-001",
+        "advertiser_id": "101",
+        "po_number": "PO-42",
+        "currency": "USD",
+        "total_budget": "123.45",
+        "start_time": "2030-01-01T10:00:00Z",
+        "end_time": "2030-01-11T10:00:00Z",
+        "packages": [
+          {
+            "package_id": "pkg-001",
+            "product_id": "prod-001",
+            "name": "Leaderboard",
+            "delivery_type": "guaranteed",
+            "budget": "123.45",
+            "unit_cost": "5",
+            "volume": 24690,
+            "pricing": {
+              "option": {
+                "pricing_model": "cpm",
+                "pricing_option_id": "cpm-usd",
+                "currency": "USD",
+                "fixed_price": 5.0
+              }
+            },
+            "product_config": {
+              "targeted_ad_unit_ids": [
+                "123"
+              ],
+              "creative_placeholders": [
+                {
+                  "width": 300,
+                  "height": 250
+                }
+              ]
+            },
+            "formats_to_provide": [
+              {
+                "format_kind": "image",
+                "params": {
+                  "width": 970,
+                  "height": 250
+                }
+              }
+            ],
+            "pacing": "front_loaded"
+          }
+        ]
+      },
+      "expected": {
+        "plan": {
+          "media_buy_id": "buy-001",
+          "connection_id": "conn-001",
+          "network_code": "123456",
+          "order": {
+            "name": "PO-42 [adcp:conn-001:buy-001]",
+            "traffickerId": 456,
+            "poNumber": "PO-42",
+            "appliedTeamIds": [
+              7
+            ]
+          },
+          "line_items": [
+            {
+              "package_id": "pkg-001",
+              "line_item": {
+                "name": "Leaderboard",
+                "externalId": "pkg-001",
+                "targeting": {
+                  "inventoryTargeting": {
+                    "targetedAdUnits": [
+                      {
+                        "adUnitId": "123",
+                        "includeDescendants": true
+                      }
+                    ]
+                  }
+                },
+                "creativePlaceholders": [
+                  {
+                    "size": {
+                      "width": 970,
+                      "height": 250
+                    },
+                    "expectedCreativeCount": 1,
+                    "creativeSizeType": "PIXEL"
+                  }
+                ],
+                "lineItemType": "STANDARD",
+                "priority": 8,
+                "creativeRotationType": "EVEN",
+                "deliveryRateType": "FRONTLOADED",
+                "environmentType": "BROWSER"
+              },
+              "flight": {
+                "start_time": "2030-01-01T10:00:00Z",
+                "end_time": "2030-01-11T10:00:00Z",
+                "time_zone": "America/New_York",
+                "day_count_rule": "ceil_remaining_duration_days_min_one"
+              },
+              "price_goal": {
+                "budget": "123.45",
+                "unit_cost": "5",
+                "volume": 24690,
+                "currency": "USD",
+                "cost_type": "CPM",
+                "goal_type": "LIFETIME",
+                "unit_type": "IMPRESSIONS"
+              },
+              "paused": false
+            }
+          ],
+          "advertiser_id": "101"
+        }
+      }
+    },
+    {
+      "id": "explicit-priority",
+      "connection": {
+        "network_code": "123456",
+        "trafficker_id": "456",
+        "network_time_zone": "America/New_York",
+        "order_name_template": "{po_number}",
+        "line_item_name_template": "{package_name}",
+        "applied_team_ids": [
+          "7"
+        ],
+        "custom_targeting_keys": {
+          "segment": "89"
+        },
+        "custom_targeting_value_ids": {
+          "89": {
+            "sports": "90"
+          }
+        }
+      },
+      "buy": {
+        "media_buy_id": "buy-001",
+        "connection_id": "conn-001",
+        "advertiser_id": "101",
+        "po_number": "PO-42",
+        "currency": "USD",
+        "total_budget": "123.45",
+        "start_time": "2030-01-01T10:00:00Z",
+        "end_time": "2030-01-11T10:00:00Z",
+        "packages": [
+          {
+            "package_id": "pkg-001",
+            "product_id": "prod-001",
+            "name": "Leaderboard",
+            "delivery_type": "guaranteed",
+            "budget": "123.45",
+            "unit_cost": "5",
+            "volume": 24690,
+            "pricing": {
+              "option": {
+                "pricing_model": "cpm",
+                "pricing_option_id": "cpm-usd",
+                "currency": "USD",
+                "fixed_price": 5.0
+              }
+            },
+            "product_config": {
+              "targeted_ad_unit_ids": [
+                "123"
+              ],
+              "creative_placeholders": [
+                {
+                  "width": 300,
+                  "height": 250
+                }
+              ],
+              "priority": 7
+            },
+            "formats_to_provide": [
+              {
+                "format_kind": "image",
+                "params": {
+                  "width": 970,
+                  "height": 250
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "plan": {
+          "media_buy_id": "buy-001",
+          "connection_id": "conn-001",
+          "network_code": "123456",
+          "order": {
+            "name": "PO-42 [adcp:conn-001:buy-001]",
+            "traffickerId": 456,
+            "poNumber": "PO-42",
+            "appliedTeamIds": [
+              7
+            ]
+          },
+          "line_items": [
+            {
+              "package_id": "pkg-001",
+              "line_item": {
+                "name": "Leaderboard",
+                "externalId": "pkg-001",
+                "targeting": {
+                  "inventoryTargeting": {
+                    "targetedAdUnits": [
+                      {
+                        "adUnitId": "123",
+                        "includeDescendants": true
+                      }
+                    ]
+                  }
+                },
+                "creativePlaceholders": [
+                  {
+                    "size": {
+                      "width": 970,
+                      "height": 250
+                    },
+                    "expectedCreativeCount": 1,
+                    "creativeSizeType": "PIXEL"
+                  }
+                ],
+                "lineItemType": "STANDARD",
+                "priority": 7,
+                "creativeRotationType": "EVEN",
+                "deliveryRateType": "EVENLY",
+                "environmentType": "BROWSER"
+              },
+              "flight": {
+                "start_time": "2030-01-01T10:00:00Z",
+                "end_time": "2030-01-11T10:00:00Z",
+                "time_zone": "America/New_York",
+                "day_count_rule": "ceil_remaining_duration_days_min_one"
+              },
+              "price_goal": {
+                "budget": "123.45",
+                "unit_cost": "5",
+                "volume": 24690,
+                "currency": "USD",
+                "cost_type": "CPM",
+                "goal_type": "LIFETIME",
+                "unit_type": "IMPRESSIONS"
+              },
+              "paused": false
+            }
+          ],
+          "advertiser_id": "101"
+        }
+      }
+    },
+    {
+      "id": "new-fields-never-dropped",
+      "connection": {
+        "network_code": "123456",
+        "trafficker_id": "456",
+        "network_time_zone": "America/New_York",
+        "order_name_template": "{po_number}",
+        "line_item_name_template": "{package_name}",
+        "applied_team_ids": [
+          "7"
+        ],
+        "custom_targeting_keys": {
+          "segment": "89"
+        },
+        "custom_targeting_value_ids": {
+          "89": {
+            "sports": "90"
+          }
+        }
+      },
+      "buy": {
+        "media_buy_id": "buy-001",
+        "connection_id": "conn-001",
+        "advertiser_id": "101",
+        "po_number": "PO-42",
+        "currency": "USD",
+        "total_budget": "123.45",
+        "start_time": "2030-01-01T10:00:00Z",
+        "end_time": "2030-01-11T10:00:00Z",
+        "packages": [
+          {
+            "package_id": "pkg-001",
+            "product_id": "prod-001",
+            "name": "Leaderboard",
+            "delivery_type": "guaranteed",
+            "budget": "123.45",
+            "unit_cost": "5",
+            "volume": 24690,
+            "pricing": {
+              "option": {
+                "pricing_model": "cpm",
+                "pricing_option_id": "cpm-usd",
+                "currency": "USD",
+                "fixed_price": 5.0
+              }
+            },
+            "product_config": {
+              "targeted_ad_unit_ids": [
+                "123"
+              ],
+              "creative_placeholders": [
+                {
+                  "width": 300,
+                  "height": 250
+                }
+              ]
+            },
+            "formats_to_provide": [
+              {
+                "format_kind": "image",
+                "params": {
+                  "width": 970,
+                  "height": 250
+                }
+              }
+            ],
+            "targeting_overlay": {
+              "os_any_of": [
+                "os-unsupported"
+              ],
+              "browser_none_of": [
+                "browser-unsupported"
+              ]
+            }
+          }
+        ]
+      },
+      "expected": {
+        "problems": [
+          {
+            "code": "UNSUPPORTED_FEATURE",
+            "subject_type": "package",
+            "subject_id": "pkg-001",
+            "field": "os_any_of",
+            "package_id": "pkg-001",
+            "rejected_value": [
+              "os-unsupported"
+            ]
+          },
+          {
+            "code": "UNSUPPORTED_FEATURE",
+            "subject_type": "package",
+            "subject_id": "pkg-001",
+            "field": "browser_none_of",
+            "package_id": "pkg-001",
+            "rejected_value": [
+              "browser-unsupported"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "template-pacing-conflict",
+      "connection": {
+        "network_code": "123456",
+        "trafficker_id": "456",
+        "network_time_zone": "America/New_York",
+        "order_name_template": "{po_number}",
+        "line_item_name_template": "{package_name}",
+        "applied_team_ids": [
+          "7"
+        ],
+        "custom_targeting_keys": {
+          "segment": "89"
+        },
+        "custom_targeting_value_ids": {
+          "89": {
+            "sports": "90"
+          }
+        }
+      },
+      "buy": {
+        "media_buy_id": "buy-001",
+        "connection_id": "conn-001",
+        "advertiser_id": "101",
+        "po_number": "PO-42",
+        "currency": "USD",
+        "total_budget": "123.45",
+        "start_time": "2030-01-01T10:00:00Z",
+        "end_time": "2030-01-11T10:00:00Z",
+        "packages": [
+          {
+            "package_id": "pkg-001",
+            "product_id": "prod-001",
+            "name": "Leaderboard",
+            "delivery_type": "guaranteed",
+            "budget": "123.45",
+            "unit_cost": "5",
+            "volume": 24690,
+            "pricing": {
+              "option": {
+                "pricing_model": "cpm",
+                "pricing_option_id": "cpm-usd",
+                "currency": "USD",
+                "fixed_price": 5.0
+              }
+            },
+            "product_config": {
+              "targeted_ad_unit_ids": [
+                "123"
+              ],
+              "creative_placeholders": [
+                {
+                  "width": 300,
+                  "height": 250
+                }
+              ],
+              "delivery_rate_type": "FRONTLOADED"
+            },
+            "formats_to_provide": [
+              {
+                "format_kind": "image",
+                "params": {
+                  "width": 970,
+                  "height": 250
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "problems": [
+          {
+            "code": "UNSUPPORTED_FEATURE",
+            "subject_type": "package",
+            "subject_id": "pkg-001",
+            "field": "pacing",
+            "package_id": "pkg-001",
+            "rejected_value": "even",
+            "accepted_values": [
+              "front_loaded"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "opaque-sandbox-advertiser-binding",
+      "connection": {
+        "network_code": "123456",
+        "trafficker_id": "456",
+        "network_time_zone": "America/New_York",
+        "order_name_template": "{po_number}",
+        "line_item_name_template": "{package_name}",
+        "applied_team_ids": [
+          "7"
+        ],
+        "custom_targeting_keys": {
+          "segment": "89"
+        },
+        "custom_targeting_value_ids": {
+          "89": {
+            "sports": "90"
+          }
+        }
+      },
+      "buy": {
+        "media_buy_id": "buy-001",
+        "connection_id": "conn-001",
+        "advertiser_id": "sandbox-account:alpha/opaque",
+        "po_number": "PO-42",
+        "currency": "USD",
+        "total_budget": "123.45",
+        "start_time": "2030-01-01T10:00:00Z",
+        "end_time": "2030-01-11T10:00:00Z",
+        "packages": [
+          {
+            "package_id": "pkg-001",
+            "product_id": "prod-001",
+            "name": "Leaderboard",
+            "delivery_type": "guaranteed",
+            "budget": "123.45",
+            "unit_cost": "5",
+            "volume": 24690,
+            "pricing": {
+              "option": {
+                "pricing_model": "cpm",
+                "pricing_option_id": "cpm-usd",
+                "currency": "USD",
+                "fixed_price": 5.0
+              }
+            },
+            "product_config": {
+              "targeted_ad_unit_ids": [
+                "123"
+              ],
+              "creative_placeholders": [
+                {
+                  "width": 300,
+                  "height": 250
+                }
+              ]
+            },
+            "formats_to_provide": [
+              {
+                "format_kind": "image",
+                "params": {
+                  "width": 970,
+                  "height": 250
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "plan": {
+          "media_buy_id": "buy-001",
+          "connection_id": "conn-001",
+          "network_code": "123456",
+          "order": {
+            "name": "PO-42 [adcp:conn-001:buy-001]",
+            "traffickerId": 456,
+            "poNumber": "PO-42",
+            "appliedTeamIds": [
+              7
+            ]
+          },
+          "line_items": [
+            {
+              "package_id": "pkg-001",
+              "line_item": {
+                "name": "Leaderboard",
+                "externalId": "pkg-001",
+                "targeting": {
+                  "inventoryTargeting": {
+                    "targetedAdUnits": [
+                      {
+                        "adUnitId": "123",
+                        "includeDescendants": true
+                      }
+                    ]
+                  }
+                },
+                "creativePlaceholders": [
+                  {
+                    "size": {
+                      "width": 970,
+                      "height": 250
+                    },
+                    "expectedCreativeCount": 1,
+                    "creativeSizeType": "PIXEL"
+                  }
+                ],
+                "lineItemType": "STANDARD",
+                "priority": 8,
+                "creativeRotationType": "EVEN",
+                "deliveryRateType": "EVENLY",
+                "environmentType": "BROWSER"
+              },
+              "flight": {
+                "start_time": "2030-01-01T10:00:00Z",
+                "end_time": "2030-01-11T10:00:00Z",
+                "time_zone": "America/New_York",
+                "day_count_rule": "ceil_remaining_duration_days_min_one"
+              },
+              "price_goal": {
+                "budget": "123.45",
+                "unit_cost": "5",
+                "volume": 24690,
+                "currency": "USD",
+                "cost_type": "CPM",
+                "goal_type": "LIFETIME",
+                "unit_type": "IMPRESSIONS"
+              },
+              "paused": false
+            }
+          ],
+          "advertiser_id": "sandbox-account:alpha/opaque"
+        }
+      }
+    },
+    {
+      "id": "two-invalid-packages-accumulate",
+      "connection": {
+        "network_code": "123456",
+        "trafficker_id": "456",
+        "network_time_zone": "America/New_York",
+        "order_name_template": "{po_number}",
+        "line_item_name_template": "{package_name}",
+        "applied_team_ids": [
+          "7"
+        ],
+        "custom_targeting_keys": {
+          "segment": "89"
+        },
+        "custom_targeting_value_ids": {
+          "89": {
+            "sports": "90"
+          }
+        }
+      },
+      "buy": {
+        "media_buy_id": "buy-001",
+        "connection_id": "conn-001",
+        "advertiser_id": "101",
+        "po_number": "PO-42",
+        "currency": "USD",
+        "total_budget": "246.90",
+        "start_time": "2030-01-01T10:00:00Z",
+        "end_time": "2030-01-11T10:00:00Z",
+        "packages": [
+          {
+            "package_id": "pkg-001",
+            "product_id": "prod-001",
+            "name": "Leaderboard",
+            "delivery_type": "guaranteed",
+            "budget": "123.45",
+            "unit_cost": "5",
+            "volume": 24690,
+            "pricing": {
+              "option": {
+                "pricing_model": "cpm",
+                "pricing_option_id": "cpm-usd",
+                "currency": "USD",
+                "fixed_price": 5.0
+              }
+            },
+            "product_config": {
+              "targeted_ad_unit_ids": [
+                "123"
+              ],
+              "creative_placeholders": [
+                {
+                  "width": 300,
+                  "height": 250
+                }
+              ]
+            },
+            "formats_to_provide": [
+              {
+                "format_kind": "image",
+                "params": {
+                  "width": 970,
+                  "height": 250
+                }
+              }
+            ],
+            "targeting_overlay": {
+              "os_any_of": [
+                "os-unsupported"
+              ]
+            }
+          },
+          {
+            "package_id": "pkg-002",
+            "product_id": "prod-001",
+            "name": "Leaderboard",
+            "delivery_type": "guaranteed",
+            "budget": "123.45",
+            "unit_cost": "5",
+            "volume": 24690,
+            "pricing": {
+              "option": {
+                "pricing_model": "cpm",
+                "pricing_option_id": "cpm-usd",
+                "currency": "USD",
+                "fixed_price": 5.0
+              }
+            },
+            "product_config": {
+              "targeted_ad_unit_ids": [
+                "123"
+              ],
+              "creative_placeholders": [
+                {
+                  "width": 300,
+                  "height": 250
+                }
+              ]
+            },
+            "formats_to_provide": [
+              {
+                "format_kind": "image",
+                "params": {
+                  "width": 970,
+                  "height": 250
+                }
+              }
+            ],
+            "targeting_overlay": {
+              "browser_none_of": [
+                "browser-unsupported"
+              ]
+            }
+          }
+        ]
+      },
+      "expected": {
+        "problems": [
+          {
+            "code": "UNSUPPORTED_FEATURE",
+            "subject_type": "package",
+            "subject_id": "pkg-001",
+            "field": "os_any_of",
+            "package_id": "pkg-001",
+            "rejected_value": [
+              "os-unsupported"
+            ]
+          },
+          {
+            "code": "UNSUPPORTED_FEATURE",
+            "subject_type": "package",
+            "subject_id": "pkg-002",
+            "field": "browser_none_of",
+            "package_id": "pkg-002",
+            "rejected_value": [
+              "browser-unsupported"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "geo-country-include-exclude",
+      "connection": {
+        "network_code": "123456",
+        "trafficker_id": "456",
+        "network_time_zone": "America/New_York",
+        "order_name_template": "{po_number}",
+        "line_item_name_template": "{package_name}",
+        "applied_team_ids": [
+          "7"
+        ],
+        "custom_targeting_keys": {
+          "segment": "89"
+        },
+        "custom_targeting_value_ids": {
+          "89": {
+            "sports": "90"
+          }
+        }
+      },
+      "buy": {
+        "media_buy_id": "buy-001",
+        "connection_id": "conn-001",
+        "advertiser_id": "101",
+        "po_number": "PO-42",
+        "currency": "USD",
+        "total_budget": "123.45",
+        "start_time": "2030-01-01T10:00:00Z",
+        "end_time": "2030-01-11T10:00:00Z",
+        "packages": [
+          {
+            "package_id": "pkg-001",
+            "product_id": "prod-001",
+            "name": "Leaderboard",
+            "delivery_type": "guaranteed",
+            "budget": "123.45",
+            "unit_cost": "5",
+            "volume": 24690,
+            "pricing": {
+              "option": {
+                "pricing_model": "cpm",
+                "pricing_option_id": "cpm-usd",
+                "currency": "USD",
+                "fixed_price": 5.0
+              }
+            },
+            "product_config": {
+              "targeted_ad_unit_ids": [
+                "123"
+              ],
+              "creative_placeholders": [
+                {
+                  "width": 300,
+                  "height": 250
+                }
+              ]
+            },
+            "formats_to_provide": [
+              {
+                "format_kind": "image",
+                "params": {
+                  "width": 970,
+                  "height": 250
+                }
+              }
+            ],
+            "targeting_overlay": {
+              "geo_countries": [
+                "US"
+              ],
+              "geo_countries_exclude": [
+                "CA"
+              ]
+            }
+          }
+        ]
+      },
+      "expected": {
+        "plan": {
+          "media_buy_id": "buy-001",
+          "connection_id": "conn-001",
+          "network_code": "123456",
+          "order": {
+            "name": "PO-42 [adcp:conn-001:buy-001]",
+            "traffickerId": 456,
+            "poNumber": "PO-42",
+            "appliedTeamIds": [
+              7
+            ]
+          },
+          "line_items": [
+            {
+              "package_id": "pkg-001",
+              "line_item": {
+                "name": "Leaderboard",
+                "externalId": "pkg-001",
+                "targeting": {
+                  "inventoryTargeting": {
+                    "targetedAdUnits": [
+                      {
+                        "adUnitId": "123",
+                        "includeDescendants": true
+                      }
+                    ]
+                  },
+                  "geoTargeting": {
+                    "targetedLocations": [
+                      {
+                        "id": "2840"
+                      }
+                    ],
+                    "excludedLocations": [
+                      {
+                        "id": "2124"
+                      }
+                    ]
+                  }
+                },
+                "creativePlaceholders": [
+                  {
+                    "size": {
+                      "width": 970,
+                      "height": 250
+                    },
+                    "expectedCreativeCount": 1,
+                    "creativeSizeType": "PIXEL"
+                  }
+                ],
+                "lineItemType": "STANDARD",
+                "priority": 8,
+                "creativeRotationType": "EVEN",
+                "deliveryRateType": "EVENLY",
+                "environmentType": "BROWSER"
+              },
+              "flight": {
+                "start_time": "2030-01-01T10:00:00Z",
+                "end_time": "2030-01-11T10:00:00Z",
+                "time_zone": "America/New_York",
+                "day_count_rule": "ceil_remaining_duration_days_min_one"
+              },
+              "price_goal": {
+                "budget": "123.45",
+                "unit_cost": "5",
+                "volume": 24690,
+                "currency": "USD",
+                "cost_type": "CPM",
+                "goal_type": "LIFETIME",
+                "unit_type": "IMPRESSIONS"
+              },
+              "paused": false
+            }
+          ],
+          "advertiser_id": "101"
+        }
+      }
+    },
+    {
+      "id": "geo-region-country-intersection",
+      "connection": {
+        "network_code": "123456",
+        "trafficker_id": "456",
+        "network_time_zone": "America/New_York",
+        "order_name_template": "{po_number}",
+        "line_item_name_template": "{package_name}",
+        "applied_team_ids": [
+          "7"
+        ],
+        "custom_targeting_keys": {
+          "segment": "89"
+        },
+        "custom_targeting_value_ids": {
+          "89": {
+            "sports": "90"
+          }
+        }
+      },
+      "buy": {
+        "media_buy_id": "buy-001",
+        "connection_id": "conn-001",
+        "advertiser_id": "101",
+        "po_number": "PO-42",
+        "currency": "USD",
+        "total_budget": "123.45",
+        "start_time": "2030-01-01T10:00:00Z",
+        "end_time": "2030-01-11T10:00:00Z",
+        "packages": [
+          {
+            "package_id": "pkg-001",
+            "product_id": "prod-001",
+            "name": "Leaderboard",
+            "delivery_type": "guaranteed",
+            "budget": "123.45",
+            "unit_cost": "5",
+            "volume": 24690,
+            "pricing": {
+              "option": {
+                "pricing_model": "cpm",
+                "pricing_option_id": "cpm-usd",
+                "currency": "USD",
+                "fixed_price": 5.0
+              }
+            },
+            "product_config": {
+              "targeted_ad_unit_ids": [
+                "123"
+              ],
+              "creative_placeholders": [
+                {
+                  "width": 300,
+                  "height": 250
+                }
+              ]
+            },
+            "formats_to_provide": [
+              {
+                "format_kind": "image",
+                "params": {
+                  "width": 970,
+                  "height": 250
+                }
+              }
+            ],
+            "targeting_overlay": {
+              "geo_countries": [
+                "US"
+              ],
+              "geo_regions": [
+                "US-NY"
+              ]
+            }
+          }
+        ]
+      },
+      "expected": {
+        "plan": {
+          "media_buy_id": "buy-001",
+          "connection_id": "conn-001",
+          "network_code": "123456",
+          "order": {
+            "name": "PO-42 [adcp:conn-001:buy-001]",
+            "traffickerId": 456,
+            "poNumber": "PO-42",
+            "appliedTeamIds": [
+              7
+            ]
+          },
+          "line_items": [
+            {
+              "package_id": "pkg-001",
+              "line_item": {
+                "name": "Leaderboard",
+                "externalId": "pkg-001",
+                "targeting": {
+                  "inventoryTargeting": {
+                    "targetedAdUnits": [
+                      {
+                        "adUnitId": "123",
+                        "includeDescendants": true
+                      }
+                    ]
+                  },
+                  "geoTargeting": {
+                    "targetedLocations": [
+                      {
+                        "id": "21167"
+                      }
+                    ]
+                  }
+                },
+                "creativePlaceholders": [
+                  {
+                    "size": {
+                      "width": 970,
+                      "height": 250
+                    },
+                    "expectedCreativeCount": 1,
+                    "creativeSizeType": "PIXEL"
+                  }
+                ],
+                "lineItemType": "STANDARD",
+                "priority": 8,
+                "creativeRotationType": "EVEN",
+                "deliveryRateType": "EVENLY",
+                "environmentType": "BROWSER"
+              },
+              "flight": {
+                "start_time": "2030-01-01T10:00:00Z",
+                "end_time": "2030-01-11T10:00:00Z",
+                "time_zone": "America/New_York",
+                "day_count_rule": "ceil_remaining_duration_days_min_one"
+              },
+              "price_goal": {
+                "budget": "123.45",
+                "unit_cost": "5",
+                "volume": 24690,
+                "currency": "USD",
+                "cost_type": "CPM",
+                "goal_type": "LIFETIME",
+                "unit_type": "IMPRESSIONS"
+              },
+              "paused": false
+            }
+          ],
+          "advertiser_id": "101"
+        }
+      }
+    },
+    {
+      "id": "placement-inventory-wsdl-shape",
+      "connection": {
+        "network_code": "123456",
+        "trafficker_id": "456",
+        "network_time_zone": "America/New_York",
+        "order_name_template": "{po_number}",
+        "line_item_name_template": "{package_name}",
+        "applied_team_ids": [
+          "7"
+        ],
+        "custom_targeting_keys": {
+          "segment": "89"
+        },
+        "custom_targeting_value_ids": {
+          "89": {
+            "sports": "90"
+          }
+        }
+      },
+      "buy": {
+        "media_buy_id": "buy-001",
+        "connection_id": "conn-001",
+        "advertiser_id": "101",
+        "po_number": "PO-42",
+        "currency": "USD",
+        "total_budget": "123.45",
+        "start_time": "2030-01-01T10:00:00Z",
+        "end_time": "2030-01-11T10:00:00Z",
+        "packages": [
+          {
+            "package_id": "pkg-001",
+            "product_id": "prod-001",
+            "name": "Leaderboard",
+            "delivery_type": "guaranteed",
+            "budget": "123.45",
+            "unit_cost": "5",
+            "volume": 24690,
+            "pricing": {
+              "option": {
+                "pricing_model": "cpm",
+                "pricing_option_id": "cpm-usd",
+                "currency": "USD",
+                "fixed_price": 5.0
+              }
+            },
+            "product_config": {
+              "targeted_ad_unit_ids": [],
+              "creative_placeholders": [
+                {
+                  "width": 300,
+                  "height": 250
+                }
+              ],
+              "targeted_placement_ids": [
+                "4567"
+              ]
+            },
+            "formats_to_provide": [
+              {
+                "format_kind": "image",
+                "params": {
+                  "width": 970,
+                  "height": 250
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "plan": {
+          "media_buy_id": "buy-001",
+          "connection_id": "conn-001",
+          "network_code": "123456",
+          "order": {
+            "name": "PO-42 [adcp:conn-001:buy-001]",
+            "traffickerId": 456,
+            "poNumber": "PO-42",
+            "appliedTeamIds": [
+              7
+            ]
+          },
+          "line_items": [
+            {
+              "package_id": "pkg-001",
+              "line_item": {
+                "name": "Leaderboard",
+                "externalId": "pkg-001",
+                "targeting": {
+                  "inventoryTargeting": {
+                    "targetedPlacementIds": [
+                      4567
+                    ]
+                  }
+                },
+                "creativePlaceholders": [
+                  {
+                    "size": {
+                      "width": 970,
+                      "height": 250
+                    },
+                    "expectedCreativeCount": 1,
+                    "creativeSizeType": "PIXEL"
+                  }
+                ],
+                "lineItemType": "STANDARD",
+                "priority": 8,
+                "creativeRotationType": "EVEN",
+                "deliveryRateType": "EVENLY",
+                "environmentType": "BROWSER"
+              },
+              "flight": {
+                "start_time": "2030-01-01T10:00:00Z",
+                "end_time": "2030-01-11T10:00:00Z",
+                "time_zone": "America/New_York",
+                "day_count_rule": "ceil_remaining_duration_days_min_one"
+              },
+              "price_goal": {
+                "budget": "123.45",
+                "unit_cost": "5",
+                "volume": 24690,
+                "currency": "USD",
+                "cost_type": "CPM",
+                "goal_type": "LIFETIME",
+                "unit_type": "IMPRESSIONS"
+              },
+              "paused": false
+            }
+          ],
+          "advertiser_id": "101"
+        }
+      }
+    },
+    {
+      "id": "custom-catalog-hit-apostrophe",
+      "connection": {
+        "network_code": "123456",
+        "trafficker_id": "456",
+        "network_time_zone": "America/New_York",
+        "order_name_template": "{po_number}",
+        "line_item_name_template": "{package_name}",
+        "applied_team_ids": [
+          "7"
+        ],
+        "custom_targeting_keys": {
+          "segment": "89"
+        },
+        "custom_targeting_value_ids": {
+          "89": {
+            "sports": "90",
+            "sports'news": "90"
+          }
+        }
+      },
+      "buy": {
+        "media_buy_id": "buy-001",
+        "connection_id": "conn-001",
+        "advertiser_id": "101",
+        "po_number": "PO-42",
+        "currency": "USD",
+        "total_budget": "123.45",
+        "start_time": "2030-01-01T10:00:00Z",
+        "end_time": "2030-01-11T10:00:00Z",
+        "packages": [
+          {
+            "package_id": "pkg-001",
+            "product_id": "prod-001",
+            "name": "Leaderboard",
+            "delivery_type": "guaranteed",
+            "budget": "123.45",
+            "unit_cost": "5",
+            "volume": 24690,
+            "pricing": {
+              "option": {
+                "pricing_model": "cpm",
+                "pricing_option_id": "cpm-usd",
+                "currency": "USD",
+                "fixed_price": 5.0
+              }
+            },
+            "product_config": {
+              "targeted_ad_unit_ids": [
+                "123"
+              ],
+              "creative_placeholders": [
+                {
+                  "width": 300,
+                  "height": 250
+                }
+              ]
+            },
+            "formats_to_provide": [
+              {
+                "format_kind": "image",
+                "params": {
+                  "width": 970,
+                  "height": 250
+                }
+              }
+            ],
+            "targeting_overlay": {
+              "custom": {
+                "gam": {
+                  "key_values": {
+                    "89": "sports'news"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "expected": {
+        "plan": {
+          "media_buy_id": "buy-001",
+          "connection_id": "conn-001",
+          "network_code": "123456",
+          "order": {
+            "name": "PO-42 [adcp:conn-001:buy-001]",
+            "traffickerId": 456,
+            "poNumber": "PO-42",
+            "appliedTeamIds": [
+              7
+            ]
+          },
+          "line_items": [
+            {
+              "package_id": "pkg-001",
+              "line_item": {
+                "name": "Leaderboard",
+                "externalId": "pkg-001",
+                "targeting": {
+                  "inventoryTargeting": {
+                    "targetedAdUnits": [
+                      {
+                        "adUnitId": "123",
+                        "includeDescendants": true
+                      }
+                    ]
+                  },
+                  "customTargeting": {
+                    "xsi_type": "CustomCriteriaSet",
+                    "logicalOperator": "OR",
+                    "children": [
+                      {
+                        "xsi_type": "CustomCriteriaSet",
+                        "logicalOperator": "AND",
+                        "children": [
+                          {
+                            "xsi_type": "CustomCriteria",
+                            "keyId": 89,
+                            "operator": "IS",
+                            "valueIds": [
+                              90
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "creativePlaceholders": [
+                  {
+                    "size": {
+                      "width": 970,
+                      "height": 250
+                    },
+                    "expectedCreativeCount": 1,
+                    "creativeSizeType": "PIXEL"
+                  }
+                ],
+                "lineItemType": "STANDARD",
+                "priority": 8,
+                "creativeRotationType": "EVEN",
+                "deliveryRateType": "EVENLY",
+                "environmentType": "BROWSER"
+              },
+              "flight": {
+                "start_time": "2030-01-01T10:00:00Z",
+                "end_time": "2030-01-11T10:00:00Z",
+                "time_zone": "America/New_York",
+                "day_count_rule": "ceil_remaining_duration_days_min_one"
+              },
+              "price_goal": {
+                "budget": "123.45",
+                "unit_cost": "5",
+                "volume": 24690,
+                "currency": "USD",
+                "cost_type": "CPM",
+                "goal_type": "LIFETIME",
+                "unit_type": "IMPRESSIONS"
+              },
+              "paused": false
+            }
+          ],
+          "advertiser_id": "101"
+        }
+      }
+    },
+    {
+      "id": "custom-catalog-miss-no-mutation",
+      "connection": {
+        "network_code": "123456",
+        "trafficker_id": "456",
+        "network_time_zone": "America/New_York",
+        "order_name_template": "{po_number}",
+        "line_item_name_template": "{package_name}",
+        "applied_team_ids": [
+          "7"
+        ],
+        "custom_targeting_keys": {
+          "segment": "89"
+        },
+        "custom_targeting_value_ids": {
+          "89": {
+            "sports": "90"
+          }
+        }
+      },
+      "buy": {
+        "media_buy_id": "buy-001",
+        "connection_id": "conn-001",
+        "advertiser_id": "101",
+        "po_number": "PO-42",
+        "currency": "USD",
+        "total_budget": "123.45",
+        "start_time": "2030-01-01T10:00:00Z",
+        "end_time": "2030-01-11T10:00:00Z",
+        "packages": [
+          {
+            "package_id": "pkg-001",
+            "product_id": "prod-001",
+            "name": "Leaderboard",
+            "delivery_type": "guaranteed",
+            "budget": "123.45",
+            "unit_cost": "5",
+            "volume": 24690,
+            "pricing": {
+              "option": {
+                "pricing_model": "cpm",
+                "pricing_option_id": "cpm-usd",
+                "currency": "USD",
+                "fixed_price": 5.0
+              }
+            },
+            "product_config": {
+              "targeted_ad_unit_ids": [
+                "123"
+              ],
+              "creative_placeholders": [
+                {
+                  "width": 300,
+                  "height": 250
+                }
+              ]
+            },
+            "formats_to_provide": [
+              {
+                "format_kind": "image",
+                "params": {
+                  "width": 970,
+                  "height": 250
+                }
+              }
+            ],
+            "targeting_overlay": {
+              "custom": {
+                "gam": {
+                  "key_values": {
+                    "89": "missing"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "expected": {
+        "problems": [
+          {
+            "code": "UNSUPPORTED_FEATURE",
+            "subject_type": "package",
+            "subject_id": "pkg-001",
+            "field": "custom",
+            "package_id": "pkg-001",
+            "rejected_value": "missing"
+          }
+        ]
+      }
+    },
+    {
+      "id": "pricing-cpc",
+      "connection": {
+        "network_code": "123456",
+        "trafficker_id": "456",
+        "network_time_zone": "America/New_York",
+        "order_name_template": "{po_number}",
+        "line_item_name_template": "{package_name}",
+        "applied_team_ids": [
+          "7"
+        ],
+        "custom_targeting_keys": {
+          "segment": "89"
+        },
+        "custom_targeting_value_ids": {
+          "89": {
+            "sports": "90"
+          }
+        }
+      },
+      "buy": {
+        "media_buy_id": "buy-001",
+        "connection_id": "conn-001",
+        "advertiser_id": "101",
+        "po_number": "PO-42",
+        "currency": "USD",
+        "total_budget": "123.45",
+        "start_time": "2030-01-01T10:00:00Z",
+        "end_time": "2030-01-11T10:00:00Z",
+        "packages": [
+          {
+            "package_id": "pkg-001",
+            "product_id": "prod-001",
+            "name": "Leaderboard",
+            "delivery_type": "non_guaranteed",
+            "budget": "123.45",
+            "unit_cost": "5",
+            "volume": 24690,
+            "pricing": {
+              "option": {
+                "pricing_model": "cpc",
+                "pricing_option_id": "cpc-usd",
+                "currency": "USD",
+                "fixed_price": 5.0
+              }
+            },
+            "product_config": {
+              "targeted_ad_unit_ids": [
+                "123"
+              ],
+              "creative_placeholders": [
+                {
+                  "width": 300,
+                  "height": 250
+                }
+              ]
+            },
+            "formats_to_provide": [
+              {
+                "format_kind": "image",
+                "params": {
+                  "width": 970,
+                  "height": 250
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "plan": {
+          "media_buy_id": "buy-001",
+          "connection_id": "conn-001",
+          "network_code": "123456",
+          "order": {
+            "name": "PO-42 [adcp:conn-001:buy-001]",
+            "traffickerId": 456,
+            "poNumber": "PO-42",
+            "appliedTeamIds": [
+              7
+            ]
+          },
+          "line_items": [
+            {
+              "package_id": "pkg-001",
+              "line_item": {
+                "name": "Leaderboard",
+                "externalId": "pkg-001",
+                "targeting": {
+                  "inventoryTargeting": {
+                    "targetedAdUnits": [
+                      {
+                        "adUnitId": "123",
+                        "includeDescendants": true
+                      }
+                    ]
+                  }
+                },
+                "creativePlaceholders": [
+                  {
+                    "size": {
+                      "width": 970,
+                      "height": 250
+                    },
+                    "expectedCreativeCount": 1,
+                    "creativeSizeType": "PIXEL"
+                  }
+                ],
+                "lineItemType": "PRICE_PRIORITY",
+                "priority": 12,
+                "creativeRotationType": "EVEN",
+                "deliveryRateType": "EVENLY",
+                "environmentType": "BROWSER"
+              },
+              "flight": {
+                "start_time": "2030-01-01T10:00:00Z",
+                "end_time": "2030-01-11T10:00:00Z",
+                "time_zone": "America/New_York",
+                "day_count_rule": "ceil_remaining_duration_days_min_one"
+              },
+              "price_goal": {
+                "budget": "123.45",
+                "unit_cost": "5",
+                "volume": 24690,
+                "currency": "USD",
+                "cost_type": "CPC",
+                "goal_type": "LIFETIME",
+                "unit_type": "CLICKS"
+              },
+              "paused": false
+            }
+          ],
+          "advertiser_id": "101"
+        }
+      }
+    },
+    {
+      "id": "pricing-vcpm",
+      "connection": {
+        "network_code": "123456",
+        "trafficker_id": "456",
+        "network_time_zone": "America/New_York",
+        "order_name_template": "{po_number}",
+        "line_item_name_template": "{package_name}",
+        "applied_team_ids": [
+          "7"
+        ],
+        "custom_targeting_keys": {
+          "segment": "89"
+        },
+        "custom_targeting_value_ids": {
+          "89": {
+            "sports": "90"
+          }
+        }
+      },
+      "buy": {
+        "media_buy_id": "buy-001",
+        "connection_id": "conn-001",
+        "advertiser_id": "101",
+        "po_number": "PO-42",
+        "currency": "USD",
+        "total_budget": "123.45",
+        "start_time": "2030-01-01T10:00:00Z",
+        "end_time": "2030-01-11T10:00:00Z",
+        "packages": [
+          {
+            "package_id": "pkg-001",
+            "product_id": "prod-001",
+            "name": "Leaderboard",
+            "delivery_type": "non_guaranteed",
+            "budget": "123.45",
+            "unit_cost": "5",
+            "volume": 24690,
+            "pricing": {
+              "option": {
+                "pricing_model": "vcpm",
+                "pricing_option_id": "vcpm-usd",
+                "currency": "USD",
+                "fixed_price": 5.0
+              }
+            },
+            "product_config": {
+              "targeted_ad_unit_ids": [
+                "123"
+              ],
+              "creative_placeholders": [
+                {
+                  "width": 300,
+                  "height": 250
+                }
+              ]
+            },
+            "formats_to_provide": [
+              {
+                "format_kind": "image",
+                "params": {
+                  "width": 970,
+                  "height": 250
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "plan": {
+          "media_buy_id": "buy-001",
+          "connection_id": "conn-001",
+          "network_code": "123456",
+          "order": {
+            "name": "PO-42 [adcp:conn-001:buy-001]",
+            "traffickerId": 456,
+            "poNumber": "PO-42",
+            "appliedTeamIds": [
+              7
+            ]
+          },
+          "line_items": [
+            {
+              "package_id": "pkg-001",
+              "line_item": {
+                "name": "Leaderboard",
+                "externalId": "pkg-001",
+                "targeting": {
+                  "inventoryTargeting": {
+                    "targetedAdUnits": [
+                      {
+                        "adUnitId": "123",
+                        "includeDescendants": true
+                      }
+                    ]
+                  }
+                },
+                "creativePlaceholders": [
+                  {
+                    "size": {
+                      "width": 970,
+                      "height": 250
+                    },
+                    "expectedCreativeCount": 1,
+                    "creativeSizeType": "PIXEL"
+                  }
+                ],
+                "lineItemType": "STANDARD",
+                "priority": 8,
+                "creativeRotationType": "EVEN",
+                "deliveryRateType": "EVENLY",
+                "environmentType": "BROWSER"
+              },
+              "flight": {
+                "start_time": "2030-01-01T10:00:00Z",
+                "end_time": "2030-01-11T10:00:00Z",
+                "time_zone": "America/New_York",
+                "day_count_rule": "ceil_remaining_duration_days_min_one"
+              },
+              "price_goal": {
+                "budget": "123.45",
+                "unit_cost": "5",
+                "volume": 24690,
+                "currency": "USD",
+                "cost_type": "VCPM",
+                "goal_type": "LIFETIME",
+                "unit_type": "VIEWABLE_IMPRESSIONS"
+              },
+              "paused": false
+            }
+          ],
+          "advertiser_id": "101"
+        }
+      }
+    },
+    {
+      "id": "pricing-flat_rate",
+      "connection": {
+        "network_code": "123456",
+        "trafficker_id": "456",
+        "network_time_zone": "America/New_York",
+        "order_name_template": "{po_number}",
+        "line_item_name_template": "{package_name}",
+        "applied_team_ids": [
+          "7"
+        ],
+        "custom_targeting_keys": {
+          "segment": "89"
+        },
+        "custom_targeting_value_ids": {
+          "89": {
+            "sports": "90"
+          }
+        }
+      },
+      "buy": {
+        "media_buy_id": "buy-001",
+        "connection_id": "conn-001",
+        "advertiser_id": "101",
+        "po_number": "PO-42",
+        "currency": "USD",
+        "total_budget": "123.45",
+        "start_time": "2030-01-01T10:00:00Z",
+        "end_time": "2030-01-11T10:00:00Z",
+        "packages": [
+          {
+            "package_id": "pkg-001",
+            "product_id": "prod-001",
+            "name": "Leaderboard",
+            "delivery_type": "non_guaranteed",
+            "budget": "123.45",
+            "unit_cost": "5",
+            "volume": 24690,
+            "pricing": {
+              "option": {
+                "pricing_model": "flat_rate",
+                "pricing_option_id": "flat_rate-usd",
+                "currency": "USD",
+                "fixed_price": 5.0
+              }
+            },
+            "product_config": {
+              "targeted_ad_unit_ids": [
+                "123"
+              ],
+              "creative_placeholders": [
+                {
+                  "width": 300,
+                  "height": 250
+                }
+              ]
+            },
+            "formats_to_provide": [
+              {
+                "format_kind": "image",
+                "params": {
+                  "width": 970,
+                  "height": 250
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "plan": {
+          "media_buy_id": "buy-001",
+          "connection_id": "conn-001",
+          "network_code": "123456",
+          "order": {
+            "name": "PO-42 [adcp:conn-001:buy-001]",
+            "traffickerId": 456,
+            "poNumber": "PO-42",
+            "appliedTeamIds": [
+              7
+            ]
+          },
+          "line_items": [
+            {
+              "package_id": "pkg-001",
+              "line_item": {
+                "name": "Leaderboard",
+                "externalId": "pkg-001",
+                "targeting": {
+                  "inventoryTargeting": {
+                    "targetedAdUnits": [
+                      {
+                        "adUnitId": "123",
+                        "includeDescendants": true
+                      }
+                    ]
+                  }
+                },
+                "creativePlaceholders": [
+                  {
+                    "size": {
+                      "width": 970,
+                      "height": 250
+                    },
+                    "expectedCreativeCount": 1,
+                    "creativeSizeType": "PIXEL"
+                  }
+                ],
+                "lineItemType": "SPONSORSHIP",
+                "priority": 4,
+                "creativeRotationType": "EVEN",
+                "deliveryRateType": "EVENLY",
+                "environmentType": "BROWSER"
+              },
+              "flight": {
+                "start_time": "2030-01-01T10:00:00Z",
+                "end_time": "2030-01-11T10:00:00Z",
+                "time_zone": "America/New_York",
+                "day_count_rule": "ceil_remaining_duration_days_min_one"
+              },
+              "price_goal": {
+                "budget": "123.45",
+                "unit_cost": "5",
+                "volume": 24690,
+                "currency": "USD",
+                "cost_type": "CPD",
+                "goal_type": "DAILY",
+                "unit_type": "IMPRESSIONS"
+              },
+              "paused": false
+            }
+          ],
+          "advertiser_id": "101"
+        }
+      }
+    },
+    {
+      "id": "auction-carrier-unit-cost",
+      "connection": {
+        "network_code": "123456",
+        "trafficker_id": "456",
+        "network_time_zone": "America/New_York",
+        "order_name_template": "{po_number}",
+        "line_item_name_template": "{package_name}",
+        "applied_team_ids": [
+          "7"
+        ],
+        "custom_targeting_keys": {
+          "segment": "89"
+        },
+        "custom_targeting_value_ids": {
+          "89": {
+            "sports": "90"
+          }
+        }
+      },
+      "buy": {
+        "media_buy_id": "buy-001",
+        "connection_id": "conn-001",
+        "advertiser_id": "101",
+        "po_number": "PO-42",
+        "currency": "USD",
+        "total_budget": "123.45",
+        "start_time": "2030-01-01T10:00:00Z",
+        "end_time": "2030-01-11T10:00:00Z",
+        "packages": [
+          {
+            "package_id": "pkg-001",
+            "product_id": "prod-001",
+            "name": "Leaderboard",
+            "delivery_type": "guaranteed",
+            "budget": "123.45",
+            "unit_cost": "7.25",
+            "volume": 24690,
+            "pricing": {
+              "option": {
+                "pricing_model": "cpm",
+                "pricing_option_id": "cpm-usd",
+                "currency": "USD",
+                "floor_price": 2.0
+              },
+              "bid_price": "7.25"
+            },
+            "product_config": {
+              "targeted_ad_unit_ids": [
+                "123"
+              ],
+              "creative_placeholders": [
+                {
+                  "width": 300,
+                  "height": 250
+                }
+              ]
+            },
+            "formats_to_provide": [
+              {
+                "format_kind": "image",
+                "params": {
+                  "width": 970,
+                  "height": 250
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "plan": {
+          "media_buy_id": "buy-001",
+          "connection_id": "conn-001",
+          "network_code": "123456",
+          "order": {
+            "name": "PO-42 [adcp:conn-001:buy-001]",
+            "traffickerId": 456,
+            "poNumber": "PO-42",
+            "appliedTeamIds": [
+              7
+            ]
+          },
+          "line_items": [
+            {
+              "package_id": "pkg-001",
+              "line_item": {
+                "name": "Leaderboard",
+                "externalId": "pkg-001",
+                "targeting": {
+                  "inventoryTargeting": {
+                    "targetedAdUnits": [
+                      {
+                        "adUnitId": "123",
+                        "includeDescendants": true
+                      }
+                    ]
+                  }
+                },
+                "creativePlaceholders": [
+                  {
+                    "size": {
+                      "width": 970,
+                      "height": 250
+                    },
+                    "expectedCreativeCount": 1,
+                    "creativeSizeType": "PIXEL"
+                  }
+                ],
+                "lineItemType": "STANDARD",
+                "priority": 8,
+                "creativeRotationType": "EVEN",
+                "deliveryRateType": "EVENLY",
+                "environmentType": "BROWSER"
+              },
+              "flight": {
+                "start_time": "2030-01-01T10:00:00Z",
+                "end_time": "2030-01-11T10:00:00Z",
+                "time_zone": "America/New_York",
+                "day_count_rule": "ceil_remaining_duration_days_min_one"
+              },
+              "price_goal": {
+                "budget": "123.45",
+                "unit_cost": "7.25",
+                "volume": 24690,
+                "currency": "USD",
+                "cost_type": "CPM",
+                "goal_type": "LIFETIME",
+                "unit_type": "IMPRESSIONS"
+              },
+              "paused": false
+            }
+          ],
+          "advertiser_id": "101"
+        }
+      }
+    },
+    {
+      "id": "missing-timezone-refused",
+      "connection": {
+        "network_code": "123456",
+        "trafficker_id": "456",
+        "network_time_zone": null,
+        "order_name_template": "{po_number}",
+        "line_item_name_template": "{package_name}",
+        "applied_team_ids": [
+          "7"
+        ],
+        "custom_targeting_keys": {
+          "segment": "89"
+        },
+        "custom_targeting_value_ids": {
+          "89": {
+            "sports": "90"
+          }
+        }
+      },
+      "buy": {
+        "media_buy_id": "buy-001",
+        "connection_id": "conn-001",
+        "advertiser_id": "101",
+        "po_number": "PO-42",
+        "currency": "USD",
+        "total_budget": "123.45",
+        "start_time": "2030-01-01T10:00:00Z",
+        "end_time": "2030-01-11T10:00:00Z",
+        "packages": [
+          {
+            "package_id": "pkg-001",
+            "product_id": "prod-001",
+            "name": "Leaderboard",
+            "delivery_type": "guaranteed",
+            "budget": "123.45",
+            "unit_cost": "5",
+            "volume": 24690,
+            "pricing": {
+              "option": {
+                "pricing_model": "cpm",
+                "pricing_option_id": "cpm-usd",
+                "currency": "USD",
+                "fixed_price": 5.0
+              }
+            },
+            "product_config": {
+              "targeted_ad_unit_ids": [
+                "123"
+              ],
+              "creative_placeholders": [
+                {
+                  "width": 300,
+                  "height": 250
+                }
+              ]
+            },
+            "formats_to_provide": [
+              {
+                "format_kind": "image",
+                "params": {
+                  "width": 970,
+                  "height": 250
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "problems": [
+          {
+            "code": "CONFIGURATION_ERROR",
+            "field": "network_time_zone",
+            "package_id": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "invalid-team-id-refused",
+      "connection": {
+        "network_code": "123456",
+        "trafficker_id": "456",
+        "network_time_zone": "America/New_York",
+        "order_name_template": "{po_number}",
+        "line_item_name_template": "{package_name}",
+        "applied_team_ids": [
+          "not-an-id"
+        ],
+        "custom_targeting_keys": {
+          "segment": "89"
+        },
+        "custom_targeting_value_ids": {
+          "89": {
+            "sports": "90"
+          }
+        }
+      },
+      "buy": {
+        "media_buy_id": "buy-001",
+        "connection_id": "conn-001",
+        "advertiser_id": "101",
+        "po_number": "PO-42",
+        "currency": "USD",
+        "total_budget": "123.45",
+        "start_time": "2030-01-01T10:00:00Z",
+        "end_time": "2030-01-11T10:00:00Z",
+        "packages": [
+          {
+            "package_id": "pkg-001",
+            "product_id": "prod-001",
+            "name": "Leaderboard",
+            "delivery_type": "guaranteed",
+            "budget": "123.45",
+            "unit_cost": "5",
+            "volume": 24690,
+            "pricing": {
+              "option": {
+                "pricing_model": "cpm",
+                "pricing_option_id": "cpm-usd",
+                "currency": "USD",
+                "fixed_price": 5.0
+              }
+            },
+            "product_config": {
+              "targeted_ad_unit_ids": [
+                "123"
+              ],
+              "creative_placeholders": [
+                {
+                  "width": 300,
+                  "height": 250
+                }
+              ]
+            },
+            "formats_to_provide": [
+              {
+                "format_kind": "image",
+                "params": {
+                  "width": 970,
+                  "height": 250
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "problems": [
+          {
+            "code": "CONFIGURATION_ERROR",
+            "field": "applied_team_ids",
+            "package_id": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "invalid-custom-key-id-refused",
+      "connection": {
+        "network_code": "123456",
+        "trafficker_id": "456",
+        "network_time_zone": "America/New_York",
+        "order_name_template": "{po_number}",
+        "line_item_name_template": "{package_name}",
+        "applied_team_ids": [
+          "7"
+        ],
+        "custom_targeting_keys": {
+          "segment": "bad"
+        },
+        "custom_targeting_value_ids": {
+          "89": {
+            "sports": "90"
+          }
+        },
+        "axe_include_key": "segment"
+      },
+      "buy": {
+        "media_buy_id": "buy-001",
+        "connection_id": "conn-001",
+        "advertiser_id": "101",
+        "po_number": "PO-42",
+        "currency": "USD",
+        "total_budget": "123.45",
+        "start_time": "2030-01-01T10:00:00Z",
+        "end_time": "2030-01-11T10:00:00Z",
+        "packages": [
+          {
+            "package_id": "pkg-001",
+            "product_id": "prod-001",
+            "name": "Leaderboard",
+            "delivery_type": "guaranteed",
+            "budget": "123.45",
+            "unit_cost": "5",
+            "volume": 32123,
+            "pricing": {
+              "option": {
+                "pricing_model": "cpm",
+                "pricing_option_id": "cpm-usd",
+                "currency": "USD",
+                "fixed_price": 5.0
+              }
+            },
+            "product_config": {
+              "targeted_ad_unit_ids": [
+                "123"
+              ],
+              "creative_placeholders": [
+                {
+                  "width": 300,
+                  "height": 250
+                }
+              ]
+            },
+            "formats_to_provide": [
+              {
+                "format_kind": "image",
+                "params": {
+                  "width": 970,
+                  "height": 250
+                }
+              }
+            ],
+            "targeting_overlay": {
+              "axe_include_segment": "sports"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "problems": [
+          {
+            "code": "CONFIGURATION_ERROR",
+            "field": "custom_targeting_keys",
+            "package_id": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "malformed-custom-gam-container",
+      "connection": {
+        "network_code": "123456",
+        "trafficker_id": "456",
+        "network_time_zone": "America/New_York",
+        "order_name_template": "{po_number}",
+        "line_item_name_template": "{package_name}",
+        "applied_team_ids": [
+          "7"
+        ],
+        "custom_targeting_keys": {
+          "segment": "89"
+        },
+        "custom_targeting_value_ids": {
+          "89": {
+            "sports": "90"
+          }
+        }
+      },
+      "buy": {
+        "media_buy_id": "buy-001",
+        "connection_id": "conn-001",
+        "advertiser_id": "101",
+        "po_number": "PO-42",
+        "currency": "USD",
+        "total_budget": "123.45",
+        "start_time": "2030-01-01T10:00:00Z",
+        "end_time": "2030-01-11T10:00:00Z",
+        "packages": [
+          {
+            "package_id": "pkg-001",
+            "product_id": "prod-001",
+            "name": "Leaderboard",
+            "delivery_type": "guaranteed",
+            "budget": "123.45",
+            "unit_cost": "5",
+            "volume": 32123,
+            "pricing": {
+              "option": {
+                "pricing_model": "cpm",
+                "pricing_option_id": "cpm-usd",
+                "currency": "USD",
+                "fixed_price": 5.0
+              }
+            },
+            "product_config": {
+              "targeted_ad_unit_ids": [
+                "123"
+              ],
+              "creative_placeholders": [
+                {
+                  "width": 300,
+                  "height": 250
+                }
+              ]
+            },
+            "formats_to_provide": [
+              {
+                "format_kind": "image",
+                "params": {
+                  "width": 970,
+                  "height": 250
+                }
+              }
+            ],
+            "targeting_overlay": {
+              "custom": {
+                "gam": 1
+              }
+            }
+          }
+        ]
+      },
+      "expected": {
+        "problems": [
+          {
+            "code": "VALIDATION_ERROR",
+            "subject_type": "package",
+            "subject_id": "pkg-001",
+            "field": "custom",
+            "package_id": "pkg-001"
+          }
+        ]
+      }
+    },
+    {
+      "id": "malformed-custom-key-values-container",
+      "connection": {
+        "network_code": "123456",
+        "trafficker_id": "456",
+        "network_time_zone": "America/New_York",
+        "order_name_template": "{po_number}",
+        "line_item_name_template": "{package_name}",
+        "applied_team_ids": [
+          "7"
+        ],
+        "custom_targeting_keys": {
+          "segment": "89"
+        },
+        "custom_targeting_value_ids": {
+          "89": {
+            "sports": "90"
+          }
+        }
+      },
+      "buy": {
+        "media_buy_id": "buy-001",
+        "connection_id": "conn-001",
+        "advertiser_id": "101",
+        "po_number": "PO-42",
+        "currency": "USD",
+        "total_budget": "123.45",
+        "start_time": "2030-01-01T10:00:00Z",
+        "end_time": "2030-01-11T10:00:00Z",
+        "packages": [
+          {
+            "package_id": "pkg-001",
+            "product_id": "prod-001",
+            "name": "Leaderboard",
+            "delivery_type": "guaranteed",
+            "budget": "123.45",
+            "unit_cost": "5",
+            "volume": 32123,
+            "pricing": {
+              "option": {
+                "pricing_model": "cpm",
+                "pricing_option_id": "cpm-usd",
+                "currency": "USD",
+                "fixed_price": 5.0
+              }
+            },
+            "product_config": {
+              "targeted_ad_unit_ids": [
+                "123"
+              ],
+              "creative_placeholders": [
+                {
+                  "width": 300,
+                  "height": 250
+                }
+              ]
+            },
+            "formats_to_provide": [
+              {
+                "format_kind": "image",
+                "params": {
+                  "width": 970,
+                  "height": 250
+                }
+              }
+            ],
+            "targeting_overlay": {
+              "custom": {
+                "gam": {
+                  "key_values": 1
+                }
+              }
+            }
+          }
+        ]
+      },
+      "expected": {
+        "problems": [
+          {
+            "code": "VALIDATION_ERROR",
+            "subject_type": "package",
+            "subject_id": "pkg-001",
+            "field": "custom",
+            "package_id": "pkg-001"
+          }
+        ]
+      }
+    }
+  ]
+}

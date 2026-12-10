@@ -1,39 +1,98 @@
+import html
 import logging
 import uuid
 from collections.abc import Mapping, Sequence
-from datetime import datetime
-from typing import Any
+from datetime import UTC, datetime
+from functools import cached_property
+from typing import Any, ClassVar
 
-from pydantic import JsonValue
+from pydantic import AliasChoices, AliasPath, ConfigDict, Field, JsonValue
 
 from src.adapters.base import (
     AdapterCreateRequest,
     AdapterCreateResult,
     AdapterUpdateResult,
-    AdServerAdapter,
     CreativeEngineAdapter,
+    LegacyAdServerAdapter,
     StoredPackage,
+    _legacy_association_ids,
+    _legacy_created_id,
+    _legacy_media_assets,
 )
+from src.adapters.connection_config import ConnectionReadiness, ManagedConnection, ManagedConnectionField
 from src.adapters.constants import require_supported_update_action
 from src.adapters.utils.pricing import resolve_package_rate
 from src.adapters.vendor_http import VendorHttpClient, require_vendor
-from src.core.errors.details import CapabilityRefusalDetails, EntityRefDetails
+from src.core.adapter_delivery import MediaBuyDeliveryInputs
+from src.core.adapter_product import LegacyProductInputs
+from src.core.adapter_types import ConnectionConfig, NoProductConfig
+from src.core.adapter_types import Placement as AdapterPlacement
+from src.core.errors.details import EntityRefDetails
 from src.core.exceptions import (
-    AdCPCapabilityNotSupportedError,
     AdCPPackageNotFoundError,
 )
 from src.core.schemas import *
 from src.core.security.outbound_http import OperatorEndpoint, OutboundError
-from src.core.traffic_carrier import CreativesByPackage
+from src.core.stored_package import stored_package
+from src.core.traffic_carrier import AdapterCreativeAsset, CreativesByPackage
 from src.core.utils.frequency_cap import suppress_cooldown_minutes
 
 
-class Kevel(AdServerAdapter):
+class KevelConnectionConfig(ConnectionConfig):
+    model_config = ConfigDict(validate_by_name=True)
+
+    network_id: int | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "network_id", AliasPath("legacy_values", "kevel_network_id"), AliasPath("config_document", "network_id")
+        ),
+    )
+    api_key: str | None = Field(
+        default=None,
+        repr=False,
+        validation_alias=AliasChoices(
+            "api_key", AliasPath("legacy_values", "kevel_api_key"), AliasPath("config_document", "api_key")
+        ),
+    )
+    userdb_enabled: bool = Field(
+        default=False, validation_alias=AliasChoices("userdb_enabled", AliasPath("config_document", "userdb_enabled"))
+    )
+    frequency_capping_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "frequency_capping_enabled", AliasPath("config_document", "frequency_capping_enabled")
+        ),
+    )
+
+
+class Kevel(LegacyAdServerAdapter[NoProductConfig]):
     """
     Adapter for interacting with the Kevel Management API.
     """
 
+    key = "kevel"
+    aliases = ()
+    legacy_review_required_field: ClassVar[str] = "kevel_manual_approval_required"
+    managed_connection = ManagedConnection(
+        fields=(
+            ManagedConnectionField("kevel_network_id", "network_id"),
+            ManagedConnectionField("kevel_api_key", "api_key", presence_key="has_api_key"),
+            ManagedConnectionField(legacy_review_required_field, "manual_approval_required", boolean=True),
+        ),
+        principal_platform=key,
+        management_advertiser="placeholder",
+        provisioning_advertiser_template="",
+        signup_required=("kevel_network_id", "kevel_api_key"),
+        incomplete_signup_message="Kevel configuration incomplete. You can configure it later in settings.",
+    )
+    connection_config_class = KevelConnectionConfig
     adapter_name = "kevel"
+    legacy_requires_line_items = True
+    update_handlers = {**LegacyAdServerAdapter.update_handlers, "budget": "_legacy_change_goal"}
+    legacy_media_types = frozenset({"image", "video"})
+
+    def _legacy_upload_assets(self, placed: AdapterPlacement, assets: list[AdapterCreativeAsset]) -> list[AssetStatus]:
+        return self.add_creative_assets(placed.order_id, assets, datetime.now(UTC), line_items=placed.line_items)
 
     # Kevel specializes in social and retail_media
     # V3 channel names: native → social, retail → retail_media
@@ -41,15 +100,19 @@ class Kevel(AdServerAdapter):
 
     def __init__(
         self,
-        config: dict[str, Any],
+        config: Mapping[str, Any] | ConnectionConfig,
         principal: Principal,
         creative_engine: CreativeEngineAdapter | None = None,
         tenant_id: str | None = None,
+        *,
+        advertiser_id: str | None = None,
     ):
-        super().__init__(config, principal, creative_engine, tenant_id)
+        super().__init__(config, principal, creative_engine, tenant_id, advertiser_id=advertiser_id)
 
         # Get Kevel-specific principal ID
-        self.advertiser_id = self._require_config(self.principal.get_adapter_id("kevel"), field="advertiser_id")
+        self.advertiser_id = self.adapter_principal_id
+        if self.connection_config is None:
+            self.advertiser_id = self._require_config(self.advertiser_id, field="advertiser_id")
 
         # Get Kevel configuration
         self.network_id = self.config.get("network_id")
@@ -60,11 +123,24 @@ class Kevel(AdServerAdapter):
         self.userdb_enabled = self.config.get("userdb_enabled", False)
         self.frequency_capping_enabled = self.config.get("frequency_capping_enabled", False)
 
-        self.network_id = self._require_config(self.network_id, field="network_id")
-        self.api_key = self._require_config(self.api_key, field="api_key")
-        self._vendor: VendorHttpClient | None = VendorHttpClient(
-            base_url=self.base_url,
-            headers={"X-Adzerk-ApiKey": self.api_key, "Content-Type": "application/json"},
+        # Legacy callers retain eager validation; typed construction is pure.
+        if self.connection_config is None:
+            _ = self._vendor
+
+    @classmethod
+    def connection_readiness(cls, config: ConnectionConfig) -> ConnectionReadiness:
+        cls._check_connection_config(config)
+        return ConnectionReadiness(
+            missing_fields=tuple(name for name in ("network_id", "api_key") if not getattr(config, name))
+        )
+
+    @cached_property
+    def _vendor(self) -> VendorHttpClient:
+        self._require_config(self.advertiser_id, field="advertiser_id")
+        self._require_config(self.network_id, field="network_id")
+        api_key = self._require_config(self.api_key, field="api_key")
+        return VendorHttpClient(
+            base_url=self.base_url, headers={"X-Adzerk-ApiKey": api_key, "Content-Type": "application/json"}
         )
 
     # Supported device types (Kevel doesn't support CTV)
@@ -200,8 +276,10 @@ class Kevel(AdServerAdapter):
         package_pricing_info: dict[str, dict[str, Any]] | None = None,
         *,
         creatives_by_package: CreativesByPackage | None = None,
+        product_inputs: Mapping[str, LegacyProductInputs] | None = None,
     ) -> AdapterCreateResult:
         """Creates a new Campaign and associated Flights in Kevel."""
+        self._validate_package_targeting(packages)
         # Log operation
         self.audit_logger.log_operation(
             operation="create_media_buy",
@@ -215,19 +293,6 @@ class Kevel(AdServerAdapter):
         self.log(
             f"Kevel.create_media_buy for principal '{self.principal.name}' (Kevel advertiser ID: {self.advertiser_id})",
         )
-
-        # Validate targeting from MediaPackage objects (targeting_overlay is populated from request)
-        unsupported_features = []
-        for package in packages:
-            if package.targeting_overlay:
-                features = self._validate_targeting(package.targeting_overlay)
-                if features:
-                    unsupported_features.extend(features)
-
-        if unsupported_features:
-            error_msg = f"Unsupported targeting features for Kevel: {'; '.join(unsupported_features)}"
-            self.log(f"[red]Error: {error_msg}[/red]")
-            raise AdCPCapabilityNotSupportedError(details=CapabilityRefusalDetails(rejected_value=unsupported_features))
 
         # Generate a media buy ID
         media_buy_id = f"kevel_{request.po_number}" if request.po_number else f"kevel_{uuid.uuid4().hex[:8]}"
@@ -249,14 +314,15 @@ class Kevel(AdServerAdapter):
 
         response = require_vendor(self._vendor, vendor="Kevel").call("POST", "/campaign", json=campaign_payload)
         campaign_data = response.json()
-        campaign_id = campaign_data["Id"]
+        campaign_id = _legacy_created_id(campaign_data, "Id")
         self.audit_logger.log_success(f"Created Kevel Campaign ID: {campaign_id}")
 
+        platform_line_item_ids: dict[str, str] = {}
         # Create flights for each package
         for package in packages:
             rate = resolve_package_rate(package, package_pricing_info)
 
-            flight_payload = {
+            flight_payload: dict[str, JsonValue] = {
                 "Name": package.name,
                 "CampaignId": campaign_id,
                 "Priority": 5,  # Standard priority
@@ -297,30 +363,31 @@ class Kevel(AdServerAdapter):
                         )  # Convert to hours, minimum 1 (int for Kevel API)
                         flight_payload["FreqCapType"] = 1  # 1 = per user (cookie-based)
 
-            require_vendor(self._vendor, vendor="Kevel").call("POST", "/flight", json=flight_payload)
+            flight_response = require_vendor(self._vendor, vendor="Kevel").call("POST", "/flight", json=flight_payload)
+            platform_line_item_ids[package.package_id] = str(_legacy_created_id(flight_response.json(), "Id"))
 
         # Use the actual campaign ID from Kevel
         media_buy_id = f"kevel_{campaign_id}"
 
-        return self._build_create_success(media_buy_id, packages)
+        return self._build_create_success(media_buy_id, packages, platform_line_item_ids=platform_line_item_ids)
 
     def add_creative_assets(
-        self, media_buy_id: str, assets: Sequence[Mapping[str, Any]], today: datetime
+        self,
+        media_buy_id: str,
+        assets: Sequence[Mapping[str, Any]],
+        today: datetime,
+        *,
+        line_items: Mapping[str, Sequence[str]] | None = None,
     ) -> list[AssetStatus]:
         """Creates new Creatives in Kevel and associates them with Flights."""
         self.log(f"Kevel.add_creative_assets for media buy '{media_buy_id}'")
         created_asset_statuses = []
 
         try:
-            # Get all flights for the campaign to map package names to flight IDs
-            flights_response = require_vendor(self._vendor, vendor="Kevel").call(
-                "GET", "/flight", params={"campaignId": media_buy_id}
-            )
-            flights = flights_response.json().get("items", [])
-            flight_map = {flight["Name"]: flight["Id"] for flight in flights}
+            planned = [(asset, _legacy_association_ids(asset, line_items)) for asset in _legacy_media_assets(assets)]
 
-            for asset in assets:
-                creative_payload = {
+            for asset, flight_ids_to_associate in planned:
+                creative_payload: dict[str, JsonValue] = {
                     "Name": asset["name"],
                     "IsActive": True,
                 }
@@ -330,7 +397,8 @@ class Kevel(AdServerAdapter):
                     creative_payload["Data"] = asset.get("template_data", {})
                 elif asset["format"] == "image":
                     creative_payload["Body"] = (
-                        f"<a href='{asset['click_url']}' target='_blank'><img src='{asset['media_url']}'/></a>"
+                        f"<a href='{html.escape(asset['click_url'], quote=True)}' target='_blank'>"
+                        f"<img src='{html.escape(asset['media_url'], quote=True)}'/></a>"
                     )
                     creative_payload["Url"] = asset["click_url"]
                 elif asset["format"] == "video":
@@ -346,19 +414,22 @@ class Kevel(AdServerAdapter):
                     "POST", "/creative", json=creative_payload
                 )
                 creative_data = creative_response.json()
-                creative_id = creative_data["Id"]
-
-                # Associate the creative with the assigned flights
-                flight_ids_to_associate = [
-                    flight_map[pkg_id] for pkg_id in asset.get("package_assignments", []) if pkg_id in flight_map
-                ]
+                creative_id = _legacy_created_id(creative_data, "Id")
 
                 if flight_ids_to_associate:
                     for flight_id in flight_ids_to_associate:
-                        ad_payload = {"CreativeId": creative_id, "FlightId": flight_id, "IsActive": True}
+                        ad_payload: dict[str, JsonValue] = {
+                            "CreativeId": creative_id,
+                            "FlightId": int(flight_id),
+                            "IsActive": True,
+                        }
                         require_vendor(self._vendor, vendor="Kevel").call("POST", "/ad", json=ad_payload)
 
-                created_asset_statuses.append(AssetStatus(creative_id=asset["creative_id"], status="approved"))
+                created_asset_statuses.append(
+                    AssetStatus(
+                        creative_id=asset["creative_id"], platform_creative_id=str(creative_id), status="approved"
+                    )
+                )
 
         except OutboundError as e:
             # Narrowed, not widened: AdCPPackageNotFoundError is raised inside
@@ -366,9 +437,9 @@ class Kevel(AdServerAdapter):
             # AdCPSalesAgentError would swallow it and report a package-not-found as an
             # adapter failure.
             self.log(f"Error creating Kevel Creative or Ad: {e}")
-            for asset in assets:
-                if not any(s.creative_id == asset["creative_id"] for s in created_asset_statuses):
-                    created_asset_statuses.append(AssetStatus(creative_id=asset["creative_id"], status="failed"))
+            for failed_asset in assets:
+                if not any(s.creative_id == failed_asset["creative_id"] for s in created_asset_statuses):
+                    created_asset_statuses.append(AssetStatus(creative_id=failed_asset["creative_id"], status="failed"))
 
         return created_asset_statuses
 
@@ -401,7 +472,12 @@ class Kevel(AdServerAdapter):
         return CheckMediaBuyStatusResponse(media_buy_id=media_buy_id, status="active")
 
     def get_media_buy_delivery(
-        self, media_buy_id: str, date_range: ReportingPeriod, today: datetime
+        self,
+        media_buy_id: str,
+        date_range: ReportingPeriod,
+        today: datetime,
+        *,
+        delivery_inputs: MediaBuyDeliveryInputs | None,
     ) -> AdapterGetMediaBuyDeliveryResponse:
         """Gets delivery data for a media buy from Kevel reporting."""
         self.log(
@@ -453,10 +529,12 @@ class Kevel(AdServerAdapter):
         media_buy_id: str,
         action: str,
         package_id: str | None,
-        budget: int | None,
+        budget: int | float | None,
         today: datetime,
         *,
         packages: Sequence[StoredPackage],
+        already_approved: bool = False,
+        expected_goal_units: int | None = None,
     ) -> AdapterUpdateResult:
         """Updates a media buy in Kevel using standardized actions."""
 
@@ -476,20 +554,15 @@ class Kevel(AdServerAdapter):
                 )
 
             elif action in ["pause_package", "resume_package"] and package_id:
-                # Get flight ID by name
-                flights_response = require_vendor(self._vendor, vendor="Kevel").call(
-                    "GET", "/flight", params={"campaignId": campaign_id}
+                flight_id = self._require_config(
+                    stored_package(packages, media_buy_id, package_id).platform_line_item_id,
+                    field="platform_line_item_id",
                 )
-                flights = flights_response.json().get("items", [])
-
-                flight = next((f for f in flights if f["Name"] == package_id), None)
-                if not flight:
-                    raise AdCPPackageNotFoundError(details=EntityRefDetails(package_id=package_id))
 
                 # Update flight status
                 is_resume = action == "resume_package"
                 update_payload = {"IsActive": is_resume}
-                require_vendor(self._vendor, vendor="Kevel").call("PUT", f"/flight/{flight['Id']}", json=update_payload)
+                require_vendor(self._vendor, vendor="Kevel").call("PUT", f"/flight/{flight_id}", json=update_payload)
 
                 # Return affected package with paused state
                 return AdapterUpdateResult(
@@ -505,28 +578,28 @@ class Kevel(AdServerAdapter):
             elif (
                 action in ["update_package_budget", "update_package_impressions"] and package_id and budget is not None
             ):
-                # Get flight ID by name
-                flights_response = require_vendor(self._vendor, vendor="Kevel").call(
-                    "GET", "/flight", params={"campaignId": campaign_id}
+                flight_id = self._require_config(
+                    stored_package(packages, media_buy_id, package_id).platform_line_item_id,
+                    field="platform_line_item_id",
                 )
-                flights = flights_response.json().get("items", [])
-
-                flight = next((f for f in flights if f["Name"] == package_id), None)
-                if not flight:
-                    raise AdCPPackageNotFoundError(details=EntityRefDetails(package_id=package_id))
-
-                # Calculate impressions based on action
                 if action == "update_package_budget":
-                    # Get current CPM from flight
-                    cpm = flight.get("Price", 10.0)  # Default to $10 CPM
+                    # Compatibility for unmigrated old callers; the bridge passes volume.
+                    flights_response = require_vendor(self._vendor, vendor="Kevel").call(
+                        "GET", "/flight", params={"campaignId": campaign_id}
+                    )
+                    flights = flights_response.json().get("items", [])
+                    flight = next((f for f in flights if str(f["Id"]) == flight_id), None)
+                    if not flight:
+                        raise AdCPPackageNotFoundError(details=EntityRefDetails(package_id=package_id))
+                    cpm = flight.get("Price", 10.0)
                     new_impressions = int((budget / cpm) * 1000)
-                else:  # update_package_impressions
-                    new_impressions = budget  # budget param contains impressions
+                else:
+                    new_impressions = int(budget)
 
                 # Update flight impressions
                 impressions_payload: dict[str, JsonValue] = {"Impressions": new_impressions}
                 require_vendor(self._vendor, vendor="Kevel").call(
-                    "PUT", f"/flight/{flight['Id']}", json=impressions_payload
+                    "PUT", f"/flight/{flight_id}", json=impressions_payload
                 )
 
             return AdapterUpdateResult(

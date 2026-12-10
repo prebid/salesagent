@@ -19,12 +19,13 @@ from scripts.setup.seed_products import whole_publisher_selections
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Product
 from src.core.exceptions import AdCPValidationError
-from src.core.resolved_identity import ResolvedIdentity
+from src.core.resolved_identity import AccountIdentity, identity_of
 from src.core.schemas import CreateMediaBuyRequest
 from src.core.tools.media_buy_create import _create_media_buy_impl
 from tests.factories import PricingOptionFactory
+from tests.factories.account import seed_default_account
 from tests.helpers.adcp_factories import create_test_package_request
-from tests.utils.database_helpers import future_iso_date_range, seed_targeting_test_tenant
+from tests.utils.database_helpers import bind_factories_to_session, future_iso_date_range, seed_targeting_test_tenant
 
 pytestmark = pytest.mark.requires_db
 
@@ -67,18 +68,16 @@ def targeting_tenant(integration_db):
                 is_fixed=True,
             )
         )
+        with bind_factories_to_session(session):
+            seed_default_account(TENANT_ID, "test_adv")
         session.commit()
 
     yield TENANT_ID
 
 
-def _make_identity() -> ResolvedIdentity:
-    from tests.factories import PrincipalFactory
-
-    return PrincipalFactory.make_identity(
-        principal_id="test_adv",
-        tenant_id=TENANT_ID,
-    )
+def _make_identity() -> AccountIdentity:
+    """The actual stored principal/account pair the controller requires."""
+    return identity_of(TENANT_ID, "test_adv", "acct_test")
 
 
 @pytest.mark.requires_db

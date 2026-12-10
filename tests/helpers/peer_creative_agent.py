@@ -59,13 +59,20 @@ def refuse_the_public_creative_agent(guard: Callable[[str, Callable[[], None]], 
 
     *guard* is the env's ``_guard``; both the patch and the verdict are released through it.
     """
-    import socket
-    from unittest.mock import patch
     from urllib.parse import urlsplit
 
     from src.core.creative_agent_registry import PUBLIC_DEFAULT_AGENT_URL
 
     host = urlsplit(PUBLIC_DEFAULT_AGENT_URL).hostname
+    assert host
+    refuse_public_host(guard, host, "configure the operator or tenant peer creative agent")
+
+
+def refuse_public_host(guard: Callable[[str, Callable[[], None]], None], host: str, instruction: str) -> None:
+    """Refuse a test's real counterparty at DNS and report an attempted connection at teardown."""
+    import socket
+    from unittest.mock import patch
+
     resolve = socket.getaddrinfo
     attempts: list[str] = []
 
@@ -77,17 +84,12 @@ def refuse_the_public_creative_agent(guard: Callable[[str, Callable[[], None]], 
 
     def verdict() -> None:
         if attempts:
-            raise AssertionError(
-                f"production dialled the live public creative agent {attempts} from an in-process env. "
-                "The operator creative agent is dialled at CREATIVE_AGENT_URL: compose PeerCreativeAgentMixin "
-                "(tests/harness/peer_agent.py), whose stand-in answers for it, or host the format on the "
-                "tenant's own peer agent (host_reference_format)."
-            )
+            raise AssertionError(f"attempted to reach the live counterparty {attempts}; {instruction}")
 
     patcher = patch.object(socket, "getaddrinfo", getaddrinfo)
     patcher.start()
-    guard("public creative agent refusal", patcher.stop)
-    guard("public creative agent verdict", verdict)
+    guard(f"{host} refusal", patcher.stop)
+    guard(f"{host} verdict", verdict)
 
 
 def new_peer_key() -> str:
@@ -95,11 +97,21 @@ def new_peer_key() -> str:
     return f"peer-{uuid4().hex}"
 
 
+def local_capture_origin() -> str:
+    """The TLS origin of this worker's shared capture service."""
+    return f"https://127.0.0.1:{_shared_peer_agent().server_address[1]}"
+
+
+def local_capture_requests(key: str) -> list[dict]:
+    """Parsed requests recorded under this scenario's key."""
+    return _shared_peer_agent().store.get(key)["received"]
+
+
 def peer_agent_url(key: str) -> str:
     """The agent URL a seller dials for the peer served under *key*."""
     from tests.e2e.webhook_capture_service import peer_path
 
-    return f"https://127.0.0.1:{_shared_peer_agent().server_address[1]}{peer_path(key)}"
+    return f"{local_capture_origin()}{peer_path(key)}"
 
 
 def serve_peer_tool(key: str, tool: str, document: dict) -> str:

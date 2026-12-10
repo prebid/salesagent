@@ -3,6 +3,8 @@
 {% block title %}Inventory & Profiles - {{ tenant.name }} Sales Agent{% endblock %}
 
 {% block content %}
+{% set supports_inventory_profiles = inventory_capabilities and inventory_capabilities.supports_inventory_profiles %}
+{% set supports_inventory_sync = inventory_capabilities and inventory_capabilities.supports_inventory_sync %}
 <div class="container-fluid mt-4">
     <!-- Breadcrumb Navigation -->
     <nav aria-label="breadcrumb">
@@ -21,11 +23,13 @@
                     <h2>Inventory & Profiles</h2>
                     <p class="text-muted">Browse GAM inventory and manage reusable inventory profiles</p>
                 </div>
+                {% if supports_inventory_profiles %}
                 <div id="create-profile-button-container">
                     <button class="btn btn-primary" onclick="window.inventoryProfileEditor.open()">
                         <i class="fas fa-plus"></i> Create Profile
                     </button>
                 </div>
+                {% endif %}
             </div>
         </div>
     </div>
@@ -37,12 +41,14 @@
                 <i class="fas fa-globe"></i> Publishers & Properties
             </button>
         </li>
-        {% if is_gam %}
+        {% if supports_inventory_profiles %}
         <li class="nav-item" role="presentation">
             <button class="nav-link" id="profiles-tab" data-bs-toggle="tab" data-bs-target="#profiles-pane" type="button" role="tab">
                 <i class="fas fa-layer-group"></i> Inventory Profiles
             </button>
         </li>
+        {% endif %}
+        {% if supports_inventory_sync %}
         <li class="nav-item" role="presentation">
             <button class="nav-link" id="browser-tab" data-bs-toggle="tab" data-bs-target="#browser-pane" type="button" role="tab">
                 <i class="fas fa-th"></i> Browse Inventory
@@ -53,8 +59,8 @@
 
     <!-- Tab Content -->
     <div class="tab-content" id="inventoryTabContent">
-        {% if is_gam %}
-        <!-- Inventory Profiles Tab (GAM only) -->
+        {% if supports_inventory_profiles %}
+        <!-- Inventory Profiles Tab -->
         <div class="tab-pane fade" id="profiles-pane" role="tabpanel">
             <!-- Profile Statistics -->
             <div class="row mb-4">
@@ -98,7 +104,9 @@
                 </div>
             </div>
         </div>
+        {% endif %}
 
+        {% if supports_inventory_sync %}
         <!-- Browse Inventory Tab -->
         <div class="tab-pane fade" id="browser-pane" role="tabpanel">
             <!-- Sync Status -->
@@ -166,11 +174,13 @@
                                         Search
                                     </button>
                                 </div>
+                                {% if supports_inventory_profiles %}
                                 <div class="col-md-2">
                                     <button class="btn btn-success w-100" onclick="createProfileFromSelection()" id="createFromSelectionBtn" disabled>
                                         Create Profile
                                     </button>
                                 </div>
+                                {% endif %}
                             </div>
                         </div>
                     </div>
@@ -1110,17 +1120,16 @@ function updateSelectionDisplay() {
     const createBtn = document.getElementById('createFromSelectionBtn');
 
     const hasSelection = selectedAdUnitsMap.size > 0 || selectedPlacementsMap.size > 0;
+    if (createBtn) createBtn.disabled = !hasSelection;
 
     if (hasSelection) {
         summary.style.display = 'block';
-        createBtn.disabled = false;
 
         adUnitsDiv.innerHTML = `<strong>Ad Units (${escapeHtml(selectedAdUnitsMap.size)}):</strong> ${escapeHtml(Array.from(selectedAdUnitsMap.values()).map(u => u.name).join(', ') || 'None')}`;
 
         placementsDiv.innerHTML = `<strong>Placements (${escapeHtml(selectedPlacementsMap.size)}):</strong> ${escapeHtml(Array.from(selectedPlacementsMap.values()).map(p => p.name).join(', ') || 'None')}`;
     } else {
         summary.style.display = 'none';
-        createBtn.disabled = true;
     }
 }
 

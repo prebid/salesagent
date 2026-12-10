@@ -9,6 +9,13 @@ This package contains the modular components of the Google Ad Manager adapter:
 - utils: Shared utilities and helpers
 """
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from src.core.database.models import AdapterConfig
+
 from .auth import GAMAuthManager
 from .client import GAMClientManager
 from .managers import (
@@ -16,6 +23,25 @@ from .managers import (
     GAMOrdersManager,
     GAMTargetingManager,
 )
+
+
+def _accepts_stored_connection(row: AdapterConfig) -> bool:
+    from src.adapters import ADAPTER_REGISTRY, GAMAdapter
+
+    return ADAPTER_REGISTRY.get(row.adapter_type.lower()) is GAMAdapter
+
+
+def has_stored_credentials(row: AdapterConfig) -> bool:
+    """Check ciphertext presence without opening the seller's key."""
+    return _accepts_stored_connection(row) and bool(row._gam_refresh_token or row._gam_service_account_json)
+
+
+def client_config_for_connection(row: AdapterConfig) -> dict[str, Any]:
+    from src.core.exceptions import AdCPConfigurationError
+
+    if not _accepts_stored_connection(row):
+        raise AdCPConfigurationError(field="adapter_type")
+    return build_gam_config_from_adapter(row)
 
 
 def build_gam_config_from_adapter(adapter_config) -> dict:

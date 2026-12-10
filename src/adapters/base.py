@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
+from hashlib import sha256
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Never, Self, TypeVar
 
 if TYPE_CHECKING:
-    from src.core.schemas import Snapshot, Targeting
+    from src.core.adapter_delivery import CachedLineItemStats, MediaBuyDeliveryInputs
+    from src.core.adapter_product import LegacyProductInputs
+    from src.core.schemas import AnyTargeting, Snapshot, Targeting
 
 from adcp.types import BrandReference
 
@@ -18,14 +21,43 @@ from adcp.types import BrandReference
 # format_ids_pending, format_ids_to_provide) while ``adcp.types.Package`` is the canonical one
 # without them. See the note in ``src/core/schemas/_base.py``.
 from adcp.types.legacy import LegacyPackage as ResponsePackage
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SerializeAsAny, computed_field
 from rich.console import Console
 
+from src.adapters.connection_config import ConnectionConfigView, ConnectionReadiness, ManagedConnection
+from src.core.adapter_types import (
+    Activate,
+    AssignmentToTraffic,
+    Budget,
+    BuyToPlace,
+    ConnectionConfig,
+    CreativePlan,
+    CreativeTrafficFailure,
+    CreativeTrafficSuccess,
+    NoProductConfig,
+    PackageChange,
+    Pause,
+    Placement,
+    Plan,
+    PlanRefusal,
+    PlatformCreative,
+    ProductConfig,
+    TraffickedCreative,
+    UpdatePlan,
+)
 from src.core.audit_logger import get_audit_logger
 from src.core.enum_helpers import enum_value
 from src.core.errors.codes import ErrorCode
-from src.core.errors.details import ErrorProblem
-from src.core.exceptions import AdCPConfigurationError
+from src.core.errors.details import CapabilityRefusalDetails, ErrorProblem, ProblemsDetails
+from src.core.exceptions import (
+    AdCPAdapterError,
+    AdCPCapabilityNotSupportedError,
+    AdCPConfigurationError,
+    AdCPCreativeRejectedError,
+    AdCPSalesAgentError,
+    adcp_error_for,
+)
+from src.core.resolved_identity import ResolvedIdentity
 from src.core.schemas import (
     AdapterGetMediaBuyDeliveryResponse,
     AffectedPackage,
@@ -35,11 +67,19 @@ from src.core.schemas import (
     Format,
     MediaPackage,
     Principal,
+    Product,
     PushNotificationConfig,
     ReportingPeriod,
 )
 from src.core.stored_package import StoredPackage
-from src.core.traffic_carrier import AdapterCreativeAsset, CreativesByPackage
+from src.core.traffic_carrier import (
+    AdapterCreativeAsset,
+    CreativesByPackage,
+    CreativeToTraffic,
+    Html5BundleRepresentation,
+    MediaRepresentation,
+    TrafficSize,
+)
 from src.core.validation_helpers import package_field_path
 
 # Return type of AdServerAdapter._require_config — preserves the caller's value type.
@@ -148,6 +188,7 @@ class AdapterCapabilities:
 
     # Inventory management
     supports_inventory_sync: bool = False  # Can sync inventory from ad server
+    requires_inventory_cache: bool = False  # Readiness requires persisted inventory, independently of discovery.
     supports_inventory_profiles: bool = False  # Supports inventory profile configuration
     inventory_entity_label: str = "Items"  # UI label for inventory entities (e.g., "Zones", "Ad Units")
 
@@ -155,7 +196,11 @@ class AdapterCapabilities:
     supports_custom_targeting: bool = False  # Supports custom key-value targeting
     supports_geo_targeting: bool = True  # Supports geographic targeting
 
+    # Templates offered in product authoring. None permits every template family.
+    supported_template_types: tuple[str, ...] | None = None
+
     # Product configuration
+    gam_inventory_product_template: str | None = None  # Form that reads and writes GAM inventory mappings.
     supports_dynamic_products: bool = False  # Supports AI-driven product configuration
 
     # Pricing (None means all pricing models supported)
@@ -163,6 +208,11 @@ class AdapterCapabilities:
 
     # Reporting and webhooks
     supports_webhooks: bool = False  # Supports webhook notifications
+    supports_gam_advertiser_picker: bool = False
+    requires_measurement_provider: bool = True
+    uses_synced_gam_orders: bool = False  # Order and line-item status are stored by the GAM order sync.
+    supports_gam_reporting: bool = False  # Exposes Google Ad Manager reports in the admin API.
+    supports_delivery_simulation: bool = False
     supports_realtime_reporting: bool = False  # Supports real-time delivery reporting
 
     # Creatives: sync_creatives pushes an approved creative assigned to a booked package
@@ -171,21 +221,8 @@ class AdapterCapabilities:
     uploads_html5_bundles: bool = False
 
 
-class BaseConnectionConfig(BaseModel):
-    """Base schema for adapter connection configuration."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    manual_approval_required: bool = Field(
-        default=False,
-        description="Require human approval for operations like create_media_buy",
-    )
-
-
-class BaseProductConfig(BaseModel):
-    """Base schema for product-level adapter configuration."""
-
-    model_config = ConfigDict(extra="forbid")
+BaseConnectionConfig = ConnectionConfig
+BaseProductConfig = ProductConfig
 
 
 class AdapterCreateRequest(BaseModel):
@@ -329,8 +366,77 @@ class CreativeEngineAdapter(ABC):
         pass
 
 
-class AdServerAdapter(ABC):
-    """Abstract base class for ad server adapters."""
+class AdServerAdapter[ProductConfigT: ProductConfig](ABC):
+    """The final adapter contract, with temporary old entrypoints until core's cutover.
+
+    Construction and capability members remain shared with the legacy adapters.
+    Only LegacyAdServerAdapter implements the new operations over old methods.
+    """
+
+    @abstractmethod
+    def sync_catalog(self) -> Iterator[Product]: ...
+
+    @abstractmethod
+    def plan(self, buy: BuyToPlace[ProductConfigT]) -> Plan | PlanRefusal: ...
+
+    def planned_line_item_creative_sizes(self, plan: Plan) -> tuple[tuple[str, tuple[TrafficSize, ...]], ...] | None:
+        """Return planned line sizes when known; None leaves them unknown."""
+        return None
+
+    @abstractmethod
+    def execute(self, plan: Plan) -> Placement: ...
+
+    @abstractmethod
+    def plan_update(self, placed: Placement, changes: Sequence[PackageChange]) -> UpdatePlan | PlanRefusal: ...
+
+    @abstractmethod
+    def execute_update(self, plan: UpdatePlan) -> Placement: ...
+
+    @abstractmethod
+    def plan_creatives(
+        self, placed: Placement, assignments: Sequence[AssignmentToTraffic]
+    ) -> CreativePlan | PlanRefusal: ...
+
+    @abstractmethod
+    def execute_creatives(self, plan: CreativePlan) -> Sequence[TraffickedCreative]: ...
+
+    @abstractmethod
+    def report(self, placed: Placement, period: ReportingPeriod) -> AdapterGetMediaBuyDeliveryResponse:
+        """Legacy report shape until reporting's first final-row consumer moves."""
+        ...
+
+    @abstractmethod
+    def snapshot(self, placed: Sequence[Placement]) -> dict[str, dict[str, Snapshot | None]]:
+        """Legacy snapshot shape until snapshot aggregation moves."""
+        ...
+
+    key: ClassVar[str] = ""
+    aliases: ClassVar[tuple[str, ...]] = ()
+    managed_connection: ClassVar[ManagedConnection] = ManagedConnection()
+    # Temporary persisted source for core review policy; retire with the legacy columns.
+    legacy_review_required_field: ClassVar[str | None] = None
+
+    @classmethod
+    def from_connection_config(
+        cls, config: ConnectionConfig, *, identity: ResolvedIdentity, advertiser_id: str | None = None
+    ) -> Self:
+        cls._check_connection_config(config)
+        return cls(config, identity.principal, tenant_id=identity.tenant_id, advertiser_id=advertiser_id)
+
+    @classmethod
+    def _check_connection_config(cls, config: ConnectionConfig) -> None:
+        if cls.connection_config_class is None or not isinstance(config, cls.connection_config_class):
+            raise AdCPConfigurationError()
+
+    @classmethod
+    def connection_readiness(cls, config: ConnectionConfig) -> ConnectionReadiness:
+        cls._check_connection_config(config)
+        return ConnectionReadiness()
+
+    @classmethod
+    def product_requires_human_review(cls, source: LegacyProductInputs) -> bool:
+        """Whether the selected seller product requires approval before booking."""
+        return False
 
     # Default advertising channels supported by this adapter
     # Subclasses should override with their supported channels
@@ -349,25 +455,34 @@ class AdServerAdapter(ABC):
 
     # Product config schema - override in subclasses (optional)
     product_config_class: type[BaseProductConfig] | None = None
+    runtime_product_config_class: ClassVar[type[ProductConfig]] = ProductConfig
 
     def __init__(
         self,
-        config: dict[str, Any],
+        config: Mapping[str, Any] | ConnectionConfig,
         principal: Principal,
         creative_engine: CreativeEngineAdapter | None = None,
         tenant_id: str | None = None,
+        *,
+        advertiser_id: str | None = None,
     ):
         if not tenant_id:
             raise AdCPConfigurationError()
-        self.config = config
+        self.config: Mapping[str, Any] = (
+            ConnectionConfigView(config) if isinstance(config, ConnectionConfig) else config
+        )
+        self.connection_config = self.config.value if isinstance(self.config, ConnectionConfigView) else None
         self.principal = principal
         self.principal_id = principal.principal_id  # For backward compatibility
         self.creative_engine = creative_engine
         self.tenant_id = tenant_id
         self.console = Console()
 
-        # Set adapter_principal_id after initialization when adapter_name is available
-        if hasattr(self.__class__, "adapter_name"):
+        # Typed construction binds only the advertiser core selected. Mapping
+        # callers retain their existing principal source until their cutover.
+        if isinstance(self.config, ConnectionConfigView):
+            self.adapter_principal_id = advertiser_id
+        elif hasattr(self.__class__, "adapter_name"):
             self.adapter_principal_id = principal.get_adapter_id(self.__class__.adapter_name)
         else:
             self.adapter_principal_id = None
@@ -377,9 +492,11 @@ class AdServerAdapter(ABC):
         self.audit_logger = get_audit_logger(adapter_name, tenant_id)
 
         # Manual approval mode - requires human approval for all operations
-        self.manual_approval_required = config.get("manual_approval_required", False)
+        self.manual_approval_required = self.config.get("manual_approval_required", False)
         self.manual_approval_operations = set(
-            config.get("manual_approval_operations", ["create_media_buy", "update_media_buy", "add_creative_assets"])
+            self.config.get(
+                "manual_approval_operations", ["create_media_buy", "update_media_buy", "add_creative_assets"]
+            )
         )
 
     def _require_config(self, value: _ConfigT | None, *, field: str) -> _ConfigT:
@@ -401,6 +518,10 @@ class AdServerAdapter(ABC):
     def log(self, message: str):
         """Log a message to the adapter console."""
         self.console.print(message)
+
+    def _unsupported_legacy(self) -> Never:
+        """Temporary old entrypoints are unavailable on a fully migrated adapter."""
+        raise AdCPCapabilityNotSupportedError(details=CapabilityRefusalDetails(capability="legacy_adapter_operation"))
 
     def _build_package_responses(
         self,
@@ -519,15 +640,34 @@ class AdServerAdapter(ABC):
         """
         return TargetingCapabilities(geo_countries=True)
 
+    def _validate_targeting(self, targeting_overlay: AnyTargeting) -> list[str]:
+        """Return any constraints the adapter cannot apply to this overlay."""
+        return []
+
+    def _validate_package_targeting(self, packages: Sequence[MediaPackage]) -> None:
+        """Use each adapter's existing checks before either planning or booking."""
+        unsupported = [
+            feature
+            for package in packages
+            if package.targeting_overlay
+            for feature in self._validate_targeting(package.targeting_overlay)
+        ]
+        if unsupported:
+            raise AdCPCapabilityNotSupportedError(details=CapabilityRefusalDetails(rejected_value=unsupported))
+
+    def prepare_booking_products(self, products: Sequence[Product], save_defaults: Callable[[Product], None]) -> None:
+        """Prepare the selected products before booking. Most adapters use their stored configuration."""
+
     def validate_media_buy_request(
         self,
         request: AdapterCreateRequest,
         packages: list[MediaPackage],
-        start_time: datetime,
+        start_time: datetime | Literal["asap"],
         end_time: datetime,
         package_pricing_info: dict[str, dict] | None = None,
         *,
         creatives_by_package: CreativesByPackage,
+        product_inputs: Mapping[str, LegacyProductInputs] | None = None,
     ) -> list[ErrorProblem]:
         """Pre-validate a media buy request without creating anything: the one pre-booking seam.
 
@@ -556,36 +696,30 @@ class AdServerAdapter(ABC):
         Returns:
             One problem per violation. Empty list means validation passed.
         """
-        problems: list[ErrorProblem] = []
-        supported = self.get_supported_pricing_models()
+        self._validate_package_targeting(packages)
+        index_of = {package.package_id: index for index, package in enumerate(packages)}
+        return self.pricing_problems(
+            (index_of.get(package_id, 0), package_id, pricing.get("pricing_model", ""))
+            for package_id, pricing in (package_pricing_info or {}).items()
+        )
 
-        if package_pricing_info:
-            # Position, not just id: package_field_path builds an INDEXED pointer
-            # (packages[0].x), which is the shape the pinned contract grades and the
-            # only one that says WHICH package on a multi-package request.
-            index_of = {pkg.package_id: i for i, pkg in enumerate(packages)}
-            for pkg_id, pricing in package_pricing_info.items():
-                pricing_model = pricing.get("pricing_model", "")
-                if pricing_model and pricing_model.lower() not in supported:
-                    problems.append(
-                        ErrorProblem(
-                            code=ErrorCode.UNSUPPORTED_FEATURE,
-                            subject_type="package",
-                            # The old message discarded this, so a buyer with three
-                            # packages could not tell which one was refused.
-                            subject_id=pkg_id,
-                            field=package_field_path("pricing_option_id", index_of.get(pkg_id, 0)),
-                            rejected_value=pricing_model,
-                            # An ARRAY, which is the pin's canonical accepted_values
-                            # (core/error.json details description). It was a joined
-                            # string, which a machine has to split on ", ".
-                            accepted_values=sorted(m.upper() for m in supported),
-                        )
-                    )
+    @classmethod
+    def pricing_problems(cls, packages: Iterable[tuple[int, str, str]]) -> list[ErrorProblem]:
+        """Classify selected prices before either booking or submission for seller review."""
+        supported = cls.get_supported_pricing_models()
+        return [
+            ErrorProblem(
+                code=ErrorCode.UNSUPPORTED_FEATURE,
+                subject_type="package",
+                subject_id=package_id,
+                field=package_field_path("pricing_option_id", index),
+                rejected_value=model,
+                accepted_values=sorted(value.upper() for value in supported),
+            )
+            for index, package_id, model in packages
+            if model and model.lower() not in supported
+        ]
 
-        return problems
-
-    @abstractmethod
     def create_media_buy(
         self,
         request: AdapterCreateRequest,
@@ -595,6 +729,7 @@ class AdServerAdapter(ABC):
         package_pricing_info: dict[str, dict] | None = None,
         *,
         creatives_by_package: CreativesByPackage | None = None,
+        product_inputs: Mapping[str, LegacyProductInputs] | None = None,
     ) -> AdapterCreateResult:
         """Creates a new media buy on the ad server from selected packages.
 
@@ -613,16 +748,14 @@ class AdServerAdapter(ABC):
             AdapterCreateResult with the ad server's ids. Failures are raised as
             AdCPSalesAgentError subclasses, never returned.
         """
-        pass
+        self._unsupported_legacy()
 
-    @abstractmethod
     def add_creative_assets(
         self, media_buy_id: str, assets: list[AdapterCreativeAsset], today: datetime
     ) -> list[AssetStatus]:
         """Adds creative assets to an existing media buy."""
-        pass
+        self._unsupported_legacy()
 
-    @abstractmethod
     def associate_creatives(self, line_item_ids: list[str], platform_creative_ids: list[str]) -> list[dict[str, Any]]:
         """Associate already-uploaded creatives with line items.
 
@@ -637,22 +770,28 @@ class AdServerAdapter(ABC):
             List of association results with status for each combination
             Example: [{"line_item_id": "123", "creative_id": "456", "status": "success"}]
         """
-        pass
+        self._unsupported_legacy()
 
-    @abstractmethod
     def check_media_buy_status(self, media_buy_id: str, today: datetime) -> CheckMediaBuyStatusResponse:
         """Checks the status of a media buy on the ad server."""
-        pass
+        self._unsupported_legacy()
 
-    @abstractmethod
     def get_media_buy_delivery(
-        self, media_buy_id: str, date_range: ReportingPeriod, today: datetime
+        self,
+        media_buy_id: str,
+        date_range: ReportingPeriod,
+        today: datetime,
+        *,
+        delivery_inputs: MediaBuyDeliveryInputs | None,
     ) -> AdapterGetMediaBuyDeliveryResponse:
         """Gets delivery data for a media buy."""
-        pass
+        self._unsupported_legacy()
 
     def get_packages_snapshot(
-        self, package_refs: list[tuple[str, str, str | None]]
+        self,
+        package_refs: list[tuple[str, str, str | None]],
+        *,
+        cached_stats: tuple[CachedLineItemStats, ...],
     ) -> dict[str, dict[str, Snapshot | None]]:
         """Get near-real-time delivery snapshots for packages.
 
@@ -666,16 +805,17 @@ class AdServerAdapter(ABC):
         """
         raise NotImplementedError("Snapshots not supported by this adapter")
 
-    @abstractmethod
     def update_media_buy(
         self,
         media_buy_id: str,
         action: str,
         package_id: str | None,
-        budget: int | None,
+        budget: int | float | None,
         today: datetime,
         *,
         packages: Sequence[StoredPackage],
+        already_approved: bool = False,
+        expected_goal_units: int | None = None,
     ) -> AdapterUpdateResult:
         """Updates a media buy with a specific action.
 
@@ -685,9 +825,11 @@ class AdServerAdapter(ABC):
         ``budget`` and ``paused``) once the ad server accepts; an adapter changes only the
         ad server.
 
+        ``expected_goal_units`` carries core's declared quantity; the legacy GAM
+        budget writer checks its same-read calculation before mutating the goal.
         Failures are raised as AdCPSalesAgentError subclasses, never returned.
         """
-        pass
+        self._unsupported_legacy()
 
     def validate_product_config(self, config: dict[str, Any]) -> tuple[bool, str | None]:
         """
@@ -750,3 +892,569 @@ class AdServerAdapter(ABC):
             The adapter's formats, each with ``canonical.kind`` set (empty by default).
         """
         return []
+
+
+def _legacy_packages[P: ProductConfig](buy: BuyToPlace[P]) -> list[MediaPackage]:
+    """Project complete values once; never substitute a live product for a snapshot."""
+    return [
+        MediaPackage(
+            package_id=package.package_id,
+            product_id=package.product_id,
+            name=package.name,
+            delivery_type=package.delivery_type.value,
+            cpm=_legacy_number(package.unit_cost, field="unit_cost"),
+            impressions=package.volume,
+            budget=_legacy_number(package.budget, field="budget"),
+            format_ids=list(package.format_ids),
+            formats_to_provide=list(package.formats_to_provide) or None,
+            targeting_overlay=package.targeting_overlay,
+            creative_ids=[creative.creative_id for creative in package.creatives] or None,
+            paused=package.paused,
+        )
+        for package in buy.packages
+    ]
+
+
+def _legacy_pricing_info[P: ProductConfig](buy: BuyToPlace[P]) -> dict[str, dict[str, Any]]:
+    return {
+        package.package_id: {
+            "pricing_model": package.pricing.option.pricing_model,
+            "rate": getattr(package.pricing.option, "fixed_price", None),
+            "currency": package.pricing.option.currency,
+            "is_fixed": package.pricing.option.is_fixed,
+            "bid_price": _legacy_number(package.pricing.bid_price, field="bid_price")
+            if package.pricing.bid_price is not None
+            else None,
+        }
+        for package in buy.packages
+    }
+
+
+def _legacy_creative_inputs(creatives: Sequence[CreativeToTraffic]) -> tuple[tuple[str, bool, str | None], ...]:
+    """Bind execution fields intentionally absent from the existing creative's dumps."""
+    return tuple(
+        (
+            creative.creative_id,
+            creative.requires_upload,
+            sha256(rep.bundle).hexdigest()
+            if isinstance(rep := creative.representation, Html5BundleRepresentation) and rep.bundle is not None
+            else None,
+        )
+        for creative in creatives
+    )
+
+
+def buy_creative_execution_inputs[P: ProductConfig](
+    buy: BuyToPlace[P],
+) -> tuple[tuple[str, tuple[tuple[str, bool, str | None], ...]], ...]:
+    return tuple((package.package_id, _legacy_creative_inputs(package.creatives)) for package in buy.packages)
+
+
+def assignment_creative_execution_inputs(
+    assignments: Sequence[AssignmentToTraffic],
+) -> tuple[tuple[str, tuple[tuple[str, bool, str | None], ...]], ...]:
+    return tuple((assignment.package_id, _legacy_creative_inputs((assignment.creative,))) for assignment in assignments)
+
+
+class LegacyPlan[P: ProductConfig](Plan):
+    buy: BuyToPlace[P]
+
+    @computed_field
+    def creative_execution_inputs(self) -> tuple[tuple[str, tuple[tuple[str, bool, str | None], ...]], ...]:
+        return buy_creative_execution_inputs(self.buy)
+
+
+class LegacyPlacement(Placement):
+    """Temporary detached old update inputs; repositories persist only Placement mappings.
+
+    B5 reconstructs these from the caller's existing stored-package read. This
+    subtype opens no session and does not add legacy snapshot storage to B4.
+    """
+
+    packages: tuple[StoredPackage, ...]
+
+
+class LegacyUpdatePlan(UpdatePlan):
+    placed: SerializeAsAny[Placement]
+    changes: tuple[PackageChange, ...]
+
+
+class LegacyCreativePlan(CreativePlan):
+    placed: SerializeAsAny[Placement]
+    assignments: tuple[AssignmentToTraffic, ...]
+
+    @computed_field
+    def creative_execution_inputs(self) -> tuple[tuple[str, tuple[tuple[str, bool, str | None], ...]], ...]:
+        return assignment_creative_execution_inputs(self.assignments)
+
+
+def _legacy_refusal(error: AdCPSalesAgentError[Any]) -> PlanRefusal:
+    details = error.details
+    problems = details.problems if isinstance(details, ProblemsDetails) else None
+    if problems:
+        return PlanRefusal(problems=tuple(problems))
+    # Adopt only declared ErrorProblem facts. Arbitrary vendor/config detail stays out.
+    problem = ErrorProblem.model_validate(details, from_attributes=True) if details is not None else ErrorProblem()
+    return PlanRefusal(problems=(problem.model_copy(update={"code": error.error_code, "field": error.field}),))
+
+
+def _legacy_problem(value: str, *, package_id: str | None = None) -> ErrorProblem:
+    return ErrorProblem(
+        code=ErrorCode.UNSUPPORTED_FEATURE,
+        subject_type="package" if package_id is not None else None,
+        subject_id=package_id,
+        package_id=package_id,
+        rejected_value=value,
+    )
+
+
+def _legacy_checked_plan[P: Plan](plan: Plan, expected: type[P]) -> P:
+    if not isinstance(plan, expected):
+        raise AdCPConfigurationError(field="plan")
+    return plan
+
+
+def _legacy_number(budget: Decimal, *, field: str) -> int | float:
+    """The old numeric boundary accepts floats, but must not round a new value."""
+    converted = float(budget) if budget.is_finite() else None
+    if converted is None or Decimal(str(converted)) != budget:
+        raise AdCPCapabilityNotSupportedError(
+            field=field, details=CapabilityRefusalDetails(capability="legacy_numeric_precision")
+        )
+    return int(budget) if budget == budget.to_integral_value() else converted
+
+
+def _legacy_stored_packages(placed: LegacyPlacement) -> tuple[StoredPackage, ...]:
+    """The placement owns identifiers; the old snapshot supplies pricing/state only."""
+    return tuple(
+        replace(package, platform_line_item_id=next(iter(placed.line_items[package.package_id]), None))
+        for package in placed.packages
+    )
+
+
+def _legacy_created_id(document: Mapping[str, Any], key: str) -> int | str:
+    value = document.get(key)
+    if not isinstance(value, (str, int)) or isinstance(value, bool) or value == "":
+        raise AdCPAdapterError()
+    return value
+
+
+def _legacy_association_ids(
+    asset: Mapping[str, Any], line_items: Mapping[str, Sequence[str]] | None
+) -> tuple[str, ...]:
+    """Use passed mapping IDs on new calls, or the old caller's detached assignment IDs."""
+    resolved: list[str] = []
+    for assignment in asset.get("package_assignments", ()):
+        if isinstance(assignment, Mapping):
+            package_id = assignment["package_id"]
+            ids = (
+                line_items.get(package_id, ()) if line_items is not None else (assignment.get("platform_line_item_id"),)
+            )
+        else:
+            ids = line_items.get(assignment, ()) if line_items is not None else ()
+        if not ids or any(identifier is None or identifier == "" for identifier in ids):
+            raise AdCPConfigurationError(field="platform_line_item_id")
+        resolved.extend(str(identifier) for identifier in ids)
+    if not resolved:
+        raise AdCPConfigurationError(field="platform_line_item_id")
+    return tuple(resolved)
+
+
+class LegacyAdServerAdapter[P: ProductConfig](AdServerAdapter[P]):
+    """RFC #2529's bounded transition over the existing supported operations.
+
+    Existing GAM validation may still read its allowlisted ProductUoW/format
+    inputs until A/C remove that reader. This bridge adds no database access or
+    client construction. Core retains its old callers until their own cutover.
+    """
+
+    runtime_product_config_class: ClassVar[type[ProductConfig]] = NoProductConfig
+
+    # One handler declaration drives support and execution; native adapters replace it.
+    update_handlers: ClassVar[Mapping[str, str]] = {
+        "pause": "_legacy_pause",
+        "budget": "_legacy_change_budget",
+        "activate": "_legacy_activate",
+    }
+    # None means the old operation reads the typed representation itself.
+    legacy_media_types: ClassVar[frozenset[str] | None] = None
+    legacy_representation_types: ClassVar[tuple[type[BaseModel], ...] | None] = None
+    legacy_creative_trackers: ClassVar[bool] = False
+    legacy_core_only_changes: ClassVar[bool] = False
+    legacy_serving_holds: ClassVar[bool] = False
+    legacy_creative_weights: ClassVar[bool] = False
+    legacy_creative_reuse: ClassVar[bool] = False
+    legacy_requires_line_items: ClassVar[bool] = False
+
+    def _legacy_require_identity(self, advertiser_id: str) -> None:
+        # Sandbox plans use the selected account's opaque reference. Only live
+        # execution needs the legacy constructor's matching vendor advertiser.
+        configured = getattr(self, "advertiser_id", self.adapter_principal_id)
+        if configured is None or str(configured) != advertiser_id:
+            raise AdCPConfigurationError(field="advertiser_id")
+
+    def sync_catalog(self) -> Iterator[Product]:
+        # The old inventory dictionary is not a product catalog.
+        self._unsupported_legacy()
+
+    def plan(self, buy: BuyToPlace[P]) -> Plan | PlanRefusal:
+        request = AdapterCreateRequest.model_validate(buy, from_attributes=True)
+        # MediaPackage has no pacing field; the old default is the only value it can carry.
+        unsupported = [
+            _legacy_problem("pacing", package_id=package.package_id)
+            for package in buy.packages
+            if enum_value(package.pacing) != "even"
+        ]
+        if unsupported:
+            return PlanRefusal(problems=tuple(unsupported))
+        try:
+            problems = self.validate_media_buy_request(
+                request,
+                _legacy_packages(buy),
+                buy.start_time,
+                buy.end_time,
+                _legacy_pricing_info(buy),
+                creatives_by_package={package.package_id: package.creatives for package in buy.packages},
+            )
+        except AdCPSalesAgentError as error:
+            return _legacy_refusal(error)
+        return PlanRefusal(problems=tuple(problems)) if problems else LegacyPlan(buy=buy)
+
+    def execute(self, plan: Plan) -> Placement:
+        legacy = _legacy_checked_plan(plan, LegacyPlan)
+        buy = legacy.buy
+        self._legacy_require_identity(buy.advertiser_id)
+        request = AdapterCreateRequest.model_validate(buy, from_attributes=True).model_copy(
+            update={"already_approved": True}
+        )
+        start = datetime.now(UTC) if buy.start_time == "asap" else buy.start_time
+        result = self.create_media_buy(
+            request,
+            _legacy_packages(buy),
+            start,
+            buy.end_time,
+            _legacy_pricing_info(buy),
+            creatives_by_package={package.package_id: package.creatives for package in buy.packages},
+        )
+        if not result.media_buy_id or {package.package_id for package in result.packages} != {
+            package.package_id for package in buy.packages
+        }:
+            # A parked/incomplete old operation is not a completed placement.
+            raise AdCPAdapterError()
+        return LegacyPlacement(
+            connection_id=buy.connection_id,
+            media_buy_id=buy.media_buy_id,
+            advertiser_id=buy.advertiser_id,
+            order_id=result.media_buy_id,
+            line_items={
+                package.package_id: (str(_legacy_created_id(result.platform_line_item_ids, package.package_id)),)
+                if package.package_id in result.platform_line_item_ids
+                else ()
+                for package in buy.packages
+            },
+            packages=tuple(
+                StoredPackage(
+                    package_id=package.package_id,
+                    platform_line_item_id=result.platform_line_item_ids.get(package.package_id),
+                    pricing_model=package.pricing.option.pricing_model,
+                    currency=package.pricing.option.currency,
+                    paused=package.paused,
+                    product_id=package.product_id,
+                    budget=_legacy_number(package.budget, field="budget"),
+                )
+                for package in buy.packages
+            ),
+        )
+
+    def plan_update(self, placed: Placement, changes: Sequence[PackageChange]) -> UpdatePlan | PlanRefusal:
+        problems: list[ErrorProblem] = []
+        # Live legacy writers have no rollback across several actions. Refuse the
+        # whole combination before the first write; Mock's state lives in core's UoW.
+        if len(changes) > 1 and not self.legacy_core_only_changes:
+            problems.append(_legacy_problem("legacy_atomic_update"))
+        if isinstance(placed, LegacyPlacement) and any(isinstance(change, (Pause, Budget)) for change in changes):
+            if {package.package_id for package in placed.packages} != set(placed.line_items):
+                problems.append(_legacy_problem("legacy_package_snapshot"))
+        for change in changes:
+            problems.extend(self._legacy_change_problems(placed, change))
+        return (
+            PlanRefusal(problems=tuple(problems))
+            if problems
+            else LegacyUpdatePlan(placed=placed, changes=tuple(changes))
+        )
+
+    def _legacy_change_problems(self, placed: Placement, change: PackageChange) -> list[ErrorProblem]:
+        problems: list[ErrorProblem] = []
+        package_id = None if isinstance(change, Activate) else change.package_id
+        if change.kind not in self.update_handlers:
+            problems.append(_legacy_problem(change.kind, package_id=package_id))
+        if package_id is not None and package_id not in placed.line_items:
+            problems.append(
+                ErrorProblem(code=ErrorCode.PACKAGE_NOT_FOUND, subject_type="package", subject_id=package_id)
+            )
+        if isinstance(change, (Pause, Budget)) and not isinstance(placed, LegacyPlacement):
+            problems.append(_legacy_problem("legacy_package_snapshot", package_id=package_id))
+        if isinstance(change, (Pause, Budget)) and any(
+            len(line_ids) > 1 for key, line_ids in placed.line_items.items() if package_id is None or key == package_id
+        ):
+            problems.append(_legacy_problem("legacy_multiple_line_items", package_id=package_id))
+        if isinstance(change, Budget):
+            try:
+                _legacy_number(change.budget, field="budget")
+            except AdCPSalesAgentError as error:
+                problems.extend(_legacy_refusal(error).problems)
+        return problems
+
+    def execute_update(self, plan: UpdatePlan) -> Placement:
+        legacy = _legacy_checked_plan(plan, LegacyUpdatePlan)
+        self._legacy_require_identity(legacy.placed.advertiser_id)
+        # Recheck the whole plan before dispatch, including callers handing us a
+        # manually constructed legacy plan rather than the result of plan_update.
+        refusal = self.plan_update(legacy.placed, legacy.changes)
+        if isinstance(refusal, PlanRefusal):
+            raise AdCPCapabilityNotSupportedError(details=CapabilityRefusalDetails(problems=list(refusal.problems)))
+        for change in legacy.changes:
+            getattr(self, self.update_handlers[change.kind])(legacy.placed, change)
+        return legacy.placed
+
+    def _legacy_pause(self, placed: LegacyPlacement, change: Pause) -> None:
+        action = ("pause_" if change.paused else "resume_") + (
+            "package" if change.package_id is not None else "media_buy"
+        )
+        self.update_media_buy(
+            placed.order_id,
+            action,
+            change.package_id,
+            None,
+            datetime.now(UTC),
+            packages=_legacy_stored_packages(placed),
+            already_approved=True,
+        )
+
+    def _legacy_change_budget(self, placed: LegacyPlacement, change: Budget) -> None:
+        self.update_media_buy(
+            placed.order_id,
+            "update_package_budget",
+            change.package_id,
+            _legacy_number(change.budget, field="budget"),
+            datetime.now(UTC),
+            packages=_legacy_stored_packages(placed),
+            already_approved=True,
+            expected_goal_units=change.volume,
+        )
+
+    def _legacy_change_goal(self, placed: LegacyPlacement, change: Budget) -> None:
+        self.update_media_buy(
+            placed.order_id,
+            "update_package_impressions",
+            change.package_id,
+            change.volume,
+            datetime.now(UTC),
+            packages=_legacy_stored_packages(placed),
+            already_approved=True,
+        )
+
+    def _legacy_activate(self, placed: Placement, change: Activate) -> None:
+        # The non-GAM legacy buys need no activation step, as the approval path already declares.
+        return None
+
+    def _legacy_core_change(self, placed: Placement, change: PackageChange) -> None:
+        # Only Mock declares these: its corresponding state is written by core in one UoW.
+        return None
+
+    def plan_creatives(
+        self, placed: Placement, assignments: Sequence[AssignmentToTraffic]
+    ) -> CreativePlan | PlanRefusal:
+        problems: list[ErrorProblem] = []
+        for assignment in assignments:
+            unsupported = (
+                assignment.placement_refs
+                or len(assignment.platform_creatives) > 1
+                or len(placed.line_items.get(assignment.package_id, ())) > 1
+                or assignment.weight is not None
+                and not assignment.weight.is_integer()
+                or not assignment.serving
+                and assignment.platform_creatives
+                and not self.legacy_serving_holds
+                or assignment.weight not in (None, 100)
+                and not self.legacy_creative_weights
+                or assignment.platform_creatives
+                and not self.legacy_creative_reuse
+                or self.legacy_requires_line_items
+                and not placed.line_items.get(assignment.package_id)
+            )
+            if self.legacy_media_types is not None:
+                rep = assignment.creative.representation
+                unsupported = (
+                    unsupported
+                    or not isinstance(rep, MediaRepresentation)
+                    or enum_value(rep.asset_type) not in self.legacy_media_types
+                )
+                if isinstance(rep, MediaRepresentation) and enum_value(rep.asset_type) == "image":
+                    unsupported = unsupported or not assignment.creative.clickthrough_url
+            if self.legacy_representation_types is not None:
+                unsupported = unsupported or not isinstance(
+                    assignment.creative.representation, self.legacy_representation_types
+                )
+            unsupported = (
+                unsupported or bool(assignment.creative.impression_tracker_urls) and not self.legacy_creative_trackers
+            )
+            if assignment.package_id not in placed.line_items:
+                problems.append(
+                    ErrorProblem(
+                        code=ErrorCode.PACKAGE_NOT_FOUND, subject_type="package", subject_id=assignment.package_id
+                    )
+                )
+            elif unsupported:
+                problems.append(_legacy_problem("legacy_creative_assignment", package_id=assignment.package_id))
+        return (
+            PlanRefusal(problems=tuple(problems))
+            if problems
+            else LegacyCreativePlan(placed=placed, assignments=tuple(assignments))
+        )
+
+    def _legacy_upload_assets(self, placed: Placement, assets: list[AdapterCreativeAsset]) -> list[AssetStatus]:
+        return self.add_creative_assets(placed.order_id, assets, datetime.now(UTC))
+
+    def _legacy_set_serving(self, platform_creative_id: str, *, serving: bool) -> None:
+        self._unsupported_legacy()
+
+    def execute_creatives(self, plan: CreativePlan) -> Sequence[TraffickedCreative]:
+        legacy = _legacy_checked_plan(plan, LegacyCreativePlan)
+        self._legacy_require_identity(legacy.placed.advertiser_id)
+        refusal = self.plan_creatives(legacy.placed, legacy.assignments)
+        if isinstance(refusal, PlanRefusal):
+            raise AdCPCapabilityNotSupportedError(details=CapabilityRefusalDetails(problems=list(refusal.problems)))
+        results: list[TraffickedCreative] = []
+        outcome: CreativeTrafficSuccess | CreativeTrafficFailure
+        for assignment in legacy.assignments:
+            try:
+                if not assignment.serving:
+                    for creative in assignment.platform_creatives:
+                        self._legacy_set_serving(creative.platform_creative_id, serving=False)
+                    outcome = CreativeTrafficSuccess(platform_creatives=assignment.platform_creatives)
+                else:
+                    status = next(
+                        (
+                            status
+                            for status in self._legacy_upload_assets(
+                                legacy.placed, [_legacy_asset(legacy.placed, assignment)]
+                            )
+                            if status.creative_id == assignment.creative.creative_id
+                        ),
+                        None,
+                    )
+                    if (
+                        status is None
+                        or status.status not in {"approved", "active"}
+                        or not (status.platform_creative_id or assignment.platform_creatives)
+                    ):
+                        error = (
+                            status.error
+                            if status is not None and status.error is not None
+                            else AdCPCreativeRejectedError()
+                            if status is not None and status.status == "rejected"
+                            else AdCPAdapterError()
+                        )
+                        outcome = CreativeTrafficFailure(error=error)
+                    else:
+                        outcome = CreativeTrafficSuccess(
+                            platform_creatives=(PlatformCreative(platform_creative_id=status.platform_creative_id),)
+                            if status.platform_creative_id is not None
+                            else assignment.platform_creatives,
+                            concept_id=status.concept_id,
+                            concept_name=status.concept_name,
+                            concept_source=status.concept_source,
+                        )
+            except AdCPSalesAgentError as error:
+                outcome = CreativeTrafficFailure(error=error)
+            except Exception as error:
+                outcome = CreativeTrafficFailure(error=adcp_error_for(error))
+            results.append(
+                TraffickedCreative(
+                    package_id=assignment.package_id, creative_id=assignment.creative.creative_id, outcome=outcome
+                )
+            )
+        return results
+
+    def report(
+        self,
+        placed: Placement,
+        period: ReportingPeriod,
+        *,
+        delivery_inputs: MediaBuyDeliveryInputs | None = None,
+    ) -> AdapterGetMediaBuyDeliveryResponse:
+        if delivery_inputs is None:
+            raise AdCPConfigurationError(field="delivery_inputs")
+        self._legacy_require_identity(placed.advertiser_id)
+        return self.get_media_buy_delivery(placed.order_id, period, datetime.now(UTC), delivery_inputs=delivery_inputs)
+
+    def snapshot(
+        self,
+        placed: Sequence[Placement],
+        *,
+        cached_stats: tuple[CachedLineItemStats, ...] | None = None,
+    ) -> dict[str, dict[str, Snapshot | None]]:
+        if cached_stats is None:
+            raise AdCPConfigurationError(field="cached_stats")
+        for placement in placed:
+            self._legacy_require_identity(placement.advertiser_id)
+        if any(len(ids) > 1 for placement in placed for ids in placement.line_items.values()):
+            self._unsupported_legacy()
+        try:
+            return self.get_packages_snapshot(
+                [
+                    (placement.order_id, package_id, line_id)
+                    for placement in placed
+                    for package_id, line_ids in placement.line_items.items()
+                    for line_id in line_ids or (None,)
+                ],
+                cached_stats=cached_stats,
+            )
+        except NotImplementedError:
+            self._unsupported_legacy()
+
+
+def _legacy_asset(placed: Placement, assignment: AssignmentToTraffic) -> AdapterCreativeAsset:
+    creative = assignment.creative
+    existing = assignment.platform_creatives[0] if assignment.platform_creatives else None
+    return AdapterCreativeAsset(
+        creative_id=creative.creative_id,
+        creative=creative,
+        name=creative.creative_id,
+        package_assignments=[
+            {
+                "package_id": assignment.package_id,
+                "weight": int(assignment.weight) if assignment.weight is not None else 100,
+                "platform_line_item_id": next(iter(placed.line_items[assignment.package_id]), None),
+                "creative": creative,
+            }
+        ],
+        platform_creative_id=existing.platform_creative_id if existing else None,
+        platform_creative_outdated=existing.outdated if existing else False,
+        click_url=creative.clickthrough_url,
+    )
+
+
+def _legacy_media_assets(assets: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The media-only old Kevel/Triton vocabulary, kept inside the bridge."""
+    projected: list[dict[str, Any]] = []
+    for asset in assets:
+        creative = asset.get("creative")
+        if not isinstance(creative, CreativeToTraffic):
+            projected.append(dict(asset))
+            continue
+        representation = creative.representation
+        if not isinstance(representation, MediaRepresentation):
+            raise AdCPCapabilityNotSupportedError(
+                details=CapabilityRefusalDetails(capability="legacy_media_representation")
+            )
+        projected.append(
+            {
+                **asset,
+                "format": enum_value(representation.asset_type),
+                "media_url": representation.url,
+                "click_url": creative.clickthrough_url,
+            }
+        )
+    return projected

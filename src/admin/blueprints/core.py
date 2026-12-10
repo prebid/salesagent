@@ -16,6 +16,7 @@ from flask import (
 )
 from sqlalchemy import select
 
+from src.adapters.connection_config import managed_connection
 from src.admin.utils import is_super_admin, require_auth
 from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.helpers import session_caller_email
@@ -25,7 +26,7 @@ from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant
 from src.core.database.repositories import TenantLookupRepository
 from src.core.http_utils import requested_host
-from src.services.tenant_provisioning import TenantSetup, build_tenant
+from src.services.tenant_provisioning import TenantSetup, build_adapter_config, build_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +93,7 @@ def render_super_admin_index():
 
     from src.core.database.models import MediaBuy
     from src.core.database.repositories.tenant_counts import count_by_tenant
-    from src.core.tenant_status import is_tenant_ad_server_configured
+    from src.core.tenant_status import connection_configuration
     from src.services.setup_checklist_service import SetupChecklistService
 
     with get_db_session() as db_session:
@@ -160,7 +161,9 @@ def render_super_admin_index():
         tenant_list = []
         for tenant in tenants:
             # Check if configured
-            is_configured = is_tenant_ad_server_configured(tenant.tenant_id)
+            row = tenant.adapter_config
+            adapter, missing = connection_configuration(row)
+            is_configured = not missing
 
             # Get counts from bulk queries (default to 0 if tenant has no buys)
             total_buys_count = total_buys_counts.get(tenant.tenant_id, 0)
@@ -177,7 +180,7 @@ def render_super_admin_index():
                     "virtual_host": tenant.virtual_host,
                     "is_active": tenant.is_active,
                     "created_at": tenant.created_at,
-                    "ad_server": tenant.ad_server,
+                    "ad_server": adapter.key if adapter else row.adapter_type if row else None,
                     "is_configured": is_configured,
                     "recent_buys_count": recent_buys_count,
                     "total_buys_count": total_buys_count,
@@ -437,6 +440,7 @@ def create_tenant():
             is_active=True,
             measurement_providers={"providers": ["Publisher Ad Server"], "default": "Publisher Ad Server"},
             adapter=ad_server,
+            **managed_connection(ad_server).supplied_fields(request.form, operator_form=True),
             authorized_emails=email_list or None,
             authorized_domains=domains,
             auto_approve_format_ids=None,
@@ -445,11 +449,8 @@ def create_tenant():
         )
         new_tenant = build_tenant(tenant_setup, now=datetime.now(UTC))
 
-        # Set default configuration based on ad server
-        if ad_server == "google_ad_manager":
-            # GAM requires additional configuration
-            new_tenant.gam_network_code = request.form.get("gam_network_code", "")
-            new_tenant.gam_refresh_token = request.form.get("gam_refresh_token", "")
+        if ad_server:
+            new_tenant.adapter_config = build_adapter_config(tenant_setup)
 
         # Set feature flags
         new_tenant.max_daily_budget = float(request.form.get("max_daily_budget", "10000"))

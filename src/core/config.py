@@ -772,11 +772,6 @@ class Settings:
         return self.testing.adcp_testing
 
     @property
-    def mock_adapter_counts_as_configured(self) -> bool:
-        """The setup checklist treats the mock adapter as a configured ad server."""
-        return self.testing.adcp_testing
-
-    @property
     def relaxed_brand_validation(self) -> bool:
         """get_products accepts simple test values where it would demand a real brand."""
         return self.testing.adcp_testing

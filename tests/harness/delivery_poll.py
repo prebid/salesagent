@@ -36,7 +36,7 @@ from typing import Any
 from src.core.schemas import AdapterGetMediaBuyDeliveryResponse, GetMediaBuyDeliveryRequest, GetMediaBuyDeliveryResponse
 from src.core.tools.media_buy_delivery import _get_media_buy_delivery_impl
 from tests.harness._base import IntegrationEnv, rest_body_from_kwargs
-from tests.harness._mixins import DeliveryPollMixin
+from tests.harness._mixins import DeliveryPollMixin, _persist_simulation_config
 from tests.harness.gam import GAM_CLIENT_PATCH, GamSellerMixin
 from tests.harness.transport import DeliverResult
 from tests.helpers.gam_client import gam_delivery_row
@@ -200,3 +200,30 @@ class DeliveryPollEnv(GamSellerMixin, DeliveryDispatchMixin, DeliveryPollMixin, 
         return self._build_delivery_rest_body(**kwargs)
 
     # parse_rest_response: the base's, which revives RESPONSE_MODEL.
+
+
+class AccountDeliveryEnv(DeliveryPollEnv):
+    """Read persisted metrics through the real selected adapter on every transport."""
+
+    EXTERNAL_PATCHES = {}
+
+    def _configure_mocks(self) -> None:
+        """This scenario uses only stored connection and delivery data."""
+
+    def _realize_adapter_response(self, resp: AdapterGetMediaBuyDeliveryResponse) -> None:
+        _persist_simulation_config(self, resp)
+
+    def seed_account_delivery(self, tenant, principal, account_id: str, *, impressions: int, spend: float) -> str:
+        from tests.factories import MediaBuyFactory
+
+        buy = MediaBuyFactory(tenant=tenant, principal=principal, account_id=account_id, status="active")
+        self.set_adapter_response(media_buy_id=buy.media_buy_id, impressions=impressions, spend=spend)
+        return buy.media_buy_id
+
+    def committed_order_terms(self, media_buy_id: str) -> tuple:
+        from src.core.database.repositories.media_buy import MediaBuyRepository
+
+        self._session.expire_all()
+        buy = MediaBuyRepository(self._session, self._tenant_id).get_by_id(media_buy_id)
+        assert buy is not None, media_buy_id
+        return buy.budget, buy.currency, buy.revision, buy.confirmed_at, buy.updated_at

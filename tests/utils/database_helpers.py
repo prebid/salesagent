@@ -524,6 +524,7 @@ def seed_targeting_test_tenant(
         TenantAuthConfigFactory,
         TenantFactory,
     )
+    from tests.utils.tenant_setup import seed_legacy_connection
 
     with bind_factories_to_session(session):
         # TenantFactory's RelatedFactory creates a default USD CurrencyLimit, but we
@@ -537,6 +538,7 @@ def seed_targeting_test_tenant(
             auth_setup_mode=False,
         )
         session.flush()
+        seed_legacy_connection(session, tenant)
 
         # Replace the auto-created CurrencyLimit with one that has the configured cap.
         session.execute(

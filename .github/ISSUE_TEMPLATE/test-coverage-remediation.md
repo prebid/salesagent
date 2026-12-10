@@ -66,10 +66,8 @@ Fix 6 violations by changing:
 with patch.object(handler, "_handle_get_products_skill"):
     mock.return_value = {...}
 
-# ✅ AFTER: Mock only external dependencies
-with patch("src.adapters.get_adapter"), \
-     patch("src.core.database.get_db_session"):
-    # Real handler code runs - would catch bugs!
+# Exercise the real handler and database. A test that needs an upstream
+# response can supply it at the external SDK boundary through its domain env.
 ```
 
 **Lines to fix**: 265, 317, 369, 408, 462, 463

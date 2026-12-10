@@ -30,6 +30,7 @@ exactly ONE home:
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import ssl
@@ -410,6 +411,7 @@ def provisioned_trust_root_tenant(
     mint_key: bool = True,
     declarations_from_tenant: Callable[[Any], dict[str, Any]] | None = None,
     buyer_access_token: str | None = None,
+    human_review_required: bool = False,
     counterparty_principals: Mapping[str, str] | None = None,
 ) -> Iterator[tuple]:
     """The tenant seam, shared by every signing e2e module.
@@ -475,6 +477,7 @@ def provisioned_trust_root_tenant(
                 tenant_id=tenant_id,
                 subdomain=f"seller-{slug}".replace("_", "-"),
                 virtual_host=host,
+                human_review_required=human_review_required,
             )
             key = SigningKeyFactory(tenant=tenant, kid=f"adcp-{slug}-key") if mint_key else None
             # The tenant's own host is a publisher: its stored adagents.json authorizes a property
@@ -501,6 +504,7 @@ def declaring_tenant_provisioner(
     slug: str,
     declarations_from_tenant: Callable[[Any], dict[str, Any]],
     buyer_access_token: str | None = None,
+    human_review_required: bool = False,
 ) -> Iterator[Callable[[str], tuple]]:
     """A per-host ``provision(host)`` factory for a keyless, signing-DECLARING tenant.
 
@@ -528,6 +532,7 @@ def declaring_tenant_provisioner(
                 mint_key=False,
                 declarations_from_tenant=declarations_from_tenant,
                 buyer_access_token=buyer_access_token,
+                human_review_required=human_review_required,
             )
         )
 
@@ -752,6 +757,26 @@ def _admin_post_expecting_flash(
         f"{not_found_hint}Page: {page[:600]!r}"
     )
     return match.group(1)
+
+
+def approve_submitted_buy_via_admin(base_url: str, *, tenant: Any, task_id: str) -> None:
+    """Approve the submitted buy through the deployed operator route."""
+    from sqlalchemy.orm import object_session
+
+    from src.core.database.repositories.workflow import WorkflowRepository
+
+    # The operator's approval URL uses both the persisted workflow ID and the task ID the buyer received.
+    session = object_session(tenant)
+    assert session is not None
+    step = WorkflowRepository(session, tenant.tenant_id).get_step_by_id(task_id)
+    assert step is not None, f"submitted task {task_id} has no seller workflow step"
+    answer = _admin_post_rendered_page(
+        base_url,
+        tenant_id=tenant.tenant_id,
+        path=f"{_ADMIN_PREFIX}/tenant/{tenant.tenant_id}/workflows/{step.context_id}/steps/{task_id}/approve",
+        data={},
+    )
+    assert json.loads(answer)["success"] is True, answer
 
 
 def provision_signing_key_via_admin(base_url: str, *, tenant_id: str, alg: str = "ed25519") -> str:

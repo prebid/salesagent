@@ -36,7 +36,6 @@ TEST_FLAG_PROPERTIES: frozenset[str] = frozenset(
     {
         "debug_routes_enabled",
         "loopback_webhooks_allowed",
-        "mock_adapter_counts_as_configured",
         "mock_delivery_seed_enabled",
         "reference_formats_only",
         "relaxed_brand_validation",

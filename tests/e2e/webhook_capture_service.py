@@ -103,6 +103,10 @@ from tests.e2e._stdlib_json_http import (
 )
 
 _WEBHOOK_PATH_RE = re.compile(r"^/webhook/(?P<key>[^/]+)/?$")
+_BROADSTREET_PATH_RE = re.compile(
+    r"^/broadstreet/(?P<key>[^/]+)/networks/456/advertisers/(?P<advertiser>789|790|791|792|793)/"
+    r"(?P<operation>campaigns|advertisements|campaigns/[^/]+/placements)$"
+)
 _CONTROL_PATH_RE = re.compile(r"^/control/(?P<key>[^/]+)/?$")
 _PEER_PATH_RE = re.compile(r"^/peer/(?P<key>[^/]+)/mcp/?$")
 _PEER_CONTROL_PATH_RE = re.compile(r"^/control/peer/(?P<key>[^/]+)/(?P<tool>[^/]+)/?$")
@@ -346,6 +350,24 @@ class _CaptureRequestHandler(JsonRequestHandler):
         path, query = self._bare_path, self.path.partition("?")[2]
 
         if method == "POST":
+            broadstreet = _BROADSTREET_PATH_RE.fullmatch(path)
+            if broadstreet:
+                operation = broadstreet["operation"]
+                receipt = {"operation": operation, "body": self._read_json_body()}
+                self._store.append(broadstreet["key"], wire={"method": method, "path": path}, payload=receipt)
+                campaigns = {
+                    "789": {"id": "501"},
+                    "790": {},
+                    "791": {"id": None},
+                    "792": {"id": 0},
+                    "793": {"Id": 502},
+                }
+                answers = {
+                    "campaigns": {"campaign": campaigns[broadstreet["advertiser"]]},
+                    "advertisements": {"advertisement": {"id": "601"}},
+                }
+                self._write_json(200, answers.get(operation, {"id": "701"}))
+                return
             control = _CONTROL_PATH_RE.match(path)
             if control:
                 self._handle_control(control.group("key"))

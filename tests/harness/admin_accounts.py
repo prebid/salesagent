@@ -28,7 +28,7 @@ from src.core.database.models import Account, MediaBuy, Product, Tenant
 from tests.harness._realize import e2e_unsupported, realize_e2e
 from tests.harness.admin_client import AdminClient, AdminResponse
 from tests.helpers.admin_session import admin_session_payload
-from tests.utils.database_helpers import bind_factories_to_session, create_tenant_with_timestamps
+from tests.utils.database_helpers import bind_factories_to_session, bound_factory_session
 
 
 class AdminTransport(StrEnum):
@@ -428,6 +428,55 @@ class AdminAccountEnv:
     def post_adapter_config(self, body: dict[str, Any]) -> AdminResponse:
         """POST this tenant's adapter connection config, as the adapter settings page does with fetch()."""
         return self.client.request("post", f"/api/tenant/{self._tenant_id}/adapter-config", json=body)
+
+    def configure_mock_adapter(self, tenant_id: str) -> None:
+        """Configure the explicitly named tenant's Mock connection through factories."""
+        from tests.factories import AdapterConfigFactory
+
+        with self._seeding(tenant_id) as (_, tenant):
+            tenant.ad_server = "mock"
+            AdapterConfigFactory(tenant=tenant, adapter_type="mock", config_json={})
+
+    def configure_broadstreet_product_authoring(self) -> str:
+        """A real Broadstreet connection wins over this tenant's legacy GAM choice."""
+        from tests.factories import AdapterConfigFactory
+        from tests.factories.core import seed_property_tag_selection
+
+        with self._seeding() as (_, tenant):
+            tenant.ad_server = "google_ad_manager"
+            AdapterConfigFactory(
+                tenant=tenant,
+                adapter_type="broadstreet",
+                config_json={"network_id": "catalog-network", "api_key": "catalog-stored-token"},
+            )
+            return seed_property_tag_selection(tenant)
+
+    def product_authoring_state(self, product_id: str) -> dict[str, Any]:
+        """Fresh committed product, pricing and inventory facts after an admin request."""
+        from copy import deepcopy
+
+        from sqlalchemy import select
+
+        from src.core.database.models import ProductInventoryMapping
+        from src.core.database.repositories.product import ProductRepository
+
+        with get_db_session() as session:
+            product = ProductRepository(session, self._tenant_id).get_by_id_with_pricing(product_id)
+            assert product is not None, f"No product {product_id!r} was saved for this tenant"
+            mappings = session.scalars(
+                select(ProductInventoryMapping).filter_by(tenant_id=self._tenant_id, product_id=product_id)
+            ).all()
+            return {
+                "product_id": product.product_id,
+                "name": product.name,
+                "format_options": deepcopy(product.format_options),
+                "implementation_config": deepcopy(product.implementation_config),
+                "pricing": sorted(
+                    (option.pricing_model, option.currency, option.rate, option.is_fixed)
+                    for option in product.pricing_options
+                ),
+                "inventory_mappings": sorted((row.inventory_type, row.inventory_id) for row in mappings),
+            }
 
     def post_oidc_config(self, body: dict[str, str]) -> AdminResponse:
         """POST this tenant's OIDC configuration, as the users page does with fetch()."""
@@ -871,20 +920,23 @@ class AdminAccountEnv:
 
     def _ensure_tenant_for_id(self, tenant_id: str) -> None:
         """Ensure a tenant with the given ID exists in the database."""
-        with get_db_session() as session:
-            from sqlalchemy import select
+        from sqlalchemy import select
 
+        from tests.factories import TenantFactory
+
+        with bound_factory_session() as session:
             existing = session.scalars(select(Tenant).where(Tenant.tenant_id == tenant_id)).first()
             if not existing:
-                tenant = create_tenant_with_timestamps(
+                TenantFactory(
                     tenant_id=tenant_id,
                     name=f"BDD Test Tenant {tenant_id}",
-                    subdomain=f"bdd-{tenant_id}".replace("_", "-"),
                     ad_server="mock",
                     is_active=True,
+                    billing_plan="test",
+                    human_review_required=True,
+                    authorized_emails=None,
+                    authorized_domains=None,
                 )
-                session.add(tenant)
-                session.commit()
 
     def _cleanup_accounts(self) -> None:
         """Remove the accounts THIS env created, by id.
@@ -962,6 +1014,34 @@ class AdminAccountEnv:
                 "X-Tenant-Management-API-Key": self._stored_api_key("tenant_management_api_key"),
             },
         )
+
+    def seed_measurement_provider(self, legacy: str, selected: str) -> None:
+        from tests.factories import AdapterConfigFactory
+
+        with self._seeding() as (_, tenant):
+            tenant.ad_server = legacy
+            tenant.measurement_providers = {"providers": ["Independent meter"], "default": "Independent meter"}
+            AdapterConfigFactory(tenant=tenant, adapter_type=selected)
+
+    def saved_measurement_providers(self) -> list[str]:
+        with self._seeding() as (_, tenant):
+            assert tenant.measurement_providers is not None
+            return tenant.measurement_providers["providers"]
+
+    def seed_gam_review_connection(self, key: str) -> None:
+        from tests.factories import AdapterConfigFactory
+
+        with self._seeding() as (_, tenant):
+            tenant.human_review_required = False
+            AdapterConfigFactory(tenant=tenant, adapter_type=key, gam_manual_approval_required=False)
+
+    def saved_review_settings(self, review_column: str) -> tuple[bool, bool]:
+        with self._seeding() as (_, tenant):
+            return tenant.human_review_required, getattr(tenant.adapter_config, review_column)
+
+    def saved_simulation_settings(self) -> dict[str, Any]:
+        with self._seeding() as (_, tenant):
+            return tenant.adapter_config.config_json["delivery_simulation"]
 
     def post_business_rules_by_fetch(self, form_data: dict[str, str]) -> AdminResponse:
         """POST the business-rules form as the settings page's script does: its FormData through ``fetch()``."""

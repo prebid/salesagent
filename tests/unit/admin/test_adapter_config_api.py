@@ -28,12 +28,16 @@ class TestAdapterConfigAPI:
         config_class = schemas.connection_config
 
         # Valid config
-        valid = config_class(manual_approval_required=True)
-        assert valid.manual_approval_required is True
+        valid = config_class(test_behavior={"create_media_buy": "success"})
+        assert valid.test_behavior == {"create_media_buy": "success"}
 
         # Defaults
         default = config_class()
-        assert default.manual_approval_required is False
+        assert default.test_behavior == {}
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            config_class(manual_approval_required=True)
 
     def test_mock_capabilities(self):
         """Mock adapter should declare its capabilities."""

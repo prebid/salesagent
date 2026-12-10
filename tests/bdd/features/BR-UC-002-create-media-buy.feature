@@ -2963,22 +2963,41 @@ Feature: BR-UC-002 Create Media Buy
     And the request targets a sandbox account
     When the Buyer Agent sends the create_media_buy request
     Then the response is compliant with the create_media_buy error spec
-    And the response should indicate a validation error
-    And the error should be a real validation error, not simulated
-    And the error should include a suggestion for how to fix the issue
-    # BR-RULE-209 INV-7: sandbox validation errors are real
-    # POST-F3: suggestion field present
+    And the error code should be "BUDGET_TOO_LOW"
+    And the error recovery should be "correctable"
+    And the error should include "suggestion" field
+    And the error should include "field" field with value "packages"
 
+  # sandbox.mdx, Full lifecycle example: a buyer must first declare its sandbox account.
   @T-UC-002-sandbox-natural-key @invariant @br-rule-209 @sandbox @account
-  Scenario: v3.1 natural-key reference with sandbox true resolves to the sandbox account without prior provisioning
+  Scenario: Create resolves a declared sandbox account by natural key
     Given a valid create_media_buy request with packages
-    And the request uses a natural-key account reference with brand and operator and sandbox true
+    And the request targets a declared sandbox account by natural key
     When the Buyer Agent sends the create_media_buy request
     Then the response is compliant with the create_media_buy spec
     And the reference should resolve to the sandbox account for that brand and operator
     And the response should include sandbox equals true
-    # BR-RULE-209 INV-8 + BR-RULE-080 INV-10: natural-key (brand+operator+sandbox:true) resolves to sandbox account without prior sync_accounts provisioning
-    # @source repo=adcp ref=v3.2.3 commit=467fd93d7 path=static/schemas/source/media-buy/create-media-buy-request.json
+
+  # Internal publisher review, Human-in-the-loop, task-lifecycle.mdx at the pinned version.
+  # Reconciles T-UC-002-storyboard-async-submitted-envelope-task-id-roundtrip for a production seller.
+  # The create_media_buy_async storyboard requires an optional controller. Its deterministic ID is ungraded here.
+  @T-UC-002-sandbox-task-reconciliation @sandbox @account
+  Scenario: A sandbox buyer can reconcile its submitted buy while the publisher reviews it
+    Given a valid create_media_buy request with packages
+    And the request targets a declared sandbox account by natural key
+    And tenant human_review_required is true
+    When the Buyer Agent sends the create_media_buy request
+    Then the sandbox buy is submitted with a workflow task ID
+    When the buyer polls that task and lists submitted tasks for the same sandbox account
+    Then the polled and listed tasks identify the same submitted buy review
+
+  @T-UC-002-sandbox-key-absent @sandbox @account
+  Scenario: Create refuses an undeclared sandbox natural key
+    Given a valid create_media_buy request with packages
+    And the request uses a natural-key account reference with brand and operator and sandbox true
+    When the Buyer Agent sends the create_media_buy request
+    Then the error code should be "ACCOUNT_NOT_FOUND"
+    And the error recovery should be "terminal"
 
   @T-UC-002-v31-idempotency-replay @v31 @idempotency-key @post-s1 @ext-w @happy-path
   Scenario: v3.1 idempotency_key replay returns existing media buy without re-execution
@@ -3874,26 +3893,6 @@ Feature: BR-UC-002 Create Media Buy
       | collection_list with valid agent_url and list_id         | error UNSUPPORTED_FEATURE on packages[0].targeting_overlay.collection_list with suggestion         |
       | collection_list_exclude with valid agent_url and list_id | error UNSUPPORTED_FEATURE on packages[0].targeting_overlay.collection_list_exclude with suggestion |
       | both collection_list and collection_list_exclude set     | error UNSUPPORTED_FEATURE with suggestion                                                          |
-
-  @T-UC-002-storyboard-async-submitted-envelope-task-id-roundtrip @schema-v3.1 @v3-1 @submitted-envelope @async @task-id-roundtrip
-  Scenario: Async submitted envelope -- task_id matches deterministic value registered via comply_test_controller
-    Given a comply_test_controller directive registered force_create_media_buy_arm with branch "submitted" and task_id "task_async_signed_io_q2"
-    And the directive is keyed to the caller's authenticated sandbox account
-    When the Buyer Agent sends create_media_buy under the registered sandbox account
-    Then the response is compliant with the create_media_buy submitted spec
-    And the response should carry status "submitted"
-    And the response should carry task_id "task_async_signed_io_q2"
-    And the response should NOT carry media_buy_id on the submitted envelope
-    And the response should NOT carry packages on the submitted envelope
-    And the task_id on the response should match the value registered by the controller directive
-    # create_media_buy_async storyboard: a controller directive
-    # (force_create_media_buy_arm with task_id=X) registers a deterministic task_id
-    # against the caller's sandbox account. The subsequent create_media_buy MUST
-    # honor that directive and return status=submitted with task_id=X. Sellers
-    # that fabricate a fresh task_id break the buyer's polling contract -- buyers
-    # cannot tell whether the buy is queued or confirmed.
-    # create_media_buy_async: deterministic task_id roundtrips through registered controller directive
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/create_media_buy_async.yaml phase=submitted_arm_response step=create_media_buy_submitted
 
   @T-UC-002-storyboard-governance-approved @schema-v3.1 @v3-1 @governance @governance-decision
   Scenario: Governance approved -- seller verifies the approved governance_context and commits the buy

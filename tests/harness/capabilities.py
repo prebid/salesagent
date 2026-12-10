@@ -661,3 +661,20 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
     async def call_a2a_async(self, **kwargs: Any) -> GetAdcpCapabilitiesResponse:
         """Async wrapper for tests already inside an event loop."""
         return await asyncio.to_thread(self.call_a2a, **kwargs)
+
+
+class ConfiguredCapabilitiesEnv(CapabilitiesEnv):
+    """Serve the registered adapter's capabilities and persist a real audit record."""
+
+    EXTERNAL_PATCHES: dict[str, str] = {}
+
+    def _configure_mocks(self) -> None:
+        """All collaborators for configured capability discovery are real."""
+
+    def configure_mock_capabilities(self, *, sandbox: bool | None) -> None:
+        from tests.factories.core import set_adapter_type
+
+        set_adapter_type(self, self.tenant_id, "mock")
+        self.configure_tenant_field("supported_billing", ["advertiser"])
+        if sandbox is not None:
+            self.configure_tenant_field("account_sandbox", sandbox)

@@ -241,3 +241,33 @@ def test_the_single_tenant_admin_entry_without_one_tenant_goes_to_sign_in(
     assert entry.status_code == 302, entry.text
     assert entry.headers["Location"].endswith("/login"), entry.headers["Location"]
     assert single_tenant_admin.get("/login").status_code in (200, 302)
+
+
+@pytest.mark.parametrize(
+    ("adapter", "connection_args", "expected"),
+    [
+        ("mock", [], {"mock": {"advertiser_id": "mock_mapping-seller"}}),
+        ("google_ad_manager", ["--gam-network-code", "100"], {"google_ad_manager": {"advertiser_id": ""}}),
+        ("kevel", ["--kevel-network-id", "200"], {"kevel": {"advertiser_id": ""}}),
+    ],
+)
+def test_setup_command_issues_its_adapter_principal_mapping(integration_db, adapter, connection_args, expected):
+    from scripts.setup.setup_tenant import main
+    from src.core.database.repositories.uow import PrincipalUoW
+
+    tenant_id = "mapping-seller"
+    args = ["Mapping", "--tenant-id", tenant_id, "--virtual-host", "mapping.adcp.test", "--adapter", adapter]
+    assert main([*args, *connection_args]) == 0
+    with PrincipalUoW(tenant_id) as uow:
+        (principal,) = uow.principals.list_all()
+        assert principal.platform_mappings == expected
+
+
+def test_setup_service_accepts_the_registered_gam_alias_for_its_principal(integration_db):
+    from src.core.database.repositories.uow import PrincipalUoW
+
+    setup = TenantSetup(name="Alias", virtual_host="alias.adcp.test", adapter="gam", gam_network_code="100")
+    created = create_tenant(setup)
+    with PrincipalUoW(created.tenant_id) as uow:
+        (principal,) = uow.principals.list_all()
+        assert principal.platform_mappings == {"google_ad_manager": {"advertiser_id": ""}}

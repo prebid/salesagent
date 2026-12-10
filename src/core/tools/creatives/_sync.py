@@ -535,6 +535,7 @@ def sync_creatives(
                 approval_mode=approval_mode,
                 push_notification_config=req.push_notification_config,
                 uow=uow,
+                resolved_account_id=identity.account.account_id if identity.account is not None else None,
             )
 
             def _notify() -> None:

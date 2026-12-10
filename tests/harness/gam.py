@@ -16,7 +16,11 @@ be made into declares that, with its own reason.
 
 from __future__ import annotations
 
+import copy
+import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from importlib.metadata import version
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from googleads.ad_manager import AdManagerClient as _AD_MANAGER_CLIENT
@@ -72,7 +76,8 @@ def _the_configured_network_answers(self: Any, **network_answers: Any) -> None:
     google_client = patch.object(ad_manager, "AdManagerClient", _AD_MANAGER_CLIENT)
     google_client.start()
     self._guard("gam client: Google's, on e2e", google_client.stop)
-    self.mock["gam_report_download"].side_effect = _send
+    if "gam_report_download" in self.mock:
+        self.mock["gam_report_download"].side_effect = _send
 
 
 def _settings_naming_templates(
@@ -214,6 +219,71 @@ def _hold_on_the_configured_network(self: Any, gam_id: str, image_url: str) -> s
     return self._configured_network().hold_creative(creative_id=gam_id, image_url=image_url)
 
 
+def _own_label_on_the_configured_network(self: Any) -> str:
+    """An owned competitive-exclusion label, with cleanup even after a lost create reply.
+
+    Current SDK LabelService WSDL: Label.name/types are writable, id/isActive are
+    readonly; DeactivateLabels is a LabelAction. Exact-name cleanup is registered
+    BEFORE creation, independently of order cleanup, which can return early.
+    """
+    from googleads import ad_manager
+
+    from tests.harness.gam_network import _plain
+
+    gam = self._configured_network()
+    service = gam._service("LabelService")
+    name = f"{gam.prefix} competitive-exclusion"
+    receipt = self._gam_label_receipt
+    receipt.update(backend="live", googleads=version("googleads"), api=max(ad_manager._SERVICE_MAP), name=name)
+    created_id: int | None = None
+
+    def call(operation: str, *args: Any) -> Any:
+        event: dict[str, Any] = {"operation": operation, "request": copy.deepcopy(args)}
+        receipt["events"].append(event)
+        try:
+            response = getattr(service, operation)(*args)
+            event["response"] = _plain(response)
+            return response
+        except Exception as error:
+            event["error_type"] = type(error).__name__
+            raise
+
+    def read(field: str, value: str | int) -> list[Any]:
+        statement = ad_manager.StatementBuilder().Where(f"{field} = :value").WithBindVariable("value", value)
+        page = call("getLabelsByStatement", statement.ToStatement())
+        return list(page["results"] or []) if "results" in page else []
+
+    def deactivate() -> None:
+        try:
+            # The unique owned name also recovers an ID when create committed but its
+            # response was lost. Never deactivate an arbitrary pre-existing label.
+            labels = read("id", created_id) if created_id is not None else read("name", name)
+            if created_id is not None:
+                assert len(labels) == 1, "the owned label must remain readable for cleanup"
+            for label in labels:
+                assert label["name"] == name
+                label_id = int(label["id"])
+                statement = ad_manager.StatementBuilder().Where("id = :id").WithBindVariable("id", label_id)
+                call("performLabelAction", {"xsi_type": "DeactivateLabels"}, statement.ToStatement())
+                (held,) = read("id", label_id)
+                assert held["isActive"] is False
+            receipt["cleanup"] = "deactivated" if labels else "no_owned_label_observed"
+        finally:
+            self._write_gam_label_receipt()
+
+    self._guard("gam network: deactivate the scenario's owned label", deactivate)
+    try:
+        (created,) = call("createLabels", [{"name": name, "types": ["COMPETITIVE_EXCLUSION"]}])
+        created_id = int(created["id"])
+        (held,) = read("id", created_id)
+        assert held["name"] == name
+        assert held["isActive"] is True
+        assert list(held["types"]) == ["COMPETITIVE_EXCLUSION"]
+        return str(created_id)
+    finally:
+        self._write_gam_label_receipt()
+
+
 #: The buyer's bundle host on e2e: a tls-proxy alias ``publisher-origin`` serves (see
 #: ``tests/harness/publisher_authorization.py``). Bundles live under ``/bundles/<key>/``, a
 #: path no adagents.json shares.
@@ -333,6 +403,9 @@ class GamSellerMixin:
     _gam_ad_unit_id: str | None = None
     #: On e2e, the configured network :meth:`sell_through_gam` made the tenant a seller on.
     _gam_network: ConfiguredGamNetwork | None = None
+    gam_label_id: str | None = None
+    _gam_label_receipt: dict[str, Any]
+    _gam_label_receipt_path: Path
 
     if TYPE_CHECKING:
         # Declared, not implemented: this mixin is only ever composed with IntegrationEnv,
@@ -361,7 +434,8 @@ class GamSellerMixin:
         *network_answers* are ``stub_gam_client``'s keywords.
         """
         self.mock["gam_client"].return_value = stub_gam_client(**network_answers)
-        self.serve_gam_report_rows(())
+        if "gam_report_download" in self.mock:
+            self.serve_gam_report_rows(())
 
     @realize_e2e(
         e2e_unsupported(
@@ -375,9 +449,31 @@ class GamSellerMixin:
         Rows are keyed by GAM's own column names (``Dimension.*``, ``Column.*``), as
         ``serve_gam_report`` writes them.
         """
-        self.mock["gam_report_download"].return_value = serve_gam_report(
-            self.mock["gam_client"].return_value, rows=list(rows), job_status=job_status
-        )
+        client = self.mock["gam_client"].return_value
+        if "gam_report_download" in self.mock:
+            self.mock["gam_report_download"].return_value = serve_gam_report(
+                client, rows=list(rows), job_status=job_status
+            )
+        else:
+            # Keep Google's provenance URL; replace only the external HTTP/DNS
+            # boundary so our downloader and CSV parser execute unchanged.
+            from contextlib import ExitStack
+            from types import SimpleNamespace
+
+            from tests.helpers.gam_client import GAM_REPORT_DOWNLOAD_URL
+            from tests.helpers.webhook_wire import stub_outbound_webhooks
+
+            response = serve_gam_report(client, rows=list(rows), job_status=job_status)
+            self.gam_report_downloads = []
+
+            def answer(url, **_kwargs):
+                assert url == GAM_REPORT_DOWNLOAD_URL
+                self.gam_report_downloads.append(url)
+                return SimpleNamespace(status_code=200, content=response.content)
+
+            scope = ExitStack()
+            self._guard("Google report HTTP boundary", scope.close)
+            scope.enter_context(stub_outbound_webhooks(answer))
 
     @realize_e2e(_live_server_builds_its_own_adapter)
     def sell_through_tenant_adapter(self) -> None:
@@ -746,6 +842,41 @@ class GamSellerMixin:
                 product.delivery_type, product.format_ids, format_options=product.format_options
             )
         product.implementation_config = {**generated, "targeted_ad_unit_ids": [ad_unit_id], **implementation_config}
+
+    def _write_gam_label_receipt(self) -> None:
+        self._gam_label_receipt_path.parent.mkdir(parents=True, exist_ok=True)
+        self._gam_label_receipt_path.write_text(json.dumps(self._gam_label_receipt, indent=2))
+
+    @realize_e2e(_own_label_on_the_configured_network)
+    def _owned_gam_label(self) -> str:
+        """A declared fixture fact; no stand-in LabelService operation is invented."""
+        label_id = "3000042"
+        self._gam_label_receipt["fixture_label"] = {
+            "id": label_id,
+            "types": ["COMPETITIVE_EXCLUSION"],
+            "isActive": True,
+        }
+        return label_id
+
+    def use_owned_gam_label(self, product: Any, receipt_path: Path) -> None:
+        """Configure the product with its backend's owned label, never a guessed live ID."""
+        self._gam_label_receipt_path = receipt_path
+        self._gam_label_receipt = {"backend": "stand_in", "events": []}
+        self._write_gam_label_receipt()  # Check the evidence destination before acquiring a resource.
+        self.gam_label_id = self._owned_gam_label()
+        product.implementation_config = {
+            **(product.implementation_config or {}),
+            "competitive_exclusion_labels": [self.gam_label_id],
+        }
+        self._write_gam_label_receipt()
+
+    def gam_applied_label_ids(self) -> list[list[str]]:
+        """The actual booked line items' applied labels, also retained in the receipt."""
+        items = self.gam_objects_created("LineItemService", "createLineItems")
+        applied = [[str(label["labelId"]) for label in item.get("appliedLabels", [])] for item in items]
+        self._gam_label_receipt["line_item_applied_labels"] = applied
+        self._write_gam_label_receipt()
+        return applied
 
     @realize_e2e(
         e2e_unsupported(

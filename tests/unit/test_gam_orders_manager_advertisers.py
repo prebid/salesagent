@@ -1,10 +1,11 @@
-"""Unit tests for GAM Orders Manager get_advertisers() method."""
+"""Network advertiser reads use the GAM SDK service and its real statement builder."""
 
 from unittest.mock import MagicMock
 
 import pytest
+from googleads import ad_manager
 
-from src.adapters.gam.managers.orders import GAMOrdersManager
+from src.adapters.gam.client import network_advertisers
 
 
 class MockCompanyResult:
@@ -28,23 +29,10 @@ class TestGetAdvertisers:
     """Test get_advertisers() method with search, limit, and pagination."""
 
     @pytest.fixture
-    def mock_client_manager(self):
-        """Create mock GAM client manager."""
-        mock_client = MagicMock()
-        mock_client.get_service = MagicMock()
-        return mock_client
+    def sdk_client(self):
+        return MagicMock(spec=ad_manager.AdManagerClient)
 
-    @pytest.fixture
-    def orders_manager(self, mock_client_manager):
-        """Create GAM Orders Manager with mocked dependencies."""
-        manager = GAMOrdersManager(
-            client_manager=mock_client_manager,
-            advertiser_id="test_advertiser",
-            trafficker_id="test_trafficker",
-        )
-        return manager
-
-    def test_get_advertisers_default_behavior(self, orders_manager, mock_client_manager):
+    def test_get_advertisers_default_behavior(self, sdk_client):
         """Test default behavior: fetch first page with limit."""
         # Mock service response
         mock_service = MagicMock()
@@ -55,10 +43,10 @@ class TestGetAdvertisers:
         ]
         mock_response = MockGetCompaniesByStatementResponse(mock_companies, 3)
         mock_service.getCompaniesByStatement = MagicMock(return_value=mock_response)
-        mock_client_manager.get_service.return_value = mock_service
+        sdk_client.GetService.return_value = mock_service
 
         # Call method with defaults
-        result = orders_manager.get_advertisers()
+        result = network_advertisers(sdk_client.GetService)
 
         # Verify results
         assert len(result) == 3
@@ -70,7 +58,7 @@ class TestGetAdvertisers:
         # Verify sorted by name
         assert result[0]["name"] == "Advertiser A"
 
-    def test_get_advertisers_with_search_query(self, orders_manager, mock_client_manager):
+    def test_get_advertisers_with_search_query(self, sdk_client):
         """Test search filtering with LIKE operator."""
         # Mock service response
         mock_service = MagicMock()
@@ -80,80 +68,82 @@ class TestGetAdvertisers:
         ]
         mock_response = MockGetCompaniesByStatementResponse(mock_companies, 2)
         mock_service.getCompaniesByStatement = MagicMock(return_value=mock_response)
-        mock_client_manager.get_service.return_value = mock_service
+        sdk_client.GetService.return_value = mock_service
 
         # Call with search query
-        result = orders_manager.get_advertisers(search_query="Acme")
+        result = network_advertisers(sdk_client.GetService, search_query="Acme")
 
-        # Verify results
+        statement = mock_service.getCompaniesByStatement.call_args.args[0]
+        assert "name LIKE :search" in statement["query"]
+        assert any(p["key"] == "search" and p["value"]["value"] == "%Acme%" for p in statement["values"])
         assert len(result) == 2
         assert result[0]["name"] == "Acme Corp"
         assert result[1]["name"] == "Acme Inc"
 
-    def test_get_advertisers_sanitizes_search_query(self, orders_manager, mock_client_manager):
+    def test_get_advertisers_sanitizes_search_query(self, sdk_client):
         """Test that search query is sanitized (stripped and length-limited)."""
         # Mock service
         mock_service = MagicMock()
         mock_response = MockGetCompaniesByStatementResponse([], 0)
         mock_service.getCompaniesByStatement = MagicMock(return_value=mock_response)
-        mock_client_manager.get_service.return_value = mock_service
+        sdk_client.GetService.return_value = mock_service
 
         # Test whitespace stripping
-        result = orders_manager.get_advertisers(search_query="  Acme  ")
+        result = network_advertisers(sdk_client.GetService, search_query="  Acme  ")
         assert len(result) == 0  # Empty result is fine, we're testing sanitization
 
         # Test length limiting (100 chars max)
         long_query = "A" * 200  # 200 chars
-        result = orders_manager.get_advertisers(search_query=long_query)
+        result = network_advertisers(sdk_client.GetService, search_query=long_query)
         assert len(result) == 0  # Empty result is fine
 
-    def test_get_advertisers_empty_search_after_strip(self, orders_manager, mock_client_manager):
+    def test_get_advertisers_empty_search_after_strip(self, sdk_client):
         """Test that empty search query after stripping is treated as no search."""
         # Mock service
         mock_service = MagicMock()
         mock_companies = [MockCompanyResult("123", "Test")]
         mock_response = MockGetCompaniesByStatementResponse(mock_companies, 1)
         mock_service.getCompaniesByStatement = MagicMock(return_value=mock_response)
-        mock_client_manager.get_service.return_value = mock_service
+        sdk_client.GetService.return_value = mock_service
 
         # Call with whitespace-only query
-        result = orders_manager.get_advertisers(search_query="   ")
+        result = network_advertisers(sdk_client.GetService, search_query="   ")
 
         # Should treat as no search and return results
         assert len(result) == 1
 
-    def test_get_advertisers_respects_limit(self, orders_manager, mock_client_manager):
+    def test_get_advertisers_respects_limit(self, sdk_client):
         """Test that limit parameter is respected."""
         # Mock service
         mock_service = MagicMock()
         mock_companies = [MockCompanyResult(str(i), f"Advertiser {i}") for i in range(50)]
         mock_response = MockGetCompaniesByStatementResponse(mock_companies, 1000)
         mock_service.getCompaniesByStatement = MagicMock(return_value=mock_response)
-        mock_client_manager.get_service.return_value = mock_service
+        sdk_client.GetService.return_value = mock_service
 
         # Call with custom limit
-        result = orders_manager.get_advertisers(limit=50)
+        result = network_advertisers(sdk_client.GetService, limit=50)
 
         # Should return 50 results
         assert len(result) == 50
 
-    def test_get_advertisers_enforces_max_limit(self, orders_manager, mock_client_manager):
+    def test_get_advertisers_enforces_max_limit(self, sdk_client):
         """Test that limit is capped at 500."""
         # Mock service
         mock_service = MagicMock()
         mock_companies = [MockCompanyResult(str(i), f"Advertiser {i}") for i in range(100)]
         mock_response = MockGetCompaniesByStatementResponse(mock_companies, 1000)
         mock_service.getCompaniesByStatement = MagicMock(return_value=mock_response)
-        mock_client_manager.get_service.return_value = mock_service
+        sdk_client.GetService.return_value = mock_service
 
         # Call with limit > 500
-        result = orders_manager.get_advertisers(limit=1000)
+        result = network_advertisers(sdk_client.GetService, limit=1000)
 
         # Limit should be enforced to 500 max
-        # (We can't directly verify the limit in the statement, but the function applies it)
+        assert "LIMIT 500 OFFSET 0" in mock_service.getCompaniesByStatement.call_args.args[0]["query"]
         assert len(result) == 100  # Returns what the mock provided
 
-    def test_get_advertisers_pagination_with_fetch_all(self, orders_manager, mock_client_manager):
+    def test_get_advertisers_pagination_with_fetch_all(self, sdk_client):
         """Test pagination when fetch_all=True."""
         # Mock service with multiple pages
         mock_service = MagicMock()
@@ -172,10 +162,10 @@ class TestGetAdvertisers:
 
         # Mock will return different responses on successive calls
         mock_service.getCompaniesByStatement = MagicMock(side_effect=[first_response, second_response, third_response])
-        mock_client_manager.get_service.return_value = mock_service
+        sdk_client.GetService.return_value = mock_service
 
         # Call with fetch_all=True
-        result = orders_manager.get_advertisers(fetch_all=True)
+        result = network_advertisers(sdk_client.GetService, fetch_all=True)
 
         # Should fetch all 250 advertisers across 3 pages
         assert len(result) == 250
@@ -189,37 +179,37 @@ class TestGetAdvertisers:
         assert result[249]["name"] == "Advertiser 249"
         assert result[249]["id"] == "249"
 
-        # Verify service was called 3 times (pagination)
-        assert mock_service.getCompaniesByStatement.call_count == 3
+        calls = mock_service.getCompaniesByStatement.call_args_list
+        assert [int(call.args[0]["query"].rsplit("OFFSET ", 1)[1]) for call in calls] == [0, 100, 200]
 
-    def test_get_advertisers_no_results(self, orders_manager, mock_client_manager):
+    def test_get_advertisers_no_results(self, sdk_client):
         """Test handling of empty results."""
         # Mock service with no results
         mock_service = MagicMock()
         mock_response = MockGetCompaniesByStatementResponse([], 0)
         mock_service.getCompaniesByStatement = MagicMock(return_value=mock_response)
-        mock_client_manager.get_service.return_value = mock_service
+        sdk_client.GetService.return_value = mock_service
 
         # Call method
-        result = orders_manager.get_advertisers()
+        result = network_advertisers(sdk_client.GetService)
 
         # Should return empty list
         assert result == []
 
-    def test_get_advertisers_error_handling(self, orders_manager, mock_client_manager):
+    def test_get_advertisers_error_handling(self, sdk_client):
         """Test error handling when GAM API fails."""
         # Mock service that raises an error
         mock_service = MagicMock()
         mock_service.getCompaniesByStatement = MagicMock(side_effect=Exception("GAM API Error"))
-        mock_client_manager.get_service.return_value = mock_service
+        sdk_client.GetService.return_value = mock_service
 
         # Call method
-        result = orders_manager.get_advertisers()
+        result = network_advertisers(sdk_client.GetService)
 
         # Should return empty list on error
         assert result == []
 
-    def test_get_advertisers_sorted_by_name(self, orders_manager, mock_client_manager):
+    def test_get_advertisers_sorted_by_name(self, sdk_client):
         """Test that results are sorted alphabetically by name."""
         # Mock service with unsorted results
         mock_service = MagicMock()
@@ -230,10 +220,10 @@ class TestGetAdvertisers:
         ]
         mock_response = MockGetCompaniesByStatementResponse(mock_companies, 3)
         mock_service.getCompaniesByStatement = MagicMock(return_value=mock_response)
-        mock_client_manager.get_service.return_value = mock_service
+        sdk_client.GetService.return_value = mock_service
 
         # Call method
-        result = orders_manager.get_advertisers()
+        result = network_advertisers(sdk_client.GetService)
 
         # Verify sorted by name
         assert len(result) == 3
@@ -241,7 +231,7 @@ class TestGetAdvertisers:
         assert result[1]["name"] == "Beta LLC"
         assert result[2]["name"] == "Zebra Corp"
 
-    def test_get_advertisers_combined_search_and_limit(self, orders_manager, mock_client_manager):
+    def test_get_advertisers_combined_search_and_limit(self, sdk_client):
         """Test combining search query and limit."""
         # Mock service
         mock_service = MagicMock()
@@ -251,10 +241,10 @@ class TestGetAdvertisers:
         ]
         mock_response = MockGetCompaniesByStatementResponse(mock_companies, 2)
         mock_service.getCompaniesByStatement = MagicMock(return_value=mock_response)
-        mock_client_manager.get_service.return_value = mock_service
+        sdk_client.GetService.return_value = mock_service
 
         # Call with both search and limit
-        result = orders_manager.get_advertisers(search_query="Test", limit=100)
+        result = network_advertisers(sdk_client.GetService, search_query="Test", limit=100)
 
         # Should return filtered and limited results
         assert len(result) == 2

@@ -225,8 +225,11 @@ class TestAdapterConfigRepositoryLogicMethods:
         with get_db_session() as session:
             repo = AdapterConfigRepository(session, "repo_test_mock")
             config = repo.get_by_tenant()
-            with pytest.raises(ValueError, match="not a GAM adapter"):
+            from src.core.exceptions import AdCPConfigurationError
+
+            with pytest.raises(AdCPConfigurationError) as caught:
                 repo.get_gam_config(config)
+            assert caught.value.field == "adapter_type"
 
     def test_get_gam_targeting_config(self, _tenants):
         with get_db_session() as session:

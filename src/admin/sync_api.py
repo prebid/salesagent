@@ -15,7 +15,9 @@ from typing import Any
 from flask import Blueprint, Response, jsonify, request
 from sqlalchemy import func, select
 
-from src.adapters.google_ad_manager import GoogleAdManager
+from src.adapters.gam.client import GAMClientManager
+from src.adapters.gam.managers.inventory import GAMInventoryManager
+from src.adapters.gam.managers.sync import GAMSyncManager
 from src.admin.auth_helpers import api_key_prefix, mint_stored_api_key, require_api_key_auth
 from src.admin.form_validation import json_object_body
 from src.core.database.models import AdapterConfig, SyncJob, Tenant
@@ -69,7 +71,8 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 
-        if tenant.ad_server != "google_ad_manager":
+        capabilities = tenant.adapter_capabilities
+        if not (capabilities and capabilities.supports_inventory_sync):
             return jsonify({"error": "Only Google Ad Manager sync is currently supported"}), 400
 
         adapter_config = AdapterConfigRepository(db_session(), tenant_id).require_gam_config()
@@ -111,49 +114,28 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
                         200,
                     )
 
-        # Initialize GAM adapter with sync manager
-        from src.core.schemas import Principal
-
-        # Create dummy principal for sync (no advertiser needed for inventory sync)
-        principal = Principal(
-            principal_id="system",
-            name="System",
-            platform_mappings={},  # No advertiser_id needed for inventory sync
-        )
-
-        # Build GAM config
-        from src.adapters.gam import build_gam_config_from_adapter
-
-        gam_config = build_gam_config_from_adapter(adapter_config)
-
-        # Create GAM adapter with new modular architecture
-        # NOTE: advertiser_id=None is fine for inventory sync operations
-        adapter = GoogleAdManager(
-            config=gam_config,
-            principal=principal,
-            network_code=adapter_config.gam_network_code or "",
-            advertiser_id=None,  # Not needed for inventory sync
-            trafficker_id=adapter_config.gam_trafficker_id or None,
-            audit_logger=None,
-            tenant_id=tenant_id,
-            tenant_ai_config=None,  # names no order, so no AI configuration is read
-        )
+        client_manager = GAMClientManager.for_adapter_config(adapter_config)
+        sync_manager = GAMSyncManager(GAMInventoryManager(client_manager, tenant_id))
 
         # The sync manager creates and records the sync job; a failed sync raises
         # SyncFailed, which the admin error handler answers with the text the job stores.
         if sync_type == "full":
             # Pass custom targeting limit to prevent timeouts
-            result = adapter.sync_full(force=force, custom_targeting_limit=custom_targeting_limit)
+            result = sync_manager.sync_full(force=force, custom_targeting_limit=custom_targeting_limit)
         elif sync_type == "selective":
             # Selective sync - only sync specified inventory types
-            result = adapter.sync_selective(
+            result = sync_manager.sync_selective(
                 sync_types=sync_types,
                 custom_targeting_limit=custom_targeting_limit,
                 audience_segment_limit=audience_segment_limit,
             )
         else:
             # "inventory", and "targeting", which maps to an inventory sync for now
-            result = adapter.sync_inventory(force=force, custom_targeting_limit=custom_targeting_limit)
+            result = sync_manager.sync_inventory(
+                force=force,
+                fetch_custom_targeting_values=bool(custom_targeting_limit),
+                custom_targeting_limit=custom_targeting_limit,
+            )
 
         return jsonify(result), 200
 

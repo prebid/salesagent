@@ -521,7 +521,6 @@ document.addEventListener('DOMContentLoaded', function() {
         containerId: 'format-template-picker-container',
         hiddenInputId: 'formats-data',
         tenantId: {{ tenant_id|tojson }},
-        adapterType: 'mock',  // Mock adapter supports all formats including audio
         initialFormats: existingFormats,
         onSelectionChange: function(formats) {
             console.log('Formats updated:', formats.length, 'formats selected');
