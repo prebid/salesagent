@@ -311,7 +311,7 @@ def _read_a_line_item_on_the_configured_network(self: Any, line_item_id: str) ->
 
 def _read_back_from_the_configured_network(self: Any, service: str, method: str) -> list[Any]:
     """``gam_objects_created`` on e2e: what the configured network holds of the seller's work for this scenario."""
-    return self._configured_network().created(service, method, recorded_creative_ids=self._recorded_creative_ids())
+    return self._configured_network().created(service, method, recorded_creative_ids=self._recorded_creative_ids)
 
 
 def _read_back_what_the_network_holds(self: Any, service: str, method: str) -> list[Any]:
@@ -1071,17 +1071,25 @@ class GamSellerMixin:
         from sqlalchemy import select
 
         from src.core.database.models import Creative
+        from src.core.database.repositories.connection import ConnectionRepository
         from src.core.tools._creative_delivery import platform_creatives_for
 
         self._session.expire_all()
-        tenant, _buyer = self.setup_default_data()
-        connection_id = tenant.adapter_config.connection_id
+        connections = ConnectionRepository(self._session, self._tenant_id)
+        (connection_id,) = [
+            identifier
+            for identifier, adapter_key in connections.configured_adapters().items()
+            if adapter_key in {"gam", "google_ad_manager"}
+        ]
+        sole_connection = connections.is_only_connection(connection_id)
         creatives = self._session.scalars(select(Creative).filter_by(tenant_id=self._tenant_id)).all()
         return list(
             dict.fromkeys(
                 platform.platform_creative_id
                 for creative in creatives
-                for platform in platform_creatives_for(creative.data or {}, connection_id, sole_connection=True)
+                for platform in platform_creatives_for(
+                    creative.data or {}, connection_id, sole_connection=sole_connection
+                )
             )
         )
 
