@@ -39,7 +39,10 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from src.adapters.gam.utils.macros import substitute_macros, substitute_tracking_urls
+from adcp.types.domains.core.macro_resolution_result import MacroResolutionResult as LibraryMacroResolutionResult
+
+from src.adapters.gam.macro_processing import plan_creative_macros
+from src.adapters.gam.utils.macros import substitute_macros
 from src.core.errors.codes import ErrorCode, ErrorCodeT
 from src.core.errors.details import ErrorProblem
 from src.core.traffic_carrier import (
@@ -71,6 +74,9 @@ class GamCreativePlan:
 
 class GamRefusalReason(StrEnum):
     """Why a creative has no GAM creative."""
+
+    MACRO_RESOLUTION_FAILED = "macro_resolution_failed"
+    """A required exact declared occurrence is unsupported or ambiguous."""
 
     NOT_TRAFFICKED = "not_trafficked"
     """Its kind or representation is one this seller does not traffic through GAM."""
@@ -104,6 +110,8 @@ class GamRefusalReason(StrEnum):
           does not provide one ... Recovery: correctable (add the required destination URL and
           resubmit the creative)" -- an image, whose GAM creative needs a click-through.
         """
+        if self is GamRefusalReason.MACRO_RESOLUTION_FAILED:
+            return ErrorCode.MACRO_RESOLUTION_FAILED
         if self is GamRefusalReason.NOT_TRAFFICKED:
             return ErrorCode.UNSUPPORTED_FEATURE
         if self is GamRefusalReason.NO_CLICKTHROUGH:
@@ -123,6 +131,7 @@ class GamCreativeRefusal:
     rejected_value: str | list[str] | None = None
     #: The sizes the option accepts that the line items take, for a size refusal.
     accepted_values: tuple[str, ...] = ()
+    macro_resolution_results: tuple[LibraryMacroResolutionResult, ...] = ()
 
     def problem(self, package_id: str | None = None) -> ErrorProblem:
         """The refusal as the problem it is: its creative, the package it is refused on, and its code.
@@ -138,6 +147,7 @@ class GamCreativeRefusal:
             package_id=package_id,
             rejected_value=None if configuration else self.rejected_value,
             accepted_values=list(self.accepted_values) or None,
+            macro_resolution_results=list(self.macro_resolution_results) or None,
         )
 
 
@@ -182,6 +192,12 @@ def plan_gam_creative(
         # names no GAM creative type.
         return GamCreativeRefusal(ctt.creative_id, GamRefusalReason.NOT_TRAFFICKED, ctt.format_kind)
 
+    ctt, macro_results = plan_creative_macros(ctt)
+    if any(result.required and result.status in ("unsupported", "ambiguous") for result in macro_results):
+        return GamCreativeRefusal(
+            ctt.creative_id, GamRefusalReason.MACRO_RESOLUTION_FAILED, macro_resolution_results=macro_results
+        )
+    representation = ctt.representation
     sizes = _candidate_sizes(ctt, placeholder_sizes)
     if isinstance(sizes, GamCreativeRefusal):
         return sizes
@@ -189,14 +205,8 @@ def plan_gam_creative(
     lica_sizes = candidates if others else ()
 
     creative: dict[str, Any] = {"size": size}
-    if isinstance(representation, InlineMarkupRepresentation):
-        creative.update(xsi_type="ThirdPartyCreative", snippet=representation.markup)
-    elif isinstance(representation, HtmlRepresentation):
-        creative.update(xsi_type="ThirdPartyCreative", snippet=representation.content)
-    elif isinstance(representation, TagUrlRepresentation):
-        creative.update(
-            xsi_type="ThirdPartyCreative", snippet=f'<script src="{html.escape(representation.url)}"></script>'
-        )
+    if isinstance(representation, (InlineMarkupRepresentation, HtmlRepresentation, TagUrlRepresentation)):
+        creative.update(xsi_type="ThirdPartyCreative", snippet=_third_party_snippet(representation))
     elif isinstance(representation, PairedRedirectRepresentation):
         # The pair travels as one value: neither URL is rewritten.
         creative.update(
@@ -216,12 +226,30 @@ def plan_gam_creative(
         creative.update(
             xsi_type="ImageRedirectCreative",
             imageUrl=representation.url,
-            destinationUrl=substitute_macros(ctt.clickthrough_url),
+            destinationUrl=(
+                ctt.clickthrough_url if ctt.clickthrough_macro_asset else substitute_macros(ctt.clickthrough_url)
+            ),
         )
 
     if ctt.impression_tracker_urls:
-        creative["thirdPartyImpressionTrackingUrls"] = substitute_tracking_urls(list(ctt.impression_tracker_urls))
+        creative["thirdPartyImpressionTrackingUrls"] = [
+            url
+            if index < len(ctt.impression_tracker_macro_assets) and ctt.impression_tracker_macro_assets[index]
+            else substitute_macros(url)
+            for index, url in enumerate(ctt.impression_tracker_urls)
+        ]
     return GamCreativePlan(creative=creative, lica_sizes=lica_sizes)
+
+
+def _third_party_snippet(
+    representation: InlineMarkupRepresentation | HtmlRepresentation | TagUrlRepresentation,
+) -> str:
+    """The buyer's markup verbatim, or the existing escaped script wrapper for a URL."""
+    if isinstance(representation, InlineMarkupRepresentation):
+        return representation.markup
+    if isinstance(representation, HtmlRepresentation):
+        return representation.content
+    return f'<script src="{html.escape(representation.url)}"></script>'
 
 
 def _html5_creative(

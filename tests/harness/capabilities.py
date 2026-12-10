@@ -172,6 +172,7 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
         adapter.default_channels = list(DEFAULT_ADAPTER_CHANNELS)
         adapter.get_targeting_capabilities.return_value = _full_targeting_capabilities()
         adapter.get_supported_pricing_models.return_value = set()
+        adapter.macro_resolution_capabilities.return_value = ()
         self.mock["adapter"].return_value = adapter
         self._adapter_mock = adapter
         self._capability_declarations: dict[str, Any] = {}

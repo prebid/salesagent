@@ -21,6 +21,9 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 if TYPE_CHECKING:
     from src.core.schemas import Snapshot
 
+from adcp.types.domains.core.macro_resolution_capability import (
+    MacroProcessingCapability as LibraryMacroProcessingCapability,
+)
 
 from src.adapters.base import (
     AdapterCapabilities,
@@ -51,6 +54,7 @@ from src.adapters.gam.managers.orders import (
 )
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
 from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_exception
+from src.adapters.gam.utils.macros import gam_macro_capabilities
 from src.adapters.gam_data_freshness import GAMDataFreshnessValidator
 from src.adapters.gam_implementation_config_schema import CustomTargeting
 from src.core.audit_logger import AuditLogger
@@ -97,6 +101,10 @@ class GoogleAdManager(AdServerAdapter):
     """Google Ad Manager adapter using modular architecture."""
 
     adapter_name = "google_ad_manager"
+
+    @classmethod
+    def macro_resolution_capabilities(cls) -> tuple[LibraryMacroProcessingCapability, ...]:
+        return gam_macro_capabilities()
 
     capabilities = AdapterCapabilities(
         supports_realtime_reporting=True,  # Snapshots via cached GAM line item stats

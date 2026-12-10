@@ -946,16 +946,8 @@ def extract_click_url(
     Returns:
         Click-through URL string (optionally with macros substituted), or None if not found.
     """
-    click_url = None
-    assets = _manifest_assets(creative_data)
-    mechanisms, _unidentified = url_asset_identification(creative_data, format_spec)
-
-    for asset_id in _ids_invoked_as(mechanisms, "clickthrough"):
-        asset_obj = assets.get(asset_id)
-        if isinstance(asset_obj, dict) and asset_obj.get("url"):
-            click_url = asset_obj["url"]
-            logger.debug("Extracted click URL from asset %r, identified as the click destination", asset_id)
-            break
+    selected = identified_url_asset(creative_data, format_spec, "clickthrough")
+    click_url = str(selected[1]["url"]) if selected else None
 
     # Apply macro substitution if requested
     if click_url and apply_macro_substitution:
@@ -991,15 +983,20 @@ def extract_impression_tracker_url(creative_data: dict[str, Any], format_spec: A
     Returns:
         Impression tracker URL string or None if not found.
     """
+    selected = identified_url_asset(creative_data, format_spec, "tracker_pixel")
+    return str(selected[1]["url"]) if selected else None
+
+
+def identified_url_asset(
+    creative_data: dict[str, Any], format_spec: Any | None, mechanism: str
+) -> tuple[str, dict[str, Any]] | None:
+    """The selected URL and its source id, through the ONE invocation-role ladder."""
     assets = _manifest_assets(creative_data)
     mechanisms, _unidentified = url_asset_identification(creative_data, format_spec)
-
-    for asset_id in _ids_invoked_as(mechanisms, "tracker_pixel"):
-        asset_obj = assets.get(asset_id)
-        if isinstance(asset_obj, dict) and asset_obj.get("url"):
-            logger.debug("Extracted impression tracker from asset %r, identified as a tracker pixel", asset_id)
-            return str(asset_obj["url"])
-
+    for asset_id in _ids_invoked_as(mechanisms, mechanism):
+        asset = assets.get(asset_id)
+        if isinstance(asset, dict) and asset.get("url"):
+            return asset_id, asset
     return None
 
 

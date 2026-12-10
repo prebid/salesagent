@@ -974,16 +974,12 @@ def then_gam_created_one_third_party_creative(
 
 @then(parsers.parse('Google Ad Manager tracks that creative\'s impressions at exactly "{urls}"'))
 def then_gam_tracks_impressions_at(ctx: dict, urls: str) -> None:
-    """The one creative GAM created fires exactly these impression trackers, in order, in GAM's macro spelling."""
+    """The one creative GAM created carries exactly the authored tracker bytes, in order."""
     (creative,) = _creatives_created(ctx)
     trackers = list(creative.get("thirdPartyImpressionTrackingUrls") or [])
     # docs/creative/universal-macros.mdx:694 at adcp@8d1d3244b: the sales agent "Translates
     # platform macros to their ad server's syntax", ``{CACHEBUSTER}`` -> ``%%CACHEBUSTER%%`` (GAM).
     assert trackers == comma_list(urls), f"expected GAM to fire {comma_list(urls)}; the creative fires {trackers}"
-    # Equality already rules it out; stated because a tracker still carrying an AdCP token is
-    # the failure this grades, and GAM would fire it with the braces in it.
-    leftover = [url for url in trackers if re.search(r"\{[A-Z_]+\}", url)]
-    assert not leftover, f"GAM fires trackers still in AdCP macro spelling: {leftover}"
 
 
 @then(

@@ -35,6 +35,7 @@ from src.core.errors.details import (
     ErrorDetails,
     ErrorProblem,
     InvalidStateDetails,
+    MacroResolutionFailedDetails,
     PricingValidationDetails,
     ProductRefDetails,
     RejectionReasonDetails,
@@ -1576,6 +1577,12 @@ class AdCPCreativeRejectedError(AdCPSalesAgentError[CreativeRejectionDetails]):
 # classify the failure with a more specific standard code".
 
 
+class AdCPMacroResolutionFailedError(AdCPSalesAgentError[MacroResolutionFailedDetails]):
+    """A required declared occurrence cannot complete its exact operation."""
+
+    _code: ClassVar[ErrorCodeT] = ErrorCode.MACRO_RESOLUTION_FAILED
+
+
 class AdCPCreativeSizeMismatchError(AdCPSalesAgentError[CreativeManifestDetails]):
     """The creative's dimensions satisfy no size the selected declaration accepts (422, CREATIVE_SIZE_MISMATCH)."""
 
@@ -1927,6 +1934,17 @@ def problems_refusal(
     listed = list(problems) or None
     codes = {problem.code for problem in problems}
     common = next(iter(codes)) if len(codes) == 1 else None
+    if ErrorCode.MACRO_RESOLUTION_FAILED in codes:
+        return AdCPMacroResolutionFailedError(
+            details=MacroResolutionFailedDetails(
+                **values,
+                problems=listed,
+                macro_resolution_results=[
+                    result for problem in problems for result in problem.macro_resolution_results or ()
+                ],
+            ),
+            field=field,
+        )
     if not all(problem.subject_type == "creative" for problem in problems):
         return AdCPValidationError(details=ValidationDetails(problems=listed, **values), field=field)
     if common == ErrorCode.CREATIVE_VALUE_NOT_ALLOWED:
