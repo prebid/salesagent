@@ -1,5 +1,6 @@
 """The seller's GAM placement-targeting schema and legacy placement selector."""
 
+
 class TestPlacementTargetingSchema:
     """Test PlacementTargeting schema in GAM implementation config."""
 

@@ -20,9 +20,8 @@ _RETIRED = {"create_media_buy", "create_media_buy_with_rollback", "validate_medi
 
 def test_adapter_operations_have_the_rfc_signatures():
     """Vendor setup belongs inside the adapter, never in additional call arguments."""
-    from inspect import isabstract, signature
-
     from collections.abc import MutableMapping
+    from inspect import isabstract, signature
 
     from src.adapters import ADAPTER_REGISTRY
     from src.adapters.base import AdServerAdapter

@@ -43,7 +43,6 @@ from src.core.exceptions import (
     AdCPRateLimitError,
 )
 
-
 GAMRecord = dict[str, Any] | CompoundValue
 
 logger = logging.getLogger(__name__)
@@ -128,13 +127,16 @@ def _restore_fields(
         _restore_vendor_fields(
             lambda: _read_one(manager, placed, identity),
             lambda row: manager.get_service("LineItemService").updateLineItems([row]),
-            before, attempted,
+            before,
+            attempted,
         )
 
 
 def _restore_vendor_fields(
-    read: Callable[[], GAMRecord], write: Callable[[GAMRecord], object],
-    before: dict[str, Any], attempted: dict[str, Any],
+    read: Callable[[], GAMRecord],
+    write: Callable[[GAMRecord], object],
+    before: dict[str, Any],
+    attempted: dict[str, Any],
 ) -> None:
     """Restore only our acknowledged fields, preserving an intervening external edit."""
     row = read()
@@ -151,7 +153,8 @@ def _restore_vendor_fields(
         changed = True
     if changed:
         restore_and_verify(
-            lambda: write(row), read,
+            lambda: write(row),
+            read,
             lambda observed: all(_matches(old, safe_get(observed, field)) for field, old in before.items()),
         )
 

@@ -8,7 +8,9 @@ from tests.helpers.gam_client import stub_gam_client
 
 
 class NativeAdapterEnv(IntegrationEnv):
-    def buy_for_product(self, product, *, targeting_overlay=None, config_class=None, pricing_model="cpm", currency="USD"):
+    def buy_for_product(
+        self, product, *, targeting_overlay=None, config_class=None, pricing_model="cpm", currency="USD"
+    ):
         from datetime import UTC, datetime, timedelta
         from decimal import Decimal
 

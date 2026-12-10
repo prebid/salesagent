@@ -147,8 +147,9 @@ def _resolve_booked_slots(
         return placed, {}
     _order(manager, placed)
     lines: dict[str, object] = {identity: _read_one(manager, placed, identity) for identity in sorted(unknown)}
-    sizes.update({identity: placeholder_sizes(safe_get(line, "creativePlaceholders") or ())
-                  for identity, line in lines.items()})
+    sizes.update(
+        {identity: placeholder_sizes(safe_get(line, "creativePlaceholders") or ()) for identity, line in lines.items()}
+    )
     return placed.model_copy(update={"line_item_creative_sizes": sizes}), lines
 
 
@@ -251,8 +252,12 @@ def _restore_association(manager: GAMClientManager, row: dict[str, Any]) -> None
 
 def _creative_row(manager: GAMClientManager, advertiser_id: str, identity: str) -> GAMRecord:
     rows = _select(
-        manager, "CreativeService", "getCreativesByStatement", "id = :id AND advertiserId = :advertiserId",
-        id=int(identity), advertiserId=int(advertiser_id),
+        manager,
+        "CreativeService",
+        "getCreativesByStatement",
+        "id = :id AND advertiserId = :advertiserId",
+        id=int(identity),
+        advertiserId=int(advertiser_id),
     )
     if len(rows) != 1:
         raise AdCPAdapterError(field="platform_creative_id")
@@ -260,14 +265,18 @@ def _creative_row(manager: GAMClientManager, advertiser_id: str, identity: str) 
 
 
 def _restore_creative(
-    manager: GAMClientManager, plan: GAMResolvedCreativePlan, identity: str,
-    before: dict[str, Any], attempted: dict[str, Any],
+    manager: GAMClientManager,
+    plan: GAMResolvedCreativePlan,
+    identity: str,
+    before: dict[str, Any],
+    attempted: dict[str, Any],
 ) -> None:
     with _restoration_details(identity, before, attempted, kind="creative"):
         _restore_vendor_fields(
             lambda: _creative_row(manager, plan.advertiser_id, identity),
             lambda row: manager.get_service("CreativeService").updateCreatives([row]),
-            before, attempted,
+            before,
+            attempted,
         )
 
 

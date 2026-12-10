@@ -751,7 +751,10 @@ def given_buyer_holds_unbooked_buy(ctx: dict, held: str, package: str, creative_
     """A buy not booked yet, awaiting the seller or already approved: its one package is no line item yet."""
     status = "pending_approval" if held == "awaiting the seller's approval" else "pending_creatives"
     wire = ctx["env"].hold_unbooked_buy(
-        product=ctx["default_product"], status=status, transport=ctx["transport"], creative_id=creative_id,
+        product=ctx["default_product"],
+        status=status,
+        transport=ctx["transport"],
+        creative_id=creative_id,
     )
     [reported] = wire["packages"]
     ctx.setdefault("gam_package_aliases", {})[package] = reported["package_id"]
@@ -1000,7 +1003,9 @@ def then_gam_created_one_third_party_creative(
     # Byte equality, macro tokens included: core/assets/display-tag-asset.json:17 at
     # adcp@8d1d3244b, "Tokens remain byte-preserved until the resolver named by each
     # declaration substitutes them."
-    _assert_creatives_created(ctx, [("ThirdPartyCreative", advertiser_id, None, double_quoted or single_quoted)] * int(count or "1"))
+    _assert_creatives_created(
+        ctx, [("ThirdPartyCreative", advertiser_id, None, double_quoted or single_quoted)] * int(count or "1")
+    )
 
 
 @then(parsers.parse('Google Ad Manager tracks that creative\'s impressions at exactly "{urls}"'))
@@ -1089,15 +1094,21 @@ def then_gam_holds_distinct_creative_variants(ctx: dict, datatable: list[list[st
     actual = [(str(row["lineItemId"]), by_id[str(row["creativeId"])]["size"]) for row in held]
     _assert_holds_exactly(
         [(line, size["width"], size["height"]) for line, size in actual],
-        [(line, size["width"], size["height"]) for line, size in expected], "the per-size serving associations",
+        [(line, size["width"], size["height"]) for line, size in expected],
+        "the per-size serving associations",
     )
 
 
-@then(parsers.parse(
-    'creative "{creative_id}" reports package "{failed_package}" in assignment_errors and package "{successful_package}" in assigned_to'
-))
+@then(
+    parsers.parse(
+        'creative "{creative_id}" reports package "{failed_package}" in assignment_errors and package "{successful_package}" in assigned_to'
+    )
+)
 def then_gam_reports_partial_assignment(
-    ctx: dict, creative_id: str, failed_package: str, successful_package: str,
+    ctx: dict,
+    creative_id: str,
+    failed_package: str,
+    successful_package: str,
 ) -> None:
     """The actual wire result identifies exactly the refused and successful package independently."""
     entry = wire_entry(ctx, "creatives", creative_id=creative_id)

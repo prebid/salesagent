@@ -731,23 +731,40 @@ class GamSellerMixin:
         self._commit_factory_data()
 
     def hold_unbooked_buy(
-        self, *, product: Any, status: str, transport: Any, creative_id: str | None = None,
+        self,
+        *,
+        product: Any,
+        status: str,
+        transport: Any,
+        creative_id: str | None = None,
     ) -> dict[str, Any]:
         """A real submitted buy and, when requested, the seller's real approval held by its pending creative."""
-        from src.core.database.models import PricingOption
+        from src.core.database.models import PricingOption, TenantAuthConfig
         from src.core.tools.media_buy_create import ApprovalOutcome
-        from tests.factories.core import set_adapter_test_behavior
+        from tests.factories import TenantAuthConfigFactory
+        from tests.factories.core import get_or_create, set_adapter_test_behavior
         from tests.factories.request import CreateMediaBuyRequestFactory, PackageRequestFactory
         from tests.harness.client import AdCPTestClient
         from tests.harness.transport import Transport
         from tests.helpers.media_buy_approval import run_approval
 
         tenant, _buyer = self.setup_default_data()
+        auth = get_or_create(
+            self,
+            TenantAuthConfig,
+            {"tenant_id": tenant.tenant_id},
+            lambda: TenantAuthConfigFactory(tenant=tenant, oidc_enabled=True),
+        )
+        auth.oidc_enabled = True
+        tenant.auth_setup_mode = False
+        self._commit_factory_data()
         account = self.setup_default_account()
         [pricing] = self.query(PricingOption, tenant_id=tenant.tenant_id, product_id=product.product_id)
         set_adapter_test_behavior(self, tenant.tenant_id, manual_approval_required=True)
         package = PackageRequestFactory.payload(
-            product_id=product.product_id, pricing_option_id=pricing.pricing_option_id, budget=5000.0,
+            product_id=product.product_id,
+            pricing_option_id=pricing.pricing_option_id,
+            budget=5000.0,
             **({"creative_ids": [creative_id]} if creative_id is not None else {}),
         )
         payload = CreateMediaBuyRequestFactory.payload(account={"account_id": account.account_id}, packages=[package])

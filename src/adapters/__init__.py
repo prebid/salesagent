@@ -55,7 +55,7 @@ def principal_mapping_names(adapter: str) -> tuple[str, ...]:
 
 
 _PRINCIPAL_DOCUMENT = TypeAdapter(dict[str, JsonValue])
-_LEGACY_ADVERTISER_ID = TypeAdapter(str | int)
+_LEGACY_ADVERTISER_ID: TypeAdapter[str | int] = TypeAdapter(str | int)
 
 
 def normalize_principal_mappings(document: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
