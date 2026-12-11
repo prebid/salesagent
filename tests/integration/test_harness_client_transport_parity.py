@@ -471,6 +471,9 @@ class TestNewlyDelegatingEnvEquivalence:
 
         with env_cls(tenant_id=tenant_id, principal_id="p1") as env:
             env.setup_default_data()
+            payload = dict(payload)
+            if tool == "list_tasks":
+                payload["account"] = {"account_id": env.setup_default_account().account_id}
 
             via = _dispatch_via_env_pinning_one_dispatch_core(env, transport, tool, **payload)
             client_result = AdCPTestClient(env).call(tool, dict(payload), transport)

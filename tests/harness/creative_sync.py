@@ -696,6 +696,7 @@ class CreativeSyncEnv(GamSellerMixin, PeerCreativeAgentMixin, IntegrationEnv):
         from sqlalchemy import select
 
         from src.core.database.models import Context, ObjectWorkflowMapping, WorkflowStep
+        from src.core.database.repositories.workflow import ACCOUNT_SCOPE_ACTION
 
         with self._independent_session() as session:
             step_ids = sorted(
@@ -706,7 +707,10 @@ class CreativeSyncEnv(GamSellerMixin, PeerCreativeAgentMixin, IntegrationEnv):
             object_ids = (
                 sorted(
                     session.scalars(
-                        select(ObjectWorkflowMapping.object_id).where(ObjectWorkflowMapping.step_id.in_(step_ids))
+                        select(ObjectWorkflowMapping.object_id).where(
+                            ObjectWorkflowMapping.step_id.in_(step_ids),
+                            ObjectWorkflowMapping.action != ACCOUNT_SCOPE_ACTION,
+                        )
                     ).all()
                 )
                 if step_ids

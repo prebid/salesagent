@@ -26,7 +26,7 @@ import os
 import shutil
 import socket
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self, cast, get_type_hints
@@ -1970,8 +1970,6 @@ class BaseTestEnv:
         if self.can_sign:
             return self._run_a2a_over_http(skill_name, response_cls, **kwargs)
 
-        import asyncio
-
         from a2a.types import SendMessageRequest, Task
 
         from src.a2a_server.adcp_a2a_server import AdCPRequestHandler
@@ -2007,7 +2005,7 @@ class BaseTestEnv:
             return await handler.on_message_send(params, server_context)
 
         try:
-            task_result = asyncio.run(_call())
+            task_result = self._run_transport_coroutine(_call)
         except Exception as exc:
             # The ORIGINAL exception propagates. It used to be translated into a
             # reconstructed AdCPSalesAgentError so callers could catch domain exceptions; the
@@ -2223,6 +2221,12 @@ class BaseTestEnv:
             response=response,
         )
 
+    def _run_transport_coroutine(self, call: Callable[[], Coroutine[Any, Any, Any]]) -> Any:
+        """An env observing background I/O may own a longer transport lifetime."""
+        import asyncio
+
+        return asyncio.run(call())
+
     def _run_mcp_client(
         self,
         tool_name: str,
@@ -2255,7 +2259,6 @@ class BaseTestEnv:
         if self.can_sign:
             return self._run_mcp_over_http(tool_name, response_cls, **kwargs)
 
-        import asyncio
         from unittest.mock import patch
 
         from fastmcp import Client
@@ -2288,7 +2291,7 @@ class BaseTestEnv:
                     )
 
         try:
-            return asyncio.run(_call())
+            return self._run_transport_coroutine(_call)
         except Exception as exc:
             envelope = _mcp_wire_envelope(exc)
             if envelope is not None:

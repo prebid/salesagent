@@ -3439,6 +3439,7 @@ def _name_account(ctx: dict, *, sandbox: bool) -> None:
 
     _seed_account_for_principal(ctx, sandbox=sandbox)
     ref = {"account_id": ctx["account_ref"].account_id}
+    ctx["env"].bind_seeded_buy_account(ctx["existing_media_buy"].media_buy_id, ref["account_id"])
     ctx["account_ref"] = ref
     if "update_kwargs" in ctx:
         ctx["update_kwargs"]["account"] = ref

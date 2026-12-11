@@ -29,7 +29,6 @@ from src.core.exceptions import (
     AdCPAccountPaymentRequiredError,
     AdCPAccountSetupRequiredError,
     AdCPAccountSuspendedError,
-    AdCPAuthorizationError,
 )
 from src.core.helpers.brand_key import brand_key_parts
 from src.core.schemas import Principal
@@ -42,7 +41,6 @@ def find_account(repo: AccountRepository, account_ref: AccountReference, princip
 
     Raises:
         AdCPAccountNotFoundError: no account matches, by id or by natural key.
-        AdCPAuthorizationError: the principal has no access to the account.
         AdCPAccountAmbiguousError: the natural key matches more than one accessible account.
         AdCPAccountSetupRequiredError, AdCPAccountSuspendedError,
         AdCPAccountPaymentRequiredError: the account's status blocks operations.
@@ -63,12 +61,7 @@ def find_account(repo: AccountRepository, account_ref: AccountReference, princip
 
 def _by_id(repo: AccountRepository, account_id: str, principal_id: str) -> Account:
     """Resolve by explicit account_id: lookup, access check, status check."""
-    account = repo.get_by_id(account_id)
-    if account is None:
-        raise AdCPAccountNotFoundError(details=EntityRefDetails(account_id=account_id))
-    _require_access(repo, principal_id, account_id)
-    _check_status(account_id, account.status)
-    return account
+    return _require_access(repo, principal_id, repo.get_by_id(account_id))
 
 
 def _by_natural_key(repo: AccountRepository, ref: AccountReferenceByNaturalKey, principal_id: str) -> Account:
@@ -118,16 +111,21 @@ def _by_natural_key(repo: AccountRepository, ref: AccountReferenceByNaturalKey, 
             ref.operator,
             ref.sandbox,
         )
-        raise AdCPAccountNotFoundError(details=EntityRefDetails(brand_domain=brand_domain, operator=ref.operator))
-    _require_access(repo, principal_id, account.account_id)
+    return _require_access(repo, principal_id, account)
+
+
+def _require_access(repo: AccountRepository, principal_id: str, account: Account | None) -> Account:
+    """One indistinguishable account precheck, before any authorized status is disclosed.
+
+    Written L1/security, Agent and Account Isolation, and ACCOUNT_NOT_FOUND in
+    compliance-error-codes (SDK-derived pin in the task grounding) require the
+    same denial for an unknown account and one outside the agent's grants.
+    Canonical account/principal identifiers never accompany that denial.
+    """
+    if account is None or not repo.has_access(principal_id, account.account_id):
+        raise AdCPAccountNotFoundError(field="account")
     _check_status(account.account_id, account.status)
     return account
-
-
-def _require_access(repo: AccountRepository, principal_id: str, account_id: str) -> None:
-    """Raise if the principal lacks access to the account."""
-    if not repo.has_access(principal_id, account_id):
-        raise AdCPAuthorizationError(details=EntityRefDetails(principal_id=principal_id, account_id=account_id))
 
 
 def _check_status(account_id: str, status: str | None) -> None:

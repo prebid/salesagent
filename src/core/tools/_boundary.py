@@ -65,6 +65,7 @@ from src.core.idempotency_canonical import canonical_request_hash
 from src.core.idempotency_replay import cache_success, lookup_cached_replay, maybe_evict_expired
 from src.core.resolved_identity import PublicIdentity, TransportProtocol
 from src.core.schemas._base import AdcpErrorResponse, BuyerRequest, SalesAgentAdcpResponse
+from src.core.schemas._context import BoundaryContextGuard
 from src.core.signing.capture import HttpExchange, SignatureSubject
 from src.core.signing.webhook_credentials import log_arriving_webhook_credentials, registers_webhook_credentials
 from src.core.tool_error_logging import record_boundary_error
@@ -413,10 +414,15 @@ def _served[Served: SalesAgentAdcpResponse](echo: ContextObject | None, response
     rather than an envelope field, and runs at the top of ``invoke_tool``.
     """
     response.adcp_version = SERVED_ADCP_VERSION
-    # ``object.__setattr__``, not assignment: ``SalesAgentAdcpResponse.__setattr__`` refuses ``context``
-    # so that no code outside this function can write it. This is the one bypass, and it is
-    # the reason the refusal can be unconditional everywhere else.
-    object.__setattr__(response, "context", echo)
+    return stamp_context(echo, response)
+
+
+def stamp_context[Envelope: BoundaryContextGuard](
+    echo: ContextObject | dict[str, Any] | None, response: Envelope
+) -> Envelope:
+    """Stamp caller context at the shared synchronous/webhook envelope edge."""
+    value = ContextObject.model_validate(echo) if echo is not None else None
+    object.__setattr__(response, "context", value)
     return response
 
 

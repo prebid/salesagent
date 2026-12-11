@@ -1,6 +1,7 @@
 """Guard: a request DTO declares the pinned schema's fields and nothing else.
 
-Critical pattern #1 says a DTO extends the SDK's request model rather than duplicating it.
+Critical pattern #1 says a pinned tool DTO extends its SDK request model rather than duplicating it.
+Seller-local extension tools declare their own request contract (building-tools.md).
 The half that had no guard was the ADDING half: nothing stopped a local subclass from
 declaring a property AdCP does not define, and once one does, the tool ADVERTISES it --
 ``_register_tool`` derives the announced shape from the DTO, so a hand-added field becomes a
@@ -21,22 +22,19 @@ names no SDK ancestor declares.
 from __future__ import annotations
 
 import pytest
+from adcp.validation.schema_loader import list_validator_keys
 from pydantic import BaseModel
 
+from src.core.tools._announced_shape import sdk_grounding
 from src.core.tools.registry import TOOLS
 
-#: Fields a DTO declares that no SDK ancestor does, with the reason each is allowed.
-#: Ratcheting: this may only shrink. A new entry needs a reason a contributor can check.
-ALLOWED_ADDITIONS: dict[str, dict[str, str]] = {
-    "complete_task": {
-        "task_id": "the pinned 3.1.1 tree describes no complete_task at all, so this DTO has "
-        "no SDK parent to inherit from -- every field is 'added' by construction",
-        "status": "ditto",
-        "response_data": "ditto",
-        "error_message": "ditto",
-        "context": "ditto",
-    },
-}
+#: A seller-local extension has its own declared DTO contract. Pinned tools must
+#: inherit the request vocabulary, even if an ungrounded DTO declares no fields.
+#: SDK inventory is authoritative if a future pin adds one of today's local tools.
+PINNED_REQUEST_TOOLS = frozenset(
+    key.removesuffix("::request") for key in list_validator_keys() if key.endswith("::request")
+)
+assert PINNED_REQUEST_TOOLS, "the pinned SDK request schema inventory must not be empty"
 
 
 def _sdk_declared_fields(model: type[BaseModel]) -> set[str]:
@@ -49,17 +47,41 @@ def _sdk_declared_fields(model: type[BaseModel]) -> set[str]:
     return names
 
 
+def _request_shape_violations(tool_name: str, dto: type[BaseModel]) -> list[str]:
+    grounding = sdk_grounding(dto)
+    if tool_name not in PINNED_REQUEST_TOOLS and grounding is None:
+        return []
+    if grounding is None:
+        return ["missing SDK request inheritance"]
+    return sorted(set(dto.model_fields) - _sdk_declared_fields(dto))
+
+
+def test_pinned_request_cannot_omit_sdk_inheritance() -> None:
+    class UngroundedRequest(BaseModel):
+        pass
+
+    assert _request_shape_violations("get_task_status", UngroundedRequest)
+
+
+def test_sdk_request_cannot_add_fields_under_a_local_tool_name() -> None:
+    from src.core.schemas import GetTaskStatusRequest
+
+    class ExtendedRequest(GetTaskStatusRequest):
+        invented_parameter: str
+
+    assert "invented_parameter" in _request_shape_violations("local_extension", ExtendedRequest)
+
+
 @pytest.mark.arch_guard
 @pytest.mark.parametrize("tool_name", sorted(TOOLS))
 def test_dto_declares_no_field_the_pinned_schema_lacks(tool_name: str) -> None:
     dto = TOOLS[tool_name].dto
-    added = set(dto.model_fields) - _sdk_declared_fields(dto)
-    unexplained = sorted(added - set(ALLOWED_ADDITIONS.get(tool_name, {})))
+    unexplained = _request_shape_violations(tool_name, dto)
     assert unexplained == [], (
         f"{dto.__name__} declares {unexplained}, which no SDK ancestor does. The DTO IS the "
         f"pinned schema, and the tool advertises whatever it declares -- so a field added "
         f"here becomes a parameter buyers can send and no other seller implements. Remove it, "
-        f"or add it to ALLOWED_ADDITIONS with a reason a contributor can check."
+        f"or inherit its pinned SDK request model if that ancestor is missing."
     )
 
 
@@ -96,14 +118,3 @@ def test_response_model_carries_the_protocol_envelope(tool_name: str) -> None:
     )
     missing = sorted(set(ProtocolEnvelope.model_fields) - set(model.model_fields))
     assert missing == [], f"{model.__name__} is missing envelope fields {missing}"
-
-
-@pytest.mark.arch_guard
-def test_the_allowlist_has_no_stale_entries() -> None:
-    """An allowance whose field is gone must be removed, so the list can only shrink."""
-    stale: list[str] = []
-    for tool_name, fields in ALLOWED_ADDITIONS.items():
-        dto = TOOLS[tool_name].dto
-        added = set(dto.model_fields) - _sdk_declared_fields(dto)
-        stale += [f"{tool_name}.{f}" for f in sorted(set(fields) - added)]
-    assert stale == [], f"remove these -- the field is no longer added: {stale}"
