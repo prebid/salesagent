@@ -866,7 +866,6 @@ _PRODUCTS_DEGRADATION_SUBJECTS = (
     # "Policy check failed for tenant" is gone: a failed policy check now raises
     # SERVICE_UNAVAILABLE instead of returning unchecked products (#2698), so the
     # handler surfaces its failure and is no longer a degradation.
-    "Failed to generate dynamic product variants",  # variants dropped
     "Failed to enrich products with dynamic pricing",  # pricing enrichment dropped
     "Failed to apply AI product ranking",  # ranking dropped (superset still returned)
     # "Failed to annotate pricing options with adapter support" is gone with the
