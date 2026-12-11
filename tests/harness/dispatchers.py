@@ -41,7 +41,7 @@ each arm DOES with it differs by transport and is stated on the arm itself.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from tests.harness.transport import (
@@ -363,81 +363,38 @@ class RestE2EDispatcher:
         return unwrap_rest_response(env, response, Transport.E2E_REST, env.parse_rest_response)
 
 
-class McpE2EDispatcher:
-    """Dispatch via real HTTP through nginx to the Docker stack's MCP endpoint.
+@dataclass(frozen=True)
+class E2EToolDispatcher:
+    """Send an environment-owned MCP or A2A request through the shared core.
 
-    Delegates to ``AdCPTestClient`` (``tests/harness/client.py``,
-    the wire-grading work) instead of duplicating the
-    ADDRESS/WRAP/DELIVER/UNWRAP logic here a second time — ``client.call()``
-    already builds the real ``fastmcp.Client`` against
-    ``env.e2e_config.base_url`` and unwraps the response identically to the
-    in-process ``McpDispatcher`` above (design doc §5).
-
-    Unlike the other dispatchers on this legacy ``env.call_via(transport,
-    **kwargs)`` path, per-env subclasses hardcode their MCP tool name as a
-    string literal inside their dispatch override (e.g. ``ProductEnv`` calls
-    ``self._run_mcp_client("get_products", ...)``) — there is no attribute to
-    introspect it from generically, and unlike ``RestE2EDispatcher`` (which
-    reads ``env.REST_ENDPOINT``/``env.REST_METHOD``) no env exposes an MCP
-    equivalent. This dispatcher was a ``NotImplementedError`` placeholder with
-    zero callers (no env ever dispatched ``Transport.E2E_MCP`` through
-    ``call_via``), so this is not a breaking-change surface: callers must pass
-    ``tool_name=`` explicitly in kwargs, the same tool identity
-    ``AdCPTestClient.call()``'s first positional argument already requires.
-
-    ``signed`` is consumed and REFUSED — see ``_refuse_signed_generic_client``:
-    this leg's delivery does not pass through ``wire_request``, so honoring a
-    realization here could only mean silently sending an unsigned request.
+    The core owns missing-tool refusal, request-dependent addressing and the
+    environment's response reader. Explicit signed dispatch is refused here,
+    because generic E2E delivery cannot realize a signed request.
     """
+
+    transport: Transport
+    default_tool_attribute: str
 
     def dispatch(self, env: BaseTestEnv, *, signed: SignatureRealization = False, **kwargs: Any) -> TransportResult:
         from tests.harness.client import _dispatch_core
-        from tests.harness.transport import NO_IDENTITY_OVERRIDE, MissingToolNameError, Transport
+        from tests.harness.transport import NO_IDENTITY_OVERRIDE
 
         if signed:
-            _refuse_signed_generic_client(signed, Transport.E2E_MCP)
-
-        tool_name = kwargs.pop("tool_name", None)
-        if tool_name is None:
-            raise MissingToolNameError(
-                "McpE2EDispatcher.dispatch requires tool_name= in kwargs (e.g. "
-                'env.call_via(Transport.E2E_MCP, tool_name="get_products", req=...)) — '
-                "there is no per-env attribute to derive it from generically. "
-                "Prefer AdCPTestClient(env).call(tool_name, payload, Transport.E2E_MCP) directly."
-            )
+            _refuse_signed_generic_client(signed, self.transport)
 
         credential = kwargs.pop("credential", NO_IDENTITY_OVERRIDE)
-        return _dispatch_core(env, Transport.E2E_MCP, tool_name, kwargs, credential)
-
-
-class A2AE2EDispatcher:
-    """Send an environment-owned request over the real A2A HTTP endpoint.
-
-    The shared core resolves request-dependent addressing before selecting the
-    environment's local response reader. Generic callers use AdCPTestClient.
-    Explicit signed dispatch remains refused on this legacy E2E entry point.
-    """
-
-    def dispatch(self, env: BaseTestEnv, *, signed: SignatureRealization = False, **kwargs: Any) -> TransportResult:
-        from tests.harness.client import _dispatch_core
-        from tests.harness.transport import NO_IDENTITY_OVERRIDE, Transport
-
-        if signed:
-            _refuse_signed_generic_client(signed, Transport.E2E_A2A)
-
-        credential = kwargs.pop("credential", NO_IDENTITY_OVERRIDE)
-        tool_name = kwargs.pop("tool_name", None) or getattr(env, "A2A_SKILL", None)
-        return _dispatch_core(env, Transport.E2E_A2A, tool_name, kwargs, credential)
+        tool_name = kwargs.pop("tool_name", None) or getattr(env, self.default_tool_attribute, None)
+        return _dispatch_core(env, self.transport, tool_name, kwargs, credential)
 
 
 DISPATCHERS: dict[
     Transport,
-    A2ADispatcher | RestDispatcher | McpDispatcher | RestE2EDispatcher | McpE2EDispatcher | A2AE2EDispatcher,
+    A2ADispatcher | RestDispatcher | McpDispatcher | RestE2EDispatcher | E2EToolDispatcher,
 ] = {
     Transport.A2A: A2ADispatcher(),
     Transport.REST: RestDispatcher(),
     Transport.MCP: McpDispatcher(),
     Transport.E2E_REST: RestE2EDispatcher(),
-    Transport.E2E_MCP: McpE2EDispatcher(),
-    Transport.E2E_A2A: A2AE2EDispatcher(),
+    Transport.E2E_MCP: E2EToolDispatcher(Transport.E2E_MCP, "MCP_TOOL"),
+    Transport.E2E_A2A: E2EToolDispatcher(Transport.E2E_A2A, "A2A_SKILL"),
 }

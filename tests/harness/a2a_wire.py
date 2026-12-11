@@ -138,16 +138,6 @@ def jsonrpc_http_result(transport: Transport, response: Any) -> TransportResult:
     )
 
 
-def parse_response_result(result: TransportResult, parser: Callable[[dict[str, Any]], Any]) -> TransportResult:
-    """Parse a copy once, retaining the original parser exception and evidence."""
-    if result.error is not None:
-        return result
-    try:
-        return replace(result, payload=parser(copy.deepcopy(result.wire_response)))
-    except Exception as exc:
-        return replace(result, payload=None, error=exc)
-
-
 def _response_reader(model: Any) -> Callable[[dict[str, Any]], Any]:
     """Read served responses through their boundary-aware reader when available."""
     if model is None:

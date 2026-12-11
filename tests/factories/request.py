@@ -391,6 +391,10 @@ class ListCreativeFormatsRequestFactory(_RequestFactory):
 # is only useful if it is one the spec would accept.
 
 
+#: One request-scoped get_products refine entry (get-products-request.json /refine/items).
+REFINE_ENTRY = {"scope": "request", "ask": "more video inventory"}
+
+
 class GetProductsRequestFactory(_RequestFactory):
     """A get_products request conforming to ``media-buy/get-products-request.json``.
 

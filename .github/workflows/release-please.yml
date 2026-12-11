@@ -38,7 +38,7 @@ jobs:
       version: ${{ steps.release.outputs.version }}
       sha: ${{ github.sha }}
     steps:
-      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
           disable-sudo-and-containers: true
@@ -48,8 +48,21 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
-  build-and-push:
+  # The live GAM regression on the release commit; build-and-push publishes only when it passes.
+  # It runs on the first attempt only: re-running a failed GAM job skips the suite (no GAM
+  # calls) and lets build-and-push proceed, as a maintainer's override.
+  gam-regression:
     needs: release-please
+    if: ${{ needs.release-please.outputs.release_created }}
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/gam-nightly.yml
+    with:
+      release: true
+
+  build-and-push:
+    needs: [release-please, gam-regression]
     if: ${{ needs.release-please.outputs.release_created }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -60,12 +73,17 @@ jobs:
     outputs:
       image_digest: ${{ steps.build.outputs.digest }}
     steps:
-      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Note a re-run that skipped the GAM regression
+        if: github.run_attempt > 1
+        env:
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: echo "::warning::Attempt ${RUN_ATTEMPT} of the release workflow. The GAM regression runs on attempt 1 only; if it failed there, this release publishes over that failure."
       - name: Require CI green on release commit (D47 gate)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -205,11 +223,11 @@ jobs:
       packages: write
       security-events: write
     steps:
-      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
           disable-sudo-and-containers: true
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Registry auth (daemon-free)
         env:
           GHCR_USER: ${{ github.actor }}
@@ -329,7 +347,7 @@ jobs:
           output: trivy-results.sarif
       - name: Upload Trivy SARIF to GitHub Security tab
         if: always()
-        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: trivy-results.sarif
           category: trivy-os-layer

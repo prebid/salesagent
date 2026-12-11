@@ -295,8 +295,8 @@ class TestHasWireIsDeclaredAtEveryConstructionSite:
     it grades both modules rather than the one that happened to hold the sites
     first.
 
-    ``McpE2EDispatcher`` and ``A2AE2EDispatcher`` are absent on purpose (A3):
-    they construct no TransportResult at all — they delegate to
+    ``E2EToolDispatcher`` is absent on purpose (A3):
+    it constructs no TransportResult at all — it delegates to
     ``_dispatch_core``, which returns through client.py's sites below.
     """
 

@@ -67,6 +67,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from scripts.audit import storyboard_spec
+from tests._collection_manifest import read_artifacts
 from tests.bdd.scenario_liveness import _IN_PROCESS_NAMES, load_run, sessions_dir
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -80,6 +81,47 @@ UC006_FEATURE = "BR-UC-006-sync-creatives.feature"
 UC006_MARKER = "uc006-storyboard-routing"
 UC005_FEATURE = "BR-UC-005-discover-creative-formats.feature"
 UC005_SELECTOR = "T-UC-005-storyboard-"
+
+
+def test_filtered_session_records_its_in_network_producer() -> None:
+    scopes = [
+        session["run"]
+        for _, session in read_artifacts(sessions_dir())
+        if session["run"].get("selection") or session["run"].get("markers")
+    ]
+    assert scopes, "the real run published no filtered in-network session"
+    for scope in scopes:
+        assert scope["suite"] == "bdd_e2e"
+        assert scope["e2e_enabled"] is True
+
+
+def test_real_run_records_strictness_for_ledgered_xfails() -> None:
+    """The collection hook applies strict=True to the live scenario-level ledger."""
+    ledger = _ledgered_reasons()
+    observations = [
+        observation
+        for scenario_id, record in _measured_scenarios().items()
+        if scenario_id in ledger
+        for observation in record["observations"]
+        if observation["outcome"] == "xfailed" and observation["reason"] == ledger[scenario_id]
+    ]
+    assert observations, "the real run recorded no scenario-level ledgered xfails to grade"
+    assert all(observation["strict"] is True for observation in observations)
+
+
+def test_real_run_records_the_high_value_alert_call_phase_skip() -> None:
+    """The Slack-spy Then skips on e2e_rest after create_media_buy ran."""
+    observations = [
+        observation
+        for _, session in read_artifacts(sessions_dir())
+        for record in session["scenarios"]
+        if record["scenario_id"] == "T-UC-002-nfr-highvalue"
+        for observation in record["observations"]
+        if observation["transport"] == "e2e_rest"
+    ]
+    assert observations, "the real run recorded no e2e_rest high-value alert scenario"
+    assert all(observation["outcome"] == "skipped" for observation in observations)
+    assert all(observation["steps_executed"] is True for observation in observations)
 
 
 def _slice_scenarios(feature: str, selector: str) -> list[storyboard_spec.TaggedScenario]:
@@ -123,7 +165,7 @@ def _graded(measured: Mapping[str, dict], scenario_id: str) -> dict:
 
 
 def _identity_tags(scenarios: Sequence[storyboard_spec.TaggedScenario]) -> set[str]:
-    return {s.identifier for s in scenarios}
+    return {s.identifier for s in scenarios if s.identifier is not None}
 
 
 def _assert_measured(scenarios: Mapping[str, dict], expected: set[str]) -> None:
@@ -244,7 +286,9 @@ def test_real_run_records_uc006_storyboard_scenarios_as_ledgered_or_live() -> No
 
     # The scenarios whose detailed ledgered/live behaviour this test pins — again
     # derived from the feature's own tags, not listed here.
-    storyboard_tagged = {s.identifier for s in slice_scenarios if storyboard_spec.TAG in s.tags}
+    storyboard_tagged = {
+        s.identifier for s in slice_scenarios if storyboard_spec.TAG in s.tags and s.identifier is not None
+    }
     # Anti-vacuity: the slice really does have @storyboard-v3.1 members to grade,
     # so a provenance retag of all of them fails here instead of passing over an
     # empty loop.
@@ -338,6 +382,8 @@ def test_provenance_tag_is_a_recorded_field_not_a_collection_filter() -> None:
     scenarios = _measured_scenarios()
 
     for scenario in slice_scenarios:
+        if scenario.identifier is None:
+            continue
         record = _graded(scenarios, scenario.identifier)
         # The provenance tag is DATA on the record, not the membership predicate.
         assert set(record["tags"]) == {t.lstrip("@") for t in scenario.tags}

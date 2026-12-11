@@ -27,6 +27,7 @@ from tests.integration.conftest_ci_seed import ci_test_principal  # noqa: F401
 admin_app = create_app()
 from src.core.database.database_session import get_db_session
 from src.core.database.models import MediaBuy, MediaPackage, ProductPublisherSelection, Tenant
+from tests.factories import AdvertisingPolicyFactory
 from tests.fixtures import TenantFactory
 from tests.helpers.local_http_origin import run_local_origin
 from tests.helpers.local_mcp_origin import MCPOrigin, run_mcp_origin
@@ -72,6 +73,24 @@ def make_package(media_buy_id: str, package_id: str, **kwargs) -> MediaPackage:
         package_id=package_id,
         **defaults,
     )
+
+
+@pytest.fixture
+def database_down(monkeypatch):
+    """The settings name a PostgreSQL port nothing listens on, so every connect is refused.
+
+    A real outage with no test database. Request it after anything that reloads the settings
+    (``create_app()`` does), or the reload discards the injected URL.
+    """
+    from src.core.database.database_session import reset_engine, reset_health_state
+    from tests.helpers.settings_injection import inject_database
+
+    inject_database(monkeypatch, database_url="postgresql://probe:probe@127.0.0.1:1/probe", database_connect_timeout=1)
+    reset_engine()
+    yield
+    # Whatever ran marked the database unhealthy, and the engine points at the refused port.
+    reset_engine()
+    reset_health_state()
 
 
 @pytest.fixture
@@ -151,7 +170,7 @@ def admin_client(integration_db):
 
 
 @pytest.fixture
-def gam_oauth_configured(admin_client, monkeypatch):
+def gam_oauth_configured(admin_client, monkeypatch, request):
     """GAM OAuth is set up, and no authorization bypass is available.
 
     ``require_tenant_access`` waves a ``test_user`` session through on the composed
@@ -168,7 +187,9 @@ def gam_oauth_configured(admin_client, monkeypatch):
     monkeypatch.setattr(auth, "gam_oauth_client_secret", "GOCSPX-gam-oauth-client-secret")
     # ``gam_authorize`` only tests ``current_app.oauth`` for presence; whether the
     # module-level app registered a provider depends on the shell's GOOGLE_CLIENT_ID.
-    monkeypatch.setattr(admin_client.application, "oauth", object(), raising=False)
+    monkeypatch.setattr(
+        admin_client.application, "oauth", object() if getattr(request, "param", True) else None, raising=False
+    )
     with no_configured_super_admins():
         yield
 
@@ -230,6 +251,7 @@ def test_tenant_with_data(integration_db):
             auth_setup_mode=False,  # Disable setup mode for production-ready auth
             auto_approve_format_ids=[],  # JSONType expects list, not json.dumps()
             human_review_required=False,
+            advertising_policy=AdvertisingPolicyFactory(enabled=False),  # policy saved (#2698)
             authorized_emails=["test@example.com"],  # Required for access control
             created_at=now,
             updated_at=now,
@@ -359,6 +381,7 @@ def sample_tenant(integration_db):
             authorized_domains=["example.com"],
             auto_approve_format_ids=["display_300x250"],
             human_review_required=False,
+            advertising_policy=AdvertisingPolicyFactory(enabled=False),  # policy saved (#2698)
             created_at=now,
             updated_at=now,
         )
@@ -946,6 +969,9 @@ def add_required_setup_data(session, tenant_id: str):
         tenant.auth_setup_mode = False
         if tenant.ad_server is None:
             tenant.ad_server = "mock"
+        # A tenant with no saved policy fails the advertising_policy task (#2698).
+        if tenant.advertising_policy is None:
+            tenant.advertising_policy = AdvertisingPolicyFactory(enabled=False)
         session.flush()
 
     # TenantAuthConfig

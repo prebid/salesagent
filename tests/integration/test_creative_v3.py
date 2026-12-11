@@ -16,7 +16,6 @@ Covers:
 """
 
 from datetime import UTC, datetime, timedelta
-from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -36,7 +35,9 @@ from src.core.database.models import Product as DBProduct
 from src.core.schemas import CreativeStatusEnum, SyncCreativesRequest, SyncCreativesResponse
 from tests.factories.creative import DEFAULT_CREATIVE_AGENT_URL
 from tests.factories.creative_asset import named_format_assets
+from tests.factories.media_buy import booked_on
 from tests.factories.principal import plaintext_token_for
+from tests.harness.creative_sync import RealRegistryCreativeSyncEnv
 from tests.helpers.credentials import credential_headers
 from tests.helpers.envelope_assertions import raises_adcp
 from tests.utils.database_helpers import create_tenant_with_timestamps
@@ -116,32 +117,10 @@ def _seed_account_for(tenant_id: str, principal_ids: tuple[str, ...]) -> None:
 
 
 @pytest.fixture(autouse=True)
-def mock_format_registry():
-    """Mock creative agent format registry to avoid real HTTP calls.
-
-    The display format is the capture's own declaration, not an invented one: the seller
-    holds a creative's manifest to the assets the format it names requires, so the format
-    served here has to be the one :func:`_make_creative_dict` builds its assets from.
-    """
-    from src.core.format_cache import load_reference_formats
-    from tests.helpers.adcp_factories import create_test_format
-
-    mock_formats = {
-        DEFAULT_FORMAT_ID: next(fmt for fmt in load_reference_formats() if fmt.format_id.id == DEFAULT_FORMAT_ID),
-        VIDEO_FORMAT_ID: create_test_format(
-            format_id=VIDEO_FORMAT_ID,
-            name="Video Instream 15s",
-            type="video",
-        ),
-    }
-
-    with patch("src.core.creative_agent_registry.CreativeAgentRegistry.get_format") as mock_get:
-
-        def get_format_side_effect(agent_url, format_id, **_kwargs):
-            return mock_formats.get(format_id)
-
-        mock_get.side_effect = get_format_side_effect
-        yield mock_get
+def creative_agent(integration_db):
+    """Serve the operator's previews from the test peer and resolve formats from the capture."""
+    with RealRegistryCreativeSyncEnv():
+        yield
 
 
 # ---------------------------------------------------------------------------
@@ -600,7 +579,8 @@ class TestFormatCompatibility:
             pkg = MediaPackage(
                 media_buy_id="mb_fmt_test",
                 package_id="pkg_video",
-                package_config={"package_id": "pkg_video", "product_id": "prod_video_only"},
+                # Booked on the video-only product: the contract the assignment gate reads.
+                package_config=booked_on({"package_id": "pkg_video", "product_id": "prod_video_only"}, product),
             )
             session.add(pkg)
             session.commit()
@@ -735,7 +715,8 @@ class TestMediaBuyStatusTransition:
             pkg = MediaPackage(
                 media_buy_id="mb_draft_approved",
                 package_id="pkg_draft",
-                package_config={"package_id": "pkg_draft", "product_id": "prod_display"},
+                # Booked on the display product: the contract the assignment gate reads.
+                package_config=booked_on({"package_id": "pkg_draft", "product_id": "prod_display"}, product),
             )
             session.add(pkg)
             session.commit()

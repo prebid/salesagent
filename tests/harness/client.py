@@ -10,13 +10,11 @@ the shared response reader. They are not migrated into this core.
 
 from __future__ import annotations
 
-import copy
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Protocol
 
 from tests.harness.a2a_wire import (
     _response_reader,
-    parse_response_result,
     unwrap_delivery_error,
 )
 from tests.harness.address_table import ADDRESS_TABLE, ToolAddress
@@ -29,6 +27,7 @@ from tests.harness.transport import (
     _envelope_from_mcp_error,
     _wire_envelope_from_exception,
     derive_error_status,
+    parse_response_result,
 )
 
 if TYPE_CHECKING:
@@ -428,22 +427,12 @@ def unwrap_rest_response(
 
     try:
         wire_response = raw_response.json()
-        # #1417 pristine-wire deepcopy rule — parse_response may mutate its
-        # input in place; hand it a COPY so wire_response keeps the untouched
-        # wire body.
-        payload = parse_response(copy.deepcopy(wire_response))
     except Exception as exc:
-        # A success-status response whose body doesn't parse as JSON, or
-        # whose parse_response rejects it — surface as an error result with
-        # the envelope/raw_response still attached (mirrors the former
-        # RestE2EDispatcher behavior) rather than propagating a raw
-        # JSONDecodeError/ValidationError past the dispatch boundary.
-        # Parse failure on an ALREADY-RECEIVED 2xx response: the wire happened,
-        # only the harness-side parse of it did not.
+        # The 2xx response arrived, but its body was not readable JSON.
         return TransportResult(has_wire=True, envelope=envelope, error=exc, raw_response=raw_response)
-    # 2xx success — the real HTTP JSON body.
-    return TransportResult(
-        has_wire=True, payload=payload, envelope=envelope, raw_response=raw_response, wire_response=wire_response
+    return parse_response_result(
+        TransportResult(has_wire=True, envelope=envelope, raw_response=raw_response, wire_response=wire_response),
+        parse_response,
     )
 
 

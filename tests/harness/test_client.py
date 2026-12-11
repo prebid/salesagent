@@ -25,12 +25,16 @@ from tests.harness.transport import Transport
 from tests.helpers.credentials import credential_headers
 
 
-def _origin_env(origin, *, env_cls=BaseTestEnv, a2a_over_http=False, a2a_skill=None):
+def _origin_env(origin, *, env_cls=BaseTestEnv, a2a_over_http=False, a2a_skill=None, tenant_host=None):
     from tests.harness.transport import E2EConfig
 
     env = env_cls(e2e_config=E2EConfig(base_url=origin.base_url, postgres_url="postgresql://unused/db"))
     if a2a_skill is not None:
         env.A2A_SKILL = a2a_skill
+    if tenant_host is not None:
+        # These HTTP-reader tests have no seller database. Supply the tenant
+        # address consumed by wire_request; PostgreSQL signing tests grade its lookup.
+        env._tenant_virtual_host = lambda: tenant_host
     env._signed_dispatch = False
     if a2a_over_http:
         env._run_a2a_handler = env._run_a2a_over_http
@@ -335,6 +339,35 @@ class TestUnwrapRestResponse:
 
         assert result.payload == {"media_buy_id": "mb_1"}
         assert result.wire_response == {"status": "accepted", "media_buy_id": "mb_1"}
+
+    @pytest.mark.parametrize("transport", [Transport.REST, Transport.E2E_REST])
+    def test_parser_failure_keeps_original_exception_and_wire_body(self, transport):
+        import httpx
+
+        body = {"products": [{"product_id": "prod_001"}]}
+        raw = httpx.Response(200, json=body)
+        original = ValueError("typed parser rejected the body")
+        reads = []
+
+        def reject(data):
+            reads.append(data["products"][0]["product_id"])
+            data["products"].clear()
+            raise original
+
+        result = unwrap_rest_response(BaseTestEnv(), raw, transport, reject)
+
+        assert result.error is original
+        assert result.payload is None
+        assert result.has_wire
+        assert result.raw_response is raw
+        assert result.wire_response == body
+        assert raw.json() == body
+        assert result.envelope == {
+            "transport": transport.value,
+            "status_code": 200,
+            "content_type": "application/json",
+        }
+        assert reads == ["prod_001"]
 
 
 class TestClientE2eRestDelivery:
@@ -864,7 +897,8 @@ class TestA2AHttpResultContract:
     @pytest.mark.parametrize("entrypoint", ["reader", "deliver_a2a"])
     def test_override_reader_accepts_boundary_owned_context(self, entrypoint):
         from src.core.schemas import GetProductsResponse
-        from tests.harness.a2a_wire import _response_reader, parse_response_result
+        from tests.harness.a2a_wire import _response_reader
+        from tests.harness.transport import parse_response_result
         from tests.helpers.local_http_origin import run_local_origin
 
         frame = self._frame()
@@ -1137,7 +1171,8 @@ class TestA2AHttpResultContract:
         assert not result.has_wire
 
     def test_typed_parser_failure_preserves_original_exception_and_body(self):
-        from tests.harness.a2a_wire import native_task_result, parse_response_result
+        from tests.harness.a2a_wire import native_task_result
+        from tests.harness.transport import parse_response_result
 
         task = self._frame()["result"]["task"]
         captured = native_task_result(Transport.A2A, task)
@@ -1243,6 +1278,7 @@ class TestA2AHttpResultContract:
         self, monkeypatch, route, trailing_slash, capability, signed, credential
     ):
         import time
+        from urllib.parse import urlsplit
 
         from adcp.signing.autosign import signing_profile_for_adcp_version
         from adcp.signing.jwks import StaticJwksResolver
@@ -1259,9 +1295,11 @@ class TestA2AHttpResultContract:
         private_key, jwks = keypair_for("a2a-reader")
         with run_local_origin() as origin:
             origin.respond_with(200, body=json.dumps(self._frame()).encode())
-            env = _origin_env(origin)
-            if route == "update_put":
-                env = MediaBuyDualEnv(e2e_config=env.e2e_config)
+            env = _origin_env(
+                origin,
+                env_cls=MediaBuyDualEnv if route == "update_put" else BaseTestEnv,
+                tenant_host="seller.example" if capability else None,
+            )
             env.e2e_config = E2EConfig(
                 base_url=origin.base_url + ("/" if trailing_slash else ""), postgres_url="postgresql://unused/db"
             )
@@ -1317,8 +1355,8 @@ class TestA2AHttpResultContract:
                 presents_auth = any(name.lower() == "authorization" for name in presented)
                 assert headers.get("authorization") == ("Bearer capability-token" if presents_auth else None)
                 assert "x-adcp-auth" not in headers
-                assert headers["x-adcp-tenant"] == env._tenant_id
-                assert headers["host"] == origin.base_url.removeprefix("http://")
+                assert "x-adcp-tenant" not in headers
+                assert headers["host"] == f"seller.example:{urlsplit(origin.base_url).port}"
             else:
                 for name, value in presented.items():
                     assert headers[name.lower()] == value
@@ -1328,7 +1366,7 @@ class TestA2AHttpResultContract:
 
                 signer = verify_request_signature(
                     method=request.method,
-                    url=origin.base_url + request.path,
+                    url=f"http://{headers['host']}{request.path}",
                     headers=request.headers,
                     body=request.body,
                     options=VerifyOptions(
@@ -1380,7 +1418,7 @@ class TestClientE2eA2aDelivery:
     @pytest.mark.parametrize("entrypoint", ["client", "dispatcher"])
     @pytest.mark.parametrize("credential", [credential_headers(token="tok123", tenant="t1"), {}])
     def test_request_and_response_cross_the_http_origin(self, entrypoint, credential):
-        from tests.harness.dispatchers import A2AE2EDispatcher
+        from tests.harness.dispatchers import DISPATCHERS
         from tests.helpers.local_http_origin import run_local_origin
 
         body = self._MINIMAL_GET_PRODUCTS_ARTIFACT
@@ -1393,7 +1431,7 @@ class TestClientE2eA2aDelivery:
                     "get_products", {"brief": "video ads"}, Transport.E2E_A2A, credential=credential
                 )
             else:
-                result = A2AE2EDispatcher().dispatch(
+                result = DISPATCHERS[Transport.E2E_A2A].dispatch(
                     env, tool_name="get_products", brief="video ads", credential=credential
                 )
             (request,) = origin.requests
@@ -1428,7 +1466,7 @@ class TestClientE2eA2aDelivery:
 
         body = self._MINIMAL_GET_PRODUCTS_ARTIFACT
         with run_local_origin() as origin:
-            env = _origin_env(origin)
+            env = _origin_env(origin, tenant_host="seller.example" if has_signer else None)
             if has_signer:
                 key, jwks = keypair_for("a2a-generic")
                 env._signing = SigningCapability(key, jwks, "test-token", "a2a-generic", origin.base_url)
@@ -1468,52 +1506,32 @@ class TestClientE2eA2aDelivery:
         assert "e2e_config" in str(result.error)
 
 
-class TestA2AE2EDispatcher:
-    """``A2AE2EDispatcher`` (the wire-grading work) — the legacy
-    ``env.call_via(Transport.E2E_A2A, ...)`` entry point, delegating to
-    ``AdCPTestClient``/``_deliver_e2e_a2a`` under the hood."""
+class TestE2EToolDispatcher:
+    """Environment E2E delivery keeps the core's tool and refusal policy."""
 
-    def test_dispatch_requires_a_tool_name(self):
-        from tests.harness.dispatchers import A2AE2EDispatcher
-        from tests.harness.transport import E2EConfig, MissingToolNameError
-
-        class _UnitEnv(BaseTestEnv):
-            pass
-
-        with _UnitEnv(e2e_config=E2EConfig(base_url="http://e2e-stack:8080", postgres_url="postgresql://x")) as env:
-            # MissingToolNameError subclasses NotImplementedError, so this stays
-            # the "hard wiring failure" _dispatch_core re-raises rather than
-            # downgrading into an error TransportResult -- pinning the exact
-            # unified type instead of the bare parent.
-            with pytest.raises(MissingToolNameError, match="tool_name"):
-                A2AE2EDispatcher().dispatch(env, brief="video ads")
-
-
-class TestMcpE2EDispatcherDelegation:
-    """``McpE2EDispatcher`` (``tests/harness/dispatchers.py``) is the legacy
-    ``env.call_via(Transport.E2E_MCP, **kwargs)`` entry point — it must
-    delegate to ``AdCPTestClient`` rather than reimplement ADDRESS/WRAP/
-    DELIVER/UNWRAP a second time."""
-
-    def test_requires_tool_name(self):
-        from tests.harness._base import BaseTestEnv
-        from tests.harness.dispatchers import McpE2EDispatcher
+    @pytest.mark.parametrize("transport", [Transport.E2E_MCP, Transport.E2E_A2A])
+    def test_missing_tool_uses_the_core_refusal(self, transport):
+        from tests.harness.dispatchers import DISPATCHERS
         from tests.harness.transport import MissingToolNameError
 
-        class _UnitEnv(BaseTestEnv):
-            pass
+        env = BaseTestEnv()
+        with pytest.raises(MissingToolNameError) as direct:
+            env.deliver_mcp(credential={})
+        with pytest.raises(MissingToolNameError) as live:
+            DISPATCHERS[transport].dispatch(env, credential={})
+        assert live.value.args == direct.value.args
 
-        with _UnitEnv() as env:
-            # MissingToolNameError (tests.harness.transport) is the ONE missing-
-            # tool-name exception type -- it used to be a
-            # per-dispatcher fork (TypeError here, NotImplementedError on
-            # A2AE2EDispatcher below).
-            with pytest.raises(MissingToolNameError, match="tool_name"):
-                McpE2EDispatcher().dispatch(env, credential={})
+    @pytest.mark.parametrize("transport", [Transport.E2E_MCP, Transport.E2E_A2A])
+    def test_signed_request_is_refused_before_tool_resolution(self, transport):
+        from tests.harness.dispatchers import DISPATCHERS
 
-    def test_delegates_to_client_with_flattened_req(self, monkeypatch):
+        with pytest.raises(NotImplementedError, match="cannot be realized"):
+            DISPATCHERS[transport].dispatch(BaseTestEnv(), signed=True, credential={})
+
+    @pytest.mark.parametrize("explicit_tool", [False, True])
+    def test_mcp_delegates_with_default_or_explicit_tool(self, monkeypatch, explicit_tool):
         from tests.harness._base import BaseTestEnv
-        from tests.harness.dispatchers import McpE2EDispatcher
+        from tests.harness.dispatchers import DISPATCHERS
         from tests.harness.transport import E2EConfig
 
         TestClientE2eMcpDelivery._FakeMcpClient.instances = []
@@ -1527,8 +1545,10 @@ class TestMcpE2EDispatcherDelegation:
                 return {"brief": "video ads"}
 
         env = _UnitEnv(e2e_config=E2EConfig(base_url="http://e2e-host:9000", postgres_url="postgresql://x/y"))
+        env.MCP_TOOL = "get_products"
+        kwargs = {"tool_name": "get_products"} if explicit_tool else {}
 
-        result = McpE2EDispatcher().dispatch(env, tool_name="get_products", req=_FakeReq(), credential={})
+        result = DISPATCHERS[Transport.E2E_MCP].dispatch(env, req=_FakeReq(), credential={}, **kwargs)
 
         assert result.is_success, result.error
         fake_client = TestClientE2eMcpDelivery._FakeMcpClient.instances[0]

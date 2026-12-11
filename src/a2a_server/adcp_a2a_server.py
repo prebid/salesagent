@@ -155,7 +155,7 @@ def restore_a2a_integer_types(data: Any, integer_field_names: frozenset[str] = A
     ``number``-typed fields.
 
     Shared by the production ``/a2a`` route wrapper (src/app.py) and the test
-    harness's ``extract_data_from_artifact`` (tests/utils/a2a_helpers.py) --
+    harness's ``_a2a_protobuf_task`` (tests/harness/a2a_wire.py) --
     both perform the same Struct/Value -> JSON conversion the a2a-sdk itself
     performs, so both need the same restoration to keep the harness's "real
     A2A wire" claim honest.

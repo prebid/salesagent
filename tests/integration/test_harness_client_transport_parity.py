@@ -200,29 +200,6 @@ def _live_e2e_config() -> E2EConfig | None:
     return E2EConfig(base_url=base_url, postgres_url=postgres_url)
 
 
-def _reset_principal_token_sequence(suffix: str) -> None:
-    """Reset ``PrincipalFactory``'s ``access_token`` sequence before entering an
-    e2e-mode env, so every token this process mints for *this test* is
-    collision-proof against a prior run's leftover rows.
-
-    ``PrincipalFactory.access_token``'s default (``Sequence(lambda n: f"token_{n:08d}")``)
-    is a per-PROCESS counter starting at 0 — harmless against the per-test,
-    always-fresh ``integration_db``, but the live e2e stack's ``adcp``
-    database is NOT wiped between separate pytest invocations, so a fresh
-    process's counter restarting at 0 collides with an EARLIER run's
-    committed ``token_00000000`` row on ``principals_access_token_key`` — a
-    collision that happens INSIDE ``BaseTestEnv.__enter__``'s e2e auto-seed
-    (``_seed_identity``), before any test-body code gets a chance to
-    intervene. *suffix* is already unique per test (the same one used for
-    tenant_id), so reseeding the counter from it makes the collision
-    astronomically unlikely without a destructive reset of the live
-    server's database.
-    """
-    from tests.factories import PrincipalFactory
-
-    PrincipalFactory.reset_sequence(int(suffix, 16) % 10_000_000, force=True)
-
-
 def _seed_seller(env) -> None:
     """Ensure this env's TENANT row exists, and nothing else.
 
@@ -601,7 +578,7 @@ class TestEnvVsClientEquivalenceE2E:
     anywhere against a live stack (confirmed: every existing reference is
     either the in-process E2E_REST-only BDD ledger or a mocked-httpx unit
     test in ``tests/harness/test_client.py`` — see
-    ``McpE2EDispatcher``/``A2AE2EDispatcher``'s own docstrings in
+    ``E2EToolDispatcher``'s docstring in
     ``tests/harness/dispatchers.py``), so this is new live-wire coverage, not
     a duplicate of the in-process class.
 
@@ -612,9 +589,9 @@ class TestEnvVsClientEquivalenceE2E:
     generic client's address-table-driven ``_wrap_rest``, so
     ``test_e2e_rest_success_and_error_equivalence`` is a real two-
     independent-paths proof, the same kind ``TestEnvVsClientEquivalence``
-    does in-process. ``McpE2EDispatcher``/``A2AE2EDispatcher``, by contrast,
-    both delegate straight to the SAME ``_dispatch_core`` function
-    ``AdCPTestClient.call()`` calls (their docstrings say so explicitly —
+    does in-process. MCP and A2A's ``E2EToolDispatcher``
+    delegates straight to the SAME ``_dispatch_core`` function
+    ``AdCPTestClient.call()`` calls (its docstring says so explicitly —
     a deliberate DRY choice, not an oversight), so their "equivalence" is
     guaranteed by construction, not proven per-test. Their real value here
     is different: this is the first time either DELIVER path
@@ -633,7 +610,7 @@ class TestEnvVsClientEquivalenceE2E:
     `./run_all_tests.sh`, which runs the full suite including this class) to
     exercise it.
 
-    Tenant/product identifiers are ``uuid``-suffixed (unlike the in-process
+    Tenant/principal/product identifiers are ``uuid``-suffixed (unlike the in-process
     class's fixed literals) because ``e2e_live_config`` points factories at
     the live server's persistent ``adcp`` database — NOT the per-test
     ``integration_db`` these tests also request (kept only for the
@@ -650,8 +627,9 @@ class TestEnvVsClientEquivalenceE2E:
         from tests.harness.product import ProductEnv
 
         suffix = uuid.uuid4().hex[:8]
-        _reset_principal_token_sequence(suffix)
-        with ProductEnv(tenant_id=f"ev-e2erest-s-{suffix}", principal_id="p1", e2e_config=e2e_live_config) as env:
+        with ProductEnv(
+            tenant_id=f"ev-e2erest-s-{suffix}", principal_id=f"p-e2erest-s-{suffix}", e2e_config=e2e_live_config
+        ) as env:
             tenant, _principal = env.setup_default_data()
             product = ProductFactory(tenant=tenant, product_id=f"prod_ev_e2erest_{suffix}")
             PricingOptionFactory(product=product)
@@ -661,7 +639,9 @@ class TestEnvVsClientEquivalenceE2E:
 
         _assert_success_equivalent(via, client_result)
 
-        with AccountListEnv(tenant_id=f"ev-e2erest-e-{suffix}", principal_id="p1", e2e_config=e2e_live_config) as env:
+        with AccountListEnv(
+            tenant_id=f"ev-e2erest-e-{suffix}", principal_id=f"p-e2erest-e-{suffix}", e2e_config=e2e_live_config
+        ) as env:
             _seed_seller(env)
             via = env.call_via(Transport.E2E_REST, credential=env.credential(token=None))
             client_result = AdCPTestClient(env).call(
@@ -678,8 +658,9 @@ class TestEnvVsClientEquivalenceE2E:
         from tests.harness.product import ProductEnv
 
         suffix = uuid.uuid4().hex[:8]
-        _reset_principal_token_sequence(suffix)
-        with ProductEnv(tenant_id=f"ev-e2emcp-s-{suffix}", principal_id="p1", e2e_config=e2e_live_config) as env:
+        with ProductEnv(
+            tenant_id=f"ev-e2emcp-s-{suffix}", principal_id=f"p-e2emcp-s-{suffix}", e2e_config=e2e_live_config
+        ) as env:
             tenant, _principal = env.setup_default_data()
             product = ProductFactory(tenant=tenant, product_id=f"prod_ev_e2emcp_{suffix}")
             PricingOptionFactory(product=product)
@@ -689,7 +670,9 @@ class TestEnvVsClientEquivalenceE2E:
 
         _assert_success_equivalent(via, client_result)
 
-        with AccountListEnv(tenant_id=f"ev-e2emcp-e-{suffix}", principal_id="p1", e2e_config=e2e_live_config) as env:
+        with AccountListEnv(
+            tenant_id=f"ev-e2emcp-e-{suffix}", principal_id=f"p-e2emcp-e-{suffix}", e2e_config=e2e_live_config
+        ) as env:
             _seed_seller(env)
             via = env.call_via(Transport.E2E_MCP, tool_name="list_accounts", credential=env.credential(token=None))
             client_result = AdCPTestClient(env).call(
@@ -706,8 +689,9 @@ class TestEnvVsClientEquivalenceE2E:
         from tests.harness.product import ProductEnv
 
         suffix = uuid.uuid4().hex[:8]
-        _reset_principal_token_sequence(suffix)
-        with ProductEnv(tenant_id=f"ev-e2ea2a-s-{suffix}", principal_id="p1", e2e_config=e2e_live_config) as env:
+        with ProductEnv(
+            tenant_id=f"ev-e2ea2a-s-{suffix}", principal_id=f"p-e2ea2a-s-{suffix}", e2e_config=e2e_live_config
+        ) as env:
             tenant, _principal = env.setup_default_data()
             product = ProductFactory(tenant=tenant, product_id=f"prod_ev_e2ea2a_{suffix}")
             PricingOptionFactory(product=product)
@@ -717,7 +701,9 @@ class TestEnvVsClientEquivalenceE2E:
 
         _assert_success_equivalent(via, client_result)
 
-        with AccountListEnv(tenant_id=f"ev-e2ea2a-e-{suffix}", principal_id="p1", e2e_config=e2e_live_config) as env:
+        with AccountListEnv(
+            tenant_id=f"ev-e2ea2a-e-{suffix}", principal_id=f"p-e2ea2a-e-{suffix}", e2e_config=e2e_live_config
+        ) as env:
             _seed_seller(env)
             via = env.call_via(Transport.E2E_A2A, tool_name="list_accounts", credential=env.credential(token=None))
             client_result = AdCPTestClient(env).call(

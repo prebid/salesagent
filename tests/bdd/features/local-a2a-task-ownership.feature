@@ -34,7 +34,7 @@ Feature: Native A2A receipts finish with the invocation
       | completed | completed | invalid | GetTask |
       | completed | completed | invalid | CancelTask |
 
-  @T-LOCAL-a2a-task-purged
+  @T-LOCAL-a2a-task-failed-purged
   Scenario Outline: Failed invocation receipts cannot be retrieved or canceled
     Given an A2A invocation producing "failed"
     When "owner" invokes the prepared AdCP skill

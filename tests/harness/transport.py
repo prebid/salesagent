@@ -13,9 +13,10 @@ Usage::
 
 from __future__ import annotations
 
+import copy
 import json
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any
 
@@ -904,3 +905,13 @@ class TransportResult:
             f"is the SCENARIO's, read from the spec; if this seller's table "
             f"(src/core/errors/signature_codes.py) disagrees, the table is what moves."
         )
+
+
+def parse_response_result(result: TransportResult, parser: Callable[[dict[str, Any]], Any]) -> TransportResult:
+    """Parse a copy once, retaining the original parser exception and evidence."""
+    if result.error is not None:
+        return result
+    try:
+        return replace(result, payload=parser(copy.deepcopy(result.wire_response)))
+    except Exception as exc:
+        return replace(result, payload=None, error=exc)
