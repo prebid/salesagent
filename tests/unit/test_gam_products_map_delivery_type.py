@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from unittest.mock import MagicMock, Mock, patch
 
 from src.adapters.google_ad_manager import GoogleAdManager
+from src.core.schemas import MediaPackage
 
 
 def _make_db_session(product_mock):
@@ -75,14 +76,16 @@ def test_products_map_includes_delivery_type():
     mock_product.delivery_type = "guaranteed"
     mock_product.implementation_config = {"targeted_ad_unit_ids": ["12345"]}
 
-    # Create a MediaPackage
-    mock_package = Mock()
-    mock_package.package_id = "pkg_prod_abc_001"
-    mock_package.product_id = "prod_abc"
-    mock_package.targeting_overlay = None
-    # ``MediaPackage.paused`` is a bool; a bare Mock would answer a truthy Mock, and the
-    # adapter would read the package as created paused.
-    mock_package.paused = False
+    # The package the adapter books: a real MediaPackage, not created paused.
+    package = MediaPackage(
+        package_id="pkg_prod_abc_001",
+        name="Package prod_abc",
+        delivery_type="guaranteed",
+        cpm=5.0,
+        impressions=10000,
+        format_ids=[],
+        product_id="prod_abc",
+    )
 
     # Create request packages (need real string attributes for Pydantic response construction)
     mock_req_package = Mock()
@@ -109,7 +112,7 @@ def test_products_map_includes_delivery_type():
 
     def capture_create_line_items(**kwargs):
         captured_products_map.update(kwargs.get("products_map", {}))
-        return ["li_001"]
+        return {"pkg_prod_abc_001": "li_001"}
 
     mock_adapter.orders_manager.create_line_items = Mock(side_effect=capture_create_line_items)
     mock_adapter.orders_manager.create_order = Mock(return_value="order_123")
@@ -123,7 +126,7 @@ def test_products_map_includes_delivery_type():
         GoogleAdManager.create_media_buy(
             mock_adapter,
             request=mock_request,
-            packages=[mock_package],
+            packages=[package],
             start_time=datetime(2024, 1, 1, tzinfo=UTC),
             end_time=datetime(2024, 12, 31, tzinfo=UTC),
             package_pricing_info=package_pricing_info,

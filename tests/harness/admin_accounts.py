@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
+from decimal import Decimal
 from enum import StrEnum
 from typing import Any, NamedTuple
 
@@ -57,6 +58,10 @@ _NO_GAM_OAUTH_CLIENT_ON_E2E = e2e_unsupported(
     "the live server has no GAM OAuth client and no refresh token for it: no setting carries "
     "either, and googleads exchanges a refresh token at Google's fixed token endpoint, so no "
     "stand-in can answer that exchange"
+)
+
+_NO_BROADSTREET_STAND_IN_ON_E2E = e2e_unsupported(
+    "the live server calls Broadstreet's fixed API host, and nothing in the deployment points it elsewhere"
 )
 
 #: What Google answers the network lookup of a service-account key for a network that key
@@ -606,6 +611,32 @@ class AdminAccountEnv:
             product = ProductFactory(tenant=tenant, product_id=product_id, **columns)
             PricingOptionFactory(product=product, pricing_model="cpm", currency="USD", is_fixed=True)
 
+    def seed_media_buy_package(
+        self, media_buy_id: str, package_id: str, *, budget: Decimal, created_budget: float
+    ) -> None:
+        """Store a draft buy *media_buy_id* of this tenant holding *package_id*, its budget updated since creation.
+
+        The package's ``budget`` column holds *budget*, the value ``update_media_buy`` writes, and its
+        ``package_config`` keeps *created_budget*, the budget the package was created with.
+        Draft, so the page asks no ad server for delivery.
+        """
+        from tests.factories import MediaBuyFactory, MediaPackageFactory, PrincipalFactory
+
+        with self._seeding() as (_, tenant):
+            buy = MediaBuyFactory(
+                tenant=tenant, principal=PrincipalFactory(tenant=tenant), media_buy_id=media_buy_id, status="draft"
+            )
+            MediaPackageFactory(
+                media_buy=buy,
+                package_id=package_id,
+                budget=budget,
+                package_config={"package_id": package_id, "budget": created_budget},
+            )
+
+    def get_media_buy_page(self, media_buy_id: str) -> AdminResponse:
+        """GET the operator's page for the buy *media_buy_id*."""
+        return self.client.request("get", f"/tenant/{self._tenant_id}/media-buy/{media_buy_id}")
+
     def catalog_first_publisher_leaderboard(self, tenant_id: str) -> None:
         """Both publishers of ``TWO_PUBLISHER_PROPERTIES`` authorize *tenant_id*, and the first catalogs a leaderboard."""
         from tests.factories.product import catalog_first_publisher_leaderboard
@@ -1091,6 +1122,27 @@ class AdminAccountEnv:
         client = stub_gam_client(**network_answers)
         self._in_process_cleanups.enter_context(patch(GAM_CLIENT_PATCH["gam_client"], return_value=client))
 
+    # FIXME(#2800): realize the Broadstreet failure on e2e through a stand-in Broadstreet origin.
+    @realize_e2e(_NO_BROADSTREET_STAND_IN_ON_E2E)
+    def serve_broadstreet_failure(self, http_status: int | None) -> None:
+        """Every Broadstreet API call fails at the egress seam, until ``__exit__``.
+
+        With *http_status* Broadstreet answered that status; with ``None`` it was never
+        reached. Broadstreet is a third party at a fixed host, so the stand-in is the seam's
+        ``send`` its client calls through (``src/adapters/vendor_http.py``).
+        """
+        from unittest.mock import patch
+
+        from src.core.security.outbound_http import OutboundDeliveryFailed
+
+        failure = OutboundDeliveryFailed(attempts=1, http_status=http_status)
+        self._in_process_cleanups.enter_context(patch("src.adapters.vendor_http.send", side_effect=failure))
+
+    def post_broadstreet_connection_test(self, network_id: str, api_key: str) -> AdminResponse:
+        """POST *network_id* and *api_key* to this tenant's Broadstreet connection test, as the adapter page does."""
+        body = {"network_id": network_id, "api_key": api_key}
+        return self.fetch("post", f"/api/tenant/{self._tenant_id}/adapters/broadstreet/test-connection", body)
+
     # FIXME(#2755): realize the OAuth client on e2e from GAM_SUITE_OAUTH_* settings.
     @realize_e2e(_NO_GAM_OAUTH_CLIENT_ON_E2E)
     def serve_gam_oauth_client(self) -> None:
@@ -1109,4 +1161,18 @@ class AdminAccountEnv:
             ("gam_oauth_client_secret", "GOCSPX-bdd-gam-oauth-client-secret"),
         ):
             self._in_process_cleanups.enter_context(patch.object(gam_auth, field, value))
-        self._in_process_cleanups.enter_context(patch("googleads.oauth2.GoogleRefreshTokenClient"))
+        self._gam_refresh_token_client = self._in_process_cleanups.enter_context(
+            patch("googleads.oauth2.GoogleRefreshTokenClient")
+        )
+
+    @realize_e2e(_NO_GAM_OAUTH_CLIENT_ON_E2E)
+    def reject_gam_refresh_tokens(self) -> None:
+        """Google rejects every refresh token the stand-in OAuth client exchanges, as it does a mistyped or revoked one.
+
+        Follows :meth:`serve_gam_oauth_client`. ``Refresh()`` raises what google-auth raises
+        for that answer: ``RefreshError`` with Google's ``invalid_grant``.
+        """
+        from google.auth.exceptions import RefreshError
+
+        refresh = self._gam_refresh_token_client.return_value.Refresh
+        refresh.side_effect = RefreshError("invalid_grant: Token has been expired or revoked.")

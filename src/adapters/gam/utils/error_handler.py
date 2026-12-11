@@ -27,11 +27,13 @@ import zeep.exceptions
 from google.auth.exceptions import GoogleAuthError
 from googleads.errors import GoogleAdsError
 
+from src.core.errors.details import InvalidStateDetails
 from src.core.exceptions import (
     AdCPAdapterResourceNotFoundError,
     AdCPAuthorizationError,
     AdCPConfigurationError,
     AdCPConflictError,
+    AdCPGoneError,
     AdCPInternalError,
     AdCPRateLimitError,
     AdCPSalesAgentError,
@@ -131,6 +133,13 @@ def map_gam_exception(exception: Exception) -> AdCPSalesAgentError:
         # Network and timeout collapse to one code. Rule 1 in the pin: "A database
         # connection timeout becomes SERVICE_UNAVAILABLE".
         return AdCPServiceUnavailableError(internal_detail=exception)
+    if matches("not_applicable", "has_no_active_creatives"):
+        # GAM refuses a line item action because of the state the line item or its order is
+        # in: LineItemOperationError.NOT_APPLICABLE (a pause or a resume on a line item of an
+        # order that is not approved) and HAS_NO_ACTIVE_CREATIVES (a resume with no active
+        # creative association). No retry changes that, so it is the pin's INVALID_STATE
+        # and never a transient ad-server failure. Ahead of the "invalid" row on purpose.
+        return AdCPGoneError(details=InvalidStateDetails(), internal_detail=exception)
     if matches("ValidationError", "invalid"):
         return AdCPValidationError(internal_detail=exception)
     # Unclassifiable. NOT AdCPAdapterError: that is SERVICE_UNAVAILABLE, which is

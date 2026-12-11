@@ -399,6 +399,28 @@ def given_gam_oauth_client(ctx: dict) -> None:
     _env(ctx).serve_gam_oauth_client()
 
 
+@given("Google Ad Manager lists one network for the refresh token, which has no network code yet")
+def given_gam_lists_network_without_code(ctx: dict) -> None:
+    from tests.helpers.gam_client import SoapObject
+
+    network = SoapObject(id=4242, displayName="Network being set up", networkCode="")
+    _env(ctx).serve_gam_network(all_networks=(network,))
+
+
+@then(parsers.parse('the JSON warning is "{prefix}" then the "{code}" error\'s message'))
+def then_json_warning_names_error(ctx: dict, prefix: str, code: str) -> None:
+    from src.core.errors.codes import CODE_TABLE
+
+    warning = _require_admin_page(ctx).get_json().get("warning")
+    expected = f"{prefix} {CODE_TABLE[code].message}"
+    assert warning == expected, f"Expected the warning {expected!r}, got {warning!r}"
+
+
+@given("Google rejects the refresh token")
+def given_google_rejects_refresh_token(ctx: dict) -> None:
+    _env(ctx).reject_gam_refresh_tokens()
+
+
 @when(
     parsers.parse(
         'the settings page detects that tenant\'s GAM network "{network_code}" with the refresh token "{token}"'
@@ -406,6 +428,12 @@ def given_gam_oauth_client(ctx: dict) -> None:
 )
 def when_detect_named_gam_network(ctx: dict, network_code: str, token: str) -> None:
     ctx["admin_page"] = _env(ctx).detect_gam_network(_other_tenant_id(ctx), token, network_code)
+
+
+@when(parsers.parse('the settings page tests that tenant\'s GAM connection with the refresh token "{token}"'))
+def when_test_gam_connection_with_refresh_token(ctx: dict, token: str) -> None:
+    body = {"auth_method": "oauth", "refresh_token": token}
+    ctx["admin_page"] = _env(ctx).fetch_tenant_route(_other_tenant_id(ctx), "gam/test-connection", body)
 
 
 @when("the settings page tests that tenant's GAM connection with its service account")
@@ -519,3 +547,20 @@ def when_settings_form_adds_authorized_domain(ctx: dict, domain: str) -> None:
 def then_tenant_authorizes_only(ctx: dict, domain: str) -> None:
     stored = _env(ctx).authorized_domains_of(_other_tenant_id(ctx))
     assert stored == [domain], f"Expected the tenant to authorize only {domain!r}, it authorizes {stored!r}"
+
+
+@given(parsers.parse("the Broadstreet API answers every call with HTTP {status:d}"))
+def given_broadstreet_answers_with_status(ctx: dict, status: int) -> None:
+    _env(ctx).serve_broadstreet_failure(status)
+
+
+@given("the Broadstreet API cannot be reached")
+def given_broadstreet_unreachable(ctx: dict) -> None:
+    _env(ctx).serve_broadstreet_failure(None)
+
+
+@when(
+    parsers.parse('the adapter page tests a Broadstreet connection to network "{network_id}" with the API key "{key}"')
+)
+def when_test_broadstreet_connection(ctx: dict, network_id: str, key: str) -> None:
+    ctx["admin_page"] = _env(ctx).post_broadstreet_connection_test(network_id, key)

@@ -86,6 +86,7 @@ def _sell_through_the_configured_network(
     network_fault: str | None = None,
     current_user_id: str | None = None,
     current_user_fault: str | None = None,
+    answers_line_item_creation: bool = True,
     implementation_config: Mapping[str, Any] | None = None,
     product_formats: Mapping[str, Any] | None = None,
 ) -> None:
@@ -107,6 +108,10 @@ def _sell_through_the_configured_network(
         raise E2EUnsupportedSetup("a real network answers getCurrentNetwork as it does: a refusal cannot be injected")
     if current_user_fault is not None:
         raise E2EUnsupportedSetup("a real network answers getCurrentUser as it does: a refusal cannot be injected")
+    if not answers_line_item_creation:
+        raise E2EUnsupportedSetup(
+            "a real network answers createLineItems as it does: an empty answer cannot be injected"
+        )
     from src.core.config import ToolingSettings
     from tests.harness.gam_network import NO_GAM_NETWORK, ConfiguredGamNetwork
 
@@ -139,10 +144,12 @@ def _book_on_the_configured_network(
     product: Any,
     status: str,
     principal: Any = None,
+    with_creative: bool = True,
 ) -> Any:
     """``book_in_gam`` on e2e: the order and its line items are created on the configured network first.
 
-    Named under the scenario's ids, and archived with the scenario's orders.
+    Named under the scenario's ids, and archived with the scenario's orders. The order is
+    approved, and each line item serves a creative of its size unless *with_creative* is false.
     """
     if principal is not None:
         raise E2EUnsupportedSetup(
@@ -150,7 +157,9 @@ def _book_on_the_configured_network(
             "GAM advertiser has no order on it"
         )
     network_order_id, booked = self._configured_network().book(
-        order_id=order_id, line_items=[(line_item_id, size) for _, line_item_id, size in line_items]
+        order_id=order_id,
+        line_items=[(line_item_id, size) for _, line_item_id, size in line_items],
+        with_creative=with_creative,
     )
     return self.book_at_ad_server(
         line_items={package_id: booked[line_item_id] for package_id, line_item_id, _ in line_items},
@@ -266,6 +275,10 @@ def _read_back_what_the_network_holds(self: Any, service: str, method: str) -> l
     return _read_back_from_the_configured_network(self, service, method)
 
 
+#: The creative a booked line item already serves has this prefix before the line item id.
+_BOOKED_CREATIVE_ID_PREFIX = "77"
+
+
 class GamSellerMixin:
     """Mixes a Google Ad Manager seller into an env: the setup, and readers of what GAM received.
 
@@ -364,6 +377,7 @@ class GamSellerMixin:
         network_fault: str | None = None,
         current_user_id: str | None = None,
         current_user_fault: str | None = None,
+        answers_line_item_creation: bool = True,
         implementation_config: Mapping[str, Any] | None = None,
         product_formats: Mapping[str, Any] | None = None,
     ) -> None:
@@ -387,6 +401,8 @@ class GamSellerMixin:
         ``network_fault`` the ``ApiError`` reason with which the network refuses to name it;
         ``current_user_id`` is the GAM user the seller signs in as, and ``current_user_fault``
         the reason with which the network refuses to name that user (``stub_gam_client``).
+        ``answers_line_item_creation=False`` is a network that answers a line item creation
+        with no line item.
         Given any of them, they replace the default stand-in network that
         ``_configure_gam_client`` built, through ``_configure_gam_client``, so the replacement
         also serves the finished, empty report; a report the scenario states comes after this
@@ -410,6 +426,7 @@ class GamSellerMixin:
                 ("network_fault", network_fault),
                 ("current_user_id", current_user_id),
                 ("current_user_fault", current_user_fault),
+                ("answers_line_item_creation", None if answers_line_item_creation else False),
             )
             if answer is not None
         }
@@ -478,14 +495,19 @@ class GamSellerMixin:
         product: Any,
         status: str,
         principal: Any = None,
+        with_creative: bool = True,
     ) -> Any:
         """A buy the seller already booked in GAM as order *order_id*: the env's buyer's, unless *principal* names another.
 
         The rows :meth:`book_at_ad_server` leaves, one package for each (package id, line
         item id, creative size) of *line_items*; the stand-in network holds each line item,
-        accepting creatives of its size.
+        accepting creatives of its size. The network holds the order as APPROVED and each
+        line item with one active creative association, which is what a buy that serves
+        looks like there (prebid/salesagent#2636, probe 2): GAM takes a pause or a resume
+        only on such a line item. With *with_creative* false no creative is associated: a
+        line item GAM refuses to resume (probe 1b).
         """
-        from tests.helpers.gam_client import gam_line_item
+        from tests.helpers.gam_client import SoapObject, gam_line_item
 
         media_buy = self.book_at_ad_server(
             line_items={package_id: line_item_id for package_id, line_item_id, _ in line_items},
@@ -494,10 +516,14 @@ class GamSellerMixin:
             status=status,
             principal=principal,
         )
+        network = self.mock["gam_client"].return_value
+        network.orders.append(SoapObject(id=order_id, status="APPROVED"))
         for package_id, line_item_id, size in line_items:
-            self.mock["gam_client"].return_value.line_items.append(
-                gam_line_item(package_id, item_id=line_item_id, sizes=(size,))
-            )
+            network.line_items.append(gam_line_item(package_id, item_id=line_item_id, sizes=(size,), order_id=order_id))
+            if with_creative:
+                network.associations.append(
+                    SoapObject(lineItemId=line_item_id, creativeId=f"{_BOOKED_CREATIVE_ID_PREFIX}{line_item_id}")
+                )
         return media_buy
 
     def book_at_ad_server(
@@ -684,6 +710,43 @@ class GamSellerMixin:
 
         line_items = self.mock["gam_client"].return_value.GetService("LineItemService")
         line_items.getLineItemsByStatement.side_effect = gam_fault(reason)
+
+    @realize_e2e(
+        e2e_unsupported(
+            "a real network approves an order when its forecast is ready: a refused first approval cannot be injected"
+        )
+    )
+    def refuse_gam_order_approval_once(self, reason: str) -> None:
+        """The stand-in GAM network refuses the next order approval with this ``ApiError`` reason, then takes approvals.
+
+        The adapter's in-request approval fails and it hands the order to the background
+        approval job, which core starts once the buy is stored; its thread is joined before
+        the client patch is released.
+        """
+        self.mock["gam_client"].return_value.order_approval_fault = reason
+        self._guard("gam order approval jobs: joined", self.finish_order_approval_jobs)
+
+    @realize_e2e(
+        e2e_unsupported(
+            "a real network refuses only what it refuses: a fault on line item actions in an approved order "
+            "cannot be injected"
+        )
+    )
+    def refuse_gam_line_item_actions(self, reason: str) -> None:
+        """The stand-in GAM network refuses every action on a line item of an approved order, with this ``ApiError`` reason."""
+        self.mock["gam_client"].return_value.line_item_action_fault = reason
+
+    def finish_order_approval_jobs(self) -> None:
+        """Wait for every running background order approval job (thread ``approval-<id>``) to end.
+
+        The job runs in this process for the in-process transports, and builds its own GAM
+        client through the patch, so it must end before the patch is released.
+        """
+        import threading
+
+        for worker in [thread for thread in threading.enumerate() if thread.name.startswith("approval-")]:
+            worker.join(timeout=60)
+            assert not worker.is_alive(), f"background approval job {worker.name} still runs after 60s"
 
     def _reach_the_bundle_host(self) -> None:
         """This process may fetch the buyer's bundle host: it trusts the shared test CA and opens the private-range hatch.

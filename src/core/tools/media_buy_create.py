@@ -119,7 +119,7 @@ from enum import StrEnum
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from src.adapters.base import AdapterCreateRequest, AdapterCreateResult
+from src.adapters.base import AdapterCreateRequest, AdapterCreateResult, OrderApproval
 from src.core.audit_logger import get_audit_logger
 from src.core.context_manager import get_context_manager
 from src.core.database.models import AdapterConfig, CurrencyLimit, MediaBuy, PersistedMediaBuyStatus, Tenant
@@ -848,7 +848,7 @@ def _approval_error(exc: Exception) -> AdCPSalesAgentError[Any]:
     return exc if isinstance(exc, AdCPSalesAgentError) else AdCPAdapterError(internal_detail=exc)
 
 
-def _mark_approval_failed(
+def mark_media_buy_approval_failed(
     tenant_id: str,
     media_buy_id: str,
     error: AdCPSalesAgentError[Any],
@@ -890,6 +890,38 @@ def _mark_approval_failed(
         # the adapter.
         logger.exception(log_safe(f"[APPROVAL] could not record FAILED for {media_buy_id}"))
     return ApprovalResult.failed(error)
+
+
+def _start_background_order_approval(
+    response: AdapterCreateResult,
+    *,
+    media_buy_id: str,
+    identity: ResolvedIdentity,
+    request: AdapterCreateRequest,
+) -> None:
+    """Start the background approval job the adapter's create handed back, if it handed one.
+
+    Called once the buy's row is stored, and its status written, on both paths that book
+    through the adapter: the buyer's create and the seller's approval. The job moves the
+    buy to FAILED when GAM approves the order and does not pause a held line item, so it
+    must not start before the row exists or before the path's own status write, which
+    would replace FAILED.
+    """
+    if response.order_approval is not OrderApproval.BACKGROUND_JOB:
+        return
+    # Imported here: the service imports this module (mark_media_buy_approval_failed).
+    from src.services.order_approval_service import start_order_approval_background
+
+    push_config = request.push_notification_config
+    approval_id = start_order_approval_background(
+        order_id=response.media_buy_id,
+        media_buy_id=media_buy_id,
+        tenant_id=identity.tenant_id,
+        principal_id=identity.principal_id,
+        webhook_url=str(push_config.url) if push_config else None,
+        hold_line_item_ids=response.hold_line_item_ids,
+    )
+    logger.info(log_safe(f"Started background approval {approval_id} of order {response.media_buy_id}"))
 
 
 def _stored_error(field: str | None, cause: BaseException | None = None, **entity: str) -> AdCPPersistedStateError:
@@ -1020,8 +1052,8 @@ def execute_approved_media_buy(
             # It does not hand-build the carrier either. This site once did, and it
             # omitted push_notification_config: already_approved=True makes GAM skip its
             # manual-approval branch and create the order itself, and when approve_order
-            # comes back NO_FORECAST_YET, GAM reads that config for the webhook target it
-            # tells the buyer the approval on. With it dropped, a buy approved off the
+            # comes back NO_FORECAST_YET, the background approval job core starts reads that
+            # config for the webhook target it tells the buyer the approval on. With it dropped, a buy approved off the
             # queue was never told its order had been approved. from_persisted_request
             # derives the field list from the carrier's declared fields, so this site
             # cannot omit the next one either.
@@ -1342,6 +1374,9 @@ def execute_approved_media_buy(
             order_id: str = stored_order_id
             # Create kept the deadline the adapter reported when it booked this order.
             creative_deadline: datetime | None = None
+            # No adapter create runs here, so this execution approves the order below.
+            order_approval = OrderApproval.NOT_APPROVED
+            booked: AdapterCreateResult | None = None
             logger.info(log_safe(f"[APPROVAL] Media buy {media_buy_id} is already booked as order {order_id}"))
         else:
             # Execute adapter creation (outside session to avoid conflicts)
@@ -1369,6 +1404,8 @@ def execute_approved_media_buy(
             )
             order_id = response.media_buy_id
             creative_deadline = response.creative_deadline
+            order_approval = response.order_approval
+            booked = response
 
             logger.info(log_safe(f"[APPROVAL] Adapter creation succeeded for {media_buy_id}: {order_id}"))
 
@@ -1483,47 +1520,41 @@ def execute_approved_media_buy(
                         logger.error(
                             f"[APPROVAL] Failed to upload creatives to adapter: {creative_error}", exc_info=True
                         )
-                        return _mark_approval_failed(tenant_id, media_buy_id, _approval_error(creative_error), uow=uow2)
+                        return mark_media_buy_approval_failed(
+                            tenant_id, media_buy_id, _approval_error(creative_error), uow=uow2
+                        )
             else:
                 logger.info(
                     log_safe(f"[APPROVAL] No creative assignments found for {media_buy_id}, skipping creative upload")
                 )
 
-        # After creatives are uploaded (or skipped), retry order approval
-        # This is necessary because:
-        # 1. GAM may still be processing inventory forecasts (NO_FORECAST_YET error)
-        # 2. Creatives may have been uploaded after the initial approval attempt
-        logger.info(log_safe(f"[APPROVAL] Attempting to approve order {order_id} in GAM"))
+        # After creatives are uploaded (or skipped), approve the order, unless the adapter's
+        # create above approved it or handed it to its background job. One approval per
+        # order: each approval applies the holds of packages created paused, and each
+        # archives the order when a hold fails.
         try:
             adapter = get_adapter(identity)
-            if hasattr(adapter, "orders_manager") and adapter.orders_manager:
+            if order_approval is not OrderApproval.NOT_APPROVED:
+                logger.info(
+                    "[APPROVAL] Order %s approval is owned by the adapter: %s", log_safe(order_id), order_approval
+                )
+            elif hasattr(adapter, "orders_manager") and adapter.orders_manager:
+                logger.info(log_safe(f"[APPROVAL] Attempting to approve order {order_id} in GAM"))
                 # Read before the approval, so a failed read is not reported as a failed
                 # approval of an order GAM has approved.
-                with MediaBuyUoW(tenant_id) as paused_uow:
-                    assert paused_uow.media_buys is not None
-                    paused_line_item_ids = [
-                        line_item_id
-                        for row in paused_uow.media_buys.get_packages(media_buy_id)
-                        if (row.package_config or {}).get("paused") and (line_item_id := stored_line_item_id(row))
+                with MediaBuyUoW(tenant_id) as holds_uow:
+                    assert holds_uow.media_buys is not None
+                    hold_line_item_ids = [
+                        package.platform_line_item_id
+                        for package in holds_uow.media_buys.get_stored_packages(media_buy_id)
+                        if package.paused and package.platform_line_item_id
                     ]
-                approval_success = adapter.orders_manager.approve_order(order_id)
+                # The approval pauses the held line items once GAM approves the order. A hold
+                # GAM does not apply archives the order and raises its typed error, which the
+                # handler below records on the buy.
+                approval_success = adapter.orders_manager.approve_order(order_id, hold_line_item_ids=hold_line_item_ids)
                 if approval_success:
                     logger.info(log_safe(f"[APPROVAL] Successfully approved GAM order {order_id}"))
-                    # A paused package is paused in GAM here: this is the first moment GAM
-                    # takes the pause (it refuses one on a draft order). Repeating a pause
-                    # the adapter already applied changes nothing.
-                    pause_failure = (
-                        adapter.orders_manager.pause_created_paused_or_archive(order_id, paused_line_item_ids)
-                        if paused_line_item_ids
-                        else None
-                    )
-                    if pause_failure:
-                        logger.error(log_safe(f"[APPROVAL] {pause_failure}"))
-                        return _mark_approval_failed(
-                            tenant_id,
-                            media_buy_id,
-                            AdCPAdapterError(details=AdapterFailureDetails(media_buy_id=media_buy_id)),
-                        )
                 else:
                     # GAM approval failed - return failure so status can be updated
                     logger.warning(
@@ -1531,7 +1562,7 @@ def execute_approved_media_buy(
                         f"it will remain in DRAFT status. This may be due to missing creatives or "
                         f"GAM still processing inventory forecasts."
                     )
-                    return _mark_approval_failed(
+                    return mark_media_buy_approval_failed(
                         tenant_id,
                         media_buy_id,
                         AdCPAdapterError(details=AdapterFailureDetails(media_buy_id=media_buy_id)),
@@ -1541,7 +1572,7 @@ def execute_approved_media_buy(
         except Exception as approval_error:
             # Approval exception - return failure
             logger.error(f"[APPROVAL] Failed to approve order {order_id}: {approval_error}", exc_info=True)
-            return _mark_approval_failed(tenant_id, media_buy_id, _approval_error(approval_error))
+            return mark_media_buy_approval_failed(tenant_id, media_buy_id, _approval_error(approval_error))
 
         # THE post-adapter write. One writer, one write, one revision bump.
         #
@@ -1582,12 +1613,16 @@ def execute_approved_media_buy(
             )
             assert written is not None, f"media buy {media_buy_id!r} vanished mid-write"
             logger.info(log_safe(f"[APPROVAL] Media buy {media_buy_id} -> {resolved}"))
-            return ApprovalResult(
+            executed = ApprovalResult(
                 outcome=ApprovalOutcome.EXECUTED,
                 status=resolved,
                 revision=written.revision,
                 confirmed_at=written.confirmed_at,
             )
+        # After the write above commits, so a FAILED the job writes is not replaced by it.
+        if booked is not None:
+            _start_background_order_approval(booked, media_buy_id=media_buy_id, identity=identity, request=request)
+        return executed
 
     except AdCPPersistedStateError as e:
         # The persisted row refused reconstruction (a NULL account_id, above); no adapter
@@ -1606,7 +1641,7 @@ def execute_approved_media_buy(
             # three approval routes gate on status == "pending_approval", so an operator
             # who fixed the underlying row could never retry.
             return ApprovalResult.failed(_approval_error(e))
-        return _mark_approval_failed(tenant_id, media_buy_id, _approval_error(e))
+        return mark_media_buy_approval_failed(tenant_id, media_buy_id, _approval_error(e))
 
 
 @dataclass(frozen=True)
@@ -4008,6 +4043,12 @@ async def _create_media_buy_impl(
                 except Exception as upload_error:
                     logger.error(log_safe(f"Failed to upload creatives to the ad server: {upload_error}"))
                     raise AdCPAdapterError() from upload_error
+
+        # The buy and its creatives are stored, so the job approves the order with its
+        # creatives on it, and a FAILED it writes lands on the row.
+        _start_background_order_approval(
+            response, media_buy_id=response.media_buy_id, identity=identity, request=adapter_request
+        )
 
         # Per (media-buy/package-request.json) creatives live on each PackageRequest, not at
         # request level. Inline creative submission to the adapter happens via the

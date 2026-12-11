@@ -165,7 +165,7 @@ def _graded(measured: Mapping[str, dict], scenario_id: str) -> dict:
 
 
 def _identity_tags(scenarios: Sequence[storyboard_spec.TaggedScenario]) -> set[str]:
-    return {s.identifier for s in scenarios}
+    return {s.identifier for s in scenarios if s.identifier is not None}
 
 
 def _assert_measured(scenarios: Mapping[str, dict], expected: set[str]) -> None:
@@ -286,7 +286,9 @@ def test_real_run_records_uc006_storyboard_scenarios_as_ledgered_or_live() -> No
 
     # The scenarios whose detailed ledgered/live behaviour this test pins — again
     # derived from the feature's own tags, not listed here.
-    storyboard_tagged = {s.identifier for s in slice_scenarios if storyboard_spec.TAG in s.tags}
+    storyboard_tagged = {
+        s.identifier for s in slice_scenarios if storyboard_spec.TAG in s.tags and s.identifier is not None
+    }
     # Anti-vacuity: the slice really does have @storyboard-v3.1 members to grade,
     # so a provenance retag of all of them fails here instead of passing over an
     # empty loop.
@@ -380,6 +382,8 @@ def test_provenance_tag_is_a_recorded_field_not_a_collection_filter() -> None:
     scenarios = _measured_scenarios()
 
     for scenario in slice_scenarios:
+        if scenario.identifier is None:
+            continue
         record = _graded(scenarios, scenario.identifier)
         # The provenance tag is DATA on the record, not the membership predicate.
         assert set(record["tags"]) == {t.lstrip("@") for t in scenario.tags}

@@ -81,11 +81,18 @@ def _update_held(held: list[SoapObject], objects: list[Any], *, readonly: tuple[
     return answered
 
 
-def gam_line_item(name: str, *, item_id: str = "1001", sizes: tuple[tuple[int, int], ...] = ((728, 90),)) -> SoapObject:
-    """One line item in a GAM order, carrying the creative sizes it accepts."""
+def gam_line_item(
+    name: str,
+    *,
+    item_id: str = "1001",
+    sizes: tuple[tuple[int, int], ...] = ((728, 90),),
+    order_id: str | None = None,
+) -> SoapObject:
+    """One line item in GAM order *order_id*, carrying the creative sizes it accepts."""
     return SoapObject(
         name=name,
         id=item_id,
+        **({} if order_id is None else {"orderId": order_id}),
         creativePlaceholders=[
             SoapObject(size=SoapObject(width=width, height=height), creativeSizeType="PIXEL") for width, height in sizes
         ],
@@ -180,6 +187,8 @@ def stub_gam_client(
     current_user_id: str = STAND_IN_CURRENT_USER_ID,
     current_user_fault: str | None = None,
     custom_targeting_values: dict[tuple[int, str], int] | None = None,
+    all_networks: tuple[SoapObject, ...] = (),
+    answers_line_item_creation: bool = True,
 ) -> MagicMock:
     """An ``AdManagerClient`` stand-in: one recorded GAM network.
 
@@ -198,6 +207,8 @@ def stub_gam_client(
       reader of the network record fails loudly instead of reading a ``MagicMock``. Given
       ``network_fault``, an ``ApiError`` reason such as ``"QuotaError.EXCEEDED_QUOTA"``, it
       refuses instead, raising ``gam_fault``.
+    * ``NetworkService.getAllNetworks`` answers ``all_networks``, the networks an OAuth
+      user's token reaches.
     * ``UserService.getCurrentUser`` answers a Zeep value (item/attribute access, no ``.get``),
       whose ``id`` is ``current_user_id``. Given ``current_user_fault``, an ``ApiError`` reason, it refuses
       instead, raising ``gam_fault``.
@@ -212,16 +223,32 @@ def stub_gam_client(
       ``PauseLineItems`` sets PAUSED and ``ResumeLineItems`` sets READY on the held line item
       whose ``id`` the statement binds (``lineItemId``), and it answers ``numChanges``, the
       count it changed (0 for a line item already in that status, or one it does not hold).
-      On a line item the network created in an order no approval action has approved, it
-      raises ``LineItemOperationError.NOT_APPLICABLE``, as GAM does for a draft order
-      (observed 2026-12-03). A seeded line item names no order and takes the action.
-      Ceiling: it reads only ``lineItemId``, knows only these two actions (another raises
-      ``KeyError``), and does not model the other refusals a real network makes, such as
-      ``ResumeLineItems`` on a line item with no active creative.
-    * ``OrderService.performOrderAction`` answers ``numChanges: 1``, so the adapter's
-      in-request approval takes its success branch (``approve_order``). An approval action
-      (``ApproveOrders``, ``ApproveAndOverbookOrders``) sets ``status`` APPROVED on the order it
-      created whose ``id`` the statement binds (``orderId``).
+      It refuses what a real network was seen to refuse (prebid/salesagent#2636, probes 1a
+      and 1b), with no exemption for a seeded line item:
+      ``LineItemOperationError.NOT_APPLICABLE`` on a line item whose order the network does
+      not hold as APPROVED, and ``LineItemOperationError.HAS_NO_ACTIVE_CREATIVES`` on a
+      ``ResumeLineItems`` of a line item with no active creative association. Given an
+      ``ApiError`` reason in ``client.line_item_action_fault`` (a test sets it), it refuses
+      every action on a line item of an approved order with that reason: an injected fault,
+      not an observed rule.
+      The action-to-status table is the stand-in's own, never production's.
+      Ceiling: it reads only ``lineItemId`` and knows only these two actions (another raises
+      ``KeyError``).
+    * The network holds orders and associations from before the scenario in ``client.orders``
+      and ``client.associations`` (a test adds them), next to the ones it created.
+    * A ``status`` sent with ``createLineItems`` is ignored, as ``updateLineItems`` ignores it:
+      the answered line item carries none. Ceiling: a real network gives a new line item a
+      status of its own, which the stand-in does not model. Given
+      ``answers_line_item_creation=False`` the network answers every ``createLineItems`` with
+      no line item (an input a test states; never observed on a real network).
+    * ``OrderService.performOrderAction`` answers ``numChanges: 1``. An approval action
+      (``ApproveOrders``, ``ApproveAndOverbookOrders``) sets ``status`` APPROVED, and
+      ``ArchiveOrders`` sets ``isArchived`` (``Order.isArchived``: archiving leaves the
+      order's status as it was), on the held order whose ``id`` the statement binds
+      (``orderId``). Given an ``ApiError`` reason in ``client.order_approval_fault`` (a test
+      sets it), the next approval action refuses with that reason instead, once: the
+      adapter's in-request approval then fails and it hands the order to its background
+      approval job, whose next approval the network takes.
     * The ``create*`` methods in ``GAM_CREATE_METHODS`` answer each sent object with a copy
       carrying a fresh NUMERIC id, and keep that answer in ``client.created_objects``, keyed
       by ``(service, method)``: what the network holds after the scenario. The ids are
@@ -250,24 +277,36 @@ def stub_gam_client(
 
     Ceilings:
 
-    * ``getLineItemsByStatement`` and ``getLineItemCreativeAssociationsByStatement`` answer
-      every line item and every association the network holds; they do not evaluate PQL.
-    * A test must not drive the adapter's background approval path
-      (``google_ad_manager.py`` starts it when the in-request approval fails): its daemon
-      thread polls for minutes and can construct a client after the test has released the
-      patch. The ``numChanges: 1`` answer keeps the in-request approval on its success
-      branch, so the thread is not started.
+    * ``getLineItemsByStatement`` answers the one line item a statement binds as
+      ``lineItemId``; for any other statement it answers every line item the network holds.
+      ``getLineItemCreativeAssociationsByStatement`` answers every association. Neither
+      evaluates PQL.
+    * A test that drives the adapter's background approval path (``client.order_approval_fault``)
+      joins the job's thread before it releases the client patch
+      (``GamSellerMixin.finish_order_approval_jobs``): the thread builds its own client.
     """
+    lica = "LineItemCreativeAssociationService"
     ids = itertools.count(9000001)
     created: dict[tuple[str, str], list[SoapObject]] = {}
     client = MagicMock()
     client.line_items = list(line_items)
+    client.orders = []
+    client.associations = []
     client.refused_line_items = {}
     client.creative_update_fault = None
+    client.order_approval_fault = None
+    client.line_item_action_fault = None
 
     def _creates(service: str, method: str) -> Callable[..., list[SoapObject]]:
+        ignored = ("status",) if (service, method) == ("LineItemService", "createLineItems") else ()
+
         def _answer(objects: list[Any], *_args: Any, **_kwargs: Any) -> list[SoapObject]:
-            answered = [SoapObject(obj, id=next(ids)) for obj in objects]
+            if (service, method) == ("LineItemService", "createLineItems") and not answers_line_item_creation:
+                return []
+            answered = [
+                SoapObject({key: value for key, value in dict(obj).items() if key not in ignored}, id=next(ids))
+                for obj in objects
+            ]
             created.setdefault((service, method), []).extend(answered)
             return answered
 
@@ -279,10 +318,23 @@ def stub_gam_client(
     def _update_line_items(objects: list[Any], *_args: Any, **_kwargs: Any) -> list[SoapObject]:
         return _update_held(_held_line_items(), objects, readonly=("status",))
 
+    def _held_orders() -> list[SoapObject]:
+        return [*client.orders, *created.get(("OrderService", "createOrders"), [])]
+
+    def _held_associations() -> list[SoapObject]:
+        return [*client.associations, *created.get((lica, "createLineItemCreativeAssociations"), [])]
+
     def _in_an_unapproved_order(line_item: SoapObject) -> bool:
-        orders = created.get(("OrderService", "createOrders"), [])
-        return "orderId" in line_item and not any(
-            str(order["id"]) == str(line_item["orderId"]) and order.get("status") == "APPROVED" for order in orders
+        return not any(
+            str(order["id"]) == str(line_item.get("orderId")) and order.get("status") == "APPROVED"
+            for order in _held_orders()
+        )
+
+    def _has_an_active_creative(line_item: SoapObject) -> bool:
+        # An association the network has not acted on carries no status, which GAM reads as ACTIVE.
+        return any(
+            str(association["lineItemId"]) == str(line_item["id"]) and association.get("status") != "INACTIVE"
+            for association in _held_associations()
         )
 
     def _line_item_action(action: Mapping[str, Any], statement: Mapping[str, Any], *_a: Any, **_k: Any) -> SoapObject:
@@ -291,18 +343,43 @@ def stub_gam_client(
         named = [item for item in _held_line_items() if str(item["id"]) == line_item_id]
         if any(_in_an_unapproved_order(item) for item in named):
             raise gam_fault("LineItemOperationError.NOT_APPLICABLE")
+        if action["xsi_type"] == "ResumeLineItems" and not all(_has_an_active_creative(item) for item in named):
+            raise gam_fault("LineItemOperationError.HAS_NO_ACTIVE_CREATIVES")
+        if named and client.line_item_action_fault is not None:
+            raise gam_fault(client.line_item_action_fault)
         changed = [item for item in named if item.get("status") != wanted]
         for item in changed:
             item["status"] = wanted
         return SoapObject(numChanges=len(changed))
 
+    _ORDER_ACTION_CHANGE = {
+        "ApproveOrders": ("status", "APPROVED"),
+        "ApproveAndOverbookOrders": ("status", "APPROVED"),
+        "ArchiveOrders": ("isArchived", True),
+    }
+
     def _order_action(action: Mapping[str, Any], statement: Mapping[str, Any], *_a: Any, **_k: Any) -> SoapObject:
-        if action["xsi_type"] in ("ApproveOrders", "ApproveAndOverbookOrders"):
+        change = _ORDER_ACTION_CHANGE.get(action["xsi_type"])
+        if change is not None and change[0] == "status" and client.order_approval_fault is not None:
+            reason, client.order_approval_fault = client.order_approval_fault, None
+            raise gam_fault(reason)
+        if change is not None:
+            field, value = change
             bound = _bound(statement)
-            for order in created.get(("OrderService", "createOrders"), []):
+            for order in _held_orders():
                 if str(order["id"]) == bound.get("orderId"):
-                    order["status"] = "APPROVED"
+                    order[field] = value
         return SoapObject(numChanges=1)
+
+    def _line_items_by_statement(statement: Mapping[str, Any] | None = None, *_args: Any) -> SoapObject:
+        answered = [
+            *(SoapObject(item) for item in client.line_items),
+            *(_read_back(item) for item in created.get(("LineItemService", "createLineItems"), [])),
+        ]
+        line_item_id = _bound(statement or {}).get("lineItemId")
+        if line_item_id is not None:
+            answered = [item for item in answered if str(item["id"]) == line_item_id]
+        return SoapObject(results=answered)
 
     def _read_back(line_item: SoapObject) -> SoapObject:
         """A created line item as GAM answers for it: its placeholders in another order than written.
@@ -318,14 +395,7 @@ def stub_gam_client(
 
     services: dict[str, MagicMock] = {
         "LineItemService": MagicMock(
-            getLineItemsByStatement=MagicMock(
-                side_effect=lambda *_args: SoapObject(
-                    results=[
-                        *(SoapObject(item) for item in client.line_items),
-                        *(_read_back(item) for item in created.get(("LineItemService", "createLineItems"), [])),
-                    ]
-                )
-            ),
+            getLineItemsByStatement=MagicMock(side_effect=_line_items_by_statement),
             updateLineItems=MagicMock(side_effect=_update_line_items),
             performLineItemAction=MagicMock(side_effect=_line_item_action),
         ),
@@ -334,7 +404,8 @@ def stub_gam_client(
             getCurrentNetwork=MagicMock(
                 return_value=SoapObject(timeZone=network_time_zone),
                 side_effect=None if network_fault is None else gam_fault(network_fault),
-            )
+            ),
+            getAllNetworks=MagicMock(return_value=list(all_networks)),
         ),
         "UserService": MagicMock(
             getCurrentUser=MagicMock(
@@ -369,7 +440,6 @@ def stub_gam_client(
         )
 
     services["CreativeService"].updateCreatives = MagicMock(side_effect=_update_creatives)
-    lica = "LineItemCreativeAssociationService"
     _associate = _creates(lica, "createLineItemCreativeAssociations")
 
     def _associate_unless_refused(objects: list[Any], *args: Any, **kwargs: Any) -> list[SoapObject]:
@@ -385,20 +455,14 @@ def stub_gam_client(
 
     def _association_action(action: Mapping[str, Any], statement: Mapping[str, Any], *_a: Any, **_k: Any) -> SoapObject:
         creative_id = _bound(statement)["creativeId"]
-        held = [
-            a
-            for a in created.get((lica, "createLineItemCreativeAssociations"), [])
-            if str(a["creativeId"]) == creative_id
-        ]
+        held = [a for a in _held_associations() if str(a["creativeId"]) == creative_id]
         for association in held:
             association["status"] = _serving[action["xsi_type"]]
         return SoapObject(numChanges=len(held))
 
     services[lica].performLineItemCreativeAssociationAction = MagicMock(side_effect=_association_action)
     services[lica].getLineItemCreativeAssociationsByStatement = MagicMock(
-        side_effect=lambda *_args: SoapObject(
-            results=list(created.get((lica, "createLineItemCreativeAssociations"), []))
-        )
+        side_effect=lambda *_args: SoapObject(results=_held_associations())
     )
 
     client.GetService.side_effect = lambda name, *_args, **_kwargs: services.setdefault(name, MagicMock())

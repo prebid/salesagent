@@ -73,6 +73,7 @@ pytest_plugins = [
     "tests.bdd.steps.generic.then_error",
     "tests.bdd.steps.generic.then_payload",
     "tests.bdd.steps.generic.then_schema",
+    "tests.bdd.steps.generic.then_media_buy_readback",
     "tests.bdd.steps.domain.uc004_delivery",
     "tests.bdd.steps.domain.uc002_create_media_buy",
     "tests.bdd.steps.domain.uc002_nfr",
@@ -108,6 +109,7 @@ pytest_plugins = [
     "tests.bdd.steps.domain.admin_tenant_scoping",
     "tests.bdd.steps.domain.admin_workflow_step_review",
     "tests.bdd.steps.domain.admin_inventory_profiles",
+    "tests.bdd.steps.domain.admin_media_buy_page",
     "tests.bdd.steps.domain.admin_signing_keys",
     "tests.bdd.steps.domain.uc_get_products_inventory",
     "tests.bdd.steps.domain.uc_get_products_pricing",
@@ -121,6 +123,7 @@ pytest_plugins = [
     "tests.bdd.steps.domain.local_constraint_relaxations",
     "tests.bdd.steps.domain.local_context_echo",
     "tests.bdd.steps.domain.tenant_identification",
+    "tests.bdd.steps.domain.first_run",
     "tests.bdd.steps.domain.agent_card_discovery",
     "tests.bdd.steps.domain.mcp_tool_discovery",
     "tests.bdd.steps.domain.mcp_endpoint_paths",
@@ -4730,8 +4733,10 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             # hardcoded False into package_config and read the pause state back off it,
             # so a package asked for paused delivered AND reported paused=false. The ask
             # now rides MediaPackage to the ad server, which is where the response's
-            # value comes from (``Package.SELLER_DECIDED`` names paused), and GAM/Kevel/
-            # Triton create the line item held. The scenario's Then was strengthened with
+            # value comes from (``Package.SELLER_DECIDED`` names paused). Kevel and Triton
+            # create the line item held. GAM ignores ``status`` on createLineItems, so the
+            # seller pauses the line item with PauseLineItems once the order is approved
+            # (observed 2026-12-03). The scenario's Then was strengthened with
             # the graduation to read the persisted package_config as well as the response
             # -- the record get_media_buys serves the field from -- so an echo cannot
             # satisfy it. Fire-probed: restoring the hardcoded literal turns it red.
@@ -5055,8 +5060,8 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             # updated (salesagent-mx7a8). catalogs is now applied: 3.2
             # media-buy/package-update.json defines it as "Replace the catalogs this
             # package promotes. Uses replacement semantics — the provided array replaces
-            # the current list", and update_media_buy writes that whole document through
-            # MediaBuyRepository.update_package_config, which the one affected_packages
+            # the current list", and update_media_buy writes that key through
+            # MediaBuyRepository.set_package_config_keys, which the one affected_packages
             # snapshot then reads back. Measured in one serial run over this module's
             # 63 immutable/replacement rows: 29 passed / 8 failed / 22 xfailed / 4 xpassed
             # -> 37 passed / 0 failed / 18 xfailed / 8 xpassed, the four new xpasses being
@@ -6552,7 +6557,20 @@ _UC003_INLINE_CREATIVES_READBACK_TAGS = frozenset(
         "T-UC-003-alt-creatives-inline",
         "T-UC-003-storyboard-creative-fate-after-cancellation",
         "T-UC-003-media-buy-name",
+        # #2647: they read the stored budgets, pause and revision back with get_media_buys.
+        "T-UC-003-local-atomic-two-package-budgets",
+        "T-UC-003-local-atomic-budget-and-campaign-pause",
+        "T-UC-003-local-atomic-refused-midway",
+        "T-UC-003-local-atomic-assignments-and-inline-creatives",
+        # It reads the paused package back with get_media_buys after GAM paused its line item.
+        "T-UC-003-local-gam-pause-resume-package",
         "T-UC-003-media-buy-name-absent",
+        # #2808: an update of a buy paused at buy level; one reads its valid_actions back
+        # with get_media_buys first, and the four share the seed.
+        "T-UC-003-local-paused-buy-resume",
+        "T-UC-003-local-paused-buy-package-update",
+        "T-UC-003-local-paused-buy-second-pause",
+        "T-UC-003-local-paused-buy-advertised-actions",
     }
 )
 
@@ -6765,6 +6783,11 @@ _UC006_WIRED_SCENARIOS = frozenset(
 )
 
 ENV_ROUTES: list[EnvRoute] = [
+    EnvRoute(
+        tag="first-run-setup",
+        when=lambda m: "first_run_setup" in m,
+        env_builder=_env("tests.harness.first_run.FirstRunEnv"),
+    ),
     # ── ADMIN (hand-authored admin UI features) ─────────────────────────────
     # T-ADMIN-* detects as the ADMIN bucket (storyboard_spec.detect_uc); the
     # bucket row serves BR-ADMIN-ACCOUNTS. BR-ADMIN-TENANT-SCOPING carries the
@@ -6825,12 +6848,18 @@ ENV_ROUTES: list[EnvRoute] = [
     ),
     # A real create through the scenario's transport, then a read of that buy on the same
     # env and identity: the initial status (get_media_buys) and a GAM buy's packages
-    # (get_media_buy_delivery). A factory-seeded buy cannot stand in, because it carries its
+    # (get_media_buy_delivery), and a GAM buy whose package was created paused
+    # (get_media_buys). A factory-seeded buy cannot stand in, because it carries its
     # package ids in raw_request and so cannot show what create persisted. Unscoped and
     # ahead of the UC rows, so neither uc002-not-wired nor uc004-poll claims these tags.
     EnvRoute(
         tag="local-buy-readback",
-        when=lambda m: any(t.startswith(("T-UC-002-local-initial-status-", "T-UC-004-local-gam-readback-")) for t in m),
+        when=lambda m: any(
+            t.startswith(
+                ("T-UC-002-local-initial-status-", "T-UC-004-local-gam-readback-", "T-UC-002-local-gam-created-paused")
+            )
+            for t in m
+        ),
         env_builder=_build_media_buy_create_list_env,
         seed=_seed_buy_readback,
     ),

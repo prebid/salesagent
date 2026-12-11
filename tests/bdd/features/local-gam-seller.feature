@@ -118,3 +118,24 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
       | status                       | associated         |
       | approved                     | creative "7000001" |
       | awaiting the seller's review | no creative        |
+
+  # GAM answers each package's line item in its own createLineItems call, and the seller pairs
+  # the answer with the package. A package GAM answers with no line item stops the create: no
+  # line item of a later package is sent, so no package is paired with another's line item.
+  # Never observed on a real network; the stand-in states the empty answer.
+  @T-UC-002-local-gam-line-item-unanswered @extension
+  Scenario: A package GAM answers with no line item fails the create, and no later package's line item is sent
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller's guaranteed products have pricing options:
+      | product_id | pricing_option_id | pricing_model | fixed_price | floor_price |
+      | prod_a     | cpm_usd_standard  | cpm           | 12.00       |             |
+      | prod_b     | cpm_usd_standard  | cpm           | 20.00       |             |
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", on a network that answers a line item creation with no line item
+    And the buyer's packages, over a 14-day flight, are:
+      | product_id | pricing_option_id | budget | bid_price |
+      | prod_a     | cpm_usd_standard  | 600    |           |
+      | prod_b     | cpm_usd_standard  | 420    |           |
+    When the Buyer Agent sends the create_media_buy request
+    Then the error code should be "AD_SERVER_CREATE_FAILED"
+    And Google Ad Manager was sent one line item

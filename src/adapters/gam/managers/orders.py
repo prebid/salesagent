@@ -7,7 +7,7 @@ for Google Ad Manager orders.
 
 import logging
 import math
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -16,14 +16,17 @@ from googleads import ad_manager
 
 from src.adapters.gam.creative_plan import placed_sizes, placeholder_sizes
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
-from src.adapters.gam.utils.error_handler import map_gam_exception
+from src.adapters.gam.utils.constants import LineItemAction
+from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_exception, with_retry
 from src.adapters.gam.utils.formatters import format_datetime_for_gam
 from src.adapters.gam.utils.timeout_handler import timeout
-from src.core.errors.details import CapabilityRefusalDetails
+from src.core.errors.details import CapabilityRefusalDetails, InvalidStateDetails
 from src.core.exceptions import (
     AdCPAdapterError,
+    AdCPAdapterResourceNotFoundError,
     AdCPCapabilityNotSupportedError,
     AdCPConfigurationError,
+    AdCPGoneError,
     AdCPLineItemError,
     AdCPNotFoundError,
     AdCPSalesAgentError,
@@ -34,15 +37,6 @@ from src.core.traffic_carrier import CreativesByPackage, CreativeToTraffic
 from src.core.utils.frequency_cap import suppress_cooldown_minutes
 
 logger = logging.getLogger(__name__)
-
-# The two GAM line item statuses that mean "paused". The second is a paused line item whose
-# reserved inventory GAM has released.
-_PAUSED_STATUSES = frozenset({"PAUSED", "PAUSED_INVENTORY_RELEASED"})
-
-# The GAM line item statuses of a line item that serves or will serve when its flight starts.
-# A line item that is not paused is not always one of these: INACTIVE, DRAFT,
-# PENDING_APPROVAL, COMPLETED and ARCHIVED are not paused and do not serve.
-_RUNNING_STATUSES = frozenset({"READY", "DELIVERING", "DELIVERY_EXTENDED"})
 
 # Line item type constants for GAM automation
 GUARANTEED_LINE_ITEM_TYPES = {"STANDARD", "SPONSORSHIP"}
@@ -524,7 +518,28 @@ class GAMOrdersManager:
             return False
 
     @timeout(seconds=620)  # 10+ minutes timeout for approving order (with retries)
-    def approve_order(self, order_id: str, max_retries: int = 40, poll_interval: int = 15) -> bool:
+    def approve_order(
+        self, order_id: str, *, hold_line_item_ids: Sequence[str], max_retries: int = 40, poll_interval: int = 15
+    ) -> bool:
+        """Approve a GAM order, then pause the line items of the packages created paused.
+
+        The one operation that owns GAM's sequence "approve, then pause". Every path that
+        approves an order names its holds; a path that has none passes ``()``.
+
+        Returns:
+            True when GAM approved the order and every hold is applied. False when GAM did
+            not approve the order (its forecast is not ready, or another fault).
+
+        Raises:
+            AdCPSalesAgentError: GAM approved the order and did not pause one of
+                *hold_line_item_ids*. The order is archived first.
+        """
+        approved = self._approve_order(order_id, max_retries=max_retries, poll_interval=poll_interval)
+        if approved:
+            self._hold_or_archive(order_id, hold_line_item_ids)
+        return approved
+
+    def _approve_order(self, order_id: str, *, max_retries: int, poll_interval: int) -> bool:
         """Approve a GAM order after line items have been created.
 
         GAM requires time to run inventory forecasting on line items before an order
@@ -756,7 +771,7 @@ class GAMOrdersManager:
         package_targeting: dict[str, dict] | None = None,
         line_item_name_template: str | None = None,
         creatives_by_package: CreativesByPackage | None = None,
-    ) -> list[str]:
+    ) -> dict[str, str]:
         """Create line items for an order.
 
         Args:
@@ -779,7 +794,7 @@ class GAMOrdersManager:
                 placeholders exactly as they did there (``line_item_placeholders``).
 
         Returns:
-            List of created line item IDs
+            The line item id GAM created for each package, by package id
 
         Raises:
             ValueError: If required configuration missing
@@ -798,7 +813,8 @@ class GAMOrdersManager:
         if not line_item_name_template:
             line_item_name_template = "{product_name}"
 
-        created_line_item_ids: list[str] = []
+        # package_id -> line item id, built where GAM's answer is paired with the package.
+        created_line_item_ids: dict[str, str] = {}
         # The line item serves from this instant, so its per-day figures are sized from it too. Part
         # of a day counts as a day: rounding down would spread more than was sold over the days served.
         serving_start = max(start_time, datetime.now(UTC))
@@ -947,7 +963,7 @@ class GAMOrdersManager:
                 "deliveryRateType": impl_config.get("delivery_rate_type", "EVENLY"),
                 **_line_item_flight(serving_start, end_time, network_time_zone),
                 # No ``status``: it is read-only in GAM and ignored here. A package created
-                # paused is paused by ``pause_line_items_created_paused`` once the order is
+                # paused is paused by ``approve_order`` once the order is
                 # approved, because GAM refuses the action on a line item of a draft order.
             }
 
@@ -1068,11 +1084,11 @@ class GAMOrdersManager:
                 line_item_service = self.client_manager.get_service("LineItemService")
                 created_line_items = line_item_service.createLineItems([line_item])
                 if not created_line_items:
-                    # Stop at the first package GAM answers with no line item: the caller
-                    # pairs packages with line item ids by position.
+                    # Stop at the first package GAM answers with no line item: every package
+                    # of the buy needs its line item.
                     raise AdCPLineItemError()
                 line_item_id = str(created_line_items[0]["id"])
-                created_line_item_ids.append(line_item_id)
+                created_line_item_ids[package.package_id] = line_item_id
                 log(f"✓ Created LineItem ID: {line_item_id} for {package.name}")
             except Exception as e:
                 error_msg = f"Failed to create LineItem for {package.name}: {str(e)}"
@@ -1210,109 +1226,70 @@ class GAMOrdersManager:
         logger.error(f"Failed to update line item {line_item_id} budget after {max_retries} attempts")
         return False
 
-    def pause_line_item(self, line_item_id: str) -> bool:
-        """Pause a line item in GAM with the ``PauseLineItems`` action.
+    @with_retry(operation_name="perform_line_item_action")
+    def perform_line_item_action(self, action: LineItemAction, line_item_id: str) -> None:
+        """Perform *action* on one GAM line item. Returns when the line item holds the wanted status.
 
-        Returns:
-            True if the line item is paused afterwards, False otherwise
+        The one way this adapter changes a line item's status. ``numChanges: 0`` does not say
+        whether the action took effect: a line item that already held the wanted status
+        changes nothing either. So the line item is read back, and the action counts as
+        applied only when its status is one of ``action.applied_statuses``.
+
+        Raises:
+            AdCPSalesAgentError: GAM's fault as ``map_gam_exception`` classifies it. A refusal
+                for the state of the line item (``NOT_APPLICABLE``, ``HAS_NO_ACTIVE_CREATIVES``)
+                is INVALID_STATE. A transient fault is retried with backoff first.
+            AdCPAdapterResourceNotFoundError: GAM holds no such line item.
+            AdCPGoneError: the action changed nothing and the line item holds another status.
         """
-        return self._perform_line_item_action(
-            line_item_id, "PauseLineItems", applied_when=lambda status: status in _PAUSED_STATUSES
-        )
+        statement_builder = ad_manager.StatementBuilder()
+        statement_builder.Where("id = :lineItemId")
+        statement_builder.WithBindVariable("lineItemId", int(line_item_id))
+        statement = statement_builder.ToStatement()
 
-    def pause_line_items_created_paused(self, line_item_ids: Iterable[str]) -> list[str]:
-        """Pause the line items of packages the buyer created paused; return the ids GAM did not pause.
-
-        Call it after the order is approved. On a line item of a draft order GAM refuses
-        ``PauseLineItems`` with ``LineItemOperationError.NOT_APPLICABLE`` (observed
-        2026-12-03), and a ``status`` sent with ``createLineItems`` is ignored, so approval
-        is the first moment a pause can be applied. Safe to repeat: a line item that is
-        already paused counts as paused.
-        """
-        return [line_item_id for line_item_id in line_item_ids if not self.pause_line_item(line_item_id)]
-
-    def pause_created_paused_or_archive(self, order_id: str, line_item_ids: Iterable[str]) -> str | None:
-        """Pause the line items of packages created paused in an approved order; return why it failed, or None.
-
-        media-buy/package-request.json: "Paused packages do not deliver impressions". Every
-        path that approves an order calls this right after its approval, because GAM takes
-        the pause only then.
-
-        A line item GAM did not pause is tried a second time: one path may run next to
-        another that approves the same order, and one transient GAM error must not undo a
-        buy the other has completed. When a line item is still not paused, the order is
-        archived, because the caller is about to report a failure and nothing may stay live
-        in GAM behind it. The returned text names the line items and says whether the
-        archive worked.
-        """
-        not_paused = self.pause_line_items_created_paused(line_item_ids)
-        if not_paused:
-            not_paused = self.pause_line_items_created_paused(not_paused)
-        if not not_paused:
-            return None
-        try:
-            archived = self.archive_order(order_id)
-        except Exception as exception:
-            logger.error(f"Archiving order {order_id} after a failed pause raised: {exception}")
-            archived = False
-        return (
-            f"Order {order_id} was approved, but GAM did not pause line items {not_paused}; order archived: {archived}"
-        )
-
-    def resume_line_item(self, line_item_id: str) -> bool:
-        """Resume a line item in GAM with the ``ResumeLineItems`` action.
-
-        Returns:
-            True if the line item runs afterwards (``_RUNNING_STATUSES``), False otherwise
-        """
-        return self._perform_line_item_action(
-            line_item_id, "ResumeLineItems", applied_when=lambda status: status in _RUNNING_STATUSES
-        )
-
-    def _perform_line_item_action(self, line_item_id: str, action: str, *, applied_when: Callable[[str], bool]) -> bool:
-        """Perform one GAM line item action and say whether the line item ended in the wanted state.
-
-        ``LineItem.status`` is read-only in GAM ("This attribute is readonly"), so a pause or a
-        resume is an action on ``performLineItemAction`` and never a write through
-        ``updateLineItems``: GAM accepts such a write and leaves the status as it was.
-
-        ``numChanges: 0`` does not say whether the line item is in the wanted state: a line
-        item that was already there changes nothing either. ``applied_when`` reads the status
-        GAM holds afterwards, so an action that changed nothing is a success only when the
-        line item is already in the wanted state. An action GAM refuses raises instead
-        (observed: ``ResumeLineItems`` on a line item with no active creative raises
-        ``HAS_NO_ACTIVE_CREATIVES``), and that is reported as a failure too.
-        """
         try:
             line_item_service = self.client_manager.get_service("LineItemService")
-
-            statement_builder = ad_manager.StatementBuilder()
-            statement_builder.Where("id = :lineItemId")
-            statement_builder.WithBindVariable("lineItemId", int(line_item_id))
-            statement = statement_builder.ToStatement()
-
-            result = line_item_service.performLineItemAction({"xsi_type": action}, statement)
-            num_changes = result["numChanges"] if result and "numChanges" in result else 0
-            if num_changes > 0:
-                logger.info(f"✓ {action} applied to line item {line_item_id}")
-                return True
-
+            result = line_item_service.performLineItemAction({"xsi_type": action.value}, statement)
+            if result and "numChanges" in result and result["numChanges"] > 0:
+                logger.info("%s applied to line item %s", action.value, line_item_id)
+                return
             current = line_item_service.getLineItemsByStatement(statement)
-            line_items = current["results"] if current and "results" in current else []
-            if not line_items:
-                logger.error(f"Line item {line_item_id} not found in GAM")
-                return False
+        except GAM_CALL_ERRORS as fault:
+            raise map_gam_exception(fault) from fault
 
-            status = line_items[0]["status"]
-            if applied_when(status):
-                logger.info(f"{action} changed nothing: line item {line_item_id} is already {status}")
-                return True
-            logger.error(f"{action} was not applied: line item {line_item_id} is {status}")
-            return False
+        line_items = current["results"] if current and "results" in current else []
+        if not line_items:
+            logger.error("%s changed nothing: line item %s is not in GAM", action.value, line_item_id)
+            raise AdCPAdapterResourceNotFoundError()
+        status = line_items[0]["status"]
+        if status not in action.applied_statuses:
+            logger.error("%s was not applied: line item %s is %s", action.value, line_item_id, status)
+            raise AdCPGoneError(details=InvalidStateDetails(current_status=status))
+        logger.info("%s changed nothing: line item %s is already %s", action.value, line_item_id, status)
 
-        except Exception as e:
-            logger.error(f"{action} failed for line item {line_item_id}: {e}")
-            return False
+    def _hold_or_archive(self, order_id: str, hold_line_item_ids: Sequence[str]) -> None:
+        """Pause the line items of packages the buyer created paused, in an order GAM has approved.
+
+        media-buy/package-request.json @ v3.2.7, ``/properties/paused``: "Paused packages do
+        not deliver impressions". GAM ignores a ``status`` sent with ``createLineItems`` and
+        refuses ``PauseLineItems`` on a line item of an order that is not approved
+        (``LineItemOperationError.NOT_APPLICABLE``, observed 2026-12-03), so the approval is
+        the first moment a pause can be applied. A line item that is paused already counts.
+
+        When GAM does not pause one, the order is archived and the typed error is raised
+        again: the caller reports a failure, and nothing may stay live in GAM behind it.
+        """
+        try:
+            for line_item_id in hold_line_item_ids:
+                self.perform_line_item_action(LineItemAction.PAUSE, line_item_id)
+        except AdCPSalesAgentError:
+            try:
+                archived = self.archive_order(order_id)
+            except Exception:
+                logger.error("Archiving order %s after a failed hold raised", order_id, exc_info=True)
+            else:
+                logger.error("Order %s archived after a failed hold: %s", order_id, archived)
+            raise
 
     def get_advertisers(
         self, search_query: str | None = None, limit: int = 500, fetch_all: bool = False

@@ -70,7 +70,8 @@ from tests.helpers.gam_client import gam_delivery_row
         r'(?:, on a network (?:in time zone "(?P<network_time_zone>[^"]+)"'
         r'|that refuses to name its time zone with "(?P<network_fault>[^"]+)"'
         r'|where it signs in as GAM user "(?P<current_user_id>[^"]+)"'
-        r'|that refuses to name the user it signs in as with "(?P<current_user_fault>[^"]+)"))?'
+        r'|that refuses to name the user it signs in as with "(?P<current_user_fault>[^"]+)"'
+        r"|(?P<unanswered>that answers a line item creation with no line item)))?"
         r"(?:, with product formats '(?P<product_formats>[^']*)')?"
         r"(?:, with product settings '(?P<product_settings>[^']*)')?"
     )
@@ -84,6 +85,7 @@ def given_seller_sells_through_gam(
     network_fault: str | None,
     current_user_id: str | None,
     current_user_fault: str | None,
+    unanswered: str | None,
     product_formats: str | None,
     product_settings: str | None,
 ) -> None:
@@ -98,7 +100,8 @@ def given_seller_sells_through_gam(
 
     The optional network clause states the GAM network's own time zone, or the ``ApiError``
     reason with which the network refuses to name it; or the GAM user the seller signs in
-    as, or the reason with which the network refuses to name that user. Without it the
+    as, or the reason with which the network refuses to name that user; or a network that
+    answers a line item creation with no line item (a stand-in input). Without it the
     stand-in network keeps its default zone and user. The optional product-formats clause
     is a JSON object of the format arms each product sells (``format_ids``,
     ``format_options``; an arm it omits is none), from which the GAM configuration is
@@ -122,6 +125,7 @@ def given_seller_sells_through_gam(
         network_fault=network_fault,
         current_user_id=current_user_id,
         current_user_fault=current_user_fault,
+        answers_line_item_creation=unanswered is None,
         implementation_config=json.loads(product_settings) if product_settings is not None else None,
         product_formats=json.loads(product_formats) if product_formats is not None else None,
     )
@@ -554,21 +558,25 @@ def when_seller_approves_media_buy(ctx: dict) -> None:
 
 @when(
     parsers.re(
-        r"the Buyer Agent sends the create_media_buy request, which the seller books (?P<booked>at once|on approving it)$"
+        r"the Buyer Agent sends the create_media_buy request, which the seller books "
+        r"(?P<booked>at once|on approving it|in its background job)$"
     )
 )
 def when_create_booked(ctx: dict, booked: str) -> None:
-    """The buyer's create, then the seller's approval of the buy when the seller books it on approving it.
+    """The buyer's create, then the seller's approval of the buy, or the end of its background approval job.
 
     The create every scenario sends and the approval "the seller approves the media buy" runs,
-    so one outline grades a GAM invariant on both paths that push creatives at booking: the
-    auto-approved create and the seller's approval. Which path books the buy is the row's.
+    so one outline grades a GAM invariant on the paths that book a buy: the auto-approved
+    create, the seller's approval, and the background approval job, which approves the
+    order when GAM refused the create's own approval. Which path books the buy is the row's.
     """
     from tests.bdd.steps.domain.uc002_create_media_buy import when_send_create_media_buy
 
     when_send_create_media_buy(ctx)
     if booked == "on approving it":
         when_seller_approves_media_buy(ctx)
+    elif booked == "in its background job":
+        ctx["env"].finish_order_approval_jobs()
 
 
 def _orders_created(ctx: dict) -> list[Any]:
@@ -671,13 +679,23 @@ _BOOKED_PACKAGE = r'package "([^"]+)" is line item "(\d+)" accepting (\d+)x(\d+)
         r"(?P<owner>the buyer|another buyer of the seller) holds a buy booked in Google Ad Manager as "
         r'order "(?P<order_id>\d+)"'
         rf'(?: in status "(?P<status>[^"]+)")? whose (?P<packages>{_BOOKED_PACKAGE}(?: and {_BOOKED_PACKAGE})*)'
-        r"(?:, on a product selling '(?P<product_formats>[^']*)')?$"
+        r"(?:, on a product selling '(?P<product_formats>[^']*)')?"
+        r"(?P<no_creative>, with no creative on its line item)?$"
     )
 )
 def given_buyer_holds_booked_buy(
-    ctx: dict, owner: str, order_id: str, status: str | None, packages: str, product_formats: str | None
+    ctx: dict,
+    owner: str,
+    order_id: str,
+    status: str | None,
+    packages: str,
+    product_formats: str | None,
+    no_creative: str | None,
 ) -> None:
     """A buy booked in GAM, the buyer's or a second GAM advertiser's: each package is its stated line item of the order.
+
+    GAM holds the order approved and each line item serving one creative, unless the
+    no-creative clause says the line item serves none.
 
     The buy is on the scenario's default product. The optional product clause books it on a
     product of its own instead, which the seller sells through GAM with *product_formats*
@@ -707,10 +725,13 @@ def given_buyer_holds_booked_buy(
         order_id=order_id,
         product=product,
         status=status or "pending_creatives",
+        with_creative=no_creative is None,
     )
     if principal is None:
         # The buyer's own booked buy: the one the seller's approval of a creative pushes to.
         ctx["live_media_buy"] = media_buy
+    else:
+        ctx["other_buyers_media_buy"] = media_buy
 
 
 @given(parsers.re(r'the buyer has (?P<state>paused|left) package "(?P<package>[^"]+)" of the buy$'))
@@ -749,12 +770,12 @@ def _image_creative(creative_id: str, url: str) -> dict[str, Any]:
 @given(
     parsers.re(
         r'the buyer (?P<tense>syncs|synced) a 300x250 image creative "(?P<creative_id>[^"]+)" showing '
-        r'"(?P<url>[^"]+)" assigned to packages? "(?P<packages>[^"]+)"'
+        r'"(?P<url>[^"]+)"(?: assigned to packages? "(?P<packages>[^"]+)")?'
         r"(?: with weight (?P<weight>\d+))?(?P<dry_run> as a dry run)?$"
     )
 )
 def given_buyer_syncs_image_creative(
-    ctx: dict, tense: str, creative_id: str, url: str, packages: str, weight: str | None, dry_run: str | None
+    ctx: dict, tense: str, creative_id: str, url: str, packages: str | None, weight: str | None, dry_run: str | None
 ) -> None:
     """The buyer's sync of one image creative assigned to the stated packages: sent now ("synced"), or by the When.
 
@@ -762,7 +783,8 @@ def given_buyer_syncs_image_creative(
     succeeded, so a later step grades what the seller did with it rather than a refusal.
     """
     ctx["creatives"] = [_image_creative(creative_id, url)]
-    ctx["assignments"] = {creative_id: comma_list(packages)}
+    if packages is not None:
+        ctx["assignments"] = {creative_id: comma_list(packages)}
     if weight is not None:
         for package in ctx["assignments"][creative_id]:
             _ask_assignment_terms(ctx, creative_id, package, weight=int(weight))
@@ -775,6 +797,34 @@ def given_buyer_syncs_image_creative(
         ctx.pop("assignments", None)
         ctx.pop("assignment_terms", None)
         ctx.pop("dry_run", None)
+
+
+@given(
+    parsers.re(
+        r'the buyer synced a 300x250 image creative "(?P<creative_id>[^"]+)" showing "(?P<url>[^"]+)", which a sync '
+        r"from before #2417 assigned to the other buyer's package \"(?P<package>[^\"]+)\"$"
+    )
+)
+def given_pre_2417_assignment_to_other_buyers_package(ctx: dict, creative_id: str, url: str, package: str) -> None:
+    """The buyer's synced creative, and the assignment row the unscoped package lookup wrote before #2417.
+
+    sync_creatives now refuses that assignment (PACKAGE_NOT_FOUND), so the sync sends the
+    creative alone and the row is stored directly: a database written before the fix still
+    holds such rows.
+    """
+    from tests.factories import CreativeAssignmentFactory
+
+    ctx["creatives"] = [_image_creative(creative_id, url)]
+    when_sync_creative_with_assignments(ctx)
+    assert ctx.get("error") is None, f"the buyer's earlier sync of {creative_id!r} failed: {ctx.get('error')!r}"
+    ctx.pop("creatives", None)
+    CreativeAssignmentFactory(
+        tenant_id=ctx["tenant"].tenant_id,
+        creative_id=creative_id,
+        principal_id=ctx["principal"].principal_id,
+        media_buy_id=ctx["other_buyers_media_buy"].media_buy_id,
+        package_id=package,
+    )
 
 
 _REFERENCES_LIBRARY_CREATIVE = (
@@ -828,6 +878,27 @@ def when_gam_takes_creative_updates(ctx: dict) -> None:
 def given_gam_refuses_line_item_read(ctx: dict, reason: str) -> None:
     """GAM refuses the read every push starts with, with a SOAP fault."""
     ctx["env"].refuse_gam_line_item_read(reason)
+
+
+@given(
+    parsers.re(r'Google Ad Manager answers the order\'s first approval (?:by approving it|with "(?P<reason>[^"]+)")$')
+)
+def given_gam_answers_first_approval(ctx: dict, reason: str | None) -> None:
+    """GAM approves the order when first asked (the stand-in's default), or refuses that one approval with a SOAP fault."""
+    if reason is not None:
+        ctx["env"].refuse_gam_order_approval_once(reason)
+
+
+@given(
+    parsers.re(
+        r"Google Ad Manager answers an action on a line item of an approved order "
+        r'(?:by taking it|with "(?P<reason>[^"]+)")$'
+    )
+)
+def given_gam_answers_line_item_actions(ctx: dict, reason: str | None) -> None:
+    """GAM takes an action on a line item of an approved order (the stand-in's default), or refuses each with a SOAP fault."""
+    if reason is not None:
+        ctx["env"].refuse_gam_line_item_actions(reason)
 
 
 @when(parsers.parse('the seller approves creative "{creative_id}"'))
@@ -1210,36 +1281,113 @@ def then_gam_line_item_status(ctx: dict, line_item: str, status: str) -> None:
     assert held == status, f"expected GAM to hold line item {line_item} as {status}; it holds it as {held}"
 
 
-@then(parsers.parse('Google Ad Manager was asked to pause line item "{line_item}", then to resume it'))
-def then_gam_pause_then_resume(ctx: dict, line_item: str) -> None:
-    """GAM received exactly a pause action and then a resume action, each on that one line item."""
-    sent = [
-        (action["xsi_type"], [v["value"]["value"] for v in statement["values"] if v["key"] == "lineItemId"])
-        for action, statement in ctx["env"].gam_actions_performed("LineItemService", "performLineItemAction")
-    ]
-    expected = [("PauseLineItems", [int(line_item)]), ("ResumeLineItems", [int(line_item)])]
-    assert sent == expected, f"expected GAM to receive {expected}; it received {sent}"
+#: ``LineItem.status`` values in which a line item is paused (Ad Manager API v202602
+#: ``ComputedStatus``). The scenarios' own list, never production's.
+_PAUSED_LINE_ITEM_STATUSES = frozenset({"PAUSED", "PAUSED_INVENTORY_RELEASED"})
 
 
-@then("Google Ad Manager holds the first line item paused and the second not paused")
-def then_gam_holds_first_line_item_paused(ctx: dict) -> None:
-    """The status GAM holds per created line item; one no action touched carries none."""
-    held = [line_item.get("status") for line_item in _line_items_created(ctx)]
-    assert held == ["PAUSED", None], f"expected the first line item PAUSED and the second untouched; GAM holds {held}"
+def _assert_line_item_paused(line_item: Mapping[str, Any], paused: bool, what: str) -> None:
+    """GAM holds *line_item* in a paused status, or in any other status when *paused* is false."""
+    status = line_item.get("status")
+    assert (status in _PAUSED_LINE_ITEM_STATUSES) is paused, (
+        f"expected GAM to hold {what} {'paused' if paused else 'not paused'}; it holds it as {status}"
+    )
 
 
-@then("Google Ad Manager was sent no status with a new line item")
-def then_gam_was_sent_no_line_item_status(ctx: dict) -> None:
-    """``LineItem.status`` is read-only in GAM: a status sent with a create is ignored, so none is sent."""
+@then(
+    parsers.re(
+        r'Google Ad Manager holds the "(?P<first>[^"]+)" package\'s line item (?P<state>paused|not paused), '
+        r'and the "(?P<second>[^"]+)" package\'s line item not paused$'
+    )
+)
+def then_gam_holds_package_line_items(ctx: dict, first: str, state: str, second: str) -> None:
+    """The status GAM holds for each package's line item, the line item matched by its price (``_line_item_for``)."""
+    _assert_line_item_paused(_line_item_for(ctx, first), state == "paused", f"the {first!r} package's line item")
+    _assert_line_item_paused(_line_item_for(ctx, second), False, f"the {second!r} package's line item")
+
+
+@then("Google Ad Manager holds the order it created as archived")
+def then_gam_holds_created_order_archived(ctx: dict) -> None:
+    """GAM created exactly one order, and holds it archived (``Order.isArchived``), as a failed hold leaves it."""
+    archived = [order.get("isArchived") for order in _orders_created(ctx)]
+    assert archived == [True], f"expected GAM to hold one archived order; its orders' isArchived are {archived}"
+
+
+@then(
+    parsers.re(
+        r'the create answers "(?P<status>[^"]+)", reporting the "(?P<paused>[^"]+)" package paused '
+        r'and the "(?P<running>[^"]+)" package not$'
+    )
+)
+def then_create_reports_paused_package(ctx: dict, status: str, paused: str, running: str) -> None:
+    """The create's wire status, and each package's ``paused`` on the wire, by the product it buys."""
+    from tests.bdd.steps.generic.then_success import then_response_status
+
+    then_response_status(ctx, status)
+    reported = {package["product_id"]: package.get("paused") for package in wire_field(ctx, "packages")}
+    assert reported == {paused: True, running: False}, f"the create reports packages paused as {reported}"
+
+
+@then("no media buy awaits the seller's approval")
+def then_no_media_buy_awaits_approval(ctx: dict) -> None:
+    """No buy of the tenant is ``pending_approval``: the seller had nothing to approve."""
+    pending = ctx["env"].media_buys_awaiting_approval()
+    assert pending == [], f"expected no media buy to await the seller's approval; {len(pending)} do"
+
+
+@when("the Buyer Agent lists its media buys of every status with get_media_buys")
+def when_list_buys_of_every_status(ctx: dict) -> None:
+    """get_media_buys with every status of the pinned ``MediaBuyStatus`` enum in ``status_filter``.
+
+    No id is named, so the buyer reads what the seller kept whether or not a create answered
+    one: a submitted create answers no id, and a refused one keeps nothing.
+    """
+    from adcp.types import MediaBuyStatus
+
+    from src.core.schemas._base import GetMediaBuysRequest
+
+    dispatch_request(ctx, req=GetMediaBuysRequest(status_filter=[status.value for status in MediaBuyStatus]))
+
+
+@when("the Buyer Agent reads the booked buy back with get_media_buys")
+def when_read_back_booked_buy(ctx: dict) -> None:
+    """get_media_buys for the buy the Given booked in GAM, by its id."""
+    from src.core.schemas._base import GetMediaBuysRequest
+
+    dispatch_request(ctx, req=GetMediaBuysRequest(media_buy_ids=[ctx["live_media_buy"].media_buy_id]))
+
+
+def _reported_paused_by_product(buy: Mapping[str, Any]) -> dict[str, Any]:
+    return {package["product_id"]: package.get("paused") for package in buy.get("packages", [])}
+
+
+@then(
+    parsers.re(
+        r'get_media_buys reports one buy(?:, "(?P<status>[^"]+)",)? whose "(?P<paused>[^"]+)" package is paused '
+        r'and whose "(?P<running>[^"]+)" package is not$'
+    )
+)
+def then_get_media_buys_reports_buy(ctx: dict, status: str | None, paused: str, running: str) -> None:
+    """The one buy on the get_media_buys wire, its status when stated, and each package's ``paused`` by its product."""
+    (buy,) = wire_field(ctx, "media_buys")
+    reported = (buy.get("status") if status else None, _reported_paused_by_product(buy))
+    assert reported == (status, {paused: True, running: False}), (
+        f"get_media_buys reports the buy {buy.get('status')!r} with packages paused as {reported[1]}"
+    )
+
+
+@then("get_media_buys reports no media buy")
+def then_get_media_buys_reports_no_buy(ctx: dict) -> None:
+    """The seller kept no buy for the buyer: the get_media_buys wire lists none."""
+    buys = wire_field(ctx, "media_buys")
+    assert buys == [], f"expected get_media_buys to report no media buy; it reports {buys}"
+
+
+@then("Google Ad Manager was sent one line item")
+def then_gam_sent_one_line_item(ctx: dict) -> None:
+    """The seller stopped at the line item GAM did not answer: no line item of a later package was sent."""
     sent = ctx["env"].gam_objects_sent("LineItemService", "createLineItems")
-    assert sent and all("status" not in line_item for line_item in sent), f"line items sent to GAM: {sent}"
-
-
-@then("Google Ad Manager changed no line item")
-def then_gam_changed_no_line_item(ctx: dict) -> None:
-    """Nothing reached GAM's line item update."""
-    updated = ctx["env"].gam_objects_sent("LineItemService", "updateLineItems")
-    assert updated == [], f"expected GAM to receive no line item update; it received {updated}"
+    assert len(sent) == 1, f"expected GAM to be sent one line item; it was sent {len(sent)}"
 
 
 @then(

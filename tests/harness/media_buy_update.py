@@ -1,8 +1,8 @@
 """MediaBuyUpdateEnv — unit test environment for _update_media_buy_impl.
 
 Patches: MediaBuyUoW, _verify_principal,
-         get_context_manager, get_adapter, get_audit_logger,
-         ensure_tenant_context, get_db_session.
+         get_context_manager, build_adapter, get_audit_logger,
+         seller_format_catalogue, ensure_tenant_context, get_db_session.
 
 Usage::
 
@@ -19,8 +19,9 @@ Available mocks via env.mock:
     "uow"       -- MediaBuyUoW class mock (env.mock["uow"].return_value is the UoW instance)
     "verify"    -- _verify_principal mock
     "ctx_mgr"   -- get_context_manager mock
-    "adapter"   -- get_adapter mock
+    "adapter"   -- build_adapter mock
     "audit"     -- get_audit_logger mock
+    "catalogue" -- seller_format_catalogue mock (fetched before the unit for inline creatives)
     "db"        -- get_db_session mock
 
 Fluent API:
@@ -88,7 +89,7 @@ class MediaBuyUpdateEnv(BaseTestEnv):
 
     Inspect interactions via:
         env.mock["uow"].return_value  -- the mock UoW instance (media_buys, currency_limits repos)
-        env.mock["adapter"]           -- get_adapter mock
+        env.mock["adapter"]           -- build_adapter mock
         env.mock["ctx_mgr"]           -- get_context_manager mock
     """
 
@@ -97,8 +98,9 @@ class MediaBuyUpdateEnv(BaseTestEnv):
         "uow": f"{_MODULE}.MediaBuyUoW",
         "verify": f"{_MODULE}._verify_principal",
         "ctx_mgr": f"{_MODULE}.get_context_manager",
-        "adapter": f"{_MODULE}.get_adapter",
+        "adapter": f"{_MODULE}.build_adapter",
         "audit": f"{_MODULE}.get_audit_logger",
+        "catalogue": f"{_MODULE}.seller_format_catalogue",
         "db": f"{_DB_MODULE}.get_db_session",
     }
 
@@ -120,6 +122,11 @@ class MediaBuyUpdateEnv(BaseTestEnv):
         _default_mb = MagicMock()
         _default_mb.status = "active"
         _default_mb.name = None
+        # Real values where production reads the row for the buyer's status: a MagicMock
+        # is truthy as ``is_paused`` and cannot be compared with a date.
+        _default_mb.is_paused = False
+        _default_mb.start_time = _default_mb.end_time = None
+        _default_mb.start_date = _default_mb.end_date = None
         self._uow_instance.media_buys.get_by_id.return_value = _default_mb
 
         # The *_or_raise repository helpers delegate to the plain getters and raise
@@ -284,6 +291,7 @@ class MediaBuyUpdateEnv(BaseTestEnv):
         mb = MagicMock()
         mb.media_buy_id = media_buy_id
         mb.name = None
+        mb.is_paused = False
         mb.currency = currency
         mb.status = status
         mb.start_time = start_time

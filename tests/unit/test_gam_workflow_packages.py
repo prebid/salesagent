@@ -217,9 +217,9 @@ class TestGAMActivationWorkflowPath:
 
         # Mock the order creation
         mock_order_id = "order_123"
-        # production's create_line_items returns list[str] (orders.py str()-casts the
+        # production's create_line_items returns package_id -> str id (orders.py str()-casts the
         # GAM id), so the stand-in returns what the real manager returns
-        mock_line_item_ids = ["111", "222"]
+        mock_line_item_ids = {"pkg_001": "111", "pkg_002": "222"}
 
         with (
             patch.object(adapter.orders_manager, "create_order") as mock_create_order,
@@ -277,7 +277,7 @@ class TestGAMSuccessPath:
 
         # Mock the order creation
         mock_order_id = "order_456"
-        mock_line_item_ids = ["333", "444"]
+        mock_line_item_ids = {"pkg_001": "333", "pkg_002": "444"}
 
         with (
             patch.object(adapter.orders_manager, "create_order") as mock_create_order,

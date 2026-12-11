@@ -20,15 +20,22 @@ production's own vocabulary maps are graded rather than reused.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from pytest_bdd import given, parsers, when
+from pytest_bdd import given, parsers, then, when
 
 from tests.bdd.steps._outcome_helpers import wire_field
 from tests.bdd.steps.generic._dispatch import dispatch_via_client
 from tests.factories import ContextFactory, WorkflowStepFactory
+from tests.harness.admin_workflow_step_review import (
+    WEBHOOK_CREDENTIAL,
+    WEBHOOK_TOKEN,
+    stored_webhook_documents,
+    webhook_url,
+)
 
 
 @dataclass(frozen=True)
@@ -221,3 +228,59 @@ def _assert_listed(ctx: dict, expected_ids: set[str]) -> list[str]:
     total = wire_field(ctx, "query_summary.total_matching")
     assert total == len(expected_ids), f"query_summary.total_matching is {total}, expected {len(expected_ids)}"
     return listed
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# get_task_status history: write-only webhook secrets (#2688)
+# local-uc002-task-history-write-only.feature
+# ═══════════════════════════════════════════════════════════════════════
+
+
+@given(
+    parsers.parse(
+        "the Buyer Agent owns a {tool} task whose stored {document} holds a {registration} "
+        "with a token and a credential"
+    )
+)
+def given_task_with_webhook_secrets(ctx: dict, tool: str, document: str, registration: str) -> None:
+    """Seed one completed task of the caller's own whose request or response stores the registration.
+
+    Completed, so both exchanges carry a timestamp and the history lists the response too.
+    The stored documents are the admin step review scenarios' own, so both readers of a
+    stored step are graded against the same payloads.
+    """
+    request_data, response_data = stored_webhook_documents(document, registration)
+    now = datetime.now(UTC)
+    step = WorkflowStepFactory(
+        context=ContextFactory(principal=ctx["principal"]),
+        tool_name=tool,
+        status="completed",
+        created_at=now - timedelta(minutes=10),
+        completed_at=now,
+        request_data=request_data,
+        response_data=response_data,
+    )
+    ctx["history_task_id"] = str(step.step_id)
+
+
+@when("the Buyer Agent reads that task with include_history true")
+def when_read_task_history(ctx: dict) -> None:
+    """Send get_task_status for the seeded task with include_history, on the scenario's transport."""
+    dispatch_via_client(ctx, "get_task_status", {"task_id": ctx["history_task_id"], "include_history": True})
+
+
+@then(parsers.parse("the task history shows the {registration} url the task stores"))
+def then_history_shows_url(ctx: dict, registration: str) -> None:
+    """The stored payload reached the history: the registration's url is in it."""
+    history = json.dumps(wire_field(ctx, "history"))
+    assert webhook_url(registration) in history, f"the task history does not show the {registration} url: {history}"
+
+
+@then(parsers.parse("the task history shows neither the token nor the credential of the {registration}"))
+def then_history_hides_webhook_secrets(ctx: dict, registration: str) -> None:
+    """Neither secret of the registration appears anywhere in the history on the wire."""
+    history = json.dumps(wire_field(ctx, "history"))
+    shown = sorted(
+        name for name, value in (("token", WEBHOOK_TOKEN), ("credentials", WEBHOOK_CREDENTIAL)) if value in history
+    )
+    assert shown == [], f"the task history shows the {registration} secrets {shown}: {history}"

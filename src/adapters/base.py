@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from enum import StrEnum
 from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
 
 if TYPE_CHECKING:
@@ -38,6 +39,7 @@ from src.core.schemas import (
     PushNotificationConfig,
     ReportingPeriod,
 )
+from src.core.stored_package import StoredPackage
 from src.core.traffic_carrier import AdapterCreativeAsset, CreativesByPackage
 from src.core.validation_helpers import package_field_path
 
@@ -206,7 +208,8 @@ class AdapterCreateRequest(BaseModel):
       it from its packages (``get_total_budget``); the replay reads the row's column.
     * ``already_approved`` — the approval executor's replay flag, a declared field
       instead of the ``setattr(request, "_already_approved", True)`` it replaces.
-    * ``push_notification_config`` — GAM's webhook target for background order approval.
+    * ``push_notification_config`` — the webhook target of the background order approval
+      that core starts when an adapter's create hands it one.
 
     A field an adapter does not read does not belong here; ``extra="forbid"`` says so.
 
@@ -276,6 +279,22 @@ class AdapterCreateRequest(BaseModel):
         return cls(total_budget=total_budget, already_approved=True, **buyer_supplied)
 
 
+class OrderApproval(StrEnum):
+    """Who approves the ad-server order an adapter's create booked.
+
+    One approval per order: two approvals of one order each apply the holds of packages
+    created paused, and each archives the order when a hold fails.
+    """
+
+    #: The adapter did not approve the order. The caller that booked it approves it.
+    NOT_APPROVED = "not_approved"
+    #: The adapter approved the order and applied its holds.
+    APPROVED = "approved"
+    #: The order needs the background approval job, with its holds. The caller that booked
+    #: the order starts the job once the buy is stored, so the job's outcome lands on a row.
+    BACKGROUND_JOB = "background_job"
+
+
 class AdapterCreateResult(BaseModel):
     """What an adapter's ``create_media_buy`` hands back to the tool.
 
@@ -301,6 +320,13 @@ class AdapterCreateResult(BaseModel):
     creative_deadline: AwareDatetime | None = None
     #: package_id -> ad-server line-item id, persisted as package_config["platform_line_item_id"].
     platform_line_item_ids: dict[str, str] = Field(default_factory=dict)
+    #: Whether the adapter approved the order or handed it to a background job. A caller
+    #: approves the order only when this is ``NOT_APPROVED``.
+    order_approval: OrderApproval = OrderApproval.NOT_APPROVED
+    #: The line items of packages created paused that the background job pauses once it
+    #: approves the order (``media_buy_id`` is the order). Empty unless ``order_approval``
+    #: is ``BACKGROUND_JOB``.
+    hold_line_item_ids: list[str] = Field(default_factory=list)
 
 
 class AdapterUpdateResult(BaseModel):
@@ -443,6 +469,8 @@ class AdServerAdapter(ABC):
         creative_deadline_days: int | None = 2,
         package_responses: list[ResponsePackage] | None = None,
         platform_line_item_ids: dict[str, str] | None = None,
+        order_approval: OrderApproval = OrderApproval.NOT_APPROVED,
+        hold_line_item_ids: Sequence[str] = (),
     ) -> AdapterCreateResult:
         """Build an AdapterCreateResult with standard fields.
 
@@ -464,6 +492,10 @@ class AdServerAdapter(ABC):
             package_responses: Pre-built package responses (overrides packages).
             platform_line_item_ids: package_id -> ad-server line-item id, for adapters
                 that create one line item per package.
+            order_approval: Whether the adapter approved the order or handed it to a
+                background job.
+            hold_line_item_ids: The line items the background job pauses once it approves
+                the order; empty unless ``order_approval`` is ``BACKGROUND_JOB``.
 
         Returns:
             AdapterCreateResult.
@@ -478,6 +510,8 @@ class AdServerAdapter(ABC):
             creative_deadline=creative_deadline,
             packages=package_responses,
             platform_line_item_ids=platform_line_item_ids or {},
+            order_approval=order_approval,
+            hold_line_item_ids=list(hold_line_item_ids),
         )
 
     @staticmethod
@@ -673,8 +707,16 @@ class AdServerAdapter(ABC):
         package_id: str | None,
         budget: int | None,
         today: datetime,
+        *,
+        packages: Sequence[StoredPackage],
     ) -> AdapterUpdateResult:
         """Updates a media buy with a specific action.
+
+        *packages* is every package of the buy as the seller stores it, read by the caller
+        inside its unit of work: an adapter reads what it needs from them and opens no
+        session. The caller writes the seller's own record of the change (the package's
+        ``budget`` and ``paused``) once the ad server accepts; an adapter changes only the
+        ad server.
 
         Failures are raised as AdCPSalesAgentError subclasses, never returned.
         """

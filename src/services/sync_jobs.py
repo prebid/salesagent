@@ -14,7 +14,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from src.core.database.models import SyncJob
-from src.core.operator_errors import RecordedFailure, safe_error_message
+from src.core.operator_errors import RecordedFailure, best_effort, safe_error_message
 
 
 class SyncFailed(RecordedFailure):
@@ -60,12 +60,17 @@ def recording_job_failure(tenant_id: str, sync_id: str, context: str) -> Iterato
     block, never on a session held across it. A unit the work raised in has rolled back and
     closed on its way out, so its aborted transaction, and the lock it held on the job's
     row, are gone before :func:`record_sync_failure` writes the failure in a unit of its own.
+
+    Recording is best effort: when the sync failed because the database is down, the write
+    fails too. That is logged, and :class:`SyncFailed` is still raised, so a background
+    thread that suppresses it ends quietly. Stale-job detection clears the job left running.
     """
     try:
         yield
     except Exception as e:  # noqa: BLE001 - every failure of a sync is recorded on its job, then re-raised
         operator_message = e.operator_message if isinstance(e, SyncFailed) else safe_error_message(e, context)
-        record_sync_failure(tenant_id, sync_id, operator_message)
+        with best_effort(f"Recording sync {sync_id}'s failure failed"):
+            record_sync_failure(tenant_id, sync_id, operator_message)
         raise SyncFailed(sync_id, operator_message) from e
 
 

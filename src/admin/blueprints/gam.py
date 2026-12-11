@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from flask import Blueprint, jsonify, render_template
+from google.auth.exceptions import RefreshError
 from googleads import ad_manager, oauth2
 from sqlalchemy import select
 
@@ -13,7 +14,7 @@ from src.adapters.gam.client import GAMCallFailed, accessible_networks, current_
 from src.adapters.gam_inventory_discovery import GAMInventoryDiscovery
 from src.adapters.gam_reporting_service import GAMReportingService
 from src.admin.form_validation import json_object_body, parse_json_field
-from src.admin.gam_utils import GAMOAuthNotConfigured
+from src.admin.gam_utils import GAMOAuthNotConfigured, InvalidGAMRefreshToken
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
 from src.core.config import get_settings
@@ -22,6 +23,7 @@ from src.core.database.integrity import resolve_or_write
 from src.core.database.models import AdapterConfig, GAMLineItem, GAMOrder, Tenant, UserRole, usable_client_email
 from src.core.database.repositories.adapter_config import AdapterConfigRepository, read_adapter_config
 from src.core.database.repositories.sync_job import SyncJobRepository
+from src.core.exceptions import AdCPSalesAgentError
 from src.core.operator_errors import (
     ConnectionTestFailed,
     FormIssue,
@@ -95,6 +97,14 @@ def _presented_or_stored_refresh_token(tenant_id: str, presented: object) -> str
     if config is None or config.gam_auth_method != "oauth":
         return ""
     return config.gam_refresh_token or ""
+
+
+def _refresh_or_refuse(oauth2_client: oauth2.GoogleRefreshTokenClient) -> None:
+    """Exchange the refresh token for an access token; Google refusing it is the operator's to fix."""
+    try:
+        oauth2_client.Refresh()
+    except RefreshError as e:
+        raise InvalidGAMRefreshToken("Google refused the GAM refresh token") from e
 
 
 def validate_gam_network_response(network) -> tuple[bool, str | None]:
@@ -217,7 +227,7 @@ def detect_gam_network(tenant_id):
     )
 
     # Test if credentials are valid
-    oauth2_client.Refresh()
+    _refresh_or_refuse(oauth2_client)
 
     # Create GAM client
     client = ad_manager.AdManagerClient(oauth2_client, "AdCP-Sales-Agent")
@@ -762,7 +772,7 @@ def test_gam_connection(tenant_id):
         )
 
         # Test if credentials are valid by trying to refresh
-        oauth2_client.Refresh()
+        _refresh_or_refuse(oauth2_client)
         # The adapter config keys GAMAuthManager reads (build_gam_config_from_adapter's).
         gam_config = {"refresh_token": refresh_token}
 
@@ -909,6 +919,11 @@ def test_gam_connection(tenant_id):
         except GAMCallFailed as e:
             # It's okay if we can't fetch companies/users. The detail names the logged fault.
             result["warning"] = " ".join(("Connected but couldn't fetch all resources.", *e.details()))
+        except AdCPSalesAgentError as e:
+            # Building the adapter refused the configuration: still a working connection. The
+            # warning is the error's code-table sentence, never the cause's text.
+            logger.warning("GAM connection test for tenant %s: resource fetch refused", tenant_id, exc_info=True)
+            result["warning"] = f"Connected but couldn't fetch all resources. {e.message}"
 
     return jsonify(result)
 
