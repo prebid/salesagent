@@ -25,6 +25,7 @@ from src.core.security.outbound_http import send as _send
 from tests.harness._realize import E2EUnsupportedSetup, e2e_unsupported, realize_e2e
 from tests.helpers.gam_client import (
     GAM_REPORT_DOWNLOAD_TARGET,
+    calls_to,
     serve_gam_report,
     stub_gam_client,
 )
@@ -75,6 +76,50 @@ def _the_configured_network_answers(self: Any, **network_answers: Any) -> None:
     self.mock["gam_report_download"].side_effect = _send
 
 
+def _settings_naming_templates(
+    implementation_config: Mapping[str, Any] | None,
+    native_template_id: str | None,
+    format_templates: Mapping[str, str] | None,
+) -> dict[str, Any]:
+    """*implementation_config*, the keys a seller wrote by hand, with the keys that name GAM creative templates.
+
+    A template a scenario names replaces a hand-written key of the same name, and this is the
+    one statement of that rule. The product's native template is its ``native_style_id``,
+    written in digits as the product guide spells it. A format's own is the
+    ``creative_template_id`` of its GAM placeholder (``format_overrides``), a JSON number as
+    the adapter sends it on unread.
+    """
+    settings: dict[str, Any] = dict(implementation_config or {})
+    if native_template_id is not None:
+        settings["native_style_id"] = native_template_id
+    if format_templates:
+        settings["format_overrides"] = {
+            format_id: {
+                "platform_config": {"gam": {"creative_placeholder": {"creative_template_id": int(template_id)}}}
+            }
+            for format_id, template_id in format_templates.items()
+        }
+    return settings
+
+
+def _name_templates_the_configured_network_holds(
+    self: Any,
+    implementation_config: Mapping[str, Any] | None,
+    native_template_id: str | None,
+    format_templates: Mapping[str, str] | None,
+) -> dict[str, Any]:
+    """``_gam_product_settings`` on e2e: each template the scenario names is one the configured network holds."""
+    gam = self._configured_network()
+    return _settings_naming_templates(
+        implementation_config,
+        None if native_template_id is None else gam.hold_template(template_id=native_template_id),
+        {
+            format_id: gam.hold_template(template_id=template_id)
+            for format_id, template_id in (format_templates or {}).items()
+        },
+    )
+
+
 def _sell_through_the_configured_network(
     self: Any,
     *,
@@ -86,17 +131,21 @@ def _sell_through_the_configured_network(
     network_fault: str | None = None,
     current_user_id: str | None = None,
     current_user_fault: str | None = None,
+    current_user_refusals: int | None = None,
     answers_line_item_creation: bool = True,
     implementation_config: Mapping[str, Any] | None = None,
     product_formats: Mapping[str, Any] | None = None,
+    native_template_id: str | None = None,
+    format_templates: Mapping[str, str] | None = None,
 ) -> None:
     """``sell_through_gam`` on e2e: the tenant sells on the configured network, as the advertiser it configures.
 
     The scenario's trafficker, ad unit and advertiser name the configured network's: the
     service account's own user (the trafficker the adapter resolves when none is stored),
-    the first configured ad unit, the configured advertiser. Read back, each is reported
-    under the scenario's id. The key is written encrypted through the factory; a server
-    holding another ``ENCRYPTION_KEY`` refuses the row with the typed decrypt error
+    the first configured ad unit, the configured advertiser. A creative template the scenario
+    names is one the network holds (``ConfiguredGamNetwork.hold_template``). Read back, each
+    is reported under the scenario's id. The key is written encrypted through the factory; a
+    server holding another ``ENCRYPTION_KEY`` refuses the row with the typed decrypt error
     (``AdapterConfig.gam_service_account_json``), never with a GAM refusal.
     """
     if network_time_zone is not None:
@@ -132,6 +181,8 @@ def _sell_through_the_configured_network(
         products=products,
         implementation_config=implementation_config,
         product_formats=product_formats,
+        native_template_id=native_template_id,
+        format_templates=format_templates,
         onboarding={"trafficker_id": None, "network": network, "name_prefix": gam.prefix},
     )
 
@@ -279,6 +330,23 @@ def _read_back_what_the_network_holds(self: Any, service: str, method: str) -> l
 _BOOKED_CREATIVE_ID_PREFIX = "77"
 
 
+def stand_in_quota_wait() -> Any:
+    """Near-zero waits for a GAM call the stand-in refuses for quota, room for exactly one.
+
+    The first wait is 0.5 to 1.5 ms (1 ms, jittered) and the budget 1.5 ms, so the second
+    wait never fits: a call the stand-in keeps refusing with ``QuotaError.EXCEEDED_QUOTA``
+    is made exactly twice, and a scenario can count it. Returns the ``MonkeyPatch`` whose
+    ``undo`` the caller registers.
+    """
+    import pytest
+
+    from tests.helpers.settings_injection import inject_limits
+
+    wait = pytest.MonkeyPatch()
+    inject_limits(wait, gam_quota_backoff_base_seconds=0.001, gam_quota_retry_budget_seconds=0.0015)
+    return wait
+
+
 class GamSellerMixin:
     """Mixes a Google Ad Manager seller into an env: the setup, and readers of what GAM received.
 
@@ -322,8 +390,10 @@ class GamSellerMixin:
 
         The adapter's, a health check's, the approval and sync services': one scenario has
         one GAM network. A seller whose scenario states no report reads a finished, empty one.
-        *network_answers* are ``stub_gam_client``'s keywords.
+        *network_answers* are ``stub_gam_client``'s keywords. A quota refusal the stand-in
+        states is retried as a real one is (``retry_on_quota``), once (``stand_in_quota_wait``).
         """
+        self._guard("gam quota wait", stand_in_quota_wait().undo)
         self.mock["gam_client"].return_value = stub_gam_client(**network_answers)
         self.serve_gam_report_rows(())
 
@@ -377,9 +447,12 @@ class GamSellerMixin:
         network_fault: str | None = None,
         current_user_id: str | None = None,
         current_user_fault: str | None = None,
+        current_user_refusals: int | None = None,
         answers_line_item_creation: bool = True,
         implementation_config: Mapping[str, Any] | None = None,
         product_formats: Mapping[str, Any] | None = None,
+        native_template_id: str | None = None,
+        format_templates: Mapping[str, str] | None = None,
     ) -> None:
         """Make this env's tenant a Google Ad Manager seller selling *products* on one ad unit.
 
@@ -400,7 +473,8 @@ class GamSellerMixin:
         ``network_time_zone`` is the GAM network's own zone (``Network.timeZone``), and
         ``network_fault`` the ``ApiError`` reason with which the network refuses to name it;
         ``current_user_id`` is the GAM user the seller signs in as, and ``current_user_fault``
-        the reason with which the network refuses to name that user (``stub_gam_client``).
+        the reason with which the network refuses to name that user (``stub_gam_client``):
+        every time, or the first ``current_user_refusals`` times.
         ``answers_line_item_creation=False`` is a network that answers a line item creation
         with no line item.
         Given any of them, they replace the default stand-in network that
@@ -418,6 +492,14 @@ class GamSellerMixin:
         ``product_formats`` is the format arms each product sells, ``format_ids`` and
         ``format_options`` as ``core/product.json`` names them; an arm it leaves out is none.
         Omitted, every product sells ``display_300x250_image``.
+
+        ``native_template_id`` is the GAM creative template each product's native placeholders
+        name (its ``native_style_id``), and ``format_templates`` the template a format names
+        for itself, by format id. A template is a GAM object, so a scenario states it here and
+        not among the ``implementation_config`` keys: in process the stand-in network holds any
+        id, and on e2e each is a template the configured network holds
+        (``_gam_product_settings``). A template named here replaces an ``implementation_config``
+        key of the same name.
         """
         network_answers = {
             name: answer
@@ -426,6 +508,7 @@ class GamSellerMixin:
                 ("network_fault", network_fault),
                 ("current_user_id", current_user_id),
                 ("current_user_fault", current_user_fault),
+                ("current_user_refusals", current_user_refusals),
                 ("answers_line_item_creation", None if answers_line_item_creation else False),
             )
             if answer is not None
@@ -438,6 +521,8 @@ class GamSellerMixin:
             products=products,
             implementation_config=implementation_config,
             product_formats=product_formats,
+            native_template_id=native_template_id,
+            format_templates=format_templates,
             onboarding={"trafficker_id": trafficker_id},
         )
 
@@ -449,6 +534,8 @@ class GamSellerMixin:
         products: Iterable[Any],
         implementation_config: Mapping[str, Any] | None,
         product_formats: Mapping[str, Any] | None,
+        native_template_id: str | None,
+        format_templates: Mapping[str, str] | None,
         onboarding: Mapping[str, Any],
     ) -> None:
         """The rows of :meth:`sell_through_gam`, on the network *onboarding* names (``onboard_gam``'s keywords).
@@ -467,23 +554,48 @@ class GamSellerMixin:
         }
         GAMInventoryFactory(tenant=tenant, inventory_id=ad_unit_id)
         self._gam_ad_unit_id = ad_unit_id
+        settings = self._gam_product_settings(implementation_config, native_template_id, format_templates)
         for product in products:
-            self._sell_product_through_gam(product, ad_unit_id, implementation_config or {}, product_formats)
+            self._sell_product_through_gam(product, ad_unit_id, settings, product_formats)
         self._commit_factory_data()
         self._run_the_tenant_adapter_here()
 
+    @realize_e2e(_name_templates_the_configured_network_holds)
+    def _gam_product_settings(
+        self,
+        implementation_config: Mapping[str, Any] | None,
+        native_template_id: str | None,
+        format_templates: Mapping[str, str] | None,
+    ) -> dict[str, Any]:
+        """What the seller wrote over a product's generated GAM configuration (``_settings_naming_templates``).
+
+        *implementation_config* with the keys that name the scenario's GAM creative templates
+        over it. In process the stand-in network holds any id, so those keys carry the
+        scenario's own. On e2e each id is a template the configured network holds, reported
+        under the scenario's.
+        """
+        return _settings_naming_templates(implementation_config, native_template_id, format_templates)
+
     def sell_product_through_gam(
-        self, product: Any, *, product_formats: Mapping[str, Any], implementation_config: Mapping[str, Any]
+        self,
+        product: Any,
+        *,
+        product_formats: Mapping[str, Any],
+        implementation_config: Mapping[str, Any],
+        native_template_id: str | None = None,
+        format_templates: Mapping[str, str] | None = None,
     ) -> None:
         """Re-sell *product*, already sold through GAM by :meth:`sell_through_gam`, with its own formats and settings.
 
         For a scenario whose products differ in what they sell: the same configuration
         ``sell_through_gam`` writes for every product, on the ad unit it sold them on, with
-        this product's *product_formats* and the keys the seller wrote over its generated
-        configuration (*implementation_config*).
+        this product's *product_formats*, the keys the seller wrote over its generated
+        configuration (*implementation_config*), and the GAM creative templates it names
+        (*native_template_id*, *format_templates*, as ``sell_through_gam`` takes them).
         """
         assert self._gam_ad_unit_id is not None, "sell_through_gam() must make the tenant a GAM seller first"
-        self._sell_product_through_gam(product, self._gam_ad_unit_id, implementation_config, product_formats)
+        settings = self._gam_product_settings(implementation_config, native_template_id, format_templates)
+        self._sell_product_through_gam(product, self._gam_ad_unit_id, settings, product_formats)
         self._commit_factory_data()
 
     @realize_e2e(_book_on_the_configured_network)
@@ -827,10 +939,7 @@ class GamSellerMixin:
     )
     def gam_actions_performed(self, service: str, method: str) -> list[Any]:
         """Every call the seller made to the stand-in GAM network's ``service.method``, in order, as ``call.args``."""
-        return [
-            call.args
-            for call in getattr(self.mock["gam_client"].return_value.GetService(service), method).call_args_list
-        ]
+        return calls_to(self.mock["gam_client"].return_value, service, method)
 
     @realize_e2e(
         e2e_unsupported(

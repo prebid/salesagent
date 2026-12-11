@@ -179,6 +179,20 @@ def gam_fault(reason: str) -> GoogleAdsServerFault:
     return GoogleAdsServerFault(None, message=f"[{reason} @ ]")
 
 
+def calls_to(client: MagicMock, service: str, method: str) -> list[tuple[Any, ...]]:
+    """Every call made to the stand-in *client*'s ``service.method``, in order, as ``call.args``."""
+    return [call.args for call in getattr(client.GetService(service), method).call_args_list]
+
+
+def _refusing(reason: str | None, times: int | None, answer: object) -> object:
+    """A stand-in method's ``side_effect``: *answer*, after refusing with *reason* every time or *times* times."""
+    if reason is None:
+        return lambda *_args, **_kwargs: answer
+    if times is None:
+        return gam_fault(reason)
+    return itertools.chain([gam_fault(reason)] * times, itertools.repeat(answer))
+
+
 def stub_gam_client(
     *,
     line_items: tuple[SoapObject, ...] | list[SoapObject] = (),
@@ -186,6 +200,8 @@ def stub_gam_client(
     network_fault: str | None = None,
     current_user_id: str = STAND_IN_CURRENT_USER_ID,
     current_user_fault: str | None = None,
+    current_user_refusals: int | None = None,
+    ad_units_fault: str | None = None,
     custom_targeting_values: dict[tuple[int, str], int] | None = None,
     all_networks: tuple[SoapObject, ...] = (),
     answers_line_item_creation: bool = True,
@@ -211,14 +227,17 @@ def stub_gam_client(
       user's token reaches.
     * ``UserService.getCurrentUser`` answers a Zeep value (item/attribute access, no ``.get``),
       whose ``id`` is ``current_user_id``. Given ``current_user_fault``, an ``ApiError`` reason, it refuses
-      instead, raising ``gam_fault``.
+      instead, raising ``gam_fault``: every time, or the first ``current_user_refusals`` times and
+      then answers.
+    * ``InventoryService.getAdUnitsByStatement``, given ``ad_units_fault``, an ``ApiError`` reason,
+      refuses with ``gam_fault``. Without it the service is an unconfigured stand-in.
     * ``LineItemService.getLineItemsByStatement`` answers the line items the network holds,
       read at call time: ``client.line_items`` (seeded from ``line_items``; a test adds held
       line items there), then the line items it created. Each answer is a copy, as a real
       network's is: a caller that edits it changes nothing the network holds.
     * ``LineItemService.updateLineItems`` replaces each sent line item's fields on the one it holds by ``id``
       (an id it does not hold raises ``gam_fault``), except ``status``:
-      ``LineItemSummary.status`` is "readonly" (Ad Manager API v202602).
+      ``LineItemSummary.status`` is "readonly" (Ad Manager API v202608).
     * ``LineItemService.performLineItemAction`` is the way a line item's ``status`` changes:
       ``PauseLineItems`` sets PAUSED and ``ResumeLineItems`` sets READY on the held line item
       whose ``id`` the statement binds (``lineItemId``), and it answers ``numChanges``, the
@@ -262,8 +281,8 @@ def stub_gam_client(
       ``client.created_objects``, by the ``id`` GAM requires on an update, and answers it. An id
       the network does not hold raises ``gam_fault``. Given a reason in
       ``client.creative_update_fault`` it refuses instead, with ``gam_fault``. Each update stamps
-      the creative's ``lastModifiedDateTime`` (``Creative.lastModifiedDateTime``, "assigned by
-      Google and is readonly"), one second later than the update before it, so two updates
+      the creative's ``lastModifiedDateTime`` (``Creative.lastModifiedDateTime``), one second
+      later than the update before it, so two updates
       never read back the same stamp. Ceiling: nobody has tried this call against real GAM; the
       stand-in does not model which fields GAM lets an update change (``Creative.size`` is
       read-only after creation), and it stamps no creative at creation.
@@ -288,6 +307,9 @@ def stub_gam_client(
     lica = "LineItemCreativeAssociationService"
     ids = itertools.count(9000001)
     created: dict[tuple[str, str], list[SoapObject]] = {}
+    current_user = xsd.ComplexType(xsd.Sequence([xsd.Element("id", xsd.Long()), xsd.Element("name", xsd.String())]))(
+        id=int(current_user_id), name="Stand-in trafficker"
+    )
     client = MagicMock()
     client.line_items = list(line_items)
     client.orders = []
@@ -408,12 +430,7 @@ def stub_gam_client(
             getAllNetworks=MagicMock(return_value=list(all_networks)),
         ),
         "UserService": MagicMock(
-            getCurrentUser=MagicMock(
-                return_value=xsd.ComplexType(
-                    xsd.Sequence([xsd.Element("id", xsd.Long()), xsd.Element("name", xsd.String())])
-                )(id=int(current_user_id), name="Stand-in trafficker"),
-                side_effect=None if current_user_fault is None else gam_fault(current_user_fault),
-            )
+            getCurrentUser=MagicMock(side_effect=_refusing(current_user_fault, current_user_refusals, current_user))
         ),
         "CustomTargetingService": MagicMock(
             getCustomTargetingValuesByStatement=MagicMock(
@@ -464,6 +481,9 @@ def stub_gam_client(
     services[lica].getLineItemCreativeAssociationsByStatement = MagicMock(
         side_effect=lambda *_args: SoapObject(results=_held_associations())
     )
+
+    if ad_units_fault is not None:
+        services["InventoryService"] = MagicMock(getAdUnitsByStatement=MagicMock(side_effect=gam_fault(ad_units_fault)))
 
     client.GetService.side_effect = lambda name, *_args, **_kwargs: services.setdefault(name, MagicMock())
     client.created_objects = created

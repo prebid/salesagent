@@ -4,10 +4,11 @@ This test validates that the /api/tenant/{id}/targeting/values/{key_id} endpoint
 correctly queries GAM in real-time to fetch custom targeting values.
 """
 
-from unittest.mock import ANY, patch
+from unittest.mock import ANY, call, patch
 
 import pytest
 
+from src.core.operator_errors import GAMNotConnected
 from tests.factories import AdapterConfigFactory, GAMInventoryFactory, TenantFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -86,7 +87,13 @@ def test_get_targeting_values_endpoint(authenticated_admin_session, gam_custom_t
     mock_ad_manager_client.assert_called_once_with(
         mock_oauth_client.return_value, "Prebid Sales Agent", network_code="123456"
     )
-    gam_discovery.assert_called_once_with(client=mock_ad_manager_client.return_value, tenant_id=tenant.tenant_id)
+    [discovery_call] = gam_discovery.call_args_list
+    assert discovery_call == call(client=ANY, tenant_id=tenant.tenant_id)
+    # Discovery gets that client: a call on one of its services reaches the built client's
+    # service (GAMClientManager.get_client wraps it to retry quota refusals).
+    discovery_call.kwargs["client"].GetService("CustomTargetingService").getCustomTargetingValuesByStatement("query")
+    built_service = mock_ad_manager_client.return_value.GetService.return_value
+    built_service.getCustomTargetingValuesByStatement.assert_called_once_with("query")
     discover.assert_called_once_with(key.inventory_id, max_values=1000)
 
     # Validate response
@@ -146,8 +153,8 @@ def test_get_targeting_values_tenant_isolation(authenticated_admin_session, boun
 
     response = authenticated_admin_session.get(_values_url(key.tenant_id, key.inventory_id))
 
-    assert response.status_code == 400
-    assert response.json == {"error": "No adapter configured for this tenant"}
+    assert response.status_code == 409
+    assert response.json == {"success": False, "error": GAMNotConnected.MESSAGE}
 
 
 def test_get_targeting_values_requires_auth(admin_client, bound_factory_session):

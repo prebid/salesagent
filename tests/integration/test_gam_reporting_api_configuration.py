@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
-from scripts.ops.gam_helper import GAMConnectionNotSetUp, GAMRefreshTokenRequired
+from src.core.operator_errors import GAMNotConnected
 from tests.factories import AdapterConfigFactory, PrincipalFactory, TenantFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -69,21 +69,21 @@ def test_a_principal_mapped_in_the_admin_ui_gets_its_reporting(
     )
 
 
-_SERVICE_ACCOUNT = {"gam_auth_method": "service_account", "gam_network_code": "12345678"}
+_SERVICE_ACCOUNT_WITHOUT_KEY = {"gam_auth_method": "service_account", "gam_network_code": "12345678"}
 
 
 @pytest.mark.parametrize(
-    ("ad_server", "adapter_config", "refusal"),
+    ("ad_server", "adapter_config"),
     [
-        pytest.param("google_ad_manager", None, GAMConnectionNotSetUp, id="no-adapter-config"),
-        pytest.param("google_ad_manager", {"gam_auth_method": "oauth"}, GAMConnectionNotSetUp, id="no-network-code"),
-        pytest.param("google_ad_manager", _SERVICE_ACCOUNT, GAMRefreshTokenRequired, id="service-account-tenant"),
+        pytest.param("google_ad_manager", None, id="no-adapter-config"),
+        pytest.param("google_ad_manager", {"gam_auth_method": "oauth"}, id="no-network-code"),
+        pytest.param("google_ad_manager", _SERVICE_ACCOUNT_WITHOUT_KEY, id="service-account-without-key"),
         # On GAM through its adapter config alone, as the route's own check reads it.
-        pytest.param("mock", _SERVICE_ACCOUNT, GAMRefreshTokenRequired, id="gam-through-adapter-config"),
+        pytest.param("mock", _SERVICE_ACCOUNT_WITHOUT_KEY, id="gam-through-adapter-config-without-key"),
     ],
 )
 def test_a_gam_tenant_not_set_up_for_reporting_is_refused(
-    authenticated_admin_session, bound_factory_session, ad_server, adapter_config, refusal
+    authenticated_admin_session, bound_factory_session, ad_server, adapter_config
 ):
     """Each is a configuration the admin UI writes, so the operator is told what to fix, not a 500."""
     tenant = TenantFactory(ad_server=ad_server)
@@ -95,4 +95,4 @@ def test_a_gam_tenant_not_set_up_for_reporting_is_refused(
     )
 
     assert response.status_code == 409, response.get_json()
-    assert response.get_json() == {"success": False, "error": refusal.MESSAGE}
+    assert response.get_json() == {"success": False, "error": GAMNotConnected.MESSAGE}

@@ -11,7 +11,7 @@ reference of :func:`src.core.operator_errors.safe_error_message`.
 import logging
 from collections.abc import Iterable, Mapping, Sequence
 
-from flask import Flask, flash, redirect, render_template, request
+from flask import Flask, flash, g, redirect, render_template, request
 from flask.typing import ResponseReturnValue
 from werkzeug.exceptions import HTTPException
 
@@ -58,6 +58,14 @@ def flash_refusal(refusal: OperatorRefusal) -> None:
     _flash_errors((refusal.MESSAGE, *refusal.details()))
 
 
+def set_error_page_back_url(url: str) -> None:
+    """Name the page the error page links back to, for a route whose failure has no same-site page to return to.
+
+    An OAuth callback is the case: its ``Referer`` is the identity provider, or absent.
+    """
+    g.error_page_back_url = url
+
+
 def _answer(
     message: str, status: int, fields: Mapping[str, object], details: Sequence[str] = ()
 ) -> ResponseReturnValue:
@@ -72,7 +80,8 @@ def _answer(
     back = _same_site_referrer(request.referrer, request_origin(), request.method, request.full_path)
     if back is None:
         _flash_errors(details)
-        return render_template("error.html", error_message=message), status
+        back_url = g.get("error_page_back_url")
+        return render_template("error.html", error_message=message, back_url=back_url), status
     _flash_errors((message, *details))
     return redirect(back)
 

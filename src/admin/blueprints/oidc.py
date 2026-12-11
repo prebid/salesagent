@@ -18,6 +18,7 @@ from src.admin.utils.helpers import (
     session_caller_email,
     tenant_access,
 )
+from src.admin.utils.operator_errors import set_error_page_back_url
 from src.admin.utils.url_policy import require_allowed_url
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -243,16 +244,21 @@ def _test_flow_still_authorized(tenant_id: str, initiator: str | None) -> bool:
     return tenant_access(tenant_id, UserRole.ADMIN, "POST") in TENANT_ACCESS_GRANTED
 
 
-def _back_from_callback(message: str, tenant_id: str, is_test: bool) -> Response:
-    """Flash *message* and return to where the failed flow started.
+def _callback_return_url(tenant_id: str, is_test: bool) -> str:
+    """Where a failed callback returns: the page its flow started from.
 
     A test flow started from the tenant's SSO settings and goes back there; a login goes
-    back to the login page.
+    back to the login page, with ``logged_out=1`` so the page does not restart SSO.
     """
-    flash(message, "error")
     if is_test:
-        return redirect(url_for("tenants.tenant_settings", tenant_id=tenant_id))
-    return redirect(url_for("auth.login"))
+        return url_for("tenants.tenant_settings", tenant_id=tenant_id)
+    return url_for("auth.login", logged_out=1)
+
+
+def _back_from_callback(message: str, tenant_id: str, is_test: bool) -> Response:
+    """Flash *message* and return to :func:`_callback_return_url`."""
+    flash(message, "error")
+    return redirect(_callback_return_url(tenant_id, is_test))
 
 
 @oidc_bp.route("/callback")
@@ -274,6 +280,7 @@ def callback():
         flash("Only an admin of this tenant can test its SSO configuration", "error")
         logger.warning("OIDC test callback refused for tenant %s: not the admin who started it", tenant_id)
         return redirect(url_for("auth.login"))
+    set_error_page_back_url(_callback_return_url(tenant_id, is_test))
 
     with get_db_session() as db_session:
         tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
