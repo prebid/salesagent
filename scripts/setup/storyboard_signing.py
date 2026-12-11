@@ -12,7 +12,9 @@ What the contract requires, and where each lands
 2. A counterparty JWKS holding ``test-ed25519-2026`` and ``test-es256-2026`` with
    ``adcp_use: "request-signing"``, trusted as a registered test counterparty -> the
    counterparty principal at :data:`COUNTERPARTY_AGENT_URL`, its ``signed_requests_grading``
-   record (its ``jwks``), and every kit keyid onboarded at that principal.
+   record (its ``jwks``), and every kit keyid onboarded at that principal; and the same JWKS on
+   the principal the runner's bearer resolves (:func:`trust_kit_at_bearer`), which is the
+   signer of every ordinary storyboard call.
 3. ``test-revoked-2026`` pre-revoked before the negative phase ->
    ``ADCP_SIGNING_REVOKED_KEYIDS``, the one process setting grading needs. It can only add
    refusals, so it stays deployment configuration and applies to every tenant.
@@ -40,6 +42,7 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
     from src.core.database.models import Account
+    from src.core.database.repositories.principal import PrincipalRepository
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(_PROJECT_ROOT) not in sys.path:
@@ -81,6 +84,19 @@ COUNTERPARTY_AGENT_URL = "https://runner.adcp-conformance.test/a2a"
 #: lookup ambiguous.
 COUNTERPARTY_PRINCIPAL_ID = "storyboard-conformance-runner"
 COUNTERPARTY_PRINCIPAL_TOKEN = "storyboard-conformance-runner-token-not-presented"
+
+#: The ``agent_url`` recorded on the principal the runner's BEARER resolves.
+#:
+#: The runner signs ordinary storyboard calls with ``test-ed25519-2026`` and still sends its
+#: bearer (the kit's ``functional_dispatch``: ``preserve_transport_auth: true``). When a
+#: bearer resolves a principal, the verifier treats that principal as the signer
+#: (security.mdx "agent_url derivation"), so the keys have to be on that principal, and a
+#: principal with no ``agent_url`` resolves no keys at all (``_resolution_for``).
+#:
+#: A separate URL from :data:`COUNTERPARTY_AGENT_URL` because ``agent_url`` is unique per
+#: tenant (``uq_principals_tenant_agent_url``). Under ``.test`` for the same reason: nothing
+#: dials it, because the grading record's JWKS replaces the brand.json walk.
+BEARER_AGENT_URL = "https://storyboard-runner.adcp-conformance.test/mcp"
 
 #: The operation every graded vector but two addresses, and therefore the one operation
 #: ``required_for`` has to name.
@@ -328,7 +344,7 @@ def seed() -> None:
 
         # The runner's commercial state, recorded on BOTH principals it can resolve as --
         # the same reason both get the account grants below: which one carries a request
-        # depends on whether it was signed, and the billing-gate kit describes the caller.
+        # depends on whether it carried the bearer, and the billing-gate kit describes the caller.
         passthrough_only = kit_runner_is_passthrough_only()
         principals = PrincipalRepository(session, tenant.tenant_id)
         counterparty = principals.find_by_agent_url(COUNTERPARTY_AGENT_URL)
@@ -353,9 +369,37 @@ def seed() -> None:
         kids = counterparty_kids(jwks)
         principals.onboard_signing_keyids(counterparty.principal_id, kids)
         print(f"   grading record written; keyids onboarded at the counterparty: {kids}")
+        bearer_id = trust_kit_at_bearer(principals, jwks)
+        print(f"   kit JWKS trusted at the bearer's principal {bearer_id} ({BEARER_AGENT_URL})")
 
         _seed_webhook_storyboard_account(session, tenant.tenant_id)
         session.commit()
+
+
+def trust_kit_at_bearer(principals: PrincipalRepository, jwks: dict[str, Any]) -> str:
+    """Make the principal the runner's bearer resolves verify the kit's signatures.
+
+    Ordinary storyboard calls carry both the bearer and a ``test-ed25519-2026`` signature,
+    and the verifier checks such a call against the BEARER's principal (#2875). That
+    principal gets :data:`BEARER_AGENT_URL` and a grading record holding *jwks*; without
+    them every signed ``create_media_buy`` is refused ``request_signature_key_unknown``.
+    Returns that principal's id.
+
+    No keyid is onboarded here. Onboarding is only for bearer-less requests (the vector
+    probes), and each keyid maps to one principal, so the kit's keyids stay at the
+    counterparty. The record carries the counterparty's replay TTL, so these rows drain
+    as fast as the vectors' rows do, but not its lowered replay cap: that cap is a grading
+    target for ``negative/020``, which only the counterparty is graded on.
+    """
+    from src.core.credentials import hash_token
+    from src.core.signing.grading import SignedRequestsGrading
+
+    bearer = principals.find_by_token_hash(hash_token(STORYBOARD_TOKEN))
+    if bearer is None:
+        raise SystemExit("No principal for the runner's bearer. Run scripts.setup.seed_storyboard_tenant first.")
+    bearer.agent_url = BEARER_AGENT_URL
+    bearer.signed_requests_grading = SignedRequestsGrading(jwks=jwks, replay_ttl_seconds=GRADING_REPLAY_TTL_SECONDS)
+    return bearer.principal_id
 
 
 def _seed_webhook_storyboard_account(session: Session, tenant_id: str) -> None:
@@ -421,12 +465,12 @@ def _seed_webhook_storyboard_account(session: Session, tenant_id: str) -> None:
     print(f"   storyboard accounts present: {len(seeded)}")
 
     # BOTH principals the runner can resolve as, because which one carries the request
-    # depends on how it was authenticated. This tenant declares ``required_for`` signing,
-    # so a SIGNED call resolves to the principal the signature establishes
-    # (``COUNTERPARTY_PRINCIPAL_ID`` — the ``agent_url`` the verifier walks to), while an
-    # unsigned call resolves to the one the BEARER names. Account resolution is scoped to
-    # the RESOLVED principal's grants (#1417), so granting only the bearer leaves every
-    # signed request answering ACCOUNT_NOT_FOUND — indistinguishably from no account row
+    # depends on how it was authenticated. A signed call WITHOUT a bearer (a vector probe)
+    # resolves to the principal its keyid is onboarded at (``COUNTERPARTY_PRINCIPAL_ID``),
+    # while any call carrying the bearer, signed or not, resolves to the one the BEARER
+    # names. Account resolution is scoped to the RESOLVED principal's grants (#1417), so
+    # granting only the bearer leaves every bearer-less signed request answering
+    # ACCOUNT_NOT_FOUND — indistinguishably from no account row
     # at all, which is exactly how this went undiagnosed through one full run.
     for principal_id in sorted({principal.principal_id, COUNTERPARTY_PRINCIPAL_ID}):
         for account_id in seeded:
