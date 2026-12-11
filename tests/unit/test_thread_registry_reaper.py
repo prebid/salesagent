@@ -15,14 +15,12 @@ module-level service reapers — i.e. through the public service accessors
 that real callers use, not through the ThreadRegistry class directly
 (``test_thread_registry.py`` covers the class in isolation):
 
-============================  ===================  =====================  ==========
-service                       list accessor        membership accessor    match kind
-============================  ===================  =====================  ==========
-background_sync_service       get_active_syncs     is_sync_running        exact
-order_approval_service        get_active_approvals is_approval_running    exact
-background_approval_service   get_active_          is_approval_task_      substring
-                              approval_tasks       running
-============================  ===================  =====================  ==========
+============================  ===================  =====================
+service                       list accessor        membership accessor
+============================  ===================  =====================
+background_sync_service       get_active_syncs     is_sync_running
+order_approval_service        get_active_approvals is_approval_running
+============================  ===================  =====================
 
 The dual-dict sites (``delivery_simulator``, ``gam/reporting``) carry a
 parallel ``_stop_signals`` dict and a reap callback; their dual-dict
@@ -46,7 +44,7 @@ from dataclasses import dataclass
 import pytest
 
 from src.core.thread_registry import ThreadRegistry
-from src.services import background_approval_service, background_sync_service, order_approval_service
+from src.services import background_sync_service, order_approval_service
 
 from ._thread_registry_helpers import dead_thread, live_thread, release
 
@@ -55,11 +53,9 @@ from ._thread_registry_helpers import dead_thread, live_thread, release
 class ReaperCase:
     """One ThreadRegistry-backed service reaper, addressed via its public accessors.
 
-    ``key_for`` maps a logical id to the registry key the service stores. For
-    exact-match services it is the identity; for the substring-match
-    background_approval service the production key is
-    ``approval_{order_id}_{workflow_step_id}`` while the membership accessor
-    is queried with just ``order_id``.
+    ``key_for`` maps a logical id to the registry key the service stores, and
+    ``query_for`` maps it to what the membership accessor is queried with. Both
+    services store and query the id itself.
     """
 
     id: str
@@ -68,7 +64,6 @@ class ReaperCase:
     is_running: Callable[[str], bool]
     key_for: Callable[[str], str]
     query_for: Callable[[str], str]
-    substring: bool
 
 
 CASES: list[ReaperCase] = [
@@ -79,7 +74,6 @@ CASES: list[ReaperCase] = [
         is_running=background_sync_service.is_sync_running,
         key_for=lambda x: x,
         query_for=lambda x: x,
-        substring=False,
     ),
     ReaperCase(
         id="order_approval_service",
@@ -88,23 +82,10 @@ CASES: list[ReaperCase] = [
         is_running=order_approval_service.is_approval_running,
         key_for=lambda x: x,
         query_for=lambda x: x,
-        substring=False,
-    ),
-    ReaperCase(
-        id="background_approval_service",
-        registry=background_approval_service._active_approval_tasks,
-        list_active=background_approval_service.get_active_approval_tasks,
-        is_running=background_approval_service.is_approval_task_running,
-        # Production thread_id is approval_{order_id}_{workflow_step_id};
-        # the accessor matches on the order_id substring.
-        key_for=lambda order_id: f"approval_{order_id}_step1",
-        query_for=lambda order_id: order_id,
-        substring=True,
     ),
 ]
 
 _CASE_PARAMS = [pytest.param(c, id=c.id) for c in CASES]
-_SUBSTRING_PARAMS = [pytest.param(c, id=c.id) for c in CASES if c.substring]
 
 
 @pytest.fixture
@@ -225,37 +206,3 @@ def test_reaper_handles_mixed_state(case: ReaperCase) -> None:
     finally:
         release(live1, ev1)
         release(live2, ev2)
-
-
-# ---------------------------------------------------------------------------
-# Scenario 7 (substring services only): the substring-match membership
-# accessor still works after reaping. background_approval_service stores
-# ``approval_{order_id}_{workflow_step_id}`` and queries by the order_id
-# substring (``any(order_id in tid for tid in reg)`` semantics).
-# ---------------------------------------------------------------------------
-@pytest.mark.parametrize("case", _SUBSTRING_PARAMS, indirect=True)
-def test_substring_accessor_matches_live_and_reaps_dead(case: ReaperCase) -> None:
-    """Substring membership: matches a live composite key, False after a dead one is reaped."""
-    assert case.substring is True  # guards the param filter — only substring cases reach here
-
-    live_key = case.key_for("order42")  # approval_order42_step1
-    live, ev = live_thread()
-    try:
-        case.registry.add(live_key, live)
-
-        # Substring of a live composite key matches.
-        assert case.is_running("order42") is True
-        # A different order id does not match.
-        assert case.is_running("order99") is False
-
-        # Add a dead composite key for a third order; substring query reaps it.
-        dead_key = case.key_for("order77")  # approval_order77_step1
-        case.registry.add(dead_key, dead_thread())
-        assert case.is_running("order77") is False
-        assert case.registry.contains(dead_key) is False
-
-        # The live entry is still matched and still present.
-        assert case.is_running("order42") is True
-        assert case.registry.contains(live_key) is True
-    finally:
-        release(live, ev)

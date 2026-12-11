@@ -43,7 +43,7 @@ def test_dead_thread_reaped_on_contains():
 
 
 def test_contains_substring_partial_match():
-    """contains_substring() finds keys by partial match (is_approval_task_running)."""
+    """contains_substring() finds keys by partial match."""
     reg = ThreadRegistry()
     t, release = _live_thread()
     try:

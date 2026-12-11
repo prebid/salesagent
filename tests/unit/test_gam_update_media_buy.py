@@ -1,8 +1,9 @@
 """Unit tests for GAM adapter update_media_buy method.
 
-Tests that package budget and pause updates reach the GAM line items, read from the
-stored packages the update tool passes in, and that unsupported actions return
-explicit errors (no silent failures).
+Tests that package budget updates reach the GAM line items, read from the stored
+packages the update tool passes in, and that unsupported actions return explicit
+errors (no silent failures). A pause and a resume are graded against the GAM stand-in
+by ``tests/bdd/features/local-gam-pause-resume.feature``.
 """
 
 from datetime import UTC, datetime
@@ -13,6 +14,7 @@ import pytest
 
 from src.adapters.base import AdapterUpdateResult
 from src.core.database.repositories.media_buy import stored_package_of
+from src.core.exceptions import AdCPAdapterError
 from src.core.stored_package import StoredPackage
 
 
@@ -139,151 +141,6 @@ def test_unsupported_action_returns_explicit_error():
     # The identifier is STRUCTURED now: it lives in details/field, not in prose.
 
 
-def test_pause_resume_package_actions_work():
-    """Test that pause/resume package actions work via GAM API."""
-    from src.adapters.google_ad_manager import GoogleAdManager
-
-    media_buy_id = "mb_test123"
-    package_id = "pkg_test456"
-
-    # Mock database session and MediaPackage
-    mock_package = Mock()
-    mock_package.package_id = package_id
-    mock_package.package_config = {
-        "budget": 19000,
-        "product_id": "prod_1",
-        "platform_line_item_id": "123456",  # Add platform ID for GAM sync
-    }
-
-    # Create a minimal mock adapter with orders_manager
-    mock_adapter = Mock(spec=GoogleAdManager)
-    mock_adapter.log = Mock()
-    mock_adapter.tenant_id = "tenant_test123"  # Add tenant_id for tenant isolation
-    mock_adapter._is_admin_principal = Mock(return_value=False)
-    mock_adapter._requires_manual_approval = Mock(return_value=False)
-    mock_adapter.workflow_manager = Mock()
-    # Mock orders_manager for GAM API sync
-    mock_adapter.orders_manager = Mock()
-    mock_adapter.orders_manager.pause_line_item = Mock(return_value=True)
-    mock_adapter.orders_manager.resume_line_item = Mock(return_value=True)
-
-    packages = [_stored(package_id, mock_package.package_config)]
-
-    # Test pause_package
-    result = GoogleAdManager.update_media_buy(
-        mock_adapter,
-        media_buy_id=media_buy_id,
-        action="pause_package",
-        package_id=package_id,
-        budget=None,
-        today=datetime.now(UTC),
-        packages=packages,
-    )
-
-    # Verify pause was called
-    mock_adapter.orders_manager.pause_line_item.assert_called_once_with("123456")
-
-    # Verify success response
-    assert isinstance(result, AdapterUpdateResult), "pause_package should return success"
-    assert result.media_buy_id == media_buy_id
-
-    # Reset mocks for next test
-    mock_adapter.orders_manager.pause_line_item.reset_mock()
-    mock_adapter.orders_manager.resume_line_item.reset_mock()
-
-    # Test resume_package
-    result = GoogleAdManager.update_media_buy(
-        mock_adapter,
-        media_buy_id=media_buy_id,
-        action="resume_package",
-        package_id=package_id,
-        budget=None,
-        today=datetime.now(UTC),
-        packages=packages,
-    )
-
-    # Verify resume was called
-    mock_adapter.orders_manager.resume_line_item.assert_called_once_with("123456")
-
-    # Verify success response
-    assert isinstance(result, AdapterUpdateResult), "resume_package should return success"
-    assert result.media_buy_id == media_buy_id
-
-
-def test_pause_resume_media_buy_actions_work():
-    """Test that pause/resume media buy actions work via GAM API (all packages)."""
-    from src.adapters.google_ad_manager import GoogleAdManager
-
-    media_buy_id = "mb_test123"
-
-    # Mock database session and multiple MediaPackages
-    mock_package1 = Mock()
-    mock_package1.package_id = "pkg1"
-    mock_package1.package_config = {"platform_line_item_id": "111"}
-
-    mock_package2 = Mock()
-    mock_package2.package_id = "pkg2"
-    mock_package2.package_config = {"platform_line_item_id": "222"}
-
-    # Create a minimal mock adapter with orders_manager
-    mock_adapter = Mock(spec=GoogleAdManager)
-    mock_adapter.log = Mock()
-    mock_adapter.tenant_id = "tenant_test123"  # Add tenant_id for tenant isolation
-    mock_adapter._is_admin_principal = Mock(return_value=False)
-    mock_adapter._requires_manual_approval = Mock(return_value=False)
-    mock_adapter.workflow_manager = Mock()
-    # Mock orders_manager for GAM API sync
-    mock_adapter.orders_manager = Mock()
-    mock_adapter.orders_manager.pause_line_item = Mock(return_value=True)
-    mock_adapter.orders_manager.resume_line_item = Mock(return_value=True)
-
-    packages = [_stored(p.package_id, p.package_config) for p in (mock_package1, mock_package2)]
-
-    # Test pause_media_buy
-    result = GoogleAdManager.update_media_buy(
-        mock_adapter,
-        media_buy_id=media_buy_id,
-        action="pause_media_buy",
-        package_id=None,
-        budget=None,
-        today=datetime.now(UTC),
-        packages=packages,
-    )
-
-    # Verify pause was called for both packages
-    assert mock_adapter.orders_manager.pause_line_item.call_count == 2
-    mock_adapter.orders_manager.pause_line_item.assert_any_call("111")
-    mock_adapter.orders_manager.pause_line_item.assert_any_call("222")
-
-    # Verify success response
-    assert isinstance(result, AdapterUpdateResult), "pause_media_buy should return success"
-    assert result.media_buy_id == media_buy_id
-
-    # Reset mocks for next test
-    mock_adapter.orders_manager.pause_line_item.reset_mock()
-    mock_adapter.orders_manager.resume_line_item.reset_mock()
-
-    # Test resume_media_buy
-    result = GoogleAdManager.update_media_buy(
-        mock_adapter,
-        media_buy_id=media_buy_id,
-        action="resume_media_buy",
-        package_id=None,
-        budget=None,
-        today=datetime.now(UTC),
-        packages=packages,
-    )
-
-    # Verify resume was called for both packages
-    assert mock_adapter.orders_manager.resume_line_item.call_count == 2
-    mock_adapter.orders_manager.resume_line_item.assert_any_call("111")
-    mock_adapter.orders_manager.resume_line_item.assert_any_call("222")
-
-    # Verify success response
-    assert isinstance(result, AdapterUpdateResult), "resume_media_buy should return success"
-    assert result.media_buy_id == media_buy_id
-
-
 class TestGAMUpdateMediaBuyTaxonomyRaiseSites:
     """Drive the GAM update_media_buy raise sites for the adapter-taxonomy
     classes so a class-swap at the site is caught.
@@ -381,7 +238,7 @@ class TestGAMUpdateMediaBuyTaxonomyRaiseSites:
 
         mock_adapter = self._build_mock_adapter()
         # First line item pauses, second fails -> at least one failed item -> production raises.
-        mock_adapter.orders_manager.pause_line_item = Mock(side_effect=[True, False])
+        mock_adapter.orders_manager.perform_line_item_action = Mock(side_effect=[None, AdCPAdapterError()])
 
         with pytest.raises(AdCPBulkUpdateError) as exc_info:
             GoogleAdManager.update_media_buy(

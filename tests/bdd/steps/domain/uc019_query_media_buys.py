@@ -28,7 +28,6 @@ from tests.bdd.steps._outcome_helpers import (
 )
 from tests.bdd.steps.generic._create_request import build_create_request_kwargs
 from tests.bdd.steps.generic._dispatch import dispatch_request
-from tests.bdd.steps.generic._table import bracket_list
 from tests.bdd.steps.generic.then_error import _wire_code, _wire_error_object, _wire_suggestion
 from tests.bdd.steps.generic.then_media_buy_readback import (
     _resolve_media_buy_id,
@@ -3195,15 +3194,6 @@ def then_media_buy_wire_field_degraded(ctx: dict, mb_id: str, field: str) -> Non
     assert buy.get(field) is None, (
         f"expected the legacy-invalid {field!r} to render empty on media buy {mb_id!r}; got {buy.get(field)!r}"
     )
-
-
-@then(parsers.parse('the media buy "{mb_id}" valid_actions set should equal {expected_actions}'))
-def then_media_buy_valid_actions_set_equal(ctx: dict, mb_id: str, expected_actions: str) -> None:
-    """Compare the buyer-visible valid_actions set with the scenario's expected values."""
-    expected = bracket_list(expected_actions)
-    actual = _wire_media_buy(ctx, mb_id).get("valid_actions")
-    assert isinstance(actual, list), f"Expected valid_actions array on the wire, got {actual!r}"
-    assert sorted(actual) == sorted(expected), f"valid_actions for {mb_id!r}: {actual!r} != {expected!r}"
 
 
 @then(parsers.parse('the response should include media buy "{mb_id}" with package "{pkg_id}"'))

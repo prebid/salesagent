@@ -704,11 +704,35 @@ class MediaBuyCreateEnv(
         """Every ad-server adapter this env patches, one entry per production ``get_adapter``.
 
         The one list a Given configuring the adapter and a Then reading what it received
-        both walk, so a module that gains its own patched ``get_adapter`` is added here once
-        and both sides see it. This env patches the create module's; a subclass that patches
-        another module's overrides this and appends its own.
+        both walk. It is derived from :meth:`_production_adapters`, so a module that gains its
+        own patched adapter is added there once. An adapter that runs production
+        (:meth:`_run_the_tenant_adapter_here`) is left out: nothing calls its mock, so a Given
+        that configured it and a Then that read it would both be wrong without failing.
         """
-        return [self.mock["adapter"].return_value]
+        return [
+            self.mock[key].return_value for key in self._production_adapters() if not self._adapter_runs_production(key)
+        ]
+
+    @classmethod
+    def _production_adapters(cls) -> dict[str, Callable[..., Any]]:
+        """Each patched adapter key, and the production callable its patch replaces.
+
+        The one declaration :meth:`_run_the_tenant_adapter_here`, :meth:`run_ad_server` and
+        :meth:`adapter_mocks` derive from. A subclass that patches another module's adapter
+        adds its row.
+        """
+        from src.core.helpers.adapter_helpers import get_adapter
+
+        return {"adapter": get_adapter}
+
+    def _adapter_runs_production(self, key: str) -> bool:
+        """Whether the patch under *key* delegates to the production callable it replaced."""
+        return self.mock[key].side_effect is self._production_adapters()[key]
+
+    def _run_the_tenant_adapter_here(self) -> None:
+        """Every patched adapter delegates to the production callable it replaced."""
+        for key, production in self._production_adapters().items():
+            self.mock[key].side_effect = production
 
     def report_creative_deadline(self, deadline: datetime) -> None:
         """Make the ad server report *deadline* as the creative_deadline of every order it creates.
@@ -786,10 +810,8 @@ class MediaBuyCreateEnv(
         The e2e branch does only half 1: the live server patches nothing, so the
         decision is already production's there.
         """
-        from src.core.helpers.adapter_helpers import get_adapter
-
         self._write_adapter_config(adapter_type)
-        self.mock["adapter"].side_effect = get_adapter
+        self._run_the_tenant_adapter_here()
 
     def get_currency_limit(self, currency: str) -> Any:
         """The tenant's ``CurrencyLimit`` row for ``currency``. Raises when there is none.

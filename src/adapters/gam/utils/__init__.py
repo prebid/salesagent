@@ -17,7 +17,6 @@ from .constants import (
     GAM_MAX_DIMENSIONS,
     GAM_SCOPES,
     GAMCreativeType,
-    GAMLineItemStatus,
     GAMOrderStatus,
     GAMTargetingType,
 )
@@ -83,7 +82,6 @@ __all__ = [
     # Constants
     "GAMCreativeType",
     "GAMOrderStatus",
-    "GAMLineItemStatus",
     "GAMTargetingType",
     "GAM_SCOPES",
     "GAM_CREATIVE_SIZE_LIMITS",
