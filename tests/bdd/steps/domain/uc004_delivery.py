@@ -4098,19 +4098,16 @@ def _ensure_media_buy_in_db(
 
     from datetime import date as _date
 
-    from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
+    from tests.factories import MediaBuyFactory
 
     # Ensure tenant exists
     if "db_tenant" not in ctx:
-        ctx["db_tenant"] = TenantFactory(tenant_id=ctx.get("tenant_id", "test_tenant"))
+        ctx["db_tenant"] = env.ensure_tenant()
 
     # Ensure principal exists
     principal_key = f"db_principal_{owner}"
     if principal_key not in ctx:
-        ctx[principal_key] = PrincipalFactory(
-            tenant=ctx["db_tenant"],
-            principal_id=owner,
-        )
+        ctx[principal_key] = env.ensure_principal(ctx["db_tenant"], owner)
 
     # A seeded status only survives where its flight window agrees with it: the real
     # status scheduler the app-backed transports run promotes a mid-flight
