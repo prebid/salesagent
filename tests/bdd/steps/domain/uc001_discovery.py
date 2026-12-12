@@ -75,6 +75,11 @@ def _add_catalog_product(
     catalog.append(product_id)
 
 
+def _one_of(labels: Iterable[str]) -> str:
+    """A regex alternation matching exactly *labels*, generated so it cannot drift from them."""
+    return "|".join(re.escape(label) for label in labels)
+
+
 # ── The seller's own AI configuration ───────────────────────────────
 
 
@@ -175,13 +180,30 @@ def given_discovery_without_brand(ctx: dict) -> None:
     ctx[_REQUEST_BRAND] = OMIT
 
 
-@given("the catalog also contains a product restricted to an authenticated buyer")
-def given_restricted_catalog_product(ctx: dict) -> None:
-    """A priced private product makes anonymous visibility and pricing non-vacuous."""
-    buyer = PrincipalFactory(tenant=ctx["tenant"])
+#: allowed_principal_ids of the second catalog product, by the sentence that names it
+#: (BR-RULE-003). "The Buyer" is the principal the Background seeded and authenticates as
+#: (``given_tenant`` stores it as ``ctx["principal"]``); "an authenticated buyer" is
+#: another principal of the same tenant, seeded here.
+_RESTRICTIONS: dict[str, Callable[[dict], list[str] | None]] = {
+    "with allowed_principal_ids null": lambda ctx: None,
+    "with an empty allowed_principal_ids list": lambda ctx: [],
+    "restricted to the Buyer": lambda ctx: [ctx["principal"].principal_id],
+    "restricted to an authenticated buyer": lambda ctx: [PrincipalFactory(tenant=ctx["tenant"]).principal_id],
+}
+
+
+@given(parsers.re(rf"the catalog also contains a product (?P<restriction>{_one_of(_RESTRICTIONS)})"))
+def given_restricted_catalog_product(ctx: dict, restriction: str) -> None:
+    """The second, priced catalog product, with the allowed_principal_ids the sentence names.
+
+    A restricted product makes anonymous visibility and pricing non-vacuous; a non-empty
+    list is recorded as ``ctx["restricted_product_ids"]`` for the Thens that read it.
+    """
+    allowed_principal_ids = _RESTRICTIONS[restriction](ctx)
     product_id, name = _CATALOG[1]
-    _add_catalog_product(ctx, product_id, name, allowed_principal_ids=[buyer.principal_id])
-    ctx["restricted_product_ids"] = [product_id]
+    _add_catalog_product(ctx, product_id, name, allowed_principal_ids=allowed_principal_ids)
+    if allowed_principal_ids:
+        ctx["restricted_product_ids"] = [product_id]
 
 
 @given("the catalog also contains a product with only CPA pricing")
@@ -559,11 +581,6 @@ _CATALOG_BRAND_BOUNDARIES = {
     "catalog present + brand with domain only (minimal brand-ref)": "catalog_with_brand",
     "catalog present + brand with domain and brand_id (full brand-ref)": "catalog_with_full_brand_ref",
 }
-
-
-def _one_of(labels: Iterable[str]) -> str:
-    """A regex alternation matching exactly *labels*, generated so it cannot drift from them."""
-    return "|".join(re.escape(label) for label in labels)
 
 
 def _send_catalog_brand(ctx: dict, partition: str) -> None:
