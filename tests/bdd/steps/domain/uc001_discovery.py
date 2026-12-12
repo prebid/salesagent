@@ -65,13 +65,20 @@ def _add_catalog_product(
     pricing_options: Iterable[Mapping[str, Any]] = ({},),
     **columns: Any,
 ) -> None:
-    """Create a priced product (pricing so it survives conversion) at the end of the catalog."""
+    """Create a priced product (pricing so it survives conversion) at the end of the catalog.
+
+    Its ``PricingOption`` rows are kept in ``ctx["catalog_pricing"]`` by product id, so a Then
+    grades the wire against what the Given stored rather than restating the factory's terms.
+    """
     catalog: list[str] = ctx.setdefault("catalog", [])
     assert not catalog or product_id > catalog[-1], (
         f"{product_id!r} does not sort after {catalog[-1]!r}; ProductRepository.list_all orders by "
         "product_id, so a product added 'after it in catalog order' must sort after it"
     )
-    priced_product(ctx["tenant"], product_id=product_id, name=name, pricing_options=pricing_options, **columns)
+    _, options = priced_product(
+        ctx["tenant"], product_id=product_id, name=name, pricing_options=pricing_options, **columns
+    )
+    ctx.setdefault("catalog_pricing", {})[product_id] = options
     catalog.append(product_id)
 
 
@@ -453,12 +460,50 @@ def then_products_sorted_by_score(ctx: dict) -> None:
     assert actual == expected, f"Expected products[] sorted by score {expected}, got {actual}"
 
 
+def _wire_and_seeded_pricing(ctx: dict) -> list[tuple[list[dict[str, Any]], list[Any]]]:
+    """Each returned product's wire ``pricing_options`` beside the rows its Given seeded.
+
+    The result must be nonempty, or "every product" holds vacuously. Which products are
+    returned is graded by the scenarios' own discovery Thens.
+    """
+    products = wire_field(ctx, "products")
+    assert products, "Expected a nonempty products[], so the pricing of every product is observable"
+    seeded: dict[str, list[Any]] = ctx["catalog_pricing"]
+    return [(product["pricing_options"], seeded[product["product_id"]]) for product in products]
+
+
 @then("every product should have pricing options without price values")
 def then_anonymous_pricing_suppressed(ctx: dict) -> None:
-    """A nonempty public result retains option metadata and exposes no price values."""
-    assert [product["pricing_options"] for product in wire_field(ctx, "products")] == [
-        [{"pricing_option_id": "cpm_usd_fixed", "pricing_model": "cpm", "currency": "USD", "max_bid": False}]
+    """A nonempty public result retains each seeded option's metadata and exposes no price values."""
+    pairs = _wire_and_seeded_pricing(ctx)
+    actual = [wire for wire, _ in pairs]
+    expected = [
+        [
+            {
+                "pricing_option_id": option.pricing_option_id,
+                "pricing_model": option.pricing_model,
+                "currency": option.currency,
+                "max_bid": False,
+            }
+            for option in seeded
+        ]
+        for _, seeded in pairs
     ]
+    assert actual == expected, f"Expected pricing options without prices {expected}, got {actual}"
+
+
+@then("every product should retain its full pricing_options")
+def then_pricing_retained(ctx: dict) -> None:
+    """An authenticated caller gets each seeded option with its price (BR-RULE-004 INV-2).
+
+    get_products.mdx "Authentication Behavior" at the pinned 3.2.7: credentials bring full
+    pricing, so ``fixed_price`` is the stored rate. The anonymous half above grades the same
+    rows with the price withheld.
+    """
+    pairs = _wire_and_seeded_pricing(ctx)
+    actual = [[(option["pricing_option_id"], option.get("fixed_price")) for option in wire] for wire, _ in pairs]
+    expected = [[(option.pricing_option_id, float(option.rate)) for option in seeded] for _, seeded in pairs]
+    assert actual == expected, f"Expected pricing options {expected}, got {actual}"
 
 
 @then("no products with allowed_principal_ids restrictions should be visible")
