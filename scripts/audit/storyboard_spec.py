@@ -333,6 +333,70 @@ _CAPABILITY_MATCHERS = ("equals", "contains", "present")
 _REQUIRES_SCENARIOS_RE = re.compile(r"^requires_scenarios:\n((?:\s+-\s+\S+\n)+)", re.M)
 
 
+#: The pinned contract every runner's output follows, relative to the compliance root.
+RUNNER_OUTPUT_CONTRACT = "universal/runner-output-contract.yaml"
+_SKIP_RESULT_BLOCK_RE = re.compile(r"^skip_result:[ \t]*\n(?P<body>(?:(?:[ \t]+.*)?\n)*)", re.M)
+
+
+def skip_reasons(dist: Path) -> dict[str, str]:
+    """``skip_result.reasons`` from the pinned runner-output contract: reason -> its first paragraph.
+
+    Only that one block goes to the YAML parser, for the reason the module docstring gives.
+    The first paragraph is the definition; the rest is the detail each reason MUST carry.
+    """
+    path = dist / RUNNER_OUTPUT_CONTRACT
+    if not path.is_file():
+        raise StoryboardAuditError(f"missing runner-output contract: {path}")
+    block = _SKIP_RESULT_BLOCK_RE.search(path.read_text(encoding="utf-8"))
+    if block is None:
+        raise StoryboardAuditError(f"{path} has no top-level skip_result block")
+    parsed = yaml.safe_load("skip_result:\n" + block["body"])["skip_result"] or {}
+    reasons = parsed.get("reasons") or {}
+    # The contract nests one note about narrower runner-side reasons under ``reasons`` as
+    # ``description``; it is documentation of the enum, not a member of it.
+    return {
+        str(reason): " ".join(str(text).strip().split("\n\n", 1)[0].split())
+        for reason, text in reasons.items()
+        if reason != "description"
+    }
+
+
+def _gate_block(pattern: re.Pattern[str], text: str, name: str) -> Any:
+    """One top-level gate block of a storyboard, parsed; None when the storyboard has none.
+
+    *pattern* captures the flow form as ``inline`` and the block form as ``body``. Only
+    the block goes to the YAML parser, for the reason the module docstring gives.
+    """
+    match = pattern.search(text)
+    if not match:
+        return None
+    fragment = match.group("inline") or textwrap.dedent(match.group("body"))
+    try:
+        return yaml.safe_load(fragment)
+    except yaml.YAMLError as exc:  # a malformed gate must not read as "no gate"
+        raise StoryboardAuditError(f"{name} block is not parseable YAML: {exc}") from exc
+
+
+#: The storyboard-level ``requires:`` runtime gates, block list or flow list.
+_REQUIRES_BLOCK_RE = re.compile(r"^requires:[ \t]*(?P<inline>\[.*\])?[ \t]*\n(?P<body>(?:(?:[ \t]+.*)?\n)*)", re.M)
+
+
+def runtime_requires(text: str) -> set[str]:
+    """The storyboard-level ``requires:`` gates (``controller``, ``multi_agent``, ...), or empty.
+
+    A load-time precondition: per the pinned runner-output contract, a runner that
+    cannot meet one skips the whole storyboard as ``requirement_unmet``. This is the
+    gate that decides whether ``comply_test_controller`` is required; ``required_tools``
+    is an any-of list, so the tool appearing there does not make it required.
+    """
+    gates = _gate_block(_REQUIRES_BLOCK_RE, text, "requires")
+    if gates is None:
+        return set()
+    if not isinstance(gates, list):
+        raise StoryboardAuditError(f"requires must be a list, got {gates!r}")
+    return {str(g) for g in gates}
+
+
 def required_tools(text: str) -> set[str]:
     """The ``required_tools:`` any-of list from a storyboard's raw text, or empty."""
     block = _TOOLS_BLOCK_RE.search(text)
@@ -352,14 +416,9 @@ def requires_capability(text: str) -> tuple[str, str, str] | None:
     phase-level gate is deliberately not returned: the schema scopes it to its
     phase, so it is not a property of the storyboard.
     """
-    match = _CAPABILITY_BLOCK_RE.search(text)
-    if not match:
+    gate = _gate_block(_CAPABILITY_BLOCK_RE, text, "requires_capability")
+    if gate is None:
         return None
-    fragment = match.group("inline") or textwrap.dedent(match.group("body"))
-    try:
-        gate = yaml.safe_load(fragment)
-    except yaml.YAMLError as exc:  # a malformed gate must not read as "no gate"
-        raise StoryboardAuditError(f"requires_capability block is not parseable YAML: {exc}") from exc
     if not isinstance(gate, dict) or "path" not in gate:
         raise StoryboardAuditError(f"requires_capability declares no `path`: {gate!r}")
     declared = [m for m in _CAPABILITY_MATCHERS if m in gate]

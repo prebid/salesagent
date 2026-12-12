@@ -126,6 +126,7 @@ def classify(
     """
     return classify_gates(
         rel,
+        has_phases=bool(storyboard_spec.phases(text)),
         required_tools=storyboard_spec.required_tools(text),
         requires_capability=storyboard_spec.requires_capability(text),
         decl=decl,
@@ -136,6 +137,8 @@ def classify(
 
 def classify_gates(
     rel: str,
+    *,
+    has_phases: bool,
     required_tools: set[str],
     requires_capability: tuple[str, str, str] | None,
     decl: dict[str, set[str]],
@@ -164,6 +167,13 @@ def classify_gates(
     storyboard"), not an exhaustive list of what applies — treating it as one
     wrongly excludes scenarios that are graded on their own applicability.
     """
+    # A file with no phases is an index or placeholder, not a storyboard the runner
+    # executes (at 3.2.7: universal/governance.yaml, "Non-executable index", which no
+    # run lists in bundle_results; specialisms/sponsored-intelligence/index.yaml,
+    # `phases: []`). Grading us on it would publish a gap nothing can close.
+    if not has_phases:
+        return "OFF-PATH", "declares no phases — a non-executable index, not a graded storyboard"
+
     # Reachability first: if every index that pulls this scenario in is behind a
     # gate we fail, the scenario is unreachable regardless of its own directory.
     owners = (required_by or {}).get(storyboard_spec.storyboard_key(rel), [])
@@ -261,6 +271,7 @@ def statuses_from_vendored_index(repo: Path, index: dict[str, Any]) -> dict[str,
         capability = entry.get("requires_capability")
         status, _ = classify_gates(
             rel,
+            has_phases=bool(entry.get("phases")),
             required_tools=set(entry.get("required_tools", [])),
             requires_capability=_index_capability(capability),
             decl=declared,
@@ -348,7 +359,8 @@ def coverage_totals(rows: list[dict[str, Any]], *, liveness_measured: bool) -> d
     }
 
 
-def build(repo: Path, adcp: Path) -> dict[str, Any]:
+def build(repo: Path, adcp: Path, *, liveness: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """The coverage map; ``liveness`` is a merged liveness map to join in place of the artifact file."""
     version = storyboard_spec.pinned_version(repo)
     dist = storyboard_spec.dist_root(adcp, version)
     if not dist.is_dir():
@@ -363,14 +375,14 @@ def build(repo: Path, adcp: Path) -> dict[str, Any]:
     # reads as coverage. `covered_by` is presence of a `@storyboard-v3.1` tag plus a
     # `@source` footer and nothing more — a tagged scenario with zero bound steps has
     # counted as coverage since this map was written.
-    liveness = scenario_liveness_join.build_index({s for ids in claims.values() for s in ids})
-    liveness_measured = any(f.measured_this_run for f in liveness.values())
+    joined = scenario_liveness_join.build_index({s for ids in claims.values() for s in ids}, records=liveness)
+    liveness_measured = any(f.measured_this_run for f in joined.values())
 
     rows: list[dict[str, Any]] = []
     for sb in storyboard_spec.storyboards(dist):
         status, reason = classify(sb.rel, sb.text, decl, ADVERTISED_TOOLS, required_by)
         covered_by = sorted(set(claims.get(sb.stem, [])))
-        live = sorted(s for s in covered_by if liveness[s].graded_by_live_scenario)
+        live = sorted(s for s in covered_by if joined[s].graded_by_live_scenario)
         rows.append(
             {
                 "storyboard": sb.rel,

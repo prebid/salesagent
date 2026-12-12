@@ -45,6 +45,10 @@ def _score(path: Path) -> dict[str, Any]:
         "failed": data.get("failed"),
         "skipped": data.get("skipped"),
         "storyboards": len(executed),
+        # The runner's own breakdown of ``skipped``, by its canonical skip reason. A skip
+        # is the runner declining to grade, and WHY decides whether it is a gap to build
+        # (``missing_tool``) or one that is not ours to close (``not_applicable``).
+        "skipped_by_reason": data.get("skipped_by_reason") or {},
     }
 
 
