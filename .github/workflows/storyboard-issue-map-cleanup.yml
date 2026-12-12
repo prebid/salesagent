@@ -4,8 +4,8 @@ name: Storyboard Issue Map Cleanup
 # Weekly, it looks up every issue the map names and, when some have closed, opens or
 # updates ONE pull request (from a fixed branch) that removes them. The PR body lists each
 # removed issue with what closed it, so a reviewer can set `coverage: full` or map a
-# follow-up issue in the same PR. When nothing has closed, it closes an open cleanup PR
-# (whose removals would now drop open issues) and otherwise does nothing.
+# follow-up issue in the same PR. When nothing has closed, it deletes an open cleanup PR's branch
+# (closing the PR, whose removals would now drop open issues) and otherwise does nothing.
 #
 # A PR rather than a failing check: issues close outside this repository's PR flow, and a
 # red main for an unrelated closure would block everyone. The published roadmap already
@@ -94,12 +94,30 @@ jobs:
             fi
           fi
 
+          # With an open PR, a push replaces or deletes only the head whose authors were
+          # checked above; a commit pushed since then makes it fail instead of being lost.
+          if [ -n "$head_oid" ]; then
+            lease="--force-with-lease=refs/heads/${BRANCH}:${head_oid}"
+          else
+            lease='--force'
+          fi
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          push_branch() {
+            git -c http.extraheader="AUTHORIZATION: basic $auth" \
+              push "$lease" "https://github.com/${REPO}.git" "$1"
+          }
+
           # Every mapped issue is open again: an open cleanup PR would now remove live
-          # mappings, so it is closed.
+          # mappings, so its branch is deleted, which closes the PR.
           if [ "$CHANGED" != 'true' ]; then
             if [ -n "$pr" ]; then
-              gh pr close "$pr" -R "$REPO" --delete-branch \
-                --comment "Every issue in \`$MAP\` is open again, so this cleanup is no longer needed."
+              if ! push_branch ":refs/heads/${BRANCH}"; then
+                echo "::warning::$BRANCH changed after #$pr was checked; leaving the PR as it is."
+                exit 0
+              fi
+              gh pr comment "$pr" -R "$REPO" \
+                --body "Every issue in \`$MAP\` is open again, so this cleanup is no longer needed and its branch is deleted."
             fi
             exit 0
           fi
@@ -114,17 +132,7 @@ jobs:
             && [ "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$(git rev-parse 'HEAD^{tree}')" ]; then
             echo "$BRANCH is already up to date."
           else
-            # With an open PR, the push replaces only the head whose authors were checked
-            # above; a commit pushed since then makes it fail instead of being overwritten.
-            if [ -n "$head_oid" ]; then
-              lease="--force-with-lease=refs/heads/${BRANCH}:${head_oid}"
-            else
-              lease='--force'
-            fi
-            auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
-            echo "::add-mask::$auth"
-            git -c http.extraheader="AUTHORIZATION: basic $auth" \
-              push "$lease" "https://github.com/${REPO}.git" "HEAD:refs/heads/${BRANCH}"
+            push_branch "HEAD:refs/heads/${BRANCH}"
           fi
 
           body="$RUNNER_TEMP/body.md"
