@@ -286,6 +286,7 @@ def given_platform_ai_credential(ctx: dict) -> None:
         "ranking is applied (brief provided, ranking prompt configured) with the seller's AI configured {where}"
     )
 )
+@given(parsers.parse("ranking is configured with the seller's AI {where}"))
 def given_ranking_applied(ctx: dict, where: str) -> None:
     """The seller's ranking prompt and AI configuration; the When provides the brief."""
     _ranking_on(where)(ctx["env"])
