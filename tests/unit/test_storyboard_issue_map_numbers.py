@@ -21,7 +21,7 @@ from tests.unit._architecture_helpers import REPO_ROOT
 CEILING = 10_000
 
 
-def malformed(rows: dict[str, Any]) -> list[str]:
+def number_problems(rows: dict[str, Any]) -> list[str]:
     """``storyboard: problem`` for every issue entry that is not a plausible issue number."""
     problems = []
     for storyboard, row in rows.items():
@@ -44,7 +44,7 @@ def test_every_mapped_issue_number_is_well_formed() -> None:
     text = (REPO_ROOT / prune_closed_issues.ISSUE_MAP).read_text(encoding="utf-8")
     rows = (yaml.safe_load(text) or {}).get("storyboards") or {}
 
-    problems = malformed(rows)
+    problems = number_problems(rows)
 
     assert problems == [], f"{prune_closed_issues.ISSUE_MAP} has malformed issue numbers:\n" + "\n".join(
         f"  {p}" for p in problems
@@ -66,7 +66,7 @@ def test_the_guard_catches_each_typo_it_is_meant_to_catch() -> None:
         """
     )
 
-    assert malformed(rows) == [
+    assert number_problems(rows) == [
         "quoted.yaml: '1512' is not an integer",
         "extra_digit.yaml: #15120 is outside 1..9999",
         "zero.yaml: #0 is outside 1..9999",
