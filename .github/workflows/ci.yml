@@ -536,6 +536,10 @@ jobs:
       contents: read
       packages: read
     timeout-minutes: 30
+    env:
+      # One name for the reports artifact and its directory under runner.temp: the
+      # publish step writes there and the upload step reads it, so they must agree.
+      STORYBOARD_REPORTS: storyboard-reports
     steps:
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
@@ -641,36 +645,60 @@ jobs:
       #
       # if: always() — a failing conformance run is exactly when the reports are
       # worth reading.
+      #
+      # GitHub refuses a step summary over 1 MiB outright: the upload is aborted and
+      # every report this step wrote is lost (the three reached 1.4 MB in December
+      # 2026, and the summary showed none of them). So each report is written to a file and
+      # uploaded as the `storyboard-reports` artifact, and the summary takes a report
+      # only while the summary stays under SUMMARY_BUDGET; a report that does not fit
+      # is named there with its size and a pointer to the artifact. Every report taken
+      # leaves POINTER_RESERVE bytes free for the pointer lines (under 300 bytes each)
+      # of the reports after it, so the summary never exceeds SUMMARY_BUDGET.
       - name: Publish storyboard reports to the job summary
         if: always()
         env:
           ADCP_BUNDLE: ${{ steps.bundle.outputs.bundle-dir }}
+          REPORTS: ${{ runner.temp }}/${{ env.STORYBOARD_REPORTS }}
+          SUMMARY_BUDGET: 900000
+          POINTER_RESERVE: 1000
         run: |
           set -uo pipefail
+          mkdir -p "$REPORTS"
           emit() {  # $1 = generator stem, $2 = human title
-            printf '\n<details>\n<summary><b>%s</b></summary>\n\n' "$2" >> "$GITHUB_STEP_SUMMARY"
-            if uv run python "scripts/audit/$1.py" --repo . --adcp "$ADCP_BUNDLE" --markdown \
-                 >> "$GITHUB_STEP_SUMMARY" 2>/tmp/"$1".err; then
-              :
-            else
+            report="$REPORTS/$1.md"
+            if ! uv run python "scripts/audit/$1.py" --repo . --adcp "$ADCP_BUNDLE" --markdown \
+                 > "$report" 2>"$RUNNER_TEMP/$1.err"; then
               {
                 printf '\n> generator FAILED — stderr below\n\n```\n'
-                tail -40 /tmp/"$1".err
+                tail -40 "$RUNNER_TEMP/$1.err"
                 printf '\n```\n'
-              } >> "$GITHUB_STEP_SUMMARY"
+              } >> "$report"
             fi
-            printf '\n</details>\n' >> "$GITHUB_STEP_SUMMARY"
+            size=$(wc -c < "$report")
+            used=$(wc -c < "$GITHUB_STEP_SUMMARY")
+            if [ $((used + size + 200 + POINTER_RESERVE)) -le "$SUMMARY_BUDGET" ]; then
+              {
+                printf '\n<details>\n<summary><b>%s</b></summary>\n\n' "$2"
+                cat "$report"
+                printf '\n</details>\n'
+              } >> "$GITHUB_STEP_SUMMARY"
+            else
+              printf "\n**%s** (%s KB) does not fit in the job summary: download \`%s.md\` from the \`%s\` artifact of this run.\n" \
+                "$2" "$((size / 1024))" "$1" "$STORYBOARD_REPORTS" >> "$GITHUB_STEP_SUMMARY"
+              echo "::notice::$2 ($size bytes) is in the $STORYBOARD_REPORTS artifact, not the job summary"
+            fi
           }
           emit storyboard_coverage_map "Storyboard coverage map"
           emit storyboard_roadmap      "Storyboard roadmap"
           emit storyboard_check_index  "Storyboard check index (one row per graded check)"
-          # GitHub caps a job summary at 1 MiB and silently truncates past it.
-          # The three total ~562 KB today; say so out loud if that changes.
-          size=$(wc -c < "$GITHUB_STEP_SUMMARY")
-          echo "job summary: ${size} bytes (GitHub cap: 1048576)"
-          if [ "$size" -gt 1000000 ]; then
-            echo "::warning::storyboard job summary is ${size} bytes, near GitHub's 1 MiB cap — it will truncate"
-          fi
+          echo "job summary: $(wc -c < "$GITHUB_STEP_SUMMARY") bytes (budget $SUMMARY_BUDGET, GitHub cap 1048576)"
+      - name: Upload the storyboard reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.STORYBOARD_REPORTS }}
+          path: ${{ runner.temp }}/${{ env.STORYBOARD_REPORTS }}/
+          if-no-files-found: warn
       - name: Cleanup Docker services
         if: always()
         run: docker compose -f docker-compose.e2e.yml down -v 2>/dev/null || true

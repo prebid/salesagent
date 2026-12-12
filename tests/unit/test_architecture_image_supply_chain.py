@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 import yaml
 
+from scripts.ci.workflow_helpers import workflow_step
 from tests.helpers.bash_stubs import run_bash_with_stubs
 from tests.unit._architecture_helpers import assert_single_sha_pin, iter_action_pins, repo_root
 
@@ -234,9 +235,7 @@ def _release_sign_job() -> dict[str, Any]:
 
 
 def _release_step(step_id: str) -> dict[str, Any]:
-    steps = [step for step in _job_steps(_release_sign_job()) if step.get("id") == step_id]
-    assert len(steps) == 1, f"release sign-and-attest must have exactly one step with id {step_id!r}"
-    return steps[0]
+    return workflow_step(_release_workflow(), _SIGN_ATTEST_JOB, step_id=step_id)
 
 
 def _run_release_step(
