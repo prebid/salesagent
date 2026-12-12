@@ -108,6 +108,17 @@ from src.core.tools.registry import TOOLS  # noqa: E402
 ADVERTISED_TOOLS = frozenset(TOOLS)
 
 
+def advertises_required_tools(required_tools: set[str] | frozenset[str], advertised: set[str] | frozenset[str]) -> bool:
+    """The ``required_tools`` gate: LENIENT any-of, so only missing ALL of them fails it.
+
+    Per storyboard-schema.yaml, "missing **all** listed tools triggers a coverage-gap
+    skip"; an empty list gates nothing. This is the one statement of that rule:
+    ``classify_gates`` grades storyboards with it and ``coverage_scoreboard.offering``
+    marks use cases offered with it, so the two tables cannot disagree about it.
+    """
+    return not required_tools or bool(set(required_tools) & set(advertised))
+
+
 def classify(
     rel: str,
     text: str,
@@ -171,7 +182,7 @@ def classify_gates(
         return "OFF-PATH", f"only required by {sorted(owners)} — all behind gates we do not declare"
 
     def tool_gate() -> tuple[str, str] | None:
-        if required_tools and not (required_tools & tools):
+        if not advertises_required_tools(required_tools, tools):
             return "OFF-PATH", f"advertises none of required_tools {sorted(required_tools)}"
         return None
 
