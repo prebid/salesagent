@@ -91,7 +91,7 @@ def mint_stored_api_key(config_key: str, description: str) -> str:
             description=description,
         )
         session.commit()
-    logger.info(f"Minted API key for {config_key} (prefix {token_prefix(api_key)})")
+    logger.info("Minted API key for %s", config_key)
     return api_key
 
 
