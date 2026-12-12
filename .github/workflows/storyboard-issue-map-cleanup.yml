@@ -4,7 +4,8 @@ name: Storyboard Issue Map Cleanup
 # Weekly, it looks up every issue the map names and, when some have closed, opens or
 # updates ONE pull request (from a fixed branch) that removes them. The PR body lists each
 # removed issue with what closed it, so a reviewer can set `coverage: full` or map a
-# follow-up issue in the same PR. When nothing has closed, it does nothing.
+# follow-up issue in the same PR. When nothing has closed, it closes an open cleanup PR
+# (whose removals would now drop open issues) and otherwise does nothing.
 #
 # A PR rather than a failing check: issues close outside this repository's PR flow, and a
 # red main for an unrelated closure would block everyone. The published roadmap already
@@ -67,10 +68,10 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Open or update the cleanup PR
-        if: steps.prune.outputs.changed == 'true'
+      - name: Open, update or close the cleanup PR
         env:
           GH_TOKEN: ${{ github.token }}
+          CHANGED: ${{ steps.prune.outputs.changed }}
         run: |
           set -euo pipefail
           bot_email='41898282+github-actions[bot]@users.noreply.github.com'
@@ -79,13 +80,28 @@ jobs:
           # A reviewer who remapped issues on the branch has work this run would overwrite.
           # The lookup runs on its own line so that, under `set -e`, a failed lookup stops
           # the job before the branch is touched instead of reading as "no other authors".
+          # The head commit read with the authors is the one the push below may replace.
+          head_oid=""
           if [ -n "$pr" ]; then
-            authors=$(gh pr view "$pr" -R "$REPO" --json commits --jq '.commits[].authors[].email')
+            view=$(gh pr view "$pr" -R "$REPO" --json commits,headRefOid \
+              --jq '.headRefOid, (.commits[].authors[].email)')
+            head_oid=$(head -n1 <<<"$view")
+            authors=$(tail -n +2 <<<"$view")
             others=$(grep -cvxF "$bot_email" <<<"$authors" || true)
             if [ "$others" != "0" ]; then
               echo "::warning::#$pr has commits from someone other than this workflow; leaving it as it is."
               exit 0
             fi
+          fi
+
+          # Every mapped issue is open again: an open cleanup PR would now remove live
+          # mappings, so it is closed.
+          if [ "$CHANGED" != 'true' ]; then
+            if [ -n "$pr" ]; then
+              gh pr close "$pr" -R "$REPO" --delete-branch \
+                --comment "Every issue in \`$MAP\` is open again, so this cleanup is no longer needed."
+            fi
+            exit 0
           fi
 
           git switch -c "$BRANCH"
@@ -98,10 +114,17 @@ jobs:
             && [ "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$(git rev-parse 'HEAD^{tree}')" ]; then
             echo "$BRANCH is already up to date."
           else
+            # With an open PR, the push replaces only the head whose authors were checked
+            # above; a commit pushed since then makes it fail instead of being overwritten.
+            if [ -n "$head_oid" ]; then
+              lease="--force-with-lease=refs/heads/${BRANCH}:${head_oid}"
+            else
+              lease='--force'
+            fi
             auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
             echo "::add-mask::$auth"
             git -c http.extraheader="AUTHORIZATION: basic $auth" \
-              push --force "https://github.com/${REPO}.git" "HEAD:refs/heads/${BRANCH}"
+              push "$lease" "https://github.com/${REPO}.git" "HEAD:refs/heads/${BRANCH}"
           fi
 
           body="$RUNNER_TEMP/body.md"
