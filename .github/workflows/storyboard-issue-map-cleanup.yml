@@ -1,0 +1,159 @@
+name: Storyboard Issue Map Cleanup
+
+# Keeps docs/test-obligations/storyboard-issue-map.yaml listing only open issues (#2874).
+# Weekly, it looks up every issue the map names and, when some have closed, opens or
+# updates ONE pull request (from a fixed branch) that removes them. The PR body lists each
+# removed issue with what closed it, so a reviewer can set `coverage: full` or map a
+# follow-up issue in the same PR. When nothing has closed, it deletes an open cleanup PR's branch
+# (closing the PR, whose removals would now drop open issues) and otherwise does nothing.
+#
+# A PR rather than a failing check: issues close outside this repository's PR flow, and a
+# red main for an unrelated closure would block everyone. The published roadmap already
+# leaves closed issues out (coverage-scoreboard.yml runs the same script before publishing).
+#
+# The PR is opened with GITHUB_TOKEN, as release-please opens its PRs here. GitHub does not
+# start workflows for events a GITHUB_TOKEN causes, so CI does not run on this PR by itself:
+# close and reopen it, or push to its branch, to run the checks before merging.
+on:
+  schedule:
+    - cron: '23 6 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: storyboard-issue-map-cleanup
+  cancel-in-progress: false
+
+env:
+  BRANCH: automation/storyboard-issue-map-cleanup
+  MAP: docs/test-obligations/storyboard-issue-map.yaml
+  REPO: ${{ github.repository }}
+  BASE: ${{ github.event.repository.default_branch }}
+  TITLE: 'chore: drop closed issues from the storyboard issue map'
+
+jobs:
+  cleanup:
+    name: Drop closed issues from the storyboard issue map
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write  # push the cleanup branch, and nothing else
+      pull-requests: write  # open or update the one cleanup PR
+      issues: read  # look up which mapped issues are still open
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+          disable-sudo-and-containers: true
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BASE }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/_setup-env
+
+      - name: Drop closed issues
+        id: prune
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          uv run python scripts/audit/prune_closed_issues.py --repo . --report "$RUNNER_TEMP/closed.md"
+          if git diff --quiet -- "$MAP"; then
+            echo "Every mapped issue is open; nothing to do." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open, update or close the cleanup PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANGED: ${{ steps.prune.outputs.changed }}
+        run: |
+          set -euo pipefail
+          bot_email='41898282+github-actions[bot]@users.noreply.github.com'
+
+          pr=$(gh pr list -R "$REPO" --head "$BRANCH" --base "$BASE" --state open --json number --jq '.[0].number // empty')
+          # A reviewer who remapped issues on the branch has work this run would overwrite.
+          # The lookup runs on its own line so that, under `set -e`, a failed lookup stops
+          # the job before the branch is touched instead of reading as "no other authors".
+          # The head commit read with the authors is the one the push below may replace.
+          head_oid=""
+          if [ -n "$pr" ]; then
+            view=$(gh pr view "$pr" -R "$REPO" --json commits,headRefOid \
+              --jq '.headRefOid, (.commits[].authors[].email)')
+            head_oid=$(head -n1 <<<"$view")
+            authors=$(tail -n +2 <<<"$view")
+            others=$(grep -cvxF "$bot_email" <<<"$authors" || true)
+            if [ "$others" != "0" ]; then
+              echo "::warning::#$pr has commits from someone other than this workflow; leaving it as it is."
+              exit 0
+            fi
+          fi
+
+          # With an open PR, a push replaces or deletes only the head whose authors were
+          # checked above; a commit pushed since then makes it fail instead of being lost.
+          if [ -n "$head_oid" ]; then
+            lease="--force-with-lease=refs/heads/${BRANCH}:${head_oid}"
+          else
+            lease='--force'
+          fi
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          push_branch() {
+            git -c http.extraheader="AUTHORIZATION: basic $auth" \
+              push "$lease" "https://github.com/${REPO}.git" "$1"
+          }
+
+          # Every mapped issue is open again: an open cleanup PR would now remove live
+          # mappings, so its branch is deleted, which closes the PR.
+          if [ "$CHANGED" != 'true' ]; then
+            if [ -n "$pr" ]; then
+              if ! push_branch ":refs/heads/${BRANCH}"; then
+                echo "::warning::$BRANCH changed after #$pr was checked; leaving the PR as it is."
+                exit 0
+              fi
+              gh pr comment "$pr" -R "$REPO" \
+                --body "Every issue in \`$MAP\` is open again, so this cleanup is no longer needed and its branch is deleted."
+            fi
+            exit 0
+          fi
+
+          git switch -c "$BRANCH"
+          git add "$MAP"
+          git -c user.name='github-actions[bot]' -c user.email="$bot_email" \
+            commit -q -m "$TITLE"
+
+          # Skip the push when the branch already holds exactly this tree.
+          if git fetch -q --depth=1 origin "$BRANCH" 2>/dev/null \
+            && [ "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$(git rev-parse 'HEAD^{tree}')" ]; then
+            echo "$BRANCH is already up to date."
+          else
+            push_branch "HEAD:refs/heads/${BRANCH}"
+          fi
+
+          body="$RUNNER_TEMP/body.md"
+          {
+            echo "These issues are listed in \`$MAP\` but are no longer open, so this PR removes them."
+            echo "A storyboard left with no open issue keeps its row with \`issues: []\` and shows as untracked on the roadmap."
+            echo
+            cat "$RUNNER_TEMP/closed.md"
+            echo
+            echo "**To review:** for each storyboard above, check whether the closing work covers its gap."
+            echo "If it does, set \`coverage: full\`; if a follow-up issue tracks what is left, add its number."
+            echo "Push those edits to this branch; the workflow then leaves the PR alone."
+            echo
+            echo "CI does not start on its own for a PR this workflow opens: close and reopen the PR to run it."
+            echo
+            echo "_Opened by \`.github/workflows/storyboard-issue-map-cleanup.yml\` (#2874). It updates this PR weekly while issues keep closing._"
+          } > "$body"
+          cat "$body" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ -n "$pr" ]; then
+            gh pr edit "$pr" -R "$REPO" --title "$TITLE" --body-file "$body"
+          else
+            gh pr create -R "$REPO" --base "$BASE" --head "$BRANCH" --title "$TITLE" --body-file "$body"
+          fi
