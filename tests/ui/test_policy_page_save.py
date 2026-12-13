@@ -77,6 +77,9 @@ def test_leaving_the_policy_page_after_typing_asks_first(tenant_without_a_policy
     page.goto(f"{base_url}/tenant/{tenant_without_a_policy}/policy/")
     page.wait_for_load_state("load")
     page.get_by_role("button", name="Edit Settings").click()
+    # Edit mode focuses its first field 100 ms after the click. Typing before that lands
+    # would move with the focus into the checkbox, and nothing typed would count.
+    expect(page.locator("#enabled")).to_be_focused()
     page.locator("#prohibited_advertisers").press_sequentially("unsaved.example")
 
     dialogs: list[str] = []
