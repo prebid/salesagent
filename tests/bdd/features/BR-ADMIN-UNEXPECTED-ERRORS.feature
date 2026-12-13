@@ -118,6 +118,23 @@ Feature: BR-ADMIN-UNEXPECTED-ERRORS Unexpected failures in the admin app
     And the database refused the write once
     And the sync API reports the answered sync job as failed, with the answered error
 
+  # The inventory sync's discover methods retry a failed GAM call (with_retry), and the GAM
+  # client retries a call refused with QuotaError.EXCEEDED_QUOTA (retry_on_quota). Only the
+  # client retries a quota refusal, so the ad unit lookup is asked once per client retry, not
+  # again for each of the discover method's attempts. The stand-in's budget leaves room for
+  # exactly one retry.
+  @T-ADMIN-FAULT-017 @json
+  Scenario: A sync whose ad unit lookup GAM keeps refusing for quota asks GAM twice, and is recorded as failed
+    Given another tenant of this seller, onboarded to Google Ad Manager
+    And Google Ad Manager refuses the ad unit lookup with "QuotaError.EXCEEDED_QUOTA"
+    When the sync API is asked to sync that tenant's inventory
+    Then the page returns status 500
+    And the JSON response has "status" as "failed"
+    And the JSON error is that tenant's inventory sync failure with a reference
+    And the answer does not carry GAM's fault text
+    And Google Ad Manager was asked twice for the network's ad units
+    And the sync API reports the answered sync job as failed, with the answered error
+
   # A body that is JSON but not an object is the caller's to fix: refused for "body"
   # (src/admin/form_validation.py json_object_body), never a crash in the route's ".get".
   @T-ADMIN-FAULT-008 @json
