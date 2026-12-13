@@ -27,7 +27,7 @@ supplied the URL, the pair is an internal host and port scanner
 (``building/by-layer/L1/security.mdx``, point 6: do not echo fetch errors back
 to the party that supplied the URL). The real reason is not lost —
 ``outbound_http`` logs it at WARNING before the refusal is raised, and the log
-line below pins it to the URL and the field it came from.
+line below pins it to the field without logging any part of the URL.
 """
 
 from __future__ import annotations
@@ -37,7 +37,6 @@ from typing import Any
 
 from src.core.operator_errors import OperatorRefusal
 from src.core.security.outbound_http import OutboundRequestBlocked, validate_url
-from src.core.webhook_validator import webhook_url_for_log
 
 logger = logging.getLogger(__name__)
 
@@ -60,10 +59,11 @@ def require_allowed_url(url: Any, label: str) -> None:
     safe absent destination, and a JSON API field can arrive as any type at all.
     Answering both here keeps every call site free of its own shape check.
 
-    The WARNING carries what the seam's own refusal cannot say — which form field
-    and which URL — so the two lines together are the whole story. The seam's half
-    is ``AdCPBlockedUrlError.REFUSAL_MESSAGE``, the one buyer-facing sentence, and
-    it names neither.
+    The WARNING carries what the seam's own refusal cannot say — which form field —
+    and nothing of the URL: a refused URL can be a posting credential (a Slack
+    webhook keeps its token in the path) or carry ``user:pass@`` or a query-string
+    token. The seam logs the reason just before. The buyer-facing half is
+    ``AdCPBlockedUrlError.REFUSAL_MESSAGE``, which names neither.
     """
     if not isinstance(url, str) or not url:
         logger.warning("[SECURITY] Rejected %s at ingest: not a usable URL", label)
@@ -74,5 +74,5 @@ def require_allowed_url(url: Any, label: str) -> None:
         except OutboundRequestBlocked:
             # No path: a Slack webhook URL carries its token in the path
             # (hooks.slack.com/services/T000/B000/<token>), and a mistyped one is refused here.
-            logger.warning("[SECURITY] Rejected %s at ingest: %s", label, webhook_url_for_log(url, keep_path=False))
+            logger.warning("[SECURITY] Rejected %s at ingest: refused by outbound egress policy", label)
     raise EgressUrlRefused(f"{label} refused at ingest", details=(label,))

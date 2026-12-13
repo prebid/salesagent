@@ -7,10 +7,21 @@ Tests the two-phase migration:
 Verifies upgrade, data transformation, downgrade, and roundtrip on a real DB.
 """
 
-import pytest
-from sqlalchemy import text
+from collections.abc import Callable
 
-from tests.integration.migration_helpers import run_alembic_downgrade, run_alembic_upgrade, seed_product, stored_column
+import pytest
+from psycopg2.errors import NotNullViolation
+from sqlalchemy import text
+from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
+
+from tests.integration.migration_helpers import (
+    reset_migration_db,
+    run_alembic_downgrade,
+    run_alembic_upgrade,
+    seed_product,
+    stored_column,
+)
 
 # Migration revisions under test
 BACKFILL_REV = "6aee724a2d1d"
@@ -91,17 +102,26 @@ def _get_column_info(engine):
         return row if row else None
 
 
+@pytest.fixture
+def products_at_revision(migration_db: tuple[Engine, str]) -> Callable[[str], tuple[Engine, str]]:
+    """Build each test's predecessor state, regardless of earlier tests or worker assignment."""
+
+    def prepare(revision: str) -> tuple[Engine, str]:
+        engine, db_url = reset_migration_db(migration_db, PRE_BACKFILL_REV)
+        _seed_test_data(engine)
+        run_alembic_upgrade(db_url, revision)
+        return engine, db_url
+
+    return prepare
+
+
 @pytest.mark.requires_db
 class TestDeliveryMeasurementBackfillMigration:
     """Test migration 6aee724a2d1d: backfill NULL delivery_measurement."""
 
-    def test_upgrade_backfills_gam_products(self, migration_db):
+    def test_upgrade_backfills_gam_products(self, products_at_revision):
         """GAM tenant products get google_ad_manager provider."""
-        engine, db_url = migration_db
-
-        # Migrate to pre-backfill state and seed test data
-        run_alembic_upgrade(db_url, PRE_BACKFILL_REV)
-        _seed_test_data(engine)
+        engine, db_url = products_at_revision(PRE_BACKFILL_REV)
 
         # Verify NULLs exist before backfill
         assert _get_delivery_measurement(engine, "prod_gam") is None
@@ -113,36 +133,36 @@ class TestDeliveryMeasurementBackfillMigration:
         assert dm["provider"] == "google_ad_manager"
         assert "notes" in dm
 
-    def test_upgrade_backfills_mock_products(self, migration_db):
+    def test_upgrade_backfills_mock_products(self, products_at_revision):
         """Mock tenant products get mock provider."""
-        engine, _ = migration_db
+        engine, _ = products_at_revision(BACKFILL_REV)
         dm = _get_delivery_measurement(engine, "prod_mock")
         assert dm["provider"] == "mock"
         assert "notes" in dm
 
-    def test_upgrade_backfills_unknown_adapter_with_publisher(self, migration_db):
+    def test_upgrade_backfills_unknown_adapter_with_publisher(self, products_at_revision):
         """Products without adapter_config get publisher fallback."""
-        engine, _ = migration_db
+        engine, _ = products_at_revision(BACKFILL_REV)
         dm = _get_delivery_measurement(engine, "prod_none")
         assert dm == {"provider": "publisher"}
 
-    def test_upgrade_preserves_custom_delivery_measurement(self, migration_db):
+    def test_upgrade_preserves_custom_delivery_measurement(self, products_at_revision):
         """Products with existing delivery_measurement are not overwritten."""
-        engine, _ = migration_db
+        engine, _ = products_at_revision(BACKFILL_REV)
         dm = _get_delivery_measurement(engine, "prod_custom")
         assert dm["provider"] == "moat"
         assert dm["notes"] == "Third-party verification"
 
-    def test_no_nulls_remain_after_upgrade(self, migration_db):
+    def test_no_nulls_remain_after_upgrade(self, products_at_revision):
         """Every product must have a non-NULL delivery_measurement after backfill."""
-        engine, _ = migration_db
+        engine, _ = products_at_revision(BACKFILL_REV)
         with engine.connect() as conn:
             result = conn.execute(text("SELECT COUNT(*) FROM products WHERE delivery_measurement IS NULL"))
             assert result.scalar() == 0
 
-    def test_downgrade_clears_default_values(self, migration_db):
+    def test_downgrade_clears_default_values(self, products_at_revision):
         """Downgrade sets matching defaults back to NULL."""
-        engine, db_url = migration_db
+        engine, db_url = products_at_revision(BACKFILL_REV)
 
         run_alembic_downgrade(db_url, PRE_BACKFILL_REV)
 
@@ -151,9 +171,10 @@ class TestDeliveryMeasurementBackfillMigration:
         assert _get_delivery_measurement(engine, "prod_mock") is None
         assert _get_delivery_measurement(engine, "prod_none") is None
 
-    def test_downgrade_preserves_custom_delivery_measurement(self, migration_db):
+    def test_downgrade_preserves_custom_delivery_measurement(self, products_at_revision):
         """Downgrade must not clear custom (non-default) values."""
-        engine, _ = migration_db
+        engine, db_url = products_at_revision(BACKFILL_REV)
+        run_alembic_downgrade(db_url, PRE_BACKFILL_REV)
         dm = _get_delivery_measurement(engine, "prod_custom")
         assert dm["provider"] == "moat"
 
@@ -162,9 +183,9 @@ class TestDeliveryMeasurementBackfillMigration:
 class TestDeliveryMeasurementNotNullMigration:
     """Test migration aa005b733aed: NOT NULL constraint + server_default."""
 
-    def test_upgrade_adds_not_null_constraint(self, migration_db):
+    def test_upgrade_adds_not_null_constraint(self, products_at_revision):
         """After upgrade, delivery_measurement column is NOT NULL."""
-        engine, db_url = migration_db
+        engine, db_url = products_at_revision(BACKFILL_REV)
 
         # Re-upgrade through both migrations
         run_alembic_upgrade(db_url, NOT_NULL_REV)
@@ -173,31 +194,33 @@ class TestDeliveryMeasurementNotNullMigration:
         assert info is not None
         assert info[0] == "NO", f"Expected NOT NULL (is_nullable='NO'), got: {info[0]}"
 
-    def test_upgrade_adds_server_default(self, migration_db):
+    def test_upgrade_adds_server_default(self, products_at_revision):
         """After upgrade, server_default is set to publisher JSON."""
-        engine, _ = migration_db
+        engine, _ = products_at_revision(NOT_NULL_REV)
         info = _get_column_info(engine)
         assert info is not None
         assert "publisher" in str(info[1]), f"Expected server_default with 'publisher', got: {info[1]}"
 
-    def test_insert_without_delivery_measurement_uses_default(self, migration_db):
+    def test_insert_without_delivery_measurement_uses_default(self, products_at_revision):
         """INSERT omitting delivery_measurement gets the server_default."""
-        engine, _ = migration_db
+        engine, _ = products_at_revision(NOT_NULL_REV)
         seed_product(engine, tenant_id="tenant_gam", product_id="prod_default_dm", property_tags=["all_inventory"])
 
         dm = _get_delivery_measurement(engine, "prod_default_dm")
         assert dm == {"provider": "publisher"}
 
-    def test_update_to_null_rejected(self, migration_db):
+    def test_update_to_null_rejected(self, products_at_revision):
         """UPDATE delivery_measurement to NULL must fail."""
-        engine, _ = migration_db
+        engine, _ = products_at_revision(NOT_NULL_REV)
         with engine.connect() as conn:
-            with pytest.raises(Exception) as exc_info:
+            with pytest.raises(IntegrityError) as exc_info:
                 conn.execute(text("UPDATE products SET delivery_measurement = NULL WHERE product_id = 'prod_gam'"))
+        assert isinstance(exc_info.value.orig, NotNullViolation)
+        assert exc_info.value.orig.diag.column_name == "delivery_measurement"
 
-    def test_downgrade_removes_not_null_and_default(self, migration_db):
+    def test_downgrade_removes_not_null_and_default(self, products_at_revision):
         """Downgrade reverts to nullable with no server_default."""
-        engine, db_url = migration_db
+        engine, db_url = products_at_revision(NOT_NULL_REV)
 
         run_alembic_downgrade(db_url, BACKFILL_REV)
 
@@ -206,9 +229,9 @@ class TestDeliveryMeasurementNotNullMigration:
         assert info[0] == "YES", f"Expected nullable (is_nullable='YES'), got: {info[0]}"
         assert info[1] is None, f"Expected no server_default, got: {info[1]}"
 
-    def test_roundtrip_upgrade_downgrade_upgrade(self, migration_db):
+    def test_roundtrip_upgrade_downgrade_upgrade(self, products_at_revision):
         """Full roundtrip: downgrade all the way, re-upgrade, verify data integrity."""
-        engine, db_url = migration_db
+        engine, db_url = products_at_revision(NOT_NULL_REV)
 
         # Downgrade past backfill
         run_alembic_downgrade(db_url, PRE_BACKFILL_REV)
