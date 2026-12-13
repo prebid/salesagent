@@ -229,6 +229,8 @@ database, and why reads are trusted rather than re-validated, are in
 An adapter translates AdCP operations into one ad server's API. All adapters
 implement `AdServerAdapter` (`src/adapters/base.py`); the registry in
 `src/adapters/__init__.py` selects one per tenant.
+[The ad-server boundary](../design/ad-server-boundary.md) states the design this
+pattern is moving to, and the order of the work.
 
 The seam declares types in both directions, so main-app models do not reach
 adapters and adapter internals do not reach back:
