@@ -25,7 +25,7 @@ from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant
 from src.core.database.repositories import TenantLookupRepository
 from src.core.http_utils import requested_host
-from src.services.tenant_provisioning import TenantSetup, build_tenant
+from src.services.tenant_provisioning import TenantSetup, build_adapter_config, build_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -437,6 +437,10 @@ def create_tenant():
             is_active=True,
             measurement_providers={"providers": ["Publisher Ad Server"], "default": "Publisher Ad Server"},
             adapter=ad_server,
+            # GAM's network and token go into its adapter_config record, the one source the
+            # adapter factory reads (#2523).
+            gam_network_code=request.form.get("gam_network_code", "") if ad_server == "google_ad_manager" else None,
+            gam_refresh_token=request.form.get("gam_refresh_token", "") if ad_server == "google_ad_manager" else None,
             authorized_emails=email_list or None,
             authorized_domains=domains,
             auto_approve_format_ids=None,
@@ -444,12 +448,11 @@ def create_tenant():
             human_review_required="human_review_required" in request.form,
         )
         new_tenant = build_tenant(tenant_setup, now=datetime.now(UTC))
-
-        # Set default configuration based on ad server
-        if ad_server == "google_ad_manager":
-            # GAM requires additional configuration
-            new_tenant.gam_network_code = request.form.get("gam_network_code", "")
-            new_tenant.gam_refresh_token = request.form.get("gam_refresh_token", "")
+        # A chosen ad server is written as the tenant's adapter_config record, which every
+        # adapter is built from, saved with the tenant through the relationship's cascade; a
+        # tenant that chose none has no record and configures one in its settings.
+        if ad_server:
+            new_tenant.adapter_config = build_adapter_config(tenant_setup, now=datetime.now(UTC))
 
         # Set feature flags
         new_tenant.max_daily_budget = float(request.form.get("max_daily_budget", "10000"))

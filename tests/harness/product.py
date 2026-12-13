@@ -144,6 +144,22 @@ class ProductEnv(PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin,
             self._dispatched_brief = kwargs["brief"]
         return super().call_via(transport, **kwargs)
 
+    def run_ad_server(self, adapter_type: str) -> None:
+        """The tenant's ``adapter_config`` record names *adapter_type*, for this scenario.
+
+        ``get_products`` builds no adapter: it reads the class the record names
+        (``adapter_factory.seller_accounts``), on every transport, so the record is the whole
+        setup. The product-discovery tenant is shared by every scenario over e2e, so the
+        record's previous ad server is put back when the env exits.
+        """
+        from src.core.database.models import AdapterConfig
+        from tests.factories.core import set_adapter_type
+
+        previous = self.get_session().get(AdapterConfig, self._tenant_id)
+        restore = previous.adapter_type if previous is not None else "mock"
+        set_adapter_type(self, self._tenant_id, adapter_type)
+        self._guard("ad_server", lambda: set_adapter_type(self, self._tenant_id, restore))
+
     def save_policy_page(self, form: Mapping[str, str]) -> None:
         """The operator saves the admin Policy page with *form*, as a browser posts it, on this env's transport.
 

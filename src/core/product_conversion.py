@@ -21,6 +21,8 @@ from adcp.types.domains.enums.available_metric import AvailableMetric
 from adcp.types.domains.enums.reporting_frequency import ReportingFrequency
 from adcp.types.domains.pricing_options.time_option import Parameters as TimeParameters
 
+from src.adapters.base import AdServerAdapter
+
 # Import our extended Product (includes implementation_config) and the local
 # pricing member subclasses (our extra policy + internal adapter annotations)
 # — not the raw SDK types (Pattern #1 / local-schema-imports guard).
@@ -358,17 +360,18 @@ def default_reporting_capabilities() -> LibraryReportingCapabilities:
 
 def convert_product_model_to_schema(
     product_model,
-    adapter_type: str | None = None,
     *,
+    adapter_class: type[AdServerAdapter] = AdServerAdapter,
     publisher_properties: list[dict],
 ) -> Product:
     """Convert an offered database Product model to the Product schema.
 
     Args:
         product_model: Product database model
-        adapter_type: Adapter type for the tenant (e.g., "google_ad_manager", "mock").
-            Used to determine the default delivery_measurement when the product
-            does not have one configured. If None, falls back to generic "publisher".
+        adapter_class: The adapter class of the account that serves the product
+            (``adapter_factory.seller_accounts``). Its ``default_delivery_measurement``
+            answers for a product that configures none. The base class, the default, is a
+            tenant with no ad server: the generic "publisher".
         publisher_properties: The selectors the product names, resolved once by the read that
             decided it is offered (``OfferedProduct.publisher_properties``, from
             ``offered_products``); a product resolving to none is never converted.
@@ -378,7 +381,7 @@ def convert_product_model_to_schema(
 
     Raises:
         ValueError: In non-production environments, if delivery_measurement is missing
-            and no adapter_type is provided to determine the default.
+            and the adapter declares no default.
     """
     # Map fields from model to schema
     product_data = {}
@@ -427,10 +430,9 @@ def convert_product_model_to_schema(
     if product_model.delivery_measurement:
         product_data["delivery_measurement"] = product_model.delivery_measurement
     else:
-        from src.adapters import get_adapter_default_delivery_measurement
         from src.core.config import is_production
 
-        default_dm = get_adapter_default_delivery_measurement(adapter_type or "")
+        default_dm = adapter_class.default_delivery_measurement
         if is_production():
             logger.info(
                 "Product %s missing delivery_measurement, using adapter default: %s",

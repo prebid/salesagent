@@ -114,16 +114,17 @@ def media_buy_detail(tenant_id, media_buy_id):
         if not media_buy:
             return "Media buy not found", 404
 
-        # The buy's owner, loaded ONCE: the same stored-ids resolution the approval
-        # path uses, so the template's principal and the adapter's identity are one
-        # load. A buy whose owner row is gone renders without one.
+        # The buy's owner on the buy's own account, loaded ONCE: the same stored-ids resolution
+        # the approval path uses, so the template's principal and the adapter's identity are one
+        # load, and a buy on a sandbox account is read from the simulating adapter, never a live
+        # ad server (sandbox.mdx 3.2.7 :229). A buy whose owner row is gone renders without one.
         from src.core.exceptions import AdCPConfigurationError
         from src.core.resolved_identity import identity_of
 
         owner = None
         if media_buy.principal_id:
             try:
-                owner = identity_of(tenant_id, media_buy.principal_id)
+                owner = identity_of(tenant_id, media_buy.principal_id, media_buy.account_id)
             except AdCPConfigurationError:
                 owner = None
         principal = owner.principal if owner else None
@@ -223,12 +224,16 @@ def media_buy_detail(tenant_id, media_buy_id):
             with best_effort(f"Could not fetch delivery metrics for media buy {media_buy_id}"):
                 from datetime import UTC, datetime, timedelta
 
-                from src.core.helpers.adapter_helpers import get_adapter
+                from src.core.adapter_factory import group_by_connection
                 from src.core.schemas import ReportingPeriod
 
                 if owner:
-                    # The operator view acts as the buy's owner, resolved above.
-                    adapter = get_adapter(owner)
+                    # The operator view acts as the buy's owner, resolved above, through the
+                    # adapter of the account the buy's products sit on, read on this view's
+                    # session. Ceiling: a tenant has one account until #2892, so the products
+                    # form one group; #2483 reads a buy across accounts per placement.
+                    (group,) = group_by_connection(owner, repo.products_of([media_buy_id])).values()
+                    adapter = group.adapter
 
                     # Calculate date range (last 7 days or campaign duration) - always use UTC
                     end_date = datetime.now(UTC)

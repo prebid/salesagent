@@ -103,6 +103,7 @@ class _PackageData:
 
 from adcp.types import MediaBuyStatus
 
+from src.core.adapter_factory import group_by_connection
 from src.core.database.models import CreativeAssignment, MediaBuy
 from src.core.database.repositories import MediaBuyUoW
 from src.core.database.repositories.creative import CreativeRepository
@@ -110,7 +111,6 @@ from src.core.exceptions import (
     AdCPPersistedStateError,
     AdCPValidationError,
 )
-from src.core.helpers.adapter_helpers import get_adapter
 from src.core.schemas import (
     ApprovalStatus,
     CreativeApproval,
@@ -195,21 +195,31 @@ def _get_media_buys_impl(
         # Resolve package configs for all media buys in one batch query
         packages_by_media_buy = _fetch_packages(all_media_buy_ids, uow)
 
+        # The adapters of the ad-server accounts the buys' products sit on, built on this unit's
+        # session, and only when the buyer asked for snapshots.
+        groups = (
+            group_by_connection(identity, uow.media_buys.products_of(all_media_buy_ids)) if req.include_snapshot else {}
+        )
+
     # Get snapshots from adapter if requested
     snapshot_data: dict[str, dict[str, Snapshot | None]] = {}  # media_buy_id -> package_id -> Snapshot
     unavailable_reason: SnapshotUnavailableReason | None = None
 
-    if req.include_snapshot:
-        adapter = get_adapter(identity)
-        if adapter.capabilities.supports_realtime_reporting:
-            # Build list of (media_buy_id, package_id, platform_line_item_id) for the adapter
-            package_refs = []
-            for buy in target_media_buys:
-                for pkg in packages_by_media_buy.get(buy.media_buy_id, []):
-                    line_item_id = (pkg.package_config or {}).get("platform_line_item_id")
-                    package_refs.append((buy.media_buy_id, pkg.package_id, line_item_id))
-
-            snapshot_data = adapter.get_packages_snapshot(package_refs)
+    # One snapshot read per ad-server account, over the packages whose products it serves.
+    # Ceiling: a tenant has one account until #2892. With several, an account without realtime
+    # reporting marks every missing snapshot SNAPSHOT_UNSUPPORTED, including those of an account
+    # that has it; #2483 reads delivery per placement and states the reason per package.
+    for group in groups.values():
+        if group.adapter.capabilities.supports_realtime_reporting:
+            # (media_buy_id, package_id, platform_line_item_id) for each package on this account
+            package_refs = [
+                (buy.media_buy_id, pkg.package_id, (pkg.package_config or {}).get("platform_line_item_id"))
+                for buy in target_media_buys
+                for pkg in packages_by_media_buy.get(buy.media_buy_id, [])
+                if (pkg.package_config or {}).get("product_id") in group.product_ids
+            ]
+            for media_buy_id, by_package in group.adapter.get_packages_snapshot(package_refs).items():
+                snapshot_data.setdefault(media_buy_id, {}).update(by_package)
         else:
             unavailable_reason = SnapshotUnavailableReason.SNAPSHOT_UNSUPPORTED
 

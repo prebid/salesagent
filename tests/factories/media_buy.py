@@ -342,6 +342,28 @@ class MediaBuyFactory(factory.alchemy.SQLAlchemyModelFactory):
         for package in persisted_request_packages((obj.raw_request or {}).get("packages", [])):
             MediaPackageFactory(media_buy=obj, package_id=package["package_id"])
 
+    @factory.post_generation
+    def booked_products(obj, create, extracted, **kwargs):  # noqa: N805 — factory_boy hook signature
+        """Store each product the buy's packages book, when the tenant does not hold it yet.
+
+        A buy production created books products its tenant sells, and every call on a booked
+        buy reaches its ad server through those products (``MediaBuyRepository.products_of``,
+        ``adapter_factory.group_by_connection``, #2523). A factory buy naming a product the
+        tenant does not hold is a shape production cannot produce. Runs after
+        ``persisted_packages``, so the package rows are as before. ``booked_products=False``
+        leaves the products out.
+        """
+        session = MediaBuyFactory._meta.sqlalchemy_session
+        if not create or extracted is False or session is None:
+            return
+        from src.core.database.models import Product
+        from tests.factories.product import ProductFactory
+
+        packages = persisted_request_packages((obj.raw_request or {}).get("packages", []))
+        for product_id in dict.fromkeys(package.get("product_id", FIXTURE_PRODUCT_ID) for package in packages):
+            if session.get(Product, (obj.tenant_id, product_id)) is None:
+                ProductFactory(tenant=obj.tenant, product_id=product_id)
+
 
 def _ensure_default_account(tenant_id: str) -> str:
     """The tenant's default Account row, created if absent, returning its id.

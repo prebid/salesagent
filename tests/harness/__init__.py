@@ -12,7 +12,7 @@ Usage (integration — preferred)::
     from tests.harness._base import IntegrationEnv
 
     class MyDomainEnv(IntegrationEnv):
-        EXTERNAL_PATCHES = {"adapter": "src.adapters.get_adapter"}
+        EXTERNAL_PATCHES = {"adapter": "src.core.tools.my_tool.group_by_connection"}
 
         def _configure_mocks(self):
             self.mock["adapter"].return_value = MagicMock()

@@ -28,12 +28,13 @@ session, so a test that stubbed it would grade nothing.
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
 from src.core.schemas import AssetStatus
 from src.core.tools.media_buy_create import push_creative_to_existing_buy
+from tests.harness._mixins import ad_server_patch
 from tests.helpers.media_buy_approval import uploadable_creative
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -125,10 +126,7 @@ def test_push_persists_the_adapter_enrichment(integration_db, factory_session):
     """The enrichment the adapter reported is on the ROW after the push returns."""
     tenant_id, creative_id, media_buy_id, principal_id = _seed_live_buy_with_assigned_creative()
 
-    with patch(
-        "src.core.tools.media_buy_create.get_adapter",
-        return_value=_adapter_reporting(creative_id),
-    ):
+    with ad_server_patch("src.core.tools.media_buy_create", _adapter_reporting(creative_id)):
         failure = push_creative_to_existing_buy(
             creative_id=creative_id,
             media_buy_id=media_buy_id,

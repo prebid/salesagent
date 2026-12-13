@@ -53,15 +53,13 @@ from adcp.types.domains.protocol.get_adcp_capabilities_response import (
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from src.adapters.base import TargetingCapabilities
+from src.core.adapter_factory import seller_accounts
 from src.core.agent_identity import AGENT_ENDPOINT_PATHS, brand_json_url, canonical_agent_url, jwks_origin
 from src.core.billing_policy import BillingParty, resolve_account_sandbox, resolve_supported_billing
 from src.core.database.repositories.uow import TrustRootUoW
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import CapabilityRefusalDetails
 from src.core.exceptions import AdCPConfigurationError
-from src.core.helpers.adapter_helpers import (
-    get_adapter_class_for_tenant,
-)
 from src.core.helpers.channel_helpers import effective_channel_names
 from src.core.http_utils import canonical_publisher_domain
 from src.core.resolved_identity import PublicIdentity
@@ -170,8 +168,8 @@ def _resolve_or_degrade[T](advisories: list[Error], what: str, resolve: Callable
     and the advisory is how the buyer learns a section is missing rather than empty.
 
     It absorbs ``AdCPConfigurationError`` along with everything else, and that is load
-    carried on purpose: ``get_adapter_class_for_tenant`` raises it for a tenant whose
-    adapter type is unknown, and an unresolvable adapter must still degrade to an
+    carried on purpose: ``seller_accounts`` raises it for a tenant whose adapter this
+    seller cannot build, and an unresolvable adapter must still degrade to an
     advisory rather than fail discovery. The one read that must NOT degrade a
     configuration error — a capability declaration the platform cannot back — is
     therefore NOT routed through here; see :func:`_resolve_signing_blocks`'s call site.
@@ -498,8 +496,8 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
     # Get adapter CLASS to determine channels and capabilities. Tenant-only,
     # principal-free: capabilities describe the SELLER (tenant), not the
     # caller — INV-4 (AdCP). Resolved via get_adcp_capabilities.mdx
-    # L23 + get_adapter_class_for_tenant (adapter_helpers.py), which bypasses
-    # Adapter.__init__ entirely — Kevel/TritonDigital would crash __init__
+    # L23 + the seller's ad-server accounts (adapter_factory.seller_accounts), whose
+    # adapter CLASS answers without constructing an adapter — Kevel would crash __init__
     # for a synthetic/tenant-only Principal (salesagent-dn2s).
     primary_channels: list[MediaChannel] = []
     # Degradation advisories collected across this build and emitted as the
@@ -513,8 +511,14 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
     # cascading into two more absent sections, and the pricing-models one would
     # vanish with no advisory of its own (its `if adapter` guard just skips).
     # Two lookups, two independently-reported degradations.
+    #
+    # A tenant has at most one account until #2892, which answers with the union of its
+    # accounts' classes (owner ruling 2026-12-10); a tenant with no ad-server record has none.
     adapter: type | None = _resolve_or_degrade(
-        advisories, "adapter", lambda: get_adapter_class_for_tenant(tenant), default=None
+        advisories,
+        "adapter",
+        lambda: next((account.adapter_class for account in seller_accounts(tenant_id)), None),
+        default=None,
     )
 
     def _map_portfolio_channels() -> None:
@@ -587,7 +591,7 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
     # The signing read is the one that may NOT absorb an AdCPConfigurationError: a
     # declaration the platform cannot back is a terminal CONFIGURATION_ERROR, not a
     # partial result (#1291 D1). `_resolve_or_degrade` deliberately DOES absorb it --
-    # `get_adapter_class_for_tenant` raises it for an unknown adapter type and the adapter
+    # `seller_accounts` raises it for an adapter the seller cannot build and the adapter
     # lookup above has to keep degrading -- so the signing read carries its own handler
     # instead of the shared one being widened for it.
     publisher_domains: list[PublisherDomain] = []

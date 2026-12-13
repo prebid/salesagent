@@ -148,7 +148,7 @@ mcp = FastMCP(
 # promising it would become tenant-specific. Nothing read the name, in any import spelling --
 # enumerated by resolving ``src.core.main.creative_engine`` through the AST of every module
 # under src/, scripts/ and tests/ rather than by grepping the word, which matches
-# src/adapters/creative_engine.py, CreativeEngineAdapter, the ADAPTER_REGISTRY key and
+# src/adapters/creative_engine.py, CreativeEngineAdapter and
 # config["creative_engine"] dict literals and tells you nothing.
 #
 # It was also unreachable in a second, independent way: the config it was handed was a

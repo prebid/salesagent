@@ -118,6 +118,7 @@ pytest_plugins = [
     "tests.bdd.steps.domain.uc_get_products_format_options",
     "tests.bdd.steps.domain.uc_get_products_format_id_filter",
     "tests.bdd.steps.domain.uc_get_products_canonical_format_filters",
+    "tests.bdd.steps.domain.ad_server_factory",
     "tests.bdd.steps.domain.uc_format_satisfaction",
     "tests.bdd.steps.domain.egress_ssrf",
     "tests.bdd.steps.domain.local_constraint_relaxations",
@@ -6845,6 +6846,24 @@ ENV_ROUTES: list[EnvRoute] = [
         tag="local-buy-readback",
         when=lambda m: any(t.startswith(("T-UC-002-local-initial-status-", "T-UC-004-local-gam-readback-")) for t in m),
         env_builder=_build_media_buy_create_list_env,
+        seed=_seed_buy_readback,
+    ),
+    # local-ad-server-factory (#2523): one factory builds every adapter from the tenant's
+    # adapter_config record. The get_products scenarios read which ad server's defaults a
+    # product inherits; the buy scenarios create, update and read delivery for a buy on the
+    # tenant's real adapter, on one env and one identity. Their identity tags are not
+    # T-UC-<n>, so detect_uc returns None and without these rows they would xfail at setup.
+    EnvRoute(
+        tag="ad-server-factory-products",
+        when=lambda m: "ad_server_factory_products" in m,
+        env_builder=_build_product_env,
+    ),
+    EnvRoute(
+        tag="ad-server-factory-buys",
+        when=lambda m: "ad_server_factory_buys" in m,
+        env_builder=_env(
+            "tests.harness.media_buy_create_update_list.MediaBuyCreateUpdateListEnv", principal_id="buyer-001"
+        ),
         seed=_seed_buy_readback,
     ),
     # ── @tenantid (local tenant-identification-routes feature) ──────────────

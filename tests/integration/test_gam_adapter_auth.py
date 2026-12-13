@@ -22,11 +22,11 @@ from cryptography.fernet import Fernet
 from sqlalchemy import delete, select
 
 from src.adapters.gam import build_gam_config_from_adapter
+from src.core.adapter_factory import seller_accounts
 from src.core.database.database_session import get_db_session
 from src.core.database.models import AdapterConfig
 from src.core.database.models import Principal as ModelPrincipal
 from src.core.database.models import Tenant as ModelTenant
-from src.core.helpers import get_adapter
 from src.core.resolved_identity import ResolvedIdentity
 from src.core.tenant_context import TenantContext
 from tests.factories.principal import PrincipalFactory
@@ -168,6 +168,12 @@ def _identity_for(tenant_id: str, principal_id: str) -> ResolvedIdentity:
     return PrincipalFactory.make_identity(principal_id=principal_id, tenant_id=tenant_id, tenant=tenant)
 
 
+def _adapter_for(tenant_id: str, principal_id: str):
+    """The adapter the factory builds for the tenant's one ad-server account, acting for the principal."""
+    (account,) = seller_accounts(tenant_id)
+    return account.adapter(_identity_for(tenant_id, principal_id))
+
+
 @pytest.mark.integration
 @pytest.mark.requires_db
 class TestBuildGamConfigFromAdapter:
@@ -213,7 +219,7 @@ class TestGetAdapterGAMAuth:
         """get_adapter() with OAuth tenant must return a GoogleAdManager."""
         from src.adapters.google_ad_manager import GoogleAdManager
 
-        adapter = get_adapter(_identity_for(oauth_tenant["tenant_id"], oauth_tenant["principal_id"]))
+        adapter = _adapter_for(oauth_tenant["tenant_id"], oauth_tenant["principal_id"])
 
         assert isinstance(adapter, GoogleAdManager)
         assert adapter.refresh_token == "test_oauth_refresh_token"
@@ -231,7 +237,7 @@ class TestGetAdapterGAMAuth:
         from src.adapters.google_ad_manager import GoogleAdManager
 
         # This should NOT raise — but currently does (#1163)
-        adapter = get_adapter(_identity_for(sa_tenant["tenant_id"], sa_tenant["principal_id"]))
+        adapter = _adapter_for(sa_tenant["tenant_id"], sa_tenant["principal_id"])
 
         assert isinstance(adapter, GoogleAdManager)
         assert adapter.service_account_json is not None

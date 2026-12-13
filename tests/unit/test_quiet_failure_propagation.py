@@ -58,6 +58,9 @@ def _base_patches(mock_uow, convert_fn=None):
     return [
         patch("src.core.database.repositories.uow.ProductUoW", return_value=mock_uow),
         patch("src.core.tools.products.convert_product_model_to_schema", side_effect=convert_fn),
+        # The products here are already schema Products, so no ad-server account serves one:
+        # each takes the defaults of a tenant with no ad server.
+        patch("src.core.tools.products.seller_accounts", return_value=[]),
     ]
 
 
@@ -162,8 +165,7 @@ class TestDynamicPricingExceptionPropagation:
         )
 
         patches = [
-            patch("src.core.database.repositories.uow.ProductUoW", return_value=mock_uow),
-            patch("src.core.tools.products.convert_product_model_to_schema", side_effect=lambda p, **kw: p),
+            *_base_patches(mock_uow),
             patch(
                 "src.services.dynamic_products.generate_variants_for_brief",
                 new_callable=AsyncMock,
@@ -198,8 +200,7 @@ class TestDynamicPricingExceptionPropagation:
         mock_pricing_cls.return_value.enrich_products_with_pricing.side_effect = RuntimeError("Connection refused")
 
         patches = [
-            patch("src.core.database.repositories.uow.ProductUoW", return_value=mock_uow),
-            patch("src.core.tools.products.convert_product_model_to_schema", side_effect=lambda p, **kw: p),
+            *_base_patches(mock_uow),
             patch(
                 "src.services.dynamic_products.generate_variants_for_brief",
                 new_callable=AsyncMock,

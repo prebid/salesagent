@@ -109,3 +109,45 @@ class TestCreateTenantDuplicateSubdomain:
 
         assert winner == (200, True, False)
         assert loser == winner
+
+
+class TestCreateTenantWritesTheAdServerRecord:
+    """POST /create_tenant writes the ad server it is given as the tenant's adapter_config record.
+
+    The record is the one source the adapter factory reads (#2523); a tenant created with the
+    column alone had no ad server once the factory stopped reading the column.
+    """
+
+    def test_a_chosen_ad_server_is_written_as_the_tenants_record(self, client, factory_session):
+        from src.core.database.repositories.adapter_config import read_adapter_config
+
+        _auth_session(client)
+        client.post(
+            "/create_tenant",
+            data={
+                "name": "GAM Publisher",
+                "subdomain": SUBDOMAIN,
+                "virtual_host": f"{SUBDOMAIN}.adcp.test",
+                "ad_server": "google_ad_manager",
+                "gam_network_code": "21700000",
+            },
+            follow_redirects=False,
+        )
+
+        record = read_adapter_config(TENANT_ID)
+        assert record is not None, "create_tenant wrote no adapter_config record"
+        assert (record.adapter_type, record.gam_network_code) == ("google_ad_manager", "21700000")
+
+    def test_a_tenant_that_chose_no_ad_server_has_no_record(self, client, factory_session):
+        from src.core.database.repositories.adapter_config import read_adapter_config
+
+        _auth_session(client)
+        response = client.post(
+            "/create_tenant",
+            data={"name": "Undecided Publisher", "subdomain": SUBDOMAIN, "virtual_host": f"{SUBDOMAIN}.adcp.test"},
+            follow_redirects=False,
+        )
+
+        # Created: the route redirects to the new tenant's dashboard.
+        assert response.status_code == 302, response.data
+        assert read_adapter_config(TENANT_ID) is None

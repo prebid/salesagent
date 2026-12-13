@@ -402,7 +402,7 @@ class GamSellerMixin:
 
     @realize_e2e(_live_server_builds_its_own_adapter)
     def sell_through_tenant_adapter(self) -> None:
-        """From here on the tool's adapter is production's, built by ``get_adapter`` from the tenant's rows.
+        """From here on the tool's adapter is production's, built by the adapter factory from the tenant's record.
 
         For the harness tenant that is the real Mock adapter (``MockAdServer``), which is
         what the live server runs for it, so the in-process transports run the adapter code
@@ -416,11 +416,16 @@ class GamSellerMixin:
         self._run_the_tenant_adapter_here()
 
     def _run_the_tenant_adapter_here(self) -> None:
-        """The ``"adapter"`` patch, when the host has one, delegates to production's ``get_adapter``."""
-        from src.core.helpers.adapter_helpers import get_adapter
+        """Every ad-server patch the host has delegates to production's ``group_by_connection``.
 
-        if "adapter" in self.mock:
-            self.mock["adapter"].side_effect = get_adapter
+        A host patches the ad server per tool module (``"adapter"``, and ``"update_adapter"``
+        on a host that also updates), so each is handed back.
+        """
+        from src.core.adapter_factory import group_by_connection
+
+        for name in ("adapter", "update_adapter"):
+            if name in self.mock:
+                self.mock[name].side_effect = group_by_connection
 
     @realize_e2e(_sell_through_the_configured_network)
     def sell_through_gam(

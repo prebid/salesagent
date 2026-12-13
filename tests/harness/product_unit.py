@@ -2,7 +2,7 @@
 
 Patches: ProductUoW, convert_product_model_to_schema, offered_products, PolicyCheckService,
          generate_variants_for_brief, DynamicPricingService, get_factory (ranking),
-         resolve_property_list, get_adapter.
+         resolve_property_list, seller_accounts.
 
 Usage::
 
@@ -21,11 +21,12 @@ Available mocks via env.mock:
     "ranking_factory"      -- get_factory mock (AI ranking)
     "dynamic_pricing"      -- DynamicPricingService class mock
     "resolve_property_list" -- resolve_property_list AsyncMock
-    "get_adapter"          -- get_adapter mock (for adapter support annotation)
+    "accounts"             -- seller_accounts mock (the adapter class answering defaults)
 """
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -110,7 +111,7 @@ class ProductEnv(ProductMixin, BaseTestEnv):
         "ranking_factory": "src.services.ai.factory.get_factory",
         "dynamic_pricing": "src.services.dynamic_pricing_service.DynamicPricingService",
         "resolve_property_list": "src.core.property_list_resolver.resolve_property_list",
-        "get_adapter": "src.core.helpers.adapter_helpers.get_adapter",
+        "accounts": f"{MODULE}.seller_accounts",
     }
 
     ASYNC_PATCHES = {"dynamic_variants", "resolve_property_list"}
@@ -136,10 +137,17 @@ class ProductEnv(ProductMixin, BaseTestEnv):
             OfferedProduct(p, p.publisher_properties) for p in products
         ]
 
-        # Adapter: mock with supported pricing models
-        mock_adapter = MagicMock()
-        mock_adapter.get_supported_pricing_models.return_value = ["cpm", "cpc", "flat_rate"]
-        self.mock["get_adapter"].return_value = mock_adapter
+        # The seller's ad-server accounts: the mock adapter's, as a factory tenant's record names.
+        from src.adapters.mock_ad_server import MockAdServer
+        from src.core.adapter_factory import ConnectionKey
+
+        self.mock["accounts"].side_effect = lambda tenant_id: [
+            SimpleNamespace(
+                key=ConnectionKey(tenant_id),
+                adapter_class=MockAdServer,
+                serves=lambda product: True,
+            )
+        ]
 
         # Product mixin defaults (policy, variants, pricing, ranking, property list)
         self._configure_product_mocks()

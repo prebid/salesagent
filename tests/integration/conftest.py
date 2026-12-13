@@ -227,6 +227,7 @@ def authenticated_admin_session(admin_client, integration_db):
 def test_tenant_with_data(integration_db):
     """Create a test tenant in the database with proper configuration and all required setup data."""
     from src.core.database.models import (
+        AdapterConfig,
         CurrencyLimit,
         GAMInventory,
         Principal,
@@ -261,6 +262,10 @@ def test_tenant_with_data(integration_db):
 
         # Add all required setup data for tests to pass setup checklist validation
         tenant_id = tenant_data["tenant_id"]
+
+        # The adapter_config record every production tenant has, which the adapter factory
+        # reads (#2523): the mock adapter the column names.
+        db_session.add(AdapterConfig(tenant_id=tenant_id, adapter_type="mock"))
 
         # CurrencyLimit (required for budget validation)
         currency_limit = CurrencyLimit(
@@ -359,6 +364,7 @@ def sample_tenant(integration_db):
 
     from src.core.database.database_session import get_db_session
     from src.core.database.models import (
+        AdapterConfig,
         CurrencyLimit,
         GAMInventory,
         PropertyTag,
@@ -387,6 +393,10 @@ def sample_tenant(integration_db):
         )
         session.add(tenant)
         session.commit()
+
+        # The adapter_config record every production tenant has, which the adapter factory
+        # reads (#2523): the mock adapter the column names.
+        session.add(AdapterConfig(tenant_id=tenant.tenant_id, adapter_type="mock"))
 
         # Add required CurrencyLimit (required for media buys)
         currency_limit = CurrencyLimit(
@@ -952,6 +962,7 @@ def add_required_setup_data(session, tenant_id: str):
     from sqlalchemy.orm import attributes
 
     from src.core.database.models import (
+        AdapterConfig,
         CurrencyLimit,
         GAMInventory,
         Principal,
@@ -969,6 +980,10 @@ def add_required_setup_data(session, tenant_id: str):
         tenant.auth_setup_mode = False
         if tenant.ad_server is None:
             tenant.ad_server = "mock"
+        # The adapter_config record every production tenant has, which the adapter factory
+        # reads (#2523): the ad server the column names, when the tenant has none.
+        if session.get(AdapterConfig, tenant_id) is None:
+            session.add(AdapterConfig(tenant_id=tenant_id, adapter_type=tenant.ad_server))
         # A tenant with no saved policy fails the advertising_policy task (#2698).
         if tenant.advertising_policy is None:
             tenant.advertising_policy = AdvertisingPolicyFactory(enabled=False)

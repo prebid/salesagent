@@ -304,6 +304,14 @@ class TenantFactory(factory.alchemy.SQLAlchemyModelFactory):
         "tests.factories.core.CurrencyLimitFactory",
         factory_related_name="tenant",
     )
+    #: The tenant's ``adapter_config`` record, which every production path that creates a tenant
+    #: writes and the adapter factory reads (#2523): the mock adapter unless a test names
+    #: another, ``TenantFactory(adapter_config__adapter_type="google_ad_manager")``.
+    #: ``adapter_config=None`` makes a tenant that has chosen no ad server.
+    adapter_config = RelatedFactory(
+        "tests.factories.core.AdapterConfigFactory",
+        factory_related_name="tenant",
+    )
 
 
 class AdvertisingPolicyFactory(factory.Factory):
@@ -348,6 +356,21 @@ class AdapterConfigFactory(factory.alchemy.SQLAlchemyModelFactory):
     tenant = SubFactory(TenantFactory)
     tenant_id = LazyAttribute(lambda o: o.tenant.tenant_id)
     adapter_type = "mock"
+
+    # ``tenant_id`` is the primary key, and ``TenantFactory`` already creates the record every
+    # production tenant has. A caller naming a tenant is asking for THAT record -- inserting a
+    # second is an IntegrityError, not a second ad server -- so the record is updated in place
+    # with whatever the caller states and returned (the ``MediaPackageFactory`` precedent).
+    @classmethod
+    def _create(cls, model_class: type, *args: Any, **kwargs: Any) -> Any:
+        session = cls._meta.sqlalchemy_session
+        existing = session.get(model_class, kwargs["tenant_id"]) if session is not None else None
+        if existing is None:
+            return super()._create(model_class, *args, **kwargs)
+        for field, value in kwargs.items():
+            setattr(existing, field, value)
+        session.commit()
+        return existing
 
 
 class GAMInventoryFactory(ParentRowsFactory):
@@ -511,12 +534,12 @@ class SignalsAgentFactory(factory.alchemy.SQLAlchemyModelFactory):
     timeout = 30
 
 
-def set_adapter_type(env: Any, tenant_id: str, adapter_type: str) -> AdapterConfig:
-    """Point a tenant's ``AdapterConfig`` at *adapter_type* (BDD/E2E support).
+def set_adapter_type(env: Any, tenant_id: str, adapter_type: str, **columns: Any) -> AdapterConfig:
+    """Point a tenant's ``AdapterConfig`` at *adapter_type*, with any other *columns* (BDD/E2E support).
 
-    ``resolve_tenant_adapter_type`` reads this column as the authoritative adapter
-    for a tenant, so writing a name outside ``ADAPTER_REGISTRY`` reproduces an
-    ordinary operator misconfiguration: ``get_adapter_class`` refuses it with
+    The adapter factory (``src.core.adapter_factory``) reads this record as the one source
+    for a tenant's ad server, so writing a name outside ``ADAPTER_REGISTRY`` reproduces an
+    ordinary operator misconfiguration: the factory refuses it with
     ``AdCPConfigurationError``. That is a real production state, which is why the
     capability-degradation scenarios use it instead of a fault-injection flag.
 
@@ -525,9 +548,11 @@ def set_adapter_type(env: Any, tenant_id: str, adapter_type: str) -> AdapterConf
     session = env.get_session()
     row = session.get(AdapterConfig, tenant_id)
     if row is None:
-        row = AdapterConfigFactory(tenant=session.get(Tenant, tenant_id), adapter_type=adapter_type)
+        row = AdapterConfigFactory(tenant=session.get(Tenant, tenant_id), adapter_type=adapter_type, **columns)
     else:
         row.adapter_type = adapter_type
+        for column, value in columns.items():
+            setattr(row, column, value)
     env._commit_factory_data()
     return row
 
@@ -539,7 +564,7 @@ def set_adapter_test_behavior(env: Any, tenant_id: str, **behavior: Any) -> Adap
     ``fail_on_create``, ``fail_on_update``, ``fail_on_update_action``, ``error_message``, ``error_details``,
     ``recovery``, ``reject_on_create``/``rejection_reason`` — from
     ``AdapterConfig.config_json["test_behavior"]`` (see
-    ``adapter_helpers._simulating_adapter_config``). In-process transports use the env's
+    ``adapter_factory._simulating_adapter_config``). In-process transports use the env's
     MagicMock adapter directly and ignore this row; it exists so the same BDD Given
     steps also drive the real adapter over E2E.
 
@@ -557,7 +582,7 @@ def set_adapter_test_behavior(env: Any, tenant_id: str, **behavior: Any) -> Adap
     config["test_behavior"] = test_behavior
     row.config_json = config
     if "manual_approval_required" in behavior:
-        # Mirror to the typed column — adapter_helpers reads
+        # Mirror to the typed column — the adapter factory reads
         # AdapterConfig.mock_manual_approval_required when constructing the
         # real mock adapter from config (the E2E manual-approval read path).
         row.mock_manual_approval_required = bool(behavior["manual_approval_required"])

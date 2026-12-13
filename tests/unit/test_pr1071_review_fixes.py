@@ -20,6 +20,7 @@ from src.core.schemas import (
 )
 from tests.factories.media_buy import request_package
 from tests.factories.principal import PrincipalFactory
+from tests.harness._mixins import ad_server_patch
 from tests.harness._mock_uow import delivery_mock_uow
 
 
@@ -91,7 +92,7 @@ class TestDeliveryLoopErrorHandling:
         mock_uow = delivery_mock_uow(target_buys)
 
         with (
-            patch("src.core.tools.media_buy_delivery.get_adapter", return_value=adapter),
+            ad_server_patch("src.core.tools.media_buy_delivery", adapter),
             patch("src.core.tools.media_buy_delivery.MediaBuyUoW", return_value=mock_uow),
             # ``get_max_sequence_number() -> int``. Unpatched, the mocked UoW's MagicMock
             # session makes the repository answer a MagicMock where the response's

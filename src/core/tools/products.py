@@ -8,7 +8,7 @@ import logging
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from adcp.types import BuyingMode, PropertyListReference
 from adcp.types.legacy import LegacyProduct as LibraryProduct
@@ -17,7 +17,8 @@ from adcp.types.legacy import LegacyProduct as LibraryProduct
 # its only use: standard_formats_only's isinstance(str | dict | FormatId) chain, which was
 # guarding against shapes a converted product cannot hold. One fewer library type imported
 # past its local subclass, which is what that FIXME asked for.
-from src.adapters import get_adapter_default_channels
+from src.adapters.base import AdServerAdapter
+from src.core.adapter_factory import AdServerAccount, seller_accounts
 from src.core.audit_logger import get_audit_logger
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import CapabilityRefusalDetails, ErrorDetails, PolicyViolationDetails
@@ -57,6 +58,9 @@ from src.services.ai import AIServiceFactory
 from src.services.ai.factory import AIProviderError
 from src.services.policy_check_service import PolicyCheckService, PolicyStatus
 from src.services.setup_checklist_service import require_advertising_policy
+
+if TYPE_CHECKING:
+    from src.core.database.models import Product as ProductModel
 
 logger = logging.getLogger(__name__)
 
@@ -401,8 +405,12 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
             details=PolicyViolationDetails(violated_rules=policy_result.restrictions or [])
         )
 
-    # Resolve adapter type for delivery_measurement defaults
-    tenant_adapter_type = tenant.ad_server
+    # Each product's defaults (delivery_measurement, channels) are those of the adapter on the
+    # ad-server account that serves it. Read before the unit below opens, in a session of its
+    # own. An adapter this seller cannot build refuses the request (CONFIGURATION_ERROR, #2523).
+    accounts = seller_accounts(tenant.tenant_id)
+    # Each offered product's adapter class, for the channels filter below.
+    adapter_class_by_product: dict[str, type[AdServerAdapter]] = {}
 
     # Query products via repository (tenant-scoped)
     from src.core.database.repositories.uow import ProductUoW
@@ -417,9 +425,11 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
         for offered in uow.list_offered():
             product_obj = offered.product
             try:
+                adapter_class = _adapter_class_of(product_obj, accounts)
                 validated_product = convert_product_model_to_schema(
-                    product_obj, adapter_type=tenant_adapter_type, publisher_properties=offered.publisher_properties
+                    product_obj, adapter_class=adapter_class, publisher_properties=offered.publisher_properties
                 )
+                adapter_class_by_product[product_obj.product_id] = adapter_class
                 products.append(validated_product)
                 logger.debug(f"Successfully converted product {product_obj.product_id}")
             except AdCPSalesAgentError:
@@ -511,13 +521,15 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
             # Convert Product models to Product schemas for response
 
             for offered_variant in offered_products(dynamic_variants, publisher_catalog):
+                adapter_class = _adapter_class_of(offered_variant.product, accounts)
                 products.append(
                     convert_product_model_to_schema(
                         offered_variant.product,
-                        adapter_type=tenant_adapter_type,
+                        adapter_class=adapter_class,
                         publisher_properties=offered_variant.publisher_properties,
                     )
                 )
+                adapter_class_by_product[offered_variant.product.product_id] = adapter_class
 
             logger.info(f"[GET_PRODUCTS] Added {len(dynamic_variants)} dynamic product variants")
     except (ImportError, RuntimeError, OSError) as e:
@@ -722,9 +734,9 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
             if req.filters.channels:
                 # The one rule (channel_helpers), shared with the portfolio summary
                 # get_adcp_capabilities builds: declared channels if the product has
-                # any, the tenant adapter's defaults otherwise.
+                # any, the defaults of the adapter that serves it otherwise.
                 product_channels = effective_channel_names(
-                    product.channels, adapter_defaults=get_adapter_default_channels(tenant.ad_server)
+                    product.channels, adapter_defaults=adapter_class_by_product[product.product_id].default_channels
                 )
 
                 # Extract channel values from filter (enum values)
@@ -939,8 +951,23 @@ def get_product_catalog(tenant_id: str) -> list[Product]:
     """
     from src.core.database.repositories.uow import ProductUoW
 
+    # Read before the unit opens: it reads the ad-server record in a session of its own.
+    accounts = seller_accounts(tenant_id)
     with ProductUoW(tenant_id) as uow:
         return [
-            convert_product_model_to_schema(offered.product, publisher_properties=offered.publisher_properties)
+            convert_product_model_to_schema(
+                offered.product,
+                adapter_class=_adapter_class_of(offered.product, accounts),
+                publisher_properties=offered.publisher_properties,
+            )
             for offered in uow.list_offered()
         ]
+
+
+def _adapter_class_of(product: "ProductModel", accounts: list[AdServerAccount]) -> type[AdServerAdapter]:
+    """The adapter class of the account that serves *product*.
+
+    The base class when the tenant has no ad-server record: no adapter channels, and the
+    generic ``publisher`` delivery measurement, as a tenant with no ad server has always had.
+    """
+    return next((account.adapter_class for account in accounts if account.serves(product)), AdServerAdapter)

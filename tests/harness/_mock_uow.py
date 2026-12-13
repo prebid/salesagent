@@ -103,6 +103,17 @@ def serve_package_rows(repo: MagicMock, rows_by_buy: Mapping[str, list[Any]]) ->
     read at call time, so rows registered after this call are served too.
     """
     repo.get_packages_for_ids.side_effect = lambda ids: {i: rows_by_buy[i] for i in ids if i in rows_by_buy}
+    repo.products_of.side_effect = lambda ids: _booked_products(row for i in ids for row in rows_by_buy.get(i, []))
+
+
+def _booked_products(rows: Iterable[Any]) -> list[Any]:
+    """The products *rows* book, each once and unpersisted, as ``MediaBuyRepository.products_of`` answers."""
+    from tests.factories.product import ProductFactory
+
+    product_ids = dict.fromkeys(
+        row.package_config["product_id"] for row in rows if row.package_config.get("product_id")
+    )
+    return [ProductFactory.build(product_id=product_id) for product_id in product_ids]
 
 
 def delivery_mock_uow(target_buys: Iterable[tuple[str, Any]]) -> MagicMock:

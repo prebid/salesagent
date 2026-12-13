@@ -30,6 +30,8 @@ from src.core.schemas import Account, UpdateMediaBuyRequest, UpdateMediaBuySucce
 from src.core.tools._wire import to_wire
 from src.core.tools.media_buy_update import _update_media_buy_impl
 from tests.factories.principal import PrincipalFactory
+from tests.factories.product import ProductFactory
+from tests.harness._mixins import ad_server_patch
 
 #: What this update's own instant is, pinned through the one seam that states it.
 APPLIED_AT = datetime(2026, 3, 2, 14, 30, tzinfo=UTC)
@@ -73,6 +75,7 @@ def _uow(row):
     uow.idempotency_attempts.count_active.return_value = (0, None)
     uow.session = MagicMock()
     uow.media_buys = MagicMock()
+    uow.media_buys.products_of.return_value = [ProductFactory.build()]  # the buy's one product
     uow.media_buys.get_by_id.return_value = row
     uow.media_buys.get_by_id_or_raise.return_value = row
     uow.media_buys.update_fields.return_value = row
@@ -103,7 +106,7 @@ def _run(req):
         patch("src.core.tools.media_buy_update.MediaBuyUoW", return_value=_uow(_row())),
         patch("src.core.tools.media_buy_update.get_audit_logger", return_value=MagicMock()),
         patch("src.core.tools.media_buy_update._verify_principal"),
-        patch("src.core.tools.media_buy_update.build_adapter", return_value=_adapter()),
+        ad_server_patch("src.core.tools.media_buy_update", _adapter()),
         patch("src.core.tools.media_buy_update._applied_instant", return_value=APPLIED_AT),
     ):
         return _update_media_buy_impl(req=req, identity=_account_identity())

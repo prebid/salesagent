@@ -40,6 +40,7 @@ from src.core.schemas.account import Account
 from tests.factories import stamp_format_identity
 from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID, seed_default_account
 from tests.factories.principal import PrincipalFactory, plaintext_token_for
+from tests.harness._mixins import ad_server_patch
 from tests.helpers.media_buy_approval import run_approval
 from tests.integration.media_buy_helpers import (
     _get_tenant_dict,
@@ -902,7 +903,7 @@ class TestUpdateMediaBuyAdapterError:
             # MediaBuyUoW auto-commits on clean exit
 
         # Mock adapter to simulate network failure
-        with patch("src.core.tools.media_buy_update.build_adapter") as mock_get_adapter:
+        with ad_server_patch("src.core.tools.media_buy_update") as mock_get_adapter:
             mock_adapter = MagicMock()
             mock_adapter.update_media_buy.side_effect = ConnectionError("Simulated network failure")
             mock_adapter.manual_approval_required = False

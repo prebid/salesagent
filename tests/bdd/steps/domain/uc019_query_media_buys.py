@@ -44,6 +44,7 @@ from tests.factories import (
     MediaBuyFactory,
     MediaPackageFactory,
 )
+from tests.harness._mixins import ad_server_patch
 
 # ═══════════════════════════════════════════════════════════════════════
 # Helpers
@@ -119,16 +120,13 @@ def _make_test_snapshot() -> Any:
 
 def _patch_adapter_with_snapshot(ctx: dict, snapshot_data: dict) -> None:
     """Patch get_adapter to return a mock adapter with the given snapshot data."""
-    from unittest.mock import MagicMock, patch
+    from unittest.mock import MagicMock
 
     adapter_mock = MagicMock()
     adapter_mock.capabilities.supports_realtime_reporting = True
     adapter_mock.get_packages_snapshot.return_value = snapshot_data
 
-    patcher = patch(
-        "src.core.tools.media_buy_list.get_adapter",
-        return_value=adapter_mock,
-    )
+    patcher = ad_server_patch("src.core.tools.media_buy_list", adapter_mock)
     patcher.start()
     ctx.setdefault("_patchers", []).append(patcher)
     ctx["adapter_snapshot_data"] = snapshot_data
@@ -916,16 +914,13 @@ def given_adapter_no_realtime(ctx: dict) -> None:
     step patches the module-level get_adapter — suitable for MediaBuyListEnv
     which has no EXTERNAL_PATCHES.
     """
-    from unittest.mock import MagicMock, patch
+    from unittest.mock import MagicMock
 
     adapter_mock = MagicMock()
     adapter_mock.capabilities.supports_realtime_reporting = False
     adapter_mock.get_packages_snapshot.return_value = {}
 
-    patcher = patch(
-        "src.core.tools.media_buy_list.get_adapter",
-        return_value=adapter_mock,
-    )
+    patcher = ad_server_patch("src.core.tools.media_buy_list", adapter_mock)
     patcher.start()
     ctx.setdefault("_patchers", []).append(patcher)
 

@@ -28,6 +28,7 @@ from src.core.schemas import CreateMediaBuyRequest, Principal
 from src.core.schemas._base import CreateMediaBuyResult
 from tests.factories.mint import mint, mint_id
 from tests.harness._base import IntegrationEnv, json_safe
+from tests.harness._mixins import adapter_groups
 from tests.harness._realize import realize_e2e
 from tests.harness.admin_client import AdminOperatorMixin
 from tests.harness.gam import GAM_CLIENT_PATCH, GamSellerMixin
@@ -205,7 +206,7 @@ class MediaBuyCreateEnv(
     """
 
     EXTERNAL_PATCHES = {
-        "adapter": "src.core.tools.media_buy_create.get_adapter",
+        "adapter": "src.core.tools.media_buy_create.group_by_connection",
         "slack": "src.core.tools.media_buy_create.get_slack_notifier",
         "context_mgr": "src.core.tools.media_buy_create.get_context_manager",
         "format_spec": "src.core.tools._creative_trafficking._get_format_spec_sync",
@@ -553,6 +554,7 @@ class MediaBuyCreateEnv(
         # core reads the adapter's capabilities to decide what it does before booking.
         mock_adapter.capabilities = MockAdServer.capabilities
         self.mock["adapter"].return_value = mock_adapter
+        self.mock["adapter"].side_effect = adapter_groups(self.mock["adapter"])
 
         # The audit logger is NOT patched: it is our own code, and the audit trail it writes
         # (the audit_logs table) is what the audit scenarios grade on every transport --
@@ -774,10 +776,10 @@ class MediaBuyCreateEnv(
            call at all.
 
         2. The fake adapter STOPS answering. ``EXTERNAL_PATCHES`` replaces
-           ``media_buy_create.get_adapter`` wholesale, so by default no scenario in
-           this env can see which adapter production would have chosen — the
+           ``media_buy_create.group_by_connection`` wholesale, so by default no scenario
+           in this env can see which adapter production would have chosen — the
            decision is the thing being faked. Pointing the patched name's
-           ``side_effect`` at the real :func:`get_adapter` hands the decision back
+           ``side_effect`` at the real ``group_by_connection`` hands the decision back
            to production while leaving the patch in place for the rest of the env.
            A scenario that says the tenant runs google_ad_manager and is then
            served by a MagicMock is not running that ad server, so the two halves
@@ -786,10 +788,8 @@ class MediaBuyCreateEnv(
         The e2e branch does only half 1: the live server patches nothing, so the
         decision is already production's there.
         """
-        from src.core.helpers.adapter_helpers import get_adapter
-
         self._write_adapter_config(adapter_type)
-        self.mock["adapter"].side_effect = get_adapter
+        self._run_the_tenant_adapter_here()
 
     def get_currency_limit(self, currency: str) -> Any:
         """The tenant's ``CurrencyLimit`` row for ``currency``. Raises when there is none.
@@ -805,18 +805,13 @@ class MediaBuyCreateEnv(
         return self.get_session().scalars(stmt).one()
 
     def _write_adapter_config(self, adapter_type: str) -> None:
-        """The ``adapter_config`` row naming *adapter_type*, committed."""
-        from tests.factories import AdapterConfigFactory
+        """The tenant's ``adapter_config`` record names *adapter_type*, committed."""
+        from tests.factories.core import set_adapter_type
 
-        tenant, _principal = self.setup_default_data()
-        AdapterConfigFactory(
-            tenant=tenant,
-            adapter_type=adapter_type,
-            # Only read on the GAM branch; harmless on the others, and spelling it
-            # unconditionally keeps one call site rather than a per-adapter kwargs dict.
-            gam_network_code="123456789",
-        )
-        self._commit_factory_data()
+        self.setup_default_data()
+        # The network code is read only on the GAM branch; harmless on the others, and spelling
+        # it unconditionally keeps one call site rather than a per-adapter kwargs dict.
+        set_adapter_type(self, self._tenant_id, adapter_type, gam_network_code="123456789")
 
     def _default_account_id(self) -> str:
         """The seeded account's id, or a literal when there is no DB bound.

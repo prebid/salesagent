@@ -42,6 +42,7 @@ from tests.factories import PricingOptionFactory, stamp_format_identity
 from tests.factories.creative import DEFAULT_CREATIVE_AGENT_URL
 from tests.factories.creative_asset import build_assets, format_manifest, image_spec
 from tests.factories.principal import plaintext_token_for
+from tests.harness._mixins import ad_server_patch
 from tests.helpers.credentials import credential_headers
 from tests.helpers.envelope_assertions import raises_adcp
 from tests.utils.database_helpers import create_tenant_with_timestamps, get_utc_now
@@ -974,7 +975,7 @@ class TestCreativeLifecycleMCP:
         creative_ids = [c["creative_id"] for c in sample_creatives]
 
         with (
-            patch("src.core.tools.media_buy_create.get_adapter") as mock_adapter,
+            ad_server_patch("src.core.tools.media_buy_create") as mock_adapter,
             patch("src.core.tools.products.get_product_catalog") as mock_catalog,
             patch("src.core.tools.media_buy_create.validate_setup_complete"),
             patch(

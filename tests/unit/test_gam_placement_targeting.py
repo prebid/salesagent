@@ -11,6 +11,8 @@ from unittest.mock import MagicMock
 
 from tests.factories.creative import stamp_format_identity
 from tests.factories.principal import PrincipalFactory
+from tests.factories.product import ProductFactory
+from tests.harness._mixins import ad_server_patch
 
 
 class TestPlacementTargetingSchema:
@@ -135,6 +137,7 @@ class TestPlacementIdsValidation:
         mock_uow = MagicMock()
         mock_uow.session = mock_session
         mock_uow.media_buys = MagicMock()
+        mock_uow.media_buys.products_of.return_value = [ProductFactory.build()]  # the buy's one product
         # State-machine precondition guard needs a non-terminal status
         _stub_mb = MagicMock()
         _stub_mb.status = "active"
@@ -145,7 +148,7 @@ class TestPlacementIdsValidation:
         with (
             patch(f"{MODULE}._verify_principal"),
             patch(f"{MODULE}.get_context_manager") as m_ctx_mgr,
-            patch(f"{MODULE}.build_adapter") as m_adapter,
+            ad_server_patch(MODULE) as m_adapter,
             patch(f"{MODULE}.get_audit_logger", return_value=MagicMock()),
             patch(f"{MODULE}.MediaBuyUoW", return_value=mock_uow),
             patch(f"{DB_MODULE}.get_db_session", return_value=mock_cm),
@@ -248,6 +251,7 @@ class TestPlacementIdsValidation:
         mock_uow = MagicMock()
         mock_uow.session = mock_session
         mock_uow.media_buys = MagicMock()
+        mock_uow.media_buys.products_of.return_value = [ProductFactory.build()]  # the buy's one product
         # State-machine precondition guard needs a non-terminal status
         _stub_mb = MagicMock()
         _stub_mb.status = "active"
@@ -258,7 +262,7 @@ class TestPlacementIdsValidation:
         with (
             patch(f"{MODULE}._verify_principal"),
             patch(f"{MODULE}.get_context_manager") as m_ctx_mgr,
-            patch(f"{MODULE}.build_adapter") as m_adapter,
+            ad_server_patch(MODULE) as m_adapter,
             patch(f"{MODULE}.get_audit_logger", return_value=MagicMock()),
             patch(f"{MODULE}.MediaBuyUoW", return_value=mock_uow),
             patch(f"{DB_MODULE}.get_db_session", return_value=mock_cm),

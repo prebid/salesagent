@@ -41,6 +41,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Collection
 from enum import Enum
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -146,7 +147,7 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
         # response (src/services/seller_capabilities.py), not by the tool module —
         # `src.core.tools.capabilities` is the controller and binds only the audit
         # logger it calls itself.
-        "adapter": "src.services.seller_capabilities.get_adapter_class_for_tenant",
+        "adapter": "src.services.seller_capabilities.seller_accounts",
         "audit_logger": "src.core.tools.capabilities.log_tool_activity",
     }
 
@@ -172,7 +173,9 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
         adapter.default_channels = list(DEFAULT_ADAPTER_CHANNELS)
         adapter.get_targeting_capabilities.return_value = _full_targeting_capabilities()
         adapter.get_supported_pricing_models.return_value = set()
-        self.mock["adapter"].return_value = adapter
+        # The seller's one ad-server account, whose adapter CLASS is the mock above. Production
+        # reads nothing of an account here but ``adapter_class``.
+        self.mock["adapter"].side_effect = lambda tenant_id: [SimpleNamespace(adapter_class=adapter)]
         self._adapter_mock = adapter
         self._capability_declarations: dict[str, Any] = {}
 
@@ -403,8 +406,8 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
     def use_gam_adapter_class(self) -> None:
         """Make the tenant a Google Ad Manager seller, and resolve its adapter class as production does.
 
-        In-process, the adapter-class patch delegates to production's
-        ``get_adapter_class_for_tenant``, which reads the ``AdapterConfig`` row this writes.
+        In-process, the accounts patch delegates to production's ``seller_accounts``, which
+        reads the ``AdapterConfig`` record this writes.
         Three facts make that safe without GAM credentials or a stand-in network:
 
         * ``get_adcp_capabilities`` reads only the adapter CLASS (``default_channels``,
@@ -417,10 +420,10 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
           server does. This changes only ``adapter_type``, through ``set_adapter_type``'s
           upsert, whether or not the row exists.
         """
-        from src.core.helpers.adapter_helpers import get_adapter_class_for_tenant
+        from src.core.adapter_factory import seller_accounts
 
         self._realize_gam_adapter_class()
-        self.mock["adapter"].side_effect = get_adapter_class_for_tenant
+        self.mock["adapter"].side_effect = seller_accounts
 
     def _realize_adapter_unavailable(self) -> None:
         """E2E realization: point the tenant at an ad server that does not exist.
@@ -428,7 +431,7 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
         A REAL operator misconfiguration, exercising a refusal production already
         has: ``get_adapter_class`` (src/adapters/__init__.py) raises
         ``AdCPConfigurationError`` for an ``adapter_type`` outside
-        ``ADAPTER_REGISTRY``, and ``get_adapter_class_for_tenant`` is inside the
+        ``ADAPTER_REGISTRY``, and ``seller_accounts`` is read inside the
         capabilities degradation boundary, so the response degrades and records the
         advisory exactly as it would for a tenant whose operator typed the adapter
         name wrong.
@@ -447,10 +450,8 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
     def make_adapter_unavailable(self) -> None:
         """Adapter factory raises — production degrades to default channels.
 
-        In-process: the adapter-class mock raises directly. E2E: persists
-        test_behavior['unavailable']=True, read by get_adapter_class_for_tenant
-        (src/core/helpers/adapter_helpers.py), which raises for mock-adapter
-        tenants only.
+        In-process: the accounts mock raises directly. E2E: the tenant's record names an
+        ad server that does not exist, which ``seller_accounts`` refuses.
         """
         self.mock["adapter"].side_effect = Exception("adapter unavailable (harness)")
 

@@ -31,7 +31,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.adapters.base import AdapterCreateRequest
-from src.core.helpers.adapter_helpers import get_adapter
+from src.core.adapter_factory import seller_accounts
 from src.core.schemas import FormatId, MediaPackage
 from src.core.schemas.account import Account
 from src.core.tenant_context import TenantContext
@@ -72,7 +72,7 @@ _SANDBOX_ACCOUNT = Account(account_id="acc_sandbox_naming", name="Sandbox Accoun
 
 
 def _adapter_for(tenant, principal, account: Account | None = None):
-    """The adapter production builds for this caller: ``get_adapter`` on the loaded identity.
+    """The adapter production builds for this caller: the tenant's account's, on the loaded identity.
 
     ``account`` is the account the request named, carried on the identity as the resolver
     builds it.
@@ -84,7 +84,8 @@ def _adapter_for(tenant, principal, account: Account | None = None):
     )
     if account is not None:
         identity = PrincipalFactory.make_account_identity(identity, account)
-    return get_adapter(identity)
+    (ad_server_account,) = seller_accounts(tenant.tenant_id)
+    return ad_server_account.adapter(identity)
 
 
 def _package() -> MediaPackage:

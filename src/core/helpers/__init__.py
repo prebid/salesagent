@@ -1,7 +1,7 @@
 """Helper modules for Prebid Sales Agent.
 
 This package contains modular helper functions extracted from main.py for better maintainability:
-- adapter_helpers: Adapter instance creation and configuration
+- adapter_helpers: outbound request signing and adapter-served creative formats
 - creative_helpers: Creative format parsing and asset conversion
 - activity_helpers: Tool activity logging and tracking
 - enum_helpers: Re-exported from src.core.enum_helpers (zero project imports, safe from circular deps)
@@ -9,7 +9,6 @@ This package contains modular helper functions extracted from main.py for better
 
 from src.core.enum_helpers import enum_value
 from src.core.helpers.activity_helpers import log_tool_activity
-from src.core.helpers.adapter_helpers import get_adapter
 from src.core.helpers.creative_helpers import (
     MEDIA_ASSET_FALLBACK_IDS,
     MEDIA_ASSET_TYPES,
@@ -24,7 +23,6 @@ from src.core.helpers.creative_helpers import (
 )
 
 __all__ = [
-    "get_adapter",
     "log_tool_activity",
     "enum_value",
     "_extract_format_namespace",

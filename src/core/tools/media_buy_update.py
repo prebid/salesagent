@@ -50,6 +50,7 @@ logger = logging.getLogger(__name__)
 
 from adcp.types.domains.creative.sync_creatives_request import Assignment
 
+from src.core.adapter_factory import group_by_connection
 from src.core.audit_logger import get_audit_logger
 from src.core.context_manager import get_context_manager
 from src.core.database.models import (
@@ -74,7 +75,6 @@ from src.core.errors.details import (
     InvalidStateDetails,
     ValidationDetails,
 )
-from src.core.helpers.adapter_helpers import build_adapter
 from src.core.resolved_identity import AccountIdentity, ResolvedIdentity
 from src.core.schemas import (
     AdCPPackageUpdate,
@@ -1053,14 +1053,17 @@ def _update_media_buy_impl(
 
             principal = identity.principal
 
-            # The config row is read on this unit's session. get_adapter would read it in a
-            # session of its own, and the first get_db_session() inside an open unit closes the
-            # unit's session: the revision lock _refuse_stale_revision took would go with it,
-            # before any write it guards (#1644, #2647). The step's result is still recorded
-            # inside the unit, after the last write: on the thread whose cached ContextManager
-            # session is the unit's session, that record commits and closes it (#2682).
-            assert uow.adapter_configs is not None
-            adapter = build_adapter(identity, uow.adapter_configs.find_by_tenant())
+            # The adapter of the ad-server account the buy's products sit on, read on this unit's
+            # session. A read in a session of its own would close the unit's session: the first
+            # get_db_session() inside an open unit does, and the revision lock
+            # _refuse_stale_revision took would go with it, before any write it guards (#1644,
+            # #2647). The step's result is still recorded inside the unit, after the last write:
+            # on the thread whose cached ContextManager session is the unit's session, that
+            # record commits and closes it (#2682). Ceiling: a tenant has one account until
+            # #2892, so the products form one group; #2483 updates a buy across accounts, and
+            # until then such a buy fails here rather than being updated on one of them.
+            (group,) = group_by_connection(identity, uow.media_buys.products_of([media_buy_id_to_use])).values()
+            adapter = group.adapter
             today = date.today()
 
             # spec (core/product.json `property_targeting_allowed`): reject property_list targeting

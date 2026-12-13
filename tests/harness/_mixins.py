@@ -799,6 +799,45 @@ def make_adapter_update_side_effect() -> Any:
     return _update_response
 
 
+def adapter_groups(patched: MagicMock) -> Callable[[Any, Any], dict[Any, Any]]:
+    """A stand-in for ``group_by_connection`` that hands the products the patched adapter mock.
+
+    The ad server is the one thing an in-process env stands in for, and since #2523 a tool
+    reaches it through ``adapter_factory.group_by_connection``: the tool loads the buy's
+    products and is handed one adapter per ad-server account they sit on. This groups the
+    products as production does until #2890 (one account per tenant) and hands every group
+    ``patched.return_value``, read at call time so an env or a test that replaces the
+    adapter mock is honoured. No products, no group, as in production.
+
+    Install it as the patch's ``side_effect``; pointing ``side_effect`` at the real
+    ``group_by_connection`` hands the decision back to production.
+    """
+    from src.core.adapter_factory import ConnectionGroup, ConnectionKey
+
+    def _groups(identity: Any, products: Any) -> dict[Any, Any]:
+        product_ids = frozenset(product.product_id for product in products)
+        if not product_ids:
+            return {}
+        return {
+            ConnectionKey(identity.tenant_id): ConnectionGroup(adapter=patched.return_value, product_ids=product_ids)
+        }
+
+    return _groups
+
+
+def ad_server_patch(module: str, adapter: Any = None) -> Any:
+    """A ``patch`` of *module*'s ``group_by_connection`` that hands every group *adapter*.
+
+    For a test that stands the ad server in without an env: ``with ad_server_patch(
+    "src.core.tools.media_buy_update") as ad_server`` patches the tool module's grouping, and
+    ``ad_server.return_value`` is the adapter mock every group carries (*adapter*, or a fresh
+    ``MagicMock``), assignable as before.
+    """
+    patched = MagicMock(return_value=MagicMock() if adapter is None else adapter)
+    patched.side_effect = adapter_groups(patched)
+    return patch(f"{module}.group_by_connection", new=patched)
+
+
 class DeliveryPollMixin:
     """Shared fluent API for delivery poll testing.
 
@@ -812,6 +851,7 @@ class DeliveryPollMixin:
         mock_adapter = MagicMock()
         mock_adapter.get_media_buy_delivery.side_effect = self._adapter_lookup
         self.mock["adapter"].return_value = mock_adapter  # type: ignore[attr-defined]
+        self.mock["adapter"].side_effect = adapter_groups(self.mock["adapter"])  # type: ignore[attr-defined]
 
     def _adapter_lookup(self, *args: Any, **kwargs: Any) -> AdapterGetMediaBuyDeliveryResponse:
         """Look up configured adapter response by media_buy_id.

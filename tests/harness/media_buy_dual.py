@@ -19,7 +19,7 @@ from unittest.mock import MagicMock
 
 from src.core.schemas import UpdateMediaBuyRequest
 from tests.factories.request import OMIT
-from tests.harness._mixins import make_adapter_update_side_effect
+from tests.harness._mixins import adapter_groups, make_adapter_update_side_effect
 from tests.harness._realize import realize_e2e
 from tests.harness.media_buy_create import (
     OMIT_ACCOUNT,
@@ -52,7 +52,7 @@ def _refuse_update_action_on_the_live_stack(self: MediaBuyDualEnv, action: str) 
 
 
 _UPDATE_PATCHES = {
-    "update_adapter": f"{_UPDATE_MODULE}.build_adapter",
+    "update_adapter": f"{_UPDATE_MODULE}.group_by_connection",
     "update_audit": f"{_UPDATE_MODULE}.get_audit_logger",
     "update_context_mgr": f"{_UPDATE_MODULE}.get_context_manager",
 }
@@ -142,6 +142,7 @@ class MediaBuyDualEnv(MediaBuyCreateEnv):
 
         mock_adapter.update_media_buy.side_effect = make_adapter_update_side_effect()
         self.mock["update_adapter"].return_value = mock_adapter
+        self.mock["update_adapter"].side_effect = adapter_groups(self.mock["update_adapter"])
 
         mock_audit = MagicMock()
         mock_audit.log_operation.return_value = None

@@ -79,10 +79,10 @@ PLATFORM_DEFAULT_ATTRIBUTION_MODEL = AttributionModel.last_touch
 # The media-buy-specific ReportingPeriod has identical fields (start, end) but different identity.
 # Adapters are typed to accept schemas.ReportingPeriod, so we use that here.
 
+from src.core.adapter_factory import group_by_connection
 from src.core.database.models import MediaBuy
 from src.core.database.repositories import MediaBuyRepository, MediaBuyUoW
 from src.core.database.repositories.delivery import POLL_SEQUENCE_TASK_TYPE, DeliveryRepository
-from src.core.helpers.adapter_helpers import get_adapter
 from src.core.resolved_identity import ResolvedIdentity, identity_of
 from src.core.schemas import (
     AggregatedTotals,
@@ -183,7 +183,6 @@ def get_media_buy_delivery(
     """
     principal_id = identity.principal.principal_id
     tenant = identity.tenant
-    adapter = get_adapter(identity)
 
     # Determine reporting period
     if req.start_date and req.end_date:
@@ -212,6 +211,12 @@ def get_media_buy_delivery(
         repo = uow.media_buys
 
         target_media_buys = _get_target_media_buys(req, principal_id, repo, reference_date)
+        # The adapters of the ad-server accounts the buys' products sit on, built on this unit's
+        # session before the per-buy loop, so an ad server the seller cannot build refuses the
+        # request rather than degrading one buy.
+        groups = group_by_connection(
+            identity, repo.products_of([media_buy_id for media_buy_id, _ in target_media_buys])
+        )
 
         # Diff requested IDs vs found IDs to report missing ones
         not_found_errors: list[Error] = []
@@ -313,7 +318,13 @@ def get_media_buy_delivery(
                 # Call adapter to get per-package delivery metrics
                 # Note: Mock adapter returns simulated data, GAM adapter returns real data from Reporting API
                 try:
-                    adapter_response = adapter.get_media_buy_delivery(
+                    # The adapter of the account this buy's products sit on. Ceiling: a tenant has
+                    # one account until #2892, so a buy's products form one group; #2483 reads a buy
+                    # across accounts per placement. Until then a buy on several accounts, or on
+                    # none, fails here and degrades to the per-buy advisory below.
+                    booked = {pkg.package_config.get("product_id") for pkg in packages_by_buy.get(media_buy_id, [])}
+                    (group,) = [group for group in groups.values() if group.product_ids & booked]
+                    adapter_response = group.adapter.get_media_buy_delivery(
                         media_buy_id=media_buy_id,
                         date_range=reporting_period,
                         today=end_dt,
