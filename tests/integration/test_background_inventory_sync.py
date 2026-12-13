@@ -12,7 +12,7 @@ wrote before the failure. The only stand-in
 is Google's SOAP client (``stub_gam_client``), the one patch target ``tests/CLAUDE.md``
 allows here: the discovery, the repository and the database are production's. The run that
 GAM answers in full is also a scenario, started through the admin route and read back through
-the sync API and the inventory stats (``@T-ADMIN-FAULT-017``); the cases here are the ones
+the sync API and the inventory stats (``@T-ADMIN-FAULT-018``); the cases here are the ones
 no route states: a row rewritten in place, a partial failure, an incremental run.
 """
 

@@ -257,7 +257,7 @@ Feature: BR-ADMIN-UNEXPECTED-ERRORS Unexpected failures in the admin app
   # (tests/helpers/gam_client.py), whose listings answer the inventory the Given names. On e2e
   # the Given declares itself unsupported: the live server builds Google's own client, and a
   # configured network (ToolingSettings.gam_suite_network) holds whatever it holds.
-  @T-ADMIN-FAULT-017 @json @inventory-sync @gam
+  @T-ADMIN-FAULT-018 @json @inventory-sync @gam
   Scenario: A background sync that GAM answers ends completed and stores what GAM holds
     Given another tenant of this seller, onboarded to Google Ad Manager with a service account key
     And Google Ad Manager holds two ad units, one placement, an active and an inactive label, one custom targeting key and one audience segment
