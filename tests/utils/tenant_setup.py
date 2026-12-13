@@ -121,17 +121,35 @@ def onboard_gam(
     return AdapterConfigFactory(tenant=tenant, gam_trafficker_id=trafficker_id, **network_columns, **names)
 
 
+def seed_ad_server_record(session: Any, tenant: Any, adapter_type: str = "mock") -> None:
+    """Give *tenant* the ``adapter_config`` record naming *adapter_type*, unless it has one.
+
+    Every production path that creates a tenant writes the record, and the adapter factory
+    reads it as the one source for the tenant's ad server (#2523). For a fixture that builds
+    the ``Tenant`` row by hand instead of through ``TenantFactory`` (which writes the record
+    itself). A record the tenant already has is kept. The caller must flush the tenant first.
+    """
+    from src.core.database.models import AdapterConfig
+    from tests.factories import AdapterConfigFactory
+
+    if session.get(AdapterConfig, tenant.tenant_id) is None:
+        with bind_factories_to_session(session):
+            AdapterConfigFactory(tenant=tenant, adapter_type=adapter_type)
+
+
 def seed_setup_checklist_rows(session: Any, tenant: Any) -> None:
-    """Give *tenant* the two setup-checklist rows a create_media_buy test needs.
+    """Give *tenant* the setup-checklist rows a create_media_buy test needs.
 
     *tenant* is the persisted ``Tenant``, passed rather than looked up: the factories
     declare ``tenant`` as a SubFactory, so omitting it would seed a SECOND tenant instead
-    of attaching to this one. The caller must flush the tenant first.
+    of attaching to this one. The caller must flush the tenant first. A tenant with no
+    ad-server record gets the mock adapter's (``seed_ad_server_record``).
     """
     from tests.factories import TenantAuthConfigFactory
     from tests.factories.product import DEFAULT_PUBLISHER_DOMAIN
     from tests.factories.publisher import authorize_publishers
 
+    seed_ad_server_record(session, tenant)
     with bind_factories_to_session(session):
         # The default publisher (the one create_test_db_product's products name) authorizes
         # the tenant in its stored adagents.json.

@@ -47,7 +47,7 @@ def gam_env(integration_db):
     from tests.harness._base import IntegrationEnv
 
     with IntegrationEnv() as env:
-        TenantFactory(tenant_id=TENANT_ID, name="Pasted Key Publisher", subdomain="pastedkey")
+        TenantFactory(tenant_id=TENANT_ID, name="Pasted Key Publisher", subdomain="pastedkey", adapter_config=None)
         yield env
 
 

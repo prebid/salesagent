@@ -23,10 +23,11 @@ from src.core.database.models import (
     Tenant,
 )
 from src.services.delivery_webhook_scheduler import DeliveryWebhookScheduler
-from tests.factories import PricingOptionFactory
+from tests.factories import MediaPackageFactory, PricingOptionFactory
 from tests.factories.principal import plaintext_token_for
 from tests.factories.webhook import ReportingWebhookRequestFactory
-from tests.utils.database_helpers import vhost_for
+from tests.utils.database_helpers import bind_factories_to_session, vhost_for
+from tests.utils.tenant_setup import seed_ad_server_record
 
 
 def _create_test_tenant_and_principal(ad_server: str | None = None) -> tuple[str, str]:
@@ -61,6 +62,9 @@ def _create_test_tenant_and_principal(ad_server: str | None = None) -> tuple[str
 
         session.add(tenant)
         session.add(principal)
+        session.flush()
+        # Every other tenant here runs the mock adapter, the record the adapter factory reads.
+        seed_ad_server_record(session, tenant)
         session.commit()
 
     return tenant_id, principal_id
@@ -105,7 +109,9 @@ def _create_basic_media_buy_with_webhook(
             pricing_model="cpm",
             rate=15.0,
             currency="EUR",
-            is_fixed=False,
+            # Fixed, so the package's stored terms state its rate: delivery refuses to price an
+            # auction package until it derives the effective rate (#2229).
+            is_fixed=True,
             price_guidance=None,
             parameters=None,
             min_spend_per_package=None,
@@ -154,6 +160,11 @@ def _create_basic_media_buy_with_webhook(
         session.add(pricing_option)
         session.add(media_buy)
         session.commit()
+
+        # The package row create writes for the package the request names: a booked buy reaches
+        # its ad server through the product its package books (#2523).
+        with bind_factories_to_session(session):
+            MediaPackageFactory(media_buy=media_buy, package_id="pkg_integration")
 
     return media_buy_id
 

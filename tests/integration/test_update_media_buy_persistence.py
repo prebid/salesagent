@@ -14,7 +14,6 @@ import pytest
 from src.core.database.database_session import get_db_session
 from src.core.database.models import (
     CurrencyLimit,
-    MediaBuy,
     Tenant,
 )
 from src.core.database.models import (
@@ -25,8 +24,10 @@ from src.core.resolved_identity import AccountIdentity
 from src.core.schemas import UpdateMediaBuyRequest, UpdateMediaBuyResponse, UpdateMediaBuyResult
 from src.core.schemas.account import Account
 from src.core.tools.media_buy_update import _update_media_buy_impl
+from tests.factories.media_buy import MediaBuyFactory
 from tests.factories.principal import PrincipalFactory, plaintext_token_for
-from tests.utils.database_helpers import vhost_for
+from tests.utils.database_helpers import bind_factories_to_session, vhost_for
+from tests.utils.tenant_setup import seed_ad_server_record
 
 # Note: _verify_principal is now internal to _update_media_buy_impl
 # Tests that used _verify_principal directly will need to test through the public API
@@ -67,6 +68,8 @@ def test_tenant_setup(integration_db):
             auto_approve_format_ids=[],
         )
         session.add(tenant)
+        session.flush()
+        seed_ad_server_record(session, tenant)
 
         # Create principal
         principal = ModelPrincipal.with_token(
@@ -88,19 +91,12 @@ def test_tenant_setup(integration_db):
 
         session.commit()
 
+    # No cleanup: ``integration_db`` gives every test a database of its own.
     yield {
         "tenant_id": tenant_id,
         "principal_id": principal_id,
         "token": token,
     }
-
-    # Cleanup
-    with get_db_session() as session:
-        session.query(MediaBuy).filter_by(tenant_id=tenant_id).delete()
-        session.query(CurrencyLimit).filter_by(tenant_id=tenant_id).delete()
-        session.query(ModelPrincipal).filter_by(tenant_id=tenant_id).delete()
-        session.query(Tenant).filter_by(tenant_id=tenant_id).delete()
-        session.commit()
 
 
 @pytest.mark.requires_db
@@ -117,10 +113,12 @@ def test_update_media_buy_with_database_persisted_buy(test_tenant_setup):
     media_buy_id = "buy_integration_test_001"
     today = date.today()
 
-    with get_db_session() as session:
-        media_buy = MediaBuy(
-            tenant_id=tenant_id,
-            principal_id=principal_id,
+    # Through the factory, so the buy books the product its package names, as every buy
+    # production creates does: an update reaches the ad server through that product (#2523).
+    with get_db_session() as session, bind_factories_to_session(session):
+        MediaBuyFactory(
+            tenant=session.get(Tenant, tenant_id),
+            principal=session.get(ModelPrincipal, (tenant_id, principal_id)),
             media_buy_id=media_buy_id,
             order_name="Test Order",
             advertiser_name="Test Advertiser",
@@ -131,10 +129,7 @@ def test_update_media_buy_with_database_persisted_buy(test_tenant_setup):
             end_time=today + timedelta(days=30),
             budget=1000.0,
             currency="USD",
-            raw_request={},
         )
-        session.add(media_buy)
-        session.commit()
 
     # No ambient tenant to set: the tenant travels on the identity.
     identity = _make_identity(tenant_id, principal_id)

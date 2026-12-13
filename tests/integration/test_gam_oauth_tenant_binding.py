@@ -25,7 +25,8 @@ from tests.integration.gam_oauth_helpers import AUTH_CODE, authorize, callback, 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
 _REFRESH_TOKEN = "1//refresh-token-from-google"
-# TenantFactory's ``ad_server`` default, no ``adapter_config`` row, so no token.
+# TenantFactory's ``ad_server`` default, no ``adapter_config`` row (the tenants below are made
+# with none), so no token.
 _UNTOUCHED = ("mock", False, None)
 
 
@@ -44,12 +45,12 @@ def token_exchange(monkeypatch) -> list[str]:
 
 @pytest.fixture
 def own_tenant(bound_factory_session) -> Tenant:
-    return TenantFactory()
+    return TenantFactory(adapter_config=None)
 
 
 @pytest.fixture
 def other_tenant(bound_factory_session) -> Tenant:
-    return TenantFactory()
+    return TenantFactory(adapter_config=None)
 
 
 @pytest.fixture

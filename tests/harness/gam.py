@@ -705,6 +705,9 @@ class GamSellerMixin:
         return MediaBuyFactory(
             tenant=tenant,
             principal=principal or buyer,
+            # The packages book *product*, which the seller holds, and the products
+            # *package_products* names, which it may have removed: none is created here.
+            booked_products=False,
             start_date=starts.date(),
             end_date=ends.date(),
             start_time=starts,

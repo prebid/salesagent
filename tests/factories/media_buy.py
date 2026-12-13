@@ -349,9 +349,10 @@ class MediaBuyFactory(factory.alchemy.SQLAlchemyModelFactory):
         A buy production created books products its tenant sells, and every call on a booked
         buy reaches its ad server through those products (``MediaBuyRepository.products_of``,
         ``adapter_factory.group_by_connection``, #2523). A factory buy naming a product the
-        tenant does not hold is a shape production cannot produce. Runs after
-        ``persisted_packages``, so the package rows are as before. ``booked_products=False``
-        leaves the products out.
+        tenant does not hold is a shape production cannot produce. Each stored product carries
+        the pricing options its packages name, since a product the catalog offers has at least
+        one. Runs after ``persisted_packages``, so the package rows are as before.
+        ``booked_products=False`` leaves the products out.
         """
         session = MediaBuyFactory._meta.sqlalchemy_session
         if not create or extracted is False or session is None:
@@ -359,10 +360,23 @@ class MediaBuyFactory(factory.alchemy.SQLAlchemyModelFactory):
         from src.core.database.models import Product
         from tests.factories.product import ProductFactory
 
-        packages = persisted_request_packages((obj.raw_request or {}).get("packages", []))
-        for product_id in dict.fromkeys(package.get("product_id", FIXTURE_PRODUCT_ID) for package in packages):
-            if session.get(Product, (obj.tenant_id, product_id)) is None:
-                ProductFactory(tenant=obj.tenant, product_id=product_id)
+        option_ids_by_product: dict[str, set[str]] = {}
+        for package in persisted_request_packages((obj.raw_request or {}).get("packages", [])):
+            option_ids = option_ids_by_product.setdefault(package.get("product_id", FIXTURE_PRODUCT_ID), set())
+            if package.get("pricing_option_id"):
+                option_ids.add(package["pricing_option_id"])
+        for product_id, option_ids in option_ids_by_product.items():
+            if session.get(Product, (obj.tenant_id, product_id)) is not None:
+                continue
+            product = ProductFactory(tenant=obj.tenant, product_id=product_id)
+            options = [option for option in map(pricing_option_for, sorted(option_ids)) if option is not None]
+            for option in options or [PricingOptionFactory.build()]:
+                PricingOptionFactory(
+                    product=product,
+                    pricing_model=option.pricing_model,
+                    currency=option.currency,
+                    is_fixed=option.is_fixed,
+                )
 
 
 def _ensure_default_account(tenant_id: str) -> str:
