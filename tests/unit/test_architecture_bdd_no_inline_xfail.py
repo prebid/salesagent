@@ -127,7 +127,7 @@ def _scan_bdd_steps() -> set[XfailSite]:
 # ---------------------------------------------------------------------------
 # The pin. Allowlists can only SHRINK — never add a new triple, fix it instead.
 # ---------------------------------------------------------------------------
-# FIXME(#1858): 100 pre-existing inline-xfail sites (132 calls across 10 files)
+# FIXME(#1750): 100 pre-existing inline-xfail sites (132 calls across 10 files)
 # predate that Core Invariant. They are PINNED here, not swept: each must
 # migrate to a ledger tag (tests/bdd/conftest.py's *_XFAIL_TAGS maps, or
 # tests/bdd/e2e_rest_known_failures.txt) as its use case is next touched.

@@ -5,11 +5,10 @@ import uuid
 from datetime import UTC, datetime
 
 from flask import Blueprint, jsonify, request
-from pydantic import ValidationError
 from sqlalchemy import delete, func, select
 
 from src.admin.auth_helpers import require_api_key_auth
-from src.admin.form_validation import json_object_body
+from src.admin.form_validation import json_object_body, validated_form_document
 from src.admin.utils.url_policy import require_allowed_url
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
@@ -87,10 +86,7 @@ def _requested_advertising_policy(data: dict) -> AdvertisingPolicy | None:
     if "advertising_policy" not in data:
         return None
     document = data["advertising_policy"]
-    try:
-        return AdvertisingPolicy.model_validate(document)
-    except ValidationError as e:
-        raise InvalidFormInput(*FormIssue.from_validation_error("advertising_policy", e, document)) from e
+    return validated_form_document(AdvertisingPolicy, "advertising_policy", document)
 
 
 @tenant_management_api.route("/health", methods=["GET"])

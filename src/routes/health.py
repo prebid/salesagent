@@ -257,25 +257,7 @@ async def debug_root_logic(request: Request):
 @router.get("/health/config")
 async def health_config(request: Request):
     """Configuration health check endpoint."""
-    try:
-        from src.core.startup import validate_startup_requirements
+    from src.core.startup import configuration_health
 
-        validate_startup_requirements()
-        return JSONResponse(
-            {
-                "status": "healthy",
-                "service": "mcp",
-                "component": "configuration",
-                "message": "All configuration validation passed",
-            }
-        )
-    except Exception as e:
-        return JSONResponse(
-            {
-                "status": "unhealthy",
-                "service": "mcp",
-                "component": "configuration",
-                "error": safe_error_message(e, "Configuration validation failed"),
-            },
-            status_code=500,
-        )
+    body, status = configuration_health("mcp")
+    return JSONResponse(body, status_code=status)

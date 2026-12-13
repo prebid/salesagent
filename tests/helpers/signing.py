@@ -413,6 +413,9 @@ def verifier_disabled() -> Iterator[None]:
     THE one expression of "flip the lever"; :func:`inbound_verifier_disabled` is this plus
     the environment, for the callers that have a ``monkeypatch``.
     """
+    # BaseTestEnv's first entry composes src.app and replaces settings.
+    # Patch the object requests will read after that startup step.
+    import src.app  # noqa: F401
     from src.core.config import get_settings
 
     signing = get_settings().signing

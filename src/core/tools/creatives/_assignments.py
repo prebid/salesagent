@@ -231,6 +231,7 @@ def _process_assignments(
 
     if assignments:
         assert uow.assignments is not None
+        assert uow.media_buys is not None
         assignment_repo = uow.assignments
 
         for creative_id, terms_by_package in assignments.items():
@@ -281,8 +282,8 @@ def _process_assignments(
                 )
 
             for package_id, (requested_weight, placement_ids) in terms_by_package.items():
-                # Find which media buy this package belongs to
-                pkg_result = assignment_repo.find_package_with_media_buy(package_id)
+                # Find which of the caller's media buys this package belongs to
+                pkg_result = uow.media_buys.find_package_with_media_buy(package_id, principal_id)
 
                 media_buy_id = None
                 actual_package_id = None
@@ -369,15 +370,8 @@ def _process_assignments(
                 # trafficked once this unit commits (#2381); the ad server answers whether it is
                 # already on that line item. A creative under review is trafficked when the
                 # seller approves it, on a buy in a status the approve route acts on (#1713); a
-                # buy not yet booked, when it is executed. The buy-owner condition is reporting
-                # only: the push refuses another principal's buy by itself, and this keeps such
-                # an assignment in assigned_to (#2417's current behavior) instead of
-                # assignment_errors. It goes when #2417 scopes the package lookup.
-                if (
-                    creative_row.status in CLEARED_TO_SERVE
-                    and db_media_buy.principal_id == principal_id
-                    and stored_line_item_id(db_package)
-                ):
+                # buy not yet booked, when it is executed.
+                if creative_row.status in CLEARED_TO_SERVE and stored_line_item_id(db_package):
                     ad_server_pushes.setdefault((creative_id, media_buy_id), []).append(actual_package_id)
 
                 # Track media buy for potential status update (for any assignment, new or existing)
@@ -407,7 +401,6 @@ def _process_assignments(
             require_package_covered(assignment_repo, mb_id, pkg_id, pkg_product, pkg_contract, field="assignments")
 
         # Update media buy status if needed (draft -> pending_creatives).
-        assert uow.media_buys is not None
         for mb_id, mb_obj in media_buys_with_new_assignments.items():
             if mb_obj.status == "draft" and mb_obj.approved_at is not None:
                 uow.media_buys.update_status(mb_id, PersistedMediaBuyStatus.PENDING_CREATIVES)

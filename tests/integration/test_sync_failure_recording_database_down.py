@@ -15,20 +15,9 @@ import logging
 import pytest
 from sqlalchemy.exc import OperationalError
 
-from src.core.database.database_session import reset_engine, reset_health_state
 from src.services.sync_jobs import SyncFailed, recording_job_failure
-from tests.helpers.settings_injection import inject_database
 
 pytestmark = [pytest.mark.integration]
-
-
-@pytest.fixture
-def database_down(monkeypatch):
-    inject_database(monkeypatch, database_url="postgresql://probe:probe@127.0.0.1:1/probe", database_connect_timeout=1)
-    reset_engine()
-    yield
-    reset_engine()
-    reset_health_state()
 
 
 def test_a_failure_the_database_cannot_record_still_raises_sync_failed(database_down, caplog):

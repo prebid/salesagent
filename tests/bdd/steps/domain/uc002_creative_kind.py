@@ -21,6 +21,7 @@ from pytest_bdd import given, parsers, then, when
 
 from src.core.format_resolver import registry_projects
 from src.core.schemas import FormatId
+from tests.bdd.steps._outcome_helpers import assert_refusal_problems
 from tests.bdd.steps.generic._creative_seeding import store_creative, store_package_creative
 from tests.bdd.steps.generic._table import comma_list
 from tests.bdd.steps.generic._table import rows as table_rows
@@ -822,13 +823,14 @@ def then_refusal_problems_per_creative(ctx: dict, error_code: str, datatable: An
     so the problems are told apart by their subject. The whole list is compared, so a missing
     creative, an invented one, or one creative's problem repeated in place of another's fails it.
     """
-    problems = ctx["result"].wire_error_details(error_code).get("problems") or []
-    held = sorted(
-        (str(p.get("subject_type")), str(p.get("subject_id")), str(p.get("field") or ""), str(p.get("code")))
-        for p in problems
+    assert_refusal_problems(
+        ctx,
+        error_code,
+        [
+            {"subject_type": "creative", "subject_id": row["subject_id"], "field": row["field"], "code": row["code"]}
+            for row in table_rows(datatable)
+        ],
     )
-    expected = sorted(("creative", row["subject_id"], row["field"], row["code"]) for row in table_rows(datatable))
-    assert held == expected, f"the refusal's problems are {held}, not {expected}: {problems}"
 
 
 @when("the buyer's bundle host stops serving its bundle")
