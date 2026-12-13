@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 
     import pytest
 
-    from src.core.config import DatabaseSettings, IntegrationSettings, LimitSettings, RuntimeSettings
+    from src.core.config import AuthSettings, DatabaseSettings, IntegrationSettings, LimitSettings, RuntimeSettings
 
 # Where the platform's AI credential comes from. With PYDANTIC_AI_PROVIDER unset the
 # platform provider is Google, so GEMINI_API_KEY is the key that counts; the others are
@@ -133,6 +133,15 @@ def inject_database(monkeypatch: pytest.MonkeyPatch, **overrides: Any) -> Databa
     Same contract as :func:`inject_limits` -- e.g. ``database_url=...`` for a database that is down.
     """
     return _inject(monkeypatch, "database", overrides)
+
+
+def inject_auth(monkeypatch: pytest.MonkeyPatch, **overrides: Any) -> AuthSettings:
+    """Put ``overrides`` on the cached settings' :class:`AuthSettings` and return it.
+
+    Same contract as :func:`inject_limits` -- e.g. ``gam_oauth_client_id=...`` for a deployment
+    with a GAM OAuth client.
+    """
+    return _inject(monkeypatch, "auth", overrides)
 
 
 class PlatformAICredential:

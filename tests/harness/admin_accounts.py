@@ -1237,19 +1237,24 @@ class AdminAccountEnv:
     def serve_gam_oauth_client(self) -> None:
         """The deployment has a GAM OAuth client, and Google accepts every refresh token for it, until ``__exit__``.
 
-        Patches the client id and secret onto this process's settings and stands in for
-        googleads' ``GoogleRefreshTokenClient``, so ``Refresh()`` calls nobody.
+        Injects the client id and secret into this process's settings and stands in for
+        googleads' ``GoogleRefreshTokenClient``, so ``Refresh()`` calls nobody. The injection
+        composes the app first, so a later first import of ``src.app`` cannot replace the
+        settings and drop the client.
         """
         from unittest.mock import patch
 
-        from src.core.config import get_settings
+        import pytest
 
-        gam_auth = get_settings().auth
-        for field, value in (
-            ("gam_oauth_client_id", "bdd-gam-oauth-client.apps.googleusercontent.com"),
-            ("gam_oauth_client_secret", "GOCSPX-bdd-gam-oauth-client-secret"),
-        ):
-            self._in_process_cleanups.enter_context(patch.object(gam_auth, field, value))
+        from tests.helpers.settings_injection import inject_auth
+
+        oauth_client = pytest.MonkeyPatch()
+        self._in_process_cleanups.callback(oauth_client.undo)
+        inject_auth(
+            oauth_client,
+            gam_oauth_client_id="bdd-gam-oauth-client.apps.googleusercontent.com",
+            gam_oauth_client_secret="GOCSPX-bdd-gam-oauth-client-secret",
+        )
         self._gam_refresh_token_client = self._in_process_cleanups.enter_context(
             patch("googleads.oauth2.GoogleRefreshTokenClient")
         )
