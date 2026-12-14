@@ -1448,7 +1448,12 @@ def execute_approved_media_buy(
                     # Call adapter's add_creative_assets method
                     # For GAM, the media_buy_id is the GAM order ID
                     try:
-                        if hasattr(adapter, "creatives_manager") and adapter.creatives_manager and order_id:
+                        if (
+                            adapter.capabilities.supports_creative_trafficking
+                            and hasattr(adapter, "creatives_manager")
+                            and adapter.creatives_manager
+                            and order_id
+                        ):
                             asset_statuses = adapter.creatives_manager.add_creative_assets(
                                 order_id, assets, datetime.now(UTC)
                             )
@@ -1619,7 +1624,13 @@ def push_creative_to_existing_buy(
     The push acts as the buy's owner: it pushes that principal's creative, through that
     principal's assignment rows.
 
-    Returns None on success, and the failure otherwise.
+    THE ONE TRAFFICKING GATE, shared with the approval's upload and the hold: the built
+    adapter's ``capabilities.supports_creative_trafficking``. An ad server that takes no
+    creatives onto its orders (the mock, Kevel) has nothing to push, so the push returns None
+    without asking it. A sandbox account's simulator carries the fact of the ad server it
+    stands in for (``adapter_factory._build_mock``).
+
+    Returns None on success or when there is nothing to push, and the failure otherwise.
     """
     from src.core.database.repositories.uow import AdminCreativeUoW
 
@@ -1657,6 +1668,9 @@ def push_creative_to_existing_buy(
             assert uow.tenant_config is not None
 
             adapter = BuyAdapters(identity, uow).of(media_buy_id)
+            if not adapter.capabilities.supports_creative_trafficking:
+                # The buy's ad server takes no creatives onto its orders: nothing to push.
+                return None
 
             tenant_obj = uow.tenant_config.get_tenant()
             if not tenant_obj:
@@ -1811,7 +1825,8 @@ def hold_creative_at_ad_server(
 
     The ad server is the one the creative's booked buys sit on: their products' account, reached
     as the buys' owner on each buy's own account, so a creative on a sandbox buy is held at the
-    simulating adapter and never at a live ad server (sandbox.mdx 3.2.7 :229).
+    simulating adapter and never at a live ad server (sandbox.mdx 3.2.7 :229). The gate is the
+    push's, the built adapter's ``supports_creative_trafficking``.
     """
     from src.core.database.repositories.uow import AdminCreativeUoW
 

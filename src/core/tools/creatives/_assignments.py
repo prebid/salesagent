@@ -453,7 +453,11 @@ def _process_assignments(
             from src.core.adapter_factory import seller_accounts
             from src.core.tools.media_buy_create import push_creative_to_existing_buy
 
-            # Read with nothing open: the unit that wrote the assignments has committed.
+            # Read with nothing open: the unit that wrote the assignments has committed. A seller
+            # none of whose ad servers takes creatives onto its orders builds no adapter for the
+            # sync: the push's own gate, the built adapter's capability, answers the same for
+            # every buy, a sandbox buy's simulator included (adapter_factory._build_mock), and
+            # an ad server this seller cannot build (Broadstreet) is never asked.
             accounts = seller_accounts(tenant.tenant_id)
             if not any(account.adapter_class.capabilities.supports_creative_trafficking for account in accounts):
                 return

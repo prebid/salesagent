@@ -1,6 +1,7 @@
 import logging
 import random
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -129,8 +130,9 @@ class _SimulatedCreativesManager:
     seller's approval of a buy or of a creative) and holds one through
     ``set_creative_serving``. A sandbox account is answered by this simulator whatever ad
     server the seller runs (``adapter_factory._build``), and sandbox.mdx (v3.2.7) :232 asks
-    for "realistic response shapes with simulated data", so the simulator answers both:
-    the upload through its own ``add_creative_assets``, the serving toggle as a no-op.
+    for "realistic response shapes with simulated data", so when that ad server traffics
+    creatives the simulator answers both: the upload through its own
+    ``add_creative_assets``, the serving toggle as a no-op.
     """
 
     def __init__(self, adapter: "MockAdServer") -> None:
@@ -210,6 +212,15 @@ class MockAdServer(AdServerAdapter):
 
         # Initialize HITL configuration from principal's platform_mappings
         self._initialize_hitl_config()
+
+    def simulate_creative_trafficking(self) -> None:
+        """Traffic creatives as the ad server a sandbox account stands in for does, with simulated data.
+
+        Only the factory calls this, for a sandbox account whose seller's ad server takes
+        creatives onto booked orders (``adapter_factory._build_mock``): the push, the
+        approval's upload and the hold then reach the simulator, never a live ad server.
+        """
+        self.capabilities = replace(type(self).capabilities, supports_creative_trafficking=True)
         self.creatives_manager = _SimulatedCreativesManager(self)
 
     @staticmethod

@@ -27,7 +27,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NewType
 
-from src.adapters import get_adapter_class
+from src.adapters import find_adapter_class, get_adapter_class
 from src.adapters.google_ad_manager import GoogleAdManager
 from src.adapters.kevel import Kevel
 from src.adapters.mock_ad_server import MockAdServer
@@ -262,14 +262,25 @@ def _simulating_adapter_config(config: AdapterConfig) -> dict[str, object]:
 
 
 def _build_mock(config: AdapterConfig, identity: ResolvedIdentity) -> MockAdServer:
+    """The simulating adapter, for a tenant that configured it or for a sandbox account.
+
+    A sandbox account stands in for the ad server the record names, so the simulator carries
+    that ad server's one creative fact: when it takes creatives onto booked orders (GAM), the
+    simulator does too, and the push, the approval's upload and the hold reach the simulator.
+    A tenant that configured the mock gets the mock as it is, which takes none.
+    """
     tenant = identity.tenant
-    return MockAdServer(
+    adapter = MockAdServer(
         _simulating_adapter_config(config),
         identity.principal,
         tenant_id=tenant.tenant_id,
         order_name_template=tenant.order_name_template,
         tenant_ai_config=tenant.ai_config,
     )
+    stands_in_for = find_adapter_class(config.adapter_type) if identity.in_sandbox else None
+    if stands_in_for is not None and stands_in_for.capabilities.supports_creative_trafficking:
+        adapter.simulate_creative_trafficking()
+    return adapter
 
 
 def _build_gam(config: AdapterConfig, identity: ResolvedIdentity) -> GoogleAdManager:

@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import MagicMock
@@ -566,8 +567,11 @@ class MediaBuyCreateEnv(
         mock_adapter.manual_approval_required = False
         mock_adapter.manual_approval_operations = []
         # What the mock ad server declares, not a MagicMock answering truthy for every flag:
-        # core reads the adapter's capabilities to decide what it does before booking.
-        mock_adapter.capabilities = MockAdServer.capabilities
+        # core reads the adapter's capabilities to decide what it does before booking. The one
+        # difference: this ad server takes creatives onto its booked orders, through the
+        # creatives manager above, because the approval replay and the retroactive push
+        # scenarios grade what it is handed, and core asks only such an ad server.
+        mock_adapter.capabilities = replace(MockAdServer.capabilities, supports_creative_trafficking=True)
         self.mock["adapter"].return_value = mock_adapter
 
         # The audit logger is NOT patched: it is our own code, and the audit trail it writes
@@ -692,9 +696,9 @@ class MediaBuyCreateEnv(
         :class:`AdminClient` (``approve_creative_as_seller``), each with this env's adapter
         patch in force and production's engine pointed at the live server's database. So the
         call lands on this mock over e2e_rest too. The server leaves no trace to read
-        instead: ``MockAdServer`` has no ``creatives_manager``, so a server-side approval
-        replay skips the upload ("Adapter does not support creative upload") and a
-        server-side push returns that refusal, writing nothing.
+        instead: a live ``MockAdServer`` takes no creatives onto its orders
+        (``supports_creative_trafficking`` is False), so a server-side approval replay skips
+        the upload and a server-side push has nothing to push, writing nothing.
         """
         return self._assets_handed_to(lambda adapter: adapter.creatives_manager.add_creative_assets)
 
