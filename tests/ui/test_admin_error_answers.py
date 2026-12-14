@@ -62,7 +62,7 @@ def gam_service_account_tenant(server_seeding, server_tenant):
     from tests.factories import AdapterConfigFactory
 
     with server_seeding():
-        tenant = server_tenant("ui_sa", ad_server="google_ad_manager")
+        tenant = server_tenant("ui_sa")
         AdapterConfigFactory(
             tenant=tenant, adapter_type="google_ad_manager", gam_service_account_email=SERVICE_ACCOUNT_EMAIL
         )

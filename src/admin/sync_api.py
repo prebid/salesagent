@@ -18,8 +18,8 @@ from sqlalchemy import func, select
 from src.adapters.google_ad_manager import GoogleAdManager
 from src.admin.auth_helpers import api_key_prefix, mint_stored_api_key, require_api_key_auth
 from src.admin.form_validation import json_object_body
-from src.core.database.models import AdapterConfig, SyncJob, Tenant
-from src.core.database.repositories.adapter_config import AdapterConfigRepository
+from src.core.database.models import SyncJob, Tenant
+from src.core.database.repositories.adapter_config import AdapterConfigRepository, list_gam_tenants
 from src.core.operator_errors import FormIssue, InvalidFormInput
 from src.services.gam_inventory_service import db_session as gam_db_session
 
@@ -69,7 +69,7 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 
-        if tenant.ad_server != "google_ad_manager":
+        if not tenant.is_gam_tenant:
             return jsonify({"error": "Only Google Ad Manager sync is currently supported"}), 400
 
         adapter_config = AdapterConfigRepository(db_session(), tenant_id).require_gam_config()
@@ -274,15 +274,8 @@ def list_tenants() -> tuple[Response, int]:
         db_session.remove()  # Start fresh
 
         # Get all GAM tenants with their adapter configs
-        tenant_stmt = select(Tenant).filter_by(ad_server="google_ad_manager")
-        tenants = db_session.scalars(tenant_stmt).all()
-
         results: list[dict[str, Any]] = []
-        for tenant in tenants:
-            # Get adapter config
-            adapter_stmt = select(AdapterConfig).filter_by(tenant_id=tenant.tenant_id)
-            adapter_config = db_session.scalars(adapter_stmt).first()
-
+        for tenant, adapter_config in list_gam_tenants(db_session()):
             # Get last sync info
             sync_stmt = (
                 select(SyncJob)
@@ -295,7 +288,8 @@ def list_tenants() -> tuple[Response, int]:
                 "tenant_id": tenant.tenant_id,
                 "name": tenant.name,
                 "subdomain": tenant.subdomain,
-                "has_adapter_config": adapter_config is not None,
+                # Every listed tenant is listed through its adapter_config record.
+                "has_adapter_config": True,
                 "last_sync": (
                     {
                         "sync_id": last_sync.sync_id,
@@ -305,11 +299,8 @@ def list_tenants() -> tuple[Response, int]:
                     if last_sync
                     else None
                 ),
+                "gam_network_code": adapter_config.gam_network_code,
             }
-
-            if adapter_config:
-                tenant_info["gam_network_code"] = adapter_config.gam_network_code
-                # NOTE: gam_company_id removed - advertiser_id is per-principal
 
             results.append(tenant_info)
 
@@ -359,11 +350,8 @@ def get_sync_stats() -> tuple[Response, int]:
             )
 
         # Get tenants that haven't synced recently
-        tenants_stmt = select(Tenant).filter_by(ad_server="google_ad_manager")
-        all_gam_tenants = db_session.scalars(tenants_stmt).all()
-
         stale_tenants: list[dict[str, Any]] = []
-        for tenant in all_gam_tenants:
+        for tenant, _config in list_gam_tenants(db_session()):
             tenant_sync_stmt = (
                 select(SyncJob)
                 .where(SyncJob.tenant_id == tenant.tenant_id, SyncJob.status == "completed")

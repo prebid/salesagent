@@ -42,11 +42,11 @@ def targeting_browser(tenant_id):
                 "axe_macro_key": tenant_obj.adapter_config.axe_macro_key or "",
             }
 
-    # Pass tenant data including ad_server (needed for AXE key save)
+    # Pass tenant data including the adapter type (needed for AXE key save)
     tenant = {
         "tenant_id": tenant_obj.tenant_id,
         "name": tenant_obj.name,
-        "ad_server": tenant_obj.ad_server or "",
+        "adapter_type": tenant_obj.adapter_type or "",
     }
 
     return render_template(
@@ -242,8 +242,7 @@ def inventory_browser(tenant_id):
 
         # Check adapter type - GAM inventory features (ad units, placements) only for GAM
         # But Publishers & Properties tab is available for all adapters
-        adapter_type = tenant.ad_server or "mock"
-        is_gam = adapter_type == "google_ad_manager"
+        is_gam = tenant.is_gam_tenant
 
         # Note: We allow non-GAM tenants to access this page for the Publishers & Properties tab
 
@@ -259,7 +258,6 @@ def inventory_browser(tenant_id):
         tenant_name=row[1],
         inventory_type=inventory_type,
         is_gam=is_gam,
-        adapter_type=adapter_type,
     )
 
 
@@ -450,14 +448,8 @@ def analyze_ad_server_inventory(tenant_id):
     with get_db_session() as db_session:
         tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
 
-        adapter_type = None
+        adapter_type = tenant.adapter_type if tenant else None
         adapter_config = {}
-
-        # Check database for adapter configuration
-        if tenant and tenant.ad_server:
-            adapter_type = tenant.ad_server
-        elif tenant and tenant.adapter_config and tenant.adapter_config.adapter_type:
-            adapter_type = tenant.adapter_config.adapter_type
 
     if not adapter_type:
         # Return mock data if no adapter configured
@@ -558,7 +550,7 @@ def sync_inventory(tenant_id):
             return jsonify({"error": "Tenant not found"}), 404
 
         # Check adapter type - inventory sync is only for GAM
-        adapter_type = tenant.ad_server or "mock"
+        adapter_type = tenant.require_adapter_type()
         if adapter_type != "google_ad_manager":
             return (
                 jsonify(

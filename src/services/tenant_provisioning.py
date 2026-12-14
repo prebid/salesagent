@@ -270,7 +270,6 @@ def build_tenant(setup: TenantSetup, *, now: datetime | None = None) -> Tenant:
         name=setup.name,
         subdomain=setup.resolved_subdomain,
         virtual_host=setup.virtual_host,
-        ad_server=setup.adapter,
         enable_axe_signals=setup.enable_axe_signals,
         auto_approve_format_ids=list(setup.auto_approve_format_ids)
         if setup.auto_approve_format_ids is not None

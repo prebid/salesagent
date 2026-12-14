@@ -41,7 +41,6 @@ def tenant_a(integration_db):
             subdomain="tenant-a",
             virtual_host=vhost_for(tenant_id),
             is_active=True,
-            ad_server="mock",
         )
         session.add(tenant)
         session.commit()
@@ -60,7 +59,6 @@ def tenant_b(integration_db):
             subdomain="tenant-b",
             virtual_host=vhost_for(tenant_id),
             is_active=True,
-            ad_server="mock",
         )
         session.add(tenant)
         session.commit()

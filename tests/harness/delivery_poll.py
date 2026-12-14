@@ -1,8 +1,9 @@
 """DeliveryPollEnv — integration test environment for _get_media_buy_delivery_impl.
 
-Patches: get_adapter, and Google's GAM SOAP client and report download for a GAM seller.
-``report_through_gam`` (``GamSellerMixin.sell_through_gam``) turns the adapter patch into
-production's ``get_adapter``, so a GAM seller runs the real ``GoogleAdManager`` adapter.
+Stands in for the ad server at the adapter factory's builders, and for Google's GAM SOAP client
+and report download for a GAM seller. ``report_through_gam`` (``GamSellerMixin.sell_through_gam``)
+hands construction back to the factory's real builders, so a GAM seller runs the real
+``GoogleAdManager`` adapter.
 Real: MediaBuyUoW and the buy's MediaPackage rows (all hit real DB).
 
 Requires: integration_db fixture (creates test PostgreSQL DB).
@@ -21,7 +22,7 @@ Usage::
             assert response.aggregated_totals.impressions == 5000.0
 
 Available mocks via env.mock:
-    "adapter"             -- get_adapter mock
+    "adapter"             -- the ad-server builder stand-in; return_value is the adapter
     "gam_client"          -- Google's AdManagerClient (``stub_gam_client``)
     "gam_report_download" -- the GAM report download from Google's report host
 
@@ -151,7 +152,6 @@ class DeliveryPollEnv(GamSellerMixin, DeliveryDispatchMixin, DeliveryPollMixin, 
         return self._deliver_delivery_a2a(**kwargs)
 
     EXTERNAL_PATCHES = {
-        "adapter": "src.core.tools.media_buy_delivery.group_by_connection",
         **GAM_CLIENT_PATCH,
     }
     REST_ENDPOINT = DeliveryDispatchMixin.DELIVERY_REST_ENDPOINT

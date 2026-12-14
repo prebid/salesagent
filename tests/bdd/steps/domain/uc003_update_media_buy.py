@@ -2574,7 +2574,7 @@ def given_tenant_approval_mode(ctx: dict, approval_mode: str) -> None:
 
     Delegates to the shared tenant-approval writers, which configure EVERY adapter the env
     exposes plus the identity's tenant and the live server's adapter row. The update
-    path's approval gate reads its own adapter (``env.mock['update_adapter']``), which the
+    path's approval gate reads the env's one adapter (``env.mock['adapter']``), which the
     body this replaced never touched, so its 'manual' row ran the auto path in process.
     """
     from tests.bdd.steps.generic.given_media_buy import (
@@ -2605,19 +2605,19 @@ def given_adapter_result(ctx: dict, adapter_result: str) -> None:
     which is a separate step for approval workflow partition/boundary scenarios.
 
     The adapter configured is the one the UPDATE path calls (``update_media_buy`` on
-    ``env.mock['update_adapter']``). This used to set ``update_order`` -- a method no
+    ``env.mock['adapter']``, MediaBuyDualEnv). This used to set ``update_order`` -- a method no
     adapter has -- on the create-module mock, so in process the error row never failed.
     The error is the ad server's outage class, ``AdCPAdapterError``: SERVICE_UNAVAILABLE,
     the code the rows expect and the class the live server's mock adapter raises.
     """
     from src.core.exceptions import AdCPAdapterError
     from tests.bdd.steps.generic.given_media_buy import set_update_adapter_outcome
+    from tests.harness.media_buy_dual import MediaBuyDualEnv
 
     stripped = adapter_result.strip()
     env = ctx["env"]
-    assert "update_adapter" in env.mock, (
-        f"Step claims 'the adapter {stripped}' but the env registers no update-path adapter "
-        f"(env.mock['update_adapter']); {type(env).__name__} does not drive update_media_buy."
+    assert isinstance(env, MediaBuyDualEnv), (
+        f"Step claims 'the adapter {stripped}' but {type(env).__name__} does not drive update_media_buy."
     )
 
     if stripped == "returns success":

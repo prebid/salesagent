@@ -879,7 +879,7 @@ def add_product(tenant_id):
             flash("Tenant not found", "error")
             return redirect(url_for("products.list_products", tenant_id=tenant_id))
 
-        adapter_type = tenant.ad_server or "mock"
+        adapter_type = tenant.require_adapter_type()
 
         # Get tenant's supported currencies from currency_limits
         from src.core.database.models import CurrencyLimit
@@ -1325,7 +1325,7 @@ def edit_product(tenant_id, product_id):
             flash("Tenant not found", "error")
             return redirect(url_for("products.list_products", tenant_id=tenant_id))
 
-        adapter_type = tenant.ad_server or "mock"
+        adapter_type = tenant.require_adapter_type()
 
         # Get tenant's supported currencies from currency_limits
         from src.core.database.models import CurrencyLimit

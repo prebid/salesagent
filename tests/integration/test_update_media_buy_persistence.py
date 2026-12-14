@@ -62,7 +62,6 @@ def test_tenant_setup(integration_db):
             name="Test Update Persist Tenant",
             subdomain="test-update-persist",
             virtual_host=vhost_for(tenant_id),
-            ad_server="mock",
             is_active=True,
             human_review_required=False,
             auto_approve_format_ids=[],

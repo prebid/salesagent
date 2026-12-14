@@ -1,6 +1,6 @@
 """DeliveryPollEnv — unit test environment for _get_media_buy_delivery_impl.
 
-Patches: MediaBuyUoW, get_adapter, the reporting circuit breaker
+Patches: MediaBuyUoW, the adapter factory's builders, the reporting circuit breaker
 
 Usage::
 
@@ -12,7 +12,7 @@ Usage::
 
 Available mocks via env.mock:
     "uow"       -- MediaBuyUoW class mock
-    "adapter"    -- get_adapter mock
+    "adapter"    -- the ad-server builder stand-in; return_value is the adapter
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from src.core.schemas import AdapterGetMediaBuyDeliveryResponse, GetMediaBuyDeli
 from tests.factories.media_buy import default_request_packages, package_rows_for
 from tests.harness._base import BaseTestEnv
 from tests.harness._mixins import DeliveryPollMixin
-from tests.harness._mock_uow import make_mock_uow, serve_package_rows
+from tests.harness._mock_uow import booked_products, make_mock_uow, serve_held_products, serve_package_rows
 from tests.harness.delivery_poll import DeliveryDispatchMixin
 
 
@@ -45,7 +45,6 @@ class DeliveryPollEnv(DeliveryDispatchMixin, DeliveryPollMixin, BaseTestEnv):
     MODULE = "src.core.tools.media_buy_delivery"
     EXTERNAL_PATCHES = {
         "uow": f"{MODULE}.MediaBuyUoW",
-        "adapter": f"{MODULE}.group_by_connection",
         "circuit_open": f"{MODULE}._is_circuit_breaker_open",
         "delivery_repo": f"{MODULE}.DeliveryRepository",
     }
@@ -54,6 +53,8 @@ class DeliveryPollEnv(DeliveryDispatchMixin, DeliveryPollMixin, BaseTestEnv):
         super().__init__(**kwargs)
         self._buys: list[MagicMock] = []
         self._packages: dict[str, list[MediaPackage]] = {}
+        #: The products the seller holds: those the buys add_buy registers book.
+        self._held_products: dict[str, Any] = {}
         self._adapter_responses: dict[str, AdapterGetMediaBuyDeliveryResponse] = {}
         self._adapter_error: Exception | None = None
         self._uow_instance: MagicMock | None = None
@@ -71,6 +72,7 @@ class DeliveryPollEnv(DeliveryDispatchMixin, DeliveryPollMixin, BaseTestEnv):
 
         # Packages: the rows add_buy registers.
         serve_package_rows(self._uow_instance.media_buys, self._packages)
+        serve_held_products(self._uow_instance.products, self._held_products)
 
         # Circuit breaker: CLOSED. A bare MagicMock return value is TRUTHY, so leaving it
         # unset runs every test in this env with the breaker OPEN — which rewrites an
@@ -122,6 +124,7 @@ class DeliveryPollEnv(DeliveryDispatchMixin, DeliveryPollMixin, BaseTestEnv):
         self._buys.append(buy)
         # The buy's packages are its rows, each carrying the terms create stores with it.
         self._packages[media_buy_id] = package_rows_for(media_buy_id, buy.raw_request.get("packages", []))
+        self._held_products.update(booked_products({media_buy_id: self._packages[media_buy_id]}))
 
         # Update repo mock
         if self._uow_instance is not None:

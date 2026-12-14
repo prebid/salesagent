@@ -77,8 +77,8 @@ def onboard_gam(
 ) -> Any:
     """Leave *tenant* with the rows GAM onboarding in the Admin UI writes, and return the config.
 
-    The one writer of that fact: ``tenant.ad_server``, which the setup checklist reads, and
-    the tenant's ``AdapterConfig`` row, which adapter selection reads. A mock ``AdapterConfig``
+    The one writer of that fact: the tenant's ``AdapterConfig`` row, which the setup checklist
+    and adapter selection read. A mock ``AdapterConfig``
     the tenant already has is replaced (the relationship's delete-orphan turns the two writes
     into one update).
 
@@ -117,7 +117,6 @@ def onboard_gam(
         if name_prefix
         else {}
     )
-    tenant.ad_server = "google_ad_manager"
     return AdapterConfigFactory(tenant=tenant, gam_trafficker_id=trafficker_id, **network_columns, **names)
 
 

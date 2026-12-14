@@ -403,7 +403,7 @@ class SetupChecklistService:
 
         # 1. Ad Server FULLY CONFIGURED - CRITICAL BLOCKER
         # This is the most important task - nothing else can be done until ad server works
-        ad_server_selected = tenant.ad_server is not None and tenant.ad_server != ""
+        ad_server_selected = tenant.adapter_type is not None
 
         # For GAM, check that it's fully configured with OAuth credentials
         ad_server_fully_configured = False
@@ -421,16 +421,16 @@ class SetupChecklistService:
                     config_details = "GAM configured - Test connection to verify"
                 else:
                     config_details = "GAM selected but not authenticated - Complete OAuth flow and test connection"
-            elif tenant.ad_server == "mock":
+            elif tenant.adapter_type == "mock":
                 ad_server_fully_configured, config_details = _mock_adapter_config_state()
-            elif tenant.ad_server in ["kevel", "triton"]:
+            elif tenant.adapter_type in ["kevel", "triton"]:
                 # Other adapters (Kevel, Triton) - assume configured once selected
                 ad_server_fully_configured = True
-                config_details = f"{tenant.ad_server} adapter configured"
+                config_details = f"{tenant.adapter_type} adapter configured"
             else:
                 # Unknown adapter type - show warning but don't block
                 ad_server_fully_configured = True
-                config_details = f"{tenant.ad_server} adapter - verify configuration"
+                config_details = f"{tenant.adapter_type} adapter - verify configuration"
 
         tasks.append(
             SetupTask(
@@ -515,16 +515,16 @@ class SetupChecklistService:
                         details=inventory_details,
                     )
                 )
-            elif tenant.ad_server in ["kevel", "triton"]:
+            elif tenant.adapter_type in ["kevel", "triton"]:
                 # Kevel and Triton adapters - mark as complete (inventory configured per product)
                 tasks.append(
                     SetupTask(
                         key="inventory_synced",
                         name="Inventory Configuration",
-                        description=f"{tenant.ad_server.title()} adapter - inventory configured per product",
+                        description=f"{tenant.adapter_type.title()} adapter - inventory configured per product",
                         is_complete=True,
                         action_url=None,
-                        details=f"{tenant.ad_server.title()} adapter configures inventory targeting at product level",
+                        details=f"{tenant.adapter_type.title()} adapter configures inventory targeting at product level",
                     )
                 )
             else:
@@ -536,7 +536,7 @@ class SetupChecklistService:
                         description="Inventory configuration - check adapter documentation",
                         is_complete=True,
                         action_url=None,
-                        details=f"{tenant.ad_server} adapter - verify inventory configuration requirements",
+                        details=f"{tenant.adapter_type} adapter - verify inventory configuration requirements",
                     )
                 )
 
@@ -820,7 +820,7 @@ class SetupChecklistService:
         tasks = []
 
         # 1. Ad Server Configuration
-        ad_server_selected = tenant.ad_server is not None and tenant.ad_server != ""
+        ad_server_selected = tenant.adapter_type is not None
         ad_server_fully_configured = False
         config_details = "No ad server configured"
 
@@ -828,14 +828,14 @@ class SetupChecklistService:
             if tenant.is_gam_tenant:
                 ad_server_fully_configured = True
                 config_details = "GAM configured - Test connection to verify"
-            elif tenant.ad_server == "mock":
+            elif tenant.adapter_type == "mock":
                 ad_server_fully_configured, config_details = _mock_adapter_config_state()
-            elif tenant.ad_server in ["kevel", "triton"]:
+            elif tenant.adapter_type in ["kevel", "triton"]:
                 ad_server_fully_configured = True
-                config_details = f"{tenant.ad_server} adapter configured"
+                config_details = f"{tenant.adapter_type} adapter configured"
             else:
                 ad_server_fully_configured = True
-                config_details = f"{tenant.ad_server} adapter - verify configuration"
+                config_details = f"{tenant.adapter_type} adapter - verify configuration"
 
         tasks.append(
             SetupTask(
@@ -908,15 +908,15 @@ class SetupChecklistService:
                         ),
                     )
                 )
-            elif tenant.ad_server in ["kevel", "triton"]:
+            elif tenant.adapter_type in ["kevel", "triton"]:
                 tasks.append(
                     SetupTask(
                         key="inventory_synced",
                         name="Inventory Configuration",
-                        description=f"{tenant.ad_server.title()} adapter - inventory configured per product",
+                        description=f"{tenant.adapter_type.title()} adapter - inventory configured per product",
                         is_complete=True,
                         action_url=None,
-                        details=f"{tenant.ad_server.title()} adapter configures inventory targeting at product level",
+                        details=f"{tenant.adapter_type.title()} adapter configures inventory targeting at product level",
                     )
                 )
             else:
@@ -924,10 +924,10 @@ class SetupChecklistService:
                     SetupTask(
                         key="inventory_synced",
                         name="Inventory Configuration",
-                        description=f"{tenant.ad_server} adapter - inventory configured per product",
+                        description=f"{tenant.adapter_type} adapter - inventory configured per product",
                         is_complete=True,
                         action_url=None,
-                        details=f"{tenant.ad_server} adapter configures inventory targeting at product level",
+                        details=f"{tenant.adapter_type} adapter configures inventory targeting at product level",
                     )
                 )
 

@@ -30,7 +30,7 @@ from tests.utils.database_helpers import bind_factories_to_session, vhost_for
 from tests.utils.tenant_setup import seed_ad_server_record
 
 
-def _create_test_tenant_and_principal(ad_server: str | None = None) -> tuple[str, str]:
+def _create_test_tenant_and_principal(adapter_type: str | None = None) -> tuple[str, str]:
     tenant_id = "tenant_integration"
     principal_id = "principal_integration"
 
@@ -40,7 +40,6 @@ def _create_test_tenant_and_principal(ad_server: str | None = None) -> tuple[str
             name="Integration Tenant",
             subdomain="gam-pricing-test",
             virtual_host=vhost_for(tenant_id),
-            ad_server="ad_server",
         )
         principal = Principal.with_token(
             plaintext_token_for(principal_id),
@@ -50,7 +49,7 @@ def _create_test_tenant_and_principal(ad_server: str | None = None) -> tuple[str
             platform_mappings={"mock": {"advertiser_id": "adv_123"}},
         )
 
-        if ad_server == "google_ad_manager":
+        if adapter_type == "google_ad_manager":
             adapter_config = AdapterConfig(
                 tenant_id=tenant_id,
                 adapter_type="google_ad_manager",

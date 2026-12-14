@@ -38,8 +38,8 @@ from src.core.tools.media_buy_list import (
     _map_creative_status,
     _resolve_status_filter,
 )
-from tests.factories.product import ProductFactory
-from tests.harness._mixins import ad_server_patch
+from tests.harness._mixins import ad_server_stand_in
+from tests.harness._mock_uow import serve_one_booked_product
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -396,10 +396,9 @@ def patched_internals():
         patch("src.core.tools.media_buy_list._fetch_creative_approvals") as m_approvals,
     ):
         m_approvals.return_value = {}
-        # The product the buys' packages book (``make_package``), so they form one group.
-        m_uow.return_value.__enter__.return_value.media_buys.products_of.return_value = [
-            ProductFactory.build(product_id="prod_1")
-        ]
+        # Every buy books one product the seller holds, so the factory reaches its account.
+        uow = m_uow.return_value.__enter__.return_value
+        serve_one_booked_product(uow.media_buys, uow.products)
         yield SimpleNamespace(
             uow=m_uow,
             buys=m_buys,
@@ -459,7 +458,7 @@ class TestGetMediaBuysImpl:
         mock_adapter.capabilities.supports_realtime_reporting = True
         mock_adapter.get_packages_snapshot = MagicMock()
 
-        with ad_server_patch("src.core.tools.media_buy_list", mock_adapter):
+        with ad_server_stand_in(mock_adapter):
             req = self._make_request()
             _get_media_buys_impl(req.model_copy(update={"include_snapshot": False}), identity=make_identity())
 
@@ -483,7 +482,7 @@ class TestGetMediaBuysImpl:
         mock_adapter.capabilities.supports_realtime_reporting = True
         mock_adapter.get_packages_snapshot.return_value = {"buy_1": {"pkg_1": snapshot}}
 
-        with ad_server_patch("src.core.tools.media_buy_list", mock_adapter):
+        with ad_server_stand_in(mock_adapter):
             req = self._make_request()
             response = _get_media_buys_impl(req.model_copy(update={"include_snapshot": True}), identity=make_identity())
 
@@ -505,7 +504,7 @@ class TestGetMediaBuysImpl:
         mock_adapter = MagicMock()
         mock_adapter.capabilities.supports_realtime_reporting = False
 
-        with ad_server_patch("src.core.tools.media_buy_list", mock_adapter):
+        with ad_server_stand_in(mock_adapter):
             req = self._make_request()
             response = _get_media_buys_impl(req.model_copy(update={"include_snapshot": True}), identity=make_identity())
 

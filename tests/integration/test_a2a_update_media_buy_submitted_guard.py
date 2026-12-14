@@ -58,7 +58,7 @@ def test_manual_approval_update_via_real_a2a_pipeline_is_submitted_task_without_
         env._commit_factory_data()
 
         # External boundary: the ad-server adapter requires human approval for updates.
-        adapter = env.mock["update_adapter"].return_value
+        adapter = env.mock["adapter"].return_value
         adapter.manual_approval_required = True
         adapter.manual_approval_operations = ["update_media_buy"]
 

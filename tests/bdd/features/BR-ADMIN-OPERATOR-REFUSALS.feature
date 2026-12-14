@@ -159,6 +159,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
 
   @T-ADMIN-REFUSAL-010 @json @service-account
   Scenario: A service account for a tenant with no ad server configuration is refused
+    Given the tenant has no ad server configuration
     When the settings page creates a GAM service account
     Then the page returns status 409
     And the JSON response has "success" as false

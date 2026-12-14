@@ -410,22 +410,17 @@ class GamSellerMixin:
 
         Ceiling: once this runs, a Given that configures the ``MagicMock`` adapter
         (``self.mock["adapter"].return_value``, the adapter error and rejection injections)
-        does nothing, because the patch delegates to production. A host with no ``"adapter"``
-        patch already runs production's ``get_adapter``, so there is nothing to redirect.
+        does nothing, because the factory's real builders build. A host that stands in for no
+        ad server already runs them, so there is nothing to hand back.
         """
         self._run_the_tenant_adapter_here()
 
     def _run_the_tenant_adapter_here(self) -> None:
-        """Every ad-server patch the host has delegates to production's ``group_by_connection``.
+        """The factory's real builders build every adapter from here on, on a host that stands in for them."""
+        from tests.harness._mixins import AdServerStandInMixin
 
-        A host patches the ad server per tool module (``"adapter"``, and ``"update_adapter"``
-        on a host that also updates), so each is handed back.
-        """
-        from src.core.adapter_factory import group_by_connection
-
-        for name in ("adapter", "update_adapter"):
-            if name in self.mock:
-                self.mock[name].side_effect = group_by_connection
+        if isinstance(self, AdServerStandInMixin):
+            self.run_the_real_ad_server()
 
     @realize_e2e(_sell_through_the_configured_network)
     def sell_through_gam(

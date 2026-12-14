@@ -96,36 +96,90 @@ def make_mock_uow(
 
 
 def serve_package_rows(repo: MagicMock, rows_by_buy: Mapping[str, list[Any]]) -> None:
-    """Answer the mocked repo's ``get_packages_for_ids`` with *rows_by_buy*, for the buys asked for.
+    """Answer the mocked media-buy repository's package reads with *rows_by_buy*, for the buys asked for.
 
-    A buy's rows are its packages. Left unset, the mock hands back a ``MagicMock``, which
-    the delivery service reads as a buy with no packages only by accident. *rows_by_buy* is
-    read at call time, so rows registered after this call are served too.
+    A buy's rows are its packages: ``get_packages_for_ids`` answers the rows, and
+    ``get_stored_packages`` answers them through the repository's own projection
+    (``stored_package_of``), which is where the adapter factory reads the products a buy books.
+    Left unset, the mock hands back a ``MagicMock``, which the delivery service reads as a buy
+    with no packages only by accident. *rows_by_buy* is read at call time, so rows registered
+    after this call are served too.
     """
+    from src.core.database.repositories.media_buy import stored_package_of
+
     repo.get_packages_for_ids.side_effect = lambda ids: {i: rows_by_buy[i] for i in ids if i in rows_by_buy}
-    repo.products_of.side_effect = lambda ids: _booked_products(row for i in ids for row in rows_by_buy.get(i, []))
+    repo.get_stored_packages.side_effect = lambda media_buy_id: [
+        stored_package_of(row) for row in rows_by_buy.get(media_buy_id, [])
+    ]
 
 
-def _booked_products(rows: Iterable[Any]) -> list[Any]:
-    """The products *rows* book, each once and unpersisted, as ``MediaBuyRepository.products_of`` answers."""
+def serve_held_products(repo: MagicMock, held: Mapping[str, Any]) -> None:
+    """Answer the mocked product repository's ``list_by_ids`` with the products the seller holds.
+
+    *held* maps a product id to its row, and is read at call time, so a product a test removes
+    from it is no longer held, as a deleted product is not. Like the real repository, an id the
+    seller does not hold is left out of the answer.
+    """
+    repo.list_by_ids.side_effect = lambda ids: [held[product_id] for product_id in ids if product_id in held]
+
+
+def booked_products(rows_by_buy: Mapping[str, list[Any]]) -> dict[str, Any]:
+    """The products the package rows *rows_by_buy* book, unpersisted, keyed by id.
+
+    The products a seller holds for buys it booked, as ``MediaBuyFactory`` stores them
+    (``booked_products``): a test that removes one from the result reaches a buy whose product
+    the seller no longer holds.
+    """
     from tests.factories.product import ProductFactory
 
     product_ids = dict.fromkeys(
-        row.package_config["product_id"] for row in rows if row.package_config.get("product_id")
+        row.package_config["product_id"]
+        for rows in rows_by_buy.values()
+        for row in rows
+        if row.package_config.get("product_id")
     )
-    return [ProductFactory.build(product_id=product_id) for product_id in product_ids]
+    return {product_id: ProductFactory.build(product_id=product_id) for product_id in product_ids}
 
 
 def delivery_mock_uow(target_buys: Iterable[tuple[str, Any]]) -> MagicMock:
     """A mocked ``MediaBuyUoW`` for the delivery service over ``(media_buy_id, buy)`` pairs.
 
-    Its repository serves, for each buy, the package rows the buy's stored request names
-    (``package_rows_for``), each carrying the terms create stores with it. A buy whose
-    request names no package is served no rows.
+    Its media-buy repository serves, for each buy, the package rows the buy's stored request
+    names (``package_rows_for``), each carrying the terms create stores with it; its product
+    repository holds the products those rows book. A buy whose request names no package is
+    served no rows.
     """
     _, mock_uow = make_mock_uow()
-    serve_package_rows(
-        mock_uow.media_buys,
-        {mb_id: package_rows_for(mb_id, (buy.raw_request or {}).get("packages", [])) for mb_id, buy in target_buys},
-    )
+    rows_by_buy = {
+        mb_id: package_rows_for(mb_id, (buy.raw_request or {}).get("packages", [])) for mb_id, buy in target_buys
+    }
+    serve_package_rows(mock_uow.media_buys, rows_by_buy)
+    serve_held_products(mock_uow.products, booked_products(rows_by_buy))
     return mock_uow
+
+
+def serve_one_booked_product(media_buys: MagicMock, products: MagicMock, product_id: str = "prod_1") -> Any:
+    """Every buy the mocked repositories hold books one product, which the seller holds.
+
+    For a unit test of a tool over one stored buy: ``get_stored_packages`` answers one package
+    booking the product, and ``list_by_ids`` answers the product, so the adapter factory reaches
+    the buy's ad-server account. A test that serves its own stored packages names their product
+    as *product_id*. Returns the product.
+    """
+    from src.core.stored_package import StoredPackage
+    from tests.factories.product import ProductFactory
+
+    product = ProductFactory.build(product_id=product_id)
+    media_buys.get_stored_packages.return_value = [
+        StoredPackage(
+            package_id="pkg_001",
+            platform_line_item_id=None,
+            pricing_model="cpm",
+            currency="USD",
+            paused=False,
+            product_id=product.product_id,
+            budget=None,
+        )
+    ]
+    serve_held_products(products, {product.product_id: product})
+    return product

@@ -25,8 +25,6 @@ from src.core.database.models import (
     MediaBuy,
     MediaPackage,
     PersistedMediaBuyStatus,
-    Product,
-    Tenant,
 )
 from src.core.database.repositories.effects import SessionEffectsMixin
 from src.core.errors.details import EntityRefDetails
@@ -347,31 +345,6 @@ class MediaBuyRepository(SessionEffectsMixin):
         for pkg in packages:
             result.setdefault(pkg.media_buy_id, []).append(pkg)
         return result
-
-    def products_of(self, media_buy_ids: Collection[str]) -> list[Product]:
-        """The tenant's products the packages of *media_buy_ids* book, each once.
-
-        Every call on a booked buy reaches its ad server through these products
-        (``adapter_factory.group_by_connection``). A product the tenant no longer holds is not
-        returned. Each product's tenant and ``adapter_config`` record are loaded with it.
-        """
-        package_rows = self.get_packages_for_ids(list(media_buy_ids)).values()
-        product_ids = {
-            pkg.package_config["product_id"]
-            for rows in package_rows
-            for pkg in rows
-            if pkg.package_config.get("product_id")
-        }
-        if not product_ids:
-            return []
-        return list(
-            self._session.scalars(
-                select(Product)
-                .options(joinedload(Product.tenant).joinedload(Tenant.adapter_config))
-                .where(Product.tenant_id == self._tenant_id, Product.product_id.in_(product_ids))
-                .order_by(Product.product_id)
-            ).unique()
-        )
 
     def find_package_with_media_buy(self, package_id: str, principal_id: str) -> tuple[MediaPackage, MediaBuy] | None:
         """Find a package and its parent media buy by package_id, on the caller's buys.

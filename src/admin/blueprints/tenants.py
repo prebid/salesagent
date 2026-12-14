@@ -158,12 +158,7 @@ def tenant_settings(tenant_id, section=None):
         # Get adapter config
         adapter_config_obj = tenant.adapter_config
 
-        # Get active adapter - this was missing!
-        active_adapter = None
-        if tenant.ad_server:
-            active_adapter = tenant.ad_server
-        elif adapter_config_obj and adapter_config_obj.adapter_type:
-            active_adapter = adapter_config_obj.adapter_type
+        active_adapter = tenant.adapter_type
 
         # Get OAuth status for GAM
         oauth_configured = False

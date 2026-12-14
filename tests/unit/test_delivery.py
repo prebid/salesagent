@@ -50,7 +50,7 @@ from tests.factories.media_buy import (
     request_package,
 )
 from tests.factories.principal import PrincipalFactory
-from tests.harness._mixins import ad_server_patch
+from tests.harness._mixins import ad_server_stand_in
 from tests.harness._mock_uow import delivery_mock_uow
 from tests.harness.delivery_poll_unit import DeliveryPollEnv
 
@@ -178,7 +178,7 @@ def _standard_patches(
     mock_delivery_repo.get_max_sequence_number.return_value = 0
 
     return {
-        "adapter": ad_server_patch(_PATCH_PREFIX, adapter),
+        "adapter": ad_server_stand_in(adapter),
         "target_buys": patch(
             f"{_PATCH_PREFIX}._get_target_media_buys",
             return_value=target_buys,

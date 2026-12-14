@@ -61,7 +61,6 @@ def setup_tenant_with_pricing_products(integration_db):
             tenant_id="test_pricing_tenant",
             name="Pricing Test Publisher",
             subdomain="pricing-test",
-            ad_server="mock",
             # Half of the setup checklist's "SSO configured" task; the other half is the
             # TenantAuthConfig row seed_setup_checklist_rows writes below.
             auth_setup_mode=False,

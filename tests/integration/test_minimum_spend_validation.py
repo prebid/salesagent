@@ -108,7 +108,6 @@ class TestMinimumSpendValidation:
                 name="Test Minimum Spend Tenant",
                 subdomain="testminspend",
                 virtual_host="test-minspend.adcp.test",
-                ad_server="mock",  # Mock adapter is accepted in test environments
                 auth_setup_mode=False,  # Disable setup mode for production-ready auth
                 enable_axe_signals=True,
                 human_review_required=False,

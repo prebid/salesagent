@@ -35,8 +35,11 @@ class DashboardService:
         if self._tenant is None:
             with get_db_session() as db_session:
                 from sqlalchemy import select
+                from sqlalchemy.orm import joinedload
 
-                stmt = select(Tenant).filter_by(tenant_id=self.tenant_id)
+                # The record is loaded with the tenant: the dashboard reads its adapter_type
+                # after this session closes.
+                stmt = select(Tenant).options(joinedload(Tenant.adapter_config)).filter_by(tenant_id=self.tenant_id)
                 self._tenant = db_session.scalars(stmt).first()
         return self._tenant
 

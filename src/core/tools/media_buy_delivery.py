@@ -79,7 +79,7 @@ PLATFORM_DEFAULT_ATTRIBUTION_MODEL = AttributionModel.last_touch
 # The media-buy-specific ReportingPeriod has identical fields (start, end) but different identity.
 # Adapters are typed to accept schemas.ReportingPeriod, so we use that here.
 
-from src.core.adapter_factory import group_by_connection
+from src.core.adapter_factory import BuyAdapters
 from src.core.database.models import MediaBuy
 from src.core.database.repositories import MediaBuyRepository, MediaBuyUoW
 from src.core.database.repositories.delivery import POLL_SEQUENCE_TASK_TYPE, DeliveryRepository
@@ -211,18 +211,17 @@ def get_media_buy_delivery(
         repo = uow.media_buys
 
         target_media_buys = _get_target_media_buys(req, principal_id, repo, reference_date)
-        # The adapters of the ad-server accounts the buys' products sit on, built on this unit's
-        # session before the per-buy loop, so an ad server the seller cannot build refuses the
-        # request rather than degrading one buy.
-        groups = group_by_connection(
-            identity, repo.products_of([media_buy_id for media_buy_id, _ in target_media_buys])
-        )
-
         # Diff requested IDs vs found IDs to report missing ones
         not_found_errors: list[Error] = []
         # Per-buy adapter failures degrade (UC-004): record an advisory error and continue
         # with the other buys instead of aborting the whole multi-buy request.
         adapter_errors: list[Error] = []
+        # Each buy's adapter, read on this unit's session, one per ad-server account. A buy the
+        # seller can no longer reach is reported in errors[] with its refusal and left out below.
+        assert uow.products is not None
+        adapter_of_buy = BuyAdapters(identity, repo, uow.products).reachable(
+            [media_buy_id for media_buy_id, _ in target_media_buys], adapter_errors
+        )
         # THE BUYER'S HALF OF THE SUPPRESSED REPORTING STREAM. AdCP.1
         # ``L3/webhooks.mdx`` :666 asks for two things of a ``reporting_webhook``
         # registered without a correlation id — "Flag the missing value for the buyer
@@ -243,7 +242,19 @@ def get_media_buy_delivery(
         # ``operation_id`` at the 3.2 pin, so a registration omitting it is a document
         # the published schema accepts, and :666 governs buyers who ALREADY registered
         # one — for whom no create-time response exists any more.
-        suppressed_stream_errors: list[Error] = []
+        #
+        # Flagged for every target buy before the per-buy loop, so a buy whose adapter read
+        # fails, or that the seller can no longer reach, still reports its suppressed stream:
+        # the advisories are independent facts.
+        suppressed_stream_errors: list[Error] = [
+            Error.of(  # structural-guard: advisory per-buy result in GetMediaBuyDeliveryResponse.errors[]
+                ErrorCode.INVALID_REQUEST,
+                field=REPORTING_STREAM_ID_FIELD,
+                details=EntityRefDetails(media_buy_id=media_buy_id),
+            )
+            for media_buy_id, buy in target_media_buys
+            if suppressed_reporting_stream(buy.raw_request)
+        ]
         found_ids = {buy_id for buy_id, _ in target_media_buys}
         if req.media_buy_ids:
             for requested_id in req.media_buy_ids:
@@ -273,18 +284,6 @@ def get_media_buy_delivery(
         total_conversion_value: float | None = None
 
         for media_buy_id, buy in target_media_buys:
-            # Flagged BEFORE the try, so a buy whose adapter read also fails still
-            # reports its suppressed stream: the two advisories are independent facts
-            # and the adapter branch below ``continue``s.
-            if suppressed_reporting_stream(buy.raw_request):
-                suppressed_stream_errors.append(
-                    Error.of(  # structural-guard: advisory per-buy result in GetMediaBuyDeliveryResponse.errors[]
-                        ErrorCode.INVALID_REQUEST,
-                        field=REPORTING_STREAM_ID_FIELD,
-                        details=EntityRefDetails(media_buy_id=media_buy_id),
-                    )
-                )
-
             try:
                 # Determine status from the persisted lifecycle column,
                 # date-refined only for serving states — the same single
@@ -315,16 +314,15 @@ def get_media_buy_delivery(
                 adapter_viewability: float | None = None
                 expected_availability: datetime | None = None
 
+                # The buy's adapter; a buy the seller can no longer reach is already in errors[].
+                adapter = adapter_of_buy.get(media_buy_id)
+                if adapter is None:
+                    continue
+
                 # Call adapter to get per-package delivery metrics
                 # Note: Mock adapter returns simulated data, GAM adapter returns real data from Reporting API
                 try:
-                    # The adapter of the account this buy's products sit on. Ceiling: a tenant has
-                    # one account until #2892, so a buy's products form one group; #2483 reads a buy
-                    # across accounts per placement. Until then a buy on several accounts, or on
-                    # none, fails here and degrades to the per-buy advisory below.
-                    booked = {pkg.package_config.get("product_id") for pkg in packages_by_buy.get(media_buy_id, [])}
-                    (group,) = [group for group in groups.values() if group.product_ids & booked]
-                    adapter_response = group.adapter.get_media_buy_delivery(
+                    adapter_response = adapter.get_media_buy_delivery(
                         media_buy_id=media_buy_id,
                         date_range=reporting_period,
                         today=end_dt,

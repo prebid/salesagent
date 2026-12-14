@@ -1,7 +1,7 @@
 """MediaBuyUpdateEnv — unit test environment for _update_media_buy_impl.
 
 Patches: MediaBuyUoW, _verify_principal,
-         get_context_manager, group_by_connection, get_audit_logger,
+         get_context_manager, the adapter factory's builders, get_audit_logger,
          seller_format_catalogue, ensure_tenant_context, get_db_session.
 
 Usage::
@@ -19,7 +19,7 @@ Available mocks via env.mock:
     "uow"       -- MediaBuyUoW class mock (env.mock["uow"].return_value is the UoW instance)
     "verify"    -- _verify_principal mock
     "ctx_mgr"   -- get_context_manager mock
-    "adapter"   -- group_by_connection mock; its return_value is the adapter
+    "adapter"   -- the ad-server builder stand-in; its return_value is the adapter
     "audit"     -- get_audit_logger mock
     "catalogue" -- seller_format_catalogue mock (fetched before the unit for inline creatives)
     "db"        -- get_db_session mock
@@ -38,9 +38,9 @@ from unittest.mock import MagicMock
 
 from src.core.errors.details import EntityRefDetails
 from tests.factories.creative import stamp_format_identity
-from tests.factories.product import ProductFactory
 from tests.harness._base import BaseTestEnv
-from tests.harness._mixins import adapter_groups
+from tests.harness._mixins import AdServerStandInMixin
+from tests.harness._mock_uow import serve_one_booked_product
 from tests.helpers.media_buy_row_stubs import stub_package_row
 
 _MODULE = "src.core.tools.media_buy_update"
@@ -79,7 +79,7 @@ class _SimpleClock:
         return self._iso(datetime.now(UTC) - timedelta(days=days))
 
 
-class MediaBuyUpdateEnv(BaseTestEnv):
+class MediaBuyUpdateEnv(AdServerStandInMixin, BaseTestEnv):
     """Unit test environment for _update_media_buy_impl.
 
     All external dependencies are mocked. Fast, isolated.
@@ -91,7 +91,7 @@ class MediaBuyUpdateEnv(BaseTestEnv):
 
     Inspect interactions via:
         env.mock["uow"].return_value  -- the mock UoW instance (media_buys, currency_limits repos)
-        env.mock["adapter"]           -- group_by_connection mock (return_value: the adapter)
+        env.mock["adapter"]           -- the ad-server builder stand-in (return_value: the adapter)
         env.mock["ctx_mgr"]           -- get_context_manager mock
     """
 
@@ -100,7 +100,6 @@ class MediaBuyUpdateEnv(BaseTestEnv):
         "uow": f"{_MODULE}.MediaBuyUoW",
         "verify": f"{_MODULE}._verify_principal",
         "ctx_mgr": f"{_MODULE}.get_context_manager",
-        "adapter": f"{_MODULE}.group_by_connection",
         "audit": f"{_MODULE}.get_audit_logger",
         "catalogue": f"{_MODULE}.seller_format_catalogue",
         "db": f"{_DB_MODULE}.get_db_session",
@@ -237,10 +236,9 @@ class MediaBuyUpdateEnv(BaseTestEnv):
         mock_adapter = MagicMock()
         mock_adapter.manual_approval_required = False
         mock_adapter.manual_approval_operations = []
-        self.mock["adapter"].return_value = mock_adapter
-        self.mock["adapter"].side_effect = adapter_groups(self.mock["adapter"])
-        # The buy books one product, so its products form the one group the adapter serves.
-        self._uow_instance.media_buys.products_of.return_value = [ProductFactory.build()]
+        self._stand_in_for_the_ad_server().return_value = mock_adapter
+        # The buy books one product the seller holds, so the factory reaches its account.
+        serve_one_booked_product(self._uow_instance.media_buys, self._uow_instance.products)
 
         # Tenant context
 

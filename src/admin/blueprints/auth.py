@@ -880,8 +880,8 @@ def gam_callback():
         # Store the refresh token
         adapter_config.gam_refresh_token = refresh_token
 
-        # Also update tenant's ad_server field
-        tenant.ad_server = "google_ad_manager"
+        # A GAM token makes the record a GAM record, whatever type it held before.
+        adapter_config.adapter_type = "google_ad_manager"
 
         db_session.commit()
 

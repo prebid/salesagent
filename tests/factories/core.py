@@ -251,7 +251,6 @@ class TenantFactory(factory.alchemy.SQLAlchemyModelFactory):
     virtual_host = Sequence(lambda n: f"vhost-{n:04d}.example.com")
     is_active = True
     billing_plan = "standard"
-    ad_server = "mock"
     # Auto-approval by default: the Tenant model's column default is True
     # (production-safe), but factory tenants back tests whose success paths
     # assume a synchronous create_media_buy. The live e2e server reads this ROW
@@ -281,7 +280,7 @@ class TenantFactory(factory.alchemy.SQLAlchemyModelFactory):
         Pass **overrides for domain fields (approval_mode, gemini_api_key, etc).
         """
         # Overrides win over the defaults rather than colliding with them. Spelling the
-        # defaults as keyword arguments meant passing name= or ad_server=
+        # defaults as keyword arguments meant passing name= or virtual_host=
         # raised "got multiple values for keyword argument", so a caller holding a whole
         # tenant dict could not hand it over — which is what made ``tenant={...}`` a dead
         # end at every call site.
@@ -293,7 +292,6 @@ class TenantFactory(factory.alchemy.SQLAlchemyModelFactory):
                 # from the tenant_id here so two contexts built in one test differ, the way
                 # the ORM factory's Sequence does.
                 "virtual_host": tenant_virtual_host(tenant_id),
-                "ad_server": "mock",
                 "advertising_policy": AdvertisingPolicyFactory(enabled=False),
                 **overrides,
             }

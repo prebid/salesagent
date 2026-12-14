@@ -29,7 +29,6 @@ def mock_adapter(integration_db):
             name="Test Tenant - AI Creative",
             subdomain="test-ai-creative",
             virtual_host="test-ai-creative.adcp.test",
-            ad_server="mock",  # Use ad_server field instead of config
         )
         session.add(tenant)
 

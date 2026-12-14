@@ -120,7 +120,7 @@ from enum import StrEnum
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.adapters.base import AdapterCreateRequest, AdapterCreateResult
-from src.core.adapter_factory import Adapter, group_by_connection
+from src.core.adapter_factory import Adapter, BuyAdapters
 from src.core.audit_logger import get_audit_logger
 from src.core.context_manager import get_context_manager
 from src.core.database.models import AdapterConfig, CurrencyLimit, MediaBuy, PersistedMediaBuyStatus, Tenant
@@ -643,7 +643,7 @@ def _execute_adapter_media_buy_creation(
         end_time: Resolved campaign end datetime
         package_pricing_info: Pricing model info per package
         adapter: The adapter of the ad-server account the buy's products sit on
-            (``adapter_factory.group_by_connection``), acting for the caller.
+            (``adapter_factory.BuyAdapters``), acting for the caller.
         carriers: Each creative as the pre-adapter gate read it for each package naming it.
             The adapter's pre-booking check is handed them per package, and refuses a
             creative it cannot traffic on its package; its booking is handed the same value.
@@ -1328,14 +1328,13 @@ def execute_approved_media_buy(
         # (GH #1644). Only the two ids cross the boundary, which is why the capture above
         # is separate from this line.
         identity = identity_of(tenant_id, buy_principal_id, buy_account_id)
-        # The adapter of the ad-server account the buy's products sit on, built in a unit of its
-        # own that closes before the unit below opens. Ceiling: a tenant has one account until
-        # #2892, so the products form one group; #2483 books a buy across accounts, and until then
-        # a buy on several accounts fails here rather than being booked on one of them.
+        # The adapter of the buy's ad-server account, built in a unit of its own that closes
+        # before the unit below opens. A buy whose products the seller no longer holds is refused
+        # with AdCPPersistedStateError, which the handler below answers as a store defect.
         with MediaBuyUoW(tenant_id) as adapter_uow:
             assert adapter_uow.media_buys is not None
-            (group,) = group_by_connection(identity, adapter_uow.media_buys.products_of([media_buy_id])).values()
-        adapter = group.adapter
+            assert adapter_uow.products is not None
+            adapter = BuyAdapters(identity, adapter_uow.media_buys, adapter_uow.products).of(media_buy_id)
         # Before the adapter runs, as the gate above: a bundle refused here leaves the buy
         # pending_approval, because nothing was booked.
         carriers = run_async_in_sync_context(_with_html5_bundles(adapter, carriers, gate_packages))
@@ -1659,11 +1658,8 @@ def push_creative_to_existing_buy(
             assert uow.media_buys is not None
             assert uow.tenant_config is not None
 
-            # The adapter of the ad-server account the buy's products sit on. Ceiling: a tenant
-            # has one account until #2892, so the products form one group; #2483 pushes to a buy
-            # across accounts, and until then such a buy fails here rather than reaching one.
-            (group,) = group_by_connection(identity, uow.media_buys.products_of([media_buy_id])).values()
-            adapter = group.adapter
+            assert uow.products is not None
+            adapter = BuyAdapters(identity, uow.media_buys, uow.products).of(media_buy_id)
 
             tenant_obj = uow.tenant_config.get_tenant()
             if not tenant_obj:
@@ -1833,10 +1829,13 @@ def hold_creative_at_ad_server(
             identity = identity_of(tenant_id, principal_id, account_id)
             with AdminCreativeUoW(tenant_id) as uow:
                 assert uow.media_buys is not None
-                groups = group_by_connection(identity, uow.media_buys.products_of(media_buy_ids))
-            # Each account the buys sit on holds its own copy; the hold is idempotent.
-            for group in groups.values():
-                adapter = group.adapter
+                assert uow.products is not None
+                buy_adapters = BuyAdapters(identity, uow.media_buys, uow.products)
+                # Each account the buys sit on holds its own copy, once; the hold is idempotent.
+                adapters = list(
+                    {id(adapter): adapter for adapter in map(buy_adapters.of, sorted(media_buy_ids))}.values()
+                )
+            for adapter in adapters:
                 if not adapter.capabilities.supports_creative_trafficking:
                     continue
                 if hasattr(adapter, "creatives_manager") and adapter.creatives_manager:
@@ -3054,14 +3053,13 @@ async def _create_media_buy_impl(
                     ctx_manager.update_workflow_step(step.step_id, status="failed", error_message=str(e))
                 raise
 
-        # The adapter of the ad-server account the requested products sit on. Ceiling: a tenant
-        # has one account until #2892, so the products form one group; #2483 books a buy across
-        # accounts, and until then such a buy fails here rather than being booked on one of them.
+        # The adapter of the ad-server account the requested products sit on.
         with MediaBuyUoW(tenant.tenant_id) as adapter_uow:
+            assert adapter_uow.media_buys is not None
             assert adapter_uow.products is not None
-            requested_products = adapter_uow.products.list_by_ids(req.get_product_ids())
-            (group,) = group_by_connection(identity, requested_products).values()
-        adapter = group.adapter
+            adapter = BuyAdapters(identity, adapter_uow.media_buys, adapter_uow.products).for_products(
+                adapter_uow.products.list_by_ids(req.get_product_ids())
+            )
 
         # Check if manual approval is required
         # Use tenant.human_review_required as the authoritative source, with adapter setting as fallback.

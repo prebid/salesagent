@@ -29,7 +29,7 @@ def test_product_stores_and_retrieves_allowed_principal_ids(integration_db):
         # The tenant and the two rows a product cannot exist without (CLAUDE.md's chain:
         # Tenant -> USD CurrencyLimit -> "all_inventory" PropertyTag).
         seed_tenant_with_product_prerequisites(
-            session, tenant_id, subdomain="test-principal", ad_server="mock", billing_plan="basic", is_active=True
+            session, tenant_id, subdomain="test-principal", billing_plan="basic", is_active=True
         )
 
         # Create a product with allowed_principal_ids
@@ -63,7 +63,7 @@ def test_product_with_null_allowed_principal_ids(integration_db):
 
     with get_db_session() as session:
         seed_tenant_with_product_prerequisites(
-            session, tenant_id, subdomain="test-null-principal", ad_server="mock", billing_plan="basic", is_active=True
+            session, tenant_id, subdomain="test-null-principal", billing_plan="basic", is_active=True
         )
 
         # Create a product without allowed_principal_ids (visible to all)
@@ -97,7 +97,7 @@ def test_convert_product_includes_allowed_principal_ids(integration_db):
 
     with get_db_session() as session:
         seed_tenant_with_product_prerequisites(
-            session, tenant_id, subdomain="test-convert", ad_server="mock", billing_plan="basic", is_active=True
+            session, tenant_id, subdomain="test-convert", billing_plan="basic", is_active=True
         )
 
         # Create product with restrictions
@@ -146,7 +146,7 @@ def test_allowed_principal_ids_excluded_from_serialization(integration_db):
 
     with get_db_session() as session:
         seed_tenant_with_product_prerequisites(
-            session, tenant_id, subdomain="test-serialize", ad_server="mock", billing_plan="basic", is_active=True
+            session, tenant_id, subdomain="test-serialize", billing_plan="basic", is_active=True
         )
 
         # Create product with restrictions
@@ -201,7 +201,6 @@ def test_principal_model_exists_for_access_control(integration_db):
             name="Test Tenant",
             subdomain="test-principal-model",
             virtual_host=vhost_for(tenant_id),
-            ad_server="mock",
             billing_plan="basic",
             is_active=True,
         )

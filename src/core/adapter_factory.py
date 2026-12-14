@@ -3,13 +3,13 @@
 Core reaches an ad server two ways, and both end in :func:`_build`:
 
 * **Through a product.** :func:`get_adapter` builds the adapter that serves a product, acting for
-  a buyer. :func:`group_by_connection` builds one adapter per ad-server account a buy's products
-  sit on.
+  a buyer. :class:`BuyAdapters` answers the adapter of a buy, stored or being created, and owns
+  the rule that a buy sits on one ad-server account.
 * **Through an account.** :func:`seller_accounts` lists the seller's ad-server accounts for work
   that has no product: seller-wide answers read each account's adapter class.
 
-The ``adapter_config`` record is the one source for which ad server a tenant uses; nothing reads
-``tenants.ad_server``. There is no fallback to the mock adapter: building an adapter for a tenant with no
+The ``adapter_config`` record is the one source for which ad server a tenant uses; the legacy
+``ad_server`` column of ``tenants`` is not mapped. There is no fallback to the mock adapter: building an adapter for a tenant with no
 record, for an adapter type outside the registry, or for a registered adapter this seller cannot
 build is refused with ``CONFIGURATION_ERROR``. An adapter type outside the registry is refused
 everywhere; a registered one keeps answering its class-level facts.
@@ -22,7 +22,7 @@ relationship :func:`get_adapter` reads change.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NewType
 
@@ -30,11 +30,15 @@ from src.adapters import get_adapter_class
 from src.adapters.google_ad_manager import GoogleAdManager
 from src.adapters.kevel import Kevel
 from src.adapters.mock_ad_server import MockAdServer
-from src.core.exceptions import AdCPConfigurationError
+from src.core.errors.details import CapabilityRefusalDetails, ConfigurationDetails
+from src.core.exceptions import AdCPCapabilityNotSupportedError, AdCPConfigurationError, AdCPPersistedStateError
+from src.core.schemas import Error
 
 if TYPE_CHECKING:
     from src.adapters.base import AdServerAdapter
     from src.core.database.models import AdapterConfig, Product
+    from src.core.database.repositories.media_buy import MediaBuyRepository
+    from src.core.database.repositories.product import ProductRepository
     from src.core.resolved_identity import ResolvedIdentity
 
 logger = logging.getLogger(__name__)
@@ -103,32 +107,95 @@ def seller_accounts(tenant_id: str) -> list[AdServerAccount]:
     ]
 
 
-@dataclass(frozen=True)
-class ConnectionGroup:
-    """The adapter of one ad-server account, and the ids of the products on it."""
+class BuyAdapters:
+    """The adapter of each buy's ad-server account, for one request.
 
-    adapter: Adapter
-    product_ids: frozenset[str]
-
-
-def group_by_connection(
-    identity: ResolvedIdentity, products: Iterable[Product]
-) -> dict[ConnectionKey, ConnectionGroup]:
-    """*products* grouped by the account that serves them, with one adapter built per account.
-
-    Products on one account share one adapter, so a buy of several products on one ad server
-    builds one client. No products, no groups. Call it while the products' unit of work is open.
+    The one entry point for work on a buy: :meth:`for_products` for a buy being created, from the
+    products the request names, and :meth:`of` for a stored buy, from the products its packages
+    book. Both apply the one rule this class owns, that a buy sits on one ad-server account. One
+    adapter is built per account and reused for every buy on it in the request, so a read over many
+    buys builds one ad-server client. Construct it on the repositories of an open unit of work and
+    use it while the unit is open: the products, and the record each is read through, are loaded
+    on that unit's session (#1644, #2647).
     """
-    by_key: dict[ConnectionKey, list[Product]] = {}
-    for product in products:
-        by_key.setdefault(_key(product), []).append(product)
-    return {
-        key: ConnectionGroup(
-            adapter=get_adapter(identity, on_account[0]),
-            product_ids=frozenset(product.product_id for product in on_account),
+
+    def __init__(self, identity: ResolvedIdentity, media_buys: MediaBuyRepository, products: ProductRepository):
+        self._identity = identity
+        self._media_buys = media_buys
+        self._products = products
+        self._built: dict[ConnectionKey, Adapter] = {}
+
+    def of(self, media_buy_id: str) -> Adapter:
+        """The adapter of the account the stored buy *media_buy_id*'s packages book products on.
+
+        Raises:
+            AdCPPersistedStateError: The seller no longer holds any product the buy's packages book.
+            AdCPCapabilityNotSupportedError: The buy's products sit on several accounts.
+            AdCPConfigurationError: The account's adapter cannot be built.
+        """
+        product_ids = sorted(
+            {package.product_id for package in self._media_buys.get_stored_packages(media_buy_id) if package.product_id}
         )
-        for key, on_account in by_key.items()
-    }
+        return self._adapter(self._products.list_by_ids(product_ids), media_buy_id=media_buy_id)
+
+    def reachable(self, media_buy_ids: Sequence[str], advisories: list[Error]) -> dict[str, Adapter]:
+        """The adapter of each stored buy the seller can still reach, for a read over many buys.
+
+        A buy :meth:`of` refuses (its products are gone, or sit on several accounts) is left out and
+        its refusal appended to *advisories*, so the read answers for the other buys and reports
+        that one in ``errors[]``. An adapter the seller cannot build refuses the whole read; #2895
+        answers that per buy instead.
+        """
+        adapters: dict[str, Adapter] = {}
+        for media_buy_id in media_buy_ids:
+            try:
+                adapters[media_buy_id] = self.of(media_buy_id)
+            except (AdCPPersistedStateError, AdCPCapabilityNotSupportedError) as refusal:
+                advisories.append(Error.from_exception(refusal))
+        return adapters
+
+    def for_products(self, products: Sequence[Product]) -> Adapter:
+        """The adapter of the account *products*, the ones a buy being created names, sit on.
+
+        Raises:
+            AdCPCapabilityNotSupportedError: The products sit on several accounts.
+            AdCPConfigurationError: The account's adapter cannot be built.
+        """
+        return self._adapter(products, media_buy_id=None)
+
+    def _adapter(self, products: Sequence[Product], *, media_buy_id: str | None) -> Adapter:
+        """The adapter of the one account *products* sit on.
+
+        CEILING: a buy sits on one ad-server account. Today every product of a tenant sits on the
+        tenant's one account, so a buy's products always form one; several accounts per seller
+        arrive with #2892, and booking one buy across them, with a placement per account, is
+        #2483's. The two refusals, codes from the pinned AdCP 3.2.7 ``enums/error-code.json``:
+
+        * No account: the buy's packages book products the seller no longer holds, a defect in
+          the seller's store. CONFIGURATION_ERROR, terminal: "The seller's deployment is
+          misconfigured in a way that prevents handling the request — the buyer cannot fix it,
+          retrying will not help, and reporting to the seller's operator is the only remediation."
+        * Several accounts, unreachable before #2892: UNSUPPORTED_FEATURE, correctable: "A
+          requested feature or field is not supported by this seller ... Recovery: correctable
+          (check get_adcp_capabilities and remove unsupported fields)". A buyer can book the
+          products as separate buys.
+        """
+        on_account: dict[ConnectionKey, Product] = {}
+        for product in products:
+            on_account.setdefault(_key(product), product)
+        if not on_account:
+            raise AdCPPersistedStateError(
+                details=ConfigurationDetails(media_buy_id=media_buy_id),
+                internal_detail=LookupError(f"media buy {media_buy_id} books no product the seller holds"),
+            )
+        if len(on_account) > 1:
+            raise AdCPCapabilityNotSupportedError(
+                details=CapabilityRefusalDetails(capability="media_buy_across_ad_server_accounts")
+            )
+        key, product = next(iter(on_account.items()))
+        if key not in self._built:
+            self._built[key] = get_adapter(self._identity, product)
+        return self._built[key]
 
 
 def _key(product: Product) -> ConnectionKey:
@@ -163,7 +230,7 @@ def _build(identity: ResolvedIdentity, config: AdapterConfig | None) -> Adapter:
             "adapter instead of the tenant's configured %r",
             config.adapter_type,
         )
-        return _build_mock(config, identity)
+        return _BUILDERS[MockAdServer](config, identity)
     builder = _BUILDERS.get(get_adapter_class(config.adapter_type))
     if builder is None:
         # Registered, but not built from its configuration yet: refused, never simulated.
@@ -215,14 +282,13 @@ def _build_gam(config: AdapterConfig, identity: ResolvedIdentity) -> GoogleAdMan
     mappings = identity.principal.platform_mappings or {}
     advertiser_id = mappings.get("google_ad_manager", {}).get("advertiser_id") or mappings.get("gam_advertiser_id")
     adapter_config["company_id"] = advertiser_id
-    network_code = adapter_config.get("network_code")
-    if not network_code or not isinstance(network_code, str):
-        raise ValueError("network_code is required for GoogleAdManager adapter")
     trafficker_id = adapter_config.get("trafficker_id")
     return GoogleAdManager(
         adapter_config,
         identity.principal,
-        network_code=network_code,
+        # A record with no network code is refused by the adapter itself, with the field named
+        # (``_require_config(field="network_code")``), as CONFIGURATION_ERROR.
+        network_code=config.gam_network_code or "",
         advertiser_id=advertiser_id if isinstance(advertiser_id, str) else None,
         trafficker_id=trafficker_id if isinstance(trafficker_id, str) else None,
         tenant_id=identity.tenant_id,

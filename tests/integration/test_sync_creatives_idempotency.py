@@ -40,7 +40,7 @@ def synced(integration_db, bound_factory_session):
     """
     from tests.factories import PrincipalFactory, TenantFactory
 
-    tenant = TenantFactory(tenant_id=TENANT_ID, subdomain="sync-idem", ad_server="mock", approval_mode="auto-approve")
+    tenant = TenantFactory(tenant_id=TENANT_ID, subdomain="sync-idem", approval_mode="auto-approve")
     # No CurrencyLimitFactory call: TenantFactory already creates the USD limit, and a
     # second one violates uq_currency_limit.
     PrincipalFactory(tenant=tenant, principal_id=PRINCIPAL_ID)

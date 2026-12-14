@@ -5,7 +5,7 @@ import uuid
 from datetime import UTC, datetime
 
 from flask import Blueprint, jsonify, request
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, select
 
 from src.admin.auth_helpers import require_api_key_auth
 from src.admin.form_validation import json_object_body, validated_form_document
@@ -103,7 +103,7 @@ def list_tenants():
     from src.core.database.models import AdapterConfig
 
     with get_db_session() as db_session:
-        # Query with left join and group by
+        # adapter_config is keyed by tenant_id, so the left join keeps one row per tenant.
         stmt = (
             select(
                 Tenant.tenant_id,
@@ -111,12 +111,10 @@ def list_tenants():
                 Tenant.subdomain,
                 Tenant.is_active,
                 Tenant.billing_plan,
-                Tenant.ad_server,
                 Tenant.created_at,
-                func.count(AdapterConfig.tenant_id).label("has_adapter"),
+                AdapterConfig.adapter_type,
             )
             .outerjoin(AdapterConfig, Tenant.tenant_id == AdapterConfig.tenant_id)
-            .group_by(Tenant.tenant_id)
             .order_by(Tenant.created_at.desc())
         )
         tenants_query = db_session.execute(stmt)
@@ -130,9 +128,9 @@ def list_tenants():
                     "subdomain": row.subdomain,
                     "is_active": bool(row.is_active),
                     "billing_plan": row.billing_plan,
-                    "ad_server": row.ad_server,
+                    "ad_server": row.adapter_type,
                     "created_at": row.created_at.isoformat() if row.created_at else None,
-                    "adapter_configured": bool(row.has_adapter),
+                    "adapter_configured": row.adapter_type is not None,
                 }
             )
 
@@ -326,7 +324,7 @@ def get_tenant(tenant_id):
             "is_active": bool(tenant.is_active),
             "billing_plan": tenant.billing_plan,
             "billing_contact": tenant.billing_contact,
-            "ad_server": tenant.ad_server,
+            "ad_server": tenant.adapter_type,
             "created_at": tenant.created_at.isoformat() if tenant.created_at else None,
             "updated_at": tenant.updated_at.isoformat() if tenant.updated_at else None,
             "settings": {

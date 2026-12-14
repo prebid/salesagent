@@ -30,7 +30,6 @@ def _make_identity(tenant_id="test-tenant", **tenant_fields):
         principal_id="user-1",
         tenant_id=tenant_id,
         name="Test",
-        ad_server="mock",
         # A saved policy that checks no brief: with none, get_products refuses before the
         # step these tests break (#2698).
         advertising_policy=AdvertisingPolicyFactory(enabled=False),

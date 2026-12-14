@@ -11,11 +11,11 @@ Usage (integration — preferred)::
 
     from tests.harness._base import IntegrationEnv
 
-    class MyDomainEnv(IntegrationEnv):
-        EXTERNAL_PATCHES = {"adapter": "src.core.tools.my_tool.group_by_connection"}
+    class MyDomainEnv(AdServerStandInMixin, IntegrationEnv):
+        EXTERNAL_PATCHES = {"slack": "src.core.tools.my_tool.get_slack_notifier"}
 
         def _configure_mocks(self):
-            self.mock["adapter"].return_value = MagicMock()
+            self._stand_in_for_the_ad_server().return_value = MagicMock()
 
         def call_impl(self, **kwargs):
             req = MyRequest(**kwargs)

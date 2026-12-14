@@ -129,7 +129,7 @@ class DeliverySimulator:
                         continue
 
                     # Only restart for mock adapter tenants (simulations only run with mock adapter)
-                    if tenant.ad_server != "mock":
+                    if tenant.adapter_type != "mock":
                         continue
 
                     # Get simulation config from product

@@ -72,7 +72,7 @@ def seller(factory_session):
     ``tenant`` SubFactory, so a test that names only the id gets a second tenant built
     underneath it and the product attached to that one instead.
     """
-    tenant = TenantFactory(ad_server="mock")
+    tenant = TenantFactory()
     selection = seed_property_tag_selection(tenant)
     factory_session.commit()
     return tenant, selection
@@ -104,9 +104,9 @@ def _stored(session, tenant_id: str, product_id: str) -> Product | None:
 TEMPLATE_SELECTING_ADAPTERS = ["mock", "google_ad_manager"]
 
 
-@pytest.mark.parametrize("ad_server", TEMPLATE_SELECTING_ADAPTERS)
-def test_the_create_form_carries_the_canonical_editor(factory_session, ad_server):
-    tenant = TenantFactory(ad_server=ad_server)
+@pytest.mark.parametrize("adapter_type", TEMPLATE_SELECTING_ADAPTERS)
+def test_the_create_form_carries_the_canonical_editor(factory_session, adapter_type):
+    tenant = TenantFactory(adapter_config__adapter_type=adapter_type)
     factory_session.commit()
     app = admin_test_app()
     with app.test_client() as client:
@@ -117,10 +117,10 @@ def test_the_create_form_carries_the_canonical_editor(factory_session, ad_server
     assert b'name="format_options"' in response.data
 
 
-@pytest.mark.parametrize("ad_server", TEMPLATE_SELECTING_ADAPTERS)
-def test_the_edit_form_shows_the_declaration_the_product_carries(factory_session, ad_server):
+@pytest.mark.parametrize("adapter_type", TEMPLATE_SELECTING_ADAPTERS)
+def test_the_edit_form_shows_the_declaration_the_product_carries(factory_session, adapter_type):
     """Pre-filled from the row: an editor that opens empty silently clears the arm."""
-    tenant = TenantFactory(ad_server=ad_server)
+    tenant = TenantFactory(adapter_config__adapter_type=adapter_type)
     ProductFactory(tenant=tenant, product_id="canonical_product", format_ids=None, format_options=[IMAGE_DECLARATION])
     factory_session.commit()
     app = admin_test_app()

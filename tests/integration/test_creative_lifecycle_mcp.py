@@ -42,10 +42,11 @@ from tests.factories import PricingOptionFactory, stamp_format_identity
 from tests.factories.creative import DEFAULT_CREATIVE_AGENT_URL
 from tests.factories.creative_asset import build_assets, format_manifest, image_spec
 from tests.factories.principal import plaintext_token_for
-from tests.harness._mixins import ad_server_patch
+from tests.harness._mixins import ad_server_stand_in
 from tests.helpers.credentials import credential_headers
 from tests.helpers.envelope_assertions import raises_adcp
 from tests.utils.database_helpers import create_tenant_with_timestamps, get_utc_now
+from tests.utils.tenant_setup import seed_ad_server_record
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -215,7 +216,6 @@ class TestCreativeLifecycleMCP:
                 name="Creative Test Tenant",
                 subdomain="creative-test",
                 is_active=True,
-                ad_server="mock",
                 enable_axe_signals=True,
                 authorized_emails=[],
                 authorized_domains=[],
@@ -224,6 +224,9 @@ class TestCreativeLifecycleMCP:
                 approval_mode="auto-approve",  # Auto-approve creatives to avoid workflow blocking
             )
             session.add(tenant)
+            session.flush()
+            # The adapter_config record the adapter factory reads for every buy (#2523).
+            seed_ad_server_record(session, tenant)
 
             # Add currency limit for USD
             from src.core.database.models import CurrencyLimit
@@ -975,7 +978,7 @@ class TestCreativeLifecycleMCP:
         creative_ids = [c["creative_id"] for c in sample_creatives]
 
         with (
-            ad_server_patch("src.core.tools.media_buy_create") as mock_adapter,
+            ad_server_stand_in() as mock_adapter,
             patch("src.core.tools.products.get_product_catalog") as mock_catalog,
             patch("src.core.tools.media_buy_create.validate_setup_complete"),
             patch(

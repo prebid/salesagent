@@ -6,7 +6,7 @@ Per development guidelines:
 - Non-GAM adapters should get clear error messages, not confusing GAM-specific messages
 """
 
-from unittest.mock import MagicMock
+import pytest
 
 
 class TestInventoryAdapterRestrictions:
@@ -103,38 +103,19 @@ class TestInventoryAdapterRestrictions:
         )
         assert errors == [], f"Expected no validation errors, got: {errors}"
 
-    def test_inventory_browser_checks_adapter_type(self):
-        """Test that inventory_browser function checks adapter type before proceeding."""
-        from unittest.mock import MagicMock
+    def test_inventory_browser_checks_adapter_type(self, tenant_row):
+        """The inventory browser's GAM check reads the tenant's adapter_config record."""
+        assert tenant_row(adapter_config__adapter_type="mock").is_gam_tenant is False
+        assert tenant_row(adapter_config__adapter_type="google_ad_manager").is_gam_tenant is True
+        assert tenant_row(adapter_config=None).is_gam_tenant is False
 
-        # Test the logic directly without Flask routing complexity
-        mock_tenant = MagicMock()
-        mock_tenant.tenant_id = "test_tenant"
-        mock_tenant.name = "Test Tenant"
-        mock_tenant.ad_server = "mock"
+    def test_sync_inventory_checks_adapter_type(self, tenant_row):
+        """Inventory sync reads the record's type, and refuses a tenant that has no record."""
+        from src.core.operator_errors import NoAdapterConfigured
 
-        # For mock adapter, should redirect
-        adapter_type = mock_tenant.ad_server or "mock"
-        assert adapter_type != "google_ad_manager"
-
-        # For GAM adapter, should allow access
-        mock_tenant.ad_server = "google_ad_manager"
-        adapter_type = mock_tenant.ad_server or "mock"
-        assert adapter_type == "google_ad_manager"
-
-    def test_sync_inventory_checks_adapter_type(self):
-        """Test that sync_inventory function checks adapter type before syncing."""
-        # Test the logic directly without Flask routing complexity
-        mock_tenant = MagicMock()
-        mock_tenant.tenant_id = "test_tenant"
-        mock_tenant.name = "Test Tenant"
-        mock_tenant.ad_server = "mock"
-
-        # For mock adapter, should reject
-        adapter_type = mock_tenant.ad_server or "mock"
-        assert adapter_type != "google_ad_manager"
-
-        # For GAM adapter, should allow
-        mock_tenant.ad_server = "google_ad_manager"
-        adapter_type = mock_tenant.ad_server or "mock"
-        assert adapter_type == "google_ad_manager"
+        assert tenant_row(adapter_config__adapter_type="mock").require_adapter_type() == "mock"
+        assert (
+            tenant_row(adapter_config__adapter_type="google_ad_manager").require_adapter_type() == "google_ad_manager"
+        )
+        with pytest.raises(NoAdapterConfigured):
+            tenant_row(adapter_config=None).require_adapter_type()

@@ -108,11 +108,11 @@ def render_super_admin_index():
         # Helper function to apply filters consistently
         def apply_tenant_filters(query, config_filter, activity_filter):
             """Apply configuration and activity filters to tenant query."""
-            # Configuration filter
+            # Configuration filter: whether the tenant has an adapter_config record (EXISTS)
             if config_filter == "configured":
-                query = query.where(Tenant.ad_server.isnot(None), Tenant.ad_server != "")
+                query = query.where(Tenant.adapter_config.has())
             elif config_filter == "not-configured":
-                query = query.where((Tenant.ad_server.is_(None)) | (Tenant.ad_server == ""))
+                query = query.where(~Tenant.adapter_config.has())
 
             # Activity filter (use EXISTS for better performance than subquery)
             if activity_filter == "has-activity":
@@ -177,7 +177,7 @@ def render_super_admin_index():
                     "virtual_host": tenant.virtual_host,
                     "is_active": tenant.is_active,
                     "created_at": tenant.created_at,
-                    "ad_server": tenant.ad_server,
+                    "adapter_type": tenant.adapter_type,
                     "is_configured": is_configured,
                     "recent_buys_count": recent_buys_count,
                     "total_buys_count": total_buys_count,
@@ -439,7 +439,10 @@ def create_tenant():
             adapter=ad_server,
             # GAM's network and token go into its adapter_config record, the one source the
             # adapter factory reads (#2523).
-            gam_network_code=request.form.get("gam_network_code", "") if ad_server == "google_ad_manager" else None,
+            # An empty field is no network code: None, never "".
+            gam_network_code=(request.form.get("gam_network_code") or None)
+            if ad_server == "google_ad_manager"
+            else None,
             gam_refresh_token=request.form.get("gam_refresh_token", "") if ad_server == "google_ad_manager" else None,
             authorized_emails=email_list or None,
             authorized_domains=domains,

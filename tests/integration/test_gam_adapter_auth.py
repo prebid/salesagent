@@ -64,7 +64,6 @@ def oauth_tenant(integration_db, _encryption_key):
             tenant_id=tenant_id,
             name="OAuth GAM Tenant",
             subdomain="oauth-gam",
-            ad_server="google_ad_manager",
             is_active=True,
         )
         session.add(tenant)
@@ -116,7 +115,6 @@ def sa_tenant(integration_db, _encryption_key):
             tenant_id=tenant_id,
             name="SA GAM Tenant",
             subdomain="sa-gam",
-            ad_server="google_ad_manager",
             is_active=True,
         )
         session.add(tenant)

@@ -936,7 +936,7 @@ async function saveAxeKey(keyType) {
             headers: { 'Content-Type': 'application/json' },
             credentials: 'same-origin',
             body: JSON.stringify({
-                adapter: {{ tenant.ad_server|tojson }},
+                adapter: {{ tenant.adapter_type|tojson }},
                 [fieldName]: keyName
             })
         });

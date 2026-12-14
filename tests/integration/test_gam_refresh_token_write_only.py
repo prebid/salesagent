@@ -40,10 +40,8 @@ def gam_tenant(integration_db):
     from tests.harness._base import IntegrationEnv
 
     with IntegrationEnv() as env:
-        # ad_server selects the settings page's adapter template (the factory default is "mock")
-        tenant = TenantFactory(
-            tenant_id=TENANT_ID, name="GAM Write Only", subdomain="gamwriteonly", ad_server="google_ad_manager"
-        )
+        # The GAM record below selects the settings page's adapter template.
+        tenant = TenantFactory(tenant_id=TENANT_ID, name="GAM Write Only", subdomain="gamwriteonly")
         AdapterConfigFactory(
             tenant=tenant,
             adapter_type="google_ad_manager",

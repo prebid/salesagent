@@ -81,7 +81,6 @@ def test_tenant(integration_db):
             subdomain="formattest",
             virtual_host=vhost_for(tenant_id),
             is_active=True,
-            ad_server="mock",
         )
         session.add(tenant)
         session.flush()

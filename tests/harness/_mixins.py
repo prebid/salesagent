@@ -13,7 +13,8 @@ from __future__ import annotations
 import itertools
 import json
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
@@ -799,46 +800,66 @@ def make_adapter_update_side_effect() -> Any:
     return _update_response
 
 
-def adapter_groups(patched: MagicMock) -> Callable[[Any, Any], dict[Any, Any]]:
-    """A stand-in for ``group_by_connection`` that hands the products the patched adapter mock.
+def stand_in_builders(builder: MagicMock, *, is_real: Callable[[], bool] = lambda: False) -> Any:
+    """A ``patch`` of the adapter factory's builders: every adapter it builds is *builder*'s answer.
 
-    The ad server is the one thing an in-process env stands in for, and since #2523 a tool
-    reaches it through ``adapter_factory.group_by_connection``: the tool loads the buy's
-    products and is handed one adapter per ad-server account they sit on. This groups the
-    products as production does until #2890 (one account per tenant) and hands every group
-    ``patched.return_value``, read at call time so an env or a test that replaces the
-    adapter mock is honoured. No products, no group, as in production.
-
-    Install it as the patch's ``side_effect``; pointing ``side_effect`` at the real
-    ``group_by_connection`` hands the decision back to production.
+    The ad server is the one system an in-process env stands in for, and the factory's builder
+    table (``src.core.adapter_factory._BUILDERS``) is where an adapter is constructed. Patching it,
+    and nothing above it, lets the real record read, sandbox decision, buy-to-account resolution
+    and refusals run in every test: *builder* is called as a builder is, with the record and the
+    identity, and its ``return_value`` is the adapter. While *is_real* answers True the real
+    builders build instead, which is how an env hands the decision back to production.
     """
-    from src.core.adapter_factory import ConnectionGroup, ConnectionKey
+    from src.core import adapter_factory
 
-    def _groups(identity: Any, products: Any) -> dict[Any, Any]:
-        product_ids = frozenset(product.product_id for product in products)
-        if not product_ids:
-            return {}
-        return {
-            ConnectionKey(identity.tenant_id): ConnectionGroup(adapter=patched.return_value, product_ids=product_ids)
-        }
+    originals = dict(adapter_factory._BUILDERS)
 
-    return _groups
+    def stand_in(adapter_class: type) -> Callable[[Any, Any], Any]:
+        def build(config: Any, identity: Any) -> Any:
+            return originals[adapter_class](config, identity) if is_real() else builder(config, identity)
+
+        return build
+
+    return patch.dict(
+        adapter_factory._BUILDERS, {adapter_class: stand_in(adapter_class) for adapter_class in originals}
+    )
 
 
-def ad_server_patch(module: str, adapter: Any = None) -> Any:
-    """A ``patch`` of *module*'s ``group_by_connection`` that hands every group *adapter*.
+@contextmanager
+def ad_server_stand_in(adapter: Any = None) -> Iterator[MagicMock]:
+    """For a test with no env: the ad server is *adapter* (a fresh ``MagicMock`` by default).
 
-    For a test that stands the ad server in without an env: ``with ad_server_patch(
-    "src.core.tools.media_buy_update") as ad_server`` patches the tool module's grouping, and
-    ``ad_server.return_value`` is the adapter mock every group carries (*adapter*, or a fresh
-    ``MagicMock``), assignable as before.
+    Yields the builder mock; its ``return_value`` is the adapter, assignable as before.
     """
-    patched = MagicMock(return_value=MagicMock() if adapter is None else adapter)
-    patched.side_effect = adapter_groups(patched)
-    return patch(f"{module}.group_by_connection", new=patched)
+    builder = MagicMock(name="ad_server", return_value=MagicMock() if adapter is None else adapter)
+    with stand_in_builders(builder):
+        yield builder
 
 
-class DeliveryPollMixin:
+class AdServerStandInMixin:
+    """An env whose ad server is a stand-in: ``self.mock["adapter"]`` builds every adapter.
+
+    Call :meth:`_stand_in_for_the_ad_server` from ``_configure_mocks``. ``self.mock["adapter"]``
+    is the builder; its ``return_value`` is the adapter the tools are handed.
+    :meth:`run_the_real_ad_server` hands construction back to production for the rest of the env.
+    """
+
+    _ad_server_is_real: bool = False
+
+    def _stand_in_for_the_ad_server(self) -> MagicMock:
+        builder = MagicMock(name="ad_server")
+        patcher = stand_in_builders(builder, is_real=lambda: self._ad_server_is_real)
+        patcher.start()
+        self._guard("patch:ad_server", patcher.stop)  # type: ignore[attr-defined]
+        self.mock["adapter"] = builder  # type: ignore[attr-defined]
+        return builder
+
+    def run_the_real_ad_server(self) -> None:
+        """From here on the factory's real builders build every adapter, from the tenant's record."""
+        self._ad_server_is_real = True
+
+
+class DeliveryPollMixin(AdServerStandInMixin):
     """Shared fluent API for delivery poll testing.
 
     Requires concrete class to set ``self._adapter_responses: dict`` in __init__.
@@ -847,11 +868,11 @@ class DeliveryPollMixin:
     _adapter_responses: dict[str, AdapterGetMediaBuyDeliveryResponse]
 
     def _configure_adapter_mock(self) -> None:
-        """Wire adapter mock with side_effect lookup. Call from _configure_mocks."""
+        """Stand in for the ad server, with the delivery lookup. Call from _configure_mocks."""
+        self._stand_in_for_the_ad_server()
         mock_adapter = MagicMock()
         mock_adapter.get_media_buy_delivery.side_effect = self._adapter_lookup
         self.mock["adapter"].return_value = mock_adapter  # type: ignore[attr-defined]
-        self.mock["adapter"].side_effect = adapter_groups(self.mock["adapter"])  # type: ignore[attr-defined]
 
     def _adapter_lookup(self, *args: Any, **kwargs: Any) -> AdapterGetMediaBuyDeliveryResponse:
         """Look up configured adapter response by media_buy_id.

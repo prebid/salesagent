@@ -164,7 +164,6 @@ class TestCrossPrincipalIsolation:
                 name="Isolation Test Tenant",
                 subdomain="iso-test",
                 is_active=True,
-                ad_server="mock",
                 approval_mode="auto-approve",
             )
             session.add(tenant)
@@ -399,7 +398,6 @@ class TestBatchSync:
                 name="Batch Test Tenant",
                 subdomain="batch-test",
                 is_active=True,
-                ad_server="mock",
                 approval_mode="auto-approve",
             )
             session.add(tenant)
@@ -525,7 +523,6 @@ class TestFormatCompatibility:
                 name="Format Compat Tenant",
                 subdomain="fmt-compat-test",
                 is_active=True,
-                ad_server="mock",
                 approval_mode="auto-approve",
             )
             session.add(tenant)
@@ -660,7 +657,6 @@ class TestMediaBuyStatusTransition:
                 name="MB Status Tenant",
                 subdomain="mb-status-test",
                 is_active=True,
-                ad_server="mock",
                 approval_mode="auto-approve",
             )
             session.add(tenant)

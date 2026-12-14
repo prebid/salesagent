@@ -39,9 +39,9 @@ tickets: #1825 (#1592 / #1210)
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from collections.abc import Collection
 from enum import Enum
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -173,9 +173,13 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
         adapter.default_channels = list(DEFAULT_ADAPTER_CHANNELS)
         adapter.get_targeting_capabilities.return_value = _full_targeting_capabilities()
         adapter.get_supported_pricing_models.return_value = set()
-        # The seller's one ad-server account, whose adapter CLASS is the mock above. Production
-        # reads nothing of an account here but ``adapter_class``.
-        self.mock["adapter"].side_effect = lambda tenant_id: [SimpleNamespace(adapter_class=adapter)]
+        # The seller's real ad-server accounts, read from the tenant's record, each answering its
+        # class-level facts with the mock above: the ad server is the one thing stood in for.
+        from src.core.adapter_factory import seller_accounts
+
+        self.mock["adapter"].side_effect = lambda tenant_id: [
+            dataclasses.replace(account, adapter_class=adapter) for account in seller_accounts(tenant_id)
+        ]
         self._adapter_mock = adapter
         self._capability_declarations: dict[str, Any] = {}
 

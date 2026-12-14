@@ -34,7 +34,7 @@ import pytest
 
 from src.core.schemas import AssetStatus
 from src.core.tools.media_buy_create import push_creative_to_existing_buy
-from tests.harness._mixins import ad_server_patch
+from tests.harness._mixins import ad_server_stand_in
 from tests.helpers.media_buy_approval import uploadable_creative
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -62,7 +62,7 @@ def _seed_live_buy_with_assigned_creative():
         TenantFactory,
     )
 
-    tenant = TenantFactory(ad_server="mock")
+    tenant = TenantFactory()
     principal = PrincipalFactory(tenant=tenant)
     # ``uploadable_creative`` supplies the format + assets that get through the push's read
     # (``_read_for_push``); the factory defaults do not.
@@ -126,7 +126,7 @@ def test_push_persists_the_adapter_enrichment(integration_db, factory_session):
     """The enrichment the adapter reported is on the ROW after the push returns."""
     tenant_id, creative_id, media_buy_id, principal_id = _seed_live_buy_with_assigned_creative()
 
-    with ad_server_patch("src.core.tools.media_buy_create", _adapter_reporting(creative_id)):
+    with ad_server_stand_in(_adapter_reporting(creative_id)):
         failure = push_creative_to_existing_buy(
             creative_id=creative_id,
             media_buy_id=media_buy_id,

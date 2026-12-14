@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
-from src.core.database.models import AdapterConfig, Tenant
+from src.core.database.repositories.adapter_config import list_gam_connected_tenants
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -32,19 +32,9 @@ def sync_all_gam_tenants():
         logger.error("SYNC_API_KEY is not set; the scheduled sync cannot authenticate")
         sys.exit(1)
 
-    # Get all GAM tenants from database using ORM
+    # Every active tenant whose adapter_config record is a connected GAM record
     with get_db_session() as session:
-        tenants = (
-            session.query(Tenant, AdapterConfig)
-            .join(AdapterConfig, Tenant.tenant_id == AdapterConfig.tenant_id)
-            .filter(
-                Tenant.ad_server == "google_ad_manager",
-                Tenant.is_active,
-                AdapterConfig.gam_network_code.isnot(None),
-                AdapterConfig._gam_refresh_token.isnot(None),
-            )
-            .all()
-        )
+        tenants = list_gam_connected_tenants(session)
 
     if not tenants:
         logger.info("No GAM tenants found to sync")

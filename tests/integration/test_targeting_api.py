@@ -8,6 +8,7 @@ import pytest
 
 from src.core.database.database_session import get_db_session
 from src.core.database.models import GAMInventory, Tenant
+from tests.utils.tenant_setup import seed_ad_server_record
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -22,10 +23,10 @@ def test_get_targeting_data_returns_audience_type(authenticated_admin_session, i
             name="Test Tenant Targeting",
             subdomain="test-targeting",
             virtual_host="test-tenant-targeting.adcp.test",
-            ad_server="google_ad_manager",
         )
         db_session.add(tenant)
         db_session.flush()
+        seed_ad_server_record(db_session, tenant, "google_ad_manager")
 
         # Create audience segment with type
         audience = GAMInventory(

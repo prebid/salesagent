@@ -44,7 +44,7 @@ from tests.factories import (
     MediaBuyFactory,
     MediaPackageFactory,
 )
-from tests.harness._mixins import ad_server_patch
+from tests.harness._mixins import stand_in_builders
 
 # ═══════════════════════════════════════════════════════════════════════
 # Helpers
@@ -119,14 +119,14 @@ def _make_test_snapshot() -> Any:
 
 
 def _patch_adapter_with_snapshot(ctx: dict, snapshot_data: dict) -> None:
-    """Patch get_adapter to return a mock adapter with the given snapshot data."""
+    """Stand in for the ad server with an adapter answering *snapshot_data*."""
     from unittest.mock import MagicMock
 
     adapter_mock = MagicMock()
     adapter_mock.capabilities.supports_realtime_reporting = True
     adapter_mock.get_packages_snapshot.return_value = snapshot_data
 
-    patcher = ad_server_patch("src.core.tools.media_buy_list", adapter_mock)
+    patcher = stand_in_builders(MagicMock(name="ad_server", return_value=adapter_mock))
     patcher.start()
     ctx.setdefault("_patchers", []).append(patcher)
     ctx["adapter_snapshot_data"] = snapshot_data
@@ -920,7 +920,7 @@ def given_adapter_no_realtime(ctx: dict) -> None:
     adapter_mock.capabilities.supports_realtime_reporting = False
     adapter_mock.get_packages_snapshot.return_value = {}
 
-    patcher = ad_server_patch("src.core.tools.media_buy_list", adapter_mock)
+    patcher = stand_in_builders(MagicMock(name="ad_server", return_value=adapter_mock))
     patcher.start()
     ctx.setdefault("_patchers", []).append(patcher)
 
@@ -1082,9 +1082,10 @@ def given_snapshot_available(ctx: dict, pkg_id: str) -> None:
         snapshot_data.setdefault(target_mb_id, {})[pkg_id] = test_snapshot
     ctx["adapter_snapshot_data"] = snapshot_data
 
-    # If no adapter patcher exists yet, create one
-    if not any(getattr(p, "attribute", "") == "get_adapter" for p in ctx.get("_patchers", [])):
+    # The first snapshot stands in for the ad server; later ones extend the mapping it answers.
+    if "adapter_snapshot_stand_in" not in ctx:
         _patch_adapter_with_snapshot(ctx, snapshot_data)
+        ctx["adapter_snapshot_stand_in"] = True
 
 
 # ═══════════════════════════════════════════════════════════════════════

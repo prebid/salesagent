@@ -43,7 +43,6 @@ def test_tenant(integration_db):
             tenant_id="acct_test_tenant",
             name="Account Test Tenant",
             subdomain="acct-test",
-            ad_server="mock",
             is_active=True,
         )
         session.add(tenant)

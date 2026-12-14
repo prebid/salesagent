@@ -29,6 +29,7 @@ from tests.harness._realize import e2e_unsupported, realize_e2e
 from tests.harness.admin_client import AdminClient, AdminResponse
 from tests.helpers.admin_session import admin_session_payload
 from tests.utils.database_helpers import bind_factories_to_session, create_tenant_with_timestamps
+from tests.utils.tenant_setup import seed_ad_server_record
 
 
 class AdminTransport(StrEnum):
@@ -880,11 +881,22 @@ class AdminAccountEnv:
                     tenant_id=tenant_id,
                     name=f"BDD Test Tenant {tenant_id}",
                     subdomain=f"bdd-{tenant_id}".replace("_", "-"),
-                    ad_server="mock",
                     is_active=True,
                 )
                 session.add(tenant)
+                session.flush()
+                # The mock ad server the tenant runs, as every tenant production creates has one.
+                seed_ad_server_record(session, tenant)
                 session.commit()
+
+    def remove_ad_server_record(self, tenant_id: str | None = None) -> None:
+        """*tenant_id* (this env's tenant by default) has no ``adapter_config`` record: no ad server chosen."""
+        from src.core.database.models import AdapterConfig
+
+        with self._seeding(tenant_id) as (session, tenant):
+            record = session.get(AdapterConfig, tenant.tenant_id)
+            if record is not None:
+                session.delete(record)
 
     def _cleanup_accounts(self) -> None:
         """Remove the accounts THIS env created, by id.
@@ -928,12 +940,13 @@ class AdminAccountEnv:
 
     # ── API callers, the business-rules fetch, sync jobs (BR-ADMIN-UNEXPECTED-ERRORS) ──
 
-    def seed_tenant(self, *, gam: bool = False, ad_server: str | None = "mock", **columns: Any) -> str:
+    def seed_tenant(self, *, gam: bool = False, adapter_type: str | None = "mock", **columns: Any) -> str:
         """Store a tenant of its own, for a scenario whose fault or write must not reach the shared one.
 
         With *gam*, the tenant is onboarded to Google Ad Manager (:meth:`onboard_gam`), so the
-        sync API builds its adapter without calling Google. *ad_server* is the tenant's adapter;
-        ``None`` is a tenant that has chosen none. *columns* are further ``Tenant`` columns.
+        sync API builds its adapter without calling Google. *adapter_type* is the type of the
+        tenant's ``adapter_config`` record; ``None`` is a tenant that has chosen none (no record).
+        *columns* are further ``Tenant`` columns.
         Returns the tenant id.
         """
         import uuid
@@ -945,7 +958,9 @@ class AdminAccountEnv:
             TenantFactory(
                 tenant_id=tenant_id,
                 virtual_host=f"{tenant_id.replace('_', '-')}.example.com",
-                ad_server=ad_server,
+                **(
+                    {"adapter_config": None} if adapter_type is None else {"adapter_config__adapter_type": adapter_type}
+                ),
                 **columns,
             )
         if gam:

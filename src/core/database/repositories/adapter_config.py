@@ -149,13 +149,22 @@ class AdapterConfigRepository:
 
         Pure logic — no DB access. Caller must pass a pre-loaded AdapterConfig.
 
-        Raises:
-            ValueError: If the config is not a GAM adapter.
-        """
-        if config.adapter_type != "google_ad_manager":
-            raise ValueError(f"Tenant {config.tenant_id!r} is not a GAM adapter (adapter_type={config.adapter_type!r})")
+        A record naming GAM by a registry alias (``gam``) is a GAM record: the registry's class
+        decides, not the spelling.
 
+        Raises:
+            AdCPConfigurationError: The record does not name the GAM adapter.
+        """
+        from src.adapters import get_adapter_class
         from src.adapters.gam import build_gam_config_from_adapter
+        from src.adapters.google_ad_manager import GoogleAdManager
+
+        if get_adapter_class(config.adapter_type) is not GoogleAdManager:
+            raise AdCPConfigurationError(
+                internal_detail=ValueError(
+                    f"Tenant {config.tenant_id!r} is not a GAM adapter (adapter_type={config.adapter_type!r})"
+                )
+            )
 
         return build_gam_config_from_adapter(config)
 
@@ -202,6 +211,19 @@ class AdapterConfigRepository:
         config.custom_targeting_keys = keys
 
 
+def list_gam_tenants(session: Session) -> list[tuple[Tenant, AdapterConfig]]:
+    """Every tenant whose ``adapter_config`` record names GAM, active or not, connected or not.
+
+    Cross-tenant by design, for the sync API's tenant list and stale-sync report.
+    """
+    stmt = (
+        select(Tenant, AdapterConfig)
+        .join(AdapterConfig, Tenant.tenant_id == AdapterConfig.tenant_id)
+        .where(AdapterConfig.adapter_type == "google_ad_manager")
+    )
+    return list(session.execute(stmt).tuples())
+
+
 def list_gam_connected_tenants(session: Session) -> list[tuple[Tenant, AdapterConfig]]:
     """Every active tenant with a GAM connection, with its adapter configuration.
 
@@ -209,15 +231,10 @@ def list_gam_connected_tenants(session: Session) -> list[tuple[Tenant, AdapterCo
     connected by the rule ``require_gam_config`` refuses by (``is_gam_connected``), so a
     tenant on a service account is listed as one on an OAuth refresh token is.
     """
-    stmt = (
-        select(Tenant, AdapterConfig)
-        .join(AdapterConfig, Tenant.tenant_id == AdapterConfig.tenant_id)
-        .where(Tenant.is_active, AdapterConfig.adapter_type == "google_ad_manager")
-    )
     return [
         (tenant, config)
-        for tenant, config in session.execute(stmt).tuples()
-        if AdapterConfigRepository.is_gam_connected(config)
+        for tenant, config in list_gam_tenants(session)
+        if tenant.is_active and AdapterConfigRepository.is_gam_connected(config)
     ]
 
 

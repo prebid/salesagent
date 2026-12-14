@@ -321,7 +321,9 @@ def provision_tenant():
         # credential is readable by anyone who holds the cookie. So there is no
         # flash, no session stash and no redirect: rendering here is what keeps the
         # credential in the response body alone.
-        return render_template("signup_complete.html", tenant=new_tenant, api_token=demo_token)
+        return render_template(
+            "signup_complete.html", tenant=new_tenant, adapter_type=adapter_config.adapter_type, api_token=demo_token
+        )
 
 
 @public_bp.route("/signup/complete")
@@ -339,5 +341,6 @@ def signup_complete():
         if not tenant:
             flash("Tenant not found", "error")
             return redirect(url_for("public.landing"))
+        adapter_type = tenant.adapter_type
 
-    return render_template("signup_complete.html", tenant=tenant)
+    return render_template("signup_complete.html", tenant=tenant, adapter_type=adapter_type)

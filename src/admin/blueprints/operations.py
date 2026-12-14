@@ -72,18 +72,17 @@ def reporting(tenant_id):
         tenant = {
             "tenant_id": tenant_obj.tenant_id,
             "name": tenant_obj.name,
-            "ad_server": tenant_obj.ad_server,
             "subdomain": tenant_obj.subdomain,
             "is_active": tenant_obj.is_active,
         }
 
         # Check if tenant is using Google Ad Manager
-        if tenant_obj.ad_server != "google_ad_manager":
+        if not tenant_obj.is_gam_tenant:
             return (
                 render_template(
                     "error.html",
                     error_title="GAM Reporting Not Available",
-                    error_message=f"This tenant is currently using {tenant_obj.ad_server or 'no ad server'}. GAM Reporting is only available for tenants using Google Ad Manager.",
+                    error_message=f"This tenant is currently using {tenant_obj.adapter_type or 'no ad server'}. GAM Reporting is only available for tenants using Google Ad Manager.",
                     back_url=f"{request.script_root}/tenant/{tenant_id}",
                 ),
                 400,
@@ -224,16 +223,14 @@ def media_buy_detail(tenant_id, media_buy_id):
             with best_effort(f"Could not fetch delivery metrics for media buy {media_buy_id}"):
                 from datetime import UTC, datetime, timedelta
 
-                from src.core.adapter_factory import group_by_connection
+                from src.core.adapter_factory import BuyAdapters
+                from src.core.database.repositories.product import ProductRepository
                 from src.core.schemas import ReportingPeriod
 
                 if owner:
                     # The operator view acts as the buy's owner, resolved above, through the
-                    # adapter of the account the buy's products sit on, read on this view's
-                    # session. Ceiling: a tenant has one account until #2892, so the products
-                    # form one group; #2483 reads a buy across accounts per placement.
-                    (group,) = group_by_connection(owner, repo.products_of([media_buy_id])).values()
-                    adapter = group.adapter
+                    # adapter of the buy's ad-server account, read on this view's session.
+                    adapter = BuyAdapters(owner, repo, ProductRepository(db_session, tenant_id)).of(media_buy_id)
 
                     # Calculate date range (last 7 days or campaign duration) - always use UTC
                     end_date = datetime.now(UTC)

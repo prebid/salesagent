@@ -234,6 +234,7 @@ def test_tenant(db_session):
     from datetime import datetime
 
     from src.core.database.models import Tenant
+    from tests.utils.tenant_setup import seed_ad_server_record
 
     # Generate unique tenant data for each test
     unique_id = str(uuid.uuid4())[:8]
@@ -247,13 +248,15 @@ def test_tenant(db_session):
         # Required (NOT NULL) and UNIQUE, so it carries the same unique_id the rest does.
         virtual_host=f"test-{unique_id}.adcp.test",
         is_active=True,
-        ad_server="mock",
         created_at=now,
         updated_at=now,
         # Set default measurement provider (Publisher Ad Server)
         measurement_providers={"providers": ["Publisher Ad Server"], "default": "Publisher Ad Server"},
     )
     db_session.add(tenant)
+    db_session.flush()
+    # The adapter_config record every production tenant has: the mock adapter.
+    seed_ad_server_record(db_session, tenant)
     db_session.commit()
 
     return tenant

@@ -35,7 +35,6 @@ from src.core.operator_errors import (
     OperatorRefusal,
     RecordedFailure,
     ServerNotConfigured,
-    StateConflict,
     TenantNotFound,
     UpstreamFailure,
     safe_error_message,
@@ -316,12 +315,6 @@ def update_general(tenant_id):
     return redirect(url_for("tenants.tenant_settings", tenant_id=tenant_id, section="general"))
 
 
-class NoAdapterConfigured(StateConflict):
-    """An adapter update that names no adapter, for a tenant that has not chosen one."""
-
-    MESSAGE = "No adapter configured. Choose an ad server adapter first."
-
-
 @settings_bp.route("/adapter", methods=["POST"])
 @require_tenant_access(role=UserRole.ADMIN)
 @log_admin_action(
@@ -342,9 +335,7 @@ def update_adapter(tenant_id):
 
         # If no adapter specified, use current adapter (for updating config only)
         if not new_adapter:
-            new_adapter = tenant.ad_server
-            if not new_adapter:
-                raise NoAdapterConfigured(f"Adapter update for tenant {tenant_id} names no adapter, and it has none")
+            new_adapter = tenant.require_adapter_type()
 
         # Update or create adapter config
         adapter_config_obj = tenant.adapter_config
@@ -467,8 +458,6 @@ def update_adapter(tenant_id):
                 manual_approval = request.form.get("mock_manual_approval") == "on"
             adapter_config_obj.mock_manual_approval_required = manual_approval
 
-        # Update the tenant
-        tenant.ad_server = new_adapter
         tenant.updated_at = datetime.now(UTC)
         db_session.commit()
 

@@ -60,9 +60,7 @@ def _seed_tenant(ctx: dict, tenant_id: str, principal_id: str, product_id: str):
     from tests.factories.core import get_or_create
 
     env = ctx["env"]
-    tenant = get_or_create(
-        env, Tenant, {"tenant_id": tenant_id}, lambda: TenantFactory(tenant_id=tenant_id, ad_server="mock")
-    )
+    tenant = get_or_create(env, Tenant, {"tenant_id": tenant_id}, lambda: TenantFactory(tenant_id=tenant_id))
     principal = get_or_create(
         env,
         Principal,

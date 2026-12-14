@@ -30,11 +30,9 @@ def check_all_tenants():
             print(f"\nTenant: {tenant.name}")
             print(f"  ID: {tenant.tenant_id}")
             print(f"  Subdomain: {tenant.subdomain or 'None'}")
-            print(f"  Ad Server: {tenant.ad_server or 'None configured'}")
-            if adapter_config and adapter_config.adapter_type:
-                print(f"  Adapter: {adapter_config.adapter_type}")
-                if adapter_config.gam_network_code:
-                    print(f"  GAM Network Code: {adapter_config.gam_network_code}")
+            print(f"  Ad Server: {adapter_config.adapter_type if adapter_config else 'None configured'}")
+            if adapter_config and adapter_config.gam_network_code:
+                print(f"  GAM Network Code: {adapter_config.gam_network_code}")
 
         print("\n" + "=" * 80)
         print(f"Total tenants: {len(tenants_with_adapters)}")

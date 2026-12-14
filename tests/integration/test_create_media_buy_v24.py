@@ -76,7 +76,6 @@ class TestCreateMediaBuyV24Format:
                 subdomain="testv24",
                 # Required (NOT NULL) and UNIQUE. Nothing routes to this host; it exists to satisfy the column.
                 virtual_host="test-tenant-v24.adcp.test",
-                ad_server="mock",
                 is_active=True,
                 human_review_required=False,
                 created_at=now,

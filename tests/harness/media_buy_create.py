@@ -28,7 +28,7 @@ from src.core.schemas import CreateMediaBuyRequest, Principal
 from src.core.schemas._base import CreateMediaBuyResult
 from tests.factories.mint import mint, mint_id
 from tests.harness._base import IntegrationEnv, json_safe
-from tests.harness._mixins import adapter_groups
+from tests.harness._mixins import AdServerStandInMixin
 from tests.harness._realize import realize_e2e
 from tests.harness.admin_client import AdminOperatorMixin
 from tests.harness.gam import GAM_CLIENT_PATCH, GamSellerMixin
@@ -190,7 +190,12 @@ def _restore_creative_ids(req: CreateMediaBuyRequest, flat: dict[str, Any]) -> N
 
 
 class MediaBuyCreateEnv(
-    GamSellerMixin, PublisherAdagentsMixin, AdminOperatorMixin, PeerCreativeAgentMixin, IntegrationEnv
+    AdServerStandInMixin,
+    GamSellerMixin,
+    PublisherAdagentsMixin,
+    AdminOperatorMixin,
+    PeerCreativeAgentMixin,
+    IntegrationEnv,
 ):
     """Integration test environment for _create_media_buy_impl.
 
@@ -206,7 +211,6 @@ class MediaBuyCreateEnv(
     """
 
     EXTERNAL_PATCHES = {
-        "adapter": "src.core.tools.media_buy_create.group_by_connection",
         "slack": "src.core.tools.media_buy_create.get_slack_notifier",
         "context_mgr": "src.core.tools.media_buy_create.get_context_manager",
         "format_spec": "src.core.tools._creative_trafficking._get_format_spec_sync",
@@ -477,6 +481,8 @@ class MediaBuyCreateEnv(
 
     def _configure_mocks(self) -> None:
         """Set up happy-path defaults for external mocks."""
+        # The ad server: every adapter the factory builds is the mock below.
+        self._stand_in_for_the_ad_server()
         # Adapter: mock create_media_buy — the side_effect returns one response
         # package per package the tool handed it, echoing each package_id.
         mock_adapter = MagicMock()
@@ -554,7 +560,6 @@ class MediaBuyCreateEnv(
         # core reads the adapter's capabilities to decide what it does before booking.
         mock_adapter.capabilities = MockAdServer.capabilities
         self.mock["adapter"].return_value = mock_adapter
-        self.mock["adapter"].side_effect = adapter_groups(self.mock["adapter"])
 
         # The audit logger is NOT patched: it is our own code, and the audit trail it writes
         # (the audit_logs table) is what the audit scenarios grade on every transport --
@@ -703,12 +708,11 @@ class MediaBuyCreateEnv(
         return uploaded
 
     def adapter_mocks(self) -> list[MagicMock]:
-        """Every ad-server adapter this env patches, one entry per production ``get_adapter``.
+        """The ad-server adapter this env stands in with, which every tool is handed.
 
         The one list a Given configuring the adapter and a Then reading what it received
-        both walk, so a module that gains its own patched ``get_adapter`` is added here once
-        and both sides see it. This env patches the create module's; a subclass that patches
-        another module's overrides this and appends its own.
+        both walk. The env stands in for the ad server at the factory's builders, so one
+        adapter answers create, update, delivery and the snapshot read alike.
         """
         return [self.mock["adapter"].return_value]
 

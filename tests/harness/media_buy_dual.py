@@ -19,7 +19,7 @@ from unittest.mock import MagicMock
 
 from src.core.schemas import UpdateMediaBuyRequest
 from tests.factories.request import OMIT
-from tests.harness._mixins import adapter_groups, make_adapter_update_side_effect
+from tests.harness._mixins import make_adapter_update_side_effect
 from tests.harness._realize import realize_e2e
 from tests.harness.media_buy_create import (
     OMIT_ACCOUNT,
@@ -52,7 +52,6 @@ def _refuse_update_action_on_the_live_stack(self: MediaBuyDualEnv, action: str) 
 
 
 _UPDATE_PATCHES = {
-    "update_adapter": f"{_UPDATE_MODULE}.group_by_connection",
     "update_audit": f"{_UPDATE_MODULE}.get_audit_logger",
     "update_context_mgr": f"{_UPDATE_MODULE}.get_context_manager",
 }
@@ -105,7 +104,7 @@ class MediaBuyDualEnv(MediaBuyCreateEnv):
     @realize_e2e(_adapter_update_actions_on_the_live_stack)
     def adapter_update_actions(self) -> list[str]:
         """The ``action`` of each ``update_media_buy`` the ad server was handed, in order."""
-        calls = self.mock["update_adapter"].return_value.update_media_buy.call_args_list
+        calls = self.mock["adapter"].return_value.update_media_buy.call_args_list
         return [call.kwargs["action"] for call in calls]
 
     @realize_e2e(_refuse_update_action_on_the_live_stack)
@@ -126,23 +125,11 @@ class MediaBuyDualEnv(MediaBuyCreateEnv):
                 raise AdCPAdapterError()
             return accept(*args, **kwargs)
 
-        self.mock["update_adapter"].return_value.update_media_buy.side_effect = _refuse_one_action
-
-    def adapter_mocks(self) -> list[MagicMock]:
-        """The create module's adapter, then the update module's (``_UPDATE_PATCHES``)."""
-        return [*super().adapter_mocks(), self.mock["update_adapter"].return_value]
+        self.mock["adapter"].return_value.update_media_buy.side_effect = _refuse_one_action
 
     def _configure_update_mocks(self) -> None:
-        mock_adapter = MagicMock()
-        mock_adapter.manual_approval_required = False
-        mock_adapter.manual_approval_operations = []
-        mock_adapter.validate_media_buy_request.return_value = None
-        mock_adapter.add_creative_assets.return_value = None
-        mock_adapter.associate_creatives.return_value = None
-
-        mock_adapter.update_media_buy.side_effect = make_adapter_update_side_effect()
-        self.mock["update_adapter"].return_value = mock_adapter
-        self.mock["update_adapter"].side_effect = adapter_groups(self.mock["update_adapter"])
+        # One ad server answers both tools: the factory builds it for create and for update.
+        self.mock["adapter"].return_value.update_media_buy.side_effect = make_adapter_update_side_effect()
 
         mock_audit = MagicMock()
         mock_audit.log_operation.return_value = None

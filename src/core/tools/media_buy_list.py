@@ -103,7 +103,7 @@ class _PackageData:
 
 from adcp.types import MediaBuyStatus
 
-from src.core.adapter_factory import group_by_connection
+from src.core.adapter_factory import Adapter, BuyAdapters
 from src.core.database.models import CreativeAssignment, MediaBuy
 from src.core.database.repositories import MediaBuyUoW
 from src.core.database.repositories.creative import CreativeRepository
@@ -195,33 +195,36 @@ def _get_media_buys_impl(
         # Resolve package configs for all media buys in one batch query
         packages_by_media_buy = _fetch_packages(all_media_buy_ids, uow)
 
-        # The adapters of the ad-server accounts the buys' products sit on, built on this unit's
-        # session, and only when the buyer asked for snapshots.
-        groups = (
-            group_by_connection(identity, uow.media_buys.products_of(all_media_buy_ids)) if req.include_snapshot else {}
-        )
+        # Each buy's adapter, read on this unit's session, one per ad-server account, and only
+        # when the buyer asked for snapshots. A buy the seller can no longer reach is reported in
+        # errors[] with its refusal, and its packages answer SNAPSHOT_UNSUPPORTED. An adapter the
+        # seller cannot build refuses the whole read; #2895 answers that per package instead.
+        adapter_of_buy: dict[str, Adapter] = {}
+        if req.include_snapshot:
+            assert uow.products is not None
+            adapter_of_buy = BuyAdapters(identity, uow.media_buys, uow.products).reachable(
+                all_media_buy_ids, row_advisories
+            )
+        unsupported_buys = set(all_media_buy_ids) - adapter_of_buy.keys() if req.include_snapshot else set()
 
     # Get snapshots from adapter if requested
     snapshot_data: dict[str, dict[str, Snapshot | None]] = {}  # media_buy_id -> package_id -> Snapshot
-    unavailable_reason: SnapshotUnavailableReason | None = None
 
-    # One snapshot read per ad-server account, over the packages whose products it serves.
-    # Ceiling: a tenant has one account until #2892. With several, an account without realtime
-    # reporting marks every missing snapshot SNAPSHOT_UNSUPPORTED, including those of an account
-    # that has it; #2483 reads delivery per placement and states the reason per package.
-    for group in groups.values():
-        if group.adapter.capabilities.supports_realtime_reporting:
-            # (media_buy_id, package_id, platform_line_item_id) for each package on this account
+    # One snapshot read per adapter, over the packages of the buys on its account. A buy whose
+    # adapter has no realtime reporting answers SNAPSHOT_UNSUPPORTED for its packages.
+    for adapter in {id(adapter): adapter for adapter in adapter_of_buy.values()}.values():
+        buy_ids = [media_buy_id for media_buy_id, of_buy in adapter_of_buy.items() if of_buy is adapter]
+        if adapter.capabilities.supports_realtime_reporting:
+            # (media_buy_id, package_id, platform_line_item_id) for each package of those buys
             package_refs = [
-                (buy.media_buy_id, pkg.package_id, (pkg.package_config or {}).get("platform_line_item_id"))
-                for buy in target_media_buys
-                for pkg in packages_by_media_buy.get(buy.media_buy_id, [])
-                if (pkg.package_config or {}).get("product_id") in group.product_ids
+                (media_buy_id, pkg.package_id, (pkg.package_config or {}).get("platform_line_item_id"))
+                for media_buy_id in buy_ids
+                for pkg in packages_by_media_buy.get(media_buy_id, [])
             ]
-            for media_buy_id, by_package in group.adapter.get_packages_snapshot(package_refs).items():
+            for media_buy_id, by_package in adapter.get_packages_snapshot(package_refs).items():
                 snapshot_data.setdefault(media_buy_id, {}).update(by_package)
         else:
-            unavailable_reason = SnapshotUnavailableReason.SNAPSHOT_UNSUPPORTED
+            unsupported_buys.update(buy_ids)
 
     # Build response
     response_media_buys: list[GetMediaBuysMediaBuy] = []
@@ -249,7 +252,11 @@ def _get_media_buys_impl(
             snapshot = buy_snapshots.get(pkg_id)
             snapshot_unavailable = None
             if req.include_snapshot and snapshot is None:
-                snapshot_unavailable = unavailable_reason or SnapshotUnavailableReason.SNAPSHOT_TEMPORARILY_UNAVAILABLE
+                snapshot_unavailable = (
+                    SnapshotUnavailableReason.SNAPSHOT_UNSUPPORTED
+                    if buy.media_buy_id in unsupported_buys
+                    else SnapshotUnavailableReason.SNAPSHOT_TEMPORARILY_UNAVAILABLE
+                )
 
             # Materialize targeting_overlay from package_config so callers can verify
             # what was persisted. Tolerates the legacy "targeting" key for data written

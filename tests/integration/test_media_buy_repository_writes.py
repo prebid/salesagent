@@ -38,7 +38,6 @@ def tenant_a(integration_db):
             subdomain="write-a",
             virtual_host="write-a.adcp.test",
             is_active=True,
-            ad_server="mock",
         )
         session.add(tenant)
         session.commit()
@@ -57,7 +56,6 @@ def tenant_b(integration_db):
             subdomain="write-b",
             virtual_host="write-b.adcp.test",
             is_active=True,
-            ad_server="mock",
         )
         session.add(tenant)
         session.commit()

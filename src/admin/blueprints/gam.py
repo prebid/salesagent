@@ -362,8 +362,8 @@ def configure_gam(tenant_id):
                 adapter_config.gam_service_account_json = service_account_json
             adapter_config.gam_refresh_token = None
 
-        # Also update tenant's ad_server field
-        tenant.ad_server = "google_ad_manager"
+        # Saving a GAM configuration makes the record a GAM record, whatever type it held before.
+        adapter_config.adapter_type = "google_ad_manager"
 
         # Auto-create CurrencyLimit for GAM primary currency if it doesn't exist
         if network_currency:

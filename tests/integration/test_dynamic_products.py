@@ -50,7 +50,6 @@ def _ensure_tenant(tenant_id: str) -> None:
                     name=f"Test {tenant_id}",
                     subdomain=tenant_id,
                     virtual_host=vhost_for(tenant_id),
-                    ad_server="mock",
                 )
             )
             session.commit()
