@@ -925,11 +925,11 @@ _REQUIRED_SOURCE_FOOTER_KEYS = frozenset({"repo", "ref", "path"})
 
 @dataclass
 class TaggedScenario:
-    """One scenario tagged with ``TAG``, and its trailing comment block."""
+    """One ``TAG``-tagged scenario, with its optional identity and trailing comment block."""
 
     feature: str
     line: int
-    identifier: str
+    identifier: str | None
     tags: list[str]
     title: str
     block: str
@@ -971,7 +971,7 @@ def tagged_scenarios(features_dir: Path, tag: str = TAG) -> list[TaggedScenario]
                 if match := _SCENARIO_RE.match(lines[probe]):
                     title, title_line = match.group("title"), probe + 1
                 break
-            ident = identity_tag(tags) or "(unnamed)"
+            ident = identity_tag(tags)
             block_lines: list[str] = []
             for probe in range(idx, min(idx + 80, len(lines))):
                 if probe > idx and _TAGLINE_RE.match(lines[probe]):

@@ -35,6 +35,7 @@
 #   ./run_all_tests.sh                          # all six suites in-network (default)
 #   ./run_all_tests.sh ci                       # same, explicit
 #   ./run_all_tests.sh unit,integration         # explicit suite list
+#   ./run_all_tests.sh bdd_e2e -- -k expr       # explicit suite list, pytest args after -- (tox {posargs})
 #   ./run_all_tests.sh quick                    # no-Docker unit+integration (delegates to host runner)
 #   ./run_all_tests.sh ci tests/path -k name    # targeted run (delegates to host runner)
 #   ./run_all_tests.sh --skip-gam-preflight ... # any of the above, without the GAM configuration preflight
@@ -187,6 +188,11 @@ case "${1:-ci}" in
     ci) if [ -n "${2:-}" ]; then DELEGATE=1; else SUITES="$ALL_SUITES"; fi ;;
     *) SUITES="$1" ;;
 esac
+# `<suites> -- <args>`: <args> reach every selected tox env's pytest as its {posargs}, so a
+# caller can narrow a suite (a later -k replaces the env's own). gam-nightly.yml runs the
+# GAM scenarios of bdd_e2e this way.
+_tox_posargs=()
+if [ "$DELEGATE" = 0 ] && [ "${2:-}" = "--" ]; then _tox_posargs=("${@:3}"); fi
 
 # Testability seam: resolve the argument contract and exit before any stack is
 # built. The `docker info` memory probe above still runs, so the tests that use
@@ -831,7 +837,7 @@ printf '%s\n' "$SUITES" > "$RESULTS_DIR/.suites"
 # is a nuisance for everything that reads this run afterwards.
 mkdir -p "$RESULTS_DIR/$PAYLOAD_SUBDIR"
 
-dc run --rm --use-aliases $E2E_ENV_ARGS tests tox -p -e "$SUITES" || RC=$?
+dc run --rm --use-aliases $E2E_ENV_ARGS tests tox -p -e "$SUITES" ${_tox_posargs[@]+-- "${_tox_posargs[@]}"} || RC=$?
 
 # Every suite this invocation ran must have left its report in $RESULTS_DIR, where tox
 # wrote it (SUITE_REPORT_DIR above). The directory is fresh, so a report found there is

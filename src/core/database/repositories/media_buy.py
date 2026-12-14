@@ -29,6 +29,7 @@ from src.core.database.models import (
 from src.core.database.repositories.effects import SessionEffectsMixin
 from src.core.errors.details import EntityRefDetails
 from src.core.idempotency_canonical import canonical_request_hash
+from src.core.stored_package import StoredPackage
 
 if TYPE_CHECKING:
     from adcp.types.domains.core.format_id import FormatReferenceStructuredObject as LibraryFormatId
@@ -69,6 +70,27 @@ class RequestedPackage:
 def stored_line_item_id(package: MediaPackage) -> str | None:
     """The ad server line item a package row stores, None for a package not booked as one."""
     return (package.package_config or {}).get("platform_line_item_id")
+
+
+def stored_package_of(package: MediaPackage) -> StoredPackage:
+    """The adapter's view of the package *package*: the one reader of the row for ``StoredPackage``.
+
+    Pricing comes from ``pricing_info``, the terms ``_requested_package_row`` stores
+    (``pricing_helpers`` writes ``pricing_model`` and ``currency``). A package stored without
+    them is read as CPM in USD, the defaults the GAM budget sync has always applied.
+    """
+    config = package.package_config or {}
+    pricing = config.get("pricing_info") or {}
+    return StoredPackage(
+        package_id=package.package_id,
+        platform_line_item_id=stored_line_item_id(package),
+        pricing_model=str(pricing.get("pricing_model") or "cpm").lower(),
+        currency=pricing.get("currency") or "USD",
+        paused=bool(config.get("paused", False)),
+        product_id=config.get("product_id"),
+        budget=float(package.budget) if package.budget is not None else None,
+        broadstreet_advertisement_ids=tuple(config.get("broadstreet_advertisement_ids") or ()),
+    )
 
 
 class MediaBuyRepository(SessionEffectsMixin):
@@ -247,6 +269,10 @@ class MediaBuyRepository(SessionEffectsMixin):
             ).all()
         )
 
+    def get_stored_packages(self, media_buy_id: str) -> list[StoredPackage]:
+        """Every package of the buy as an adapter reads it (``stored_package_of``)."""
+        return [stored_package_of(package) for package in self.get_packages(media_buy_id)]
+
     def buy_packages_of_creative(self, creative_id: str, principal_id: str) -> list[tuple[MediaBuy, MediaPackage]]:
         """Each package of the principal's own buys that the principal's creative is assigned to, with its buy."""
         rows = self._session.execute(
@@ -320,11 +346,21 @@ class MediaBuyRepository(SessionEffectsMixin):
             result.setdefault(pkg.media_buy_id, []).append(pkg)
         return result
 
-    def find_package_with_media_buy(self, package_id: str) -> tuple[MediaPackage, MediaBuy] | None:
-        """Find a package and its parent media buy by package_id within the tenant.
+    def find_package_with_media_buy(self, package_id: str, principal_id: str) -> tuple[MediaPackage, MediaBuy] | None:
+        """Find a package and its parent media buy by package_id, on the caller's buys.
 
         Useful when you only have a package_id and need to resolve the parent
         media buy (e.g. during creative-to-package assignment).
+
+        Scoped to the principal as well as the tenant: a package hangs off a media
+        buy one principal owns, so a tenant-only lookup resolves another principal's
+        package and the caller writes an assignment onto a buy that is not theirs.
+        AdCP 3.1.1 ``enums/error-code.json`` MEDIA_BUY_NOT_FOUND reads "does not
+        exist or is not accessible to the requesting agent", so a buy the caller
+        cannot reach is not found, and neither are its packages. ``principal_id`` is
+        required for the reason ``CreativeRepository.get_creative_by_id`` gives: the
+        column is NOT NULL, so a None here would compile to ``IS NULL`` and silently
+        match nothing instead of failing loudly.
 
         Returns (MediaPackage, MediaBuy) tuple or None if not found.
         """
@@ -334,6 +370,7 @@ class MediaBuyRepository(SessionEffectsMixin):
             .where(
                 MediaPackage.package_id == package_id,
                 MediaBuy.tenant_id == self._tenant_id,
+                MediaBuy.principal_id == principal_id,
             )
         ).first()
         if result is None:
@@ -758,7 +795,7 @@ class MediaBuyRepository(SessionEffectsMixin):
         rather than going through update_status / update_fields, which would
         otherwise leave the parent's token stale.
 
-        For the two package writers that hold only the package (update_package_config,
+        For the two package writers that hold only the package (set_package_config_keys,
         update_package_fields). The two that already hold the parent row
         (create_package, create_packages_bulk) call ``_bump_revision`` directly rather
         than paying for a second lookup.
@@ -801,20 +838,17 @@ class MediaBuyRepository(SessionEffectsMixin):
         self._session.flush()
         return package
 
-    def update_package_config(
-        self,
-        media_buy_id: str,
-        package_id: str,
-        package_config: dict,
-    ) -> MediaPackage | None:
-        """Update the package_config of a package within this tenant.
+    def set_package_config_keys(self, media_buy_id: str, package_id: str, /, **keys: Any) -> MediaPackage:
+        """Set *keys* in the package's ``package_config``, keep the rest, and move the buy's revision.
 
-        Returns the updated MediaPackage, or None if not found.
+        The two ids are positional-only, so a stored key may share their names: a package
+        stores its own ``package_id`` in ``package_config``.
+
+        Raises ``AdCPPackageNotFoundError`` when the buy holds no such package. A new
+        document is assigned, so the JSON column records the change without ``flag_modified``.
         """
-        package = self.get_package(media_buy_id, package_id)
-        if package is None:
-            return None
-        package.package_config = package_config
+        package = self.get_package_or_raise(media_buy_id, package_id)
+        package.package_config = {**(package.package_config or {}), **keys}
         self._bump_parent_revision(media_buy_id)
         self._session.flush()
         return package

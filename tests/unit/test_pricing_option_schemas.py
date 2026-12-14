@@ -11,7 +11,7 @@ import pytest
 from pydantic import ValidationError
 
 from src.core.config import get_pydantic_extra_mode
-from src.core.schemas.pricing import _MEMBER_TYPES, CpmPricingOption, PricingOptionAdapter
+from src.core.schemas.pricing import _MEMBER_TYPES, CpmPricingOption, PricingOptionAdapter, without_prices
 
 
 def _cpm_kwargs(**overrides):
@@ -138,6 +138,56 @@ class TestTheUnionRefusesAnSdkInstance:
 # The remaining two asserted that the adcp library's PricingOption RootModel proxies
 # attributes from .root. That is library behavior, and the outcome that matters -- what the
 # buyer actually receives -- is pinned byte-for-byte by the scenarios above.
+
+
+@pytest.mark.parametrize(
+    ("member", "price_field"),
+    [
+        (member, price_field)
+        for member in _MEMBER_TYPES
+        for price_field in ("fixed_price", "floor_price")
+        if price_field in member.model_fields
+    ],
+    ids=lambda value: value.__name__ if isinstance(value, type) else value,
+)
+def test_anonymous_option_retains_metadata_without_commercial_values(member, price_field):
+    """Public options remain parseable without prices; mandatory-price CPA is omitted."""
+    fields = {
+        "pricing_option_id": "seller-option",
+        "currency": "USD",
+        price_field: 19.0,
+        "min_spend_per_package": 100.0,
+    }
+    expected = {
+        "pricing_option_id": "seller-option",
+        "pricing_model": member.model_fields["pricing_model"].default,
+        "currency": "USD",
+    }
+    parameters = {
+        "cpv": {"view_threshold": 0.75},
+        "cpp": {"demographic": "A18-49"},
+        "time": {"time_unit": "day"},
+    }.get(expected["pricing_model"])
+    if parameters is not None:
+        fields["parameters"] = parameters
+        expected["parameters"] = parameters
+    if "price_guidance" in member.model_fields:
+        fields["price_guidance"] = {"floor": 7.0, "p50": 13.0}
+    if expected["pricing_model"] == "cpa":
+        fields["event_type"] = "qualify_lead"
+    if "max_bid" in member.model_fields:
+        fields["max_bid"] = True
+        expected["max_bid"] = False
+    original = member(**fields)
+
+    public = without_prices(original)
+    if expected["pricing_model"] == "cpa":
+        assert public is None, "CPA requires fixed_price and cannot be announced anonymously"
+    else:
+        wire = public.model_dump(mode="json", exclude_none=True)
+        assert wire == expected
+        assert PricingOptionAdapter.validate_python(wire) == public
+    assert getattr(original, price_field) == 19.0
 
 
 class TestProductIntegration:

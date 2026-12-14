@@ -74,6 +74,7 @@ from src.core.tools._creative_trafficking import (
     _pre_validate_package_creatives,
     _read_for_push,
     _validate_creatives_before_adapter_call,
+    _with_html5_bundles,
 )
 from src.core.traffic_carrier import (
     AdapterCreativeAsset,
@@ -164,6 +165,7 @@ from src.core.validation_helpers import (
     package_field_path,
     refuse_duplicate_catalog_types,
     refuse_inverted_flight,
+    run_async_in_sync_context,
 )
 from src.core.webhook_validator import (
     reject_unsafe_webhook_registration_url,
@@ -1328,6 +1330,12 @@ def execute_approved_media_buy(
         # (GH #1644). Only the two ids cross the boundary, which is why the capture above
         # is separate from this line.
         identity = identity_of(tenant_id, buy_principal_id, buy_account_id)
+        # Resolved before the unit below opens: get_adapter reads the adapter config in a session
+        # of its own, which would close the unit's session and lose the enrichment written there.
+        adapter = get_adapter(identity)
+        # Before the adapter runs, as the gate above: a bundle refused here leaves the buy
+        # pending_approval, because nothing was booked.
+        carriers = run_async_in_sync_context(_with_html5_bundles(adapter, carriers, gate_packages))
 
         if stored_order_id:
             # Already booked: upload the creatives to that order and approve it (#1690).
@@ -1380,10 +1388,6 @@ def execute_approved_media_buy(
                     )
             else:
                 logger.info("[APPROVAL] Adapter returned no media_buy_id — skipping ID persistence")
-
-        # Resolved before the unit opens: get_adapter reads the adapter config in a session of
-        # its own, which would close the unit's session and lose the enrichment written below.
-        adapter = get_adapter(identity)
 
         # Upload and associate inline creatives if any exist
         # This handles inline creatives that were uploaded during initial media buy creation
@@ -1691,38 +1695,32 @@ def push_creative_to_existing_buy(
                 carriers = _read_for_push(uow.products, creative, packages, matching)
             except AdCPSalesAgentError as refusal:
                 return CreativePushFailure(f"Creative {creative_id} is not trafficked: {refusal}", refusal)
-            asset = _build_adapter_asset_from_creative(
-                creative, _package_assignments_by_creative(matching, packages, carriers)[creative_id]
-            )
+            # Grouped while the unit is open: its rows detach when it commits.
+            package_assignments = _package_assignments_by_creative(matching, packages, carriers)[creative_id]
+            revision = creative.updated_at
 
-            try:
-                asset_statuses = adapter.creatives_manager.add_creative_assets(
-                    platform_order_id,
-                    [asset],
-                    datetime.now(UTC),
-                )
-            except Exception as e:
-                logger.error(
-                    log_safe(f"[GATE-PUSH] Adapter raised pushing creative {creative_id} to buy {media_buy_id}: {e}"),
-                    exc_info=True,
-                )
-                return CreativePushFailure(str(e), adcp_error_for(e))
-
-            for status in asset_statuses:
-                if status.creative_id == creative_id:
-                    if status.status == "failed":
-                        return CreativePushFailure(status.message or "Adapter reported upload failure", status.error)
-                    merged_data = _apply_creative_enrichment(creative, status)
-                    if merged_data is not None:
-                        uow.creatives.update_data(creative, merged_data)
-                    logger.info(
-                        log_safe(
-                            f"[GATE-PUSH] Pushed creative {creative_id} to live buy "
-                            f"{media_buy_id} (platform order {platform_order_id})"
-                        )
-                    )
-                    return None
-            return CreativePushFailure(f"Adapter did not report status for creative {creative_id}")
+        # A new/outdated html5 bundle is fetched with nothing open, as on approval;
+        # a current platform creative is associated without fetching its original URL.
+        # No session waits on a counterparty (#2652). The read and the write are
+        # two units for that reason; the write reads the creative again, and pushes it only if
+        # it is still the revision read here.
+        try:
+            carriers = run_async_in_sync_context(_with_html5_bundles(adapter, carriers, ()))
+        except AdCPSalesAgentError as refusal:
+            return CreativePushFailure(f"Creative {creative_id} is not trafficked: {refusal}", refusal)
+        return _upload_to_live_order(
+            adapter.creatives_manager.add_creative_assets,
+            tenant_id=tenant_id,
+            principal_id=buy_principal_id,
+            creative_id=creative_id,
+            revision=revision,
+            media_buy_id=media_buy_id,
+            platform_order_id=platform_order_id,
+            package_assignments=[
+                {**assignment, "creative": carriers[(assignment["package_id"], creative_id)]}
+                for assignment in package_assignments
+            ],
+        )
 
     except Exception as e:
         logger.error(
@@ -1730,6 +1728,72 @@ def push_creative_to_existing_buy(
             exc_info=True,
         )
         return CreativePushFailure(str(e), adcp_error_for(e))
+
+
+def _upload_to_live_order(
+    upload: Callable[[str, list[AdapterCreativeAsset], datetime], list[AssetStatus]],
+    *,
+    tenant_id: str,
+    principal_id: str,
+    creative_id: str,
+    revision: datetime | None,
+    media_buy_id: str,
+    platform_order_id: str,
+    package_assignments: list[PackageAssignmentDict],
+) -> CreativePushFailure | None:
+    """The write phase of :func:`push_creative_to_existing_buy`: upload the creative to the booked order.
+
+    Opens its own unit and reads the creative again, locked, since the push's read unit has
+    closed. It pushes only the revision the read unit built *package_assignments* from: a
+    creative whose ``updated_at`` is no longer *revision*, or that left review's cleared
+    states, was revised or re-reviewed in between (a buyer's resync stamps ``updated_at`` and
+    returns changed content to ``pending_review``), and is withheld. docs/creative/
+    task-reference/sync_creatives.mdx (v3.2.7), Creative revisions: "A revised creative under
+    re-review is ineligible for delivery like any other pending_review creative until it
+    re-reaches approved". Otherwise it uploads the creative on *package_assignments* through
+    *upload* (the adapter's ``add_creative_assets``) and persists the adapter's enrichment.
+
+    The lock is held through the upload and the enrichment write, so a resync of the creative
+    waits for this unit instead of being overwritten by it. The unit writes no other row, so it
+    waits on no lock while it holds this one. Returns None on success, and the failure otherwise.
+    """
+    from src.core.database.repositories.uow import AdminCreativeUoW
+
+    with AdminCreativeUoW(tenant_id) as uow:
+        assert uow.creatives is not None
+        creative = uow.creatives.get_by_id(creative_id, principal_id, lock=True)
+        if not creative:
+            return CreativePushFailure(f"Creative {creative_id} not found")
+        if creative.updated_at != revision or creative.status not in CLEARED_TO_SERVE:
+            return CreativePushFailure(
+                f"Creative {creative_id} changed while it was pushed (status={creative.status}); not trafficked"
+            )
+        asset = _build_adapter_asset_from_creative(creative, package_assignments)
+
+        try:
+            asset_statuses = upload(platform_order_id, [asset], datetime.now(UTC))
+        except Exception as e:
+            logger.error(
+                log_safe(f"[GATE-PUSH] Adapter raised pushing creative {creative_id} to buy {media_buy_id}: {e}"),
+                exc_info=True,
+            )
+            return CreativePushFailure(str(e), adcp_error_for(e))
+
+        for status in asset_statuses:
+            if status.creative_id == creative_id:
+                if status.status == "failed":
+                    return CreativePushFailure(status.message or "Adapter reported upload failure", status.error)
+                merged_data = _apply_creative_enrichment(creative, status)
+                if merged_data is not None:
+                    uow.creatives.update_data(creative, merged_data)
+                logger.info(
+                    log_safe(
+                        f"[GATE-PUSH] Pushed creative {creative_id} to live buy "
+                        f"{media_buy_id} (platform order {platform_order_id})"
+                    )
+                )
+                return None
+        return CreativePushFailure(f"Adapter did not report status for creative {creative_id}")
 
 
 def hold_creative_at_ad_server(*, tenant_id: str, principal_id: str, ad_server_creative_id: str) -> None:
@@ -3646,6 +3710,7 @@ async def _create_media_buy_impl(
         # PRE-VALIDATE: Check all creatives have required fields BEFORE calling adapter
         # This prevents GAM order creation when creatives are invalid (all-or-nothing approach)
         carriers = _pre_validate_package_creatives(packages, tenant.tenant_id, principal_id, ctx_manager, step)
+        carriers = await _with_html5_bundles(adapter, carriers, packages)
 
         # What the adapters read, projected off the buyer's request ONCE and handed to
         # both the pre-validation and the creation call — the same type the approval

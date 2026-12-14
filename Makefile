@@ -1,9 +1,15 @@
 .PHONY: setup quality quality-ci quality-full pre-pr lint-fix lint typecheck test-fast test-full
 .PHONY: test-stack-up test-stack-down test-all test-cov test-entity
 .PHONY: test-int test-bdd test-e2e creative-formats-refresh mutation-check-breaker
+.PHONY: check-dormant
 
 setup:
 	uv run python scripts/setup-dev.py
+
+# The dormancy/collection guards, without requiring a running service stack.
+# Real scenario execution is still graded by test-bdd and the bdd_e2e suite.
+check-dormant:
+	uv run pytest -q tests/unit/test_bdd_dormancy_baseline.py tests/unit/test_architecture_bdd_no_pass_steps.py tests/unit/test_architecture_feature_file_bound.py tests/unit/test_architecture_bdd_unrouted_is_refused.py tests/unit/test_architecture_bdd_scenario_liveness.py
 
 # Recapture the reference format fixture from the pinned creative agent. Run only when
 # the pin or the agent's catalog changes; the reviewed fixture diff is the drift gate.

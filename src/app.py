@@ -8,7 +8,7 @@ import json
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, cast
 
 from a2a.server.request_handlers.response_helpers import agent_card_to_dict
 from a2a.server.routes import create_jsonrpc_routes
@@ -21,6 +21,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastmcp.utilities.lifespan import combine_lifespans
 from starlette.responses import Response
 from starlette.routing import Route
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from src.a2a_server.adcp_a2a_server import (
     AdCPRequestHandler,
@@ -31,11 +32,12 @@ from src.a2a_server.context_builder import AdCPCallContextBuilder
 from src.admin.app import create_app
 from src.core.agent_identity import AGENT_CARD_PATH
 from src.core.auth_middleware import AuthChallengeResponder
-from src.core.config import Settings, load_settings
+from src.core.config import Settings, get_settings, load_settings
+from src.core.domain_config import is_admin_domain
 from src.core.domain_routing import route_landing_page
 from src.core.errors.issues import issues_from_validation_error, pointer_for_pydantic_error
 from src.core.exceptions import AdCPInvalidRequestError, AdCPSalesAgentError
-from src.core.http_utils import path_from_asgi_scope
+from src.core.http_utils import path_from_asgi_scope, requested_host
 from src.core.lifecycle import run_all_shutdown_callbacks
 from src.core.main import mcp
 from src.core.resolved_identity import TransportProtocol, public_identity_for
@@ -78,14 +80,8 @@ def _install_admin_mounts() -> None:
         filtered_routes.append(route)
 
     app.router.routes = filtered_routes
-    # WSGIMiddleware is an ASGI-compatible adapter that Starlette accepts at runtime,
-    # but mypy sees a protocol mismatch with Starlette.mount's ASGIApp expectation.
-    # ``unused-ignore`` keeps both environments happy: CI's mypy (full project venv
-    # with starlette stubs) flags the arg-type error so we suppress it; pre-commit's
-    # isolated mypy hook env lacks starlette and reports the type:ignore as unused,
-    # which the ``unused-ignore`` category suppresses too.
-    app.mount("/admin", admin_wsgi)  # type: ignore[arg-type, unused-ignore]
-    app.mount("/", admin_wsgi)  # type: ignore[arg-type, unused-ignore]
+    app.mount("/admin", admin_wsgi)
+    app.mount("/", admin_wsgi)
 
 
 @asynccontextmanager
@@ -616,7 +612,9 @@ app.add_middleware(AuthChallengeResponder)
 # ---------------------------------------------------------------------------
 
 flask_admin_app = create_app(settings=settings)
-admin_wsgi = WSGIMiddleware(flask_admin_app)
+# a2wsgi types the standard ASGI messages as TypedDicts; Starlette uses mutable
+# mappings. Bridge those equivalent protocols once at the composition boundary.
+admin_wsgi = cast(ASGIApp, WSGIMiddleware(flask_admin_app))
 
 
 # ---------------------------------------------------------------------------
@@ -657,7 +655,23 @@ async def _handle_landing_page(request: Request):
 # NOTE: These landing routes must be added BEFORE the /admin mount catch-all
 # so FastAPI matches them first. We insert at position 0 (before mounts).
 
-app.router.routes.insert(0, Route("/", _handle_landing_page, methods=["GET"]))
+
+class _RootLandingApp:
+    """Use the Admin's first-run landing logic for a single-tenant installation."""
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        request = Request(scope, receive)
+        admin_host = is_admin_domain(requested_host(request.headers) or "")
+        if get_settings().runtime.is_single_tenant and not admin_host:
+            # The same Flask index owns empty-install sign-in and sole-tenant
+            # fallback at both mounts; do not repeat its tenant lookup here.
+            await admin_wsgi(scope, receive, send)
+        else:
+            response = await _handle_landing_page(request)
+            await response(scope, receive, send)
+
+
+app.router.routes.insert(0, Route("/", _RootLandingApp(), methods=["GET"]))
 app.router.routes.insert(1, Route("/landing", _handle_landing_page, methods=["GET"]))
 
 logger.info("FastAPI app created: MCP at /mcp, A2A at /a2a, Admin at /admin")

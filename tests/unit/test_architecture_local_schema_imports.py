@@ -90,9 +90,7 @@ def _shadows_local_schema(module: str, sdk_name: str, local_name: str, local_cla
 # ── Allowlist ────────────────────────────────────────────────────────────
 # Format: (relative_path_from_src, imported_name)
 # Pre-existing violations that predate this guard. The list can only shrink.
-ALLOWLIST: set[tuple[str, str]] = {
-    # FIXME(#1388): xandr adapter imports SDK types directly
-    ("src/adapters/xandr.py", "DeliveryMeasurement"),
+ALLOWLIST: set[tuple[str, str]] = set(
     # NOTE: xandr.py's DeliveryType import and capabilities.py's Targeting import
     # were removed from this allowlist (#1592) -- the subclass-identity
     # check (_shadows_local_schema) proved neither is a real Pattern #1 violation:
@@ -109,15 +107,17 @@ ALLOWLIST: set[tuple[str, str]] = {
     # the explicit name as no longer shadowing because it resolved the ALIAS instead of
     # the imported name (see ``_shadows_local_schema``), so all three became invisible
     # while staying real. The tell was left in place and not believed: both files kept
-    # their ``FIXME(#1388)``, and a fixed violation does not keep its FIXME.
+    # their #1388 FIXME, and a fixed violation does not keep its FIXME.
     #
     # All three are NOW fixed, by the code and not by the comment
     # (salesagent-ol033.15): schema_helpers.py's two were dead ``__all__`` re-exports
     # with no importer and are deleted; operations.py constructs its ``Package`` and now
     # imports the local subclass. The allowlist shrinks; it is never grown.
-    # FIXME(#1388): core modules import SDK types directly
-    ("src/core/creative_agent_registry.py", "ListCreativeFormatsRequest"),
-}
+    #
+    # The last two rows (xandr.py's ``DeliveryMeasurement`` and creative_agent_registry.py's
+    # ``ListCreativeFormatsRequest``) are fixed too (#2025): both modules now import the
+    # local subclass from src.core.schemas. The allowlist is empty; keep it that way.
+)
 
 
 def _get_src_files() -> list[Path]:

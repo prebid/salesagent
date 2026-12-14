@@ -3,7 +3,7 @@
 Covers three untested branches in src/core/schemas/product.py:
 1. publisher_properties validator — raises ValueError when empty
 2. formats → format_ids rename in model_dump() — ensures correct wire format
-3. Empty pricing_options=[] — response shape contract for anonymous users
+3. Empty pricing_options=[] assigned after construction — preserved during serialization
 
 These are pure Pydantic schema tests — no database or transport required.
 
@@ -88,23 +88,21 @@ class TestFormatIdsRenameInModelDump:
 
 
 class TestEmptyPricingOptionsInModelDump:
-    """model_dump() includes pricing_options=[] for anonymous user path.
+    """model_dump() preserves pricing_options=[] assigned after construction.
 
-    In production, products are constructed with valid pricing_options
-    (min_length=1), then pricing_options is set to [] for anonymous users
-    (see src/core/tools/products.py:852). model_dump() must preserve the
-    empty list in the output to maintain the response shape contract.
+    Assignment itself does not validate min_length=1. The serializer preserves an
+    explicitly assigned empty list; anonymous discovery instead retains nonempty
+    metadata-only options so the full response also passes validation.
     """
 
     def test_empty_pricing_options_included(self):
         """pricing_options=[] appears in model_dump() output.
 
-        Simulates the anonymous user path: product created with pricing,
-        then pricing_options cleared before serialization. The dump drops
+        A product is created with pricing, then cleared by assignment. The dump drops
         null values only, so a falsy-but-present [] survives.
         """
         product = create_test_product()
-        # Simulate anonymous path: clear pricing after construction
+        # Assignment bypasses construction validation.
         product.pricing_options = []
         data = product.model_dump()
 

@@ -78,6 +78,10 @@ class Html5BundleRepresentation(BaseModel):
     type: Literal["html5_bundle"] = "html5_bundle"
     url: str
     backup_image_url: str | None = None
+    #: The zip's bytes, fetched by core before anything is booked for an adapter that uploads
+    #: them (``AdapterCapabilities.uploads_html5_bundles``); None for every other adapter. Kept
+    #: out of every dump and repr: a zip belongs in neither a stored row nor a log line.
+    bundle: bytes | None = Field(default=None, exclude=True, repr=False)
 
 
 class TagUrlRepresentation(BaseModel):
@@ -141,6 +145,9 @@ class CreativeToTraffic(BaseModel):
     option_size_ranges: tuple[TrafficSizeRange, ...]
     clickthrough_url: str | None = None
     impression_tracker_urls: tuple[str, ...] = ()
+    #: Repository-state snapshot for pre-booking/association plans, never a request or wire
+    #: field. A current creative already in the ad server consumes no upload content.
+    requires_upload: bool = Field(default=True, exclude=True)
 
 
 #: Each package's creatives as core read them for it, keyed by package id: what an adapter's
@@ -179,3 +186,8 @@ class AdapterCreativeAsset(TypedDict):
     # The carrier's click URL, for the adapters that do not read the carrier yet.
     click_url: str | None
     delivery_settings: NotRequired[dict[str, Any]]
+
+
+def creative_requires_upload(platform_creative_id: str | None, platform_creative_outdated: bool) -> bool:
+    """Upload new/revised content; a current platform creative needs only association."""
+    return not platform_creative_id or platform_creative_outdated

@@ -282,14 +282,15 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
     And Google Ad Manager holds one creative, showing "https://example.com/banner-v2.png"
     And Google Ad Manager associated that creative with line items "5000005"
 
-  # An assignment on another buyer's buy reaches no ad server (#2417), so nothing is delivering it.
+  # An assignment row on another buyer's buy, written before #2417 scoped the package lookup,
+  # reaches no ad server, so nothing is delivering it.
   @T-UC-006-local-gam-active-delivery-other-buyers-package
   Scenario: A content change to a creative assigned only to another buyer's active package is accepted
     Given another buyer of the seller holds a buy booked in Google Ad Manager as order "6000006" in status "active" whose package "pkg-other-live" is line item "5000006" accepting 300x250
-    And the buyer synced a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to package "pkg-other-live"
-    And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner-v2.png" assigned to package "pkg-other-live"
+    And the buyer synced a 300x250 image creative "cr-banner" showing "https://example.com/banner.png", which a sync from before #2417 assigned to the other buyer's package "pkg-other-live"
+    And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner-v2.png"
     When the Buyer Agent syncs the creative with assignments
-    Then creative "cr-banner" is assigned to package "pkg-other-live"
+    Then the response should include the creative with action "updated"
 
   # One buy, two packages, two line items on one order. A sync is pushed once per buy with
   # the packages it names.
@@ -326,24 +327,24 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
     And Google Ad Manager created one image creative for advertiser "3000001" showing "https://example.com/banner.png"
     And Google Ad Manager associated that creative with line items "5000001"
 
-  # sync_creatives accepts an assignment to another buyer's package and reports it assigned
-  # (#2417). Nothing of it reaches that buyer's line item.
+  # sync_creatives answers an assignment to another buyer's package as a package that does not
+  # exist (#2417). Nothing of it reaches that buyer's line item.
   @T-UC-006-local-gam-other-buyers-package
   Scenario: An assignment to another buyer's booked package sends nothing to GAM
     Given another buyer of the seller holds a buy booked in Google Ad Manager as order "6000004" whose package "pkg-other-buyer" is line item "5000004" accepting 300x250
     And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to package "pkg-other-buyer" with weight 40
     When the Buyer Agent syncs the creative with assignments
-    Then creative "cr-banner" is assigned to package "pkg-other-buyer"
+    Then the response contains error code PACKAGE_NOT_FOUND
     And Google Ad Manager created no creative
     And Google Ad Manager changed no line item
 
   # The seller's approval traffics a creative onto a buy as that buy's owner. The assignment
-  # row sync_creatives wrote on another buyer's live buy (#2417) is not that owner's.
+  # row sync_creatives wrote on another buyer's live buy before #2417 is not that owner's.
   @T-UC-006-local-gam-approval-other-buyers-buy
   Scenario: Approving a creative assigned to another buyer's live buy sends nothing to GAM
     Given the tenant has approval_mode "require-human"
     And another buyer of the seller holds a buy booked in Google Ad Manager as order "6000006" in status "active" whose package "pkg-other-live" is line item "5000006" accepting 300x250
-    And the buyer synced a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to package "pkg-other-live" with weight 40
+    And the buyer synced a 300x250 image creative "cr-banner" showing "https://example.com/banner.png", which a sync from before #2417 assigned to the other buyer's package "pkg-other-live"
     When the seller approves creative "cr-banner"
     Then Google Ad Manager created no creative
     And Google Ad Manager changed no line item
@@ -473,3 +474,19 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
     Then creative "cr-banner" is assigned to package "pkg-banner-b"
     And Google Ad Manager created one image creative for advertiser "3000001" showing "https://example.com/banner.png"
     And Google Ad Manager associated that creative with line items "5000001, 5000002"
+
+
+  # Association-only reuse consumes no bundle bytes. Expiring a buyer's original URL
+  # cannot prevent placing the unchanged creative GAM already holds on another line item.
+  @T-UC-006-local-gam-html5-reused-expired-bundle
+  Scenario: An unchanged HTML5 creative is associated with another package after its bundle URL expires
+    Given the buyer holds a buy booked in Google Ad Manager as order "6000021" whose package "pkg-html5-a" is line item "5000021" accepting 300x250 and package "pkg-html5-b" is line item "5000022" accepting 300x250, on a product selling '{"format_options": [{"format_kind": "html5", "format_option_id": "html5_300x250", "params": {"width": 300, "height": 250}}]}'
+    And the buyer's creative "cr-reused-bundle", approved, an html5 creative bundled by the buyer's bundle host, with backup image "https://cdn.example.com/backup.png", is assigned to package "pkg-html5-a" of the live media buy
+    When the Buyer Agent references library creative "cr-reused-bundle", without resending it, assigned to package "pkg-html5-a"
+    Then creative "cr-reused-bundle" is assigned to package "pkg-html5-a"
+    And Google Ad Manager created one HTML5 creative for advertiser "3000001" whose html5 asset is the buyer's zip bundle, in a file with a zip extension, and which names no image URL
+    When the buyer's bundle host stops serving its bundle
+    And the Buyer Agent references library creative "cr-reused-bundle", without resending it, assigned to package "pkg-html5-b"
+    Then creative "cr-reused-bundle" is assigned to package "pkg-html5-b"
+    And Google Ad Manager created one HTML5 creative for advertiser "3000001" whose html5 asset is the buyer's zip bundle, in a file with a zip extension, and which names no image URL
+    And Google Ad Manager associated that creative with line items "5000021, 5000022"

@@ -177,8 +177,21 @@ def test_image_publishing_workflows_harden_runner_per_job() -> None:
         assert isinstance(jobs, dict) and jobs, f"{wf_name} has no jobs"
         for job_name, job in jobs.items():
             assert isinstance(job, dict), f"{wf_name} job {job_name} malformed"
-            _assert_harden_runner_job(wf_name, job_name, job)
-            hardened_jobs += len(_harden_runner_steps(job))
+            called = str(job.get("uses", ""))
+            if not called:
+                _assert_harden_runner_job(wf_name, job_name, job)
+                hardened_jobs += len(_harden_runner_steps(job))
+                continue
+            # A job that calls a reusable workflow has no steps of its own; the jobs it runs are
+            # the called workflow's, so each of those must be hardened.
+            assert called.startswith("./.github/workflows/"), (
+                f"{wf_name} job {job_name} calls {called}; only this repo's workflows can be checked"
+            )
+            called_jobs = _load_workflow(repo / called.removeprefix("./")).get("jobs", {})
+            assert isinstance(called_jobs, dict) and called_jobs, f"{called} has no jobs"
+            for called_name, called_job in called_jobs.items():
+                assert isinstance(called_job, dict), f"{called} job {called_name} malformed"
+                _assert_harden_runner_job(called, called_name, called_job)
     assert hardened_jobs >= 3, f"expected hardened steps across publishing workflows, found {hardened_jobs}"
 
 

@@ -37,6 +37,7 @@ from src.core.schemas import (
     TaskSummary,
     enum_value,
 )
+from src.core.webhooks.write_only import scrub_webhook_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -422,6 +423,12 @@ def _task_history(task: Any) -> list[dict[str, Any]]:
     Two at most today, because a workflow step records one request and one response. The
     list form is the spec's, not a guess at a future shape: if a step ever accumulates more
     exchanges they append here without any caller changing.
+
+    Each entry's ``data`` goes out through :func:`scrub_webhook_secrets`. A stored request
+    holds the buyer's webhook registrations with their ``token`` and
+    ``authentication.credentials``, which ``core/notification-config.json`` declares
+    write-only. Storage keeps them because delivery reads them back; the history a buyer
+    reads does not carry them, as the account echo and the admin step review page do not.
     """
 
     def _stamp(value: Any) -> str | None:
@@ -434,7 +441,7 @@ def _task_history(task: Any) -> list[dict[str, Any]]:
         ("response", _stamp(getattr(task, "completed_at", None)), task.response_data),
     )
     return [
-        {"timestamp": timestamp, "type": kind, "data": data}
+        {"timestamp": timestamp, "type": kind, "data": scrub_webhook_secrets(data)}
         for kind, timestamp, data in exchanges
         if timestamp is not None and data is not None
     ]

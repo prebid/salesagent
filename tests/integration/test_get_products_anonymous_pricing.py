@@ -1,7 +1,7 @@
 """Integration tests for anonymous pricing suppression (UC-001).
 
 Tests verify that anonymous users (no principal_id) receive products with
-pricing_options set to empty list, while authenticated users see full pricing.
+schema-valid options without price values, while authenticated users see full pricing.
 
 Obligations covered:
 - BR-RULE-004-01: Anonymous pricing suppression
@@ -17,6 +17,7 @@ from src.core.tenant_context import TenantContext
 from tests.factories import PricingOptionFactory, PrincipalFactory, ProductFactory, TenantFactory
 from tests.harness._identity import make_identity
 from tests.harness.product import ProductEnv
+from tests.helpers.pricing_assertions import assert_anonymous_pricing
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -39,16 +40,16 @@ def _lazy_identity(
 
 
 class TestAnonymousPricingSuppression:
-    """Tests that anonymous users get pricing_options=[] on every product.
+    """Anonymous options retain required metadata and hide every price value.
 
     The business rule: unauthenticated (anonymous) requests must have
-    pricing data stripped from all returned products. Products are still
-    returned, only pricing is hidden.
+    pricing data stripped from all returned products. Products with options
+    that can be represented without prices remain visible.
     """
 
     @pytest.mark.asyncio
-    async def test_anonymous_request_products_have_empty_pricing_options(self, integration_db):
-        """Anonymous requests have pricing_options set to empty array on every product.
+    async def test_anonymous_request_products_have_redacted_pricing_options(self, integration_db):
+        """Anonymous products retain valid pricing metadata without price values.
 
         Covers: BR-RULE-004-01
         """
@@ -67,11 +68,11 @@ class TestAnonymousPricingSuppression:
 
         assert len(result.products) == 1
         assert result.products[0].product_id == "priced_product"
-        assert result.products[0].pricing_options == []
+        assert_anonymous_pricing(result)
 
     @pytest.mark.asyncio
     async def test_anonymous_request_product_count_unchanged(self, integration_db):
-        """Anonymous pricing suppression does not reduce the product count.
+        """Redacting the CPM options preserves all three products.
 
         Covers: BR-RULE-004-01
         """
@@ -90,10 +91,8 @@ class TestAnonymousPricingSuppression:
             result = await env.call_impl(brief="all products")
 
         assert len(result.products) == 3
-        for product in result.products:
-            assert product.pricing_options == [], (
-                f"Product {product.product_id} should have empty pricing_options for anonymous user"
-            )
+        assert {product.product_id for product in result.products} == {"prod_a", "prod_b", "prod_c"}
+        assert_anonymous_pricing(result)
 
     @pytest.mark.asyncio
     async def test_authenticated_request_has_populated_pricing_options(self, integration_db):
@@ -117,7 +116,7 @@ class TestAnonymousPricingSuppression:
 
     @pytest.mark.asyncio
     async def test_multiple_pricing_options_all_suppressed_for_anonymous(self, integration_db):
-        """A product with multiple pricing options has ALL of them suppressed for anonymous.
+        """Every model and currency remains identifiable, with every price suppressed.
 
         Covers: BR-RULE-004-01
         """
@@ -137,7 +136,12 @@ class TestAnonymousPricingSuppression:
             result = await env.call_impl(brief="multi pricing product")
 
         assert len(result.products) == 1
-        assert result.products[0].pricing_options == [], "All pricing options should be suppressed for anonymous users"
+        assert {option.pricing_option_id: option.currency for option in result.products[0].pricing_options} == {
+            "cpm_usd_fixed": "USD",
+            "cpc_usd_fixed": "USD",
+            "cpm_eur_fixed": "EUR",
+        }
+        assert_anonymous_pricing(result)
 
     @pytest.mark.asyncio
     async def test_mixed_delivery_types_all_suppressed_for_anonymous(self, integration_db):
@@ -184,11 +188,8 @@ class TestAnonymousPricingSuppression:
             result = await env.call_impl(brief="mixed delivery")
 
         assert len(result.products) == 2
-        for product in result.products:
-            assert product.pricing_options == [], (
-                f"Product {product.product_id} ({product.delivery_type}) "
-                "should have empty pricing_options for anonymous user"
-            )
+        assert {product.delivery_type.value for product in result.products} == {"guaranteed", "non_guaranteed"}
+        assert_anonymous_pricing(result)
 
     @pytest.mark.asyncio
     async def test_authenticated_sees_pricing_anonymous_does_not(self, integration_db):
@@ -211,6 +212,7 @@ class TestAnonymousPricingSuppression:
 
         assert len(auth_result.products) == 1
         assert len(auth_result.products[0].pricing_options) > 0, "Authenticated user should see pricing options"
+        assert auth_result.products[0].pricing_options[0].fixed_price == 10.0
 
         # Anonymous request against same tenant/product
         with ProductEnv(tenant_id="anon-pricing-6", principal_id=None) as env:
@@ -219,4 +221,4 @@ class TestAnonymousPricingSuppression:
             anon_result = await env.call_impl(brief="pricing test")
 
         assert len(anon_result.products) == 1
-        assert anon_result.products[0].pricing_options == [], "Anonymous user should not see pricing options"
+        assert_anonymous_pricing(anon_result)

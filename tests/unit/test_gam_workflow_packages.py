@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, Mock, patch
 import pytest
 
 from src.adapters.base import AdapterCreateRequest
+from src.core.database.models import Product
 from src.core.schemas import CreateMediaBuyRequest, FormatId, MediaPackage, PackageRequest
 from tests.helpers.gam_client import build_gam_adapter
 
@@ -101,17 +102,12 @@ _DEFAULT_PRODUCT = object()  # sentinel: build a product configured with invento
 
 def _make_configured_product():
     """A product whose implementation_config carries inventory targeting (passes validation)."""
-    product = Mock()
-    product.product_id = "prod_test"
-    product.implementation_config = {"targeted_ad_unit_ids": ["123456"]}
-    return product
+    return Product(product_id="prod_test", implementation_config={"targeted_ad_unit_ids": ["123456"]})
 
 
 def _make_product_without_inventory():
     """A product that exists but carries no inventory targeting (no ad units, no placements)."""
-    product = _make_configured_product()
-    product.implementation_config = {}
-    return product
+    return Product(product_id="prod_test", implementation_config={})
 
 
 def _stub_product_session(mock_db_session, *, product=_DEFAULT_PRODUCT):
