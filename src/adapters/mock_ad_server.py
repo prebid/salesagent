@@ -145,7 +145,7 @@ class _SimulatedCreativesManager:
         today: datetime,
         placement_targeting_map: dict[str, str] | None = None,
     ) -> list[AssetStatus]:
-        return self._adapter.add_creative_assets(media_buy_id, assets, today)
+        return self._adapter.simulate_creative_upload(media_buy_id, assets)
 
     def set_creative_serving(self, ad_server_creative_id: str, *, serving: bool) -> None:
         self._adapter.log(f"Simulated: creative {ad_server_creative_id} serving set to {serving}")
@@ -1135,9 +1135,29 @@ class MockAdServer(AdServerAdapter):
         self, media_buy_id: str, assets: list[AdapterCreativeAsset], today: datetime
     ) -> list[AssetStatus]:
         """Add creative assets immediately (original behavior)."""
-        from src.adapters.test_scenario_parser import has_test_keywords, parse_test_scenario
+        self._record_creative_upload(media_buy_id, assets)
+        if media_buy_id not in self._media_buys:
+            raise AdCPMediaBuyNotFoundError(details=EntityRefDetails(media_buy_id=media_buy_id))
 
-        # Log operation. ``assets`` is the receipt: the dicts this ad server was HANDED,
+        self._media_buys[media_buy_id]["creatives"].extend(assets)
+        self.log(f"✓ Successfully uploaded {len(assets)} creatives")
+
+        return self._simulated_asset_statuses(assets)
+
+    def simulate_creative_upload(self, media_buy_id: str, assets: list[AdapterCreativeAsset]) -> list[AssetStatus]:
+        """The simulator's answer to a creative push onto a booked order, read from nothing in memory.
+
+        The server that answered the buyer booked the sandbox buy, and the admin process
+        approves it or pushes its creative, so this instance never booked it and its in-memory
+        ``_media_buys`` does not hold it. The push is recorded and answered as
+        :meth:`_add_creative_assets_immediate` answers it, without that lookup.
+        """
+        self._record_creative_upload(media_buy_id, assets)
+        return self._simulated_asset_statuses(assets)
+
+    def _record_creative_upload(self, media_buy_id: str, assets: list[AdapterCreativeAsset]) -> None:
+        """Record the creatives this ad server was handed for *media_buy_id*, whole."""
+        # ``assets`` is the receipt: the dicts this ad server was HANDED,
         # recorded whole rather than counted.
         #
         # A count cannot answer the one question an audit trail of a creative push exists to
@@ -1146,7 +1166,7 @@ class MockAdServer(AdServerAdapter):
         # (the buy succeeds and the line item ships unclickable). With only
         # ``creative_count`` here, neither the buyer nor the seller can establish after the
         # fact what was sent, and the in-memory ``_media_buys[...]["creatives"]`` record
-        # below dies with the process.
+        # dies with the process.
         #
         # It is also what makes the push observable across a process boundary, which is how
         # the e2e harness grades it: ``MediaBuyCreateEnv.uploaded_adapter_assets`` reads the
@@ -1171,11 +1191,9 @@ class MockAdServer(AdServerAdapter):
         )
         self.log(f"Adding {len(assets)} creative assets")
 
-        if media_buy_id not in self._media_buys:
-            raise AdCPMediaBuyNotFoundError(details=EntityRefDetails(media_buy_id=media_buy_id))
-
-        self._media_buys[media_buy_id]["creatives"].extend(assets)
-        self.log(f"✓ Successfully uploaded {len(assets)} creatives")
+    def _simulated_asset_statuses(self, assets: list[AdapterCreativeAsset]) -> list[AssetStatus]:
+        """Each asset's status as the simulator decides it: approved, unless its name asks otherwise."""
+        from src.adapters.test_scenario_parser import has_test_keywords, parse_test_scenario
 
         # Process each creative individually with keyword-based test scenarios
         # Keywords: [APPROVE], [REJECT:reason], [ASK:field needed]
