@@ -21,12 +21,11 @@ Available mocks via env.mock:
     "ranking_factory"      -- get_factory mock (AI ranking)
     "dynamic_pricing"      -- DynamicPricingService class mock
     "resolve_property_list" -- resolve_property_list AsyncMock
-    "accounts"             -- seller_accounts mock (the adapter class answering defaults)
+    "accounts"             -- seller_accounts mock (no accounts: the env has no database)
 """
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -137,17 +136,11 @@ class ProductEnv(ProductMixin, BaseTestEnv):
             OfferedProduct(p, p.publisher_properties) for p in products
         ]
 
-        # The seller's ad-server accounts: the mock adapter's, as a factory tenant's record names.
-        from src.adapters.mock_ad_server import MockAdServer
-        from src.core.adapter_factory import ConnectionKey
-
-        self.mock["accounts"].side_effect = lambda tenant_id: [
-            SimpleNamespace(
-                key=ConnectionKey(tenant_id),
-                adapter_class=MockAdServer,
-                serves=lambda product: True,
-            )
-        ]
+        # The seller's ad-server accounts: none. This env has no database, so no adapter_config
+        # record, and get_products answers a tenant without one with the base adapter class's
+        # defaults (design decision 14). Its products are schema Products with no tenant, which
+        # no real account could serve.
+        self.mock["accounts"].return_value = []
 
         # Product mixin defaults (policy, variants, pricing, ranking, property list)
         self._configure_product_mocks()
