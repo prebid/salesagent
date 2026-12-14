@@ -7,6 +7,7 @@ from decimal import Decimal
 from flask import Blueprint, flash, redirect, render_template, request, session, url_for
 from sqlalchemy import select
 
+from src.adapters import is_gam_adapter_type
 from src.admin.blueprints.core import get_tenant_from_hostname
 from src.admin.utils import tenant_access_refusal
 from src.admin.utils.helpers import clear_session_identity, session_is_tenant_scoped
@@ -209,7 +210,7 @@ def provision_tenant():
         gam_network_code = None
         kevel_network_id = None
         kevel_api_key = None
-        if adapter_type == "google_ad_manager" and session.get("gam_oauth_completed"):
+        if is_gam_adapter_type(adapter_type) and session.get("gam_oauth_completed"):
             gam_refresh_token = session.pop("gam_refresh_token")
             gam_network_code = session.pop("gam_network_code", None)
             session.pop("gam_oauth_completed", None)

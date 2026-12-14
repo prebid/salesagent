@@ -20,6 +20,7 @@ from adcp.types import DeliveryType as LibraryDeliveryType
 from adcp.types import PricingModel as LibraryPricingModel
 from adcp.types.domains.core.product_format_declaration import ProductFormatDeclaration as LibraryFormatDeclaration
 
+from src.adapters import is_gam_adapter_type
 from src.core.credentials import mint_token
 from src.core.database.models import (
     AdapterConfig,
@@ -328,7 +329,7 @@ def build_currency_limits(tenant_id: str, limits: Iterable[CurrencyLimitSetup]) 
 def _platform_mappings(setup: TenantSetup) -> dict:
     if setup.adapter == "mock":
         return {"mock": {"advertiser_id": f"mock_{setup.resolved_tenant_id}"}}
-    if setup.adapter in ("google_ad_manager", "kevel"):
+    if is_gam_adapter_type(setup.adapter) or setup.adapter == "kevel":
         # The advertiser is chosen per principal in the Admin UI.
         return {setup.adapter: {"advertiser_id": ""}}
     return {}
@@ -341,7 +342,7 @@ def build_adapter_config(setup: TenantSetup, *, now: datetime | None = None) -> 
     now = now or datetime.now(UTC)
     tenant_id = setup.resolved_tenant_id
     common = {"tenant_id": tenant_id, "adapter_type": setup.adapter, "created_at": now, "updated_at": now}
-    if setup.adapter == "google_ad_manager":
+    if is_gam_adapter_type(setup.adapter):
         config = AdapterConfig(
             **common,
             gam_network_code=setup.gam_network_code,

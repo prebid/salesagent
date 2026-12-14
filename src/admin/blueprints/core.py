@@ -16,6 +16,7 @@ from flask import (
 )
 from sqlalchemy import select
 
+from src.adapters import is_gam_adapter_type
 from src.admin.utils import is_super_admin, require_auth
 from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.helpers import session_caller_email
@@ -440,10 +441,8 @@ def create_tenant():
             # GAM's network and token go into its adapter_config record, the one source the
             # adapter factory reads (#2523).
             # An empty field is no network code: None, never "".
-            gam_network_code=(request.form.get("gam_network_code") or None)
-            if ad_server == "google_ad_manager"
-            else None,
-            gam_refresh_token=request.form.get("gam_refresh_token", "") if ad_server == "google_ad_manager" else None,
+            gam_network_code=(request.form.get("gam_network_code") or None) if is_gam_adapter_type(ad_server) else None,
+            gam_refresh_token=request.form.get("gam_refresh_token", "") if is_gam_adapter_type(ad_server) else None,
             authorized_emails=email_list or None,
             authorized_domains=domains,
             auto_approve_format_ids=None,

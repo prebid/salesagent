@@ -29,6 +29,20 @@ ADAPTER_REGISTRY: dict[str, type[AdServerAdapter]] = {
 }
 
 
+#: Every ``adapter_type`` spelling the registry resolves to Google Ad Manager: the set a SQL
+#: filter on ``adapter_config.adapter_type`` matches, lower-cased as the lookup is.
+GAM_ADAPTER_TYPES: frozenset[str] = frozenset(name for name, cls in ADAPTER_REGISTRY.items() if cls is GAMAdapter)
+
+
+def is_gam_adapter_type(adapter_type: str | None) -> bool:
+    """Whether *adapter_type* names Google Ad Manager: the registry resolves it to the GAM class.
+
+    The one answer to "is this record GAM", so ``gam`` and ``google_ad_manager`` agree
+    everywhere, as they do where the adapter factory builds the adapter.
+    """
+    return adapter_type is not None and find_adapter_class(adapter_type) is GAMAdapter
+
+
 @dataclass
 class AdapterSchemas:
     """Container for an adapter's schema classes and capabilities."""

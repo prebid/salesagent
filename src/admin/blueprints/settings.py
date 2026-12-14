@@ -17,6 +17,7 @@ from babel import numbers as babel_numbers
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
 from sqlalchemy import select
 
+from src.adapters import is_gam_adapter_type
 from src.admin.form_validation import form_number, json_object_body, required_values, validated_form_document
 from src.admin.utils import require_auth, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
@@ -374,7 +375,7 @@ def update_adapter(tenant_id):
             adapter_config_obj.axe_macro_key = axe_macro_key
 
         # Handle adapter-specific configuration
-        if new_adapter == "google_ad_manager":
+        if is_gam_adapter_type(new_adapter):
             if request.is_json:
                 network_code = (
                     request.json.get("gam_network_code", "").strip() if request.json.get("gam_network_code") else ""
@@ -1116,7 +1117,7 @@ def update_business_rules(tenant_id):
                     # Update ALL adapters' manual approval settings
                     if tenant.adapter_config:
                         adapter_type = tenant.adapter_config.adapter_type
-                        if adapter_type == "google_ad_manager":
+                        if is_gam_adapter_type(adapter_type):
                             tenant.adapter_config.gam_manual_approval_required = manual_approval_value
                         elif adapter_type == "mock":
                             tenant.adapter_config.mock_manual_approval_required = manual_approval_value
@@ -1127,7 +1128,7 @@ def update_business_rules(tenant_id):
                     tenant.human_review_required = False
                     if tenant.adapter_config:
                         adapter_type = tenant.adapter_config.adapter_type
-                        if adapter_type == "google_ad_manager":
+                        if is_gam_adapter_type(adapter_type):
                             tenant.adapter_config.gam_manual_approval_required = False
                         elif adapter_type == "mock":
                             tenant.adapter_config.mock_manual_approval_required = False

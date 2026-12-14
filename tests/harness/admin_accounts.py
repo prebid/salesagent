@@ -752,6 +752,13 @@ class AdminAccountEnv:
 
         self.onboard_gam(tenant_id=tenant_id, service_account_json=service_account_json())
 
+    def spell_adapter_type(self, spelling: str) -> None:
+        """This env's tenant's ``adapter_config`` record names its ad server *spelling*, keeping the rest."""
+        from tests.factories import AdapterConfigFactory
+
+        with self._seeding() as (_, tenant):
+            AdapterConfigFactory(tenant=tenant, adapter_type=spelling)
+
     def seed_running_inventory_sync(self, sync_id: str, *, tenant_id: str | None = None, **columns: Any) -> None:
         """Store an inventory sync *sync_id* of *tenant_id* (this env's by default), still running.
 

@@ -379,8 +379,10 @@ class Tenant(Base, JSONValidatorMixin):
 
     @property
     def is_gam_tenant(self) -> bool:
-        """Whether this tenant's ``adapter_config`` record names Google Ad Manager."""
-        return self.adapter_type == "google_ad_manager"
+        """Whether this tenant's ``adapter_config`` record names Google Ad Manager, in any spelling."""
+        from src.adapters import is_gam_adapter_type
+
+        return is_gam_adapter_type(self.adapter_type)
 
 
 # There is no CreativeFormat model and no formats table: creative formats are fetched from

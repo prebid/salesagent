@@ -6,6 +6,7 @@ import logging
 from flask import Blueprint, jsonify, render_template, request
 from sqlalchemy import String, func, or_, select
 
+from src.adapters import is_gam_adapter_type
 from src.admin.form_validation import json_object_body
 from src.admin.utils import execute_limited, get_tenant_config_from_db, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
@@ -551,7 +552,7 @@ def sync_inventory(tenant_id):
 
         # Check adapter type - inventory sync is only for GAM
         adapter_type = tenant.require_adapter_type()
-        if adapter_type != "google_ad_manager":
+        if not is_gam_adapter_type(adapter_type):
             return (
                 jsonify(
                     {

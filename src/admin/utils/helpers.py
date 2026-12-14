@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql import Select
 from werkzeug.exceptions import Forbidden
 
+from src.adapters import is_gam_adapter_type
 from src.admin.csrf import SAFE_METHODS
 from src.core.config import get_settings, split_csv
 from src.core.database.database_session import get_db_session
@@ -89,7 +90,7 @@ def get_tenant_config_from_db(tenant_id):
             adapter_config = {adapter_type: {"enabled": True}}
 
             # Add adapter-specific fields
-            if adapter_type == "google_ad_manager":
+            if is_gam_adapter_type(adapter_type):
                 if adapter_obj.gam_network_code:
                     adapter_config[adapter_type]["network_code"] = adapter_obj.gam_network_code
                 # NOTE: gam_company_id removed - advertiser_id is per-principal

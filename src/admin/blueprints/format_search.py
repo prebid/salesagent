@@ -9,6 +9,7 @@ import asyncio
 from flask import Blueprint, Response, jsonify, request
 from pydantic import BaseModel
 
+from src.adapters import is_gam_adapter_type
 from src.admin.utils import require_auth, tenant_access_refusal
 from src.core.creative_agent_registry import get_creative_agent_registry
 from src.core.database.database_session import get_db_session
@@ -234,7 +235,7 @@ def get_format_templates():
     }
 
     # Filter for GAM adapter (no audio support)
-    if adapter_type == "gam":
+    if is_gam_adapter_type(adapter_type):
         templates = {k: v for k, v in templates.items() if v.get("gam_supported", True)}
 
     # Convert GAM_STANDARD_SIZES to list format
