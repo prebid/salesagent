@@ -53,7 +53,7 @@ from adcp.types.domains.protocol.get_adcp_capabilities_response import (
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from src.adapters.base import AdServerAdapter, TargetingCapabilities
-from src.core.adapter_factory import seller_accounts
+from src.core.adapter_factory import seller_adapter_classes
 from src.core.agent_identity import AGENT_ENDPOINT_PATHS, brand_json_url, canonical_agent_url, jwks_origin
 from src.core.billing_policy import BillingParty, resolve_account_sandbox, resolve_supported_billing
 from src.core.database.repositories.uow import TrustRootUoW
@@ -168,7 +168,7 @@ def _resolve_or_degrade[T](advisories: list[Error], what: str, resolve: Callable
     and the advisory is how the buyer learns a section is missing rather than empty.
 
     It absorbs ``AdCPConfigurationError`` along with everything else, and that is load
-    carried on purpose: ``seller_accounts`` raises it for a record naming an adapter type
+    carried on purpose: ``seller_adapter_classes`` raises it for a record naming an adapter type
     outside the registry, and an unresolvable adapter must still degrade to an
     advisory rather than fail discovery. The one read that must NOT degrade a
     configuration error — a capability declaration the platform cannot back — is
@@ -496,7 +496,7 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
     # Get the adapter CLASSES to determine channels and capabilities. Tenant-only,
     # principal-free: capabilities describe the SELLER (tenant), not the
     # caller — INV-4 (AdCP). Resolved via get_adcp_capabilities.mdx
-    # L23 + the seller's ad-server accounts (adapter_factory.seller_accounts), whose
+    # L23 + the seller's ad-server accounts (adapter_factory.seller_adapter_classes), whose
     # adapter CLASS answers without constructing an adapter — Kevel would crash __init__
     # for a synthetic/tenant-only Principal (salesagent-dn2s).
     primary_channels: list[MediaChannel] = []
@@ -518,7 +518,7 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
     adapter_classes: list[type[AdServerAdapter]] = _resolve_or_degrade(
         advisories,
         "adapter",
-        lambda: list(dict.fromkeys(account.adapter_class for account in seller_accounts(tenant_id))),
+        lambda: seller_adapter_classes(tenant_id),
         default=[],
     )
 
@@ -593,7 +593,7 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
     # The signing read is the one that may NOT absorb an AdCPConfigurationError: a
     # declaration the platform cannot back is a terminal CONFIGURATION_ERROR, not a
     # partial result (#1291 D1). `_resolve_or_degrade` deliberately DOES absorb it --
-    # `seller_accounts` raises it for an adapter type outside the registry and the adapter
+    # `seller_adapter_classes` raises it for an adapter type outside the registry and the adapter
     # lookup above has to keep degrading -- so the signing read carries its own handler
     # instead of the shared one being widened for it.
     publisher_domains: list[PublisherDomain] = []

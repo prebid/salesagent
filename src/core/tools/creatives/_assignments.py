@@ -450,7 +450,7 @@ def _process_assignments(
             rolls back and never gets here. When update_media_buy is the caller (inline
             creatives), this unit is its unit joined, so this runs once that unit has committed.
             """
-            from src.core.adapter_factory import seller_accounts
+            from src.core.adapter_factory import seller_adapter_classes
             from src.core.tools.media_buy_create import push_creative_to_existing_buy
 
             # Read with nothing open: the unit that wrote the assignments has committed. A seller
@@ -458,8 +458,8 @@ def _process_assignments(
             # sync: the push's own gate, the built adapter's capability, answers the same for
             # every buy, a sandbox buy's simulator included (adapter_factory._build_mock), and
             # an ad server this seller cannot build (Broadstreet) is never asked.
-            accounts = seller_accounts(tenant.tenant_id)
-            if not any(account.adapter_class.capabilities.supports_creative_trafficking for account in accounts):
+            adapter_classes = seller_adapter_classes(tenant.tenant_id)
+            if not any(adapter_class.capabilities.supports_creative_trafficking for adapter_class in adapter_classes):
                 return
             for (creative_id, media_buy_id), package_ids in ad_server_pushes.items():
                 # structural-guard: nested-unit-of-work - after_commit runs this once the unit that committed has closed

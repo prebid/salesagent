@@ -160,7 +160,7 @@ def adapter_served_creative_formats(tenant_id: str) -> list[Format]:
 
     ``AdServerAdapter.creative_formats`` is a classmethod, so this needs no Principal and
     no configured connection: a format catalogue is a property of the adapter and the
-    seller, read off each of the seller's accounts (``seller_accounts``). No
+    seller, read off each of the seller's accounts (``seller_adapter_classes``). No
     ``adapter_config`` record means no adapter, so no adapter-served formats; a record
     naming an adapter the seller cannot build is refused there, as everywhere.
 
@@ -169,7 +169,8 @@ def adapter_served_creative_formats(tenant_id: str) -> list[Format]:
     (``tests/harness/creative_formats.py``), so a production step added inside that method
     does not run for the integration modules and BDD step modules that use the env.
     """
-    from src.core.adapter_factory import seller_accounts
+    from src.core.adapter_factory import seller_adapter_classes
 
-    classes = dict.fromkeys(account.adapter_class for account in seller_accounts(tenant_id))
-    return [fmt for adapter_class in classes for fmt in adapter_class.creative_formats(tenant_id)]
+    return [
+        fmt for adapter_class in seller_adapter_classes(tenant_id) for fmt in adapter_class.creative_formats(tenant_id)
+    ]

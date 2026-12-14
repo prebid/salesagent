@@ -6,7 +6,8 @@ Core reaches an ad server two ways, and both end in :func:`_build`:
   a buyer. :class:`BuyAdapters` answers the adapter of a buy, stored or being created. A buy sits
   on one ad-server account until #2483 books one buy across keys.
 * **Through an account.** :func:`seller_accounts` lists the seller's ad-server accounts for work
-  that has no product: seller-wide answers read each account's adapter class.
+  that has no product: seller-wide answers read the accounts' adapter classes
+  (:func:`seller_adapter_classes`).
 
 The ``adapter_config`` record is the one source for which ad server a tenant uses; the legacy
 ``ad_server`` column of ``tenants`` is not mapped. There is no fallback to the mock adapter: building an adapter for a tenant with no
@@ -105,6 +106,19 @@ def seller_accounts(tenant_id: str) -> list[AdServerAccount]:
             key=ConnectionKey(tenant_id), adapter_class=get_adapter_class(config.adapter_type), _config=config
         )
     ]
+
+
+def seller_adapter_classes(tenant_id: str) -> list[type[AdServerAdapter]]:
+    """The distinct adapter classes of the seller's ad-server accounts, for a seller-wide answer.
+
+    The one derivation; each caller keeps its own reduction over the classes (the union of
+    formats, the capability merge, whether any traffics creatives). Reads as
+    :func:`seller_accounts` does, so call it before opening a unit of work.
+
+    Raises:
+        AdCPConfigurationError: The record names an adapter type outside the registry.
+    """
+    return list(dict.fromkeys(account.adapter_class for account in seller_accounts(tenant_id)))
 
 
 class BuyAdapters:
