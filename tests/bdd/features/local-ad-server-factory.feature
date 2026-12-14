@@ -31,6 +31,15 @@
 # tools. Their class-level facts still answer, so get_products keeps listing their products
 # (docs/design/ad-server-boundary.md, "Getting an adapter"). Ungraded by the storyboards.
 #
+# A tenant with no ad-server record, and a Google Ad Manager record with no network code, are
+# the same deployment misconfiguration, refused with the setting named where there is one. A
+# record naming the "gam" alias builds Google Ad Manager, which then refuses for want of
+# credentials. A stored buy reaches its ad server through the products its packages book; when
+# the seller deletes that product, no ad server can be resolved for the buy. An update of that
+# buy is refused with CONFIGURATION_ERROR, and a delivery read answers for the other buys and
+# reports this one in errors[] (get-media-buy-delivery-response.json `errors`: "Task-specific
+# errors and warnings (e.g., missing delivery data, reporting platform issues)").
+#
 # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/core/product.json pointer=/properties/delivery_measurement
 # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/core/product-filters.json pointer=/properties/channels
 # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/enums/error-code.json
@@ -78,7 +87,15 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     And the tenant runs the "__no_such_ad_server__" ad server
     And the seller offers product "unmeasured" with no delivery measurement
     When the buyer requests products
-    Then the operation should fail with error code "CONFIGURATION_ERROR"
+    Then the response contains error code CONFIGURATION_ERROR
+
+  @T-ADAPTER-FACTORY-unbuildable-listed @ad_server_factory_products
+  Scenario: get_products lists the products of a tenant whose ad server the seller cannot build
+    Given a tenant is configured for product discovery
+    And the tenant runs the "broadstreet" ad server
+    And the seller offers product "undeclared" with no channels
+    When the buyer requests products
+    Then the buyer receives exactly the products "undeclared"
 
   @T-ADAPTER-FACTORY-live-built @ad_server_factory_buys
   Scenario: create_media_buy on a production account builds the adapter the record names
@@ -95,7 +112,7 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     And the account exists and is active
     And the tenant runs the "<adapter_type>" ad server
     When the Buyer Agent sends the create_media_buy request
-    Then the operation should fail with error code "CONFIGURATION_ERROR"
+    Then the response contains error code CONFIGURATION_ERROR
 
     Examples:
       | adapter_type          |
@@ -124,7 +141,7 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Then the response should succeed
     Given the tenant runs the "<adapter_type>" ad server
     When the Buyer Agent changes the budget of the media buy it just created
-    Then the operation should fail with error code "CONFIGURATION_ERROR"
+    Then the response contains error code CONFIGURATION_ERROR
 
     Examples:
       | adapter_type          |
@@ -139,9 +156,61 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Then the response should succeed
     Given the tenant runs the "<adapter_type>" ad server
     When the Buyer Agent requests delivery for the media buy it just created
-    Then the operation should fail with error code "CONFIGURATION_ERROR"
+    Then the response contains error code CONFIGURATION_ERROR
 
     Examples:
       | adapter_type          |
       | __no_such_ad_server__ |
       | broadstreet           |
+
+  @T-ADAPTER-FACTORY-no-record @ad_server_factory_buys
+  Scenario: get_media_buy_delivery is refused when the tenant has no ad-server record
+    Given a valid create_media_buy request with packages
+    And the account exists and is active
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    Given the tenant has no ad-server record
+    When the Buyer Agent requests delivery for the media buy it just created
+    Then the response contains error code CONFIGURATION_ERROR
+
+  @T-ADAPTER-FACTORY-gam-alias @ad_server_factory_buys
+  Scenario: A record naming the "gam" alias builds the Google Ad Manager adapter
+    Given a valid create_media_buy request with packages
+    And the account exists and is active
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    Given the tenant runs the "gam" ad server
+    When the Buyer Agent requests delivery for the media buy it just created
+    Then the response contains error code CONFIGURATION_ERROR
+    And the response error field is authentication
+
+  @T-ADAPTER-FACTORY-gam-no-network @ad_server_factory_buys
+  Scenario: A Google Ad Manager record with no network code is refused naming that setting
+    Given a valid create_media_buy request with packages
+    And the account exists and is active
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    Given the tenant runs the "google_ad_manager" ad server with no network code
+    When the Buyer Agent requests delivery for the media buy it just created
+    Then the response contains error code CONFIGURATION_ERROR
+    And the response error field is network_code
+
+  @T-ADAPTER-FACTORY-product-deleted-update @ad_server_factory_buys
+  Scenario: update_media_buy is refused when the seller deleted the buy's product
+    Given a valid create_media_buy request with packages
+    And the account exists and is active
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    Given the seller deletes the product of the media buy it just created
+    When the Buyer Agent changes the budget of the media buy it just created
+    Then the response contains error code CONFIGURATION_ERROR
+
+  @T-ADAPTER-FACTORY-product-deleted-delivery @ad_server_factory_buys
+  Scenario: get_media_buy_delivery reports a buy whose product the seller deleted
+    Given a valid create_media_buy request with packages
+    And the account exists and is active
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    Given the seller deletes the product of the media buy it just created
+    When the Buyer Agent requests delivery for the media buy it just created
+    Then the response reports the media buy it just created in errors with code CONFIGURATION_ERROR and recovery terminal

@@ -55,7 +55,16 @@ OMIT_IDEMPOTENCY_KEY: Any = object()
 OMIT_ACCOUNT: Any = object()
 
 
-def _live_ad_server_on_the_live_stack(self: MediaBuyCreateEnv, adapter_type: str) -> None:
+def _no_ad_server_record_on_the_live_stack(self: MediaBuyCreateEnv) -> None:
+    """Realize ``remove_ad_server_record`` on the live e2e stack: delete the row the live server reads."""
+    from tests.factories.core import delete_adapter_config
+
+    delete_adapter_config(self, self._tenant_id)
+
+
+def _live_ad_server_on_the_live_stack(
+    self: MediaBuyCreateEnv, adapter_type: str, *, gam_network_code: str | None = "123456789"
+) -> None:
     """Realize ``run_ad_server`` on the live e2e stack: the row, and only the row.
 
     The live server runs with no patches, so the half of the in-process method that
@@ -69,7 +78,7 @@ def _live_ad_server_on_the_live_stack(self: MediaBuyCreateEnv, adapter_type: str
     and claiming to have set something in a process that is not the server's is the
     silent lie :func:`realize_e2e` exists to prevent.
     """
-    self._write_adapter_config(adapter_type)
+    self._write_adapter_config(adapter_type, gam_network_code=gam_network_code)
 
 
 #: Audit operation the Mock adapter writes, one row per creative push, as
@@ -760,13 +769,13 @@ class MediaBuyCreateEnv(
         self.mock["adapter"].return_value.create_media_buy.side_effect = error
 
     @realize_e2e(_live_ad_server_on_the_live_stack)
-    def run_ad_server(self, adapter_type: str) -> None:
+    def run_ad_server(self, adapter_type: str, *, gam_network_code: str | None = "123456789") -> None:
         """Give the tenant a REAL ad-server configuration of *adapter_type*.
 
         Two halves, and the second is the reason this is not just a factory call.
 
         1. The ``adapter_config`` row, so ``resolve_tenant_adapter_type`` answers
-           *adapter_type* instead of the ``tenant.ad_server`` default. For
+           *adapter_type* instead of the mock default. For
            ``google_ad_manager`` a network code goes with it: without one,
            selection refuses at its own ``network_code is required`` check and the
            scenario would grade a half-configured tenant rather than a reachable
@@ -779,20 +788,27 @@ class MediaBuyCreateEnv(
            refusal reaches the wire as CONFIGURATION_ERROR and costs no network
            call at all.
 
-        2. The fake adapter STOPS answering. ``EXTERNAL_PATCHES`` replaces
-           ``media_buy_create.group_by_connection`` wholesale, so by default no scenario
-           in this env can see which adapter production would have chosen — the
-           decision is the thing being faked. Pointing the patched name's
-           ``side_effect`` at the real ``group_by_connection`` hands the decision back
-           to production while leaving the patch in place for the rest of the env.
-           A scenario that says the tenant runs google_ad_manager and is then
-           served by a MagicMock is not running that ad server, so the two halves
-           have to move together.
+        2. The fake adapter STOPS answering. The env stands in for the ad server at the
+           factory's builders, so by default every adapter is the env's MagicMock, whatever
+           the record names. Handing construction back to the real builders
+           (``run_the_real_ad_server``) makes the record's ad server the one built. A
+           scenario that says the tenant runs google_ad_manager and is then served by a
+           MagicMock is not running that ad server, so the two halves have to move together.
 
         The e2e branch does only half 1: the live server patches nothing, so the
         decision is already production's there.
         """
-        self._write_adapter_config(adapter_type)
+        self._write_adapter_config(adapter_type, gam_network_code=gam_network_code)
+        self._run_the_tenant_adapter_here()
+
+    @realize_e2e(_no_ad_server_record_on_the_live_stack)
+    def remove_ad_server_record(self) -> None:
+        """The tenant has no ``adapter_config`` record: no ad server is configured for it.
+
+        A tenant whose record an operator removed. The record is deleted, and construction is
+        handed back to the real builders, which refuse a tenant with no record.
+        """
+        _no_ad_server_record_on_the_live_stack(self)
         self._run_the_tenant_adapter_here()
 
     def get_currency_limit(self, currency: str) -> Any:
@@ -808,14 +824,14 @@ class MediaBuyCreateEnv(
         stmt = select(CurrencyLimit).filter_by(tenant_id=self._tenant_id, currency_code=currency)
         return self.get_session().scalars(stmt).one()
 
-    def _write_adapter_config(self, adapter_type: str) -> None:
+    def _write_adapter_config(self, adapter_type: str, *, gam_network_code: str | None) -> None:
         """The tenant's ``adapter_config`` record names *adapter_type*, committed."""
         from tests.factories.core import set_adapter_type
 
         self.setup_default_data()
         # The network code is read only on the GAM branch; harmless on the others, and spelling
         # it unconditionally keeps one call site rather than a per-adapter kwargs dict.
-        set_adapter_type(self, self._tenant_id, adapter_type, gam_network_code="123456789")
+        set_adapter_type(self, self._tenant_id, adapter_type, gam_network_code=gam_network_code)
 
     def _default_account_id(self) -> str:
         """The seeded account's id, or a literal when there is no DB bound.

@@ -676,18 +676,26 @@ _BOOKED_PACKAGE = r'package "([^"]+)" is line item "(\d+)" accepting (\d+)x(\d+)
         r"(?P<owner>the buyer|another buyer of the seller) holds a buy booked in Google Ad Manager as "
         r'order "(?P<order_id>\d+)"'
         rf'(?: in status "(?P<status>[^"]+)")? whose (?P<packages>{_BOOKED_PACKAGE}(?: and {_BOOKED_PACKAGE})*)'
-        r"(?:, on a product selling '(?P<product_formats>[^']*)')?$"
+        r"(?:, on a product selling '(?P<product_formats>[^']*)')?"
+        r"(?P<sandbox>, on a sandbox account)?$"
     )
 )
 def given_buyer_holds_booked_buy(
-    ctx: dict, owner: str, order_id: str, status: str | None, packages: str, product_formats: str | None
+    ctx: dict,
+    owner: str,
+    order_id: str,
+    status: str | None,
+    packages: str,
+    product_formats: str | None,
+    sandbox: str | None,
 ) -> None:
     """A buy booked in GAM, the buyer's or a second GAM advertiser's: each package is its stated line item of the order.
 
     The buy is on the scenario's default product. The optional product clause books it on a
     product of its own instead, which the seller sells through GAM with *product_formats*
     (the seller Given's grammar: ``core/product.json``'s ``format_ids``/``format_options``),
-    so a scenario can state what the booked package's product accepts.
+    so a scenario can state what the booked package's product accepts. The sandbox clause puts
+    the buy on a sandbox account of its buyer.
     """
     from tests.factories import PrincipalFactory
 
@@ -712,6 +720,7 @@ def given_buyer_holds_booked_buy(
         order_id=order_id,
         product=product,
         status=status or "pending_creatives",
+        sandbox=sandbox is not None,
     )
     if principal is None:
         # The buyer's own booked buy: the one the seller's approval of a creative pushes to.

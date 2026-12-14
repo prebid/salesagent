@@ -555,6 +555,19 @@ def set_adapter_type(env: Any, tenant_id: str, adapter_type: str, **columns: Any
     return row
 
 
+def delete_adapter_config(env: Any, tenant_id: str) -> None:
+    """Delete a tenant's ``AdapterConfig`` record, committed (BDD/E2E support).
+
+    A tenant with no record has no ad server configured, which the adapter factory refuses
+    with ``AdCPConfigurationError`` wherever it builds an adapter.
+    """
+    session = env.get_session()
+    row = session.get(AdapterConfig, tenant_id)
+    if row is not None:
+        session.delete(row)
+    env._commit_factory_data()
+
+
 def set_adapter_test_behavior(env: Any, tenant_id: str, **behavior: Any) -> AdapterConfig:
     """Upsert the mock-adapter ``test_behavior`` for a tenant (BDD/E2E support).
 

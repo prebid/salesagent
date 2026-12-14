@@ -590,12 +590,14 @@ class GamSellerMixin:
         product: Any,
         status: str,
         principal: Any = None,
+        sandbox: bool = False,
     ) -> Any:
         """A buy the seller already booked in GAM as order *order_id*: the env's buyer's, unless *principal* names another.
 
         The rows :meth:`book_at_ad_server` leaves, one package for each (package id, line
         item id, creative size) of *line_items*; the stand-in network holds each line item,
-        accepting creatives of its size.
+        accepting creatives of its size. With *sandbox*, the buy is on a sandbox account of
+        its buyer.
         """
         from tests.helpers.gam_client import gam_line_item
 
@@ -605,6 +607,7 @@ class GamSellerMixin:
             product=product,
             status=status,
             principal=principal,
+            sandbox=sandbox,
         )
         for package_id, line_item_id, size in line_items:
             self.mock["gam_client"].return_value.line_items.append(
@@ -621,6 +624,7 @@ class GamSellerMixin:
         status: str,
         principal: Any = None,
         package_products: Mapping[str, str] | None = None,
+        sandbox: bool = False,
     ) -> Any:
         """A buy the seller already booked at its ad server as order *order_id*, whatever the ad server.
 
@@ -638,6 +642,7 @@ class GamSellerMixin:
             status=status,
             confirmed_at=datetime.now(UTC),
             package_products=package_products,
+            sandbox=sandbox,
         )
         for package in media_buy.packages:
             package.package_config = {
@@ -673,11 +678,14 @@ class GamSellerMixin:
         product: Any,
         principal: Any = None,
         package_products: Mapping[str, str] | None = None,
+        sandbox: bool = False,
         **buy: Any,
     ) -> Any:
         """The rows a create stores for a buy with those packages, the env's buyer's or *principal*'s.
 
-        Each package is on *product*, or on the product id *package_products* names for it.
+        Each package is on *product*, or on the product id *package_products* names for it. With
+        *sandbox*, the buy is on a sandbox account its buyer can reach, as a create naming that
+        account stores it.
         """
         from datetime import UTC, datetime, timedelta
 
@@ -686,6 +694,16 @@ class GamSellerMixin:
         from tests.factories.media_buy import request_package
 
         tenant, buyer = self.setup_default_data()
+        account_id = DEFAULT_TEST_ACCOUNT_ID
+        if sandbox:
+            from tests.factories.mint import mint_id
+            from tests.helpers.account_seeding import seed_account_with_access
+
+            account_id = seed_account_with_access(
+                tenant, principal or buyer, account_id=mint_id("acct_sandbox"), sandbox=True
+            ).account_id
+            # The factory seeds the default account otherwise; this buy names its own.
+            buy["account_id"] = account_id
         # A flight that has started and ends 30 days from this run: a buy in a serving status is
         # delivering. Relative, not a far-future literal: GAM refuses a line item ending too far out
         # (LineItemFlightDateError.END_DATE_TIME_TOO_LATE), and the seller books this flight there.
@@ -714,7 +732,7 @@ class GamSellerMixin:
                     )
                     for package_id in package_ids
                 ],
-                "account": {"account_id": DEFAULT_TEST_ACCOUNT_ID},
+                "account": {"account_id": account_id},
             },
             **buy,
         )

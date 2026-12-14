@@ -452,6 +452,20 @@ Feature: A Google Ad Manager seller creates each creative as the GAM creative it
     And Google Ad Manager created that creative at size 728x90
     And Google Ad Manager associated that creative with line items "9000001"
 
+  # A buy on a sandbox account is pushed to the simulating adapter, never to the seller's live
+  # ad server: docs/media-buy/advanced-topics/sandbox.mdx (v3.2.7) :11 "Once a request references
+  # a sandbox account, the entire request is treated as sandbox", and :229 "MUST NOT make real ad
+  # platform API calls". The seller's approval pushes as the buy's owner on the buy's account.
+  # The control is the retroactive-push scenario above: the same buy on the buyer's production
+  # account is pushed to Google Ad Manager.
+  @T-UC-002-local-gam-creative-retroactive-push-sandbox @extension
+  Scenario: A creative the seller approves for a buy on a sandbox account is not pushed to Google Ad Manager
+    Given the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product formats '{"format_options": [{"format_kind": "display_tag", "format_option_id": "tag_url_728x90", "params": {"width": 728, "height": 90, "supported_delivery_types": ["tag_url"], "slots": [{"asset_group_id": "serving_tag", "asset_type": "display_tag", "required": true}]}}]}'
+    And the buyer holds a buy booked in Google Ad Manager as order "8000003" in status "active" whose package "pkg-live" is line item "9000003" accepting 728x90, on a sandbox account
+    And the buyer's creative "cr-sandbox-tag", under review, a display_tag carrying the tag URL "https://ads.example.com/tag.js?slot=4", is assigned to package "pkg-live" of the live media buy
+    When the seller approves creative "cr-sandbox-tag"
+    Then Google Ad Manager created no creative
+
   @T-UC-002-local-gam-creative-retroactive-push-html5-bundle @extension
   Scenario: An html5 creative the seller approves after its buy was booked is created as one HTML5 creative on the booked line item
     Given the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product formats '{"format_options": [{"format_kind": "html5", "format_option_id": "html5_300x250", "params": {"width": 300, "height": 250}}]}'

@@ -4,37 +4,31 @@
 tenant's ``adapter_config`` record, the one source the factory reads. The get_products scenarios
 leave a product's channels or delivery measurement to its ad server and read which ad server's
 default the buyer received off the wire. The buy scenarios create a buy on the mock adapter,
-point the record at an ad server the seller cannot build, and read the refusal off the wire.
-Dispatch, the product-set Thens and the error Thens are the shared ones.
+point the record at an ad server the seller cannot build (or remove the record, or delete the
+buy's product through the admin console), and read the refusal off the wire. Dispatch, the product-set Thens and the error Thens are the shared ones.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import cast
 
 from pytest_bdd import given, parsers, then, when
 
-from tests.bdd.steps._outcome_helpers import capture_created_media_buy, wire_entry, wire_field
+from tests.bdd.steps._outcome_helpers import _require_error, capture_created_media_buy, wire_entry, wire_field
 from tests.bdd.steps.generic._dispatch import dispatch_request
-from tests.factories import PricingOptionFactory, ProductFactory
-
-
-def _priced_product(tenant: Any, product_id: str, **fields: Any) -> Any:
-    """Persist one priced product: a product with no pricing option is not offered at all."""
-    product = ProductFactory(tenant=tenant, product_id=product_id, **fields)
-    PricingOptionFactory(product=product)
-    return product
+from tests.factories.product import priced_product
 
 
 @given(parsers.parse('the seller offers product "{product_id}" with no delivery measurement'))
 def given_product_without_measurement(ctx: dict, product_id: str) -> None:
     """The column refuses NULL, so "none" is the empty document the conversion treats as absent."""
-    _priced_product(ctx["tenant"], product_id, delivery_measurement={})
+    # Priced: a product with no pricing option is not offered at all.
+    priced_product(ctx["tenant"], product_id=product_id, delivery_measurement={})
 
 
 @given(parsers.parse('the seller offers product "{product_id}" with no channels'))
 def given_product_without_channels(ctx: dict, product_id: str) -> None:
-    _priced_product(ctx["tenant"], product_id, channels=None)
+    priced_product(ctx["tenant"], product_id=product_id, channels=None)
 
 
 @when(parsers.parse('the buyer requests products filtering channels by "{channel}"'))
@@ -62,3 +56,47 @@ def when_change_created_buy_budget(ctx: dict) -> None:
 def then_measurement_provider(ctx: dict, product_id: str, provider: str) -> None:
     measurement = wire_entry(ctx, "products", product_id=product_id)["delivery_measurement"]
     assert measurement["provider"] == provider, f"product {product_id!r} announced {measurement!r}"
+
+
+@given("the tenant has no ad-server record")
+def given_no_ad_server_record(ctx: dict) -> None:
+    ctx["env"].remove_ad_server_record()
+
+
+@given(parsers.parse('the tenant runs the "{adapter_type}" ad server with no network code'))
+def given_ad_server_without_network_code(ctx: dict, adapter_type: str) -> None:
+    ctx["env"].run_ad_server(adapter_type, gam_network_code=None)
+
+
+@given("the seller deletes the product of the media buy it just created")
+def given_seller_deletes_created_buy_product(ctx: dict) -> None:
+    """The operator deletes the buy's product through the admin console's own delete route.
+
+    The product id is read off the create response's wire, and the route is the one an
+    operator's browser calls, on the same deployment the buyer's requests reach. The route must
+    accept: a refusal here means the seller cannot reach this state, and the scenario says so.
+    """
+    capture_created_media_buy(ctx)
+    product_id = wire_field(ctx, "packages")[0]["product_id"]
+    env = ctx["env"]
+    tenant_id = env.identity.tenant_id
+    response = env.admin_request(tenant_id, "DELETE", f"products/{product_id}/delete")
+    assert response.status_code == 200, (
+        f"the admin console refused to delete product {product_id!r}: {response.status_code}"
+    )
+
+
+@then(
+    parsers.re(
+        r"the response reports the media buy it just created in errors "
+        r"with code (?P<code>[A-Z_]+) and recovery (?P<recovery>[a-z]+)$"
+    )
+)
+def then_created_buy_in_errors(ctx: dict, code: str, recovery: str) -> None:
+    """A successful read names the created buy in ``errors[]`` with *code* and *recovery*."""
+    from src.core.schemas import Error
+    from tests.bdd.steps.domain.uc004_delivery import then_response_errors_include_for_mb
+
+    then_response_errors_include_for_mb(ctx, code, ctx["created_media_buy_id"])
+    carried = cast(Error, _require_error(ctx)).recovery
+    assert getattr(carried, "value", carried) == recovery, f"{code} carried recovery {carried!r}"
