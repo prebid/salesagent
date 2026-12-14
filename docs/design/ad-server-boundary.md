@@ -63,10 +63,24 @@ product's tenant to the tenant's one configured ad server; connections later cha
 this function and nothing that calls it.
 
 Each adapter carries a **connection key**, an opaque value naming the ad server account it talks
-to. Today the key is the tenant; with connections it becomes the `connection_id`. Core groups a
-buy's packages by the key of their products' adapters, so packages on one account share one
-adapter and one placement. Because the key is in the contract now, a second connection per
-tenant later adds keys, not a contract change.
+to. Today the key is the tenant; with connections it becomes the `connection_id`. Because the key
+is in the contract now, a second connection per tenant later adds keys, not a contract change.
+
+Work on a buy goes through `BuyAdapters(identity, media_buys, products)`, opened on the
+repositories of the request's unit of work. `.for_products(products)` answers for a buy being
+created, from the products the request names; `.of(media_buy_id)` answers for a stored buy, from
+the products its packages book; `.reachable(media_buy_ids, errors)` answers for a read over many
+buys. One adapter is built per connection key per request. `BuyAdapters` owns the one rule that
+a buy sits on one ad-server account, until #2483 stores a placement per package:
+
+- a stored buy none of whose products the seller still holds is refused with
+  `CONFIGURATION_ERROR` (terminal), because only the seller's operator can repair it;
+- a buy whose products sit on several accounts is refused with `UNSUPPORTED_FEATURE`, because
+  this seller does not place one buy across ad-server accounts yet.
+
+An update refuses the request. A delivery read or a snapshot read answers for the other buys and
+reports the refused buy in `errors[]`; the snapshot read marks that buy's packages
+`SNAPSHOT_UNSUPPORTED`. An adapter the seller cannot build still refuses the whole read (#2895).
 
 A request that names a sandbox account gets the simulating adapter, decided inside `get_adapter`
 before anything live is read. An adapter the seller can't build, such as Broadstreet or a live Triton
@@ -86,9 +100,13 @@ Some work reaches an ad server without a product, so "adapter per product" doesn
 - **Operator work:** inventory and orders sync, Test Connection, the operator's reporting pages, and the
   scheduled sync jobs behind them.
 
-These reach the ad server through the same factory by connection key, not by product: a
-seller-wide answer asks every adapter class the seller uses, and operator work names the account
-it acts on. Today the key is the tenant. The services that build a GAM client themselves from
+These reach the ad server through the same factory by account, not by product:
+`seller_accounts(tenant_id)` lists the seller's ad-server accounts, and an `AdServerAccount`
+answers its adapter class's facts and builds its adapter for a caller. A seller-wide answer
+reduces over the accounts where its question lives: capabilities take the union of channels and
+pricing models, OR the targeting flags and AND property-list filtering; formats take the union;
+`get_products` gives each product the class of the account that `serves` it. Operator work names
+the account it acts on. Today the key is the tenant. The services that build a GAM client themselves from
 the configuration columns (inventory, orders, background sync and reporting) move behind this
 access, so one factory builds every client.
 
@@ -156,8 +174,9 @@ does now. Nothing on this page changes for that.
 
 On main, the ad server a tenant uses is stored twice, and the copies disagree: `get_products`
 defaults read `tenants.ad_server`, while capabilities and the adapter read the `adapter_config`
-row. The factory reads one source, the `adapter_config` row, for every answer. Nothing else
-reads `tenants.ad_server`, and the connection work drops it.
+row. The factory reads one source, the `adapter_config` row, for every answer, and the admin
+reads the same row (`Tenant.adapter_type`). The `tenants.ad_server` column is no longer mapped or
+written; the connection work drops it.
 
 ## Adapters and their settings
 
@@ -258,9 +277,10 @@ the reference to port from.
 
 - **The factory (#2523),** before step 3. No schema change; one data migration rewrites legacy
   ad-server spellings.
-  1. `get_adapter(identity, product)` and the access by connection key, both resolving per tenant
-     from the `adapter_config` record, the one source for the ad server. No mock fallback. Every
-     adapter acquisition on main goes through it, and nothing reads `tenants.ad_server`.
+  1. `get_adapter(identity, product)`, `BuyAdapters` for work on a buy, and `seller_accounts`
+     for work with no product, all resolving per tenant from the `adapter_config` record, the
+     one source for the ad server. No mock fallback. Every adapter acquisition on main goes
+     through them, and nothing reads `tenants.ad_server`.
   2. `AdServer` and the registry keyed by it; each adapter builds itself through
      `from_settings`, from settings its reader builds out of today's columns.
   3. The services that build a GAM client themselves (inventory, orders, background sync,
