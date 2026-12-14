@@ -28,6 +28,7 @@ one.
 - [Invariants and their enforcement](#invariants-and-their-enforcement)
 - [Testing](#testing)
 - [The order of the work](#the-order-of-the-work)
+- [Owner decisions](#owner-decisions)
 
 ## What a buyer sees
 
@@ -63,27 +64,24 @@ product's tenant to the tenant's one configured ad server; connections later cha
 this function and nothing that calls it.
 
 Each adapter carries a **connection key**, an opaque value naming the ad server account it talks
-to. Today the key is the tenant; with connections it becomes the `connection_id`. Because the key
-is in the contract now, a second connection per tenant later adds keys, not a contract change.
+to. Today the key is the tenant; with connections it becomes the `connection_id`. Core groups a
+buy's packages by the key of their products' adapters, so packages on one account share one
+adapter and one placement. Because the key is in the contract now, a second connection per
+tenant later adds keys, not a contract change.
 
-Work on a buy goes through `BuyAdapters(identity, uow)`, opened on the request's unit of work,
-or `BuyAdapters.open(identity)` for a caller holding none. `.for_products(products)` answers for
-a buy being created, from the products the request names; `.of(media_buy_id)` answers for a
-stored buy, from the products its packages book; `.reachable(media_buy_ids, errors)` answers for
-work over many buys. One adapter is built per connection key per request. A buy sits on one ad-server account,
-the tenant's, until #2483 books one buy across keys (plan on each, then execute); a buy across
-keys is booked, never refused. A stored buy none of whose products the seller still holds is
-refused with `CONFIGURATION_ERROR` (terminal), because only the seller's operator can repair it.
-
-An update refuses the request. A delivery read or a snapshot read answers for the other buys and
-reports the refused buy in `errors[]`; the snapshot read marks that buy's packages
-`SNAPSHOT_UNSUPPORTED`. An adapter the seller cannot build still refuses the whole read (#2895).
+Work on a buy goes through one entry, `BuyAdapters`, opened on the request's unit of work. For
+a buy being created, it answers from the products the request names. For stored buys, it loads
+each buy's products, calls `get_adapter` for each with the identity of the caller who created
+the buy (see [Work outside a request](#work-outside-a-request)), and groups the buys by
+connection key. A buy sits on one ad-server account, the tenant's, until #2483 books one buy
+across keys (plan on each, then execute); a buy across keys is booked, never refused.
 
 A request that names a sandbox account gets the simulating adapter, decided inside `get_adapter`
 before anything live is read. An adapter the seller can't build, such as Broadstreet or a live Triton
 configuration, is refused with `CONFIGURATION_ERROR` wherever an adapter is
-built; its class-level facts (formats, default channels, capabilities) still answer. An unknown
-ad server is refused everywhere. Nothing falls back to the mock adapter.
+built; its class-level facts (formats, default channels, capabilities) still answer. Until
+#2895, a snapshot read over several buys refuses the whole read when one of them sits on such an
+ad server. An unknown ad server is refused everywhere. Nothing falls back to the mock adapter.
 
 Core calls only the contract. It never checks `hasattr(adapter, ...)`, never reaches an
 adapter's managers (`creatives_manager`, `orders_manager`), and never compares an ad-server name.
@@ -97,13 +95,9 @@ Some work reaches an ad server without a product, so "adapter per product" doesn
 - **Operator work:** inventory and orders sync, Test Connection, the operator's reporting pages, and the
   scheduled sync jobs behind them.
 
-These reach the ad server through the same factory by account, not by product:
-`seller_accounts(tenant_id)` lists the seller's ad-server accounts, and an `AdServerAccount`
-answers its adapter class's facts and builds its adapter for a caller. A seller-wide answer
-reduces over the accounts where its question lives: capabilities take the union of channels and
-pricing models, OR the targeting flags and AND property-list filtering; formats take the union;
-`get_products` gives each product the class of the account that `serves` it. Operator work names
-the account it acts on. Today the key is the tenant. The services that build a GAM client themselves from
+These reach the ad server through the same factory by connection key, not by product: a
+seller-wide answer asks every adapter class the seller uses, and operator work names the account
+it acts on. Today the key is the tenant. The services that build a GAM client themselves from
 the configuration columns (inventory, orders, background sync and reporting) move behind this
 access, so one factory builds every client.
 
@@ -120,12 +114,15 @@ format, and it goes away when #2891 moves the placements into tables.
 
 ## Products under a live buy
 
-**A product is never deleted (#2483).** An operator archives it (`products.archived_at`, which
-exists today) at any time. The catalog stops offering it, and every buy that booked it keeps
-running and reporting through it. With #2483, `ProductRepository` has `archive` and no delete.
-Until then the admin console deletes the product's row, and a stored buy whose products were all
-deleted reaches no adapter: an update refuses it, a delivery or snapshot read reports it in
-`errors[]`, and a creative hold skips it and holds the creative on the creative's other buys.
+**A product is never deleted.** An operator archives it (`products.archived_at`, which exists
+today) at any time. The catalog stops offering it, and every buy that booked it keeps running
+and reporting through it. `ProductRepository` has `archive` and no delete. Without this, a
+completed buy whose product was deleted could no longer reach its adapter.
+
+Until #2483 lands that rule, the admin console deletes the product's row, and a stored buy whose
+products were all deleted reaches no adapter: an update refuses it, a delivery or snapshot read
+leaves it out of its answer, and a creative hold skips it and holds the creative on the
+creative's other buys.
 
 **An edit to a product reaches buys that already booked it.** An operator can change a product's
 inventory mapping while a buy waits for approval or runs, and approval, updates and creative
@@ -173,9 +170,8 @@ does now. Nothing on this page changes for that.
 
 On main, the ad server a tenant uses is stored twice, and the copies disagree: `get_products`
 defaults read `tenants.ad_server`, while capabilities and the adapter read the `adapter_config`
-row. The factory reads one source, the `adapter_config` row, for every answer, and the admin
-reads the same row (`Tenant.adapter_type`). The `tenants.ad_server` column is no longer mapped or
-written; the connection work drops it.
+row. The factory reads one source, the `adapter_config` row, for every answer. Nothing else
+reads `tenants.ad_server`, and the connection work drops it.
 
 ## Adapters and their settings
 
@@ -276,10 +272,9 @@ the reference to port from.
 
 - **The factory (#2523),** before step 3. No schema change; one data migration rewrites legacy
   ad-server spellings.
-  1. `get_adapter(identity, product)`, `BuyAdapters` for work on a buy, and `seller_accounts`
-     for work with no product, all resolving per tenant from the `adapter_config` record, the
-     one source for the ad server. No mock fallback. Every adapter acquisition on main goes
-     through them, and nothing reads `tenants.ad_server`.
+  1. `get_adapter(identity, product)` and the access by connection key, both resolving per tenant
+     from the `adapter_config` record, the one source for the ad server. No mock fallback. Every
+     adapter acquisition on main goes through it, and nothing reads `tenants.ad_server`.
   2. `AdServer` and the registry keyed by it; each adapter builds itself through
      `from_settings`, from settings its reader builds out of today's columns.
   3. The services that build a GAM client themselves (inventory, orders, background sync,
@@ -302,3 +297,29 @@ the reference to port from.
 - **Connections (#2890, #2891, #2892),** after step 3 and independent of step 4, as
   [Later: connections](#later-connections) describes.
 - **Product versions** (RFC #2529 §3), after GAM's move, on its typed product configuration.
+
+## Owner decisions
+
+The owner decided these on 2026-12-13, for the factory (#2523). Every change in the series
+follows them.
+
+1. "convert ALL buy-level call sites now: core loads the buy's products, calls
+   get_adapter(identity, product) for each, and groups by connection key"
+2. "the only entry point for work with no product is seller_accounts(tenant_id) ->
+   list[AdServerAccount], each account carrying its connection key, its adapter class and
+   adapter(identity); no other helpers (konst rejected seller_adapter_classes,
+   operator_connection, seller_uses_gam, adapters_of_buys, catalog_adapter)"
+3. "no schema change"
+4. "buyers see no change"
+
+Amendments to the design approved on 2026-12-13, each approved by the owner:
+
+- `BuyAdapters` is the one entry for work on a buy (rework, 2026-12-14), in
+  [Getting an adapter](#getting-an-adapter).
+- A stored buy whose products were deleted reaches no adapter until #2483 (ruling,
+  2026-12-14), in [Products under a live buy](#products-under-a-live-buy).
+- A snapshot read refuses the whole read for an ad server the seller can't build until #2895,
+  in [Getting an adapter](#getting-an-adapter).
+
+A change to this page is an owner-approved amendment, in its own commit, listed in the pull
+request's description. When code and this page disagree, the code is wrong.
