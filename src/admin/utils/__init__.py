@@ -5,11 +5,9 @@ from src.admin.utils.audit_decorator import log_admin_action
 
 # Export all helper functions
 from src.admin.utils.helpers import (
-    LimitedResult,
     approval_refusal,
     approve_media_buy_through_writer,
     describe_approval_error,
-    execute_limited,
     get_custom_targeting_mappings,
     get_tenant_config_from_db,
     is_admin_production,
@@ -40,7 +38,4 @@ __all__ = [
     "validate_gam_user_response",
     "get_custom_targeting_mappings",
     "translate_custom_targeting",
-    # Query helpers
-    "LimitedResult",
-    "execute_limited",
 ]
