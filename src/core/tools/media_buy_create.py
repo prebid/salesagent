@@ -1831,11 +1831,10 @@ def hold_creative_at_ad_server(
                 assert uow.media_buys is not None
                 assert uow.products is not None
                 buy_adapters = BuyAdapters(identity, uow.media_buys, uow.products)
-                # Each account the buys sit on holds its own copy, once; the hold is idempotent.
-                adapters = list(
-                    {id(adapter): adapter for adapter in map(buy_adapters.of, sorted(media_buy_ids))}.values()
-                )
-            for adapter in adapters:
+                adapters = [buy_adapters.of(media_buy_id) for media_buy_id in sorted(media_buy_ids)]
+            # The buys sit on the tenant's one account until #2483 books one buy across keys, so
+            # one adapter holds the creative for all of them, once.
+            for adapter in adapters[:1]:
                 if not adapter.capabilities.supports_creative_trafficking:
                     continue
                 if hasattr(adapter, "creatives_manager") and adapter.creatives_manager:

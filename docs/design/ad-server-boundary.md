@@ -70,13 +70,10 @@ Work on a buy goes through `BuyAdapters(identity, media_buys, products)`, opened
 repositories of the request's unit of work. `.for_products(products)` answers for a buy being
 created, from the products the request names; `.of(media_buy_id)` answers for a stored buy, from
 the products its packages book; `.reachable(media_buy_ids, errors)` answers for a read over many
-buys. One adapter is built per connection key per request. `BuyAdapters` owns the one rule that
-a buy sits on one ad-server account, until #2483 stores a placement per package:
-
-- a stored buy none of whose products the seller still holds is refused with
-  `CONFIGURATION_ERROR` (terminal), because only the seller's operator can repair it;
-- a buy whose products sit on several accounts is refused with `UNSUPPORTED_FEATURE`, because
-  this seller does not place one buy across ad-server accounts yet.
+buys. One adapter is built per connection key per request. A buy sits on one ad-server account,
+the tenant's, until #2483 books one buy across keys (plan on each, then execute); a buy across
+keys is booked, never refused. A stored buy none of whose products the seller still holds is
+refused with `CONFIGURATION_ERROR` (terminal), because only the seller's operator can repair it.
 
 An update refuses the request. A delivery read or a snapshot read answers for the other buys and
 reports the refused buy in `errors[]`; the snapshot read marks that buy's packages

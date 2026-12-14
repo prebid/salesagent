@@ -3,8 +3,8 @@
 Core reaches an ad server two ways, and both end in :func:`_build`:
 
 * **Through a product.** :func:`get_adapter` builds the adapter that serves a product, acting for
-  a buyer. :class:`BuyAdapters` answers the adapter of a buy, stored or being created, and owns
-  the rule that a buy sits on one ad-server account.
+  a buyer. :class:`BuyAdapters` answers the adapter of a buy, stored or being created. A buy sits
+  on one ad-server account until #2483 books one buy across keys.
 * **Through an account.** :func:`seller_accounts` lists the seller's ad-server accounts for work
   that has no product: seller-wide answers read each account's adapter class.
 
@@ -30,8 +30,8 @@ from src.adapters import get_adapter_class
 from src.adapters.google_ad_manager import GoogleAdManager
 from src.adapters.kevel import Kevel
 from src.adapters.mock_ad_server import MockAdServer
-from src.core.errors.details import CapabilityRefusalDetails, ConfigurationDetails
-from src.core.exceptions import AdCPCapabilityNotSupportedError, AdCPConfigurationError, AdCPPersistedStateError
+from src.core.errors.details import ConfigurationDetails
+from src.core.exceptions import AdCPConfigurationError, AdCPPersistedStateError
 from src.core.schemas import Error
 
 if TYPE_CHECKING:
@@ -112,25 +112,24 @@ class BuyAdapters:
 
     The one entry point for work on a buy: :meth:`for_products` for a buy being created, from the
     products the request names, and :meth:`of` for a stored buy, from the products its packages
-    book. Both apply the one rule this class owns, that a buy sits on one ad-server account. One
-    adapter is built per account and reused for every buy on it in the request, so a read over many
-    buys builds one ad-server client. Construct it on the repositories of an open unit of work and
-    use it while the unit is open: the products, and the record each is read through, are loaded
-    on that unit's session (#1644, #2647).
+    book. Every buy of a request sits on the tenant's one account, the key until #2890, so one
+    adapter is built and reused for every buy, and a read over many buys builds one ad-server
+    client. Construct it on the repositories of an open unit of work and use it while the unit is
+    open: the products, and the record each is read through, are loaded on that unit's session
+    (#1644, #2647).
     """
 
     def __init__(self, identity: ResolvedIdentity, media_buys: MediaBuyRepository, products: ProductRepository):
         self._identity = identity
         self._media_buys = media_buys
         self._products = products
-        self._built: dict[ConnectionKey, Adapter] = {}
+        self._built: Adapter | None = None
 
     def of(self, media_buy_id: str) -> Adapter:
         """The adapter of the account the stored buy *media_buy_id*'s packages book products on.
 
         Raises:
             AdCPPersistedStateError: The seller no longer holds any product the buy's packages book.
-            AdCPCapabilityNotSupportedError: The buy's products sit on several accounts.
             AdCPConfigurationError: The account's adapter cannot be built.
         """
         product_ids = sorted(
@@ -141,16 +140,16 @@ class BuyAdapters:
     def reachable(self, media_buy_ids: Sequence[str], advisories: list[Error]) -> dict[str, Adapter]:
         """The adapter of each stored buy the seller can still reach, for a read over many buys.
 
-        A buy :meth:`of` refuses (its products are gone, or sit on several accounts) is left out and
-        its refusal appended to *advisories*, so the read answers for the other buys and reports
-        that one in ``errors[]``. An adapter the seller cannot build refuses the whole read; #2895
-        answers that per buy instead.
+        A buy :meth:`of` refuses because its products are gone is left out and its refusal
+        appended to *advisories*, so the read answers for the other buys and reports that one in
+        ``errors[]``. An adapter the seller cannot build refuses the whole read; #2895 answers
+        that per buy instead.
         """
         adapters: dict[str, Adapter] = {}
         for media_buy_id in media_buy_ids:
             try:
                 adapters[media_buy_id] = self.of(media_buy_id)
-            except (AdCPPersistedStateError, AdCPCapabilityNotSupportedError) as refusal:
+            except AdCPPersistedStateError as refusal:
                 advisories.append(Error.from_exception(refusal))
         return adapters
 
@@ -158,44 +157,32 @@ class BuyAdapters:
         """The adapter of the account *products*, the ones a buy being created names, sit on.
 
         Raises:
-            AdCPCapabilityNotSupportedError: The products sit on several accounts.
             AdCPConfigurationError: The account's adapter cannot be built.
         """
         return self._adapter(products, media_buy_id=None)
 
     def _adapter(self, products: Sequence[Product], *, media_buy_id: str | None) -> Adapter:
-        """The adapter of the one account *products* sit on.
+        """The adapter of the account *products* sit on.
 
-        CEILING: a buy sits on one ad-server account. Today every product of a tenant sits on the
-        tenant's one account, so a buy's products always form one; several accounts per seller
-        arrive with #2892, and booking one buy across them, with a placement per account, is
-        #2483's. The two refusals, codes from the pinned AdCP 3.2.7 ``enums/error-code.json``:
+        CEILING: a buy sits on one ad-server account until #2483 books one buy across keys. The
+        key is the tenant until #2890 (:func:`_key`), and *products* come from this unit's
+        tenant-scoped repository, so every product here sits on the same account and any one
+        of them reaches its record. Several keys arrive only with #2890 and #2892.
 
-        * No account: the buy's packages book products the seller no longer holds, a defect in
-          the seller's store. CONFIGURATION_ERROR, terminal: "The seller's deployment is
-          misconfigured in a way that prevents handling the request — the buyer cannot fix it,
-          retrying will not help, and reporting to the seller's operator is the only remediation."
-        * Several accounts, unreachable before #2892: UNSUPPORTED_FEATURE, correctable: "A
-          requested feature or field is not supported by this seller ... Recovery: correctable
-          (check get_adcp_capabilities and remove unsupported fields)". A buyer can book the
-          products as separate buys.
+        No product at all means the buy's packages book products the seller no longer holds, a
+        defect in the seller's store. CONFIGURATION_ERROR, terminal (pinned AdCP 3.2.7
+        ``enums/error-code.json``): "The seller's deployment is misconfigured in a way that
+        prevents handling the request — the buyer cannot fix it, retrying will not help, and
+        reporting to the seller's operator is the only remediation."
         """
-        on_account: dict[ConnectionKey, Product] = {}
-        for product in products:
-            on_account.setdefault(_key(product), product)
-        if not on_account:
+        if not products:
             raise AdCPPersistedStateError(
                 details=ConfigurationDetails(media_buy_id=media_buy_id),
                 internal_detail=LookupError(f"media buy {media_buy_id} books no product the seller holds"),
             )
-        if len(on_account) > 1:
-            raise AdCPCapabilityNotSupportedError(
-                details=CapabilityRefusalDetails(capability="media_buy_across_ad_server_accounts")
-            )
-        key, product = next(iter(on_account.items()))
-        if key not in self._built:
-            self._built[key] = get_adapter(self._identity, product)
-        return self._built[key]
+        if self._built is None:
+            self._built = get_adapter(self._identity, products[0])
+        return self._built
 
 
 def _key(product: Product) -> ConnectionKey:

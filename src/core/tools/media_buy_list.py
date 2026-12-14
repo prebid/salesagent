@@ -195,8 +195,8 @@ def _get_media_buys_impl(
         # Resolve package configs for all media buys in one batch query
         packages_by_media_buy = _fetch_packages(all_media_buy_ids, uow)
 
-        # Each buy's adapter, read on this unit's session, one per ad-server account, and only
-        # when the buyer asked for snapshots. A buy the seller can no longer reach is reported in
+        # Each buy's adapter, read on this unit's session, and only when the buyer asked for
+        # snapshots. A buy the seller can no longer reach is reported in
         # errors[] with its refusal, and its packages answer SNAPSHOT_UNSUPPORTED. An adapter the
         # seller cannot build refuses the whole read; #2895 answers that per package instead.
         adapter_of_buy: dict[str, Adapter] = {}
@@ -210,21 +210,21 @@ def _get_media_buys_impl(
     # Get snapshots from adapter if requested
     snapshot_data: dict[str, dict[str, Snapshot | None]] = {}  # media_buy_id -> package_id -> Snapshot
 
-    # One snapshot read per adapter, over the packages of the buys on its account. A buy whose
-    # adapter has no realtime reporting answers SNAPSHOT_UNSUPPORTED for its packages.
-    for adapter in {id(adapter): adapter for adapter in adapter_of_buy.values()}.values():
-        buy_ids = [media_buy_id for media_buy_id, of_buy in adapter_of_buy.items() if of_buy is adapter]
-        if adapter.capabilities.supports_realtime_reporting:
-            # (media_buy_id, package_id, platform_line_item_id) for each package of those buys
-            package_refs = [
-                (media_buy_id, pkg.package_id, (pkg.package_config or {}).get("platform_line_item_id"))
-                for media_buy_id in buy_ids
-                for pkg in packages_by_media_buy.get(media_buy_id, [])
-            ]
-            for media_buy_id, by_package in adapter.get_packages_snapshot(package_refs).items():
-                snapshot_data.setdefault(media_buy_id, {}).update(by_package)
-        else:
-            unsupported_buys.update(buy_ids)
+    # One snapshot read, over the packages of every buy the seller reaches: they all sit on the
+    # tenant's one account until #2483 books one buy across keys, so one adapter answers them. An
+    # adapter with no realtime reporting answers SNAPSHOT_UNSUPPORTED for their packages.
+    adapter = next(iter(adapter_of_buy.values()), None)
+    if adapter is not None and adapter.capabilities.supports_realtime_reporting:
+        # (media_buy_id, package_id, platform_line_item_id) for each package of those buys
+        package_refs = [
+            (media_buy_id, pkg.package_id, (pkg.package_config or {}).get("platform_line_item_id"))
+            for media_buy_id in adapter_of_buy
+            for pkg in packages_by_media_buy.get(media_buy_id, [])
+        ]
+        for media_buy_id, by_package in adapter.get_packages_snapshot(package_refs).items():
+            snapshot_data.setdefault(media_buy_id, {}).update(by_package)
+    else:
+        unsupported_buys.update(adapter_of_buy)
 
     # Build response
     response_media_buys: list[GetMediaBuysMediaBuy] = []

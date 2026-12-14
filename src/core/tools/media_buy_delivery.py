@@ -216,8 +216,8 @@ def get_media_buy_delivery(
         # Per-buy adapter failures degrade (UC-004): record an advisory error and continue
         # with the other buys instead of aborting the whole multi-buy request.
         adapter_errors: list[Error] = []
-        # Each buy's adapter, read on this unit's session, one per ad-server account. A buy the
-        # seller can no longer reach is reported in errors[] with its refusal and left out below.
+        # Each buy's adapter, read on this unit's session. A buy the seller can no longer reach
+        # is reported in errors[] with its refusal and left out below.
         assert uow.products is not None
         adapter_of_buy = BuyAdapters(identity, repo, uow.products).reachable(
             [media_buy_id for media_buy_id, _ in target_media_buys], adapter_errors
