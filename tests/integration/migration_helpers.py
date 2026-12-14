@@ -92,6 +92,20 @@ def run_alembic_downgrade(db_url: str, target_revision: str) -> None:
     _run_alembic_command(db_url, command.downgrade, target_revision)
 
 
+def reset_migration_db(migration_db: tuple[Engine, str], revision: str) -> tuple[Engine, str]:
+    """Rewind a private migration database and clear the previous test's tenants."""
+    engine, db_url = migration_db
+    # Clear the previous test's rows before changing revisions: a downgrade can
+    # legitimately reject its encrypted tokens under this test's encryption key.
+    # CASCADE removes every tenant child, including tables added after this helper.
+    with engine.begin() as conn:
+        if inspect(conn).has_table("tenants"):
+            conn.execute(text("TRUNCATE TABLE tenants CASCADE"))
+    run_alembic_upgrade(db_url, revision)
+    run_alembic_downgrade(db_url, revision)
+    return engine, db_url
+
+
 def reset_to_revision(
     migration_db,
     *,
@@ -113,12 +127,8 @@ def reset_to_revision(
 
     Returns ``(engine, db_url)``.
     """
-    engine, db_url = migration_db
-    run_alembic_upgrade(db_url, revision)
-    run_alembic_downgrade(db_url, revision)
+    engine, db_url = reset_migration_db(migration_db, revision)
     with engine.begin() as conn:
-        # Clear every tenant-owned child in the same transaction as the replacement.
-        conn.execute(text("TRUNCATE TABLE tenants CASCADE"))
         seed_tenant(conn, tenant_id=tenant_id, tenant_name=tenant_name, subdomain=subdomain)
     return engine, db_url
 
@@ -126,8 +136,8 @@ def reset_to_revision(
 def seed_tenant(conn, *, tenant_id: str, tenant_name: str, subdomain: str) -> None:
     """Insert a historical tenant using the columns present at this revision.
 
-    Accept a connection so reset's truncate and replacement remain atomic, while
-    a caller can seed a second tenant without clearing the first.
+    Borrow the caller's transaction; a second tenant can be seeded without
+    clearing the first.
     """
     vhost = vhost_for(tenant_id)
     row = {"tenant_id": tenant_id, "name": tenant_name, "subdomain": subdomain, "virtual_host": vhost}

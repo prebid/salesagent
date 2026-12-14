@@ -285,6 +285,8 @@ def covered_storyboards(repo: Path) -> dict[str, list[str]]:
     """Storyboard stems our @storyboard-v3.1 scenarios claim, by scenario identifier."""
     claims: dict[str, list[str]] = {}
     for scenario in storyboard_spec.tagged_scenarios(repo / "tests" / "bdd" / "features"):
+        if scenario.identifier is None:
+            continue  # without a stable identity, its claim cannot be joined to liveness
         # Prefer the scenario's self-declared storyboard name over its (often wrong) @source.
         for name in scenario.self_declared_names:
             claims.setdefault(name, []).append(scenario.identifier)

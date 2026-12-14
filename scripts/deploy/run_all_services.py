@@ -168,23 +168,6 @@ def check_schema_issues():
         print(f"⚠️  Could not check schema: {e}")
 
 
-def init_database():
-    """Initialize database schema and default data."""
-    print("📦 Initializing database schema and default data...")
-    print(
-        "ℹ️  Note: init_db() is safe - it only creates tables (IF NOT EXISTS) and default tenant (if no tenants exist)"
-    )
-
-    try:
-        from src.core.database.database import init_db
-
-        init_db(exit_on_error=True)
-        print("✅ Database initialization complete")
-    except Exception as e:
-        print(f"❌ Database initialization failed: {e}")
-        sys.exit(1)
-
-
 def cleanup(signum=None, frame=None):
     """Clean up all processes on exit."""
     print("\nShutting down all services...")
@@ -230,11 +213,13 @@ def run_migrations():
 
 def run_mcp_server():
     """Run the MCP server."""
-    print("Starting MCP server on port 8080...")
-    # nginx proxies to 8080 whatever ADCP_SALES_PORT says, so the port is passed as an
-    # argument rather than by rewriting the child's environment.
+    runtime = get_settings().runtime
+    # nginx's upstream is fixed at 8080. A deployment serving directly can choose
+    # its listener using the same setting as scripts/run_server.py.
+    port = runtime.adcp_sales_port if runtime.skip_nginx else 8080
+    print(f"Starting MCP server on port {port}...")
     proc = subprocess.Popen(
-        [sys.executable, "scripts/run_server.py", "--port", "8080"],
+        [sys.executable, "scripts/run_server.py", "--port", str(port)],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
     )
@@ -349,14 +334,19 @@ def main():
     # Check database connectivity
     check_database_health()
 
-    # Run migrations
-    run_migrations()
+    # Run migrations, unless the operator runs them as their own step (SKIP_MIGRATIONS=true,
+    # then `python scripts/ops/migrate.py` once per release before the service starts).
+    if get_settings().provisioning.skip_migrations:
+        print("ℹ️  SKIP_MIGRATIONS=true: not running migrations at start")
+    else:
+        run_migrations()
 
     # Check for schema issues (non-blocking)
     check_schema_issues()
 
-    # Initialize database
-    init_database()
+    # Starting the server provisions nothing: no tenant, credential or sample row (#2260).
+    # Tenants come from scripts/setup/setup_tenant.py, the Admin UI, or, for a local demo,
+    # scripts/setup/demo_tenant.py.
 
     # Start services in threads
     threads = []
@@ -393,10 +383,11 @@ def main():
         print("\nPress Ctrl+C to stop all services")
     else:
         print("\n✅ Services started (nginx skipped):")
-        print("  - Unified server: http://localhost:8080")
-        print("    - MCP: http://localhost:8080/mcp")
-        print("    - A2A: http://localhost:8080/a2a")
-        print("    - Admin: http://localhost:8080/admin")
+        origin = f"http://localhost:{runtime.adcp_sales_port}"
+        print(f"  - Unified server: {origin}")
+        print(f"    - MCP: {origin}/mcp")
+        print(f"    - A2A: {origin}/a2a")
+        print(f"    - Admin: {origin}/admin")
         print("\nℹ️  Nginx reverse proxy skipped (SKIP_NGINX=true)")
         print("Press Ctrl+C to stop all services")
 

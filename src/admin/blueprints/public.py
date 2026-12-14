@@ -13,9 +13,17 @@ from src.admin.utils.helpers import clear_session_identity, session_is_tenant_sc
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
-from src.core.database.models import AdapterConfig, CurrencyLimit, Tenant, User, UserRole
+from src.core.database.models import Tenant, User
 from src.core.database.repositories import TenantLookupRepository
 from src.core.database.repositories.principal import PrincipalRepository
+from src.services.tenant_provisioning import (
+    CurrencyLimitSetup,
+    TenantSetup,
+    build_adapter_config,
+    build_admin_user,
+    build_currency_limits,
+    build_tenant,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -197,26 +205,45 @@ def provision_tenant():
     with get_db_session() as db_session:
         now = datetime.now(UTC)
 
+        gam_refresh_token = None
+        gam_network_code = None
+        kevel_network_id = None
+        kevel_api_key = None
+        if adapter_type == "google_ad_manager" and session.get("gam_oauth_completed"):
+            gam_refresh_token = session.pop("gam_refresh_token")
+            gam_network_code = session.pop("gam_network_code", None)
+            session.pop("gam_oauth_completed", None)
+        elif adapter_type == "kevel":
+            kevel_network_id = request.form.get("kevel_network_id", "").strip()
+            kevel_api_key = request.form.get("kevel_api_key", "").strip()
+            if not (kevel_network_id and kevel_api_key):
+                kevel_network_id = kevel_api_key = None
+                flash("Kevel configuration incomplete. You can configure it later in settings.", "warning")
+
         # Create tenant record
-        new_tenant = Tenant(
+        tenant_setup = TenantSetup(
             tenant_id=tenant_id,
             name=publisher_name,
             subdomain=subdomain,
-            # The wildcard vhost nginx really serves — see _self_serve_wildcard_domain.
             virtual_host=f"{subdomain}.{wildcard_domain}",
-            ad_server=adapter_type,
             is_active=True,
             billing_plan="standard",
-            created_at=now,
-            updated_at=now,
-            # Configuration
             enable_axe_signals=True,
             human_review_required=True,
             auto_approve_format_ids=["display_300x250_image", "display_728x90_image"],
-            # Access control
             authorized_emails=[user_email.lower()],
             authorized_domains=[email_domain] if email_domain else None,
+            adapter=adapter_type,
+            gam_refresh_token=gam_refresh_token,
+            gam_network_code=gam_network_code,
+            kevel_network_id=kevel_network_id,
+            kevel_api_key=kevel_api_key,
+            admin_email=user_email,
+            admin_name=user_name,
+            admin_last_login=now,
+            currency_limits=(CurrencyLimitSetup("USD", Decimal("100"), Decimal("10000")),),
         )
+        new_tenant = build_tenant(tenant_setup, now=now)
         # Both ids are freshly generated above (a uuid4 and its first 8 chars), so a
         # collision here would be a generator accident, not two users racing for the
         # same name — the SELECT above is a paranoia fast path, not a claim check.
@@ -224,46 +251,15 @@ def provision_tenant():
         db_session.add(new_tenant)  # structural-guard: uniqueness-index-verdict - generated ids, no user race
 
         # Create adapter configuration
-        adapter_config = AdapterConfig(tenant_id=tenant_id, adapter_type=adapter_type)
-
-        # Adapter-specific configuration
-        if adapter_type == "google_ad_manager":
-            # Check if GAM OAuth was completed
-            if session.get("gam_oauth_completed"):
-                adapter_config.gam_refresh_token = session.pop("gam_refresh_token")
-                adapter_config.gam_network_code = session.pop("gam_network_code", None)
-                session.pop("gam_oauth_completed", None)
-            else:
-                # GAM will be configured later through settings
-                pass
-
-        elif adapter_type == "kevel":
-            # Get Kevel credentials from form
-            kevel_network_id = request.form.get("kevel_network_id", "").strip()
-            kevel_api_key = request.form.get("kevel_api_key", "").strip()
-
-            if kevel_network_id and kevel_api_key:
-                adapter_config.kevel_network_id = kevel_network_id
-                adapter_config.kevel_api_key = kevel_api_key
-            else:
-                flash("Kevel configuration incomplete. You can configure it later in settings.", "warning")
-
-        # The mock adapter needs no additional configuration.
+        adapter_config = build_adapter_config(tenant_setup, now=now)
 
         db_session.add(adapter_config)
 
         # Create default currency limit (USD with $10,000 daily budget)
-        currency_limit = CurrencyLimit(
-            tenant_id=tenant_id,
-            currency_code="USD",
-            max_daily_package_spend=Decimal("10000.00"),
-            min_package_budget=Decimal("100.00"),
-        )
+        currency_limit = build_currency_limits(tenant_id, tenant_setup.currency_limits)[0]
         db_session.add(currency_limit)
 
         # Create or update admin user
-        import uuid
-
         # Adopt an existing user for this tenant rather than inserting.
         # uq_users_tenant_email is the authority, so the same adoption serves
         # the loser of a concurrent signup — and the savepoint keeps the
@@ -281,16 +277,7 @@ def provision_tenant():
                 return existing_user
             return None
 
-        admin_user = User(
-            user_id=str(uuid.uuid4()),
-            tenant_id=tenant_id,
-            email=user_email.lower(),
-            name=user_name,
-            role=UserRole.ADMIN,
-            is_active=True,
-            created_at=now,
-            last_login=now,
-        )
+        admin_user = build_admin_user(tenant_setup, now=now)
         adopted = resolve_or_write(
             db_session,
             conflict=adopt_existing_user,

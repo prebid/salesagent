@@ -264,6 +264,32 @@ def html5_bundle_specs(
     return bundle, image_spec("backup_image", url=backup_url, width=backup_width, height=backup_height)
 
 
+def html5_zip_bundle(
+    *, content: bytes | None = None, compression: int = 0, members: int = 1, damaged: bool = False
+) -> bytes:
+    """A stable HTML5 zip; overrides exercise compressed size and member validation."""
+    import io
+    import zipfile
+
+    if content is None:
+        content = b'<html><body><a href="javascript:window.open(clickTag)">Example ad</a></body></html>'
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as bundle:
+        for index in range(members):
+            info = zipfile.ZipInfo(
+                "index.html" if index == 0 else f"asset-{index}.html", date_time=(2026, 1, 1, 0, 0, 0)
+            )
+            info.compress_type = compression
+            bundle.writestr(info, content)
+    result = bytearray(buffer.getvalue())
+    if damaged:
+        with zipfile.ZipFile(io.BytesIO(result)) as archive:
+            info = archive.infolist()[0]
+            start = info.header_offset + 30 + len(info.filename.encode()) + len(info.extra)
+            result[start : start + min(16, info.compress_size)] = b"\xff" * min(16, info.compress_size)
+    return bytes(result)
+
+
 #: The reference-catalog format of the approved library creative scenarios reference by id: a
 #: format the committed capture serves and the harness's default product accepts.
 LIBRARY_IMAGE_FORMAT = "display_300x250_image"

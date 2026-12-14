@@ -1,12 +1,13 @@
 """A GAM product's custom targeting reaches the line item in the shape GAM accepts (#1034).
 
 ``implementation_config.custom_targeting_keys`` is internal and never crosses the AdCP wire,
-so no BDD scenario or storyboard can see it: the only observable is what the adapter sends
-GAM. These tests drive the real adapter against a real database, with only the GAM client
+so no BDD scenario or storyboard can see what a valid one books: the only observable is what
+the adapter sends GAM. (The refusal of one GAM cannot take does reach the buyer, and
+``tests/bdd/features/local-gam-seller.feature`` grades it on the wire.) These tests drive the real adapter against a real database, with only the GAM client
 stood in, and read ``customTargeting`` off the line item handed to ``createLineItems``.
 
 GAM allows a custom targeting tree three levels deep, with an OR at the top: an OR set of
-AND sets of ``CustomCriteria`` (API v202602, ``LineItemService.Targeting.customTargeting``).
+AND sets of ``CustomCriteria`` (API v202608, ``LineItemService.Targeting.customTargeting``).
 Buyer and product targeting are read into one model of that shape (``CustomTargeting``),
 ANDed there, and rendered once.
 """
@@ -170,7 +171,7 @@ def test_a_name_and_the_id_it_resolves_to_reach_gam_once(bound_factory_session):
 
 
 def test_a_product_config_gam_cannot_take_is_the_sellers_to_fix(bound_factory_session):
-    """The seller's configuration, so CONFIGURATION_ERROR: refused before any GAM call.
+    """The seller's configuration, so CONFIGURATION_ERROR naming the field: refused before any GAM call.
 
     A legacy key saved beside the groups is what the old blueprint merge produced.
     """
@@ -178,9 +179,10 @@ def test_a_product_config_gam_cannot_take_is_the_sellers_to_fix(bound_factory_se
     merged = WIDGET_GROUPS | {"22002": "premium"}
     buyer_overlay = Targeting(custom={"gam": {"key_values": {"22002": "premium"}}})
 
-    with pytest.raises(AdCPConfigurationError):
+    with pytest.raises(AdCPConfigurationError) as exc_info:
         _create_media_buy(client_manager, merged, targeting_overlay=buyer_overlay)
 
+    assert exc_info.value.field == "custom_targeting_keys"
     custom_targeting_service = client_manager.get_service("CustomTargetingService")
     assert custom_targeting_service.getCustomTargetingValuesByStatement.call_args_list == []
     assert client_manager.get_service("OrderService").createOrders.call_args_list == []

@@ -2,6 +2,15 @@
 
 {% block title %}Policy Settings - {{ tenant_name }}{% endblock %}
 
+{% macro form_actions() %}
+        <div class="row mt-3 edit-only">
+            <div class="col-md-12">
+                <button type="submit" class="btn btn-primary">Save All Policy Settings</button>
+                <button type="button" class="btn btn-secondary" onclick="exitEditMode()">Cancel</button>
+            </div>
+        </div>
+{% endmacro %}
+
 {% block content %}
 <style>
     /* View mode styles */
@@ -99,6 +108,7 @@
 
     <div id="policy-container" class="view-mode">
         <form action="{{ request.script_root }}/tenant/{{ tenant_id }}/policy/update" method="POST" id="policy-form">
+        {{ form_actions() }}
         <div class="row mt-4">
             <!-- General Settings -->
             <div class="col-md-4">
@@ -299,12 +309,7 @@ competitor.com">{{ '\n'.join(policy.prohibited_advertisers) }}</textarea>
             </div>
         </div>
 
-        <div class="row mt-3 edit-only">
-            <div class="col-md-12">
-                <button type="submit" class="btn btn-primary">Save All Policy Settings</button>
-                <button type="button" class="btn btn-secondary" onclick="exitEditMode()">Cancel</button>
-            </div>
-        </div>
+        {{ form_actions() }}
         </form>
     </div>
 
@@ -407,9 +412,13 @@ document.addEventListener('DOMContentLoaded', function() {
     let formChanged = false;
     let isSubmitting = false;
 
+    // 'input' fires on every keystroke; 'change' only once a field loses focus, so typing
+    // and then leaving the page would otherwise skip the warning.
     formElements.forEach(element => {
-        element.addEventListener('change', function() {
-            formChanged = true;
+        ['input', 'change'].forEach(eventName => {
+            element.addEventListener(eventName, function() {
+                formChanged = true;
+            });
         });
     });
 

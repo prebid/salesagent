@@ -134,8 +134,8 @@ Add to your Claude config (`~/Library/Application Support/Claude/claude_desktop_
 }
 ```
 
-Replace `YOUR_TOKEN` with a token of an advertiser of the `default` tenant
-([API Token](docs/user-guide/advertisers.md#api-token)). To reach another tenant, see
+Replace `YOUR_TOKEN` with a token of an advertiser of the tenant you are calling: for the demo
+tenant, the one `docker compose logs demo-setup` printed ([quickstart step 6](docs/quickstart.md#6-create-a-tenant)). To reach another tenant, see
 [quickstart step 7](docs/quickstart.md#7-connect-an-ai-agent).
 
 ---

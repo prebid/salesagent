@@ -159,6 +159,26 @@ AdCPPricingOption = (
 )
 
 
+def without_prices(option: AdCPPricingOption) -> AdCPPricingOption | None:
+    """An anonymous discovery option, retaining identity but no commercial values.
+
+    AdCP get_products.mdx's Authentication Behavior requires no pricing without
+    credentials. core/product.json still requires a nonempty pricing_options list;
+    most pricing-options/*.json allow metadata without amounts. CPA requires
+    fixed_price and cannot be announced anonymously. Rebuild the others from
+    public metadata so optional commercial fields cannot survive.
+    """
+    if isinstance(option, CpaPricingOption):
+        return None
+    metadata: dict[str, object] = {
+        "pricing_option_id": option.pricing_option_id,
+        "currency": option.currency,
+    }
+    if isinstance(option, (CpvPricingOption, CppPricingOption, TimeBasedPricingOption)):
+        metadata["parameters"] = option.parameters
+    return type(option).model_validate(metadata)
+
+
 #: The discriminated union as a VALIDATOR, for a caller that holds an arbitrary document
 #: and needs the pin's verdict on it. One such caller exists: the runtime malformation gate
 #: (``GATED_ITEMS``, ``tests/factories/malformed.py``), which validates every dispatched

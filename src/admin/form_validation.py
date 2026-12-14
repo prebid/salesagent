@@ -21,6 +21,7 @@ from decimal import Decimal
 from typing import Any
 
 from flask import request
+from pydantic import BaseModel, ValidationError
 
 from src.core.helpers.publisher_property_helpers import STALE_SELECTION_MESSAGE
 from src.core.operator_errors import FormIssue, InvalidFormInput
@@ -56,6 +57,18 @@ def json_object_body(field: str = "body") -> dict[str, Any]:
     if not isinstance(body, dict):
         raise InvalidFormInput(FormIssue(field, f"{field} must be a JSON object"))
     return body
+
+
+def validated_form_document[M: BaseModel](model: type[M], field: str, document: object) -> M:
+    """*document*, the value submitted as *field*, validated as *model*, or refused for *field*.
+
+    The refusal carries one issue per error pydantic found (:meth:`FormIssue.from_validation_error`):
+    each names its location under *field*, never the submitted value.
+    """
+    try:
+        return model.model_validate(document)
+    except ValidationError as e:
+        raise InvalidFormInput(*FormIssue.from_validation_error(field, e, document)) from e
 
 
 def required_values(data: dict[str, Any], *fields: str) -> list[Any]:

@@ -127,7 +127,7 @@ Feature: A Google Ad Manager seller books each package's own volume, type, prior
     # than the budget, and a DAILY goal floors the spread over 14 days (2529.76).
     # WEEKLY is not a goal type GAM accepts on PRICE_PRIORITY, so the type's LIFETIME goal is booked.
     # A NONE goal has no units: GAM stores -1 for it, whatever was sent (read back on the network in
-    # run f1df24a0; Google's v202602 docs say nothing about units under NONE).
+    # run f1df24a0 on v202602; the v202608 reference leaves units under NONE unspecified).
     Examples:
       | configured | budget | bid   | micros   | goalType | units  |
       | LIFETIME   | 560    | 4.00  | 4000000  | LIFETIME | 140000 |

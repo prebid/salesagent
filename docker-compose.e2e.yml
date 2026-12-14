@@ -173,6 +173,10 @@ services:
       # network resolves to a bridge address, so ALLOW_PRIVATE has to stay open
       # regardless, and opening it relaxes exactly those flags.
       ADCP_OUTBOUND_ALLOW_PRIVATE: "true"
+      # A GAM call refused for quota is retried after 1 s, then 2, 4 and 8, rather than
+      # production's 5 s start, within the 20 s budget: the scenario's HTTP client gives a
+      # request 30 s, and the suite's parallel workers share one network's quota.
+      GAM_QUOTA_BACKOFF_BASE_SECONDS: "1"
       # (SSL_CERT_FILE for this service is set ONCE, below, next to the signing
       # KEK — see that block. Both branches added the key here independently and
       # a second copy would be a duplicate mapping key.)
@@ -214,7 +218,6 @@ services:
       # origin a reference must be recognized by and rerouted from.
       CREATIVE_AGENT_URL: https://creative-agent.adcp.test:8443/api/creative-agent/mcp
       CREATIVE_AGENT_ORIGIN: https://creative.adcontextprotocol.org
-      CREATE_DEMO_TENANT: "true"
       # The LIVE server needs the same signing KEK the dev stack has (#1291 D1).
       # A scenario's Given mints a tenant signing key through production, which
       # stores the private PEM encrypted under this KEK; the server then has to
@@ -856,7 +859,6 @@ services:
       # runs `uv sync` against real pypi.org during tox provisioning, which
       # needs the public roots this combined file still carries.
       SSL_CERT_FILE: /app/.test-tls/combined-ca.pem
-      CREATE_SAMPLE_DATA: "true"
       DELIVERY_WEBHOOK_INTERVAL: "5"
       # The source is bind-mounted, so the host's in-tree __pycache__ comes with
       # it — and those .pyc embed host absolute paths in co_filename, which makes

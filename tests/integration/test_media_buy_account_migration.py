@@ -26,9 +26,8 @@ from tests.integration.migration_helpers import (
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
 _REVISION = "5b0563cb0ac6"
-_PREVIOUS = "a3a9e980762e"
-_SIGNING_REVISION = "b8d3e5f1a207"
-_PREVIOUS_HEADS = {_PREVIOUS, _SIGNING_REVISION}
+_PREVIOUS = "cd97752b50a2"
+_PREVIOUS_HEADS = {_PREVIOUS}
 _TENANT = "account_migration"
 _PRINCIPAL = "buyer"
 
@@ -42,7 +41,6 @@ def legacy(migration_db):
         tenant_name="Account migration",
         subdomain="account-migration",
     )
-    run_alembic_upgrade(url, _SIGNING_REVISION)
     seed_principal(engine, tenant_id=_TENANT, principal_id=_PRINCIPAL)
     for account_id, sandbox, brand_id in (
         ("acc_live", None, None),

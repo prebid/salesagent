@@ -249,13 +249,22 @@ The authoritative field list is the `GAMImplementationConfig` schema in `src/ada
 
   `keyId` is a numeric GAM custom targeting key ID. Each value is a numeric GAM value ID, or a value name, which is looked up in GAM and created if it does not exist. A value written `{"name": "..."}` is always a name, even when it is all digits.
   Two older formats are still read. In `{"<key_id>": "<value_name>"}` a `NOT_<key_id>` key excludes the value, and the value is always a name, even when it is all digits. `{"include": {"<key_id>": [values]}, "exclude": {...}, "operator": "AND"}` reads values the way the groups format does. The edit page shows a product stored in either one in the groups format, with a name of digits written `{"name": "..."}`, and saving stores the groups format.
-  A criterion with no values and a group with no criteria are ignored. Anything else GAM cannot take, such as a key that is not a numeric key ID or a field none of the formats has, is refused when the product is saved. A product already stored that way refuses every media buy with `CONFIGURATION_ERROR`; its edit page says so and keeps the stored targeting until new targeting is set.
+  A criterion with no values and a group with no criteria are ignored. Anything else GAM cannot take, such as a key that is not a numeric key ID or a field none of the formats has, is refused when the product is saved. A product already stored that way refuses every media buy with a `CONFIGURATION_ERROR` naming `custom_targeting_keys`, before anything is written to GAM, and a held buy the seller approves stays `pending_approval`; its edit page says so and keeps the stored targeting until new targeting is set.
 
 #### Non-guaranteed automation
 
 - **Field**: `non_guaranteed_automation`
 - **Values**: `automatic` (instant activation), `confirmation_required` (human approval, then automatic activation), `manual` (a human handles all steps)
 - **Defaults**: `manual` for guaranteed, `confirmation_required` for non-guaranteed
+
+#### Native style (creative template)
+
+- **Field**: `native_style_id` (optional)
+- **Value**: The id of a GAM creative template: the one this product's native placeholders name on the line item (`CreativePlaceholder.creativeTemplateId`). Write it as a string of digits (`"987654"`) or as a JSON number (`987654`). `null` or an empty string leaves it unset. It is a creative template's id, and the id of a native style does not work here: in GAM a native style has an id of its own and refers to its creative template (`NativeStyle.creativeTemplateId`).
+- **Any other value**: A value that is neither unset nor a positive whole number (letters, `0`, a decimal, `true`, a list) is refused with a `CONFIGURATION_ERROR` naming `native_style_id`, before anything is written to GAM. On `create_media_buy`, no media buy is created. When the seller approves a held buy, the approval fails and the buy stays `pending_approval`, so the seller can approve it again once the product is fixed.
+- **Booking**: When a line item is booked for this product, every native placeholder (`creativeSizeType: NATIVE`) gets this id as its `creativeTemplateId`. The Ad Manager API reference (v202602) says a placeholder's `creativeTemplateId` is required when its `creativeSizeType` is `NATIVE`, so set the field on every product that sells a native format. A placeholder placed from a format's own `creative_placeholder.creative_template_id` keeps that template. A line item booked before the field was set keeps the placeholders it was booked with.
+- **Native creatives**: The GAM adapter does not create a native creative yet. A buy that names one is refused with `UNSUPPORTED_FEATURE` before anything is written to GAM (see [Creatives GAM refuses before it writes anything](README.md#creatives-gam-refuses-before-it-writes-anything)). Creating one on the booked template is [#2446](https://github.com/prebid/salesagent/issues/2446).
+- **How to set it**: Neither the product form nor the GAM product configuration page has an input for this field. Write it into the product's `implementation_config` JSON (the product row) on every product that accepts native formats.
 
 ## Testing
 
@@ -379,7 +388,7 @@ Response:
 
 - Match the product's formats exactly.
 - Set `expected_creative_count` to the number of creatives you expect per size.
-- Set `is_native: true` for native formats.
+- Set `is_native: true` for native formats. Such a placeholder is booked with the product's `native_style_id` as its creative template (see [Native style](#native-style-creative-template)).
 
 ### Frequency caps
 

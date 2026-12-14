@@ -28,7 +28,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -63,22 +63,33 @@ from tests.helpers.gam_client import gam_delivery_row
 
 @given(
     parsers.re(
-        r'the seller sells through Google Ad Manager as trafficker "(?P<trafficker_id>[^"]+)" on ad unit '
+        r'the seller sells through Google Ad Manager (?:as trafficker "(?P<trafficker_id>[^"]+)"'
+        r"|with no trafficker set) on ad unit "
         r'"(?P<ad_unit_id>[^"]+)", and the buyer is its advertiser "(?P<advertiser_id>[^"]+)"'
         r'(?:, on a network (?:in time zone "(?P<network_time_zone>[^"]+)"'
-        r'|that refuses to name its time zone with "(?P<network_fault>[^"]+)"))?'
+        r'|that refuses to name its time zone with "(?P<network_fault>[^"]+)"'
+        r'|where it signs in as GAM user "(?P<current_user_id>[^"]+)"'
+        r'|that refuses to name the user it signs in as with "(?P<current_user_fault>[^"]+)"(?P<once> once)?))?'
         r"(?:, with product formats '(?P<product_formats>[^']*)')?"
+        r'(?:, with native creative template "(?P<native_template_id>[^"]+)")?'
+        r'(?:, with format "(?P<templated_format>[^"]+)" on creative template "(?P<format_template_id>[^"]+)")?'
         r"(?:, with product settings '(?P<product_settings>[^']*)')?"
     )
 )
 def given_seller_sells_through_gam(
     ctx: dict,
-    trafficker_id: str,
+    trafficker_id: str | None,
     ad_unit_id: str,
     advertiser_id: str,
     network_time_zone: str | None,
     network_fault: str | None,
+    current_user_id: str | None,
+    current_user_fault: str | None,
+    once: str | None,
     product_formats: str | None,
+    native_template_id: str | None,
+    templated_format: str | None,
+    format_template_id: str | None,
     product_settings: str | None,
 ) -> None:
     """Onboard the env's tenant to GAM and sell every product the scenario built on one ad unit.
@@ -88,11 +99,18 @@ def given_seller_sells_through_gam(
     gets one here, with the default pricing option, so its booked buys are on a product the
     seller sells.
 
+    "With no trafficker set" is a seller whose GAM configuration names no trafficker.
+
     The optional network clause states the GAM network's own time zone, or the ``ApiError``
-    reason with which the network refuses to name it; without it the stand-in network keeps
-    its default zone. The optional product-formats clause is a JSON object of the format
-    arms each product sells (``format_ids``, ``format_options``; an arm it omits is none),
-    from which the GAM configuration is generated. The optional
+    reason with which the network refuses to name it; or the GAM user the seller signs in
+    as, or the reason with which the network refuses to name that user, every time or once. Without it the
+    stand-in network keeps its default zone and user. The optional product-formats clause
+    is a JSON object of the format arms each product sells (``format_ids``,
+    ``format_options``; an arm it omits is none), from which the GAM configuration is
+    generated. The optional template clauses name GAM creative templates by id: the one each
+    product's native placeholders name (its ``native_style_id``), and the one a format names
+    for itself. A template is a GAM object, which the env holds on the network the scenario
+    runs against, so it is stated here and not in the product settings. The optional
     product-settings clause is a JSON object of ``implementation_config`` keys the seller
     wrote over the generated GAM configuration of each product it sells. A scenario that
     needs another seller fact adds a clause to this sentence rather than a second seller
@@ -110,8 +128,17 @@ def given_seller_sells_through_gam(
         products=list(scenario_products(ctx).values()),
         network_time_zone=network_time_zone,
         network_fault=network_fault,
+        current_user_id=current_user_id,
+        current_user_fault=current_user_fault,
+        current_user_refusals=1 if once else None,
         implementation_config=json.loads(product_settings) if product_settings is not None else None,
         product_formats=json.loads(product_formats) if product_formats is not None else None,
+        native_template_id=native_template_id,
+        format_templates=(
+            {templated_format: format_template_id}
+            if templated_format is not None and format_template_id is not None
+            else None
+        ),
     )
 
 
@@ -691,6 +718,8 @@ def given_buyer_holds_booked_buy(
     if principal is None:
         # The buyer's own booked buy: the one the seller's approval of a creative pushes to.
         ctx["live_media_buy"] = media_buy
+    else:
+        ctx["other_buyers_media_buy"] = media_buy
 
 
 @given(parsers.re(r'the buyer has (?P<state>paused|left) package "(?P<package>[^"]+)" of the buy$'))
@@ -729,12 +758,12 @@ def _image_creative(creative_id: str, url: str) -> dict[str, Any]:
 @given(
     parsers.re(
         r'the buyer (?P<tense>syncs|synced) a 300x250 image creative "(?P<creative_id>[^"]+)" showing '
-        r'"(?P<url>[^"]+)" assigned to packages? "(?P<packages>[^"]+)"'
+        r'"(?P<url>[^"]+)"(?: assigned to packages? "(?P<packages>[^"]+)")?'
         r"(?: with weight (?P<weight>\d+))?(?P<dry_run> as a dry run)?$"
     )
 )
 def given_buyer_syncs_image_creative(
-    ctx: dict, tense: str, creative_id: str, url: str, packages: str, weight: str | None, dry_run: str | None
+    ctx: dict, tense: str, creative_id: str, url: str, packages: str | None, weight: str | None, dry_run: str | None
 ) -> None:
     """The buyer's sync of one image creative assigned to the stated packages: sent now ("synced"), or by the When.
 
@@ -742,7 +771,8 @@ def given_buyer_syncs_image_creative(
     succeeded, so a later step grades what the seller did with it rather than a refusal.
     """
     ctx["creatives"] = [_image_creative(creative_id, url)]
-    ctx["assignments"] = {creative_id: comma_list(packages)}
+    if packages is not None:
+        ctx["assignments"] = {creative_id: comma_list(packages)}
     if weight is not None:
         for package in ctx["assignments"][creative_id]:
             _ask_assignment_terms(ctx, creative_id, package, weight=int(weight))
@@ -755,6 +785,34 @@ def given_buyer_syncs_image_creative(
         ctx.pop("assignments", None)
         ctx.pop("assignment_terms", None)
         ctx.pop("dry_run", None)
+
+
+@given(
+    parsers.re(
+        r'the buyer synced a 300x250 image creative "(?P<creative_id>[^"]+)" showing "(?P<url>[^"]+)", which a sync '
+        r"from before #2417 assigned to the other buyer's package \"(?P<package>[^\"]+)\"$"
+    )
+)
+def given_pre_2417_assignment_to_other_buyers_package(ctx: dict, creative_id: str, url: str, package: str) -> None:
+    """The buyer's synced creative, and the assignment row the unscoped package lookup wrote before #2417.
+
+    sync_creatives now refuses that assignment (PACKAGE_NOT_FOUND), so the sync sends the
+    creative alone and the row is stored directly: a database written before the fix still
+    holds such rows.
+    """
+    from tests.factories import CreativeAssignmentFactory
+
+    ctx["creatives"] = [_image_creative(creative_id, url)]
+    when_sync_creative_with_assignments(ctx)
+    assert ctx.get("error") is None, f"the buyer's earlier sync of {creative_id!r} failed: {ctx.get('error')!r}"
+    ctx.pop("creatives", None)
+    CreativeAssignmentFactory(
+        tenant_id=ctx["tenant"].tenant_id,
+        creative_id=creative_id,
+        principal_id=ctx["principal"].principal_id,
+        media_buy_id=ctx["other_buyers_media_buy"].media_buy_id,
+        package_id=package,
+    )
 
 
 _REFERENCES_LIBRARY_CREATIVE = (
@@ -824,9 +882,12 @@ def _assert_holds_exactly(held: list[Any], expected: list[Any], what: str) -> No
     answer in the order the seller created things: read back in id order, run 025d613f held a
     creative on line items "5000001,5000002" as [5000002, 5000001], and run f18f96f3 held the
     creatives "ready.png, held.png", created in that order, as [held.png, ready.png].
+
+    The message lists both sides in ``repr`` order: an item may hold a cell with its type
+    (``_typed``) or None, and neither orders against the other.
     """
     assert Counter(held) == Counter(expected), (
-        f"expected GAM to hold {what} {sorted(expected)}; it holds {sorted(held)}"
+        f"expected GAM to hold {what} {sorted(expected, key=repr)}; it holds {sorted(held, key=repr)}"
     )
 
 
@@ -947,6 +1008,29 @@ def then_gam_created_one_image_redirect(ctx: dict, advertiser_id: str, image_url
     assert created == expected, f"expected GAM to create {expected}; it created {created}"
 
 
+@then(
+    parsers.parse(
+        'Google Ad Manager created one HTML5 creative for advertiser "{advertiser_id}" whose html5 asset is the '
+        "buyer's zip bundle, in a file with a zip extension, and which names no image URL"
+    )
+)
+def then_gam_created_one_html5_creative(ctx: dict, advertiser_id: str) -> None:
+    """GAM holds exactly one creative from this scenario: an ``Html5Creative`` carrying the bundle's own bytes.
+
+    Ad Manager API v202608 ``Html5Creative.html5Asset``: the ``assetByteArray`` "must be a
+    zip bundle" and the ``fileName`` "must have a zip extension". In process the bytes are the
+    ones the buyer's bundle host served, so a bundle the seller did not fetch cannot pass; a
+    real network does not read the bytes back, and answers the asset GAM holds by its
+    ``assetId`` (``gam_asset_is_the_bundle``).
+    """
+    created = _creatives_created(ctx)
+    kinds = [(c["xsi_type"], str(c["advertiserId"]), c.get("imageUrl")) for c in created]
+    assert kinds == [("Html5Creative", advertiser_id, None)], f"expected one Html5Creative; GAM created {created}"
+    asset = created[0]["html5Asset"]
+    assert ctx["env"].gam_asset_is_the_bundle(asset, ctx["html5_bundle"]), f"the html5 asset {asset} is not the bundle"
+    assert str(asset.get("fileName", "")).endswith(".zip"), f"the html5 asset's file name {asset.get('fileName')!r}"
+
+
 @then(parsers.re(r"Google Ad Manager created that creative at size (?P<width>\d+)x(?P<height>\d+)$"))
 def then_gam_created_creative_at_size(ctx: dict, width: str, height: str) -> None:
     """The one creative GAM created has this ``size``: GAM keeps a creative's size for life."""
@@ -964,7 +1048,7 @@ def then_gam_created_creative_at_size(ctx: dict, width: str, height: str) -> Non
 def then_gam_associated_with_size_override(ctx: dict, sizes: str | None) -> None:
     """One association, of the one creative onto the one line item, carrying exactly these sizes, or none.
 
-    Ad Manager API v202602 ``LineItemCreativeAssociation.sizes``: "Overrides the value set for
+    Ad Manager API v202608 ``LineItemCreativeAssociation.sizes``: "Overrides the value set for
     Creative.size, which allows the creative to be served to ad units that would otherwise
     not be compatible for its actual size." "At its own size" is an association stating none.
     The scenarios say the association "carries" its sizes, which is a set: they are compared
@@ -997,7 +1081,7 @@ def then_gam_serves_creative_on_package_line_item_at(
 ) -> None:
     """On the line item of *product_id*'s package, or on *line_item*, the one creative GAM created serves at *sizes*.
 
-    Ad Manager API v202602 ``LineItemCreativeAssociation.sizes``: "Overrides the value set for
+    Ad Manager API v202608 ``LineItemCreativeAssociation.sizes``: "Overrides the value set for
     Creative.size". So the sizes a creative serves at on a line item are its association's
     ``sizes``, or the creative's own ``size`` when the association states none. One
     association of the creative on that line item. A buy GAM created names the line item by
@@ -1049,8 +1133,8 @@ def _modification_of(creative: Mapping[str, Any]) -> tuple[str, Any, Any]:
 def then_gam_creative_unmodified(ctx: dict) -> None:
     """The one creative GAM holds was not modified since "holds one creative" last read it: nothing more was sent.
 
-    Ad Manager API v202602 ``Creative.lastModifiedDateTime``: "The date and time this creative
-    was last modified. This attribute is assigned by Google and is readonly." An
+    Ad Manager API v202608 ``Creative.lastModifiedDateTime``: "The date and time this creative
+    was last modified." An
     ``updateCreatives`` re-sending the same content leaves ``imageUrl`` as it was and moves
     this stamp, on the stand-in (which stamps each update) and on a live network alike. The
     stamp read must be there, or the comparison would hold whatever was sent. Ceiling: a live
@@ -1201,18 +1285,36 @@ _LINE_ITEM_READERS = {
 _INTEGER_COLUMNS = frozenset({"priority", "costPerUnitMicros", "units"})
 
 
+def _typed(value: Any) -> tuple[type, Any] | None:
+    """A numeric cell as ``(type, value)``, so 5, 5.0 and "5" are three cells; None for a cell that states nothing."""
+    return None if value is None else (type(value), value)
+
+
+#: The placeholder columns the placeholders Then compares: how each is read off the placeholder
+#: the seller sent, and how its cell is read. An empty cell is a placeholder that does not state
+#: the key. ``creativeTemplateId`` is read with its type (``_typed``).
+_PLACEHOLDER_READERS: dict[str, tuple[Callable[[dict[str, Any]], Any], Callable[[str], Any]]] = {
+    "size": (lambda sent: f"{sent['size']['width']}x{sent['size']['height']}", str),
+    "creativeSizeType": (lambda sent: sent.get("creativeSizeType"), lambda cell: cell or None),
+    "creativeTemplateId": (
+        lambda sent: _typed(sent.get("creativeTemplateId")),
+        lambda cell: _typed(int(cell) if cell else None),
+    ),
+}
+
+
 def _expected_line_items(datatable: Any) -> list[dict[str, Any]]:
-    """The booking Then's table, one row per line item, an integer column as ``(int, value)``."""
+    """The booking Then's table, one row per line item, an integer column as ``(int, value)`` (``_typed``)."""
     return [
-        {column: (int, int(cell)) if column in _INTEGER_COLUMNS else cell for column, cell in row.items()}
+        {column: _typed(int(cell)) if column in _INTEGER_COLUMNS else cell for column, cell in row.items()}
         for row in table_rows(datatable)
     ]
 
 
 def _line_item_columns(item: Any) -> dict[str, Any]:
-    """The booking Then's columns read off one GAM line item, an integer column as ``(type, value)``."""
+    """The booking Then's columns read off one GAM line item, an integer column as ``(type, value)`` (``_typed``)."""
     return {
-        column: (type(value), value) if column in _INTEGER_COLUMNS else value
+        column: _typed(value) if column in _INTEGER_COLUMNS else value
         for column, value in ((column, read(item)) for column, read in _LINE_ITEM_READERS.items())
     }
 
@@ -1232,6 +1334,34 @@ def then_line_items_in_package_order(ctx: dict, datatable: Any) -> None:
     assert sent == expected, (
         f"expected GAM to receive line items {expected}; it received {sent} (approval: {ctx.get('approval_result')})"
     )
+
+
+@then("Google Ad Manager received one line item, whose creative placeholders are:")
+def then_line_item_placeholders(ctx: dict, datatable: Any) -> None:
+    """The one line item the seller sent GAM carries exactly these creative placeholders.
+
+    Columns, each optional but ``size``: ``size`` (``<width>x<height>``) | ``creativeSizeType`` |
+    ``creativeTemplateId`` (``_PLACEHOLDER_READERS``). A column the step has no reader for fails
+    it, so a mistyped header is not read as a column the scenario left out. Only the columns
+    the table names are compared, each as the seller sent it: an empty cell is a placeholder
+    that does not state the key, and the step supplies no default for one. Compared as a
+    multiset (``_assert_holds_exactly``), so a missing, extra or repeated placeholder fails it
+    and their order does not. ``creativeTemplateId`` is compared with its type (``_typed``):
+    GAM's is an ``xsd:long``, so a template id sent as text fails it.
+    """
+    line_items = ctx["env"].gam_objects_sent("LineItemService", "createLineItems")
+    assert len(line_items) == 1, f"expected GAM to receive one line item; it received {len(line_items)}"
+    rows = table_rows(datatable)
+    columns = list(rows[0])
+    unread = [column for column in columns if column not in _PLACEHOLDER_READERS]
+    assert not unread, f"the placeholders table names {unread}, which are none of {list(_PLACEHOLDER_READERS)}"
+    assert "size" in columns, f"the placeholders table names {columns} and no 'size', which every placeholder has"
+    sent = [
+        tuple(_PLACEHOLDER_READERS[column][0](placeholder) for column in columns)
+        for placeholder in line_items[0]["creativePlaceholders"]
+    ]
+    expected = [tuple(_PLACEHOLDER_READERS[column][1](row[column]) for column in columns) for row in rows]
+    _assert_holds_exactly(sent, expected, f"the line item's creative placeholders, as {columns}")
 
 
 @then("Google Ad Manager holds each package's line item, under the line item id the package recorded:")
@@ -1327,6 +1457,26 @@ def then_no_order_and_no_line_item(ctx: dict) -> None:
     assert sent == {"createOrders": [], "createLineItems": []}, f"expected GAM to receive nothing; it received {sent}"
 
 
+#: What a scenario says the seller asked GAM for, as the stand-in's ``(service, method)``.
+_GAM_LOOKUPS: dict[str, tuple[str, str]] = {
+    "the user it signs in as": ("UserService", "getCurrentUser"),
+    "the network's ad units": ("InventoryService", "getAdUnitsByStatement"),
+}
+
+
+@then(
+    parsers.re(
+        r"Google Ad Manager was asked (?P<times>once|twice) for "
+        r"(?P<lookup>the user it signs in as|the network's ad units)$"
+    )
+)
+def then_gam_was_asked(ctx: dict, times: str, lookup: str) -> None:
+    """The seller made the GAM call this many times: a quota refusal is retried once, never again by a caller."""
+    calls = ctx["env"].gam_actions_performed(*_GAM_LOOKUPS[lookup])
+    expected = {"once": 1, "twice": 2}[times]
+    assert len(calls) == expected, f"expected GAM to be asked {times} for {lookup}; it was asked {len(calls)} times"
+
+
 @then(
     parsers.re(
         r'Google Ad Manager associated (?:creative "(?P<gam_id>\d+)"|no creative) with the line item it created$'
@@ -1358,3 +1508,11 @@ def then_gam_approved_created_order_twice(ctx: dict) -> None:
         if bound["key"] == "orderId"
     ]
     assert approvals == [str(order["id"])] * 2, f"expected two approvals of order {order['id']}; GAM got {approvals}"
+
+
+@then("Google Ad Manager associated that creative with both line items it created")
+def then_gam_associated_with_both_created_line_items(ctx: dict) -> None:
+    """Two separately booked buys reuse one creative, each on its own newly created line item."""
+    line_items = _line_items_created(ctx)
+    assert len(line_items) == 2, f"expected two booked line items, got {len(line_items)}"
+    then_gam_associated_with_line_items(ctx, ", ".join(str(line_item["id"]) for line_item in line_items))

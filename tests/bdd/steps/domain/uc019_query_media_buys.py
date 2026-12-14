@@ -17,18 +17,27 @@ from pytest_bdd import given, parsers, then, when
 
 from src.core.schemas._base import GetMediaBuysRequest
 from tests.bdd.steps._outcome_helpers import (
-    WIRE_MISSING,
     capture_created_media_buy,
     parked_media_buy,
     payload_or_none,
     require_payload,
+    wire_advisory,
+    wire_advisory_errors,
     wire_dict,
-    wire_lookup,
+    wire_field,
 )
 from tests.bdd.steps.generic._create_request import build_create_request_kwargs
 from tests.bdd.steps.generic._dispatch import dispatch_request
 from tests.bdd.steps.generic._table import bracket_list
 from tests.bdd.steps.generic.then_error import _wire_code, _wire_error_object, _wire_suggestion
+from tests.bdd.steps.generic.then_media_buy_readback import (
+    _resolve_media_buy_id,
+    _wire_media_buy,
+    _wire_media_buy_entry,
+    _wire_media_buy_position,
+    _wire_package,
+    _wire_package_position,
+)
 from tests.factories import (
     CreativeAssignmentFactory,
     CreativeFactory,
@@ -65,14 +74,6 @@ def _register_media_buy(ctx: dict, label: str, media_buy: Any) -> None:
     """
     ctx.setdefault("media_buy_labels", {})[label] = media_buy.media_buy_id
     ctx.setdefault("seeded_media_buys", {})[label] = media_buy
-
-
-def _resolve_media_buy_id(ctx: dict, label: str) -> str:
-    """Resolve a Gherkin label to the real database media_buy_id."""
-    labels = ctx.get("media_buy_labels", {})
-    if label in labels:
-        return labels[label]
-    return label  # fallback: label IS the real ID (legacy)
 
 
 def _resolve_media_buy_ids(ctx: dict, labels: list[str]) -> list[str]:
@@ -1755,44 +1756,10 @@ def then_error_has_suggestion(ctx: dict) -> None:
     _current_suggestion(ctx)
 
 
-@then(parsers.parse('the response errors array should include error code "{code}"'))
-def then_response_errors_include(ctx: dict, code: str) -> None:
-    """Assert response.errors contains the specified error code."""
-    resp = require_payload(ctx)
-    errors = getattr(resp, "errors", None) or []
-    codes = [e.get("code") if isinstance(e, dict) else getattr(e, "code", None) for e in errors]
-    assert code in codes, f"Expected error code '{code}' in response errors, got {codes}"
-
-
 @then(parsers.parse('the response errors should name the omitted media buy "{mb_id}"'))
 def then_errors_name_omitted_media_buy(ctx: dict, mb_id: str) -> None:
-    """Assert an advisory on the BUYER'S WIRE names the row that was left out.
-
-    Reads ``wire_dict`` rather than the typed payload: the advisory only does its job
-    if it reaches the buyer, and a re-serialized payload would report success on a
-    transport that never framed the ``errors`` channel at all.
-
-    The id matters more than the code here. An advisory saying a row was dropped
-    without saying WHICH row cannot be reconciled against — the buyer has no way to
-    tell whether the buy they wanted is broken or simply does not exist.
-
-    The whole advisory OBJECT is searched, not its ``message`` alone, and that is the
-    obligation rather than a loosening of it: ``Error`` derives
-    ``message``/``suggestion``/``recovery`` from ``CODE_TABLE`` and DISCARDS anything a
-    call site passes for them, so an id can only reach the buyer as data — in
-    ``details``. A message-only read graded a slot production is structurally unable to
-    put the id in, and would have gone on passing an advisory that named no row at all
-    once the code table answered "Configuration error" for every one of them. Same
-    wire-first, whole-object shape as ``then_request_refused_for_media_buy``.
-    """
-    real_id = _resolve_media_buy_id(ctx, mb_id)
-    errors = _wire_advisories(ctx)
-    haystacks = [json.dumps(advisory, default=str) for advisory in errors]
-    assert any(real_id in haystack for haystack in haystacks), (
-        f"expected an advisory naming the omitted media buy {real_id!r} — in `details`, since "
-        f"`message` is derived from the code table and cannot carry it; the response carried "
-        f"{len(errors)} advisory/advisories: {haystacks}"
-    )
+    """An omitted row has no response index; identify it in details on the collection."""
+    _wire_advisory(ctx, None, mb_id=mb_id)
 
 
 def _response_approvals(ctx: dict) -> list[Any]:
@@ -2531,24 +2498,6 @@ def _parse_iso8601(value: str) -> datetime:
     return datetime.fromisoformat(value)
 
 
-def _wire_media_buy_entry(ctx: dict, mb_id: str, document: dict | None = None) -> dict:
-    """Locate one seeded buy's entry in the buyer-visible wire document.
-
-    Resolving through the Gherkin label (not the raw id) is what keeps a scenario
-    that seeded several buys from silently grading whichever entry came first.
-    """
-    real_id = _resolve_media_buy_id(ctx, mb_id)
-    doc = wire_dict(ctx) if document is None else document
-    buys = doc.get("media_buys", [])
-    for buy in buys:
-        if buy.get("media_buy_id") == real_id:
-            return buy
-    raise AssertionError(
-        f"Media buy '{mb_id}' (real_id={real_id}) is not in the response; "
-        f"media_buys carried {[b.get('media_buy_id') for b in buys]!r}"
-    )
-
-
 def _sole_seeded_label(ctx: dict) -> str:
     """The Gherkin label of the single buy the scenario seeded.
 
@@ -2753,15 +2702,6 @@ def when_update_lands_between_reads(ctx: dict) -> None:
 # ── THEN: revision on the wire ────────────────────────────────────────
 
 
-@then(parsers.parse('the media buy "{mb_id}" revision should be {expected:d}'))
-def then_media_buy_revision_equals(ctx: dict, mb_id: str, expected: int) -> None:
-    """Assert the buy's wire revision is exactly the expected integer."""
-    buy = _wire_media_buy_entry(ctx, mb_id)
-    assert buy.get("revision") == expected, (
-        f"Expected media buy '{mb_id}' revision {expected} on the wire, got {buy.get('revision')!r}"
-    )
-
-
 @then(parsers.parse('the media buy "{mb_id}" revision should be {expected:d} on both reads'))
 def then_media_buy_revision_equals_on_both_reads(ctx: dict, mb_id: str, expected: int) -> None:
     """Assert the revision is the expected integer on TWO successive reads.
@@ -2780,50 +2720,6 @@ def then_media_buy_revision_equals_on_both_reads(ctx: dict, mb_id: str, expected
     assert second.get("revision") == expected, (
         f"Second read with no intervening write: expected revision {expected}, got {second.get('revision')!r}"
     )
-
-
-def _is_wire_integer(value: Any) -> bool:
-    """Whether a wire value is an integer in the sense the pinned schema means.
-
-    The obligation is JSON Schema's ``"type": "integer"``, which is a statement
-    about the NUMBER (Draft 6+: a number with zero fractional part), not about the
-    Python type the transport happened to decode it into. That distinction is
-    load-bearing here: A2A frames its DataPart as a protobuf ``Struct``, whose only
-    numeric kind is ``number_value`` (a double), so an integer field arrives as
-    ``1.0`` on A2A and ``1`` on MCP. Asserting ``isinstance(int)`` would fail the
-    a2a branch of every revision scenario over a framing detail while letting a real
-    fractional revision through on MCP; this rejects ``1.5`` and ``"1"`` on both.
-    """
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and float(value).is_integer()
-
-
-@then("every returned media buy should include an integer revision field")
-def then_every_buy_has_integer_revision(ctx: dict) -> None:
-    """Sweep EVERY returned buy for an integer revision — not just the first."""
-    buys = wire_dict(ctx).get("media_buys", [])
-    assert buys, "No media buys were returned, so 'every returned media buy' asserts nothing"
-    for buy in buys:
-        assert "revision" in buy, (
-            f"media buy {buy.get('media_buy_id')!r} carries no revision key; "
-            f"the pinned item schema requires it (keys: {sorted(buy)})"
-        )
-        revision = buy["revision"]
-        assert _is_wire_integer(revision), (
-            f"media buy {buy.get('media_buy_id')!r} revision {revision!r} ({type(revision).__name__}) is not an "
-            'integer; the pinned item schema types it "integer"'
-        )
-
-
-@then("every revision should be >= 1")
-def then_every_revision_at_least_one(ctx: dict) -> None:
-    """Sweep EVERY returned buy against the schema minimum of 1."""
-    buys = wire_dict(ctx).get("media_buys", [])
-    assert buys, "No media buys were returned, so 'every revision' asserts nothing"
-    for buy in buys:
-        revision = buy.get("revision")
-        assert revision >= 1, (
-            f"media buy {buy.get('media_buy_id')!r} revision {revision!r} is below the pinned schema minimum of 1"
-        )
 
 
 def _revision_at(ctx: dict, moment: str) -> int:
@@ -3301,49 +3197,6 @@ def then_media_buy_wire_field_degraded(ctx: dict, mb_id: str, field: str) -> Non
     )
 
 
-@then(
-    parsers.parse(
-        'response.errors[] should carry exactly one advisory for media buy "{mb_id}" '
-        'field {field} with code "{code}" and recovery "{recovery}"'
-    )
-)
-def then_raw_request_advisory_code_and_recovery(ctx: dict, mb_id: str, field: str, code: str, recovery: str) -> None:
-    """Every half the sentence names, off the wire, and exactly one advisory in the document.
-
-    The document-wide count is what grades "alone" here, for the same reason it does on
-    the package rows: without it an implementation that degrades every blob value passes.
-
-    ``mb_id`` is graded too, which it was not: the sentence says "for media buy X" and the
-    step only substring-matched the FIELD half, so an advisory naming a different media buy
-    satisfied it. Production emits the pointer as
-    ``media_buys[<media_buy_id>].<field>`` (media_buy_list.py's ``field_path`` for the
-    raw_request blob rule), so both halves are on the wire and both are asserted. Membership
-    rather than exact-template equality: the identity is what the scenario names, and the
-    pointer's spelling is production's to change.
-    """
-    advisories = _wire_advisories(ctx)
-
-    assert len(advisories) == 1, (
-        f"expected exactly ONE advisory in the whole response — a legacy-invalid "
-        f"{field!r} must degrade that field ALONE — got {len(advisories)}: {advisories!r}"
-    )
-    advisory = advisories[0]
-    pointer = str(advisory.get("field", ""))
-    assert field in pointer, f"expected the advisory to name field {field!r}; got {advisory.get('field')!r}"
-    assert mb_id in pointer, (
-        f"expected the advisory pointer to name media buy {mb_id!r} — the sentence grades the "
-        f"advisory raised FOR that buy, and one naming another buy is a different defect; "
-        f"got {advisory.get('field')!r}"
-    )
-    assert advisory.get("code") == code, (
-        f"expected advisory code {code!r} for a defect in the seller's own store, got {advisory.get('code')!r}"
-    )
-    assert advisory.get("recovery") == recovery, (
-        f"expected advisory recovery {recovery!r} — the code alone leaves the buyer "
-        f"inferring retry semantics; got {advisory.get('recovery')!r}"
-    )
-
-
 @then(parsers.parse('the media buy "{mb_id}" valid_actions set should equal {expected_actions}'))
 def then_media_buy_valid_actions_set_equal(ctx: dict, mb_id: str, expected_actions: str) -> None:
     """Compare the buyer-visible valid_actions set with the scenario's expected values."""
@@ -3351,58 +3204,6 @@ def then_media_buy_valid_actions_set_equal(ctx: dict, mb_id: str, expected_actio
     actual = _wire_media_buy(ctx, mb_id).get("valid_actions")
     assert isinstance(actual, list), f"Expected valid_actions array on the wire, got {actual!r}"
     assert sorted(actual) == sorted(expected), f"valid_actions for {mb_id!r}: {actual!r} != {expected!r}"
-
-
-def _wire_media_buy(ctx: dict, mb_id: str) -> dict:
-    """Return the media buy the buyer received on the wire, by Gherkin label."""
-    real_id = _resolve_media_buy_id(ctx, mb_id)
-    document = wire_dict(ctx)
-    matching = [buy for buy in document.get("media_buys", []) if buy.get("media_buy_id") == real_id]
-    assert len(matching) == 1, (
-        f"expected exactly one media_buys[] entry for {mb_id!r} (real_id={real_id!r}); got "
-        f"{len(matching)} in {[b.get('media_buy_id') for b in document.get('media_buys', [])]!r}"
-    )
-    return matching[0]
-
-
-def _wire_package(ctx: dict, pkg_id: str, *, mb_id: str | None = None) -> dict:
-    """Return the package the buyer received on the wire, by Gherkin label.
-
-    ``mb_id`` scopes the search to one media buy when the step text names it;
-    without it the whole document is searched, and the "exactly one" assertion
-    still refuses an ambiguous match.
-    """
-    buys = [_wire_media_buy(ctx, mb_id)] if mb_id is not None else wire_dict(ctx).get("media_buys", [])
-    matching = [pkg for buy in buys for pkg in buy.get("packages", []) if pkg.get("package_id") == pkg_id]
-    assert len(matching) == 1, (
-        f"expected exactly one packages[] entry for {pkg_id!r} across {len(buys)} media buy(s) on the "
-        f"wire; got {len(matching)}: {[p.get('package_id') for buy in buys for p in buy.get('packages', [])]!r}"
-    )
-    return matching[0]
-
-
-def _reported_creative_ids(ctx: dict, pkg_id: str) -> list[str]:
-    """The creatives a package's ``creative_approvals`` name on the get_media_buys wire, sorted.
-
-    ``get_media_buys`` reports one ``creative_approvals`` entry per creative assigned to the
-    package, so this is the seller's record of the package's creatives as the buyer reads it.
-    """
-    return sorted(approval["creative_id"] for approval in _wire_package(ctx, pkg_id).get("creative_approvals") or [])
-
-
-def _wire_advisories(ctx: dict) -> list[dict]:
-    """Return the non-fatal ``errors[]`` advisories carried by the 200-OK document.
-
-    Read off the success-path wire, never off a reconstructed exception: these
-    advisories live INSIDE a successful response, so ``wire_error_envelope`` is
-    empty for them and the typed payload would show already-coerced values.
-    ``errors`` is dropped by ``exclude_none`` when the listing is clean, so an
-    absent key means "no advisories" — the TRI-STATE case ``wire_lookup`` exists
-    for. Where the channel sits in the document is the harness's business, so the
-    key is resolved there rather than dug out of the body here.
-    """
-    advisories = wire_lookup(ctx, "errors")
-    return [] if advisories is WIRE_MISSING or advisories is None else list(advisories)
 
 
 @then(parsers.parse('the response should include media buy "{mb_id}" with package "{pkg_id}"'))
@@ -3420,18 +3221,7 @@ def then_response_includes_buy_with_package(ctx: dict, mb_id: str, pkg_id: str) 
 
 @then(parsers.parse('the package "{pkg_id}" wire field {field} should be null or absent'))
 def then_package_wire_field_degraded(ctx: dict, pkg_id: str, field: str) -> None:
-    """Assert the ONE defective field renders empty on the wire.
-
-    Null or absent, because the pinned item schema types these fields non-nullable
-    but lists only ``package_id`` in ``packages.items.required`` — so the legal
-    degraded rendering is the key being dropped by ``exclude_none``, and a JSON
-    ``null`` is the same fact for a buyer reading the field.
-    """
-    package = _wire_package(ctx, pkg_id)
-    assert package.get(field) is None, (
-        f"expected the legacy-invalid {field!r} to render empty on package {pkg_id!r}; "
-        f"got {package.get(field)!r} — a value derived from a cell the pinned type rejects"
-    )
+    then_package_wire_field_equals_json(ctx, pkg_id, field, "null")
 
 
 @then(parsers.parse('the package "{pkg_id}" targeting_overlay should carry a frequency cap of {count:d} impressions'))
@@ -3470,74 +3260,41 @@ def then_package_targeting_overlay_geo_countries(ctx: dict, pkg_id: str, countri
     )
 
 
-def _advisories_naming(advisories: list[dict], pkg_id: str, field: str) -> list[dict]:
-    """The advisories that identify BOTH the package and the field they degrade.
+def _wire_advisory(ctx: dict, field: str | None, *, mb_id: str | None = None, pkg_id: str | None = None) -> dict:
+    """Find exactly one advisory by its positional field and structured identity."""
+    field_path = "media_buys"
+    if pkg_id is not None:
+        buy_i, pkg_i = _wire_package_position(ctx, pkg_id, mb_id=mb_id)
+        real_id = wire_field(ctx, "media_buys")[buy_i]["media_buy_id"]
+        field_path += f"[{buy_i}].packages[{pkg_i}]"
+    else:
+        assert mb_id is not None, "a buy-level advisory requires a media buy id"
+        real_id = _resolve_media_buy_id(ctx, mb_id)
+        if field is not None:
+            field_path += f"[{_wire_media_buy_position(ctx, mb_id)}]"
+    if field is not None:
+        field_path += f".{field}"
+    match = {"field": field_path, "details.media_buy_id": real_id}
+    if pkg_id is not None:
+        match["details.package_id"] = pkg_id
+    return wire_advisory(wire_advisory_errors(ctx), **match)
 
-    Matched across ``field`` and ``message`` together, so a selector-shaped
-    advisory and a prose-shaped one both count — what the obligation requires is
-    that the buyer can reconcile WHICH field of WHICH package went missing, not a
-    particular selector spelling.
-    """
-    out = []
-    for advisory in advisories:
-        haystack = " ".join(str(advisory.get(key) or "") for key in ("field", "message"))
-        if pkg_id in haystack and field in haystack:
-            out.append(advisory)
-    return out
 
-
+@then(parsers.parse('the persisted-value advisory should identify media buy "{mb_id}" field {field}'))
 @then(
     parsers.parse(
-        'response.errors[] should carry exactly one advisory for package "{pkg_id}" field {field} '
-        'with code "{code}" and recovery "{recovery}"'
+        'the persisted-value advisory for field {field} should identify media buy "{mb_id}" package "{pkg_id}"'
     )
 )
-def then_blob_advisory_code_and_recovery(ctx: dict, pkg_id: str, field: str, code: str, recovery: str) -> None:
-    """Assert the degraded field's advisory carries the pinned code AND recovery.
-
-    Both, off the wire. ``recovery`` is the half a code-counting assertion cannot
-    see: pinned ``core/error.json`` makes the wire ``recovery`` authoritative and
-    ``enumMetadata`` only its documentary mirror, so an advisory that names
-    CONFIGURATION_ERROR while omitting ``recovery`` still leaves the buyer inferring
-    retry semantics. ``correctable`` here would tell the buyer to "fix field values"
-    for a cell in the SELLER's store.
-    """
-    advisories = _wire_advisories(ctx)
-    # The WHOLE document carries exactly one advisory, before we filter to the one
-    # naming this field. This assertion is what grades the word "alone" in the
-    # scenario's own title, and without it the row is satisfiable by an implementation
-    # that degrades EVERY blob value on every row: the sibling advisories such an
-    # implementation emits are filtered out by _advisories_naming below, so the
-    # per-field count still reads 1 and the row passes while the buyer loses every
-    # package_config value in the listing. Measured: that implementation passes all
-    # five rows without this line and fails eight of ten with it.
-    assert len(advisories) == 1, (
-        f"expected exactly ONE advisory in the whole response — a legacy-invalid "
-        f"{field!r} must degrade that field ALONE — got {len(advisories)}: {advisories!r}"
-    )
-    matching = _advisories_naming(advisories, pkg_id, field)
-    assert len(matching) == 1, (
-        f"expected exactly one errors[] advisory naming package {pkg_id!r} and field {field!r}; "
-        f"got {len(matching)} of {len(advisories)} advisories: {advisories!r}"
-    )
-    advisory = matching[0]
-    assert advisory.get("code") == code, (
-        f"expected advisory code {code!r} for a defect in the seller's own store, got {advisory.get('code')!r}"
-    )
-    assert advisory.get("recovery") == recovery, (
-        f"expected advisory recovery {recovery!r} on the wire (pinned core/error.json makes the wire "
-        f"field authoritative), got {advisory.get('recovery')!r} on code {advisory.get('code')!r}"
-    )
+def then_persisted_value_advisory_identity(ctx: dict, field: str, mb_id: str, pkg_id: str | None = None) -> None:
+    """Identify exactly one advisory by its field and buy or package IDs."""
+    _wire_advisory(ctx, field, mb_id=mb_id, pkg_id=pkg_id)
 
 
-@then(parsers.parse('response.errors[] should carry no advisory with code "{code}"'))
-def then_no_advisory_with_code(ctx: dict, code: str) -> None:
-    """Assert the advisory code multiset gained no entry with the superseded code."""
-    offending = [advisory for advisory in _wire_advisories(ctx) if advisory.get("code") == code]
-    assert offending == [], (
-        f"expected no errors[] advisory with code {code!r} — its pinned recovery advises a retry "
-        f"that can never repair a seller-side defect; got {offending!r}"
-    )
+@then(parsers.parse('the package "{pkg_id}" wire field {field} should equal the JSON value {expected_json}'))
+def then_package_wire_field_equals_json(ctx: dict, pkg_id: str, field: str, expected_json: str) -> None:
+    """Compare the wire field to JSON. An omitted optional field reads as null."""
+    assert _wire_package(ctx, pkg_id).get(field) == json.loads(expected_json)
 
 
 # ── creative_deadline: buy level and package level ────────────────────
@@ -3746,6 +3503,25 @@ def then_package_creative_deadline_overrides_buy(ctx: dict, pkg_id: str, timesta
 
 @then(
     parsers.parse(
+        'response.errors[] should carry exactly {count:d} advisories with code "{code}" and recovery "{recovery}"'
+    )
+)
+def then_advisory_count_and_classification(ctx: dict, count: int, code: str, recovery: str) -> None:
+    """Assert the whole advisory array, grading code AND recovery off the wire for every advisory.
+
+    AdCP 3.2.7 L3/error-handling.mdx: 3.2 producers MUST populate recovery on every error; the
+    expected recovery comes from the scenario (local seller policy), never from production.
+    """
+    advisories = wire_advisory_errors(ctx)
+    assert len(advisories) == count, f"expected {count} advisories on the wire, got {len(advisories)}: {advisories!r}"
+    actual = [(advisory.get("code"), advisory.get("recovery")) for advisory in advisories]
+    assert actual == [(code, recovery)] * count, (
+        f"expected every advisory to carry (code, recovery) == {(code, recovery)!r}, got {actual!r}"
+    )
+
+
+@then(
+    parsers.parse(
         'the package "{pkg_id}" creative_deadline should equal "{timestamp}" and the buy-level field should be omitted'
     )
 )
@@ -3770,5 +3546,5 @@ def then_no_creative_deadline_at_either_level(ctx: dict, mb_id: str, pkg_id: str
     """
     _assert_wire_creative_deadline(_wire_package(ctx, pkg_id, mb_id=mb_id), None, f"package {pkg_id!r}")
     _assert_wire_creative_deadline(_wire_media_buy(ctx, mb_id), None, f"media buy {mb_id!r}")
-    advisories = _wire_advisories(ctx)
+    advisories = wire_advisory_errors(ctx)
     assert advisories == [], f"expected no errors[] advisories for a buy with no deadline; got {advisories!r}"

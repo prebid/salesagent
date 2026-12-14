@@ -16,12 +16,10 @@ rules:
   # dangerous-triggers — pull_request_target permitted ONLY for metadata-only
   # workflows that do NOT check out PR source code (ADR-003).
   # ipr-agreement.yml: reads PR author/comment, writes CLA status — no checkout.
-  # pr-title-check.yml: reads PR title metadata only — no checkout.
   # ─────────────────────────────────────────────────────────────────────────────
   dangerous-triggers:
     ignore:
       - ipr-agreement.yml
-      - pr-title-check.yml
 
   # ─────────────────────────────────────────────────────────────────────────────
   # archived-uses — ipr-agreement.yml uses contributor-assistant/github-action
