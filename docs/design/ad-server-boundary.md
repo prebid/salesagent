@@ -120,10 +120,12 @@ format, and it goes away when #2891 moves the placements into tables.
 
 ## Products under a live buy
 
-**A product is never deleted.** An operator archives it (`products.archived_at`, which exists
-today) at any time. The catalog stops offering it, and every buy that booked it keeps running
-and reporting through it. `ProductRepository` has `archive` and no delete. Without this, a
-completed buy whose product was deleted could no longer reach its adapter.
+**A product is never deleted (#2483).** An operator archives it (`products.archived_at`, which
+exists today) at any time. The catalog stops offering it, and every buy that booked it keeps
+running and reporting through it. With #2483, `ProductRepository` has `archive` and no delete.
+Until then the admin console deletes the product's row, and a stored buy whose products were all
+deleted reaches no adapter: an update refuses it, a delivery or snapshot read reports it in
+`errors[]`, and a creative hold skips it and holds the creative on the creative's other buys.
 
 **An edit to a product reaches buys that already booked it.** An operator can change a product's
 inventory mapping while a buy waits for approval or runs, and approval, updates and creative

@@ -138,18 +138,19 @@ class BuyAdapters:
         return self._adapter(self._products.list_by_ids(product_ids), media_buy_id=media_buy_id)
 
     def reachable(self, media_buy_ids: Sequence[str], advisories: list[Error]) -> dict[str, Adapter]:
-        """The adapter of each stored buy the seller can still reach, for a read over many buys.
+        """The adapter of each stored buy the seller can still reach, for work over many buys.
 
-        A buy :meth:`of` refuses because its products are gone is left out and its refusal
-        appended to *advisories*, so the read answers for the other buys and reports that one in
-        ``errors[]``. An adapter the seller cannot build refuses the whole read; #2895 answers
-        that per buy instead.
+        A buy :meth:`of` refuses because its products are gone is left out, logged, and its
+        refusal appended to *advisories*, so the work goes on for the other buys and a read
+        reports that one in ``errors[]``. An adapter the seller cannot build refuses the whole
+        work; #2895 answers that per buy instead.
         """
         adapters: dict[str, Adapter] = {}
         for media_buy_id in media_buy_ids:
             try:
                 adapters[media_buy_id] = self.of(media_buy_id)
             except AdCPPersistedStateError as refusal:
+                logger.warning("[ADAPTER_SELECT] media buy %s reaches no ad server: %r", media_buy_id, refusal)
                 advisories.append(Error.from_exception(refusal))
         return adapters
 

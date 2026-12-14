@@ -243,6 +243,22 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
       | before start   | pending_start | left   |
       | paused package | active        | paused |
 
+  # The hold reaches each of the creative's buys the seller can still reach. A buy whose product
+  # the seller deleted reaches no ad server until #2483 archives products instead, so the hold
+  # skips that buy and still holds the creative, at the one account all the buys sit on, for the
+  # other buy: "The prior revision is not kept serving during review" (sync_creatives.mdx v3.2.7).
+  @T-UC-006-local-gam-change-under-review-held-beside-removed-product
+  Scenario: A changed creative under review stops serving at GAM when one of its buys lost its product
+    Given the buyer holds a buy booked in Google Ad Manager as order "6000016" in status "pending_start" whose package "pkg-kept" is line item "5000016" accepting 300x250
+    And the buyer holds a buy booked in Google Ad Manager as order "6000017" in status "pending_start" whose package "pkg-gone" is line item "5000017" accepting 300x250, on a product selling '{"format_ids": [{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_image"}]}'
+    And the buyer synced a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to packages "pkg-kept, pkg-gone"
+    And the seller deletes the product of package "pkg-gone"
+    And the tenant has approval_mode "require-human"
+    And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner-v2.png" assigned to package "pkg-kept"
+    When the Buyer Agent syncs the creative with assignments
+    Then Google Ad Manager holds one creative, showing "https://example.com/banner.png"
+    And Google Ad Manager holds that creative on line items "5000016, 5000017" as not serving
+
   # The same content sent again under review is not a revision: nothing enters review, and GAM
   # keeps serving it.
   @T-UC-006-local-gam-unchanged-under-review-serves

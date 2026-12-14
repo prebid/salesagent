@@ -1830,15 +1830,16 @@ def hold_creative_at_ad_server(
             with AdminCreativeUoW(tenant_id) as uow:
                 assert uow.media_buys is not None
                 assert uow.products is not None
-                buy_adapters = BuyAdapters(identity, uow.media_buys, uow.products)
-                adapters = [buy_adapters.of(media_buy_id) for media_buy_id in sorted(media_buy_ids)]
+                # A buy the seller can no longer reach (its product was deleted) is skipped and
+                # logged; the creative is still held for the others.
+                adapters = BuyAdapters(identity, uow.media_buys, uow.products).reachable(sorted(media_buy_ids), [])
             # The buys sit on the tenant's one account until #2483 books one buy across keys, so
             # one adapter holds the creative for all of them, once.
-            for adapter in adapters[:1]:
-                if not adapter.capabilities.supports_creative_trafficking:
-                    continue
-                if hasattr(adapter, "creatives_manager") and adapter.creatives_manager:
-                    adapter.creatives_manager.set_creative_serving(ad_server_creative_id, serving=False)
+            adapter = next(iter(adapters.values()), None)
+            if adapter is None or not adapter.capabilities.supports_creative_trafficking:
+                continue
+            if hasattr(adapter, "creatives_manager") and adapter.creatives_manager:
+                adapter.creatives_manager.set_creative_serving(ad_server_creative_id, serving=False)
     except Exception as e:
         logger.error(
             log_safe(f"[HOLD] Ad server creative {ad_server_creative_id} not held from serving during review: {e}"),

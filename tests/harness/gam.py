@@ -724,20 +724,33 @@ class GamSellerMixin:
 
         Returns the route's JSON answer, which is what the seller is told about the approval.
         """
+        response = self._as_seller(
+            "POST", f"creatives/review/{creative_id}/approve", json={"approved_by": "seller@example.com"}
+        )
+        assert response.status_code == 200, f"approving creative {creative_id} answered {response.status_code}"
+        answer: dict[str, Any] = response.get_json()
+        return answer
+
+    def delete_product_of_package_as_seller(self, package_id: str) -> None:
+        """The seller deletes the product package *package_id* books, through the Admin UI's delete route.
+
+        The route must accept: a refusal means the seller cannot reach this state.
+        """
+        from src.core.database.models import MediaPackage
+
+        product_id = self.get_one(MediaPackage, package_id=package_id).package_config["product_id"]
+        response = self._as_seller("DELETE", f"products/{product_id}/delete")
+        assert response.status_code == 200, f"deleting product {product_id} answered {response.status_code}"
+
+    def _as_seller(self, method: str, path: str, *, json: dict[str, Any] | None = None) -> Any:
+        """One request of the seller's to the tenant's Admin UI route at *path*, in this process."""
         from tests.harness.admin_client import AdminClient
 
         self._commit_factory_data()
         admin = AdminClient()
         self._guard("admin_client", admin.close)
         admin.authenticate(self._tenant_id)
-        response = admin.request(
-            "POST",
-            f"/tenant/{self._tenant_id}/creatives/review/{creative_id}/approve",
-            json={"approved_by": "seller@example.com"},
-        )
-        assert response.status_code == 200, f"approving creative {creative_id} answered {response.status_code}"
-        answer: dict[str, Any] = response.get_json()
-        return answer
+        return admin.request(method, f"/tenant/{self._tenant_id}/{path}", json=json)
 
     def _sell_product_through_gam(
         self,

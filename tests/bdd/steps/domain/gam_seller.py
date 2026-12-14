@@ -720,6 +720,12 @@ def given_buyer_holds_booked_buy(
         ctx["other_buyers_media_buy"] = media_buy
 
 
+@given(parsers.parse('the seller deletes the product of package "{package_id}"'))
+def given_seller_deletes_product_of_package(ctx: dict, package_id: str) -> None:
+    """The seller deletes the product the booked package books, through the Admin UI's product delete route."""
+    ctx["env"].delete_product_of_package_as_seller(package_id)
+
+
 @given(parsers.re(r'the buyer has (?P<state>paused|left) package "(?P<package>[^"]+)" of the buy$'))
 def given_buyer_set_package_paused(ctx: dict, state: str, package: str) -> None:
     """The package's stored ``paused``, as ``update_media_buy`` leaves it; "left" is a package not paused."""
