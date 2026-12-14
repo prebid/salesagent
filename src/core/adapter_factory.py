@@ -284,17 +284,15 @@ def _build_mock(config: AdapterConfig, identity: ResolvedIdentity) -> MockAdServ
     A tenant that configured the mock gets the mock as it is, which takes none.
     """
     tenant = identity.tenant
-    adapter = MockAdServer(
+    stands_in_for = find_adapter_class(config.adapter_type) if identity.in_sandbox else None
+    return MockAdServer(
         _simulating_adapter_config(config),
         identity.principal,
         tenant_id=tenant.tenant_id,
         order_name_template=tenant.order_name_template,
         tenant_ai_config=tenant.ai_config,
+        traffics_creatives=stands_in_for is not None and stands_in_for.capabilities.supports_creative_trafficking,
     )
-    stands_in_for = find_adapter_class(config.adapter_type) if identity.in_sandbox else None
-    if stands_in_for is not None and stands_in_for.capabilities.supports_creative_trafficking:
-        adapter.simulate_creative_trafficking()
-    return adapter
 
 
 def _build_gam(config: AdapterConfig, identity: ResolvedIdentity) -> GoogleAdManager:

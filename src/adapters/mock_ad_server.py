@@ -198,6 +198,7 @@ class MockAdServer(AdServerAdapter):
         *,
         order_name_template: str | None,
         tenant_ai_config: SellerAIConfig,
+        traffics_creatives: bool = False,
     ):
         """Initialize mock adapter with GAM-like objects.
 
@@ -205,23 +206,21 @@ class MockAdServer(AdServerAdapter):
         (``TenantContext``) for the order name; ``None`` is the default template and
         "configured nothing". Both are required, so a construction that leaves them out
         is a type error rather than a seller whose template and AI are silently dropped.
+
+        ``traffics_creatives`` is set only by the factory, for a sandbox account whose seller's
+        ad server takes creatives onto booked orders (``adapter_factory._build_mock``): the
+        push, the approval's upload and the hold then reach this simulator, never a live ad
+        server.
         """
         super().__init__(config, principal, creative_engine, tenant_id)
         self._order_name_template = order_name_template
         self._tenant_ai_config = tenant_ai_config
+        if traffics_creatives:
+            self.capabilities = replace(type(self).capabilities, supports_creative_trafficking=True)
+            self.creatives_manager = _SimulatedCreativesManager(self)
 
         # Initialize HITL configuration from principal's platform_mappings
         self._initialize_hitl_config()
-
-    def simulate_creative_trafficking(self) -> None:
-        """Traffic creatives as the ad server a sandbox account stands in for does, with simulated data.
-
-        Only the factory calls this, for a sandbox account whose seller's ad server takes
-        creatives onto booked orders (``adapter_factory._build_mock``): the push, the
-        approval's upload and the hold then reach the simulator, never a live ad server.
-        """
-        self.capabilities = replace(type(self).capabilities, supports_creative_trafficking=True)
-        self.creatives_manager = _SimulatedCreativesManager(self)
 
     @staticmethod
     def get_supported_pricing_models() -> set[str]:

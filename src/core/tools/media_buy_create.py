@@ -21,6 +21,8 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 if TYPE_CHECKING:
+    from src.adapters.gam.managers.creatives import GAMCreativesManager
+    from src.adapters.mock_ad_server import _SimulatedCreativesManager
     from src.core.database.models import CreativeAssignment
     from src.core.database.models import MediaPackage as DBMediaPackage
     from src.core.database.repositories.media_buy import MediaBuyRepository
@@ -1445,18 +1447,21 @@ def execute_approved_media_buy(
                 if assets:
                     logger.info(f"[APPROVAL] Uploading {len(assets)} creatives to adapter")
 
+                    # The approval goes on without the upload when the ad server takes creatives
+                    # but this adapter cannot upload them, as it did before the one decision.
+                    try:
+                        trafficker = _creative_trafficker(adapter)
+                    except AdCPConfigurationError as unavailable:
+                        logger.warning(
+                            log_safe(f"[APPROVAL] Creatives of media buy {media_buy_id} not uploaded: {unavailable!r}")
+                        )
+                        trafficker = None
+
                     # Call adapter's add_creative_assets method
                     # For GAM, the media_buy_id is the GAM order ID
                     try:
-                        if (
-                            adapter.capabilities.supports_creative_trafficking
-                            and hasattr(adapter, "creatives_manager")
-                            and adapter.creatives_manager
-                            and order_id
-                        ):
-                            asset_statuses = adapter.creatives_manager.add_creative_assets(
-                                order_id, assets, datetime.now(UTC)
-                            )
+                        if trafficker is not None and order_id:
+                            asset_statuses = trafficker.add_creative_assets(order_id, assets, datetime.now(UTC))
                             logger.info(f"[APPROVAL] Creative upload completed: {len(asset_statuses)} assets processed")
 
                             # Enrich creatives (concept + platform id) on success; log failures.
@@ -1589,6 +1594,26 @@ def execute_approved_media_buy(
         return _mark_approval_failed(tenant_id, media_buy_id, _approval_error(e))
 
 
+def _creative_trafficker(adapter: Adapter) -> "GAMCreativesManager | _SimulatedCreativesManager | None":
+    """The service that takes creatives onto *adapter*'s booked orders, or None when it takes none.
+
+    The one place core decides creative trafficking, for the approval's upload, the push and
+    the hold. An ad server that takes no creatives onto its orders (the mock, Kevel) answers
+    None, and the caller has nothing to do. A sandbox account's simulator carries the fact of
+    the ad server it stands in for (``adapter_factory._build_mock``). The ``hasattr`` probe is
+    the pre-existing one, kept here alone until #2483 moves creatives behind the contract.
+
+    Raises:
+        AdCPConfigurationError: The ad server takes creatives, but this adapter cannot upload
+            them (GAM with no advertiser). Each caller decides what that means for its work.
+    """
+    if not adapter.capabilities.supports_creative_trafficking:
+        return None
+    if hasattr(adapter, "creatives_manager") and adapter.creatives_manager:
+        return adapter.creatives_manager
+    raise AdCPConfigurationError(field="creatives_manager")
+
+
 @dataclass(frozen=True)
 class CreativePushFailure:
     """Why a push did not place a creative.
@@ -1624,11 +1649,9 @@ def push_creative_to_existing_buy(
     The push acts as the buy's owner: it pushes that principal's creative, through that
     principal's assignment rows.
 
-    THE ONE TRAFFICKING GATE, shared with the approval's upload and the hold: the built
-    adapter's ``capabilities.supports_creative_trafficking``. An ad server that takes no
-    creatives onto its orders (the mock, Kevel) has nothing to push, so the push returns None
-    without asking it. A sandbox account's simulator carries the fact of the ad server it
-    stands in for (``adapter_factory._build_mock``).
+    Trafficking is decided by :func:`_creative_trafficker`: an ad server that takes no
+    creatives onto its orders has nothing to push, so the push returns None without asking it,
+    and one that takes them through an adapter that cannot upload them is a failure.
 
     Returns None on success or when there is nothing to push, and the failure otherwise.
     """
@@ -1668,7 +1691,10 @@ def push_creative_to_existing_buy(
             assert uow.tenant_config is not None
 
             adapter = BuyAdapters(identity, uow).of(media_buy_id)
-            if not adapter.capabilities.supports_creative_trafficking:
+            # Raises when the ad server takes creatives but this adapter cannot upload them:
+            # the failure below reports it to the seller.
+            trafficker = _creative_trafficker(adapter)
+            if trafficker is None:
                 # The buy's ad server takes no creatives onto its orders: nothing to push.
                 return None
 
@@ -1692,9 +1718,6 @@ def push_creative_to_existing_buy(
             ]
             if not matching:
                 return CreativePushFailure(f"No assignment of creative {creative_id} to media buy {media_buy_id}")
-
-            if not (hasattr(adapter, "creatives_manager") and adapter.creatives_manager):
-                return CreativePushFailure("Adapter does not support creative upload")
 
             packages = uow.media_buys.get_packages(media_buy_id)
             platform_order_id = _stored_order_id(packages)
@@ -1724,7 +1747,7 @@ def push_creative_to_existing_buy(
         except AdCPSalesAgentError as refusal:
             return CreativePushFailure(f"Creative {creative_id} is not trafficked: {refusal}", refusal)
         return _upload_to_live_order(
-            adapter.creatives_manager.add_creative_assets,
+            trafficker.add_creative_assets,
             tenant_id=tenant_id,
             principal_id=buy_principal_id,
             creative_id=creative_id,
@@ -1825,8 +1848,8 @@ def hold_creative_at_ad_server(
 
     The ad server is the one the creative's booked buys sit on: their products' account, reached
     as the buys' owner on each buy's own account, so a creative on a sandbox buy is held at the
-    simulating adapter and never at a live ad server (sandbox.mdx 3.2.7 :229). The gate is the
-    push's, the built adapter's ``supports_creative_trafficking``.
+    simulating adapter and never at a live ad server (sandbox.mdx 3.2.7 :229). Trafficking is
+    decided by :func:`_creative_trafficker`, as for the push.
     """
     from src.core.database.repositories.uow import AdminCreativeUoW
 
@@ -1846,10 +1869,15 @@ def hold_creative_at_ad_server(
             # The buys sit on the tenant's one account until #2483 books one buy across keys, so
             # one adapter holds the creative for all of them, once.
             adapter = next(iter(adapters.values()), None)
-            if adapter is None or not adapter.capabilities.supports_creative_trafficking:
+            if adapter is None:
                 continue
-            if hasattr(adapter, "creatives_manager") and adapter.creatives_manager:
-                adapter.creatives_manager.set_creative_serving(ad_server_creative_id, serving=False)
+            try:
+                trafficker = _creative_trafficker(adapter)
+            except AdCPConfigurationError as unavailable:
+                logger.warning(log_safe(f"[HOLD] Ad server creative {ad_server_creative_id} not held: {unavailable!r}"))
+                continue
+            if trafficker is not None:
+                trafficker.set_creative_serving(ad_server_creative_id, serving=False)
     except Exception as e:
         logger.error(
             log_safe(f"[HOLD] Ad server creative {ad_server_creative_id} not held from serving during review: {e}"),
