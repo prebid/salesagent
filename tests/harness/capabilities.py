@@ -39,6 +39,7 @@ tickets: #1825 (#1592 / #1210)
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from collections.abc import Collection
 from enum import Enum
 from typing import Any
@@ -146,7 +147,7 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
         # response (src/services/seller_capabilities.py), not by the tool module —
         # `src.core.tools.capabilities` is the controller and binds only the audit
         # logger it calls itself.
-        "adapter": "src.services.seller_capabilities.seller_adapter_classes",
+        "adapter": "src.services.seller_capabilities.seller_accounts",
         "audit_logger": "src.core.tools.capabilities.log_tool_activity",
     }
 
@@ -176,7 +177,9 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
         # facts the mock above answers: the ad server is the one thing stood in for.
         from src.core.adapter_factory import seller_accounts
 
-        self.mock["adapter"].side_effect = lambda tenant_id: [adapter] if seller_accounts(tenant_id) else []
+        self.mock["adapter"].side_effect = lambda tenant_id: [
+            dataclasses.replace(account, adapter_class=adapter) for account in seller_accounts(tenant_id)
+        ]
         self._adapter_mock = adapter
         self._capability_declarations: dict[str, Any] = {}
 
@@ -407,8 +410,8 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
     def use_gam_adapter_class(self) -> None:
         """Make the tenant a Google Ad Manager seller, and resolve its adapter class as production does.
 
-        In-process, the adapter-classes patch delegates to production's
-        ``seller_adapter_classes``, which reads the ``AdapterConfig`` record this writes.
+        In-process, the accounts patch delegates to production's ``seller_accounts``, which
+        reads the ``AdapterConfig`` record this writes.
         Three facts make that safe without GAM credentials or a stand-in network:
 
         * ``get_adcp_capabilities`` reads only the adapter CLASS (``default_channels``,
@@ -421,10 +424,10 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
           server does. This changes only ``adapter_type``, through ``set_adapter_type``'s
           upsert, whether or not the row exists.
         """
-        from src.core.adapter_factory import seller_adapter_classes
+        from src.core.adapter_factory import seller_accounts
 
         self._realize_gam_adapter_class()
-        self.mock["adapter"].side_effect = seller_adapter_classes
+        self.mock["adapter"].side_effect = seller_accounts
 
     def _realize_adapter_unavailable(self) -> None:
         """E2E realization: point the tenant at an ad server that does not exist.

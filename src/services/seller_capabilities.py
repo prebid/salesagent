@@ -52,8 +52,8 @@ from adcp.types.domains.protocol.get_adcp_capabilities_response import (
 )
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from src.adapters.base import AdServerAdapter, TargetingCapabilities
-from src.core.adapter_factory import seller_adapter_classes
+from src.adapters.base import TargetingCapabilities
+from src.core.adapter_factory import AdServerAccount, seller_accounts
 from src.core.agent_identity import AGENT_ENDPOINT_PATHS, brand_json_url, canonical_agent_url, jwks_origin
 from src.core.billing_policy import BillingParty, resolve_account_sandbox, resolve_supported_billing
 from src.core.database.repositories.uow import TrustRootUoW
@@ -168,7 +168,7 @@ def _resolve_or_degrade[T](advisories: list[Error], what: str, resolve: Callable
     and the advisory is how the buyer learns a section is missing rather than empty.
 
     It absorbs ``AdCPConfigurationError`` along with everything else, and that is load
-    carried on purpose: ``seller_adapter_classes`` raises it for a record naming an adapter type
+    carried on purpose: ``seller_accounts`` raises it for a record naming an adapter type
     outside the registry, and an unresolvable adapter must still degrade to an
     advisory rather than fail discovery. The one read that must NOT degrade a
     configuration error — a capability declaration the platform cannot back — is
@@ -496,7 +496,7 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
     # Get the adapter CLASSES to determine channels and capabilities. Tenant-only,
     # principal-free: capabilities describe the SELLER (tenant), not the
     # caller — INV-4 (AdCP). Resolved via get_adcp_capabilities.mdx
-    # L23 + the seller's ad-server accounts (adapter_factory.seller_adapter_classes), whose
+    # L23 + the seller's ad-server accounts (adapter_factory.seller_accounts), whose
     # adapter CLASS answers without constructing an adapter — Kevel would crash __init__
     # for a synthetic/tenant-only Principal (salesagent-dn2s).
     primary_channels: list[MediaChannel] = []
@@ -509,16 +509,16 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
     # the closure owned this binding a failure while MAPPING channels would
     # discard adapter classes that resolved perfectly well -- one degradation
     # cascading into two more absent sections, and the pricing-models one would
-    # vanish with no advisory of its own (its `if adapter_classes` guard just skips).
+    # vanish with no advisory of its own (its `if accounts` guard just skips).
     # Two lookups, two independently-reported degradations.
     #
     # The seller answers with the union of its accounts' classes (owner ruling 2026-12-10):
     # what any account offers, the seller offers. A tenant has at most one account until
     # #2892; a tenant with no ad-server record has none.
-    adapter_classes: list[type[AdServerAdapter]] = _resolve_or_degrade(
+    accounts: list[AdServerAccount] = _resolve_or_degrade(
         advisories,
         "adapter",
-        lambda: seller_adapter_classes(tenant_id),
+        lambda: seller_accounts(tenant_id),
         default=[],
     )
 
@@ -539,7 +539,7 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
         # product that declares none.
         from src.core.database.repositories.uow import ProductUoW
 
-        defaults = list(dict.fromkeys(name for cls in adapter_classes for name in cls.default_channels))
+        defaults = list(dict.fromkeys(name for account in accounts for name in account.adapter_class.default_channels))
         # Resolved INSIDE the UoW block: the rows are session-bound, and reading
         # `channels` after the block closed raises DetachedInstanceError.
         with ProductUoW(tenant_id) as uow:
@@ -569,11 +569,11 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
     # matching the primary_channels/reporting degradation posture elsewhere in
     # this function; do NOT invent a default set).
     supported_pricing_models: list[PricingModel] | None = None
-    if adapter_classes:
+    if accounts:
 
         def _resolve_pricing_models() -> list[PricingModel] | None:
             resolved_models = sorted(
-                {PricingModel(m) for cls in adapter_classes for m in cls.get_supported_pricing_models()},
+                {PricingModel(m) for account in accounts for m in account.adapter_class.get_supported_pricing_models()},
                 key=lambda m: m.value,
             )
             # minItems 1 -- an empty result means "nothing determined", the same
@@ -593,7 +593,7 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
     # The signing read is the one that may NOT absorb an AdCPConfigurationError: a
     # declaration the platform cannot back is a terminal CONFIGURATION_ERROR, not a
     # partial result (#1291 D1). `_resolve_or_degrade` deliberately DOES absorb it --
-    # `seller_adapter_classes` raises it for an adapter type outside the registry and the adapter
+    # `seller_accounts` raises it for an adapter type outside the registry and the adapter
     # lookup above has to keep degrading -- so the signing read carries its own handler
     # instead of the shared one being widened for it.
     publisher_domains: list[PublisherDomain] = []
@@ -672,8 +672,8 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
         # so buyers can see the silent-drop window. Kevel's siteId resolver flips
         # this True and the other 4 adapters hard-reject — same source of truth
         # via `supports_property_list_filtering()`.
-        property_list_filtering=bool(adapter_classes)
-        and all(supports_property_list_filtering(cls) for cls in adapter_classes),
+        property_list_filtering=bool(accounts)
+        and all(supports_property_list_filtering(account.adapter_class) for account in accounts),
         # catalog_management: declared False until a sync_catalogs tool ships.
         # AdCP spec binds this flag to the buyer-driven sync_catalogs task
         # (SyncCatalogsRequest with account + catalogs[] + delete_missing) —
@@ -697,7 +697,7 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
         # INSIDE the degradation boundary: an adapter raising here is recorded as an
         # advisory, not surfaced as a 500.
         # A dimension the seller supports is one any account's adapter supports.
-        per_account = [cls.get_targeting_capabilities() for cls in adapter_classes]
+        per_account = [account.adapter_class.get_targeting_capabilities() for account in accounts]
         if not per_account:
             return None
         return TargetingCapabilities(
