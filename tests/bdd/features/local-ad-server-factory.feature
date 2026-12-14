@@ -35,10 +35,9 @@
 # the same deployment misconfiguration, refused with the setting named where there is one. A
 # record naming the "gam" alias builds Google Ad Manager, which then refuses for want of
 # credentials. A stored buy reaches its ad server through the products its packages book; when
-# the seller deletes that product, no ad server can be resolved for the buy. An update of that
-# buy is refused with CONFIGURATION_ERROR, and a delivery read answers for the other buys and
-# reports this one in errors[] (get-media-buy-delivery-response.json `errors`: "Task-specific
-# errors and warnings (e.g., missing delivery data, reporting platform issues)").
+# the seller deletes that product, the buyer still sees no change: the buy keeps updating and
+# reporting delivery (#2483). Those two scenarios are strict xfails until #2483 lands; meanwhile
+# the seller refuses both with CONFIGURATION_ERROR.
 #
 # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/core/product.json pointer=/properties/delivery_measurement
 # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/core/product-filters.json pointer=/properties/channels
@@ -195,22 +194,28 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Then the response contains error code CONFIGURATION_ERROR
     And the response error field is network_code
 
-  @T-ADAPTER-FACTORY-product-deleted-update @ad_server_factory_buys
-  Scenario: update_media_buy is refused when the seller deleted the buy's product
+  # The seller removing a product does not change what a buyer of a buy booked on it sees:
+  # the buy keeps updating and reporting delivery (#2483: "A buy whose product was archived
+  # keeps updating and reporting delivery"; "Products are archived, not deleted"). Until
+  # #2483 stores each package's placement, the buy reaches its ad server only through its
+  # products, so the seller refuses both with CONFIGURATION_ERROR. Both scenarios are strict
+  # xfails against #2483 (tests/bdd/conftest.py _XFAIL_TAGS) and graduate when it lands.
+  @T-ADAPTER-FACTORY-product-removed-update @ad_server_factory_buys
+  Scenario: update_media_buy succeeds after the seller removes the buy's product
     Given a valid create_media_buy request with packages
     And the account exists and is active
     When the Buyer Agent sends the create_media_buy request
     Then the response should succeed
     Given the seller deletes the product of the media buy it just created
     When the Buyer Agent changes the budget of the media buy it just created
-    Then the response contains error code CONFIGURATION_ERROR
+    Then the response should succeed
 
-  @T-ADAPTER-FACTORY-product-deleted-delivery @ad_server_factory_buys
-  Scenario: get_media_buy_delivery reports a buy whose product the seller deleted
+  @T-ADAPTER-FACTORY-product-removed-delivery @ad_server_factory_buys
+  Scenario: get_media_buy_delivery reports a buy after the seller removes its product
     Given a valid create_media_buy request with packages
     And the account exists and is active
     When the Buyer Agent sends the create_media_buy request
     Then the response should succeed
     Given the seller deletes the product of the media buy it just created
     When the Buyer Agent requests delivery for the media buy it just created
-    Then the response reports the media buy it just created in errors with code CONFIGURATION_ERROR and recovery terminal
+    Then the delivery report covers the media buy it just created, with no error

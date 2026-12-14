@@ -10,11 +10,9 @@ buy's product through the admin console), and read the refusal off the wire. Dis
 
 from __future__ import annotations
 
-from typing import cast
-
 from pytest_bdd import given, parsers, then, when
 
-from tests.bdd.steps._outcome_helpers import _require_error, capture_created_media_buy, wire_entry, wire_field
+from tests.bdd.steps._outcome_helpers import capture_created_media_buy, require_payload, wire_entry, wire_field
 from tests.bdd.steps.generic._dispatch import dispatch_request
 from tests.factories.product import priced_product
 
@@ -86,17 +84,14 @@ def given_seller_deletes_created_buy_product(ctx: dict) -> None:
     )
 
 
-@then(
-    parsers.re(
-        r"the response reports the media buy it just created in errors "
-        r"with code (?P<code>[A-Z_]+) and recovery (?P<recovery>[a-z]+)$"
-    )
-)
-def then_created_buy_in_errors(ctx: dict, code: str, recovery: str) -> None:
-    """A successful read names the created buy in ``errors[]`` with *code* and *recovery*."""
-    from src.core.schemas import Error
-    from tests.bdd.steps.domain.uc004_delivery import then_response_errors_include_for_mb
+@then("the delivery report covers the media buy it just created, with no error")
+def then_delivery_covers_created_buy(ctx: dict) -> None:
+    """The delivery response carries no error and reports the created buy, read off the wire."""
+    from src.core.schemas import GetMediaBuyDeliveryResponse
 
-    then_response_errors_include_for_mb(ctx, code, ctx["created_media_buy_id"])
-    carried = cast(Error, _require_error(ctx)).recovery
-    assert getattr(carried, "value", carried) == recovery, f"{code} carried recovery {carried!r}"
+    media_buy_id = ctx["created_media_buy_id"]
+    payload = require_payload(ctx)
+    assert isinstance(payload, GetMediaBuyDeliveryResponse), f"not a delivery response: {payload!r}"
+    assert not payload.errors, f"delivery for {media_buy_id!r} carried {payload.errors!r}"
+    reported = [delivery.get("media_buy_id") for delivery in wire_field(ctx, "media_buy_deliveries")]
+    assert reported == [media_buy_id], f"delivery reported {reported!r}, not the created buy {media_buy_id!r}"
