@@ -244,7 +244,6 @@ def _add_tenant(uow: TenantProvisioningUoW, setup: TenantSetup) -> CreatedTenant
     admin_email = setup.admin_email.lower() if setup.admin_email else None
     uow.provisioning.add_tenant(
         build_tenant(setup, now=now),
-        build_adapter_config(setup, now=now),
         build_currency_limits(tenant_id, setup.currency_limits),
         admin_user=build_admin_user(setup, now=now) if admin_email else None,
     )
@@ -261,12 +260,16 @@ def _add_tenant(uow: TenantProvisioningUoW, setup: TenantSetup) -> CreatedTenant
 
 
 def build_tenant(setup: TenantSetup, *, now: datetime | None = None) -> Tenant:
-    """Build the tenant row for every provisioning entry point; the caller owns persistence."""
+    """Build the tenant row for every provisioning entry point; the caller owns persistence.
+
+    A tenant set up with an ad server gets its ``adapter_config`` record here, saved with the
+    tenant through the relationship: the record is the one source every adapter is built from.
+    """
     now = now or datetime.now(UTC)
     emails = setup.authorized_emails
     if emails is None and setup.admin_email:
         emails = (setup.admin_email.lower(),)
-    return Tenant(
+    tenant = Tenant(
         tenant_id=setup.resolved_tenant_id,
         name=setup.name,
         subdomain=setup.resolved_subdomain,
@@ -293,6 +296,9 @@ def build_tenant(setup: TenantSetup, *, now: datetime | None = None) -> Tenant:
         created_at=now,
         updated_at=now,
     )
+    if setup.adapter:
+        tenant.adapter_config = build_adapter_config(setup, now=now)
+    return tenant
 
 
 def build_admin_user(setup: TenantSetup, *, now: datetime | None = None) -> User:

@@ -28,7 +28,7 @@ from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.http_utils import validate_virtual_host
 from src.core.operator_errors import FormIssue, InvalidFormInput
 from src.core.schemas.advertising_policy import AdvertisingPolicy
-from src.services.tenant_provisioning import TenantSetup, build_adapter_config, build_tenant
+from src.services.tenant_provisioning import TenantSetup, build_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -241,9 +241,9 @@ def create_tenant():
                 return jsonify({"error": "Subdomain already exists"}), 409
             return None
 
-        # Only the tenant INSERT is contested. The adapter config and default
-        # principal are added after, so a conflict returns 409 before they
-        # are ever staged.
+        # Only the tenant INSERT is contested; its adapter config is written with it.
+        # The default principal is added after, so a conflict returns 409 before it
+        # is ever staged.
         conflict = resolve_or_write(
             db_session,
             conflict=host_or_subdomain_taken,
@@ -253,12 +253,7 @@ def create_tenant():
         if conflict is not None:
             return conflict
 
-        # Create adapter config
         adapter_type = data["ad_server"]
-
-        new_adapter = build_adapter_config(tenant_setup)
-
-        db_session.add(new_adapter)
 
         # Create default principal if requested
         principal_token = None

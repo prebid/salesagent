@@ -26,7 +26,7 @@ from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant
 from src.core.database.repositories import TenantLookupRepository
 from src.core.http_utils import requested_host
-from src.services.tenant_provisioning import TenantSetup, build_adapter_config, build_tenant
+from src.services.tenant_provisioning import TenantSetup, build_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -449,12 +449,9 @@ def create_tenant():
             enable_axe_signals="enable_axe_signals" in request.form,
             human_review_required="human_review_required" in request.form,
         )
+        # A tenant that chose no ad server has no adapter_config record and configures one in
+        # its settings.
         new_tenant = build_tenant(tenant_setup, now=datetime.now(UTC))
-        # A chosen ad server is written as the tenant's adapter_config record, which every
-        # adapter is built from, saved with the tenant through the relationship's cascade; a
-        # tenant that chose none has no record and configures one in its settings.
-        if ad_server:
-            new_tenant.adapter_config = build_adapter_config(tenant_setup, now=datetime.now(UTC))
 
         # Set feature flags
         new_tenant.max_daily_budget = float(request.form.get("max_daily_budget", "10000"))

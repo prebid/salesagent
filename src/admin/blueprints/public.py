@@ -20,7 +20,6 @@ from src.core.database.repositories.principal import PrincipalRepository
 from src.services.tenant_provisioning import (
     CurrencyLimitSetup,
     TenantSetup,
-    build_adapter_config,
     build_admin_user,
     build_currency_limits,
     build_tenant,
@@ -251,11 +250,6 @@ def provision_tenant():
         # The user-facing subdomain race is answered in tenant_management_api.
         db_session.add(new_tenant)  # structural-guard: uniqueness-index-verdict - generated ids, no user race
 
-        # Create adapter configuration
-        adapter_config = build_adapter_config(tenant_setup, now=now)
-
-        db_session.add(adapter_config)
-
         # Create default currency limit (USD with $10,000 daily budget)
         currency_limit = build_currency_limits(tenant_id, tenant_setup.currency_limits)[0]
         db_session.add(currency_limit)
@@ -323,7 +317,7 @@ def provision_tenant():
         # flash, no session stash and no redirect: rendering here is what keeps the
         # credential in the response body alone.
         return render_template(
-            "signup_complete.html", tenant=new_tenant, adapter_type=adapter_config.adapter_type, api_token=demo_token
+            "signup_complete.html", tenant=new_tenant, adapter_type=adapter_type, api_token=demo_token
         )
 
 
