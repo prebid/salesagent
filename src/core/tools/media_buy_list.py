@@ -201,10 +201,7 @@ def _get_media_buys_impl(
         # seller cannot build refuses the whole read; #2895 answers that per package instead.
         adapter_of_buy: dict[str, Adapter] = {}
         if req.include_snapshot:
-            assert uow.products is not None
-            adapter_of_buy = BuyAdapters(identity, uow.media_buys, uow.products).reachable(
-                all_media_buy_ids, row_advisories
-            )
+            adapter_of_buy = BuyAdapters(identity, uow).reachable(all_media_buy_ids, row_advisories)
         unsupported_buys = set(all_media_buy_ids) - adapter_of_buy.keys() if req.include_snapshot else set()
 
     # Get snapshots from adapter if requested

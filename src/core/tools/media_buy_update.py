@@ -1059,8 +1059,7 @@ def _update_media_buy_impl(
             # it, before any write it guards (#1644, #2647). The step's result is still recorded
             # inside the unit, after the last write: on the thread whose cached ContextManager
             # session is the unit's session, that record commits and closes it (#2682).
-            assert uow.products is not None
-            adapter = BuyAdapters(identity, uow.media_buys, uow.products).of(media_buy_id_to_use)
+            adapter = BuyAdapters(identity, uow).of(media_buy_id_to_use)
             today = date.today()
 
             # spec (core/product.json `property_targeting_allowed`): reject property_list targeting

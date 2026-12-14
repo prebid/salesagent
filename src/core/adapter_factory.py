@@ -22,7 +22,8 @@ relationship :func:`get_adapter` reads change.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NewType
 
@@ -37,8 +38,7 @@ from src.core.schemas import Error
 if TYPE_CHECKING:
     from src.adapters.base import AdServerAdapter
     from src.core.database.models import AdapterConfig, Product
-    from src.core.database.repositories.media_buy import MediaBuyRepository
-    from src.core.database.repositories.product import ProductRepository
+    from src.core.database.repositories.uow import AdminCreativeUoW, MediaBuyUoW
     from src.core.resolved_identity import ResolvedIdentity
 
 logger = logging.getLogger(__name__)
@@ -114,16 +114,30 @@ class BuyAdapters:
     products the request names, and :meth:`of` for a stored buy, from the products its packages
     book. Every buy of a request sits on the tenant's one account, the key until #2890, so one
     adapter is built and reused for every buy, and a read over many buys builds one ad-server
-    client. Construct it on the repositories of an open unit of work and use it while the unit is
-    open: the products, and the record each is read through, are loaded on that unit's session
-    (#1644, #2647).
+    client. Construct it on an open unit of work and use it while the unit is open: the products,
+    and the record each is read through, are loaded on that unit's session (#1644, #2647). A
+    caller holding no unit opens one through :meth:`open`.
     """
 
-    def __init__(self, identity: ResolvedIdentity, media_buys: MediaBuyRepository, products: ProductRepository):
+    def __init__(self, identity: ResolvedIdentity, uow: MediaBuyUoW | AdminCreativeUoW):
+        assert uow.media_buys is not None and uow.products is not None, "BuyAdapters needs an open unit of work"
         self._identity = identity
-        self._media_buys = media_buys
-        self._products = products
+        self._media_buys = uow.media_buys
+        self._products = uow.products
         self._built: Adapter | None = None
+
+    @classmethod
+    @contextmanager
+    def open(cls, identity: ResolvedIdentity) -> Iterator[BuyAdapters]:
+        """:class:`BuyAdapters` on a unit of work of its own, for a caller holding none.
+
+        The adapters it answers are used after the unit closes: an adapter holds no session.
+        """
+        # Call-time import: tests patch src.core.database.repositories.MediaBuyUoW.
+        from src.core.database.repositories import MediaBuyUoW
+
+        with MediaBuyUoW(identity.tenant_id) as uow:
+            yield cls(identity, uow)
 
     def of(self, media_buy_id: str) -> Adapter:
         """The adapter of the account the stored buy *media_buy_id*'s packages book products on.

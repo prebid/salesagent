@@ -218,8 +218,7 @@ def get_media_buy_delivery(
         adapter_errors: list[Error] = []
         # Each buy's adapter, read on this unit's session. A buy the seller can no longer reach
         # is reported in errors[] with its refusal and left out below.
-        assert uow.products is not None
-        adapter_of_buy = BuyAdapters(identity, repo, uow.products).reachable(
+        adapter_of_buy = BuyAdapters(identity, uow).reachable(
             [media_buy_id for media_buy_id, _ in target_media_buys], adapter_errors
         )
         # THE BUYER'S HALF OF THE SUPPRESSED REPORTING STREAM. AdCP.1

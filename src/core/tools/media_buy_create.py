@@ -1331,10 +1331,8 @@ def execute_approved_media_buy(
         # The adapter of the buy's ad-server account, built in a unit of its own that closes
         # before the unit below opens. A buy whose products the seller no longer holds is refused
         # with AdCPPersistedStateError, which the handler below answers as a store defect.
-        with MediaBuyUoW(tenant_id) as adapter_uow:
-            assert adapter_uow.media_buys is not None
-            assert adapter_uow.products is not None
-            adapter = BuyAdapters(identity, adapter_uow.media_buys, adapter_uow.products).of(media_buy_id)
+        with BuyAdapters.open(identity) as buy_adapters:
+            adapter = buy_adapters.of(media_buy_id)
         # Before the adapter runs, as the gate above: a bundle refused here leaves the buy
         # pending_approval, because nothing was booked.
         carriers = run_async_in_sync_context(_with_html5_bundles(adapter, carriers, gate_packages))
@@ -1658,8 +1656,7 @@ def push_creative_to_existing_buy(
             assert uow.media_buys is not None
             assert uow.tenant_config is not None
 
-            assert uow.products is not None
-            adapter = BuyAdapters(identity, uow.media_buys, uow.products).of(media_buy_id)
+            adapter = BuyAdapters(identity, uow).of(media_buy_id)
 
             tenant_obj = uow.tenant_config.get_tenant()
             if not tenant_obj:
@@ -1827,12 +1824,10 @@ def hold_creative_at_ad_server(
         for account_id, media_buy_ids in buys_by_account.items():
             # Resolved with nothing open: identity_of opens sessions of its own (#1644).
             identity = identity_of(tenant_id, principal_id, account_id)
-            with AdminCreativeUoW(tenant_id) as uow:
-                assert uow.media_buys is not None
-                assert uow.products is not None
-                # A buy the seller can no longer reach (its product was deleted) is skipped and
-                # logged; the creative is still held for the others.
-                adapters = BuyAdapters(identity, uow.media_buys, uow.products).reachable(sorted(media_buy_ids), [])
+            # A buy the seller can no longer reach (its product was deleted) is skipped and
+            # logged; the creative is still held for the others.
+            with BuyAdapters.open(identity) as buy_adapters:
+                adapters = buy_adapters.reachable(sorted(media_buy_ids), [])
             # The buys sit on the tenant's one account until #2483 books one buy across keys, so
             # one adapter holds the creative for all of them, once.
             adapter = next(iter(adapters.values()), None)
@@ -2995,6 +2990,10 @@ async def _create_media_buy_impl(
                         budget_limit=Decimal(str(currency_limit.max_daily_package_spend)),
                     )
 
+            # The adapter of the ad-server account the requested products sit on, from the
+            # products this unit loaded.
+            adapter = BuyAdapters(identity, validation_uow).for_products(products)
+
         # targeting_overlay is at package level per AdCP spec.
         refuse_invalid_package_overlays([pkg.targeting_overlay for pkg in req.packages or []])
 
@@ -3052,14 +3051,6 @@ async def _create_media_buy_impl(
                 if step:
                     ctx_manager.update_workflow_step(step.step_id, status="failed", error_message=str(e))
                 raise
-
-        # The adapter of the ad-server account the requested products sit on.
-        with MediaBuyUoW(tenant.tenant_id) as adapter_uow:
-            assert adapter_uow.media_buys is not None
-            assert adapter_uow.products is not None
-            adapter = BuyAdapters(identity, adapter_uow.media_buys, adapter_uow.products).for_products(
-                adapter_uow.products.list_by_ids(req.get_product_ids())
-            )
 
         # Check if manual approval is required
         # Use tenant.human_review_required as the authoritative source, with adapter setting as fallback.

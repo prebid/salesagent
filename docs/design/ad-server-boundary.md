@@ -66,11 +66,11 @@ Each adapter carries a **connection key**, an opaque value naming the ad server 
 to. Today the key is the tenant; with connections it becomes the `connection_id`. Because the key
 is in the contract now, a second connection per tenant later adds keys, not a contract change.
 
-Work on a buy goes through `BuyAdapters(identity, media_buys, products)`, opened on the
-repositories of the request's unit of work. `.for_products(products)` answers for a buy being
-created, from the products the request names; `.of(media_buy_id)` answers for a stored buy, from
-the products its packages book; `.reachable(media_buy_ids, errors)` answers for a read over many
-buys. One adapter is built per connection key per request. A buy sits on one ad-server account,
+Work on a buy goes through `BuyAdapters(identity, uow)`, opened on the request's unit of work,
+or `BuyAdapters.open(identity)` for a caller holding none. `.for_products(products)` answers for
+a buy being created, from the products the request names; `.of(media_buy_id)` answers for a
+stored buy, from the products its packages book; `.reachable(media_buy_ids, errors)` answers for
+work over many buys. One adapter is built per connection key per request. A buy sits on one ad-server account,
 the tenant's, until #2483 books one buy across keys (plan on each, then execute); a buy across
 keys is booked, never refused. A stored buy none of whose products the seller still holds is
 refused with `CONFIGURATION_ERROR` (terminal), because only the seller's operator can repair it.

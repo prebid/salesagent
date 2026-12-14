@@ -224,13 +224,13 @@ def media_buy_detail(tenant_id, media_buy_id):
                 from datetime import UTC, datetime, timedelta
 
                 from src.core.adapter_factory import BuyAdapters
-                from src.core.database.repositories.product import ProductRepository
                 from src.core.schemas import ReportingPeriod
 
                 if owner:
                     # The operator view acts as the buy's owner, resolved above, through the
-                    # adapter of the buy's ad-server account, read on this view's session.
-                    adapter = BuyAdapters(owner, repo, ProductRepository(db_session, tenant_id)).of(media_buy_id)
+                    # adapter of the buy's ad-server account, read in a unit of its own.
+                    with BuyAdapters.open(owner) as buy_adapters:
+                        adapter = buy_adapters.of(media_buy_id)
 
                     # Calculate date range (last 7 days or campaign duration) - always use UTC
                     end_date = datetime.now(UTC)
