@@ -168,7 +168,7 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     And the account exists and is active
     When the Buyer Agent sends the create_media_buy request
     Then the response should succeed
-    Given the tenant has no ad-server record
+    Given the tenant has no ad server configuration
     When the Buyer Agent requests delivery for the media buy it just created
     Then the response contains error code CONFIGURATION_ERROR
 

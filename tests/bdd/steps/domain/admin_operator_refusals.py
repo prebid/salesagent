@@ -44,12 +44,6 @@ def given_signed_in_as_tenant_admin(ctx: dict, email: str) -> None:
     _env(ctx).authenticate_as_tenant_user(email)
 
 
-@given("the tenant has no ad server configuration")
-def given_tenant_without_ad_server(ctx: dict) -> None:
-    """The tenant has no ``adapter_config`` record: its operator has chosen no ad server."""
-    _env(ctx).remove_ad_server_record()
-
-
 @when("the operator submits the create tenant form from the create tenant page with:")
 def when_submit_create_tenant_from_page(ctx: dict, datatable: list) -> None:
     env = _env(ctx)

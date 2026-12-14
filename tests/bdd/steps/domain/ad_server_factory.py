@@ -56,11 +56,6 @@ def then_measurement_provider(ctx: dict, product_id: str, provider: str) -> None
     assert measurement["provider"] == provider, f"product {product_id!r} announced {measurement!r}"
 
 
-@given("the tenant has no ad-server record")
-def given_no_ad_server_record(ctx: dict) -> None:
-    ctx["env"].remove_ad_server_record()
-
-
 @given(parsers.parse('the tenant runs the "{adapter_type}" ad server with no network code'))
 def given_ad_server_without_network_code(ctx: dict, adapter_type: str) -> None:
     ctx["env"].run_ad_server(adapter_type, gam_network_code=None)

@@ -541,31 +541,22 @@ def set_adapter_type(env: Any, tenant_id: str, adapter_type: str, **columns: Any
     ``AdCPConfigurationError``. That is a real production state, which is why the
     capability-degradation scenarios use it instead of a fault-injection flag.
 
-    Factory-based upsert -- no raw model construction in step bodies.
+    Written through ``AdapterConfigFactory``, which updates the tenant's record in place.
     """
-    session = env.get_session()
-    row = session.get(AdapterConfig, tenant_id)
-    if row is None:
-        row = AdapterConfigFactory(tenant=session.get(Tenant, tenant_id), adapter_type=adapter_type, **columns)
-    else:
-        row.adapter_type = adapter_type
-        for column, value in columns.items():
-            setattr(row, column, value)
+    row = AdapterConfigFactory(tenant=env.get_session().get(Tenant, tenant_id), adapter_type=adapter_type, **columns)
     env._commit_factory_data()
     return row
 
 
-def delete_adapter_config(env: Any, tenant_id: str) -> None:
-    """Delete a tenant's ``AdapterConfig`` record, committed (BDD/E2E support).
+def delete_adapter_config(session: Any, tenant_id: str) -> None:
+    """Delete a tenant's ``AdapterConfig`` record on *session*; the caller commits (BDD/E2E support).
 
     A tenant with no record has no ad server configured, which the adapter factory refuses
     with ``AdCPConfigurationError`` wherever it builds an adapter.
     """
-    session = env.get_session()
     row = session.get(AdapterConfig, tenant_id)
     if row is not None:
         session.delete(row)
-    env._commit_factory_data()
 
 
 def set_adapter_test_behavior(env: Any, tenant_id: str, **behavior: Any) -> AdapterConfig:

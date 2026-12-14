@@ -898,12 +898,10 @@ class AdminAccountEnv:
 
     def remove_ad_server_record(self, tenant_id: str | None = None) -> None:
         """*tenant_id* (this env's tenant by default) has no ``adapter_config`` record: no ad server chosen."""
-        from src.core.database.models import AdapterConfig
+        from tests.factories.core import delete_adapter_config
 
         with self._seeding(tenant_id) as (session, tenant):
-            record = session.get(AdapterConfig, tenant.tenant_id)
-            if record is not None:
-                session.delete(record)
+            delete_adapter_config(session, tenant.tenant_id)
 
     def _cleanup_accounts(self) -> None:
         """Remove the accounts THIS env created, by id.
