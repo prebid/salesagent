@@ -122,6 +122,33 @@ class MockProductConfig(BaseProductConfig):
     scenario: str = Field(default="normal")
 
 
+class _SimulatedCreativesManager:
+    """The simulator's creative service: what core asks of an ad server's creative manager.
+
+    Core pushes a creative to a booked order through ``adapter.creatives_manager`` (the
+    seller's approval of a buy or of a creative) and holds one through
+    ``set_creative_serving``. A sandbox account is answered by this simulator whatever ad
+    server the seller runs (``adapter_factory._build``), and sandbox.mdx (v3.2.7) :232 asks
+    for "realistic response shapes with simulated data", so the simulator answers both:
+    the upload through its own ``add_creative_assets``, the serving toggle as a no-op.
+    """
+
+    def __init__(self, adapter: "MockAdServer") -> None:
+        self._adapter = adapter
+
+    def add_creative_assets(
+        self,
+        media_buy_id: str,
+        assets: list[AdapterCreativeAsset],
+        today: datetime,
+        placement_targeting_map: dict[str, str] | None = None,
+    ) -> list[AssetStatus]:
+        return self._adapter.add_creative_assets(media_buy_id, assets, today)
+
+    def set_creative_serving(self, ad_server_creative_id: str, *, serving: bool) -> None:
+        self._adapter.log(f"Simulated: creative {ad_server_creative_id} serving set to {serving}")
+
+
 class MockAdServer(AdServerAdapter):
     """
     A mock ad server that simulates the lifecycle of a media buy.
@@ -183,6 +210,7 @@ class MockAdServer(AdServerAdapter):
 
         # Initialize HITL configuration from principal's platform_mappings
         self._initialize_hitl_config()
+        self.creatives_manager = _SimulatedCreativesManager(self)
 
     @staticmethod
     def get_supported_pricing_models() -> set[str]:

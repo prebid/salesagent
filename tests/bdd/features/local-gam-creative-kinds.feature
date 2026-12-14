@@ -457,14 +457,20 @@ Feature: A Google Ad Manager seller creates each creative as the GAM creative it
   # a sandbox account, the entire request is treated as sandbox", and :229 "MUST NOT make real ad
   # platform API calls". The seller's approval pushes as the buy's owner on the buy's account.
   # The control is the retroactive-push scenario above: the same buy on the buyer's production
-  # account is pushed to Google Ad Manager.
+  # account is pushed to Google Ad Manager. The simulator answers the push, so the seller is
+  # told it succeeded (sandbox.mdx :232, "MUST return realistic response shapes with
+  # simulated data").
   @T-UC-002-local-gam-creative-retroactive-push-sandbox @extension
   Scenario: A creative the seller approves for a buy on a sandbox account is not pushed to Google Ad Manager
     Given the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product formats '{"format_options": [{"format_kind": "display_tag", "format_option_id": "tag_url_728x90", "params": {"width": 728, "height": 90, "supported_delivery_types": ["tag_url"], "slots": [{"asset_group_id": "serving_tag", "asset_type": "display_tag", "required": true}]}}]}'
-    And the buyer holds a buy booked in Google Ad Manager as order "8000003" in status "active" whose package "pkg-live" is line item "9000003" accepting 728x90, on a sandbox account
-    And the buyer's creative "cr-sandbox-tag", under review, a display_tag carrying the tag URL "https://ads.example.com/tag.js?slot=4", is assigned to package "pkg-live" of the live media buy
+    And the request targets a sandbox account
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    Given the buyer's creative "cr-sandbox-tag", under review, a display_tag carrying the tag URL "https://ads.example.com/tag.js?slot=4", is assigned to the media buy it just created
     When the seller approves creative "cr-sandbox-tag"
-    Then Google Ad Manager created no creative
+    Then the seller's approval of creative "cr-sandbox-tag" reports nothing
+    And Google Ad Manager created no creative
+    And Google Ad Manager received no order and no line item
 
   @T-UC-002-local-gam-creative-retroactive-push-html5-bundle @extension
   Scenario: An html5 creative the seller approves after its buy was booked is created as one HTML5 creative on the booked line item
