@@ -487,7 +487,7 @@ class AdServerAdapter(ABC):
 
         Default implementation supports only CPM. Override in subclasses.
         Staticmethod: no per-principal state, so it can be resolved from the
-        adapter CLASS alone via get_adapter_class_for_tenant() (salesagent-r9rf,
+        adapter CLASS alone, off each of the seller's accounts (salesagent-r9rf,
         same INV-4 pattern as get_targeting_capabilities(), salesagent-dn2s) —
         capability data must not require a resolved Principal to read.
 
@@ -739,9 +739,9 @@ class AdServerAdapter(ABC):
         one fabricates the identity every comparison downstream keys on.
 
         A CLASSMETHOD because the catalogue is a property of the adapter and the tenant,
-        not of a configured connection: the discovery paths resolve the adapter CLASS for
-        a tenant (``get_adapter_class_for_tenant``) and have no Principal to construct one
-        with.
+        not of a configured connection: the discovery paths read the adapter CLASS off the
+        seller's accounts (``adapter_factory.seller_accounts``) and have no Principal to
+        construct one with.
 
         Args:
             tenant_id: the seller whose catalogue this is; it names the ``agent_url``.

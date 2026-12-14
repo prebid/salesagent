@@ -111,8 +111,10 @@ under-report your platform:
 
 Add the class to `ADAPTER_REGISTRY` in
 [`src/adapters/__init__.py`](../../src/adapters/__init__.py). The registry
-key is the adapter type stored in tenant configuration; `get_adapter()`
-instantiates the class from it, and `get_adapter_schemas()` exposes the
+key is the adapter type stored in the tenant's `adapter_config` record. The
+adapter factory ([`src/core/adapter_factory.py`](../../src/core/adapter_factory.py))
+builds it through the class's entry in `_BUILDERS`; a registered class with no
+builder is refused with `CONFIGURATION_ERROR`. `get_adapter_schemas()` exposes the
 declared config schemas and capabilities to the admin UI.
 
 ## Translate targeting

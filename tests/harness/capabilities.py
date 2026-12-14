@@ -1,15 +1,15 @@
 """CapabilitiesEnv — integration test environment for _get_adcp_capabilities_impl.
 
-Patches: adapter CLASS resolver + audit logger ONLY.
+Patches: the seller's accounts (their adapter CLASS) + audit logger ONLY.
 Real: TrustRootUoW (authorizing publishers AND signing-key backing, in one
 session), the full response builder (all hit real DB).
 
-Production reads adapter default_channels/get_targeting_capabilities off a
-tenant-resolved adapter CLASS (get_adapter_class_for_tenant,
-src/core/helpers/adapter_helpers.py) — principal-free, identical for
-anonymous and authenticated callers per INV-4 (salesagent-dn2s). The mock
-below stands in for that class: production code only reads class-level
-attributes/staticmethods off it, so a MagicMock works interchangeably.
+Production reads adapter default_channels/get_targeting_capabilities off the
+adapter CLASS of each of the seller's accounts (adapter_factory.seller_accounts)
+— principal-free, identical for anonymous and authenticated callers per INV-4
+(salesagent-dn2s). The mock below stands in for that class: production code only
+reads class-level attributes/staticmethods off it, so a MagicMock works
+interchangeably.
 
 The adapter/audit patches are the ONLY ones: everything the wire-shape and
 pinned-schema integration tests grade (the response builder, strip_none_deep,

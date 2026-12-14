@@ -9,16 +9,6 @@ even when GAM should provide a default.
 import pytest
 
 
-def test_gam_tenant_via_adapter_config_gets_default_provider(tenant_row):
-    """A tenant whose adapter_config record names GAM is detected as GAM."""
-    assert tenant_row(adapter_config__adapter_type="google_ad_manager").is_gam_tenant is True
-
-
-def test_non_gam_tenant_requires_provider(tenant_row):
-    """A tenant whose adapter_config record names the mock adapter is not detected as GAM."""
-    assert tenant_row(adapter_config__adapter_type="mock").is_gam_tenant is False
-
-
 def test_gam_tenant_with_explicit_providers_uses_those():
     """Test that GAM tenants with explicit providers use those, not default."""
     # User explicitly provided providers

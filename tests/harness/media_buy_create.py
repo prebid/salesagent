@@ -779,8 +779,8 @@ class MediaBuyCreateEnv(
 
         Two halves, and the second is the reason this is not just a factory call.
 
-        1. The ``adapter_config`` row, so ``resolve_tenant_adapter_type`` answers
-           *adapter_type* instead of the mock default. For
+        1. The ``adapter_config`` row, so the factory builds *adapter_type* instead of the
+           mock default. For
            ``google_ad_manager`` a network code goes with it: without one,
            selection refuses at its own ``network_code is required`` check and the
            scenario would grade a half-configured tenant rather than a reachable

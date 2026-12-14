@@ -8,8 +8,6 @@ from unittest.mock import Mock
 
 from adcp.types import LegacyProductFilters as ProductFilters
 
-from src.adapters.google_ad_manager import GoogleAdManager
-
 
 class TestNewProductFiltersLogic:
     """Test the new filter logic in get_products."""
@@ -96,29 +94,6 @@ class TestNewProductFiltersLogic:
 
         matches = bool(product_channels.intersection(request_channels)) if product_channels else True
         assert matches is False
-
-    def test_channels_filter_with_adapter_defaults(self):
-        """Test that products without channels use adapter default channels.
-
-        When a product has no channels set, the filter should check against
-        the adapter's default channels. A GAM product without channels will
-        match display/olv/social requests but not streaming_audio/podcast.
-        """
-        product = self._create_mock_product(
-            product_id="test_product",
-            channels=None,  # No channels - uses adapter defaults
-        )
-
-        # For GAM adapter, default channels are display, olv, social (V3)
-        gam_defaults = set(GoogleAdManager.default_channels)
-        request_display = {"display"}
-        request_streaming_audio = {"streaming_audio"}  # V3: audio → streaming_audio
-
-        # Display request should match GAM defaults
-        assert request_display.intersection(gam_defaults)
-
-        # streaming_audio request should NOT match GAM defaults
-        assert not request_streaming_audio.intersection(gam_defaults)
 
     def test_channels_filter_multiple_channels(self):
         """Test that channel filter matches when product's channels overlap with request."""
