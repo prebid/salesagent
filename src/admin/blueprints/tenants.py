@@ -15,7 +15,6 @@ from babel import numbers as babel_numbers
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, session, url_for
 from sqlalchemy import func, select
 
-from src.adapters import is_gam_adapter_type
 from src.admin.form_validation import sanitize_form_data, validate_form_data
 from src.admin.services import DashboardService
 from src.admin.utils import get_tenant_config_from_db, require_tenant_access
@@ -160,10 +159,13 @@ def tenant_settings(tenant_id, section=None):
         adapter_config_obj = tenant.adapter_config
 
         active_adapter = tenant.adapter_type
+        # Whether the record names GAM in any registry spelling: the template branches on this,
+        # never on the stored string.
+        is_gam = tenant.is_gam_tenant
 
         # Get OAuth status for GAM
         oauth_configured = False
-        if adapter_config_obj and is_gam_adapter_type(adapter_config_obj.adapter_type):
+        if is_gam:
             oauth_configured = bool(adapter_config_obj._gam_refresh_token)
 
         # Check if GAM OAuth credentials are configured
@@ -180,7 +182,7 @@ def tenant_settings(tenant_id, section=None):
         from src.core.database.models import SyncJob
 
         running_sync = None
-        if is_gam_adapter_type(active_adapter):
+        if is_gam:
             stmt = (
                 select(SyncJob)
                 .filter_by(tenant_id=tenant_id, status="running", sync_type="inventory")
@@ -191,7 +193,7 @@ def tenant_settings(tenant_id, section=None):
         # Get last sync time from most recently updated inventory item
         last_sync_time = None
         print(f"DEBUG: Checking last sync time - active_adapter: {active_adapter}")
-        if is_gam_adapter_type(active_adapter):
+        if is_gam:
             stmt = (
                 select(GAMInventory.updated_at)
                 .filter_by(tenant_id=tenant_id)
@@ -317,6 +319,7 @@ def tenant_settings(tenant_id, section=None):
             tenant_id=tenant_id,
             section=section or "general",
             active_adapter=active_adapter,
+            is_gam=is_gam,
             adapter_config=adapter_config_dict,  # Use dict format
             oauth_configured=oauth_configured,
             gam_oauth_configured=gam_oauth_configured,  # Environment check for GAM OAuth

@@ -52,7 +52,7 @@ from src.core.schemas import GetProductsResponse
 from tests.harness._base import IntegrationEnv
 from tests.harness._mixins import ProductMixin
 from tests.harness._realize import realize_e2e
-from tests.harness.admin_client import AdminOperatorMixin
+from tests.harness.admin_client import AdminOperatorMixin, AdminResponse
 from tests.harness.database_faults import DatabaseFaultMixin
 from tests.harness.egress import EgressHatchMixin
 from tests.harness.publisher_authorization import PublisherAdagentsMixin
@@ -159,6 +159,12 @@ class ProductEnv(PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin,
         restore = previous.adapter_type if previous is not None else "mock"
         set_adapter_type(self, self._tenant_id, adapter_type)
         self._guard("ad_server", lambda: set_adapter_type(self, self._tenant_id, restore))
+
+    def open_settings_page(self) -> AdminResponse:
+        """The operator opens the tenant's settings page, on this env's transport; the page must render."""
+        response = self.admin_request(self.tenant_id, "get", "settings")
+        assert response.status_code == 200, f"the settings page answered {response.status_code}"
+        return response
 
     def save_policy_page(self, form: Mapping[str, str]) -> None:
         """The operator saves the admin Policy page with *form*, as a browser posts it, on this env's transport.

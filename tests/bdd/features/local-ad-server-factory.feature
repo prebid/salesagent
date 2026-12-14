@@ -96,6 +96,31 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     When the buyer requests products
     Then the buyer receives exactly the products "undeclared"
 
+  # The seller's settings page answers whether the seller runs Google Ad Manager from the
+  # record, in any registry spelling: a record naming the "gam" alias is a GAM seller, so the
+  # page marks the GAM card current and shows the inventory sync status, as for the canonical
+  # name. The mock record is the control.
+  @T-ADAPTER-FACTORY-gam-settings @ad_server_factory_products
+  Scenario Outline: The settings page of a seller whose record names "<adapter_type>" shows it runs Google Ad Manager
+    Given a tenant is configured for product discovery
+    And the tenant runs the "<adapter_type>" ad server
+    When the seller opens the settings page
+    Then the settings page marks the Google Ad Manager card as the current ad server
+    And the settings page shows the inventory sync status
+
+    Examples:
+      | adapter_type      |
+      | gam               |
+      | google_ad_manager |
+
+  @T-ADAPTER-FACTORY-gam-settings-control @ad_server_factory_products
+  Scenario: The settings page of a seller whose record names the mock ad server does not show Google Ad Manager
+    Given a tenant is configured for product discovery
+    And the tenant runs the "mock" ad server
+    When the seller opens the settings page
+    Then the settings page does not mark the Google Ad Manager card as the current ad server
+    And the settings page does not show the inventory sync status
+
   @T-ADAPTER-FACTORY-live-built @ad_server_factory_buys
   Scenario: create_media_buy on a production account builds the adapter the record names
     Given a valid create_media_buy request with packages

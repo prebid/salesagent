@@ -831,9 +831,9 @@
                         <p>Perfect for development and testing. No external setup required.</p>
                     </div>
 
-                    <div id="gam-adapter-card" class="adapter-card {% if active_adapter == 'google_ad_manager' %}current{% endif %}"
+                    <div id="gam-adapter-card" class="adapter-card {% if is_gam %}current{% endif %}"
                          onclick="selectGAMAdapter()">
-                        {% if active_adapter == 'google_ad_manager' %}
+                        {% if is_gam %}
                         <span class="adapter-badge">Current</span>
                         {% endif %}
                         <h4>Google Ad Manager</h4>
@@ -879,7 +879,7 @@
                 {% endif %}
 
                 {# LEGACY: Keep original GAM config as fallback until fully migrated #}
-                {% if active_adapter == 'google_ad_manager' and false %}{# Disabled - using adapter template #}
+                {% if is_gam and false %}{# Disabled - using adapter template #}
                 <div class="form-section" style="margin-top: 2rem;">
                     <h3>Google Ad Manager Configuration</h3>
 
@@ -1793,7 +1793,7 @@ Exclude any products that don't match the brand's tone.</pre>
                 <p>Sync and manage ad units, placements, and targeting options from your ad server</p>
             </div>
 
-            {% if active_adapter == 'google_ad_manager' %}
+            {% if is_gam %}
             <div class="form-section">
                 <h3>Inventory Sync Status</h3>
 

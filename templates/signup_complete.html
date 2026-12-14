@@ -102,7 +102,7 @@
                 Go to My Dashboard →
             </a>
 
-            {% if adapter_type == 'google_ad_manager' %}
+            {% if is_gam %}
                 <a href="{{ url_for('auth.gam_authorize', tenant_id=tenant.tenant_id) }}" class="btn btn-secondary" style="font-size: 1rem; padding: 0.75rem;">
                     🔗 Connect Google Ad Manager Now
                 </a>

@@ -317,7 +317,11 @@ def provision_tenant():
         # flash, no session stash and no redirect: rendering here is what keeps the
         # credential in the response body alone.
         return render_template(
-            "signup_complete.html", tenant=new_tenant, adapter_type=adapter_type, api_token=demo_token
+            "signup_complete.html",
+            tenant=new_tenant,
+            adapter_type=adapter_type,
+            is_gam=is_gam_adapter_type(adapter_type),
+            api_token=demo_token,
         )
 
 
@@ -337,5 +341,6 @@ def signup_complete():
             flash("Tenant not found", "error")
             return redirect(url_for("public.landing"))
         adapter_type = tenant.adapter_type
+        is_gam = tenant.is_gam_tenant
 
-    return render_template("signup_complete.html", tenant=tenant, adapter_type=adapter_type)
+    return render_template("signup_complete.html", tenant=tenant, adapter_type=adapter_type, is_gam=is_gam)

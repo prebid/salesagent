@@ -335,9 +335,12 @@ def build_currency_limits(tenant_id: str, limits: Iterable[CurrencyLimitSetup]) 
 def _platform_mappings(setup: TenantSetup) -> dict:
     if setup.adapter == "mock":
         return {"mock": {"advertiser_id": f"mock_{setup.resolved_tenant_id}"}}
-    if is_gam_adapter_type(setup.adapter) or setup.adapter == "kevel":
-        # The advertiser is chosen per principal in the Admin UI.
-        return {setup.adapter: {"advertiser_id": ""}}
+    # The advertiser is chosen per principal in the Admin UI. GAM's mapping is read under the
+    # canonical key whatever spelling the setup names (adapter_factory._build_gam).
+    if is_gam_adapter_type(setup.adapter):
+        return {"google_ad_manager": {"advertiser_id": ""}}
+    if setup.adapter == "kevel":
+        return {"kevel": {"advertiser_id": ""}}
     return {}
 
 

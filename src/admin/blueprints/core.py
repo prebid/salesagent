@@ -179,6 +179,7 @@ def render_super_admin_index():
                     "is_active": tenant.is_active,
                     "created_at": tenant.created_at,
                     "adapter_type": tenant.adapter_type,
+                    "is_gam": tenant.is_gam_tenant,
                     "is_configured": is_configured,
                     "recent_buys_count": recent_buys_count,
                     "total_buys_count": total_buys_count,

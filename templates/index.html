@@ -108,7 +108,7 @@
                     {% endif %}
                 </td>
                 <td>
-                    {% if tenant.adapter_type == 'google_ad_manager' %}
+                    {% if tenant.is_gam %}
                     <span style="color: #1a73e8;">Google Ad Manager</span>
                     {% elif tenant.adapter_type %}
                     {{ tenant.adapter_type|replace('_', ' ')|title }}
