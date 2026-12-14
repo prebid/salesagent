@@ -969,5 +969,8 @@ def _adapter_class_of(product: "ProductModel", accounts: list[AdServerAccount]) 
 
     The base class when the tenant has no ad-server record: no adapter channels, and the
     generic ``publisher`` delivery measurement, as a tenant with no ad server has always had.
+    It answers rather than refuses because get_products builds no adapter, so it keeps listing
+    a tenant's products without one (#2523, design decision 14). The one lookup of a product's
+    class: get_products' offered and dynamic-variant loops and get_product_catalog all call it.
     """
     return next((account.adapter_class for account in accounts if account.serves(product)), AdServerAdapter)
