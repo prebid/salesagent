@@ -96,8 +96,8 @@ class AdapterConfigRepository:
     def get_adapter_type(self) -> str | None:
         """Get the adapter type string (e.g., 'google_ad_manager', 'mock'), or None.
 
-        Convenience method — uses find_by_tenant() internally because
-        absence is normal (unconfigured tenants default to mock).
+        Convenience method — uses find_by_tenant() internally. None means the tenant has
+        chosen no ad server; nothing defaults to the mock adapter.
         """
         config = self.find_by_tenant()
         return config.adapter_type if config else None

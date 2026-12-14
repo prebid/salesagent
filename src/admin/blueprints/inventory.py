@@ -574,6 +574,7 @@ def sync_inventory(tenant_id):
     # admin error handler answers with its MESSAGE and sync_id.
     sync_id = start_inventory_sync_background(
         tenant_id=tenant_id,
+        adapter_type=adapter_type,
         sync_mode=sync_mode,
         sync_types=sync_types,
         custom_targeting_limit=custom_targeting_limit,
