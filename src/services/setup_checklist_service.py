@@ -11,7 +11,7 @@ from typing import Any, NoReturn, TypeGuard
 
 from sqlalchemy import func, select
 
-from src.adapters import ADAPTER_REGISTRY, find_adapter_class
+from src.adapters import find_adapter_class
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import (
@@ -59,11 +59,9 @@ def _mock_adapter_config_state() -> tuple[bool, str]:
 
 
 def _configures_inventory_per_product(adapter_type: str | None) -> TypeGuard[str]:
-    """Whether the record names Kevel or Triton, in any registry spelling: their inventory is per product."""
-    return adapter_type is not None and find_adapter_class(adapter_type) in (
-        ADAPTER_REGISTRY["kevel"],
-        ADAPTER_REGISTRY["triton"],
-    )
+    """Whether the record's ad server has its inventory configured on each product, read off its capabilities."""
+    adapter_class = find_adapter_class(adapter_type) if adapter_type is not None else None
+    return adapter_class is not None and adapter_class.capabilities.configures_inventory_per_product
 
 
 def _is_multi_tenant_mode() -> bool:

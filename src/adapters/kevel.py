@@ -7,6 +7,7 @@ from typing import Any
 from pydantic import JsonValue
 
 from src.adapters.base import (
+    AdapterCapabilities,
     AdapterCreateRequest,
     AdapterCreateResult,
     AdapterUpdateResult,
@@ -38,6 +39,10 @@ class Kevel(AdServerAdapter):
     # Kevel specializes in social and retail_media
     # V3 channel names: native → social, retail → retail_media
     default_channels = ["social", "retail_media"]
+
+    # The seller configures this ad server's inventory on each product; nothing else changes from
+    # the base defaults.
+    capabilities = AdapterCapabilities(configures_inventory_per_product=True)
 
     def __init__(
         self,

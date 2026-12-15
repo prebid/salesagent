@@ -5,7 +5,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol, TypeVar
 
 if TYPE_CHECKING:
     from src.core.schemas import Snapshot, Targeting
@@ -169,6 +169,27 @@ class AdapterCapabilities:
     supports_creative_trafficking: bool = False
     # Creatives: its ad server takes an html5 creative's zip bytes, which core fetches before booking
     uploads_html5_bundles: bool = False
+
+    # Setup: the seller configures its inventory on each product, not through an inventory sync
+    configures_inventory_per_product: bool = False
+
+
+class CreativeTrafficker(Protocol):
+    """The service that takes creatives onto an ad server's booked orders, and holds them from serving.
+
+    What core calls for creative trafficking (``media_buy_create._creative_trafficker``): an
+    adapter that traffics creatives exposes one, whatever class implements it.
+    """
+
+    def add_creative_assets(
+        self,
+        media_buy_id: str,
+        assets: list[AdapterCreativeAsset],
+        today: datetime,
+        placement_targeting_map: dict[str, str] | None = None,
+    ) -> list[AssetStatus]: ...
+
+    def set_creative_serving(self, creative_id: str, /, *, serving: bool) -> None: ...
 
 
 class BaseConnectionConfig(BaseModel):

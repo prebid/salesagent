@@ -21,8 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 if TYPE_CHECKING:
-    from src.adapters.gam.managers.creatives import GAMCreativesManager
-    from src.adapters.mock_ad_server import _SimulatedCreativesManager
+    from src.adapters.base import CreativeTrafficker
     from src.core.database.models import CreativeAssignment
     from src.core.database.models import MediaPackage as DBMediaPackage
     from src.core.database.repositories.media_buy import MediaBuyRepository
@@ -1581,9 +1580,7 @@ def execute_approved_media_buy(
         return _mark_approval_failed(tenant_id, media_buy_id, _approval_error(e))
 
 
-def _creative_trafficker(
-    adapter: Adapter, *, skip_unavailable_as: str | None = None
-) -> "GAMCreativesManager | _SimulatedCreativesManager | None":
+def _creative_trafficker(adapter: Adapter, *, skip_unavailable_as: str | None = None) -> "CreativeTrafficker | None":
     """The service that takes creatives onto *adapter*'s booked orders, or None when it takes none.
 
     The one place core decides creative trafficking, for the approval's upload, the push and
