@@ -103,8 +103,8 @@ class TestInventoryAdapterRestrictions:
         )
         assert errors == [], f"Expected no validation errors, got: {errors}"
 
-    def test_inventory_browser_checks_adapter_type(self, tenant_row):
-        """The inventory browser's GAM check reads the tenant's adapter_config record."""
+    def test_is_gam_tenant_reads_the_adapter_config_record(self, tenant_row):
+        """``Tenant.is_gam_tenant``, which the inventory browser's GAM check asks, reads the adapter_config record."""
         assert tenant_row(adapter_config__adapter_type="mock").is_gam_tenant is False
         assert tenant_row(adapter_config__adapter_type="google_ad_manager").is_gam_tenant is True
         assert tenant_row(adapter_config=None).is_gam_tenant is False

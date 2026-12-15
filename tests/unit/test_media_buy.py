@@ -1805,18 +1805,13 @@ class TestDeliveryImplDateRange:
         """
         identity = _make_identity()
 
-        with (
-            ad_server_stand_in() as mock_adapter,
-        ):
-            mock_adapter.return_value = MagicMock()
-
-            req = GetMediaBuyDeliveryRequest(
-                media_buy_ids=["mb_1"],
-                start_date="2026-03-20",
-                end_date="2026-03-10",
-            )
-            with pytest.raises(AdCPValidationError):
-                _get_media_buy_delivery_impl(req, identity)
+        req = GetMediaBuyDeliveryRequest(
+            media_buy_ids=["mb_1"],
+            start_date="2026-03-20",
+            end_date="2026-03-10",
+        )
+        with pytest.raises(AdCPValidationError):
+            _get_media_buy_delivery_impl(req, identity)
 
 
 class TestDeliveryImplErrors:

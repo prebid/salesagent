@@ -105,10 +105,6 @@ class TestPlacementTargetingSchema:
 class TestPlacementIdsValidation:
     """Test placement_ids validation logic in update_media_buy."""
 
-    # The identifier is STRUCTURED now: it lives in details/field, not in prose.
-
-    # The identifier is STRUCTURED now: details/field, not prose.
-
     def test_adcp_package_update_accepts_placement_ids_in_creative_assignments(self):
         """Verify AdCPPackageUpdate accepts placement_ids in creative_assignments."""
         from src.core.schemas import AdCPPackageUpdate

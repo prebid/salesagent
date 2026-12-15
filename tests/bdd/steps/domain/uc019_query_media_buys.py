@@ -131,6 +131,7 @@ def _patch_adapter_with_snapshot(ctx: dict, snapshot_data: dict) -> None:
     patcher.start()
     ctx.setdefault("_patchers", []).append(patcher)
     ctx["adapter_snapshot_data"] = snapshot_data
+    ctx["adapter_snapshot_stand_in"] = True
 
 
 def _seed_package(ctx: dict, media_buy: Any, pkg_id: str, *, budget: float, **config: Any) -> None:
@@ -818,9 +819,9 @@ def given_adapter_exists(ctx: dict) -> None:
 def given_adapter_reporting_with_data(ctx: dict) -> None:
     """Adapter supports reporting AND snapshot data is available.
 
-    Patches get_adapter in the media_buy_list module to return a mock adapter
-    whose get_packages_snapshot returns realistic snapshot data keyed by the
-    packages created in earlier Given steps.
+    Stands in for the ad server at the factory's builders with an adapter whose
+    get_packages_snapshot returns realistic snapshot data keyed by the packages created in
+    earlier Given steps.
     """
 
     snapshot_data: dict[str, dict] = {}
@@ -909,11 +910,9 @@ def given_adapter_reporting_mixed(ctx: dict, pkg1: str, pkg2: str) -> None:
 def given_adapter_no_realtime(ctx: dict) -> None:
     """Configure adapter to NOT support realtime reporting (short form).
 
-    Patches get_adapter in the media_buy_list module so the returned adapter
-    has supports_realtime_reporting=False. Unlike the "ad platform adapter does
-    not support realtime reporting" step (which uses env.mock["adapter"]), this
-    step patches the module-level get_adapter — suitable for MediaBuyListEnv
-    which has no EXTERNAL_PATCHES.
+    Stands in for the ad server at the factory's builders (``stand_in_builders``) with an
+    adapter whose supports_realtime_reporting is False, suitable for MediaBuyListEnv, which
+    has no EXTERNAL_PATCHES. A later snapshot Given does not stand in a second ad server.
     """
     from unittest.mock import MagicMock
 
@@ -924,6 +923,7 @@ def given_adapter_no_realtime(ctx: dict) -> None:
     patcher = stand_in_builders(MagicMock(name="ad_server", return_value=adapter_mock))
     patcher.start()
     ctx.setdefault("_patchers", []).append(patcher)
+    ctx["adapter_snapshot_stand_in"] = True
 
 
 @given(parsers.parse('an authenticated principal "{principal_id}" who owns {count:d} media buys'))
@@ -1054,9 +1054,9 @@ def given_principal_owns_mb_simple(ctx: dict, principal_id: str, mb_id: str) -> 
 def given_snapshot_available(ctx: dict, pkg_id: str) -> None:
     """Ensure snapshot data will be returned for a specific package.
 
-    Patches get_adapter in the media_buy_list module so that the adapter
-    returns snapshot data for the specified package. If a patcher already
-    exists (from given_adapter_reporting_with_data), update its return data.
+    Stands in for the ad server at the factory's builders with an adapter that returns
+    snapshot data for the specified package. If an earlier Given already stood one in (a
+    snapshot or a no-realtime one), only its snapshot mapping is extended.
     """
     test_snapshot = _make_test_snapshot()
     ctx.setdefault("expected_snapshots", {})[pkg_id] = test_snapshot
@@ -1083,10 +1083,9 @@ def given_snapshot_available(ctx: dict, pkg_id: str) -> None:
         snapshot_data.setdefault(target_mb_id, {})[pkg_id] = test_snapshot
     ctx["adapter_snapshot_data"] = snapshot_data
 
-    # The first snapshot stands in for the ad server; later ones extend the mapping it answers.
+    # The first Given that stands in for the ad server owns it; later snapshots extend the mapping.
     if "adapter_snapshot_stand_in" not in ctx:
         _patch_adapter_with_snapshot(ctx, snapshot_data)
-        ctx["adapter_snapshot_stand_in"] = True
 
 
 # ═══════════════════════════════════════════════════════════════════════
