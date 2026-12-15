@@ -365,14 +365,13 @@ def _build_mock(config: AdapterConfig, identity: ResolvedIdentity) -> MockAdServ
 def _build_gam(config: AdapterConfig, identity: ResolvedIdentity) -> GoogleAdManager:
     """The GAM adapter on the tenant's network, with the principal's advertiser on it.
 
-    The advertiser comes from the principal's platform mappings, nested under
-    ``google_ad_manager`` or, in the older format, at the root as ``gam_advertiser_id``.
+    The advertiser is the principal's own answer (``Principal.get_adapter_id``), the one reader
+    of its platform mappings.
     """
     from src.core.database.repositories.adapter_config import AdapterConfigRepository
 
     adapter_config: dict[str, object] = {"enabled": True, **AdapterConfigRepository.get_gam_config(config)}
-    mappings = identity.principal.platform_mappings or {}
-    advertiser_id = mappings.get("google_ad_manager", {}).get("advertiser_id") or mappings.get("gam_advertiser_id")
+    advertiser_id = identity.principal.get_adapter_id("gam")
     adapter_config["company_id"] = advertiser_id
     trafficker_id = adapter_config.get("trafficker_id")
     return GoogleAdManager(
@@ -381,7 +380,7 @@ def _build_gam(config: AdapterConfig, identity: ResolvedIdentity) -> GoogleAdMan
         # A record with no network code is refused by the adapter itself, with the field named
         # (``_require_config(field="network_code")``), as CONFIGURATION_ERROR.
         network_code=config.gam_network_code or "",
-        advertiser_id=advertiser_id if isinstance(advertiser_id, str) else None,
+        advertiser_id=advertiser_id,
         trafficker_id=trafficker_id if isinstance(trafficker_id, str) else None,
         tenant_id=identity.tenant_id,
         targeting_config=AdapterConfigRepository.get_gam_targeting_config(config),
