@@ -15,7 +15,6 @@ from pydantic import TypeAdapter, ValidationError
 from src.core.audit_logger import get_audit_logger
 from src.core.database.models import CreativeAssignment as DBCreativeAssignment
 from src.core.database.repositories.uow import CreativeUoW
-from src.core.errors.codes import AppErrorCode
 from src.core.errors.details import CapabilityRefusalDetails, EntityRefDetails, ValidationDetails
 from src.core.exceptions import AdCPCapabilityNotSupportedError, AdCPInvalidRequestError
 from src.core.format_resolver import equivalent_formats
@@ -28,6 +27,7 @@ from src.core.schemas import (
     Error,
     ListCreativesRequest,
     ListCreativesResponse,
+    persisted_value_advisory,
 )
 from src.core.tools.creatives._assets import ASSET_MAP
 
@@ -565,10 +565,8 @@ def _list_creatives_impl(
                     # it for the operator. The buyer gets the code (whose sentence and
                     # recovery come from CODE_TABLE) plus the one specific they can act
                     # on: which creative is affected.
-                    Error.of(  # structural-guard: advisory per-creative result in ListCreativesResponse.errors[]
-                        AppErrorCode.PERSISTED_VALUE_UNRENDERABLE,
-                        details=EntityRefDetails(creative_id=db_creative.creative_id),
-                    )
+                    # structural-guard: advisory per-creative result in ListCreativesResponse.errors[]
+                    persisted_value_advisory(EntityRefDetails(creative_id=db_creative.creative_id))
                 )
                 status_enum = CreativeStatus.processing
 

@@ -13,7 +13,14 @@ from __future__ import annotations
 from bs4 import BeautifulSoup
 from pytest_bdd import given, parsers, then, when
 
-from tests.bdd.steps._outcome_helpers import capture_created_media_buy, require_payload, wire_entry, wire_field
+from tests.bdd.steps._outcome_helpers import (
+    capture_created_media_buy,
+    require_payload,
+    wire_advisory,
+    wire_advisory_errors,
+    wire_entry,
+    wire_field,
+)
 from tests.bdd.steps.domain.admin_accounts import _require_admin_page
 from tests.bdd.steps.generic._dispatch import dispatch_request
 from tests.factories.product import priced_product
@@ -112,3 +119,23 @@ def then_inventory_sync_status(ctx: dict, shows: str) -> None:
     headings = [h3.get_text(strip=True) for h3 in _settings_page(ctx).select("#inventory h3")]
     expected = {"shows": True, "does not show": False}[shows]
     assert ("Inventory Sync Status" in headings) is expected, f"the inventory section's headings are {headings!r}"
+
+
+@then(
+    "the delivery report leaves out the media buy it just created, with the seller's persisted-value advisory naming it"
+)
+def then_delivery_omits_created_buy_with_advisory(ctx: dict) -> None:
+    """The read succeeds with no delivery for the buy, and one advisory naming it, read off the wire.
+
+    X_PREBID_PERSISTED_VALUE_UNRENDERABLE, terminal: the seller-specific code for stored state the
+    buyer cannot repair (transport-errors.mdx 3.2.7, "Seller-Specific Error Codes").
+    """
+    media_buy_id = ctx["created_media_buy_id"]
+    reported = [delivery.get("media_buy_id") for delivery in wire_field(ctx, "media_buy_deliveries")]
+    assert media_buy_id not in reported, f"delivery reported {reported!r}, including the unreachable {media_buy_id!r}"
+    advisory = wire_advisory(
+        wire_advisory_errors(ctx),
+        code="X_PREBID_PERSISTED_VALUE_UNRENDERABLE",
+        **{"details.media_buy_id": media_buy_id},
+    )
+    assert advisory["recovery"] == "terminal", f"the advisory for {media_buy_id!r} is {advisory!r}"

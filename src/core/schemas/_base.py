@@ -195,8 +195,8 @@ from adcp.types.legacy import LegacyPackageUpdate as LibraryPackageUpdate
 from adcp.types.legacy import LegacyUpdateMediaBuyRequest as LibraryUpdateMediaBuyRequest
 
 from src.core.config import get_pydantic_extra_mode
-from src.core.errors.codes import CODE_TABLE, ErrorCodeT
-from src.core.errors.details import ErrorDetails
+from src.core.errors.codes import CODE_TABLE, AppErrorCode, ErrorCodeT
+from src.core.errors.details import EntityRefDetails, ErrorDetails
 from src.core.exceptions import (
     AdCPInvalidRequestError,
     AdCPNotFoundError,
@@ -420,6 +420,21 @@ class Error(_LibraryError):
     def model_construct(cls, _fields_set: set[str] | None = None, **values: Any) -> "Error":  # type: ignore[override]
         """Validation-skipping construction is not available for a graded model."""
         return cls.model_validate(values)
+
+
+def persisted_value_advisory(details: EntityRefDetails, *, field: str | None = None) -> Error:
+    """The advisory for seller-owned stored state a usable result cannot serve: the one builder.
+
+    A stored value that cannot be rendered, a stored row that cannot be returned, and a stored
+    buy whose products the seller no longer holds are all the seller's data, which the buyer
+    cannot repair. AdCP 3.2.7 L3/error-handling.mdx requires a failed transport for
+    CONFIGURATION_ERROR, so a success response cannot carry that code; its open code vocabulary
+    permits this terminal advisory instead. AdCP 3.2.7 transport-errors.mdx, Seller-Specific
+    Error Codes, requires X_{VENDOR}_{CODE}; terminal seller repair is local policy (BR-RULE-294 /
+    UC019; upstream storyboard ungraded). *details* names the entity; *field* is its position in
+    the response, when the caller knows one.
+    """
+    return Error.of(AppErrorCode.PERSISTED_VALUE_UNRENDERABLE, field=field, details=details)
 
 
 def canonical_agent_url(agent_url: object) -> str:

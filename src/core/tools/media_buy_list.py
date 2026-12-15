@@ -52,7 +52,6 @@ from pydantic import BaseModel, RootModel, TypeAdapter, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from src.core.errors.codes import AppErrorCode
 from src.core.errors.details import ConfigurationDetails, EntityRefDetails
 from src.core.resolved_identity import ResolvedIdentity
 from src.core.tools._media_buy_status import resolve_canonical_status, seller_valid_actions
@@ -122,6 +121,7 @@ from src.core.schemas import (
     Snapshot,
     SnapshotUnavailableReason,
     Targeting,
+    persisted_value_advisory,
 )
 from src.core.schemas._pinned_fields import revision_minimum
 
@@ -288,10 +288,9 @@ def _get_media_buys_impl(
                         exc,
                     )
                     row_advisories.append(
-                        _persisted_value_advisory(
-                            field_path=f"{package_path}.targeting_overlay",
-                            media_buy_id=buy.media_buy_id,
-                            package_id=pkg_id,
+                        persisted_value_advisory(
+                            EntityRefDetails(media_buy_id=buy.media_buy_id, package_id=pkg_id),
+                            field=f"{package_path}.targeting_overlay",
                         )
                     )
                     targeting_overlay = None
@@ -441,32 +440,12 @@ def _resolve_blob_field(
         TypeAdapter(annotation).validate_python(value)
     except ValidationError:
         advisories.append(
-            _persisted_value_advisory(
-                field_path=field_path,
-                media_buy_id=media_buy_id,
-                package_id=package_id,
+            persisted_value_advisory(
+                EntityRefDetails(media_buy_id=media_buy_id, package_id=package_id), field=field_path
             )
         )
         return None
     return value
-
-
-def _persisted_value_advisory(*, field_path: str, media_buy_id: str, package_id: str | None = None) -> Error:
-    """Report a degraded value in a usable result, with stable identity in details.
-
-    AdCP 3.2.7 L3/error-handling.mdx requires failed transport for CONFIGURATION_ERROR.
-    Its open code vocabulary permits this terminal advisory for seller-owned data
-    that the buyer cannot repair. AdCP 3.2.7 transport-errors.mdx, Seller-Specific
-    Error Codes, requires X_{VENDOR}_{CODE}; terminal seller repair is local policy
-    (BR-RULE-294 / UC019; upstream storyboard ungraded).
-    Returned values use positional JSONPath-lite fields; omitted rows name the
-    collection because they have no position in the response.
-    """
-    return Error.of(  # structural-guard: advisory in GetMediaBuysResponse.errors[] for degraded/omitted data
-        AppErrorCode.PERSISTED_VALUE_UNRENDERABLE,
-        field=field_path,
-        details=EntityRefDetails(media_buy_id=media_buy_id, package_id=package_id),
-    )
 
 
 def _fetch_target_media_buys(
@@ -525,7 +504,10 @@ def _fetch_target_media_buys(
                 # media buy" — a worse answer than the terminal error naming the
                 # seller-side defect (ruling R-M1).
                 raise
-            row_advisories.append(_persisted_value_advisory(field_path="media_buys", media_buy_id=buy.media_buy_id))
+            # Omitted rows name the collection: they have no position in the response.
+            row_advisories.append(
+                persisted_value_advisory(EntityRefDetails(media_buy_id=buy.media_buy_id), field="media_buys")
+            )
             continue
         renderable.append(
             _MediaBuyData(

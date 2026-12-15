@@ -37,7 +37,10 @@
 # credentials. A stored buy reaches its ad server through the products its packages book; when
 # the seller deletes that product, the buyer still sees no change: the buy keeps updating and
 # reporting delivery (#2483). Those two scenarios are strict xfails until #2483 lands; meanwhile
-# the seller refuses both with CONFIGURATION_ERROR.
+# the seller refuses the update with CONFIGURATION_ERROR, and leaves the buy out of a delivery
+# read with its seller-specific advisory X_PREBID_PERSISTED_VALUE_UNRENDERABLE (terminal): a
+# success response cannot carry CONFIGURATION_ERROR (enums/error-code.json, "Wire placement"),
+# and transport-errors.mdx "Seller-Specific Error Codes" gives the X_{VENDOR}_{CODE} spelling.
 #
 # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/core/product.json pointer=/properties/delivery_measurement
 # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/core/product-filters.json pointer=/properties/channels
@@ -244,3 +247,16 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Given the seller deletes the product of the media buy it just created
     When the Buyer Agent requests delivery for the media buy it just created
     Then the delivery report covers the media buy it just created, with no error
+
+  # What the seller answers until #2483: the read succeeds, leaves the buy out, and says why with
+  # the one advisory for seller-owned stored state the buyer cannot repair. When #2483 lands, the
+  # strict xfail above graduates and this scenario is replaced by it.
+  @T-ADAPTER-FACTORY-product-removed-delivery-advisory @ad_server_factory_buys
+  Scenario: get_media_buy_delivery reports the seller's advisory for a buy whose product the seller removed
+    Given a valid create_media_buy request with packages
+    And the account exists and is active
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    Given the seller deletes the product of the media buy it just created
+    When the Buyer Agent requests delivery for the media buy it just created
+    Then the delivery report leaves out the media buy it just created, with the seller's persisted-value advisory naming it

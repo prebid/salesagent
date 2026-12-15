@@ -30,9 +30,9 @@ from src.adapters import find_adapter_class, get_adapter_class
 from src.adapters.google_ad_manager import GoogleAdManager
 from src.adapters.kevel import Kevel
 from src.adapters.mock_ad_server import MockAdServer
-from src.core.errors.details import ConfigurationDetails
-from src.core.exceptions import AdCPConfigurationError, AdCPPersistedStateError
-from src.core.schemas import Error
+from src.core.errors.details import EntityRefDetails
+from src.core.exceptions import AdCPConfigurationError
+from src.core.schemas import Error, persisted_value_advisory
 
 if TYPE_CHECKING:
     from src.adapters.base import AdServerAdapter
@@ -199,8 +199,8 @@ class BuyAdapters:
     def of(self, media_buy_ids: Sequence[str], advisories: list[Error]) -> list[BuyGroup]:
         """The groups of the stored buys *media_buy_ids*, acting for the request's caller.
 
-        A buy whose products the seller no longer holds is left out, logged, and its refusal
-        appended to *advisories*, so work over many buys goes on for the others. An adapter the
+        A buy whose products the seller no longer holds is left out, logged, and reported in
+        *advisories*, so work over many buys goes on for the others. An adapter the
         seller cannot build refuses the whole work; #2895 answers that per buy instead.
 
         Raises:
@@ -223,10 +223,10 @@ def _stored_groups(
     """Group the stored buys of *identity_of_buy* by the products their packages book, on *uow*'s session.
 
     No product at all means the buy's packages book products the seller no longer holds, a
-    defect in the seller's store. CONFIGURATION_ERROR, terminal (pinned AdCP 3.2.7
-    ``enums/error-code.json``): "The seller's deployment is misconfigured in a way that
-    prevents handling the request — the buyer cannot fix it, retrying will not help, and
-    reporting to the seller's operator is the only remediation."
+    defect in the seller's store the buyer cannot repair: the buy is left out and reported with
+    the one advisory for seller-owned stored state (:func:`persisted_value_advisory`), never with
+    CONFIGURATION_ERROR, which pinned AdCP 3.2.7 ``enums/error-code.json`` allows only on a
+    failed response.
     """
     assert uow.media_buys is not None and uow.products is not None
     product_ids_of = {
@@ -243,12 +243,8 @@ def _stored_groups(
     for media_buy_id, identity in identity_of_buy.items():
         products = [held[product_id] for product_id in product_ids_of[media_buy_id] if product_id in held]
         if not products:
-            refusal = AdCPPersistedStateError(
-                details=ConfigurationDetails(media_buy_id=media_buy_id),
-                internal_detail=LookupError(f"media buy {media_buy_id} books no product the seller holds"),
-            )
-            logger.warning("[ADAPTER_SELECT] media buy %s reaches no ad server: %r", media_buy_id, refusal)
-            advisories.append(Error.from_exception(refusal))
+            logger.warning("[ADAPTER_SELECT] media buy %s books no product the seller holds", media_buy_id)
+            advisories.append(persisted_value_advisory(EntityRefDetails(media_buy_id=media_buy_id)))
             continue
         rows.extend((identity, media_buy_id, product) for product in products)
     return _grouped(rows)
