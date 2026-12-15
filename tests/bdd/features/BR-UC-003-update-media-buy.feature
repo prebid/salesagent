@@ -54,6 +54,44 @@ Feature: BR-UC-003 Update Media Buy
     # POST-S5: Buyer knows request completed successfully (status "completed")
     # POST-S6: Buyer knows sandbox mode (sandbox flag present)
 
+  # LOCAL ADDITION: implementation_date is "ISO 8601 timestamp when changes take effect"
+  # (media-buy/update-media-buy-response.json, v3.2.7): this update's instant. A pause or a
+  # creative-only package change can leave the stored buy's row untouched, so the row's
+  # last-modified stamp is an earlier update's and must not be answered. Mirror upstream on
+  # POST-S3.
+  # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/update-media-buy-response.json pointer=/oneOf/0/properties/implementation_date
+  @T-UC-003-alt-timing-applied-instant @alt-flow @timing @post-s3
+  Scenario: Update timing -- a pause answers this update's instant as implementation_date
+    Given the tenant is configured for auto-approval
+    And the media buy "mb_existing" was last modified at "2026-02-27T09:15:00Z"
+    And a valid update_media_buy request with:
+    | field        | value       |
+    | media_buy_id | mb_existing |
+    | paused       | true        |
+    When the Buyer Agent sends the update_media_buy request
+    Then the response status should be "completed"
+    And the response implementation_date is the instant this update took effect
+
+  @T-UC-003-alt-timing-applied-instant-creatives @alt-flow @timing @post-s3
+  Scenario: Update timing -- a creative-only package change answers this update's instant as implementation_date
+    Given the tenant is configured for auto-approval
+    And the media buy "mb_existing" was last modified at "2026-02-27T09:15:00Z"
+    And the package "pkg_001" has existing creative assignments [cr_old_1, cr_old_2]
+    And a valid update_media_buy request with:
+    | field        | value       |
+    | media_buy_id | mb_existing |
+    And the request includes 1 package update with:
+    | field      | value   |
+    | package_id | pkg_001 |
+    And the package update includes creative_assignments with:
+    | creative_id | weight |
+    | cr_new_1    | 70     |
+    | cr_new_2    | 30     |
+    And all referenced creatives are valid
+    When the Buyer Agent sends the update_media_buy request
+    Then the response status should be "completed"
+    And the response implementation_date is the instant this update took effect
+
   @T-UC-003-alt-timing @alt-flow @timing @post-s1 @post-s3 @post-s4 @post-s5
   Scenario: Update timing -- extend end_time
     Given the tenant is configured for auto-approval

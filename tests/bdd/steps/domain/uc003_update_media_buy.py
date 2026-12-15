@@ -1202,6 +1202,29 @@ def then_package_budget_persisted(ctx: dict, budget: int) -> None:
     )
 
 
+@given(parsers.parse('the media buy "{label}" was last modified at "{instant}"'))
+def given_media_buy_last_modified(ctx: dict, label: str, instant: str) -> None:
+    """The stored buy's row was last written at *instant*, by an earlier update."""
+    from datetime import datetime
+
+    mb = _existing_media_buy(ctx, label)
+    mb.updated_at = datetime.fromisoformat(instant.replace("Z", "+00:00"))
+    ctx["row_last_modified_at"] = mb.updated_at
+    ctx["env"]._commit_factory_data()
+
+
+@then("the response implementation_date is the instant this update took effect")
+def then_implementation_date_is_this_update(ctx: dict) -> None:
+    """update-media-buy-response.json ``implementation_date``: "ISO 8601 timestamp when changes
+    take effect". It is this update's instant, read off the wire: within minutes of now, and
+    not the earlier instant the stored row was last modified at."""
+    from datetime import UTC, datetime, timedelta
+
+    applied = datetime.fromisoformat(str(wire_field(ctx, "implementation_date")).replace("Z", "+00:00"))
+    assert applied != ctx["row_last_modified_at"], f"implementation_date is the row's earlier stamp {applied}"
+    assert abs(datetime.now(UTC) - applied) < timedelta(minutes=15), f"implementation_date {applied} is not now"
+
+
 @then("the response should contain implementation_date that is null")
 def then_implementation_date_null(ctx: dict) -> None:
     """Assert response has a null implementation_date (pending approval)."""
