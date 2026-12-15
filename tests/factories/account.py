@@ -18,6 +18,7 @@ from adcp.types.domains.core.business_entity import (  # TODO: no stable alias i
     BusinessEntity,
 )
 from factory import LazyAttribute, Sequence
+from sqlalchemy.orm import Session
 
 from src.core.database.models import Account, AgentAccountAccess
 from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory
@@ -123,6 +124,27 @@ def seed_default_account(
             AgentAccountAccessFactory(tenant_id=tenant_id, principal_id=principal_id, account_id=account_id)
             session.flush()
     return account_id
+
+
+def seed_default_account_for(
+    session: Session, tenant_id: str, principal_id: str, *, account_id: str | None = None
+) -> str:
+    """Seed the account and grant on the caller's session. The caller commits."""
+    from tests.utils.database_helpers import bind_factories_to_session
+
+    # Some fixture sessions have autoflush disabled and have pending parent rows.
+    session.flush()
+    resolved_account_id = DEFAULT_TEST_ACCOUNT_ID if account_id is None else account_id
+    factories = (AccountFactory, AgentAccountAccessFactory)
+    persistence = tuple(factory._meta.sqlalchemy_session_persistence for factory in factories)
+    with bind_factories_to_session(session):
+        try:
+            for factory in factories:
+                factory._meta.sqlalchemy_session_persistence = "flush"
+            return seed_default_account(tenant_id, principal_id, account_id=resolved_account_id)
+        finally:
+            for factory, previous in zip(factories, persistence, strict=True):
+                factory._meta.sqlalchemy_session_persistence = previous
 
 
 class AddressFactory(factory.Factory):

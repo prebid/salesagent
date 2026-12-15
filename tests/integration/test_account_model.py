@@ -7,6 +7,7 @@ and maintains tenant isolation against real PostgreSQL.
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from tests.harness._base import IntegrationEnv
 
@@ -166,27 +167,99 @@ class TestAgentAccountAccess:
         assert result.granted_at is not None
 
 
+def _assert_account_factories_restored(session, observer, tenant_id, principal_id):
+    from sqlalchemy.orm import object_session
+
+    from src.core.database.models import Account, AgentAccountAccess
+    from tests.factories import AccountFactory, AgentAccountAccessFactory
+
+    account_id = "acct_after_seed"
+    account = AccountFactory(tenant_id=tenant_id, account_id=account_id)
+    assert object_session(account) is session
+    assert observer.get(Account, (tenant_id, account_id)) is not None
+
+    grant = AgentAccountAccessFactory(tenant_id=tenant_id, principal_id=principal_id, account_id=account_id)
+    assert object_session(grant) is session
+    assert observer.get(AgentAccountAccess, (tenant_id, principal_id, account_id)) is not None
+
+
+@pytest.mark.parametrize(
+    ("account_id", "expected_account_id"),
+    [(None, "acct_test"), ("acct_explicit", "acct_explicit")],
+    ids=["default-account", "explicit-account"],
+)
+def test_seed_default_account_for_lets_caller_commit_or_roll_back(integration_db, account_id, expected_account_id):
+    from sqlalchemy.orm import Session
+
+    from src.core.database.models import Account, AgentAccountAccess
+    from tests.factories import PrincipalFactory, TenantFactory
+    from tests.factories.account import seed_default_account_for
+
+    with _AccountEnv() as env:
+        tenant = TenantFactory()
+        principal = PrincipalFactory(tenant=tenant)
+        tenant_id, principal_id = tenant.tenant_id, principal.principal_id
+        bound_session = env.get_session()
+        account_key = (tenant_id, expected_account_id)
+        grant_key = (tenant_id, principal_id, expected_account_id)
+
+        with Session(bind=bound_session.get_bind(), autoflush=False) as caller:
+            for _ in range(2):
+                assert seed_default_account_for(caller, tenant_id, principal_id, account_id=account_id) == (
+                    expected_account_id
+                )
+            assert caller.get(Account, account_key) is not None
+            assert caller.get(AgentAccountAccess, grant_key) is not None
+            assert bound_session.get(Account, account_key) is None
+            assert bound_session.get(AgentAccountAccess, grant_key) is None
+
+            caller.rollback()
+            assert caller.get(Account, account_key) is None
+            assert caller.get(AgentAccountAccess, grant_key) is None
+
+            seed_default_account_for(caller, tenant_id, principal_id, account_id=account_id)
+            caller.commit()
+            assert bound_session.get(Account, account_key) is not None
+            assert bound_session.get(AgentAccountAccess, grant_key) is not None
+            _assert_account_factories_restored(bound_session, caller, tenant_id, principal_id)
+
+
+def test_seed_default_account_for_restores_factories_when_grant_fails(integration_db):
+    from sqlalchemy.orm import Session
+
+    from src.core.database.models import Account
+    from tests.factories import PrincipalFactory, TenantFactory
+    from tests.factories.account import seed_default_account_for
+
+    with _AccountEnv() as env:
+        tenant = TenantFactory()
+        principal = PrincipalFactory(tenant=tenant)
+        tenant_id, principal_id = tenant.tenant_id, principal.principal_id
+        bound_session = env.get_session()
+
+        with Session(bind=bound_session.get_bind(), autoflush=False) as caller:
+            with pytest.raises(IntegrityError) as failure:
+                seed_default_account_for(caller, tenant_id, "missing_principal", account_id="acct_failed_grant")
+            assert failure.value.orig.pgcode == "23503"
+            caller.rollback()
+            assert bound_session.get(Account, (tenant_id, "acct_failed_grant")) is None
+            _assert_account_factories_restored(bound_session, caller, tenant_id, principal_id)
+
+
 class TestMediaBuyAccountId:
     """MediaBuy.account_id FK tests."""
 
-    def test_media_buy_account_id_nullable(self, integration_db):
-        """MediaBuy can be created without account_id (backward compatible)."""
-        from src.core.database.models import MediaBuy
+    def test_media_buy_requires_account_id(self, integration_db):
+        """A persisted buy must identify its account."""
         from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
 
-        with _AccountEnv() as env:
+        with pytest.raises(IntegrityError) as failure, _AccountEnv():
             tenant = TenantFactory(tenant_id="mb_acc_test")
             principal = PrincipalFactory(tenant=tenant, principal_id="agent_mb")
-            # account_id=None EXPLICITLY, against the factory's default: this test grades
-            # that the COLUMN is nullable, so it has to write a NULL. The factory now
-            # defaults an account because a buy created by a conformant request carries one.
             MediaBuyFactory(tenant=tenant, principal=principal, account_id=None)
-            session = env.get_session()
 
-            result = session.scalars(select(MediaBuy).filter_by(tenant_id="mb_acc_test")).first()
-
-        assert result is not None
-        assert result.account_id is None
+        assert failure.value.orig.pgcode == "23502"
+        assert failure.value.orig.diag.column_name == "account_id"
 
     def test_media_buy_with_account_id(self, integration_db):
         """MediaBuy can reference an account via account_id FK."""

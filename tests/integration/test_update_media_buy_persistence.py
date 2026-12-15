@@ -25,6 +25,7 @@ from src.core.resolved_identity import AccountIdentity
 from src.core.schemas import UpdateMediaBuyRequest, UpdateMediaBuyResponse, UpdateMediaBuyResult
 from src.core.schemas.account import Account
 from src.core.tools.media_buy_update import _update_media_buy_impl
+from tests.factories.account import seed_default_account_for
 from tests.factories.principal import PrincipalFactory, plaintext_token_for
 from tests.utils.database_helpers import vhost_for
 
@@ -86,6 +87,7 @@ def test_tenant_setup(integration_db):
         )
         session.add(currency_limit)
 
+        seed_default_account_for(session, tenant_id, principal_id, account_id=_ACCOUNT_ID)
         session.commit()
 
     yield {
@@ -119,6 +121,7 @@ def test_update_media_buy_with_database_persisted_buy(test_tenant_setup):
 
     with get_db_session() as session:
         media_buy = MediaBuy(
+            account_id=_ACCOUNT_ID,
             tenant_id=tenant_id,
             principal_id=principal_id,
             media_buy_id=media_buy_id,
