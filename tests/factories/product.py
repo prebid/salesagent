@@ -251,8 +251,8 @@ class PricingOptionRequestFactory(_RequestFactory):
     ``is_fixed`` is a DB column with no schema field, which is why feeding ORM kwargs to
     the schema reports ``extra_forbidden``.
 
-    HONEST ABOUT ITS WEIGHT TODAY: it replaces ONE site, ``_DEFAULT_PRICING_OPTION`` in
-    ``tests/harness/product_unit.py``. It is declared now because ``GATED_ITEMS``
+    HONEST ABOUT ITS WEIGHT TODAY: the one site it replaced, ``_DEFAULT_PRICING_OPTION`` in
+    the unit product env, went with that env. It is declared because ``GATED_ITEMS``
     (``tests/factories/malformed.py``) already names ``PricingOption`` as a graded item
     type, and because the fifteen pricing mutators that would make it earn its keep are
     scheduled work that needs the name to exist first (salesagent-b341x.4).

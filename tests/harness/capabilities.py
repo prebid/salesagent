@@ -39,7 +39,6 @@ tickets: #1825 (#1592 / #1210)
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 from collections.abc import Collection
 from enum import Enum
 from typing import Any
@@ -81,6 +80,11 @@ class IdentityMode(Enum):
 
 DERIVE_IDENTITY = IdentityMode.DERIVE
 OMIT_IDENTITY = IdentityMode.OMIT
+
+
+#: The registry key the stand-in adapter class is registered under: the one the tenant's
+#: seeded ``adapter_config`` record names (``IntegrationEnv.setup_default_data``).
+_STAND_IN_KEY = "mock"
 
 
 def mock_adapter_pricing_models() -> set[str]:
@@ -143,11 +147,9 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
     RESPONSE_MODEL = GetAdcpCapabilitiesResponse
 
     EXTERNAL_PATCHES: dict[str, str] = {
-        # The adapter CLASS resolver is imported by the service that assembles the
-        # response (src/services/seller_capabilities.py), not by the tool module —
-        # `src.core.tools.capabilities` is the controller and binds only the audit
-        # logger it calls itself.
-        "adapter": "src.services.seller_capabilities.seller_accounts",
+        # `src.core.tools.capabilities` is the controller and binds only the audit logger it
+        # calls itself. The ad server is stood in for at the factory's registry table instead
+        # (:meth:`_configure_mocks`).
         "audit_logger": "src.core.tools.capabilities.log_tool_activity",
     }
 
@@ -173,13 +175,16 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
         adapter.default_channels = list(DEFAULT_ADAPTER_CHANNELS)
         adapter.get_targeting_capabilities.return_value = _full_targeting_capabilities()
         adapter.get_supported_pricing_models.return_value = set()
-        # The seller's real ad-server accounts, read from the tenant's record, whose class-level
-        # facts the mock above answers: the ad server is the one thing stood in for.
-        from src.core.adapter_factory import seller_accounts
+        # The ad server is the one thing stood in for, at the factory's registry table, as the
+        # builders table stands in for an adapter instance: the stand-in class is registered
+        # under the key the tenant's seeded record names (``mock``), and production's real
+        # ``seller_accounts`` reads the record and answers with it. In this process only: over
+        # e2e the live server reads its own registry.
+        from src.adapters import ADAPTER_REGISTRY
 
-        self.mock["adapter"].side_effect = lambda tenant_id: [
-            dataclasses.replace(account, adapter_class=adapter) for account in seller_accounts(tenant_id)
-        ]
+        registry = patch.dict(ADAPTER_REGISTRY, {_STAND_IN_KEY: adapter})
+        registry.start()
+        self._guard("patch:adapter_registry", registry.stop)
         self._adapter_mock = adapter
         self._capability_declarations: dict[str, Any] = {}
 
@@ -410,8 +415,8 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
     def use_gam_adapter_class(self) -> None:
         """Make the tenant a Google Ad Manager seller, and resolve its adapter class as production does.
 
-        In-process, the accounts patch delegates to production's ``seller_accounts``, which
-        reads the ``AdapterConfig`` record this writes.
+        In-process and over e2e alike, production's ``seller_accounts`` reads the
+        ``AdapterConfig`` record this writes, and the registry's real GAM class answers.
         Three facts make that safe without GAM credentials or a stand-in network:
 
         * ``get_adcp_capabilities`` reads only the adapter CLASS (``default_channels``,
@@ -424,10 +429,7 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
           server does. This changes only ``adapter_type``, through ``set_adapter_type``'s
           upsert, whether or not the row exists.
         """
-        from src.core.adapter_factory import seller_accounts
-
         self._realize_gam_adapter_class()
-        self.mock["adapter"].side_effect = seller_accounts
 
     def _realize_adapter_unavailable(self) -> None:
         """E2E realization: point the tenant at an ad server that does not exist.
@@ -452,12 +454,12 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
 
     @realize_e2e(_realize_adapter_unavailable)
     def make_adapter_unavailable(self) -> None:
-        """Adapter factory raises — production degrades to default channels.
+        """The tenant's record names an ad server that does not exist, which ``seller_accounts`` refuses.
 
-        In-process: the accounts mock raises directly. E2E: the tenant's record names an
-        ad server that does not exist, which ``seller_accounts`` refuses.
+        The same real misconfiguration on every transport; production degrades to default
+        channels.
         """
-        self.mock["adapter"].side_effect = Exception("adapter unavailable (harness)")
+        self._realize_adapter_unavailable()
 
     def _realize_channel_enumeration_failure(self) -> None:
         """E2E realization: the portfolio's channels cannot be enumerated, the adapter still resolves.
