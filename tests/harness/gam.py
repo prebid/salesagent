@@ -904,7 +904,10 @@ class GamSellerMixin:
         return Counter(lookups + calls)
 
     @realize_e2e(
-        e2e_unsupported("a real network keeps no record of the calls it answered, only of the state they left")
+        e2e_unsupported(
+            "a real GAM network keeps no record of the requests it served, so a refused or read-only call "
+            "leaves nothing to read back"
+        )
     )
     def gam_requests_since_sale(self) -> list[str]:
         """What the seller asked of the stand-in GAM network after :meth:`sell_through_gam` made it a GAM seller.

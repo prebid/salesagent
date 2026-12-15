@@ -459,9 +459,28 @@ Feature: A Google Ad Manager seller creates each creative as the GAM creative it
   # The control is the retroactive-push scenario above: the same buy on the buyer's production
   # account is pushed to Google Ad Manager. The simulator answers the push, so the seller is
   # told it succeeded (sandbox.mdx :232, "MUST return realistic response shapes with
-  # simulated data").
+  # simulated data"). The Thens read what the GAM network holds, so they run on every transport:
+  # a call to the live network would leave the order, the line item or the creative behind.
   @T-UC-002-local-gam-creative-retroactive-push-sandbox @extension
   Scenario: A creative the seller approves for a buy on a sandbox account is not pushed to Google Ad Manager
+    Given the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product formats '{"format_options": [{"format_kind": "display_tag", "format_option_id": "tag_url_728x90", "params": {"width": 728, "height": 90, "supported_delivery_types": ["tag_url"], "slots": [{"asset_group_id": "serving_tag", "asset_type": "display_tag", "required": true}]}}]}'
+    And the request targets a sandbox account
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    Given the buyer's creative "cr-sandbox-tag", under review, a display_tag carrying the tag URL "https://ads.example.com/tag.js?slot=4", is assigned to the media buy it just created
+    When the seller approves creative "cr-sandbox-tag"
+    Then the seller's approval of creative "cr-sandbox-tag" reports nothing
+    And Google Ad Manager received no order and no line item
+    And Google Ad Manager created no creative
+
+  # The push that leaves nothing on the network. With the sandbox buy's push sent to the live
+  # path, Google Ad Manager refuses it before anything is created, so the scenario above cannot
+  # see it: the network holds no order, line item or creative either way. This sibling counts
+  # the requests the seller made of the in-process stand-in network after the sale, which only
+  # the in-process transports can read (a real GAM network keeps no record of the requests it
+  # served).
+  @T-UC-002-local-gam-creative-retroactive-push-sandbox-no-request @extension
+  Scenario: A creative the seller approves for a buy on a sandbox account asks Google Ad Manager nothing
     Given the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product formats '{"format_options": [{"format_kind": "display_tag", "format_option_id": "tag_url_728x90", "params": {"width": 728, "height": 90, "supported_delivery_types": ["tag_url"], "slots": [{"asset_group_id": "serving_tag", "asset_type": "display_tag", "required": true}]}}]}'
     And the request targets a sandbox account
     When the Buyer Agent sends the create_media_buy request
