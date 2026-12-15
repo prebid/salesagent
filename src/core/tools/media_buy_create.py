@@ -1881,6 +1881,7 @@ def hold_creative_at_ad_server(
                 log_safe(
                     f"[HOLD] Ad server creative {ad_server_creative_id} not held on media buy "
                     f"{unreached.media_buy_id}: {unreached.cause}"
+                    + (f" ({unreached.error!r})" if unreached.error is not None else "")
                 )
             )
         for group in stored.groups:

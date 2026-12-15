@@ -825,14 +825,15 @@ def stand_in_builders(builder: MagicMock, *, is_real: Callable[[], bool] = lambd
     )
 
 
-def ad_server_patcher(adapter: Any = None) -> Any:
+def ad_server_patcher(adapter: Any = None, *, is_real: Callable[[], bool] = lambda: False) -> Any:
     """A ``patch`` that makes *adapter* (a fresh ``MagicMock`` by default) the ad server every build answers.
 
     Not started: the caller starts it and stops it, or uses :func:`ad_server_stand_in`. The
-    patch's builder mock is its ``stand_in_builder``.
+    patch's builder mock is its ``stand_in_builder``. While *is_real* answers True the real
+    builders build instead (:func:`stand_in_builders`).
     """
     builder = MagicMock(name="ad_server", return_value=MagicMock() if adapter is None else adapter)
-    patcher = stand_in_builders(builder)
+    patcher = stand_in_builders(builder, is_real=is_real)
     patcher.stand_in_builder = builder
     return patcher
 
@@ -859,10 +860,10 @@ class AdServerStandInMixin:
     _ad_server_is_real: bool = False
 
     def _stand_in_for_the_ad_server(self) -> MagicMock:
-        builder = MagicMock(name="ad_server")
-        patcher = stand_in_builders(builder, is_real=lambda: self._ad_server_is_real)
+        patcher = ad_server_patcher(is_real=lambda: self._ad_server_is_real)
         patcher.start()
         self._guard("patch:ad_server", patcher.stop)  # type: ignore[attr-defined]
+        builder: MagicMock = patcher.stand_in_builder
         self.mock["adapter"] = builder  # type: ignore[attr-defined]
         return builder
 

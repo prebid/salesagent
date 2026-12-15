@@ -137,6 +137,15 @@ def _settings_page(ctx: dict) -> BeautifulSoup:
     return BeautifulSoup(_require_admin_page(ctx).data, "html.parser")
 
 
+@then(parsers.parse("the settings page tells its script the seller {runs} Google Ad Manager"))
+def then_settings_script_is_gam(ctx: dict, runs: str) -> None:
+    """``#settings-config[data-is-gam]``, which the page's script branches on, says whether the seller runs GAM."""
+    config = _settings_page(ctx).select_one("#settings-config")
+    assert config is not None, "the settings page has no #settings-config element"
+    expected = {"runs": "true", "does not run": "false"}[runs]
+    assert config.get("data-is-gam") == expected, f"#settings-config carries data-is-gam={config.get('data-is-gam')!r}"
+
+
 @then(parsers.parse("the settings page {marks} the Google Ad Manager card as the current ad server"))
 def then_gam_card_current(ctx: dict, marks: str) -> None:
     """The GAM card carries the ``current`` class exactly when the page says the seller runs GAM."""

@@ -128,6 +128,7 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     When the seller opens the settings page
     Then the settings page marks the Google Ad Manager card as the current ad server
     And the settings page shows the inventory sync status
+    And the settings page tells its script the seller runs Google Ad Manager
 
     Examples:
       | adapter_type      |
@@ -141,6 +142,7 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     When the seller opens the settings page
     Then the settings page does not mark the Google Ad Manager card as the current ad server
     And the settings page does not show the inventory sync status
+    And the settings page tells its script the seller does not run Google Ad Manager
 
   @T-ADAPTER-FACTORY-live-built @ad_server_factory_buys
   Scenario: create_media_buy on a production account builds the adapter the record names
@@ -396,8 +398,9 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     And the response's advisory names the media buy it just created at "media_buy_deliveries[0]"
 
   # Interim: rewritten when #2483 graduates -product-removed-*. A snapshot read answers
-  # SNAPSHOT_UNSUPPORTED for the buy's packages (get_media_buys.mdx, AdCP 3.2.7), with the same
-  # advisory. Ungraded by the storyboards.
+  # SNAPSHOT_UNSUPPORTED for the buy's packages (get_media_buys.mdx:651, AdCP 3.2.7:
+  # "SNAPSHOT_UNSUPPORTED: the seller does not support package snapshots for this integration"),
+  # with the same advisory. Ungraded by the storyboards.
   @T-ADAPTER-FACTORY-product-removed-snapshot-interim @ad_server_factory_buys
   Scenario: get_media_buys with snapshots after the seller removes a buy's product answers SNAPSHOT_UNSUPPORTED and an advisory (interim)
     Given a valid create_media_buy request with packages

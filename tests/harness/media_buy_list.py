@@ -23,6 +23,7 @@ from typing import Any, cast
 
 from src.core.schemas._base import GetMediaBuysRequest, GetMediaBuysResponse
 from tests.harness._base import IntegrationEnv, rest_body_from_kwargs
+from tests.harness._mixins import AdServerStandInMixin
 from tests.harness._realize import E2EUnsupportedSetup, realize_e2e
 from tests.harness.database_faults import DatabaseFaultMixin
 from tests.harness.transport import DeliverResult
@@ -211,7 +212,7 @@ def _snapshot_adapter_on_the_live_stack(
     )
 
 
-class MediaBuyListEnv(DatabaseFaultMixin, MediaBuyListDispatchMixin, IntegrationEnv):
+class MediaBuyListEnv(AdServerStandInMixin, DatabaseFaultMixin, MediaBuyListDispatchMixin, IntegrationEnv):
     """Integration test environment for _get_media_buys_impl.
 
     No patches — list is read-only, no external service calls.
@@ -264,15 +265,8 @@ class MediaBuyListEnv(DatabaseFaultMixin, MediaBuyListDispatchMixin, Integration
         the ad server exists; the stand-in answers snapshots all the same, so a read that asks for
         none is graded against an ad server that would answer them.
         """
-        from unittest.mock import MagicMock
-
-        from tests.harness._mixins import ad_server_patcher
-
         if self._snapshot_adapter is None:
-            self._snapshot_adapter = MagicMock(name="snapshot_ad_server")
-            patcher = ad_server_patcher(self._snapshot_adapter)
-            patcher.start()
-            self._guard("patch:snapshot_ad_server", patcher.stop)
+            self._snapshot_adapter = self._stand_in_for_the_ad_server().return_value
         self._snapshot_adapter.capabilities.supports_realtime_reporting = realtime
         self._snapshot_adapter.get_packages_snapshot.return_value = snapshots
 

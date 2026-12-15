@@ -776,7 +776,12 @@ def then_seller_told_creative_withheld(ctx: dict, withheld: str, code: str, push
 
 @then(parsers.parse('the seller\'s approval of creative "{creative_id}" reports nothing'))
 def then_seller_approval_reports_nothing(ctx: dict, creative_id: str) -> None:
-    """The Admin UI route's answer carries no warning: the creative was pushed to the buy it is assigned to."""
+    """The Admin UI route's answer carries no warning for the creative.
+
+    For a buy on a production account, a push the ad server refused is reported as a warning
+    (``then_seller_told_creative_withheld``). A push refused before anything was created is
+    not, so on its own this answer does not show the push reached its ad server.
+    """
     answer = ctx["seller_creative_approvals"][creative_id]
     assert "warnings" not in answer, f"the approval of {creative_id!r}, which was pushed, answered {answer!r}"
 

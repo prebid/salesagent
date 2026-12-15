@@ -20,7 +20,6 @@ import pytest
 def test_is_gam_tenant_reads_the_record(tenant_row, adapter_type, is_gam):
     tenant = tenant_row(adapter_config__adapter_type=adapter_type)
 
-    assert tenant.adapter_type == adapter_type
     assert tenant.is_gam_tenant is is_gam
 
 

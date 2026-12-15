@@ -457,9 +457,10 @@ Feature: A Google Ad Manager seller creates each creative as the GAM creative it
   # a sandbox account, the entire request is treated as sandbox", and :232 "MUST NOT make real ad
   # platform API calls". The seller's approval pushes as the buy's owner on the buy's account.
   # The control is the retroactive-push scenario above: the same buy on the buyer's production
-  # account is pushed to Google Ad Manager. The simulator answers the push, so the seller is
-  # told it succeeded (sandbox.mdx :235, "MUST return realistic response shapes with
-  # simulated data"). The Thens read what the GAM network holds, so they run on every transport:
+  # account is pushed to Google Ad Manager. The simulator answers the push, and the seller's
+  # approval carries no warning (sandbox.mdx :235, "MUST return realistic response shapes with
+  # simulated data"); that answer alone cannot tell a simulated push from a live one refused
+  # before anything was created. The Thens read what the GAM network holds, so they run on every transport:
   # a booking or a push that reached the live network would leave the order, the line item or the
   # creative behind. A push refused before anything is created leaves nothing; the -no-request
   # sibling below grades that the push was not made at all.

@@ -199,8 +199,10 @@ def _get_media_buys_impl(
         # The buys grouped by their ad-server account, each group with its adapter, read on this
         # unit's session, and only when the buyer asked for snapshots. A buy the seller can no
         # longer reach is reported in errors[] with the advisory for seller-owned stored state,
-        # and its packages answer SNAPSHOT_UNSUPPORTED. An adapter the seller cannot build
-        # refuses the whole read; #2895 answers that per package instead.
+        # and its packages answer SNAPSHOT_UNSUPPORTED: AdCP 3.2
+        # enums/snapshot-unavailable-reason.json, "The seller platform does not support delivery
+        # snapshots for this entity". An adapter the seller cannot build refuses the whole read;
+        # #2895 answers that per package instead.
         stored = BuyAdapters(identity, uow).of(all_media_buy_ids) if req.include_snapshot else StoredBuys(groups=())
         unsupported_buys = {unreached.media_buy_id for unreached in stored.unreached}
         # Each unreached buy is listed at its position: media_buys[i] follows target_media_buys.

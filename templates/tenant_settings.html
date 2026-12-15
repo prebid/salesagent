@@ -875,7 +875,8 @@
             <!-- Adapter-specific configuration loaded from adapter templates -->
             <div id="adapter-config">
                 {% if active_adapter %}
-                {% include "adapters/" ~ active_adapter ~ "/connection_config.html" ignore missing %}
+                {# GAM in any registry spelling ("gam" too) has one panel directory #}
+                {% include "adapters/" ~ ("google_ad_manager" if is_gam else active_adapter) ~ "/connection_config.html" ignore missing %}
                 {% endif %}
 
                 {# LEGACY: Keep original GAM config as fallback until fully migrated #}
