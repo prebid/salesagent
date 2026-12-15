@@ -45,7 +45,6 @@ from tests.factories import (
     MediaBuyFactory,
     MediaPackageFactory,
 )
-from tests.harness._mixins import stand_in_builders
 
 # ═══════════════════════════════════════════════════════════════════════
 # Helpers
@@ -119,19 +118,13 @@ def _make_test_snapshot() -> Any:
     )
 
 
-def _patch_adapter_with_snapshot(ctx: dict, snapshot_data: dict) -> None:
-    """Stand in for the ad server with an adapter answering *snapshot_data*."""
-    from unittest.mock import MagicMock
-
-    adapter_mock = MagicMock()
-    adapter_mock.capabilities.supports_realtime_reporting = True
-    adapter_mock.get_packages_snapshot.return_value = snapshot_data
-
-    patcher = stand_in_builders(MagicMock(name="ad_server", return_value=adapter_mock))
-    patcher.start()
-    ctx.setdefault("_patchers", []).append(patcher)
+def _stand_in_snapshot_adapter(
+    ctx: dict, snapshot_data: dict, *, realtime: bool = True, exists_only: bool = False
+) -> None:
+    """The tenant's ad server answers *snapshot_data*, with or without realtime reporting (``MediaBuyListEnv``)."""
     ctx["adapter_snapshot_data"] = snapshot_data
-    ctx["adapter_snapshot_stand_in"] = True
+    ctx["adapter_snapshot_realtime"] = realtime
+    ctx["env"].stand_in_snapshot_adapter(realtime=realtime, snapshots=snapshot_data, exists_only=exists_only)
 
 
 def _seed_package(ctx: dict, media_buy: Any, pkg_id: str, *, budget: float, **config: Any) -> None:
@@ -784,20 +777,27 @@ def given_adapter_supports_reporting(ctx: dict) -> None:
     The same stand-in as the short-form Givens, at the factory's builders. A later
     ``snapshot data is available for package`` Given adds the package's snapshot to it.
     """
-    _patch_adapter_with_snapshot(ctx, {})
+    _stand_in_snapshot_adapter(ctx, {})
 
 
 @given(parsers.parse("the adapter supports realtime reporting and data is available"))
-@given("the ad platform adapter exists")
 def given_adapter_reporting_with_data(ctx: dict) -> None:
-    """Adapter supports reporting AND snapshot data is available.
+    """Adapter supports reporting AND snapshot data is available for every seeded package."""
+    _stand_in_seeded_snapshots(ctx)
 
-    Stands in for the ad server at the factory's builders with an adapter whose
-    get_packages_snapshot returns realistic snapshot data keyed by the packages created in
-    earlier Given steps. "The ad platform adapter exists" is the same adapter, so a row that
-    does not request snapshots is graded against an ad server that would answer them.
+
+@given("the ad platform adapter exists")
+def given_adapter_exists(ctx: dict) -> None:
+    """The tenant's ad server exists: the stand-in answers snapshots for every seeded package all the same.
+
+    So a row that does not request snapshots is graded against an ad server that would answer
+    them. On e2e the live server's own ad server is the one that exists.
     """
+    _stand_in_seeded_snapshots(ctx, exists_only=True)
 
+
+def _stand_in_seeded_snapshots(ctx: dict, *, exists_only: bool = False) -> None:
+    """Stand in an ad server with realtime reporting and a realistic snapshot for every seeded package."""
     snapshot_data: dict[str, dict] = {}
     seeded = ctx.get("seeded_media_buys", {})
     env = ctx["env"]
@@ -812,7 +812,7 @@ def given_adapter_reporting_with_data(ctx: dict) -> None:
             for pkg in pkgs:
                 snapshot_data.setdefault(real_id, {})[pkg.package_id] = _make_test_snapshot()
 
-    _patch_adapter_with_snapshot(ctx, snapshot_data)
+    _stand_in_snapshot_adapter(ctx, snapshot_data, exists_only=exists_only)
 
 
 @given(parsers.parse("the adapter supports realtime reporting but no data for {pkg_id}"))
@@ -843,7 +843,7 @@ def given_adapter_reporting_no_data(ctx: dict, pkg_id: str) -> None:
         first_mb = next(iter(seeded.values()))
         snapshot_data[first_mb.media_buy_id] = {}
 
-    _patch_adapter_with_snapshot(ctx, snapshot_data)
+    _stand_in_snapshot_adapter(ctx, snapshot_data)
 
 
 @given(parsers.parse("the adapter supports reporting, data for {pkg1} but not {pkg2}"))
@@ -877,28 +877,14 @@ def given_adapter_reporting_mixed(ctx: dict, pkg1: str, pkg2: str) -> None:
         first_mb = next(iter(seeded.values()))
         snapshot_data[first_mb.media_buy_id] = {pkg1: _make_test_snapshot()}
 
-    _patch_adapter_with_snapshot(ctx, snapshot_data)
+    _stand_in_snapshot_adapter(ctx, snapshot_data)
 
 
 @given(parsers.parse("the adapter does not support realtime reporting"))
 @given("the ad platform adapter does not support realtime reporting")
 def given_adapter_no_realtime(ctx: dict) -> None:
-    """Configure adapter to NOT support realtime reporting (short form).
-
-    Stands in for the ad server at the factory's builders (``stand_in_builders``) with an
-    adapter whose supports_realtime_reporting is False, suitable for MediaBuyListEnv, which
-    has no EXTERNAL_PATCHES. A later snapshot Given does not stand in a second ad server.
-    """
-    from unittest.mock import MagicMock
-
-    adapter_mock = MagicMock()
-    adapter_mock.capabilities.supports_realtime_reporting = False
-    adapter_mock.get_packages_snapshot.return_value = {}
-
-    patcher = stand_in_builders(MagicMock(name="ad_server", return_value=adapter_mock))
-    patcher.start()
-    ctx.setdefault("_patchers", []).append(patcher)
-    ctx["adapter_snapshot_stand_in"] = True
+    """The tenant's ad server reports no realtime delivery (``MediaBuyListEnv.stand_in_snapshot_adapter``)."""
+    _stand_in_snapshot_adapter(ctx, {}, realtime=False)
 
 
 @given(parsers.parse('an authenticated principal "{principal_id}" who owns {count:d} media buys'))
@@ -1031,7 +1017,7 @@ def given_snapshot_available(ctx: dict, pkg_id: str) -> None:
 
     Stands in for the ad server at the factory's builders with an adapter that returns
     snapshot data for the specified package. If an earlier Given already stood one in (a
-    snapshot or a no-realtime one), only its snapshot mapping is extended.
+    snapshot or a no-realtime one), its realtime reporting is kept and its mapping extended.
     """
     test_snapshot = _make_test_snapshot()
     ctx.setdefault("expected_snapshots", {})[pkg_id] = test_snapshot
@@ -1058,9 +1044,8 @@ def given_snapshot_available(ctx: dict, pkg_id: str) -> None:
         snapshot_data.setdefault(target_mb_id, {})[pkg_id] = test_snapshot
     ctx["adapter_snapshot_data"] = snapshot_data
 
-    # The first Given that stands in for the ad server owns it; later snapshots extend the mapping.
-    if "adapter_snapshot_stand_in" not in ctx:
-        _patch_adapter_with_snapshot(ctx, snapshot_data)
+    # The ad server stated again, keeping what an earlier Given said of its realtime reporting.
+    _stand_in_snapshot_adapter(ctx, snapshot_data, realtime=ctx.get("adapter_snapshot_realtime", True))
 
 
 # ═══════════════════════════════════════════════════════════════════════

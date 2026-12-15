@@ -4367,9 +4367,8 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
         # the same ad server as the short forms, at the factory's builders. The four XPASSed,
         # then passed plainly with this route removed, on mcp, a2a and rest (box slice
         # f29bf9a53aa0451ea79b24e61c3e6abf). Each turns red against its own Given with the
-        # stand-in's realtime flag flipped. Their e2e_rest nodes stay xfailed in _UC019_E2E_MOCK_TAGS: the stand-in
-        # patches the builders in the test process, and the live server's ad server is the real
-        # mock.
+        # stand-in's realtime flag flipped. On e2e_rest the stand-in is declared by
+        # MediaBuyListEnv.stand_in_snapshot_adapter.
         if marker_names & _UC019_XFAIL_TAGS:
             item.add_marker(
                 pytest.mark.xfail(
@@ -4546,16 +4545,11 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
         # effective end in the future, so the live scheduler cannot complete
         # the seed and mask a resolver regression (GH #2503).
         if is_e2e_rest and any(t.startswith("T-UC-019") for t in marker_names):
-            _UC019_E2E_MOCK_TAGS: set[str] = {
-                # Adapter mock (get_adapter patch) has no effect in Docker.
-                "T-UC-019-partition-snapshot",
-                "T-UC-019-boundary-snapshot",
-                # The same stand-in, graduated in process (see the Graduated note above).
-                "T-UC-019-main-snapshot",
-                "T-UC-019-inv-153-3",
-                "T-UC-019-inv-153-4",
-                "T-UC-019-inv-153-5",
-            }
+            # The snapshot stand-in is declared on MediaBuyListEnv.stand_in_snapshot_adapter: on
+            # e2e_rest the live server's own ad server realizes an ad server that exists, and one
+            # with realtime reporting and no data, and every other stand-in raises
+            # E2EUnsupportedSetup with its reason. The partition and boundary snapshot outlines,
+            # main-snapshot and inv-153-3/4/5 therefore need no ledger entry here.
             if marker_names & _UC019_E2E_SUITE_DB_SEED_TAGS:
                 item.add_marker(
                     pytest.mark.xfail(
@@ -4564,29 +4558,6 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
                             "the live server reads its own DB, so the seeded buys are invisible. "
                             "Needs realize_e2e seeding, not a production change."
                         ),
-                        strict=False,
-                    )
-                )
-            _UC019_E2E_MOCK_GRADUATED = {
-                ("T-UC-019-partition-snapshot", "supported_but_unavailable"),
-                # Only "snapshot null" passes on e2e_rest: Docker's mock adapter
-                # has no test media buy data, so get_packages_snapshot returns None,
-                # and production maps that to SNAPSHOT_TEMPORARILY_UNAVAILABLE —
-                # matching the expected outcome. Other variants FAIL because:
-                # - "snapshot returned"/"all packages" expect real snapshot data
-                # - "does not support" expects UNSUPPORTED but mock says supported=True
-                ("T-UC-019-boundary-snapshot", "snapshot null"),
-                # The rows that do not request snapshots build no adapter, so the stand-in's
-                # absence on the live server changes nothing they grade.
-                ("T-UC-019-partition-snapshot", "snapshot_not_requested"),
-                ("T-UC-019-boundary-snapshot", "include_snapshot omitted"),
-                ("T-UC-019-boundary-snapshot", "include_snapshot explicitly false"),
-            }
-            _mock_graduated = any(tag in marker_names and substr in nodeid for tag, substr in _UC019_E2E_MOCK_GRADUATED)
-            if marker_names & _UC019_E2E_MOCK_TAGS and not _mock_graduated:
-                item.add_marker(
-                    pytest.mark.xfail(
-                        reason="e2e_rest: adapter mock has no effect in Docker — snapshot data not controllable",
                         strict=False,
                     )
                 )

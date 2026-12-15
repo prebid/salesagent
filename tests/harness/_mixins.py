@@ -825,15 +825,27 @@ def stand_in_builders(builder: MagicMock, *, is_real: Callable[[], bool] = lambd
     )
 
 
+def ad_server_patcher(adapter: Any = None) -> Any:
+    """A ``patch`` that makes *adapter* (a fresh ``MagicMock`` by default) the ad server every build answers.
+
+    Not started: the caller starts it and stops it, or uses :func:`ad_server_stand_in`. The
+    patch's builder mock is its ``stand_in_builder``.
+    """
+    builder = MagicMock(name="ad_server", return_value=MagicMock() if adapter is None else adapter)
+    patcher = stand_in_builders(builder)
+    patcher.stand_in_builder = builder
+    return patcher
+
+
 @contextmanager
 def ad_server_stand_in(adapter: Any = None) -> Iterator[MagicMock]:
     """For a test with no env: the ad server is *adapter* (a fresh ``MagicMock`` by default).
 
     Yields the builder mock; its ``return_value`` is the adapter, assignable as before.
     """
-    builder = MagicMock(name="ad_server", return_value=MagicMock() if adapter is None else adapter)
-    with stand_in_builders(builder):
-        yield builder
+    patcher = ad_server_patcher(adapter)
+    with patcher:
+        yield patcher.stand_in_builder
 
 
 class AdServerStandInMixin:
