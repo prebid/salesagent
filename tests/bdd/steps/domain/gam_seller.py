@@ -37,6 +37,7 @@ from pytest_bdd import given, parsers, then, when
 
 from tests.bdd.steps._outcome_helpers import (
     assert_by_package_exactly,
+    assert_wire_snapshot_complete,
     capture_created_media_buy,
     wire_entry,
     wire_entry_errors,
@@ -1527,3 +1528,46 @@ def then_gam_associated_with_both_created_line_items(ctx: dict) -> None:
     line_items = _line_items_created(ctx)
     assert len(line_items) == 2, f"expected two booked line items, got {len(line_items)}"
     then_gam_associated_with_line_items(ctx, ", ".join(str(line_item["id"]) for line_item in line_items))
+
+
+@given(
+    parsers.parse(
+        'the seller\'s last sync of Google Ad Manager line item "{line_item_id}" recorded {impressions:d} impressions'
+    )
+)
+def given_synced_line_item_stats(ctx: dict, line_item_id: str, impressions: int) -> None:
+    """The seller's cache of GAM line item stats, as the background orders sync stores it, holds *impressions*."""
+    from datetime import UTC, datetime
+
+    from tests.factories import GAMLineItemFactory
+
+    GAMLineItemFactory(
+        tenant=ctx["tenant"],
+        line_item_id=line_item_id,
+        status="DELIVERING",
+        stats_impressions=impressions,
+        last_synced=datetime.now(UTC),
+    )
+    ctx["env"]._commit_factory_data()
+
+
+@when("the Buyer Agent requests the buyer's booked media buy with its package snapshots")
+def when_request_booked_buy_with_snapshots(ctx: dict) -> None:
+    """get_media_buys for the buy the seller booked in GAM, with snapshots."""
+    from src.core.schemas import GetMediaBuysRequest
+
+    dispatch_request(
+        ctx, req=GetMediaBuysRequest(media_buy_ids=[ctx["live_media_buy"].media_buy_id], include_snapshot=True)
+    )
+
+
+@then(parsers.parse('package "{package_id}" of the booked media buy carries a snapshot of {impressions:d} impressions'))
+def then_booked_package_snapshot_impressions(ctx: dict, package_id: str, impressions: int) -> None:
+    """The package's snapshot on the get_media_buys wire is complete and reports *impressions*."""
+    buy = wire_entry(ctx, "media_buys", media_buy_id=ctx["live_media_buy"].media_buy_id)
+    (package,) = [p for p in buy["packages"] if p.get("package_id") == package_id]
+    assert_wire_snapshot_complete(package)
+    reported = package["snapshot"]["impressions"]
+    assert reported == impressions, (
+        f"package {package_id!r}'s snapshot reports {reported!r} impressions, not {impressions}"
+    )
