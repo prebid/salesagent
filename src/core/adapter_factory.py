@@ -30,8 +30,8 @@ from src.adapters import find_adapter_class, get_adapter_class
 from src.adapters.google_ad_manager import GoogleAdManager
 from src.adapters.kevel import Kevel
 from src.adapters.mock_ad_server import MockAdServer
-from src.core.errors.details import EntityRefDetails
-from src.core.exceptions import AdCPConfigurationError
+from src.core.errors.details import ConfigurationDetails, EntityRefDetails
+from src.core.exceptions import AdCPConfigurationError, AdCPPersistedStateError
 from src.core.schemas import Error, persisted_value_advisory
 
 if TYPE_CHECKING:
@@ -120,11 +120,17 @@ class BuyGroup:
     media_buy_ids: tuple[str, ...]
 
 
-def only(groups: Sequence[BuyGroup]) -> BuyGroup | None:
-    """The one group of work on a single buy, or None when the buy reaches no ad server.
+def only(groups: Sequence[BuyGroup], media_buy_id: str | None) -> BuyGroup:
+    """The one group of work on the single buy *media_buy_id*: a buy being created is ``None``.
 
-    For update, approval and create, which run one booking flow with one adapter. None is
-    reachable (the buy's products were deleted, until #2483) and each caller answers it.
+    For update, approval, the push, create and the operations page, which run one flow with one
+    adapter. A stored buy in no group reaches no ad server: the seller no longer holds any product
+    its packages book (until #2483 archives products), a defect in the seller's store the buyer
+    cannot repair. It is refused here, once, for every single-buy flow; a read over many buys
+    reports it with the advisory instead (:func:`_stored_groups`).
+
+    Raises:
+        AdCPPersistedStateError: CONFIGURATION_ERROR, terminal: the buy reaches no ad server.
 
     CEILING: one group per buy. RFC #2529 §6 fixes the order: "Step 3 (#2483) groups a buy's
     packages by the connection key of their products' adapters" and lands before the
@@ -136,7 +142,9 @@ def only(groups: Sequence[BuyGroup]) -> BuyGroup | None:
     silently.
     """
     assert len(groups) <= 1, f"a single buy reached {len(groups)} ad-server accounts before #2483 books across them"
-    return groups[0] if groups else None
+    if not groups:
+        raise AdCPPersistedStateError(details=ConfigurationDetails(media_buy_id=media_buy_id))
+    return groups[0]
 
 
 class BuyAdapters:

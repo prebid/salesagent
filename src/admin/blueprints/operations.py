@@ -228,38 +228,36 @@ def media_buy_detail(tenant_id, media_buy_id):
                 # The operator view acts as the buy's owner on the buy's own account, through the
                 # adapter of the buy's ad-server account, so a buy on a sandbox account is read
                 # from the simulating adapter, never a live ad server (sandbox.mdx 3.2.7 :229). A
-                # buy whose products are gone has no group, logged by the factory.
-                group = only(BuyAdapters.of_owners(tenant_id, [media_buy_id], []))
-                if group:
-                    adapter = group.adapter
+                # buy whose products are gone is refused by ``only``, logged by best_effort above.
+                adapter = only(BuyAdapters.of_owners(tenant_id, [media_buy_id], []), media_buy_id).adapter
 
-                    # Calculate date range (last 7 days or campaign duration) - always use UTC
-                    end_date = datetime.now(UTC)
-                    seven_days_ago = datetime.now(UTC) - timedelta(days=7)
+                # Calculate date range (last 7 days or campaign duration) - always use UTC
+                end_date = datetime.now(UTC)
+                seven_days_ago = datetime.now(UTC) - timedelta(days=7)
 
-                    # Convert media_buy.start_date (date) to datetime with UTC timezone
-                    mb_start = media_buy.start_date
-                    if mb_start:
-                        # Convert date to datetime (start of day) with UTC timezone
-                        mb_start = datetime.combine(mb_start, datetime.min.time()).replace(tzinfo=UTC)
+                # Convert media_buy.start_date (date) to datetime with UTC timezone
+                mb_start = media_buy.start_date
+                if mb_start:
+                    # Convert date to datetime (start of day) with UTC timezone
+                    mb_start = datetime.combine(mb_start, datetime.min.time()).replace(tzinfo=UTC)
 
-                    start_date = max(mb_start if mb_start else seven_days_ago, seven_days_ago)
+                start_date = max(mb_start if mb_start else seven_days_ago, seven_days_ago)
 
-                    reporting_period = ReportingPeriod(start=start_date, end=end_date)
+                reporting_period = ReportingPeriod(start=start_date, end=end_date)
 
-                    # Fetch delivery metrics from adapter
-                    delivery_response = adapter.get_media_buy_delivery(
-                        media_buy_id=media_buy_id, date_range=reporting_period, today=datetime.now(UTC)
-                    )
+                # Fetch delivery metrics from adapter
+                delivery_response = adapter.get_media_buy_delivery(
+                    media_buy_id=media_buy_id, date_range=reporting_period, today=datetime.now(UTC)
+                )
 
-                    delivery_metrics = {
-                        "impressions": delivery_response.totals.impressions,
-                        "spend": delivery_response.totals.spend,
-                        "clicks": delivery_response.totals.clicks,
-                        "ctr": delivery_response.totals.ctr,
-                        "currency": delivery_response.currency,
-                        "by_package": delivery_response.by_package,
-                    }
+                delivery_metrics = {
+                    "impressions": delivery_response.totals.impressions,
+                    "spend": delivery_response.totals.spend,
+                    "clicks": delivery_response.totals.clicks,
+                    "ctr": delivery_response.totals.ctr,
+                    "currency": delivery_response.currency,
+                    "by_package": delivery_response.by_package,
+                }
 
         return render_template(
             "media_buy_detail.html",

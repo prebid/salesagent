@@ -39,7 +39,6 @@ from src.core.exceptions import (
     AdCPGoneError,
     AdCPMediaBuyNotFoundError,
     AdCPNotCancellableError,
-    AdCPPersistedStateError,
     AdCPValidationError,
 )
 from src.core.format_resolver import seller_format_catalogue
@@ -69,7 +68,6 @@ from src.core.database.repositories.uow import CreativeUoW
 from src.core.errors.details import (
     AdapterFailureDetails,
     CapabilityRefusalDetails,
-    ConfigurationDetails,
     ConflictDetails,
     CreativeRefDetails,
     EntityRefDetails,
@@ -1061,12 +1059,8 @@ def _update_media_buy_impl(
             # it, before any write it guards (#1644, #2647). The step's result is still recorded
             # inside the unit, after the last write: on the thread whose cached ContextManager
             # session is the unit's session, that record commits and closes it (#2682).
-            # A buy whose products the seller no longer holds reaches no ad server, a defect in
-            # the seller's store: refused with CONFIGURATION_ERROR (until #2483 archives products).
-            group = only(BuyAdapters(identity, uow).of([media_buy_id_to_use], []))
-            if group is None:
-                raise AdCPPersistedStateError(details=ConfigurationDetails(media_buy_id=media_buy_id_to_use))
-            adapter = group.adapter
+            # A buy whose products the seller no longer holds is refused by ``only``.
+            adapter = only(BuyAdapters(identity, uow).of([media_buy_id_to_use], []), media_buy_id_to_use).adapter
             today = date.today()
 
             # spec (core/product.json `property_targeting_allowed`): reject property_list targeting

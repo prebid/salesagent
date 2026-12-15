@@ -1323,12 +1323,9 @@ def execute_approved_media_buy(
         # This job acts as the buy's owner, on the buy's account (refused above if the row has
         # none): the factory resolves the owner from the row with nothing open, after the unit
         # above has closed (GH #1644), and builds the adapter in a unit of its own. A buy whose
-        # products the seller no longer holds is refused with AdCPPersistedStateError, which the
-        # handler below answers as a store defect.
-        group = only(BuyAdapters.of_owners(tenant_id, [media_buy_id], []))
-        if group is None:
-            raise _stored_error(None, media_buy_id=media_buy_id)
-        adapter = group.adapter
+        # products the seller no longer holds is refused by ``only`` with AdCPPersistedStateError,
+        # which the handler below answers as a store defect.
+        adapter = only(BuyAdapters.of_owners(tenant_id, [media_buy_id], []), media_buy_id).adapter
         # Before the adapter runs, as the gate above: a bundle refused here leaves the buy
         # pending_approval, because nothing was booked.
         carriers = run_async_in_sync_context(_with_html5_bundles(adapter, carriers, gate_packages))
@@ -1663,19 +1660,13 @@ def push_creative_to_existing_buy(
             if buy is None:
                 return CreativePushFailure(f"Media buy {media_buy_id} not found")
             buy_principal_id = buy.principal_id
-        groups = BuyAdapters.of_owners(tenant_id, [media_buy_id], [])
-        if not groups:
-            # Its products are gone: the failure below reports it to the seller.
-            raise _stored_error(None, media_buy_id=media_buy_id)
-        # Each ad server the buy sits on that takes creatives onto its orders. Raises when one
-        # takes creatives but its adapter cannot upload them: the failure below reports it.
-        traffickers = [
-            (group.adapter, trafficker)
-            for group in groups
-            if (trafficker := _creative_trafficker(group.adapter)) is not None
-        ]
-        if not traffickers:
-            # The buy's ad servers take no creatives onto their orders: nothing to push.
+        # A buy whose products are gone is refused by ``only``: the failure below reports it.
+        adapter = only(BuyAdapters.of_owners(tenant_id, [media_buy_id], []), media_buy_id).adapter
+        # Raises when the ad server takes creatives but its adapter cannot upload them: the
+        # failure below reports it.
+        trafficker = _creative_trafficker(adapter)
+        if trafficker is None:
+            # The buy's ad server takes no creatives onto its orders: nothing to push.
             return None
 
         with AdminCreativeUoW(tenant_id) as uow:
@@ -1723,25 +1714,20 @@ def push_creative_to_existing_buy(
             package_assignments = _package_assignments_by_creative(matching, packages, carriers)[creative_id]
             revision = creative.updated_at
 
-        # Through each ad server the buy sits on that takes creatives. The read and the write are
-        # two units; the write reads the creative again, and pushes it only if it is still the
-        # revision read here.
-        for adapter, trafficker in traffickers:
-            failure = _push_to_ad_server(
-                adapter,
-                trafficker.add_creative_assets,
-                carriers,
-                tenant_id=tenant_id,
-                principal_id=buy_principal_id,
-                creative_id=creative_id,
-                revision=revision,
-                media_buy_id=media_buy_id,
-                platform_order_id=platform_order_id,
-                package_assignments=package_assignments,
-            )
-            if failure is not None:
-                return failure
-        return None
+        # The read and the write are two units; the write reads the creative again, and pushes it
+        # only if it is still the revision read here.
+        return _push_to_ad_server(
+            adapter,
+            trafficker.add_creative_assets,
+            carriers,
+            tenant_id=tenant_id,
+            principal_id=buy_principal_id,
+            creative_id=creative_id,
+            revision=revision,
+            media_buy_id=media_buy_id,
+            platform_order_id=platform_order_id,
+            package_assignments=package_assignments,
+        )
 
     except Exception as e:
         logger.error(
@@ -3049,11 +3035,8 @@ async def _create_media_buy_impl(
                     )
 
             # The adapter of the ad-server account the requested products sit on, from the
-            # products this unit loaded. Every requested product exists (checked above), so there
-            # is a group.
-            group = only(BuyAdapters(identity, validation_uow).for_products(products))
-            assert group is not None, "create_media_buy names at least one product the seller holds"
-            adapter = group.adapter
+            # products this unit loaded.
+            adapter = only(BuyAdapters(identity, validation_uow).for_products(products), None).adapter
 
         # targeting_overlay is at package level per AdCP spec.
         refuse_invalid_package_overlays([pkg.targeting_overlay for pkg in req.packages or []])
