@@ -864,24 +864,18 @@ def gam_callback():
 
     # Store refresh token in tenant's adapter config
     with get_db_session() as db_session:
-        from src.core.database.models import AdapterConfig
+        from src.core.database.repositories.adapter_config import AdapterConfigRepository
 
         tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
         if not tenant:
             flash("Tenant not found", "error")
             return redirect(url_for("auth.login"))
 
-        # Get or create adapter config
-        adapter_config = db_session.scalars(select(AdapterConfig).filter_by(tenant_id=tenant_id)).first()
-        if not adapter_config:
-            adapter_config = AdapterConfig(tenant_id=tenant_id, adapter_type="google_ad_manager")
-            db_session.add(adapter_config)
+        # The tenant's record, or a new GAM record when it has none; its ad server is kept.
+        adapter_config = AdapterConfigRepository(db_session, tenant_id).gam_sign_in_record()
 
         # Store the refresh token
         adapter_config.gam_refresh_token = refresh_token
-
-        # A GAM token makes the record a GAM record, whatever type it held before.
-        adapter_config.adapter_type = "google_ad_manager"
 
         db_session.commit()
 

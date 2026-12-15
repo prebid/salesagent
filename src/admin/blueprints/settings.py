@@ -29,6 +29,7 @@ from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant, UserRole
 from src.core.database.repositories import TenantLookupRepository
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.operator_errors import (
     FormIssue,
@@ -336,7 +337,7 @@ def update_adapter(tenant_id):
 
         # If no adapter specified, use current adapter (for updating config only)
         if not new_adapter:
-            new_adapter = tenant.require_adapter_type()
+            new_adapter = AdapterConfigRepository(db_session, tenant_id).require_adapter_type()
 
         # Update or create adapter config
         adapter_config_obj = tenant.adapter_config

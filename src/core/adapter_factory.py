@@ -379,9 +379,9 @@ def _build(identity: ResolvedIdentity, config: AdapterConfig | None) -> Adapter:
     account reference", and per critical pattern #11.
     """
     if config is None:
-        raise AdCPConfigurationError(
-            internal_detail=LookupError(f"tenant {identity.tenant_id} has no adapter_config record")
-        )
+        from src.core.database.repositories.adapter_config import TenantNotConfiguredError
+
+        raise TenantNotConfiguredError(identity.tenant_id)
     if identity.in_sandbox:
         logger.info(
             "[ADAPTER_SELECT] the request names a sandbox account: answering with the simulating "

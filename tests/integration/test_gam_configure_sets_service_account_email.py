@@ -68,6 +68,30 @@ def reported_email(client) -> str | None:
     return resp.get_json()["service_account_email"]
 
 
+def test_gam_sign_in_keeps_the_ad_server_of_an_existing_record(authenticated_admin_client, gam_env):
+    """Saving a GAM configuration for a tenant that runs the mock keeps its record the mock's.
+
+    GAM sign-in creates a GAM record only for a tenant with none; it never changes an existing
+    record's ad server (owner ruling 2026-12-15, as on main). The OAuth callback stores its token
+    on the same record through the same repository method (``gam_sign_in_record``).
+    """
+    from src.core.database.models import Tenant
+    from tests.factories import AdapterConfigFactory
+
+    AdapterConfigFactory(tenant=gam_env.get_session().get(Tenant, TENANT_ID), adapter_type="mock")
+
+    resp = configure(authenticated_admin_client, service_account_json=PASTED_KEY, network_code="12345678")
+    assert resp.status_code == 200, resp.data[:500]
+
+    config = stored_adapter_config(gam_env)
+    assert config is not None
+    assert (config.adapter_type, config.gam_network_code, config.gam_service_account_email) == (
+        "mock",
+        "12345678",
+        CLIENT_EMAIL,
+    )
+
+
 def test_pasted_key_sets_email_and_configures_tenant(authenticated_admin_client, gam_env):
     resp = configure(authenticated_admin_client, service_account_json=PASTED_KEY, network_code="12345678")
     assert resp.status_code == 200, resp.data[:500]

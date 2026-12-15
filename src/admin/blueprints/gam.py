@@ -333,14 +333,8 @@ def configure_gam(tenant_id):
         if not tenant:
             raise TenantNotFound(f"Tenant {tenant_id}")
 
-        # Get or create adapter config
-        from src.core.database.models import AdapterConfig
-
-        adapter_config = db_session.scalars(select(AdapterConfig).filter_by(tenant_id=tenant_id)).first()
-
-        if not adapter_config:
-            adapter_config = AdapterConfig(tenant_id=tenant_id, adapter_type="google_ad_manager")
-            db_session.add(adapter_config)
+        # The tenant's record, or a new GAM record when it has none; its ad server is kept.
+        adapter_config = AdapterConfigRepository(db_session, tenant_id).gam_sign_in_record()
 
         # Update GAM configuration in adapter_config
         adapter_config.gam_network_code = network_code
@@ -361,9 +355,6 @@ def configure_gam(tenant_id):
             if service_account_json:
                 adapter_config.gam_service_account_json = service_account_json
             adapter_config.gam_refresh_token = None
-
-        # Saving a GAM configuration makes the record a GAM record, whatever type it held before.
-        adapter_config.adapter_type = "google_ad_manager"
 
         # Auto-create CurrencyLimit for GAM primary currency if it doesn't exist
         if network_currency:

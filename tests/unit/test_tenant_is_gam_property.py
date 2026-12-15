@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Unit tests for ``Tenant.adapter_type``, ``Tenant.is_gam_tenant`` and ``Tenant.require_adapter_type``.
+"""Unit tests for ``Tenant.adapter_type`` and ``Tenant.is_gam_tenant``.
 
-All three read only the tenant's ``adapter_config`` record, the one source for which ad server a
+Both read only the tenant's ``adapter_config`` record, the one source for which ad server a
 tenant uses (#2523).
 """
 
@@ -28,12 +28,3 @@ def test_a_tenant_with_no_record_has_no_adapter_type(tenant_row):
 
     assert tenant.adapter_type is None
     assert tenant.is_gam_tenant is False
-
-
-def test_require_adapter_type_reads_the_record_and_refuses_a_tenant_without_one(tenant_row):
-    """Inventory sync reads the record's type, and refuses a tenant that has no record."""
-    from src.core.operator_errors import NoAdapterConfigured
-
-    assert tenant_row(adapter_config__adapter_type="google_ad_manager").require_adapter_type() == "google_ad_manager"
-    with pytest.raises(NoAdapterConfigured):
-        tenant_row(adapter_config=None).require_adapter_type()

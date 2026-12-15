@@ -551,7 +551,7 @@ def sync_inventory(tenant_id):
             return jsonify({"error": "Tenant not found"}), 404
 
         # Check adapter type - inventory sync is only for GAM
-        adapter_type = tenant.require_adapter_type()
+        adapter_type = AdapterConfigRepository(db_session, tenant_id).require_adapter_type()
         if not is_gam_adapter_type(adapter_type):
             return (
                 jsonify(

@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session
 from src.core.database.models import AdapterConfig, Tenant
 from src.core.errors.details import ConfigurationDetails
 from src.core.exceptions import AdCPConfigurationError
-from src.core.operator_errors import GAMNotConnected
+from src.core.operator_errors import GAMNotConnected, NoAdapterConfigured
 
 
 class TenantNotConfiguredError(AdCPConfigurationError):
@@ -87,20 +87,36 @@ class AdapterConfigRepository:
     def find_by_tenant(self) -> AdapterConfig | None:
         """Get the adapter configuration for the tenant, or None if not configured.
 
-        Use this when absence is a normal case (e.g., checking whether a tenant
-        has been set up yet, or defaulting to mock adapter).
+        Use this when absence is a normal case, such as checking whether a tenant has been set
+        up yet. Nothing defaults to the mock adapter.
         """
         stmt = select(AdapterConfig).filter_by(tenant_id=self._tenant_id)
         return self._session.scalars(stmt).first()
 
-    def get_adapter_type(self) -> str | None:
-        """Get the adapter type string (e.g., 'google_ad_manager', 'mock'), or None.
+    def gam_sign_in_record(self) -> AdapterConfig:
+        """The record GAM sign-in stores its credentials on: the tenant's own, or a new GAM record.
 
-        Convenience method — uses find_by_tenant() internally. None means the tenant has
-        chosen no ad server; nothing defaults to the mock adapter.
+        A GAM record is created only when the tenant has none. An existing record's ad server is
+        never changed: a tenant that runs the mock and signs in to GAM keeps running the mock
+        until its operator switches the ad server, as on main (owner ruling 2026-12-15). The
+        caller stores the credentials and commits.
         """
         config = self.find_by_tenant()
-        return config.adapter_type if config else None
+        if config is None:
+            config = AdapterConfig(tenant_id=self._tenant_id, adapter_type="google_ad_manager")
+            self._session.add(config)
+        return config
+
+    def require_adapter_type(self) -> str:
+        """The tenant's adapter type, for an admin page that needs one.
+
+        Raises:
+            NoAdapterConfigured: The tenant has no AdapterConfig row.
+        """
+        config = self.find_by_tenant()
+        if config is None:
+            raise NoAdapterConfigured(f"Tenant {self._tenant_id} has no adapter_config record")
+        return config.adapter_type
 
     def require_gam_config(self) -> AdapterConfig:
         """The tenant's GAM adapter configuration, with a network code and credentials.

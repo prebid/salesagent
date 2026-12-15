@@ -39,6 +39,7 @@ from src.core.database.models import (
     Tenant,
 )
 from src.core.database.product_pricing import get_product_pricing_options
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.media_buy import MediaBuyRepository
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.product import offer_refusal
@@ -880,7 +881,7 @@ def add_product(tenant_id):
             flash("Tenant not found", "error")
             return redirect(url_for("products.list_products", tenant_id=tenant_id))
 
-        adapter_type = tenant.require_adapter_type()
+        adapter_type = AdapterConfigRepository(db_session, tenant_id).require_adapter_type()
 
         # Get tenant's supported currencies from currency_limits
         from src.core.database.models import CurrencyLimit
@@ -1326,7 +1327,7 @@ def edit_product(tenant_id, product_id):
             flash("Tenant not found", "error")
             return redirect(url_for("products.list_products", tenant_id=tenant_id))
 
-        adapter_type = tenant.require_adapter_type()
+        adapter_type = AdapterConfigRepository(db_session, tenant_id).require_adapter_type()
 
         # Get tenant's supported currencies from currency_limits
         from src.core.database.models import CurrencyLimit

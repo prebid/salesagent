@@ -368,15 +368,6 @@ class Tenant(Base, JSONValidatorMixin):
         """
         return self.adapter_config.adapter_type if self.adapter_config else None
 
-    def require_adapter_type(self) -> str:
-        """``adapter_type`` for an admin page that needs one; ``NoAdapterConfigured`` when there is no record."""
-        from src.core.operator_errors import NoAdapterConfigured
-
-        adapter_type = self.adapter_type
-        if adapter_type is None:
-            raise NoAdapterConfigured(f"Tenant {self.tenant_id} has no adapter_config record")
-        return adapter_type
-
     @property
     def is_gam_tenant(self) -> bool:
         """Whether this tenant's ``adapter_config`` record names Google Ad Manager, in any spelling."""
