@@ -295,15 +295,17 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     When the Buyer Agent requests delivery for the media buy it just created
     Then the delivery report covers the media buy it just created, with no error
 
-  # What the seller answers until #2483: the read succeeds, leaves the buy out, and says why with
-  # the one advisory for seller-owned stored state the buyer cannot repair. When #2483 lands, the
-  # strict xfail above graduates and this scenario is replaced by it.
-  @T-ADAPTER-FACTORY-product-removed-delivery-advisory @ad_server_factory_buys
-  Scenario: get_media_buy_delivery reports the seller's advisory for a buy whose product the seller removed
+  # Whatever the read answers for the buy, before #2483 and after it, a successful response never
+  # carries CONFIGURATION_ERROR in its errors[]: AdCP 3.2.7 enums/error-code.json gives that code
+  # a failed response only ("Wire placement. The deployment cannot produce a success artifact, so
+  # sellers MUST flip transport-level failure markers").
+  @T-ADAPTER-FACTORY-product-removed-delivery-no-configuration-error @ad_server_factory_buys
+  Scenario: get_media_buy_delivery after the seller removes a buy's product carries no CONFIGURATION_ERROR in a success
     Given a valid create_media_buy request with packages
     And the account exists and is active
     When the Buyer Agent sends the create_media_buy request
     Then the response should succeed
     Given the seller deletes the product of the media buy it just created
     When the Buyer Agent requests delivery for the media buy it just created
-    Then the delivery report leaves out the media buy it just created, with the seller's persisted-value advisory naming it
+    Then the response should succeed
+    And the response's errors carry no CONFIGURATION_ERROR

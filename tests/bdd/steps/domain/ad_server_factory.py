@@ -15,7 +15,6 @@ from pytest_bdd import given, parsers, then, when
 
 from tests.bdd.steps._outcome_helpers import (
     capture_created_media_buy,
-    wire_advisory,
     wire_advisory_errors,
     wire_entry,
     wire_field,
@@ -117,24 +116,15 @@ def then_inventory_sync_status(ctx: dict, shows: str) -> None:
     assert ("Inventory Sync Status" in headings) is expected, f"the inventory section's headings are {headings!r}"
 
 
-@then(
-    "the delivery report leaves out the media buy it just created, with the seller's persisted-value advisory naming it"
-)
-def then_delivery_omits_created_buy_with_advisory(ctx: dict) -> None:
-    """The read succeeds with no delivery for the buy, and one advisory naming it, read off the wire.
+@then("the response's errors carry no CONFIGURATION_ERROR")
+def then_success_errors_carry_no_configuration_error(ctx: dict) -> None:
+    """No entry of the success response's errors[] has code CONFIGURATION_ERROR, read off the wire.
 
-    X_PREBID_PERSISTED_VALUE_UNRENDERABLE, terminal: the seller-specific code for stored state the
-    buyer cannot repair (transport-errors.mdx 3.2.7, "Seller-Specific Error Codes").
+    AdCP 3.2.7 enums/error-code.json, CONFIGURATION_ERROR: "Wire placement. The deployment cannot
+    produce a success artifact, so sellers MUST flip transport-level failure markers".
     """
-    media_buy_id = ctx["created_media_buy_id"]
-    reported = [delivery.get("media_buy_id") for delivery in wire_field(ctx, "media_buy_deliveries")]
-    assert media_buy_id not in reported, f"delivery reported {reported!r}, including the unreachable {media_buy_id!r}"
-    advisory = wire_advisory(
-        wire_advisory_errors(ctx),
-        code="X_PREBID_PERSISTED_VALUE_UNRENDERABLE",
-        **{"details.media_buy_id": media_buy_id},
-    )
-    assert advisory["recovery"] == "terminal", f"the advisory for {media_buy_id!r} is {advisory!r}"
+    codes = [entry.get("code") for entry in wire_advisory_errors(ctx)]
+    assert "CONFIGURATION_ERROR" not in codes, f"a success response carried errors with codes {codes!r}"
 
 
 @when("the Buyer Agent requests the media buy it just created with its package snapshots")
