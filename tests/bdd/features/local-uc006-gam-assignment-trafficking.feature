@@ -243,10 +243,10 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
       | before start   | pending_start | left   |
       | paused package | active        | paused |
 
-  # The hold reaches each of the creative's buys the seller can still reach. A buy whose product
-  # the seller deleted reaches no ad server until #2483 archives products instead, so the hold
-  # skips that buy and still holds the creative, at the one account all the buys sit on, for the
-  # other buy: "The prior revision is not kept serving during review" (sync_creatives.mdx v3.2.7).
+  # A changed creative under review stops serving at the ad server, on every line item it serves
+  # on, whatever happened to the product of one of its buys: "The prior revision is not kept
+  # serving during review" (sync_creatives.mdx v3.2.7). The seller removing a product does not
+  # change that obligation.
   @T-UC-006-local-gam-change-under-review-held-beside-removed-product
   Scenario: A changed creative under review stops serving at GAM when one of its buys lost its product
     Given the buyer holds a buy booked in Google Ad Manager as order "6000016" in status "pending_start" whose package "pkg-kept" is line item "5000016" accepting 300x250
