@@ -72,13 +72,7 @@ def given_seller_deletes_created_buy_product(ctx: dict) -> None:
     accept: a refusal here means the seller cannot reach this state, and the scenario says so.
     """
     capture_created_media_buy(ctx)
-    product_id = wire_field(ctx, "packages")[0]["product_id"]
-    env = ctx["env"]
-    tenant_id = env.identity.tenant_id
-    response = env.admin_request(tenant_id, "DELETE", f"products/{product_id}/delete")
-    assert response.status_code == 200, (
-        f"the admin console refused to delete product {product_id!r}: {response.status_code}"
-    )
+    ctx["env"].delete_product_as_seller(wire_field(ctx, "packages")[0]["product_id"])
 
 
 @then("the delivery report covers the media buy it just created, with no error")

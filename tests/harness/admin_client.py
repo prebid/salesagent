@@ -279,10 +279,19 @@ class AdminOperatorMixin:
     """
 
     _admin: AdminClient | None = None
+    _admin_in_process: AdminClient | None = None
 
-    def admin_client(self, tenant_id: str) -> AdminClient:
-        """The operator's client for *tenant_id*, opened on first use, after factory rows commit."""
+    def admin_client(self, tenant_id: str, *, in_process: bool = False) -> AdminClient:
+        """The operator's client for *tenant_id*, opened on first use, after factory rows commit.
+
+        *in_process* is :meth:`admin_request`'s: a client on the admin app in this process,
+        whatever the env's transport.
+        """
         self._commit_factory_data()  # type: ignore[attr-defined]
+        if in_process:
+            if self._admin_in_process is None:
+                self._admin_in_process = guarded_admin_client(self._guard, None, tenant_id)  # type: ignore[attr-defined]
+            return self._admin_in_process
         if self._admin is None:
             e2e_config = self.e2e_config  # type: ignore[attr-defined]
             base_url = e2e_config.base_url if e2e_config is not None else None
@@ -298,12 +307,31 @@ class AdminOperatorMixin:
         data: dict[str, str] | None = None,
         json: dict[str, Any] | None = None,
         headers: dict[str, str | None] | None = None,
+        in_process: bool = False,
     ) -> AdminResponse:
         """One request on the operator's client to *tenant_id*'s admin route at *path*.
 
         The body and *headers* are as :meth:`AdminClient.request` takes them. The client is the
         super admin's unless the env stated another caller's session on it.
+
+        *in_process* runs the route on the admin app in THIS process on every transport,
+        e2e_rest included, with the env's patches in force and production's engine on the
+        deployment's database. It exists for an operator action whose effect the scenario reads
+        at the env's in-process ad-server stand-in: the seller's approval of a creative pushes
+        it to a live buy (``GamSellerMixin.approve_creative_as_seller``), and the
+        @T-UC-002-local-creative-kind-*-retroactive-push scenarios read that push off the
+        stand-in's creative manager. On e2e_rest the live server's ``MockAdServer`` takes no
+        creatives onto its orders, so the same route sent there would push nothing to read.
         """
-        return self.admin_client(tenant_id).request(
+        return self.admin_client(tenant_id, in_process=in_process).request(
             method, f"/tenant/{tenant_id}/{path}", data=data, json=json, headers=headers
         )
+
+    def delete_product_as_seller(self, product_id: str) -> None:
+        """The seller deletes *product_id* through the Admin UI's product delete route.
+
+        The route must accept: a refusal means the seller cannot reach this state.
+        """
+        tenant_id = self.tenant_id  # type: ignore[attr-defined]
+        response = self.admin_request(tenant_id, "DELETE", f"products/{product_id}/delete")
+        assert response.status_code == 200, f"deleting product {product_id} answered {response.status_code}"

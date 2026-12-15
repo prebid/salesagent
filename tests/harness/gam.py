@@ -371,6 +371,11 @@ class GamSellerMixin:
 
         def _registered_server_files(self) -> Any: ...
 
+        # The admin seam, AdminOperatorMixin, which every host env composes.
+        def admin_request(self, tenant_id: str, method: str, path: str, **kwargs: Any) -> Any: ...
+
+        def delete_product_as_seller(self, product_id: str) -> None: ...
+
     @realize_e2e(_the_configured_network_answers)
     def _configure_gam_client(self, **network_answers: Any) -> None:
         """Every ``AdManagerClient(...)`` built during the scenario is the same stand-in client.
@@ -724,33 +729,22 @@ class GamSellerMixin:
 
         Returns the route's JSON answer, which is what the seller is told about the approval.
         """
-        response = self._as_seller(
-            "POST", f"creatives/review/{creative_id}/approve", json={"approved_by": "seller@example.com"}
+        response = self.admin_request(
+            self._tenant_id,
+            "POST",
+            f"creatives/review/{creative_id}/approve",
+            json={"approved_by": "seller@example.com"},
+            in_process=True,
         )
         assert response.status_code == 200, f"approving creative {creative_id} answered {response.status_code}"
         answer: dict[str, Any] = response.get_json()
         return answer
 
     def delete_product_of_package_as_seller(self, package_id: str) -> None:
-        """The seller deletes the product package *package_id* books, through the Admin UI's delete route.
-
-        The route must accept: a refusal means the seller cannot reach this state.
-        """
+        """The seller deletes the product package *package_id* books, through the Admin UI's delete route."""
         from src.core.database.models import MediaPackage
 
-        product_id = self.get_one(MediaPackage, package_id=package_id).package_config["product_id"]
-        response = self._as_seller("DELETE", f"products/{product_id}/delete")
-        assert response.status_code == 200, f"deleting product {product_id} answered {response.status_code}"
-
-    def _as_seller(self, method: str, path: str, *, json: dict[str, Any] | None = None) -> Any:
-        """One request of the seller's to the tenant's Admin UI route at *path*, in this process."""
-        from tests.harness.admin_client import AdminClient
-
-        self._commit_factory_data()
-        admin = AdminClient()
-        self._guard("admin_client", admin.close)
-        admin.authenticate(self._tenant_id)
-        return admin.request(method, f"/tenant/{self._tenant_id}/{path}", json=json)
+        self.delete_product_as_seller(self.get_one(MediaPackage, package_id=package_id).package_config["product_id"])
 
     def _sell_product_through_gam(
         self,

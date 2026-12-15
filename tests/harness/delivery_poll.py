@@ -38,6 +38,7 @@ from src.core.schemas import AdapterGetMediaBuyDeliveryResponse, GetMediaBuyDeli
 from src.core.tools.media_buy_delivery import _get_media_buy_delivery_impl
 from tests.harness._base import IntegrationEnv, rest_body_from_kwargs
 from tests.harness._mixins import DeliveryPollMixin
+from tests.harness.admin_client import AdminOperatorMixin
 from tests.harness.gam import GAM_CLIENT_PATCH, GamSellerMixin
 from tests.harness.transport import DeliverResult
 from tests.helpers.gam_client import gam_delivery_row
@@ -123,7 +124,7 @@ class DeliveryDispatchMixin:
         return GetMediaBuyDeliveryResponse.revive(data)  # type: ignore[return-value]
 
 
-class DeliveryPollEnv(GamSellerMixin, DeliveryDispatchMixin, DeliveryPollMixin, IntegrationEnv):
+class DeliveryPollEnv(GamSellerMixin, AdminOperatorMixin, DeliveryDispatchMixin, DeliveryPollMixin, IntegrationEnv):
     """Integration test environment for _get_media_buy_delivery_impl.
 
     Only mocks the adapter (external ad server), or, for a GAM seller, Google's SOAP client
