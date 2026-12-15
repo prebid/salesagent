@@ -357,3 +357,49 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Then the response should succeed
     And the delivery report covers the media buy it just created
     And the response's errors carry no CONFIGURATION_ERROR
+
+  # Interim: rewritten when #2483 graduates -product-removed-*. What a buyer gets today for a buy
+  # whose product the seller removed (owner ruling 2026-12-15). The update is refused
+  # CONFIGURATION_ERROR, terminal: the buy reaches no ad server, a seller-side defect the buyer
+  # cannot repair (AdCP 3.2.7 enums/error-code.json). Ungraded by the storyboards.
+  @T-ADAPTER-FACTORY-product-removed-update-interim @ad_server_factory_buys
+  Scenario: update_media_buy after the seller removes the buy's product is refused CONFIGURATION_ERROR (interim)
+    Given a valid create_media_buy request with packages
+    And the account exists and is active
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    Given the seller deletes the product of the media buy it just created
+    When the Buyer Agent changes the budget of the media buy it just created
+    Then the response contains error code CONFIGURATION_ERROR
+
+  # Interim: rewritten when #2483 graduates -product-removed-*. The delivery read reports the buy
+  # with zero metrics (get_media_buy_delivery.mdx:19, AdCP 3.2.7) and one terminal advisory for
+  # seller-owned stored state naming it (X_PREBID_PERSISTED_VALUE_UNRENDERABLE, local policy).
+  # Ungraded by the storyboards.
+  @T-ADAPTER-FACTORY-product-removed-delivery-interim @ad_server_factory_buys
+  Scenario: get_media_buy_delivery after the seller removes a buy's product reports it with zero metrics and an advisory (interim)
+    Given a valid create_media_buy request with packages
+    And the account exists and is active
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    Given the seller deletes the product of the media buy it just created
+    When the Buyer Agent requests delivery for the media buy it just created
+    Then the response should succeed
+    And the delivery report covers the media buy it just created, with zero impressions and zero spend
+    And response.errors[] should carry exactly 1 advisories with code "X_PREBID_PERSISTED_VALUE_UNRENDERABLE" and recovery "terminal"
+    And the response's advisory names the media buy it just created
+
+  # Interim: rewritten when #2483 graduates -product-removed-*. A snapshot read answers
+  # SNAPSHOT_UNSUPPORTED for the buy's packages (get_media_buys.mdx, AdCP 3.2.7), with the same
+  # advisory. Ungraded by the storyboards.
+  @T-ADAPTER-FACTORY-product-removed-snapshot-interim @ad_server_factory_buys
+  Scenario: get_media_buys with snapshots after the seller removes a buy's product answers SNAPSHOT_UNSUPPORTED and an advisory (interim)
+    Given a valid create_media_buy request with packages
+    And the account exists and is active
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    Given the seller deletes the product of the media buy it just created
+    When the Buyer Agent requests the media buy it just created with its package snapshots
+    Then every package of the media buy it just created answers SNAPSHOT_UNSUPPORTED and carries no snapshot
+    And response.errors[] should carry exactly 1 advisories with code "X_PREBID_PERSISTED_VALUE_UNRENDERABLE" and recovery "terminal"
+    And the response's advisory names the media buy it just created

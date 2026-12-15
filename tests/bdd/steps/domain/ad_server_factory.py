@@ -84,6 +84,24 @@ def then_delivery_covers_created_buy(ctx: dict) -> None:
     then_delivery_reports_created_buy(ctx)
 
 
+@then("the delivery report covers the media buy it just created, with zero impressions and zero spend")
+def then_delivery_reports_created_buy_with_zero_metrics(ctx: dict) -> None:
+    """``media_buy_deliveries`` reports the created buy, its totals zero impressions and zero spend, off the wire."""
+    from tests.bdd.steps.domain.uc004_delivery import _assert_wire_delivery_totals
+
+    then_delivery_reports_created_buy(ctx)
+    _assert_wire_delivery_totals(ctx, ctx["created_media_buy_id"], impressions=0, spend=0.0)
+
+
+@then("the response's advisory names the media buy it just created")
+def then_advisory_names_created_buy(ctx: dict) -> None:
+    """Every advisory in the success response's errors[] names the created buy in its details, off the wire."""
+    named = [(entry.get("details") or {}).get("media_buy_id") for entry in wire_advisory_errors(ctx)]
+    assert named == [ctx["created_media_buy_id"]] * len(named) and named != [], (
+        f"the advisories name {named!r}, not the created buy {ctx['created_media_buy_id']!r}"
+    )
+
+
 @then("the delivery report covers the media buy it just created")
 def then_delivery_reports_created_buy(ctx: dict) -> None:
     """``media_buy_deliveries`` reports the created buy and nothing else, read off the wire."""
