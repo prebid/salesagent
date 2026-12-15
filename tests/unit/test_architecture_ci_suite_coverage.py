@@ -1,4 +1,4 @@
-"""Guard: every test suite run_all_tests.sh exercises must gate CI.
+"""Guard: every suite run_all_tests.sh exercises gates CI or is an owned exclusion.
 
 Regression coverage for the post-PR-#1299 silent-breakage gap: PR #1299
 merged with CI green, yet ``./run_all_tests.sh`` immediately showed 12 BDD +
@@ -9,17 +9,84 @@ must propagate BDD/E2E failures so a red suite turns CI red.
 This is a configuration-contract assertion: the workflow file is parsed as
 YAML data and the job graph is inspected. It is NOT a source-code AST scan.
 
-No allowlist — zero tolerance. Every locally-run suite must have a gating
-CI job, or a broken suite can silently land on main again.
+Every suite in ``tox.ini`` ``env_list`` maps to a Summary gate job in
+``_LOCAL_SUITE_TO_SUMMARY_GATE``, or has an ``UngatedSuite`` record in
+``UNGATED_LOCAL_SUITES`` naming the open issue that owns it.
+``test_local_suites_map_or_explicit_exclusion`` fails on a new unmapped suite
+and on a record whose suite became mapped, so the registry can only shrink.
 """
+
+from dataclasses import dataclass
+from enum import StrEnum
 
 import pytest
 
 from scripts.ci.workflow_helpers import load_ci_workflow
+from tests.unit._architecture_helpers import assert_violations_match_allowlist, tox_env_list
 
 # Suite jobs that must appear in summary.needs — a suite that runs but is absent
 # from summary.needs leaves CI green on its failure (PR #1299 silent-breakage class).
+# A frozen literal: parking a suite in UNGATED_LOCAL_SUITES cannot remove one.
 REQUIRED_SUMMARY_GATES = frozenset({"unit-tests", "integration-tests", "e2e-tests", "bdd-tests", "admin-ui-tests"})
+
+# Local suite -> the summary.needs job that fails CI when that suite fails.
+_LOCAL_SUITE_TO_SUMMARY_GATE: dict[str, str] = {
+    "unit": "unit-tests",
+    "integration": "integration-tests",
+    "bdd": "bdd-tests",
+    "admin": "admin-ui-tests",
+    "e2e": "e2e-tests",
+    # bdd-tests runs pytest tests/collection/ over the shard and in-network records.
+    "collection": "bdd-tests",
+}
+
+
+class SuiteGateState(StrEnum):
+    """How an ungated local suite relates to CI."""
+
+    NO_AUTOMATED_RUN = "no_automated_run"
+    RUNS_REPORT_ONLY = "runs_report_only"
+    COVERED_BY_OTHER_JOB = "covered_by_other_job"
+
+
+@dataclass(frozen=True)
+class UngatedSuite:
+    """One local suite that does not gate Summary, and the open issue that owns it."""
+
+    owner_issue: int
+    state: SuiteGateState
+    why: str
+    ci_job: str | None = None
+
+
+UNGATED_LOCAL_SUITES: dict[str, UngatedSuite] = {
+    "ui": UngatedSuite(
+        owner_issue=2303,
+        state=SuiteGateState.NO_AUTOMATED_RUN,
+        why=(
+            "tox -e ui needs the E2E compose stack and Playwright. No workflow job runs "
+            "tests/ui. admin-ui-tests runs tests/admin against Postgres and is not a substitute."
+        ),
+    ),
+    "quality": UngatedSuite(
+        owner_issue=2470,
+        state=SuiteGateState.COVERED_BY_OTHER_JOB,
+        why="quality-gate runs make quality-ci. It does not run tox -e quality.",
+        ci_job="quality-gate",
+    ),
+    "storyboard": UngatedSuite(
+        owner_issue=2471,
+        state=SuiteGateState.RUNS_REPORT_ONLY,
+        why=(
+            "storyboard-conformance runs ./run_all_tests.sh storyboard and is absent from "
+            "summary.needs until the conformance ledger is re-verified."
+        ),
+        ci_job="storyboard-conformance",
+    ),
+}
+
+# Suite -> owner, written separately so swapping two records' owners fails the guard.
+_UNGATED_OWNER_ISSUES = {"ui": 2303, "quality": 2470, "storyboard": 2471}
 
 
 class TestCISuiteCoverage:
@@ -237,3 +304,40 @@ class TestCISuiteCoverage:
         assert "pull_request" in triggers, (
             "The CI workflow does not trigger on pull_request, so BDD/E2E gating would never run before merge."
         )
+
+    @pytest.mark.arch_guard
+    def test_local_suites_map_or_explicit_exclusion(self):
+        """Each tox.ini env_list suite maps to a Summary gate or has an owned UngatedSuite record."""
+        suites = tox_env_list()
+        stale_keys = sorted(suite for suite in _LOCAL_SUITE_TO_SUMMARY_GATE if suite not in suites)
+        assert not stale_keys, (
+            f"_LOCAL_SUITE_TO_SUMMARY_GATE names suites tox.ini env_list no longer lists: {stale_keys}. "
+            "Drop the map entry in the same change, or restore the suite."
+        )
+        assert_violations_match_allowlist(
+            {suite for suite in suites if suite not in _LOCAL_SUITE_TO_SUMMARY_GATE},
+            set(UNGATED_LOCAL_SUITES),
+            fix_hint=(
+                "Map the suite to a Summary gate job in _LOCAL_SUITE_TO_SUMMARY_GATE, "
+                "or add an UngatedSuite record that names an open, assigned owner issue."
+            ),
+        )
+        unrequired = sorted(set(_LOCAL_SUITE_TO_SUMMARY_GATE.values()) - REQUIRED_SUMMARY_GATES)
+        assert not unrequired, f"mapped Summary jobs {unrequired} are missing from REQUIRED_SUMMARY_GATES"
+
+    @pytest.mark.arch_guard
+    def test_ungated_suite_records_are_consistent(self):
+        """Owners are distinct and bound to their suite; a named CI job exists and is not a required gate."""
+        owners = {suite: record.owner_issue for suite, record in UNGATED_LOCAL_SUITES.items()}
+        assert len(set(owners.values())) == len(owners), f"owner issues are not distinct: {owners}"
+        assert owners == _UNGATED_OWNER_ISSUES, "an UngatedSuite record names another suite's owner issue"
+        jobs = load_ci_workflow()["jobs"]
+        for suite, record in UNGATED_LOCAL_SUITES.items():
+            assert record.why.strip(), f"{suite}: UngatedSuite.why is empty"
+            if record.state is SuiteGateState.NO_AUTOMATED_RUN:
+                assert record.ci_job is None, f"{suite} is NO_AUTOMATED_RUN but names CI job {record.ci_job!r}"
+                continue
+            assert record.ci_job in jobs, f"{suite} names CI job {record.ci_job!r}, which ci.yml does not define"
+            assert record.ci_job not in REQUIRED_SUMMARY_GATES, (
+                f"{suite} is parked behind {record.ci_job!r}, a required Summary gate. Map the suite instead."
+            )
