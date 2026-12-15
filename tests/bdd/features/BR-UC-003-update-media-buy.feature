@@ -605,6 +605,31 @@ Feature: BR-UC-003 Update Media Buy
     And the old assignments [cr_old_1, cr_old_2] should be removed
     # BR-RULE-024 INV-2: creative_assignments provided → replaces all existing
 
+  # LOCAL ADDITION: replacement keeps a creative the new set names again. The old and new sets
+  # overlap on cr_keep, which stays assigned at the weight the update sends; only the creative
+  # the new set leaves out is removed (BR-RULE-024 INV-2). Mirror upstream on BR-RULE-024.
+  # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/package-update.json pointer=/properties/creative_assignments
+  @T-UC-003-creative-replace-overlap @invariant @BR-RULE-024
+  Scenario: Creative replacement -- a creative in both the old and the new set stays assigned
+    Given the tenant is configured for auto-approval
+    And the package "pkg_001" has existing creative assignments [cr_keep, cr_old_1]
+    And a valid update_media_buy request with:
+    | field        | value       |
+    | media_buy_id | mb_existing |
+    And the request includes 1 package update with:
+    | field      | value   |
+    | package_id | pkg_001 |
+    And the package update includes creative_assignments with:
+    | creative_id | weight |
+    | cr_keep     | 70     |
+    | cr_new_1    | 30     |
+    And all referenced creatives are valid
+    When the Buyer Agent sends the update_media_buy request
+    Then the response is compliant with the update_media_buy success spec
+    And the response status should be "completed"
+    And the package "pkg_001" should have creative assignments [cr_keep:70, cr_new_1:30]
+    And the old assignments [cr_old_1] should be removed
+
   @T-UC-003-ext-a @extension @ext-a @error @post-f1 @post-f2 @post-f3
   Scenario: Authentication error -- no principal in context
     Given the Buyer has no authentication credentials
