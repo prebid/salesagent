@@ -336,11 +336,11 @@ def update_adapter(tenant_id):
             raise TenantNotFound(f"Tenant {tenant_id}")
 
         # If no adapter specified, use current adapter (for updating config only)
-        if not new_adapter:
-            new_adapter = AdapterConfigRepository(db_session, tenant_id).require_adapter_type()
+        adapter_configs = AdapterConfigRepository(db_session, tenant_id)
+        new_adapter = new_adapter or adapter_configs.require_adapter_type()
 
         # Update or create adapter config
-        adapter_config_obj = tenant.adapter_config
+        adapter_config_obj = adapter_configs.find_by_tenant()
         if adapter_config_obj:
             # Update existing config
             adapter_config_obj.adapter_type = new_adapter

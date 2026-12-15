@@ -74,6 +74,8 @@ def _seller_adapter_class(tenant_id: str) -> "type[AdServerAdapter] | None":
         accounts = seller_accounts(tenant_id)
     except AdCPConfigurationError:
         return None
+    # CEILING(#2890): a seller has at most one ad-server account until connections land, so the
+    # first account is the seller's. With connections the checklist reads each account.
     return accounts[0].adapter_class if accounts else None
 
 
@@ -264,6 +266,9 @@ class SetupChecklistService:
 
         # Fetch uncached tenants
         now_utc = datetime.now(UTC)
+        # CEILING(#2890): one seller_accounts read, with its own session, per uncached tenant.
+        # Owner decision 2 leaves seller_accounts the only entry for work with no product, so no
+        # batch helper sits beside it; connections (#2890) reshape this read with the accounts.
         adapter_classes = {tenant_id: _seller_adapter_class(tenant_id) for tenant_id in uncached_ids}
 
         with get_db_session() as session:

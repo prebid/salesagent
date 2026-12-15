@@ -93,20 +93,6 @@ class AdapterConfigRepository:
         stmt = select(AdapterConfig).filter_by(tenant_id=self._tenant_id)
         return self._session.scalars(stmt).first()
 
-    def gam_sign_in_record(self) -> AdapterConfig:
-        """The record GAM sign-in stores its credentials on: the tenant's own, or a new GAM record.
-
-        A GAM record is created only when the tenant has none. An existing record's ad server is
-        never changed: a tenant that runs the mock and signs in to GAM keeps running the mock
-        until its operator switches the ad server, as on main (owner ruling 2026-12-15). The
-        caller stores the credentials and commits.
-        """
-        config = self.find_by_tenant()
-        if config is None:
-            config = AdapterConfig(tenant_id=self._tenant_id, adapter_type="google_ad_manager")
-            self._session.add(config)
-        return config
-
     def require_adapter_type(self) -> str:
         """The tenant's adapter type, for an admin page that needs one.
 
@@ -215,6 +201,20 @@ class AdapterConfigRepository:
     # ------------------------------------------------------------------
     # Write methods
     # ------------------------------------------------------------------
+
+    def gam_sign_in_record(self) -> AdapterConfig:
+        """The record GAM sign-in stores its credentials on: the tenant's own, or a new GAM record.
+
+        A GAM record is created only when the tenant has none. An existing record's ad server is
+        never changed: a tenant that runs the mock and signs in to GAM keeps running the mock
+        until its operator switches the ad server, as on main (owner ruling 2026-12-15). The
+        caller stores the credentials and commits.
+        """
+        config = self.find_by_tenant()
+        if config is None:
+            config = AdapterConfig(tenant_id=self._tenant_id, adapter_type="google_ad_manager")
+            self._session.add(config)
+        return config
 
     def update_custom_targeting_keys(self, keys: dict[str, str]) -> None:
         """Update the cached custom targeting key mappings.
