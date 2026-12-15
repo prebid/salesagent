@@ -37,7 +37,11 @@ def mock_all_external_dependencies():
     # Every row this blanket mock answers with is the SAME object, so it is also the
     # ``AdapterConfig`` every ``read_adapter_config`` sees. A record's ``adapter_type`` is
     # ``NOT NULL``, and a MagicMock one names no adapter in ``ADAPTER_REGISTRY``, so the
-    # record names the mock adapter, as a factory tenant's does (#2523).
+    # record names the mock adapter, as a factory tenant's does (#2523). It serves the tool
+    # unit tests (get_products, list_creative_formats, sync_creatives) that reach
+    # ``seller_accounts`` through this mocked session, until #2902 retires them. The setup
+    # checklist's reading of the record is graded in integration
+    # (test_setup_checklist_service.py), not here.
     mock_first_result.adapter_type = "mock"
     mock_session.scalars.return_value.first.return_value = mock_first_result
 

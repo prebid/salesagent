@@ -679,6 +679,46 @@ class TestTaskDetails:
         )
 
     @pytest.mark.parametrize(
+        ("adapter_type", "ad_server_details", "inventory_details"),
+        [
+            (
+                "kevel",
+                "kevel adapter configured",
+                "Kevel adapter configures inventory targeting at product level",
+            ),
+            (
+                "triton_digital",
+                "triton_digital adapter configured",
+                "Triton_Digital adapter configures inventory targeting at product level",
+            ),
+            (
+                "__no_such_ad_server__",
+                "__no_such_ad_server__ adapter - verify configuration",
+                "__no_such_ad_server__ adapter - verify inventory configuration requirements",
+            ),
+        ],
+        ids=["kevel", "triton-alias", "unknown-type"],
+    )
+    def test_ad_server_and_inventory_tasks_read_the_record_through_its_account(
+        self, integration_db, adapter_type, ad_server_details, inventory_details
+    ):
+        """The ad-server and inventory tasks answer from the record's account (``seller_accounts``).
+
+        Kevel and Triton, in any registry spelling, configure their inventory on each product
+        (``AdapterCapabilities.configures_inventory_per_product``). A record naming a type
+        outside the registry is refused by ``seller_accounts``; the checklist shows it as an ad
+        server to verify rather than failing the page. Both enumeration paths answer alike.
+        """
+        with BareIntegrationEnv() as env:
+            TenantFactory(tenant_id="chk-adsrv", adapter_config__adapter_type=adapter_type)
+            env._commit_factory_data()
+            ad_server = checklist_task_on_both_paths("chk-adsrv", "critical", "ad_server_connected")
+            inventory = checklist_task_on_both_paths("chk-adsrv", "critical", "inventory_synced")
+
+        assert (ad_server["is_complete"], ad_server["details"]) == (True, ad_server_details)
+        assert (inventory["is_complete"], inventory["details"]) == (True, inventory_details)
+
+    @pytest.mark.parametrize(
         ("policy", "tenant_fields", "is_complete"),
         [
             (None, {}, False),

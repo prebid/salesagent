@@ -158,6 +158,7 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     And the tenant runs the "<adapter_type>" ad server
     When the Buyer Agent sends the create_media_buy request
     Then the response contains error code CONFIGURATION_ERROR
+    And the refusal names no missing setup task
 
     Examples:
       | adapter_type          |
@@ -282,6 +283,7 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Given the tenant has no ad server configuration
     When the Buyer Agent requests the media buy it just created with its package snapshots
     Then the response contains error code CONFIGURATION_ERROR
+    And the refusal names the tenant
 
   @T-ADAPTER-FACTORY-no-record @ad_server_factory_buys
   Scenario: get_media_buy_delivery is refused when the tenant has no ad-server record
@@ -292,6 +294,7 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Given the tenant has no ad server configuration
     When the Buyer Agent requests delivery for the media buy it just created
     Then the response contains error code CONFIGURATION_ERROR
+    And the refusal names the tenant
 
   @T-ADAPTER-FACTORY-gam-alias @ad_server_factory_buys
   Scenario: A record naming the "gam" alias builds the Google Ad Manager adapter
@@ -373,6 +376,7 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Given the seller deletes the product of the media buy it just created
     When the Buyer Agent changes the budget of the media buy it just created
     Then the response contains error code CONFIGURATION_ERROR
+    And the refusal names the media buy it just created
 
   # Interim: rewritten when #2483 graduates -product-removed-*. The delivery read reports the buy
   # with zero metrics (get_media_buy_delivery.mdx:19, AdCP 3.2.7) and one terminal advisory for

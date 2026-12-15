@@ -82,5 +82,5 @@ def get_adapter_class(adapter_type: str) -> type[AdServerAdapter]:
     """Get the adapter class for a given adapter type."""
     adapter_class = find_adapter_class(adapter_type)
     if not adapter_class:
-        raise AdCPConfigurationError()
+        raise AdCPConfigurationError(internal_detail=LookupError(f"adapter type {adapter_type!r} is not registered"))
     return adapter_class

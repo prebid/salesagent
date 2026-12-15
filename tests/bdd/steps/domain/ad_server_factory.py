@@ -93,6 +93,26 @@ def then_delivery_reports_created_buy_with_zero_metrics(ctx: dict) -> None:
     _assert_wire_delivery_totals(ctx, ctx["created_media_buy_id"], impressions=0, spend=0.0)
 
 
+@then("the refusal names the media buy it just created")
+def then_refusal_names_created_buy(ctx: dict) -> None:
+    """The CONFIGURATION_ERROR's details name the created buy, off the wire: the refusal of a buy no ad server reaches."""
+    ctx["result"].assert_wire_error("CONFIGURATION_ERROR", details={"media_buy_id": ctx["created_media_buy_id"]})
+
+
+@then("the refusal names the tenant")
+def then_refusal_names_tenant(ctx: dict) -> None:
+    """The CONFIGURATION_ERROR's details name the tenant, off the wire: the refusal of a tenant with no record."""
+    ctx["result"].assert_wire_error("CONFIGURATION_ERROR", details={"tenant_id": ctx["env"].tenant_id})
+
+
+@then("the refusal names no missing setup task")
+def then_refusal_names_no_missing_task(ctx: dict) -> None:
+    """The CONFIGURATION_ERROR is not the setup gate's: its details carry no ``missing_tasks``, off the wire."""
+    ctx["result"].assert_wire_error("CONFIGURATION_ERROR")
+    details = (ctx["result"].wire_error_object() or {}).get("details") or {}
+    assert "missing_tasks" not in details, f"the setup gate refused, naming {details['missing_tasks']!r}"
+
+
 @then("the response's advisory names the media buy it just created")
 def then_advisory_names_created_buy(ctx: dict) -> None:
     """Every advisory in the success response's errors[] names the created buy in its details, off the wire."""
