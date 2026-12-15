@@ -152,13 +152,10 @@ class ProductEnv(PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin,
         setup. The product-discovery tenant is shared by every scenario over e2e, so the
         record's previous ad server is put back when the env exits.
         """
-        from src.core.database.models import AdapterConfig
         from tests.factories.core import set_adapter_type
 
-        previous = self.get_session().get(AdapterConfig, self._tenant_id)
-        restore = previous.adapter_type if previous is not None else "mock"
+        self._restore_ad_server_on_exit()
         set_adapter_type(self, self._tenant_id, adapter_type)
-        self._guard("ad_server", lambda: set_adapter_type(self, self._tenant_id, restore))
 
     def remove_ad_server_record(self) -> None:
         """The tenant has no ``adapter_config`` record, for this scenario: its operator chose no ad server.
@@ -167,13 +164,18 @@ class ProductEnv(PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin,
         transport, so deleting it is the whole setup. The product-discovery tenant is shared by
         every scenario over e2e, so the record's ad server is put back when the env exits.
         """
+        from tests.factories.core import remove_adapter_config
+
+        self._restore_ad_server_on_exit()
+        remove_adapter_config(self, self._tenant_id)
+
+    def _restore_ad_server_on_exit(self) -> None:
+        """Put the tenant's ad server back when the env exits, as the record names it now (``mock`` if none)."""
         from src.core.database.models import AdapterConfig
-        from tests.factories.core import delete_adapter_config, set_adapter_type
+        from tests.factories.core import set_adapter_type
 
         previous = self.get_session().get(AdapterConfig, self._tenant_id)
         restore = previous.adapter_type if previous is not None else "mock"
-        delete_adapter_config(self.get_session(), self._tenant_id)
-        self._commit_factory_data()
         self._guard("ad_server", lambda: set_adapter_type(self, self._tenant_id, restore))
 
     def open_settings_page(self) -> AdminResponse:

@@ -14,6 +14,7 @@ from bs4 import BeautifulSoup
 from pytest_bdd import given, parsers, then, when
 
 from tests.bdd.steps._outcome_helpers import (
+    assert_wire_snapshot_complete,
     capture_created_media_buy,
     wire_advisory_errors,
     wire_entry,
@@ -34,11 +35,6 @@ def given_product_without_measurement(ctx: dict, product_id: str) -> None:
 @given(parsers.parse('the seller offers product "{product_id}" with no channels'))
 def given_product_without_channels(ctx: dict, product_id: str) -> None:
     priced_product(ctx["tenant"], product_id=product_id, channels=None)
-
-
-@when(parsers.parse('the buyer requests products filtering channels by "{channel}"'))
-def when_request_products_by_channel(ctx: dict, channel: str) -> None:
-    dispatch_request(ctx, brief="ad-server defaults", filters={"channels": [channel]})
 
 
 @when("the Buyer Agent changes the budget of the media buy it just created")
@@ -147,8 +143,5 @@ def then_every_package_carries_snapshot(ctx: dict) -> None:
     packages = wire_entry(ctx, "media_buys", media_buy_id=media_buy_id)["packages"]
     assert packages, f"media buy {media_buy_id!r} came back with no packages"
     for package in packages:
-        snapshot = package.get("snapshot")
-        assert isinstance(snapshot, dict), f"package {package.get('package_id')!r} carries no snapshot: {package!r}"
-        missing = {"as_of", "staleness_seconds", "impressions", "spend"} - snapshot.keys()
-        assert missing == set(), f"package {package.get('package_id')!r}'s snapshot lacks {sorted(missing)}"
+        assert_wire_snapshot_complete(package)
         assert "snapshot_unavailable_reason" not in package, f"package {package.get('package_id')!r}: {package!r}"

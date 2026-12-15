@@ -58,10 +58,9 @@ OMIT_ACCOUNT: Any = object()
 
 def _no_ad_server_record_on_the_live_stack(self: MediaBuyCreateEnv) -> None:
     """Realize ``remove_ad_server_record`` on the live e2e stack: delete the row the live server reads."""
-    from tests.factories.core import delete_adapter_config
+    from tests.factories.core import remove_adapter_config
 
-    delete_adapter_config(self.get_session(), self._tenant_id)
-    self._commit_factory_data()
+    remove_adapter_config(self, self._tenant_id)
 
 
 def _live_ad_server_on_the_live_stack(

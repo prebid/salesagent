@@ -63,9 +63,9 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Given a tenant is configured for product discovery
     And the tenant runs the "<adapter_type>" ad server
     And the seller offers product "undeclared" with no channels
-    When the buyer requests products filtering channels by "<served>"
+    When the Buyer Agent sends a get_products request with channels filter <served>
     Then the buyer receives exactly the products "undeclared"
-    When the buyer requests products filtering channels by "<unserved>"
+    When the Buyer Agent sends a get_products request with channels filter <unserved>
     Then the buyer receives no products
 
     Examples:

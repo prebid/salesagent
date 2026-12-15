@@ -58,6 +58,21 @@ def get_or_create(env: Any, model: type, filters: dict[str, Any], create: Any):
     return create()
 
 
+def updated_in_place(session: Any, model_class: type, key: Any, fields: dict[str, Any]) -> Any:
+    """The *model_class* row at primary key *key*, set to *fields* and committed; None when there is none.
+
+    For a factory whose primary key names a row another factory already created: a caller naming
+    that row is asking for it, and inserting a second is an IntegrityError.
+    """
+    existing = session.get(model_class, key) if session is not None else None
+    if existing is None:
+        return None
+    for field, value in fields.items():
+        setattr(existing, field, value)
+    session.commit()
+    return existing
+
+
 def tenant_subdomain(tenant_id: str) -> str:
     """A DNS-legal label for the ``Tenant.subdomain`` column.
 
@@ -361,14 +376,8 @@ class AdapterConfigFactory(factory.alchemy.SQLAlchemyModelFactory):
     # with whatever the caller states and returned (the ``MediaPackageFactory`` precedent).
     @classmethod
     def _create(cls, model_class: type, *args: Any, **kwargs: Any) -> Any:
-        session = cls._meta.sqlalchemy_session
-        existing = session.get(model_class, kwargs["tenant_id"]) if session is not None else None
-        if existing is None:
-            return super()._create(model_class, *args, **kwargs)
-        for field, value in kwargs.items():
-            setattr(existing, field, value)
-        session.commit()
-        return existing
+        existing = updated_in_place(cls._meta.sqlalchemy_session, model_class, kwargs["tenant_id"], kwargs)
+        return existing if existing is not None else super()._create(model_class, *args, **kwargs)
 
 
 class GAMInventoryFactory(ParentRowsFactory):
@@ -557,6 +566,12 @@ def delete_adapter_config(session: Any, tenant_id: str) -> None:
     row = session.get(AdapterConfig, tenant_id)
     if row is not None:
         session.delete(row)
+
+
+def remove_adapter_config(env: Any, tenant_id: str) -> None:
+    """Delete a tenant's ``AdapterConfig`` record on *env*'s session and commit it (BDD/E2E support)."""
+    delete_adapter_config(env.get_session(), tenant_id)
+    env._commit_factory_data()
 
 
 def set_adapter_test_behavior(env: Any, tenant_id: str, **behavior: Any) -> AdapterConfig:

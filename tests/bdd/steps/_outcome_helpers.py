@@ -380,6 +380,18 @@ def wire_advisory(entries: list, **match: Any) -> dict:
     return _locate_entry(entries, "errors", None, match)
 
 
+#: The fields media-buy/get-media-buys-response.json requires on a package's ``snapshot``.
+SNAPSHOT_REQUIRED_FIELDS = frozenset({"as_of", "staleness_seconds", "impressions", "spend"})
+
+
+def assert_wire_snapshot_complete(package: dict) -> None:
+    """The wire *package* of a get_media_buys response carries a snapshot with every required field."""
+    snapshot = package.get("snapshot")
+    assert isinstance(snapshot, dict), f"package {package.get('package_id')!r} carries no snapshot: {package!r}"
+    missing = SNAPSHOT_REQUIRED_FIELDS - snapshot.keys()
+    assert missing == set(), f"package {package.get('package_id')!r}'s snapshot lacks {sorted(missing)}"
+
+
 def wire_absent(ctx: dict, path: str) -> None:
     """Assert the dotted *path* is not present on the success-path wire at all.
 

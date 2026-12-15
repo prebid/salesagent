@@ -17,6 +17,7 @@ from pytest_bdd import given, parsers, then, when
 
 from src.core.schemas._base import GetMediaBuysRequest
 from tests.bdd.steps._outcome_helpers import (
+    assert_wire_snapshot_complete,
     capture_created_media_buy,
     parked_media_buy,
     payload_or_none,
@@ -1481,25 +1482,16 @@ def then_response_includes_one(ctx: dict, mb_id: str) -> None:
 
 @then("the snapshot should include as_of, staleness_seconds, impressions, and spend")
 def then_snapshot_fields(ctx: dict) -> None:
-    """Assert snapshot has all 4 claimed fields: as_of, staleness_seconds, impressions, spend.
+    """Every package that carries a snapshot on the wire carries all four required fields.
 
     Must check ALL packages with snapshots, not just the first one found.
     """
-    required_fields = ("as_of", "staleness_seconds", "impressions", "spend")
-    buys = _get_media_buys(ctx)
     checked_any = False
-    for buy in buys:
-        for pkg in getattr(buy, "packages", []) or []:
-            snapshot = getattr(pkg, "snapshot", None)
-            if snapshot is not None:
+    for buy in wire_field(ctx, "media_buys"):
+        for pkg in buy.get("packages", []):
+            if "snapshot" in pkg:
                 checked_any = True
-                for field in required_fields:
-                    val = getattr(snapshot, field, None)
-                    if val is None and isinstance(snapshot, dict):
-                        val = snapshot.get(field)
-                    assert val is not None, (
-                        f"Snapshot on package '{getattr(pkg, 'package_id', '?')}' missing required field '{field}'"
-                    )
+                assert_wire_snapshot_complete(pkg)
     assert checked_any, "No snapshots found — this step requires at least one snapshot to verify"
 
 

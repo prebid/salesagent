@@ -20,7 +20,7 @@ from src.core.database.models import MediaBuy, MediaPackage, PricingOption, is_m
 from src.core.helpers.pricing_helpers import pricing_info_for
 from src.core.schemas import GetMediaBuysMediaBuy
 from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID, seed_default_account
-from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory
+from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory, updated_in_place
 from tests.factories.principal import PrincipalFactory
 from tests.factories.product import DEFAULT_PRICING_OPTION_ID, PricingOptionFactory
 from tests.factories.request import PackageRequestFactory
@@ -436,13 +436,8 @@ class MediaPackageFactory(ParentRowsFactory):
         session = cls._meta.sqlalchemy_session
         if session is not None and "package_config" in kwargs:
             kwargs["package_config"] = _with_booked_contract(session, kwargs)
-        existing = session.get(model_class, (kwargs["media_buy_id"], kwargs["package_id"])) if session else None
-        if existing is None:
-            return super()._create(model_class, *args, **kwargs)
-        for field, value in kwargs.items():
-            setattr(existing, field, value)
-        session.commit()
-        return existing
+        existing = updated_in_place(session, model_class, (kwargs["media_buy_id"], kwargs["package_id"]), kwargs)
+        return existing if existing is not None else super()._create(model_class, *args, **kwargs)
 
     class Params:
         #: The request package this row is the stored form of. Read off the buy's
