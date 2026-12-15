@@ -302,8 +302,9 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
   # the buy keeps updating and reporting delivery (#2483: "A buy whose product was archived
   # keeps updating and reporting delivery"; "Products are archived, not deleted"). Until
   # #2483 stores each package's placement, the buy reaches its ad server only through its
-  # products, so the seller refuses both with CONFIGURATION_ERROR. Both scenarios are strict
-  # xfails against #2483 (tests/bdd/conftest.py _XFAIL_TAGS) and graduate when it lands.
+  # products: the seller refuses the update with CONFIGURATION_ERROR, and reports the buy's
+  # delivery with zero metrics and an advisory. Both scenarios are strict xfails against #2483
+  # (tests/bdd/conftest.py _XFAIL_TAGS) and graduate when it lands.
   @T-ADAPTER-FACTORY-product-removed-update @ad_server_factory_buys
   Scenario: update_media_buy succeeds after the seller removes the buy's product
     Given a valid create_media_buy request with packages
@@ -324,12 +325,14 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     When the Buyer Agent requests delivery for the media buy it just created
     Then the delivery report covers the media buy it just created, with no error
 
-  # Whatever the read answers for the buy, before #2483 and after it, a successful response never
-  # carries CONFIGURATION_ERROR in its errors[]: AdCP 3.2.7 enums/error-code.json gives that code
-  # a failed response only ("Wire placement. The deployment cannot produce a success artifact, so
-  # sellers MUST flip transport-level failure markers").
+  # What holds before #2483 and after it. The read reports the buy: get_media_buy_delivery.mdx:19
+  # (AdCP 3.2.7) "the seller returns the buy in media_buy_deliveries with zero or partial
+  # metrics; the seller does not omit it". And a successful response never carries
+  # CONFIGURATION_ERROR in its errors[]: enums/error-code.json gives that code a failed response
+  # only ("Wire placement. The deployment cannot produce a success artifact, so sellers MUST flip
+  # transport-level failure markers").
   @T-ADAPTER-FACTORY-product-removed-delivery-no-configuration-error @ad_server_factory_buys
-  Scenario: get_media_buy_delivery after the seller removes a buy's product carries no CONFIGURATION_ERROR in a success
+  Scenario: get_media_buy_delivery after the seller removes a buy's product reports the buy, with no CONFIGURATION_ERROR in a success
     Given a valid create_media_buy request with packages
     And the account exists and is active
     When the Buyer Agent sends the create_media_buy request
@@ -337,4 +340,5 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Given the seller deletes the product of the media buy it just created
     When the Buyer Agent requests delivery for the media buy it just created
     Then the response should succeed
+    And the delivery report covers the media buy it just created
     And the response's errors carry no CONFIGURATION_ERROR

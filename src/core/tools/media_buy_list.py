@@ -102,7 +102,7 @@ class _PackageData:
 
 from adcp.types import MediaBuyStatus
 
-from src.core.adapter_factory import BuyAdapters, BuyGroup
+from src.core.adapter_factory import BuyAdapters, StoredBuys
 from src.core.database.models import CreativeAssignment, MediaBuy
 from src.core.database.repositories import MediaBuyUoW
 from src.core.database.repositories.creative import CreativeRepository
@@ -197,21 +197,22 @@ def _get_media_buys_impl(
 
         # The buys grouped by their ad-server account, each group with its adapter, read on this
         # unit's session, and only when the buyer asked for snapshots. A buy the seller can no
-        # longer reach is reported in errors[] with its refusal, and its packages answer
-        # SNAPSHOT_UNSUPPORTED. An adapter the seller cannot build refuses the whole read; #2895
-        # answers that per package instead.
-        buy_groups: list[BuyGroup] = (
-            BuyAdapters(identity, uow).of(all_media_buy_ids, row_advisories) if req.include_snapshot else []
+        # longer reach is reported in errors[] with the advisory for seller-owned stored state,
+        # and its packages answer SNAPSHOT_UNSUPPORTED. An adapter the seller cannot build
+        # refuses the whole read; #2895 answers that per package instead.
+        stored = BuyAdapters(identity, uow).of(all_media_buy_ids) if req.include_snapshot else StoredBuys(groups=())
+        row_advisories.extend(
+            persisted_value_advisory(EntityRefDetails(media_buy_id=unreached.media_buy_id))
+            for unreached in stored.unreached
         )
-        reached = {media_buy_id for group in buy_groups for media_buy_id in group.media_buy_ids}
-        unsupported_buys = set(all_media_buy_ids) - reached if req.include_snapshot else set()
+        unsupported_buys = {unreached.media_buy_id for unreached in stored.unreached}
 
     # Get snapshots from adapter if requested
     snapshot_data: dict[str, dict[str, Snapshot | None]] = {}  # media_buy_id -> package_id -> Snapshot
 
     # One snapshot read per group, over the packages of the group's buys. An adapter with no
     # realtime reporting answers SNAPSHOT_UNSUPPORTED for its buys' packages.
-    for group in buy_groups:
+    for group in stored.groups:
         if not group.adapter.capabilities.supports_realtime_reporting:
             unsupported_buys.update(group.media_buy_ids)
             continue

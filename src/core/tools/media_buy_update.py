@@ -50,7 +50,7 @@ logger = logging.getLogger(__name__)
 
 from adcp.types.domains.creative.sync_creatives_request import Assignment
 
-from src.core.adapter_factory import BuyAdapters, only
+from src.core.adapter_factory import BuyAdapters
 from src.core.audit_logger import get_audit_logger
 from src.core.context_manager import get_context_manager
 from src.core.database.models import (
@@ -1059,8 +1059,8 @@ def _update_media_buy_impl(
             # it, before any write it guards (#1644, #2647). The step's result is still recorded
             # inside the unit, after the last write: on the thread whose cached ContextManager
             # session is the unit's session, that record commits and closes it (#2682).
-            # A buy whose products the seller no longer holds is refused by ``only``.
-            adapter = only(BuyAdapters(identity, uow).of([media_buy_id_to_use], []), media_buy_id_to_use).adapter
+            # A buy whose products the seller no longer holds is refused by ``StoredBuys.one``.
+            adapter = BuyAdapters(identity, uow).of([media_buy_id_to_use]).one(media_buy_id_to_use).adapter
             today = date.today()
 
             # spec (core/product.json `property_targeting_allowed`): reject property_list targeting

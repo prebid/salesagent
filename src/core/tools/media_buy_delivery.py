@@ -66,7 +66,7 @@ from adcp.types.domains.media_buy.get_media_buy_delivery_request import (
     AttributionWindow,
 )
 
-from src.core.schemas import Error
+from src.core.schemas import Error, persisted_value_advisory
 
 # Seller platform default attribution model (BR-RULE-092). The AdCP response
 # AttributionWindow requires a non-null ``model``; when the buyer does not
@@ -79,7 +79,7 @@ PLATFORM_DEFAULT_ATTRIBUTION_MODEL = AttributionModel.last_touch
 # The media-buy-specific ReportingPeriod has identical fields (start, end) but different identity.
 # Adapters are typed to accept schemas.ReportingPeriod, so we use that here.
 
-from src.core.adapter_factory import BuyAdapters
+from src.core.adapter_factory import Adapter, BuyAdapters
 from src.core.database.models import MediaBuy
 from src.core.database.repositories import MediaBuyRepository, MediaBuyUoW
 from src.core.database.repositories.delivery import POLL_SEQUENCE_TASK_TYPE, DeliveryRepository
@@ -217,10 +217,12 @@ def get_media_buy_delivery(
         # with the other buys instead of aborting the whole multi-buy request.
         adapter_errors: list[Error] = []
         # The buys grouped by their ad-server account, each group with its adapter, read on this
-        # unit's session. A buy the seller can no longer reach is reported in errors[] with its
-        # refusal and left out below.
-        buy_groups = BuyAdapters(identity, uow).of(
-            [media_buy_id for media_buy_id, _ in target_media_buys], adapter_errors
+        # unit's session. A buy the seller can no longer reach is reported in errors[] with the
+        # advisory for seller-owned stored state, and below with zero metrics.
+        stored = BuyAdapters(identity, uow).of([media_buy_id for media_buy_id, _ in target_media_buys])
+        adapter_errors.extend(
+            persisted_value_advisory(EntityRefDetails(media_buy_id=unreached.media_buy_id))
+            for unreached in stored.unreached
         )
         # THE BUYER'S HALF OF THE SUPPRESSED REPORTING STREAM. AdCP.1
         # ``L3/webhooks.mdx`` :666 asks for two things of a ``reporting_webhook``
@@ -284,12 +286,14 @@ def get_media_buy_delivery(
         total_conversion_value: float | None = None
 
         # Each group's buys read through the group's adapter, in the order the buys were asked
-        # for within a group.
+        # for within a group, then the buys no adapter reaches, with no adapter.
         buy_of = dict(target_media_buys)
+        reads: list[tuple[str, Adapter | None]] = [
+            (media_buy_id, group.adapter) for group in stored.groups for media_buy_id in group.media_buy_ids
+        ]
+        reads.extend((unreached.media_buy_id, None) for unreached in stored.unreached)
         for media_buy_id, buy, adapter in (
-            (media_buy_id, buy_of[media_buy_id], group.adapter)
-            for group in buy_groups
-            for media_buy_id in group.media_buy_ids
+            (media_buy_id, buy_of[media_buy_id], adapter) for media_buy_id, adapter in reads
         ):
             try:
                 # Determine status from the persisted lifecycle column,
@@ -321,75 +325,85 @@ def get_media_buy_delivery(
                 adapter_viewability: float | None = None
                 expected_availability: datetime | None = None
 
-                # Call adapter to get per-package delivery metrics
-                # Note: Mock adapter returns simulated data, GAM adapter returns real data from Reporting API
-                try:
-                    adapter_response = adapter.get_media_buy_delivery(
-                        media_buy_id=media_buy_id,
-                        date_range=reporting_period,
-                        today=end_dt,
-                    )
-
-                    # Map adapter's by_package to package_id -> metrics
-                    for adapter_pkg in adapter_response.by_package:
-                        adapter_package_metrics[adapter_pkg.package_id] = {
-                            "impressions": float(adapter_pkg.impressions),
-                            "spend": float(adapter_pkg.spend),
-                            "clicks": None,  # AdapterPackageDelivery doesn't have clicks yet
-                            "by_placement": adapter_pkg.by_placement,
-                            "by_geo": adapter_pkg.by_geo,
-                            "by_device_type": adapter_pkg.by_device_type,
-                        }
-                        total_spend_from_adapter += float(adapter_pkg.spend)
-                        total_impressions_from_adapter += int(adapter_pkg.impressions)
-
-                    # media-buy-delivery-webhook-result.json makes both required on
-                    # `totals`, but the SDK types them optional, so a None here is a
-                    # non-conformant adapter response rather than a value to coerce.
-                    # `or 0` would silently report zero delivery for one.
-                    totals = adapter_response.totals
-                    if totals.spend is None or totals.impressions is None:
-                        raise AdCPInternalError(details=EntityRefDetails(media_buy_id=media_buy_id))
-                    spend = float(totals.spend)
-                    impressions = int(totals.impressions)
-                    raw_conversions = getattr(adapter_response.totals, "conversions", None)
-                    adapter_conversions = float(raw_conversions) if raw_conversions is not None else None
-                    raw_conversion_value = getattr(adapter_response.totals, "conversion_value", None)
-                    adapter_conversion_value = float(raw_conversion_value) if raw_conversion_value is not None else None
-                    adapter_viewability = getattr(adapter_response.totals, "viewability", None)
-
-                    # The ad server has not finished reporting the period. Any buy, not only an
-                    # active one: a buy that completed yesterday still has figures to come.
-                    if webhook_context and adapter_response.expected_availability is not None:
-                        status = "reporting_delayed"
-                        expected_availability = adapter_response.expected_availability
-
-                except Exception as e:
-                    logger.error("Error getting delivery for %s: %s", media_buy_id, e)
-                    # Write adapter failure to audit trail (NFR-003)
+                if adapter is None:
+                    # A buy no adapter reaches (its products are gone until #2483) has no figures
+                    # to report. It is still reported, with zero metrics and the advisory above:
+                    # pinned AdCP get_media_buy_delivery.mdx:19 (3.2.7) "the seller returns the
+                    # buy in media_buy_deliveries with zero or partial metrics; the seller does
+                    # not omit it".
+                    spend, impressions = 0.0, 0
+                else:
+                    # Call adapter to get per-package delivery metrics
+                    # Note: Mock adapter returns simulated data, GAM adapter returns real data from Reporting API
                     try:
-                        from src.core.database.models import AuditLog
+                        adapter_response = adapter.get_media_buy_delivery(
+                            media_buy_id=media_buy_id,
+                            date_range=reporting_period,
+                            today=end_dt,
+                        )
 
-                        audit_log = AuditLog(
-                            tenant_id=tenant.tenant_id,
-                            operation="adapter_delivery_failure",
-                            principal_id=principal_id,
-                            success=False,
-                            error_message=str(e),
-                            details=EntityRefDetails(media_buy_id=media_buy_id),
+                        # Map adapter's by_package to package_id -> metrics
+                        for adapter_pkg in adapter_response.by_package:
+                            adapter_package_metrics[adapter_pkg.package_id] = {
+                                "impressions": float(adapter_pkg.impressions),
+                                "spend": float(adapter_pkg.spend),
+                                "clicks": None,  # AdapterPackageDelivery doesn't have clicks yet
+                                "by_placement": adapter_pkg.by_placement,
+                                "by_geo": adapter_pkg.by_geo,
+                                "by_device_type": adapter_pkg.by_device_type,
+                            }
+                            total_spend_from_adapter += float(adapter_pkg.spend)
+                            total_impressions_from_adapter += int(adapter_pkg.impressions)
+
+                        # media-buy-delivery-webhook-result.json makes both required on
+                        # `totals`, but the SDK types them optional, so a None here is a
+                        # non-conformant adapter response rather than a value to coerce.
+                        # `or 0` would silently report zero delivery for one.
+                        totals = adapter_response.totals
+                        if totals.spend is None or totals.impressions is None:
+                            raise AdCPInternalError(details=EntityRefDetails(media_buy_id=media_buy_id))
+                        spend = float(totals.spend)
+                        impressions = int(totals.impressions)
+                        raw_conversions = getattr(adapter_response.totals, "conversions", None)
+                        adapter_conversions = float(raw_conversions) if raw_conversions is not None else None
+                        raw_conversion_value = getattr(adapter_response.totals, "conversion_value", None)
+                        adapter_conversion_value = (
+                            float(raw_conversion_value) if raw_conversion_value is not None else None
                         )
-                        # FIXME(#2129): audit logging should use a repository
-                        if uow.session is not None:
-                            uow.session.add(audit_log)
-                    except Exception as audit_err:
-                        logger.error("Failed to write adapter failure audit log: %s", audit_err)
-                    adapter_errors.append(
-                        Error.of(  # structural-guard: advisory per-buy result in GetMediaBuyDeliveryResponse.errors[]
-                            ErrorCode.SERVICE_UNAVAILABLE,
-                            details=EntityRefDetails(media_buy_id=media_buy_id),
+                        adapter_viewability = getattr(adapter_response.totals, "viewability", None)
+
+                        # The ad server has not finished reporting the period. Any buy, not only an
+                        # active one: a buy that completed yesterday still has figures to come.
+                        if webhook_context and adapter_response.expected_availability is not None:
+                            status = "reporting_delayed"
+                            expected_availability = adapter_response.expected_availability
+
+                    except Exception as e:
+                        logger.error("Error getting delivery for %s: %s", media_buy_id, e)
+                        # Write adapter failure to audit trail (NFR-003)
+                        try:
+                            from src.core.database.models import AuditLog
+
+                            audit_log = AuditLog(
+                                tenant_id=tenant.tenant_id,
+                                operation="adapter_delivery_failure",
+                                principal_id=principal_id,
+                                success=False,
+                                error_message=str(e),
+                                details=EntityRefDetails(media_buy_id=media_buy_id),
+                            )
+                            # FIXME(#2129): audit logging should use a repository
+                            if uow.session is not None:
+                                uow.session.add(audit_log)
+                        except Exception as audit_err:
+                            logger.error("Failed to write adapter failure audit log: %s", audit_err)
+                        adapter_errors.append(
+                            Error.of(  # structural-guard: advisory per-buy result in GetMediaBuyDeliveryResponse.errors[]
+                                ErrorCode.SERVICE_UNAVAILABLE,
+                                details=EntityRefDetails(media_buy_id=media_buy_id),
+                            )
                         )
-                    )
-                    continue
+                        continue
 
                 # One entry per persisted package: the rows are the buy's packages, under the
                 # ids create_media_buy returned, each priced from the terms stored with it.

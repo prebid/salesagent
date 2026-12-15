@@ -139,6 +139,19 @@ class MediaBuyRepository(SessionEffectsMixin):
             )
         ).first()
 
+    def get_by_ids(self, media_buy_ids: Collection[str]) -> list[MediaBuy]:
+        """The tenant's buys among *media_buy_ids*, in one read; an id with no row is left out."""
+        if not media_buy_ids:
+            return []
+        return list(
+            self._session.scalars(
+                select(MediaBuy).where(
+                    MediaBuy.tenant_id == self._tenant_id,
+                    MediaBuy.media_buy_id.in_(list(media_buy_ids)),
+                )
+            ).all()
+        )
+
     def get_by_id_or_raise(self, media_buy_id: str) -> MediaBuy:
         """Get a media buy by ID or raise ``AdCPMediaBuyNotFoundError``.
 

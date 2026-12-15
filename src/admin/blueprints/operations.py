@@ -222,14 +222,14 @@ def media_buy_detail(tenant_id, media_buy_id):
             with best_effort(f"Could not fetch delivery metrics for media buy {media_buy_id}"):
                 from datetime import UTC, datetime, timedelta
 
-                from src.core.adapter_factory import BuyAdapters, only
+                from src.core.adapter_factory import BuyAdapters
                 from src.core.schemas import ReportingPeriod
 
                 # The operator view acts as the buy's owner on the buy's own account, through the
                 # adapter of the buy's ad-server account, so a buy on a sandbox account is read
                 # from the simulating adapter, never a live ad server (sandbox.mdx 3.2.7 :229). A
-                # buy whose products are gone is refused by ``only``, logged by best_effort above.
-                adapter = only(BuyAdapters.of_owners(tenant_id, [media_buy_id], []), media_buy_id).adapter
+                # buy whose products are gone is refused by ``StoredBuys.one``, logged by best_effort above.
+                adapter = BuyAdapters.of_owners(tenant_id, [media_buy_id]).one(media_buy_id).adapter
 
                 # Calculate date range (last 7 days or campaign duration) - always use UTC
                 end_date = datetime.now(UTC)

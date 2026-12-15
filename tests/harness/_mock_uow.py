@@ -98,9 +98,9 @@ def make_mock_uow(
 def serve_package_rows(repo: MagicMock, rows_by_buy: Mapping[str, list[Any]]) -> None:
     """Answer the mocked media-buy repository's package reads with *rows_by_buy*, for the buys asked for.
 
-    A buy's rows are its packages: ``get_packages_for_ids`` answers the rows, and
-    ``get_stored_packages`` answers them through the repository's own projection
-    (``stored_package_of``), which is where the adapter factory reads the products a buy books.
+    A buy's rows are its packages: ``get_packages_for_ids`` answers the rows, which is where the
+    adapter factory reads the products a buy books, and ``get_stored_packages`` answers them
+    through the repository's own projection (``stored_package_of``).
     Left unset, the mock hands back a ``MagicMock``, which the delivery service reads as a buy
     with no packages only by accident. *rows_by_buy* is read at call time, so rows registered
     after this call are served too.
@@ -161,15 +161,20 @@ def delivery_mock_uow(target_buys: Iterable[tuple[str, Any]]) -> MagicMock:
 def serve_one_booked_product(media_buys: MagicMock, products: MagicMock, product_id: str = "prod_1") -> Any:
     """Every buy the mocked repositories hold books one product, which the seller holds.
 
-    For a unit test of a tool over one stored buy: ``get_stored_packages`` answers one package
-    booking the product, and ``list_by_ids`` answers the product, so the adapter factory reaches
-    the buy's ad-server account. A test that serves its own stored packages names their product
-    as *product_id*. Returns the product.
+    For a unit test of a tool over one stored buy: ``get_packages_for_ids`` and
+    ``get_stored_packages`` answer one package booking the product, and ``list_by_ids`` answers
+    the product, so the adapter factory reaches the buy's ad-server account. A test that serves
+    its own stored packages names their product as *product_id*. Returns the product.
     """
     from src.core.stored_package import StoredPackage
+    from tests.factories.media_buy import default_request_packages, package_rows_for
     from tests.factories.product import ProductFactory
 
     product = ProductFactory.build(product_id=product_id)
+    packages = [{**package, "product_id": product.product_id} for package in default_request_packages()]
+    media_buys.get_packages_for_ids.side_effect = lambda ids: {
+        media_buy_id: package_rows_for(media_buy_id, packages) for media_buy_id in ids
+    }
     media_buys.get_stored_packages.return_value = [
         StoredPackage(
             package_id="pkg_001",

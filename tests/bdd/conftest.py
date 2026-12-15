@@ -516,14 +516,14 @@ _XFAIL_TAGS: dict[str, str] = {
     # A buy keeps updating and reporting delivery after the seller removes its product.
     # Until #2483 stores each package's placement, BuyAdapters reaches the buy's ad server
     # only through its products: an update is refused with CONFIGURATION_ERROR, and a delivery
-    # read leaves the buy out with the seller's persisted-value advisory, on every transport
-    # (local-ad-server-factory.feature).
+    # read reports the buy with zero metrics and the seller's persisted-value advisory, on every
+    # transport (local-ad-server-factory.feature).
     "T-ADAPTER-FACTORY-product-removed-update": (
         "a buy whose product the seller removed is refused CONFIGURATION_ERROR on update; "
         "#2483: a buy whose product was archived keeps updating — prebid/salesagent#2483"
     ),
     "T-ADAPTER-FACTORY-product-removed-delivery": (
-        "a buy whose product the seller removed is left out of delivery with X_PREBID_PERSISTED_VALUE_UNRENDERABLE; "
+        "a buy whose product the seller removed reports zero delivery with X_PREBID_PERSISTED_VALUE_UNRENDERABLE; "
         "#2483: a buy whose product was archived keeps reporting delivery — prebid/salesagent#2483"
     ),
     # The tenant arm of BR-RULE-017. Its Given now sets the tenant flag alone (see

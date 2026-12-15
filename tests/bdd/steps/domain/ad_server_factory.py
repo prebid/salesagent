@@ -79,9 +79,15 @@ def given_seller_deletes_created_buy_product(ctx: dict) -> None:
 @then("the delivery report covers the media buy it just created, with no error")
 def then_delivery_covers_created_buy(ctx: dict) -> None:
     """The delivery response carries no error and reports the created buy, read off the wire."""
-    media_buy_id = ctx["created_media_buy_id"]
     errors = wire_advisory_errors(ctx)
-    assert errors == [], f"delivery for {media_buy_id!r} carried {errors!r}"
+    assert errors == [], f"delivery for {ctx['created_media_buy_id']!r} carried {errors!r}"
+    then_delivery_reports_created_buy(ctx)
+
+
+@then("the delivery report covers the media buy it just created")
+def then_delivery_reports_created_buy(ctx: dict) -> None:
+    """``media_buy_deliveries`` reports the created buy and nothing else, read off the wire."""
+    media_buy_id = ctx["created_media_buy_id"]
     reported = [delivery.get("media_buy_id") for delivery in wire_field(ctx, "media_buy_deliveries")]
     assert reported == [media_buy_id], f"delivery reported {reported!r}, not the created buy {media_buy_id!r}"
 

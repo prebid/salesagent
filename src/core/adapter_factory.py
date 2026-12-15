@@ -24,15 +24,15 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import TYPE_CHECKING, NewType
 
 from src.adapters import find_adapter_class, get_adapter_class
 from src.adapters.google_ad_manager import GoogleAdManager
 from src.adapters.kevel import Kevel
 from src.adapters.mock_ad_server import MockAdServer
-from src.core.errors.details import ConfigurationDetails, EntityRefDetails
+from src.core.errors.details import ConfigurationDetails
 from src.core.exceptions import AdCPConfigurationError, AdCPPersistedStateError
-from src.core.schemas import Error, persisted_value_advisory
 
 if TYPE_CHECKING:
     from src.adapters.base import AdServerAdapter
@@ -120,31 +120,59 @@ class BuyGroup:
     media_buy_ids: tuple[str, ...]
 
 
-def only(groups: Sequence[BuyGroup], media_buy_id: str | None) -> BuyGroup:
-    """The one group of work on the single buy *media_buy_id*: a buy being created is ``None``.
+class UnreachedCause(StrEnum):
+    """Why no adapter reaches a stored buy."""
 
-    For update, approval, the push, create and the operations page, which run one flow with one
-    adapter. A stored buy in no group reaches no ad server: the seller no longer holds any product
-    its packages book (until #2483 archives products), a defect in the seller's store the buyer
-    cannot repair. It is refused here, once, for every single-buy flow; a read over many buys
-    reports it with the advisory instead (:func:`_stored_groups`).
+    #: The seller no longer holds any product the buy's packages book (until #2483 archives
+    #: products instead of deleting them).
+    NO_PRODUCT_HELD = "no_product_held"
 
-    Raises:
-        AdCPPersistedStateError: CONFIGURATION_ERROR, terminal: the buy reaches no ad server.
 
-    CEILING: one group per buy. RFC #2529 §6 fixes the order: "Step 3 (#2483) groups a buy's
-    packages by the connection key of their products' adapters" and lands before the
-    connections (#2890). Until #2890 changes :func:`_key`, every product of a tenant-scoped load
-    has the tenant's key, and #2483 rewrites update, approval and create to plan and execute per
-    connection before #2890 can make a second key. So a second group is an invariant violated in
-    this code, not a request to refuse: the owner replaced the cross-account refusal with
-    booking, and it never reaches a buyer as an error code. The first group is never taken
-    silently.
+@dataclass(frozen=True)
+class UnreachedBuy:
+    """A stored buy no adapter reaches, and why: a defect in the seller's store the buyer cannot repair."""
+
+    media_buy_id: str
+    cause: UnreachedCause
+
+
+@dataclass(frozen=True)
+class StoredBuys:
+    """What :class:`BuyAdapters` answers: the groups of work, and the buys no adapter reaches.
+
+    The factory builds no response. A caller decides what an unreached buy means for it: a
+    single-buy flow refuses it (:meth:`one`), a delivery read reports it with zero metrics and a
+    snapshot read answers ``SNAPSHOT_UNSUPPORTED`` for it, each with the advisory for seller-owned
+    stored state, and the creative hold logs and skips it.
     """
-    assert len(groups) <= 1, f"a single buy reached {len(groups)} ad-server accounts before #2483 books across them"
-    if not groups:
-        raise AdCPPersistedStateError(details=ConfigurationDetails(media_buy_id=media_buy_id))
-    return groups[0]
+
+    groups: tuple[BuyGroup, ...]
+    unreached: tuple[UnreachedBuy, ...] = ()
+
+    def one(self, media_buy_id: str | None) -> BuyGroup:
+        """The one group of work on the single buy *media_buy_id*: a buy being created is ``None``.
+
+        For update, approval, the push, create and the operations page, which run one flow with
+        one adapter. A stored buy in no group reaches no ad server, and is refused here, once, for
+        every single-buy flow.
+
+        Raises:
+            AdCPPersistedStateError: CONFIGURATION_ERROR, terminal: the buy reaches no ad server.
+
+        CEILING: one group per buy. RFC #2529 §6 fixes the order: "Step 3 (#2483) groups a buy's
+        packages by the connection key of their products' adapters" and lands before the
+        connections (#2890). Until #2890 changes :func:`_key`, every product of a tenant-scoped
+        load has the tenant's key, and #2483 rewrites update, approval and create to plan and
+        execute per connection before #2890 can make a second key. So a second group is an
+        invariant violated in this code, not a request to refuse: the owner replaced the
+        cross-account refusal with booking, and it never reaches a buyer as an error code. The
+        first group is never taken silently.
+        """
+        groups = self.groups
+        assert len(groups) <= 1, f"a single buy reached {len(groups)} ad-server accounts before #2483 books across them"
+        if not groups:
+            raise AdCPPersistedStateError(details=ConfigurationDetails(media_buy_id=media_buy_id))
+        return groups[0]
 
 
 class BuyAdapters:
@@ -172,13 +200,13 @@ class BuyAdapters:
         self._uow = uow
 
     @classmethod
-    def of_owners(cls, tenant_id: str, media_buy_ids: Sequence[str], advisories: list[Error]) -> list[BuyGroup]:
-        """The groups of the stored buys *media_buy_ids*, each acting as the buy's owner on its account.
+    def of_owners(cls, tenant_id: str, media_buy_ids: Sequence[str]) -> StoredBuys:
+        """The stored buys *media_buy_ids*, grouped, each acting as the buy's owner on its account.
 
-        Two phases, never nested (#1644): the buy rows are read in a unit that closes, each
-        distinct owner is resolved with ``identity_of`` with nothing open (it opens sessions of
-        its own), and the products are loaded in a second unit. The adapters outlive it: an
-        adapter holds no session. A buy with no row is left out.
+        Two phases, never nested (#1644): the buy rows are read in one batch in a unit that
+        closes, each distinct owner is resolved with ``identity_of`` with nothing open (it opens
+        sessions of its own), and the products are loaded in a second unit. The adapters outlive
+        it: an adapter holds no session. A buy with no row is left out.
 
         Raises:
             AdCPConfigurationError: A buy's owner row is gone, or an account's adapter cannot be
@@ -190,56 +218,61 @@ class BuyAdapters:
 
         with MediaBuyUoW(tenant_id) as uow:
             assert uow.media_buys is not None
-            owner_of: dict[str, tuple[str, str | None]] = {}
-            for media_buy_id in media_buy_ids:
-                buy = uow.media_buys.get_by_id(media_buy_id)
-                if buy is not None:
-                    owner_of[media_buy_id] = (buy.principal_id, buy.account_id)
+            owner_of = {
+                buy.media_buy_id: (buy.principal_id, buy.account_id) for buy in uow.media_buys.get_by_ids(media_buy_ids)
+            }
         identities = {
             (principal_id, account_id): identity_of(tenant_id, principal_id, account_id)
             for principal_id, account_id in dict.fromkeys(owner_of.values())
         }
         with MediaBuyUoW(tenant_id) as uow:
-            return _stored_groups(
-                uow, {media_buy_id: identities[owner] for media_buy_id, owner in owner_of.items()}, advisories
+            return _stored_buys(
+                uow,
+                {
+                    media_buy_id: identities[owner_of[media_buy_id]]
+                    for media_buy_id in media_buy_ids
+                    if media_buy_id in owner_of
+                },
             )
 
-    def of(self, media_buy_ids: Sequence[str], advisories: list[Error]) -> list[BuyGroup]:
-        """The groups of the stored buys *media_buy_ids*, acting for the request's caller.
+    def of(self, media_buy_ids: Sequence[str]) -> StoredBuys:
+        """The stored buys *media_buy_ids*, grouped, acting for the request's caller.
 
-        A buy whose products the seller no longer holds is left out, logged, and reported in
-        *advisories*, so work over many buys goes on for the others. An adapter the
-        seller cannot build refuses the whole work; #2895 answers that per buy instead.
+        A buy whose products the seller no longer holds is answered as unreached, so work over
+        many buys goes on for the others. An adapter the seller cannot build refuses the whole
+        work; #2895 answers that per buy instead.
 
         Raises:
             AdCPConfigurationError: An account's adapter cannot be built.
         """
-        return _stored_groups(self._uow, dict.fromkeys(media_buy_ids, self._identity), advisories)
+        return _stored_buys(self._uow, dict.fromkeys(media_buy_ids, self._identity))
 
-    def for_products(self, products: Sequence[Product]) -> list[BuyGroup]:
+    def for_products(self, products: Sequence[Product]) -> StoredBuys:
         """The groups of the products a buy being created names, acting for the request's caller.
 
         Raises:
             AdCPConfigurationError: An account's adapter cannot be built.
         """
-        return _grouped((self._identity, None, product) for product in products)
+        return StoredBuys(groups=_grouped((self._identity, None, product) for product in products))
 
 
-def _stored_groups(
-    uow: MediaBuyUoW | AdminCreativeUoW, identity_of_buy: Mapping[str, ResolvedIdentity], advisories: list[Error]
-) -> list[BuyGroup]:
+def _stored_buys(uow: MediaBuyUoW | AdminCreativeUoW, identity_of_buy: Mapping[str, ResolvedIdentity]) -> StoredBuys:
     """Group the stored buys of *identity_of_buy* by the products their packages book, on *uow*'s session.
 
-    No product at all means the buy's packages book products the seller no longer holds, a
-    defect in the seller's store the buyer cannot repair: the buy is left out and reported with
-    the one advisory for seller-owned stored state (:func:`persisted_value_advisory`), never with
-    CONFIGURATION_ERROR, which pinned AdCP 3.2.7 ``enums/error-code.json`` allows only on a
-    failed response.
+    The packages of every buy load in one read, and the products they book in a second. A buy
+    booking no product the seller holds is answered as unreached.
     """
+    from src.core.database.repositories.media_buy import stored_package_of
+
     assert uow.media_buys is not None and uow.products is not None
+    packages_of = uow.media_buys.get_packages_for_ids(list(identity_of_buy))
     product_ids_of = {
         media_buy_id: sorted(
-            {package.product_id for package in uow.media_buys.get_stored_packages(media_buy_id) if package.product_id}
+            {
+                product_id
+                for package in packages_of.get(media_buy_id, [])
+                if (product_id := stored_package_of(package).product_id)
+            }
         )
         for media_buy_id in identity_of_buy
     }
@@ -248,17 +281,17 @@ def _stored_groups(
         for product in uow.products.list_by_ids(sorted({pid for ids in product_ids_of.values() for pid in ids}))
     }
     rows: list[tuple[ResolvedIdentity, str | None, Product]] = []
+    unreached: list[UnreachedBuy] = []
     for media_buy_id, identity in identity_of_buy.items():
         products = [held[product_id] for product_id in product_ids_of[media_buy_id] if product_id in held]
         if not products:
-            logger.warning("[ADAPTER_SELECT] media buy %s books no product the seller holds", media_buy_id)
-            advisories.append(persisted_value_advisory(EntityRefDetails(media_buy_id=media_buy_id)))
+            unreached.append(UnreachedBuy(media_buy_id, UnreachedCause.NO_PRODUCT_HELD))
             continue
         rows.extend((identity, media_buy_id, product) for product in products)
-    return _grouped(rows)
+    return StoredBuys(groups=_grouped(rows), unreached=tuple(unreached))
 
 
-def _grouped(rows: Iterable[tuple[ResolvedIdentity, str | None, Product]]) -> list[BuyGroup]:
+def _grouped(rows: Iterable[tuple[ResolvedIdentity, str | None, Product]]) -> tuple[BuyGroup, ...]:
     """Group (identity, media_buy_id, product) rows by the product's connection key and the identity.
 
     :func:`get_adapter` is called for the first product of each group, so a read over many buys
@@ -275,10 +308,10 @@ def _grouped(rows: Iterable[tuple[ResolvedIdentity, str | None, Product]]) -> li
             buys[group] = {}
         if media_buy_id is not None:
             buys[group][media_buy_id] = None
-    return [
+    return tuple(
         BuyGroup(key=group[0], identity=identity, adapter=adapter, media_buy_ids=tuple(buys[group]))
         for group, (identity, adapter) in adapters.items()
-    ]
+    )
 
 
 def _key(product: Product) -> ConnectionKey:

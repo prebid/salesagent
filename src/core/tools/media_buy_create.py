@@ -122,7 +122,7 @@ from enum import StrEnum
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.adapters.base import AdapterCreateRequest, AdapterCreateResult
-from src.core.adapter_factory import Adapter, BuyAdapters, only
+from src.core.adapter_factory import Adapter, BuyAdapters
 from src.core.audit_logger import get_audit_logger
 from src.core.context_manager import get_context_manager
 from src.core.database.models import AdapterConfig, CurrencyLimit, MediaBuy, PersistedMediaBuyStatus, Tenant
@@ -1323,9 +1323,9 @@ def execute_approved_media_buy(
         # This job acts as the buy's owner, on the buy's account (refused above if the row has
         # none): the factory resolves the owner from the row with nothing open, after the unit
         # above has closed (GH #1644), and builds the adapter in a unit of its own. A buy whose
-        # products the seller no longer holds is refused by ``only`` with AdCPPersistedStateError,
+        # products the seller no longer holds is refused by ``StoredBuys.one`` with AdCPPersistedStateError,
         # which the handler below answers as a store defect.
-        adapter = only(BuyAdapters.of_owners(tenant_id, [media_buy_id], []), media_buy_id).adapter
+        adapter = BuyAdapters.of_owners(tenant_id, [media_buy_id]).one(media_buy_id).adapter
         # Before the adapter runs, as the gate above: a bundle refused here leaves the buy
         # pending_approval, because nothing was booked.
         carriers = run_async_in_sync_context(_with_html5_bundles(adapter, carriers, gate_packages))
@@ -1667,8 +1667,8 @@ def push_creative_to_existing_buy(
             if buy is None:
                 return CreativePushFailure(f"Media buy {media_buy_id} not found")
             buy_principal_id = buy.principal_id
-        # A buy whose products are gone is refused by ``only``: the failure below reports it.
-        adapter = only(BuyAdapters.of_owners(tenant_id, [media_buy_id], []), media_buy_id).adapter
+        # A buy whose products are gone is refused by ``StoredBuys.one``: the failure below reports it.
+        adapter = BuyAdapters.of_owners(tenant_id, [media_buy_id]).one(media_buy_id).adapter
         # Raises when the ad server takes creatives but its adapter cannot upload them: the
         # failure below reports it.
         trafficker = _creative_trafficker(adapter)
@@ -1878,7 +1878,15 @@ def hold_creative_at_ad_server(
         # One adapter per group of the buys' owner, account and ad-server account holds the
         # creative once for the group's buys. A buy the seller can no longer reach (its product
         # was deleted) is skipped and logged; the creative is still held for the others.
-        for group in BuyAdapters.of_owners(tenant_id, media_buy_ids, []):
+        stored = BuyAdapters.of_owners(tenant_id, media_buy_ids)
+        for unreached in stored.unreached:
+            logger.warning(
+                "[HOLD] Ad server creative %s not held on media buy %s: %s",
+                ad_server_creative_id,
+                unreached.media_buy_id,
+                unreached.cause,
+            )
+        for group in stored.groups:
             trafficker = _creative_trafficker(
                 group.adapter, skip_unavailable_as=f"[HOLD] Ad server creative {ad_server_creative_id} not held"
             )
@@ -3041,7 +3049,7 @@ async def _create_media_buy_impl(
 
             # The adapter of the ad-server account the requested products sit on, from the
             # products this unit loaded.
-            adapter = only(BuyAdapters(identity, validation_uow).for_products(products), None).adapter
+            adapter = BuyAdapters(identity, validation_uow).for_products(products).one(None).adapter
 
         # targeting_overlay is at package level per AdCP spec.
         refuse_invalid_package_overlays([pkg.targeting_overlay for pkg in req.packages or []])
