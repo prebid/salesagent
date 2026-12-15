@@ -216,9 +216,10 @@ def get_media_buy_delivery(
         # Per-buy adapter failures degrade (UC-004): record an advisory error and continue
         # with the other buys instead of aborting the whole multi-buy request.
         adapter_errors: list[Error] = []
-        # Each buy's adapter, read on this unit's session. A buy the seller can no longer reach
-        # is reported in errors[] with its refusal and left out below.
-        adapter_of_buy = BuyAdapters(identity, uow).reachable(
+        # The buys grouped by their ad-server account, each group with its adapter, read on this
+        # unit's session. A buy the seller can no longer reach is reported in errors[] with its
+        # refusal and left out below.
+        buy_groups = BuyAdapters(identity, uow).of(
             [media_buy_id for media_buy_id, _ in target_media_buys], adapter_errors
         )
         # THE BUYER'S HALF OF THE SUPPRESSED REPORTING STREAM. AdCP.1
@@ -282,7 +283,14 @@ def get_media_buy_delivery(
         total_conversions: float | None = None
         total_conversion_value: float | None = None
 
-        for media_buy_id, buy in target_media_buys:
+        # Each group's buys read through the group's adapter, in the order the buys were asked
+        # for within a group.
+        buy_of = dict(target_media_buys)
+        for media_buy_id, buy, adapter in (
+            (media_buy_id, buy_of[media_buy_id], group.adapter)
+            for group in buy_groups
+            for media_buy_id in group.media_buy_ids
+        ):
             try:
                 # Determine status from the persisted lifecycle column,
                 # date-refined only for serving states — the same single
@@ -312,11 +320,6 @@ def get_media_buy_delivery(
                 adapter_conversion_value: float | None = None
                 adapter_viewability: float | None = None
                 expected_availability: datetime | None = None
-
-                # The buy's adapter; a buy the seller can no longer reach is already in errors[].
-                adapter = adapter_of_buy.get(media_buy_id)
-                if adapter is None:
-                    continue
 
                 # Call adapter to get per-package delivery metrics
                 # Note: Mock adapter returns simulated data, GAM adapter returns real data from Reporting API

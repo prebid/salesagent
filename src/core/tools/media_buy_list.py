@@ -103,7 +103,7 @@ class _PackageData:
 
 from adcp.types import MediaBuyStatus
 
-from src.core.adapter_factory import Adapter, BuyAdapters
+from src.core.adapter_factory import BuyAdapters, BuyGroup
 from src.core.database.models import CreativeAssignment, MediaBuy
 from src.core.database.repositories import MediaBuyUoW
 from src.core.database.repositories.creative import CreativeRepository
@@ -195,33 +195,34 @@ def _get_media_buys_impl(
         # Resolve package configs for all media buys in one batch query
         packages_by_media_buy = _fetch_packages(all_media_buy_ids, uow)
 
-        # Each buy's adapter, read on this unit's session, and only when the buyer asked for
-        # snapshots. A buy the seller can no longer reach is reported in
-        # errors[] with its refusal, and its packages answer SNAPSHOT_UNSUPPORTED. An adapter the
-        # seller cannot build refuses the whole read; #2895 answers that per package instead.
-        adapter_of_buy: dict[str, Adapter] = {}
-        if req.include_snapshot:
-            adapter_of_buy = BuyAdapters(identity, uow).reachable(all_media_buy_ids, row_advisories)
-        unsupported_buys = set(all_media_buy_ids) - adapter_of_buy.keys() if req.include_snapshot else set()
+        # The buys grouped by their ad-server account, each group with its adapter, read on this
+        # unit's session, and only when the buyer asked for snapshots. A buy the seller can no
+        # longer reach is reported in errors[] with its refusal, and its packages answer
+        # SNAPSHOT_UNSUPPORTED. An adapter the seller cannot build refuses the whole read; #2895
+        # answers that per package instead.
+        buy_groups: list[BuyGroup] = (
+            BuyAdapters(identity, uow).of(all_media_buy_ids, row_advisories) if req.include_snapshot else []
+        )
+        reached = {media_buy_id for group in buy_groups for media_buy_id in group.media_buy_ids}
+        unsupported_buys = set(all_media_buy_ids) - reached if req.include_snapshot else set()
 
     # Get snapshots from adapter if requested
     snapshot_data: dict[str, dict[str, Snapshot | None]] = {}  # media_buy_id -> package_id -> Snapshot
 
-    # One snapshot read, over the packages of every buy the seller reaches: they all sit on the
-    # tenant's one account until #2483 books one buy across keys, so one adapter answers them. An
-    # adapter with no realtime reporting answers SNAPSHOT_UNSUPPORTED for their packages.
-    adapter = next(iter(adapter_of_buy.values()), None)
-    if adapter is not None and adapter.capabilities.supports_realtime_reporting:
-        # (media_buy_id, package_id, platform_line_item_id) for each package of those buys
+    # One snapshot read per group, over the packages of the group's buys. An adapter with no
+    # realtime reporting answers SNAPSHOT_UNSUPPORTED for its buys' packages.
+    for group in buy_groups:
+        if not group.adapter.capabilities.supports_realtime_reporting:
+            unsupported_buys.update(group.media_buy_ids)
+            continue
+        # (media_buy_id, package_id, platform_line_item_id) for each package of the group's buys
         package_refs = [
             (media_buy_id, pkg.package_id, (pkg.package_config or {}).get("platform_line_item_id"))
-            for media_buy_id in adapter_of_buy
+            for media_buy_id in group.media_buy_ids
             for pkg in packages_by_media_buy.get(media_buy_id, [])
         ]
-        for media_buy_id, by_package in adapter.get_packages_snapshot(package_refs).items():
+        for media_buy_id, by_package in group.adapter.get_packages_snapshot(package_refs).items():
             snapshot_data.setdefault(media_buy_id, {}).update(by_package)
-    else:
-        unsupported_buys.update(adapter_of_buy)
 
     # Build response
     response_media_buys: list[GetMediaBuysMediaBuy] = []

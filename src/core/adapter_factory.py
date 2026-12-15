@@ -3,8 +3,8 @@
 Core reaches an ad server two ways, and both end in :func:`_build`:
 
 * **Through a product.** :func:`get_adapter` builds the adapter that serves a product, acting for
-  a buyer. :class:`BuyAdapters` answers the adapter of a buy, stored or being created. A buy sits
-  on one ad-server account until #2483 books one buy across keys.
+  a buyer. :class:`BuyAdapters` groups buys, stored or being created, by the connection key of
+  their products' adapters (:class:`BuyGroup`).
 * **Through an account.** :func:`seller_accounts` lists the seller's ad-server accounts for work
   that has no product: a seller-wide answer reads each account's adapter class.
 
@@ -22,8 +22,7 @@ relationship :func:`get_adapter` reads change.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NewType
 
@@ -107,97 +106,175 @@ def seller_accounts(tenant_id: str) -> list[AdServerAccount]:
     ]
 
 
-class BuyAdapters:
-    """The adapter of each buy's ad-server account, for one request.
+@dataclass(frozen=True)
+class BuyGroup:
+    """Stored buys on one ad-server account, for one owner: the work on them shares one adapter.
 
-    The one entry point for work on a buy: :meth:`for_products` for a buy being created, from the
-    products the request names, and :meth:`of` for a stored buy, from the products its packages
-    book. Every buy of a request sits on the tenant's one account, the key until #2890, so one
-    adapter is built and reused for every buy, and a read over many buys builds one ad-server
-    client. Construct it on an open unit of work and use it while the unit is open: the products,
-    and the record each is read through, are loaded on that unit's session (#1644, #2647). A
-    caller holding no unit opens one through :meth:`open`.
+    ``key`` names the account (:func:`_key`), ``identity`` the caller the adapter acts for, and
+    ``media_buy_ids`` the buys, in the order they were asked for.
+    """
+
+    key: ConnectionKey
+    identity: ResolvedIdentity
+    adapter: Adapter
+    media_buy_ids: tuple[str, ...]
+
+
+def only(groups: Sequence[BuyGroup]) -> BuyGroup | None:
+    """The one group of work on a single buy, or None when the buy reaches no ad server.
+
+    For update, approval and create, which run one booking flow with one adapter. None is
+    reachable (the buy's products were deleted, until #2483) and each caller answers it.
+
+    CEILING: one group per buy. RFC #2529 §6 fixes the order: "Step 3 (#2483) groups a buy's
+    packages by the connection key of their products' adapters" and lands before the
+    connections (#2890). Until #2890 changes :func:`_key`, every product of a tenant-scoped load
+    has the tenant's key, and #2483 rewrites update, approval and create to plan and execute per
+    connection before #2890 can make a second key. So a second group is an invariant violated in
+    this code, not a request to refuse: the owner replaced the cross-account refusal with
+    booking, and it never reaches a buyer as an error code. The first group is never taken
+    silently.
+    """
+    assert len(groups) <= 1, f"a single buy reached {len(groups)} ad-server accounts before #2483 books across them"
+    return groups[0] if groups else None
+
+
+class BuyAdapters:
+    """The adapters of buys' ad-server accounts: the one entry point for work on a buy.
+
+    Two entries share one grouping (:func:`_grouped`), which calls :func:`get_adapter` for each
+    product a buy books and groups the buys by the product's connection key and the identity the
+    adapter acts for, building one adapter per group:
+
+    * a buyer's request (update, delivery, ``get_media_buys``, create) acts with the REQUEST
+      identity: :meth:`of` for stored buys and :meth:`for_products` for a buy being created, on
+      the caller's open unit of work, whose session loads the products and the record each is
+      read through (#1644, #2647);
+    * work with no request (approval, push, hold, the operations page) acts as each buy's owner,
+      on the buy's own account: :meth:`of_owners` resolves the owners from the buy rows with no
+      unit open, then loads the products in a unit of its own.
+
+    A sandbox account is decided by the identity, so buys of one owner on a sandbox account and
+    on a live one fall in two groups under one key.
     """
 
     def __init__(self, identity: ResolvedIdentity, uow: MediaBuyUoW | AdminCreativeUoW):
         assert uow.media_buys is not None and uow.products is not None, "BuyAdapters needs an open unit of work"
         self._identity = identity
-        self._media_buys = uow.media_buys
-        self._products = uow.products
-        self._built: Adapter | None = None
+        self._uow = uow
 
     @classmethod
-    @contextmanager
-    def open(cls, identity: ResolvedIdentity) -> Iterator[BuyAdapters]:
-        """:class:`BuyAdapters` on a unit of work of its own, for a caller holding none.
+    def of_owners(cls, tenant_id: str, media_buy_ids: Sequence[str], advisories: list[Error]) -> list[BuyGroup]:
+        """The groups of the stored buys *media_buy_ids*, each acting as the buy's owner on its account.
 
-        The adapters it answers are used after the unit closes: an adapter holds no session.
+        Two phases, never nested (#1644): the buy rows are read in a unit that closes, each
+        distinct owner is resolved with ``identity_of`` with nothing open (it opens sessions of
+        its own), and the products are loaded in a second unit. The adapters outlive it: an
+        adapter holds no session. A buy with no row is left out.
+
+        Raises:
+            AdCPConfigurationError: A buy's owner row is gone, or an account's adapter cannot be
+                built.
         """
         # Call-time import: tests patch src.core.database.repositories.MediaBuyUoW.
         from src.core.database.repositories import MediaBuyUoW
+        from src.core.resolved_identity import identity_of
 
-        with MediaBuyUoW(identity.tenant_id) as uow:
-            yield cls(identity, uow)
+        with MediaBuyUoW(tenant_id) as uow:
+            assert uow.media_buys is not None
+            owner_of: dict[str, tuple[str, str | None]] = {}
+            for media_buy_id in media_buy_ids:
+                buy = uow.media_buys.get_by_id(media_buy_id)
+                if buy is not None:
+                    owner_of[media_buy_id] = (buy.principal_id, buy.account_id)
+        identities = {
+            (principal_id, account_id): identity_of(tenant_id, principal_id, account_id)
+            for principal_id, account_id in dict.fromkeys(owner_of.values())
+        }
+        with MediaBuyUoW(tenant_id) as uow:
+            return _stored_groups(
+                uow, {media_buy_id: identities[owner] for media_buy_id, owner in owner_of.items()}, advisories
+            )
 
-    def of(self, media_buy_id: str) -> Adapter:
-        """The adapter of the account the stored buy *media_buy_id*'s packages book products on.
+    def of(self, media_buy_ids: Sequence[str], advisories: list[Error]) -> list[BuyGroup]:
+        """The groups of the stored buys *media_buy_ids*, acting for the request's caller.
+
+        A buy whose products the seller no longer holds is left out, logged, and its refusal
+        appended to *advisories*, so work over many buys goes on for the others. An adapter the
+        seller cannot build refuses the whole work; #2895 answers that per buy instead.
 
         Raises:
-            AdCPPersistedStateError: The seller no longer holds any product the buy's packages book.
-            AdCPConfigurationError: The account's adapter cannot be built.
+            AdCPConfigurationError: An account's adapter cannot be built.
         """
-        product_ids = sorted(
-            {package.product_id for package in self._media_buys.get_stored_packages(media_buy_id) if package.product_id}
+        return _stored_groups(self._uow, dict.fromkeys(media_buy_ids, self._identity), advisories)
+
+    def for_products(self, products: Sequence[Product]) -> list[BuyGroup]:
+        """The groups of the products a buy being created names, acting for the request's caller.
+
+        Raises:
+            AdCPConfigurationError: An account's adapter cannot be built.
+        """
+        return _grouped((self._identity, None, product) for product in products)
+
+
+def _stored_groups(
+    uow: MediaBuyUoW | AdminCreativeUoW, identity_of_buy: Mapping[str, ResolvedIdentity], advisories: list[Error]
+) -> list[BuyGroup]:
+    """Group the stored buys of *identity_of_buy* by the products their packages book, on *uow*'s session.
+
+    No product at all means the buy's packages book products the seller no longer holds, a
+    defect in the seller's store. CONFIGURATION_ERROR, terminal (pinned AdCP 3.2.7
+    ``enums/error-code.json``): "The seller's deployment is misconfigured in a way that
+    prevents handling the request — the buyer cannot fix it, retrying will not help, and
+    reporting to the seller's operator is the only remediation."
+    """
+    assert uow.media_buys is not None and uow.products is not None
+    product_ids_of = {
+        media_buy_id: sorted(
+            {package.product_id for package in uow.media_buys.get_stored_packages(media_buy_id) if package.product_id}
         )
-        return self._adapter(self._products.list_by_ids(product_ids), media_buy_id=media_buy_id)
-
-    def reachable(self, media_buy_ids: Sequence[str], advisories: list[Error]) -> dict[str, Adapter]:
-        """The adapter of each stored buy the seller can still reach, for work over many buys.
-
-        A buy :meth:`of` refuses because its products are gone is left out, logged, and its
-        refusal appended to *advisories*, so the work goes on for the other buys and a read
-        reports that one in ``errors[]``. An adapter the seller cannot build refuses the whole
-        work; #2895 answers that per buy instead.
-        """
-        adapters: dict[str, Adapter] = {}
-        for media_buy_id in media_buy_ids:
-            try:
-                adapters[media_buy_id] = self.of(media_buy_id)
-            except AdCPPersistedStateError as refusal:
-                logger.warning("[ADAPTER_SELECT] media buy %s reaches no ad server: %r", media_buy_id, refusal)
-                advisories.append(Error.from_exception(refusal))
-        return adapters
-
-    def for_products(self, products: Sequence[Product]) -> Adapter:
-        """The adapter of the account *products*, the ones a buy being created names, sit on.
-
-        Raises:
-            AdCPConfigurationError: The account's adapter cannot be built.
-        """
-        return self._adapter(products, media_buy_id=None)
-
-    def _adapter(self, products: Sequence[Product], *, media_buy_id: str | None) -> Adapter:
-        """The adapter of the account *products* sit on.
-
-        CEILING: a buy sits on one ad-server account until #2483 books one buy across keys. The
-        key is the tenant until #2890 (:func:`_key`), and *products* come from this unit's
-        tenant-scoped repository, so every product here sits on the same account and any one
-        of them reaches its record. Several keys arrive only with #2890 and #2892.
-
-        No product at all means the buy's packages book products the seller no longer holds, a
-        defect in the seller's store. CONFIGURATION_ERROR, terminal (pinned AdCP 3.2.7
-        ``enums/error-code.json``): "The seller's deployment is misconfigured in a way that
-        prevents handling the request — the buyer cannot fix it, retrying will not help, and
-        reporting to the seller's operator is the only remediation."
-        """
+        for media_buy_id in identity_of_buy
+    }
+    held = {
+        product.product_id: product
+        for product in uow.products.list_by_ids(sorted({pid for ids in product_ids_of.values() for pid in ids}))
+    }
+    rows: list[tuple[ResolvedIdentity, str | None, Product]] = []
+    for media_buy_id, identity in identity_of_buy.items():
+        products = [held[product_id] for product_id in product_ids_of[media_buy_id] if product_id in held]
         if not products:
-            raise AdCPPersistedStateError(
+            refusal = AdCPPersistedStateError(
                 details=ConfigurationDetails(media_buy_id=media_buy_id),
                 internal_detail=LookupError(f"media buy {media_buy_id} books no product the seller holds"),
             )
-        if self._built is None:
-            self._built = get_adapter(self._identity, products[0])
-        return self._built
+            logger.warning("[ADAPTER_SELECT] media buy %s reaches no ad server: %r", media_buy_id, refusal)
+            advisories.append(Error.from_exception(refusal))
+            continue
+        rows.extend((identity, media_buy_id, product) for product in products)
+    return _grouped(rows)
+
+
+def _grouped(rows: Iterable[tuple[ResolvedIdentity, str | None, Product]]) -> list[BuyGroup]:
+    """Group (identity, media_buy_id, product) rows by the product's connection key and the identity.
+
+    :func:`get_adapter` is called for the first product of each group, so a read over many buys
+    on one account builds one ad-server client. A buy whose products span keys lands in each
+    key's group (#2483 books it across them). A row with no buy id (a buy being created) adds
+    no id.
+    """
+    adapters: dict[tuple[ConnectionKey, tuple[str, str, str | None]], tuple[ResolvedIdentity, Adapter]] = {}
+    buys: dict[tuple[ConnectionKey, tuple[str, str, str | None]], dict[str, None]] = {}
+    for identity, media_buy_id, product in rows:
+        group = (_key(product), identity.replay_scope())
+        if group not in adapters:
+            adapters[group] = (identity, get_adapter(identity, product))
+            buys[group] = {}
+        if media_buy_id is not None:
+            buys[group][media_buy_id] = None
+    return [
+        BuyGroup(key=group[0], identity=identity, adapter=adapter, media_buy_ids=tuple(buys[group]))
+        for group, (identity, adapter) in adapters.items()
+    ]
 
 
 def _key(product: Product) -> ConnectionKey:
