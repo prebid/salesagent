@@ -449,6 +449,11 @@ _PRIMITIVE_FUNCTIONS = frozenset(
         # strips `message` via the shared _errors_array. Added because its absence is
         # what made a step module write envelope.get("errors") by hand.
         "bdd/steps/_outcome_helpers.py wire_envelope_errors",
+        # The fourth document the same position appears in: the errors[] of a delivery report a
+        # webhook delivered (the envelope's ``result``). Blessed on the same terms: it strips
+        # ``message`` through the shared _errors_array, and its absence would make a step that
+        # grades a scheduled report write report.get("errors") by hand.
+        "bdd/steps/_outcome_helpers.py delivered_report_errors",
     }
 )
 

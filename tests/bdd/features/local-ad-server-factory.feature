@@ -412,3 +412,19 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Then every package of the media buy it just created answers SNAPSHOT_UNSUPPORTED and carries no snapshot
     And response.errors[] should carry exactly 1 advisories with code "X_PREBID_PERSISTED_VALUE_UNRENDERABLE" and recovery "terminal"
     And the response's advisory names the media buy it just created at "media_buys[0]"
+
+  # Interim: rewritten when #2483 graduates -product-removed-*. The seller's scheduled delivery
+  # report carries the delivery read's answer: the buy with zero metrics and the advisory naming
+  # it, with partial_data set (get-media-buy-delivery-response.json, AdCP 3.2: "Indicates if any
+  # media buys in this webhook have missing/delayed data"). Publishers commit to one notification
+  # per reporting period (optimization-reporting.mdx, 3.2.7, "Publisher Commitment"), so the report
+  # is sent, not dropped. Ungraded by the storyboards.
+  @T-ADAPTER-FACTORY-product-removed-webhook-interim @ad_server_factory_webhook
+  Scenario: The scheduled delivery report after the seller removes a buy's product reports it with zero metrics, partial data and an advisory (interim)
+    Given a valid create_media_buy request with packages
+    And the account exists and is active
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    Given the seller deletes the product of the media buy it just created
+    When the seller's scheduler sends the delivery report of the media buy it just created
+    Then the scheduled report covers the media buy it just created with zero impressions and zero spend, marked partial data, with one advisory naming it

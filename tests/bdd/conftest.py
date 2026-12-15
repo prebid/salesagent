@@ -6845,6 +6845,17 @@ ENV_ROUTES: list[EnvRoute] = [
         when=lambda m: "ad_server_factory_products" in m,
         env_builder=_build_product_env,
     ),
+    # The one factory scenario that reads a scheduled delivery report: the buy env with a webhook
+    # endpoint (a local origin in process, the capture service on e2e), so no other buy scenario
+    # starts an origin or opens the private-egress hatch.
+    EnvRoute(
+        tag="ad-server-factory-webhook",
+        when=lambda m: "ad_server_factory_webhook" in m,
+        env_builder=_env(
+            "tests.harness.media_buy_create_update_list.AdServerFactoryWebhookEnv", principal_id="buyer-001"
+        ),
+        seed=_seed_buy_readback,
+    ),
     EnvRoute(
         tag="ad-server-factory-buys",
         when=lambda m: "ad_server_factory_buys" in m,

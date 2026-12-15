@@ -371,6 +371,17 @@ def wire_advisory_errors(ctx: dict) -> list:
     return _errors_array(_wire_body(ctx).get("errors") or [], "response errors")
 
 
+def delivered_report_errors(report: dict) -> list:
+    """The top-level ``errors[]`` of a delivery report a webhook delivered (the envelope's ``result``).
+
+    The same advisory channel as :func:`wire_advisory_errors`, in the fourth document it
+    appears in: a report the seller POSTed to the buyer's endpoint, read off the delivered
+    bytes rather than off a response to a request. Defaults to ``[]``; ``message`` is stripped
+    as in its siblings.
+    """
+    return _errors_array(report.get("errors") or [], "delivered report errors")
+
+
 def wire_advisory(entries: list, **match: Any) -> dict:
     """Locate exactly one advisory in an already-captured errors array.
 

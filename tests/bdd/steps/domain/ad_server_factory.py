@@ -16,9 +16,11 @@ from pytest_bdd import given, parsers, then, when
 from tests.bdd.steps._outcome_helpers import (
     assert_wire_snapshot_complete,
     capture_created_media_buy,
+    delivered_report_errors,
     wire_advisory,
     wire_advisory_errors,
     wire_entry,
+    wire_entry_position,
     wire_field,
 )
 from tests.bdd.steps.domain.admin_accounts import _require_admin_page
@@ -92,6 +94,41 @@ def then_delivery_reports_created_buy_with_zero_metrics(ctx: dict) -> None:
 
     then_delivery_reports_created_buy(ctx)
     _assert_wire_delivery_totals(ctx, ctx["created_media_buy_id"], impressions=0, spend=0.0)
+
+
+@when("the seller's scheduler sends the delivery report of the media buy it just created")
+def when_scheduler_sends_created_buy_report(ctx: dict) -> None:
+    """The seller's delivery scheduler sends the created buy's report (``AdServerFactoryWebhookEnv``)."""
+    ctx["env"].trigger_scheduled_delivery_report(capture_created_media_buy(ctx))
+
+
+@then(
+    "the scheduled report covers the media buy it just created with zero impressions and zero spend, "
+    "marked partial data, with one advisory naming it"
+)
+def then_scheduled_report_interim(ctx: dict) -> None:
+    """The report the endpoint received: the buy at zero totals, ``partial_data``, and its advisory.
+
+    Read off the delivered bytes (``delivered_requests``), the report under the envelope's
+    ``result`` (UC-004's reader). The advisory is the terminal persisted-value one, at the buy's
+    row in ``media_buy_deliveries``.
+    """
+    from tests.bdd.steps.domain.uc004_delivery import _get_last_webhook_result
+
+    media_buy_id = ctx["created_media_buy_id"]
+    report = _get_last_webhook_result(ctx)
+    deliveries = report.get("media_buy_deliveries") or []
+    delivery = deliveries[wire_entry_position(deliveries, "media_buy_deliveries", media_buy_id=media_buy_id)]
+    totals = delivery.get("totals") or {}
+    assert (totals.get("impressions"), totals.get("spend")) == (0, 0.0), f"the report's totals are {totals!r}"
+    assert report.get("partial_data") is True, f"the report carries partial_data={report.get('partial_data')!r}"
+    wire_advisory(
+        delivered_report_errors(report),
+        code="X_PREBID_PERSISTED_VALUE_UNRENDERABLE",
+        recovery="terminal",
+        field="media_buy_deliveries[0]",
+        **{"details.media_buy_id": media_buy_id},
+    )
 
 
 @then("the refusal names the media buy it just created")
