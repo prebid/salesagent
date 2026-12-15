@@ -115,6 +115,7 @@ def list_principals(tenant_id):
         )
 
 
+# FIXME(#2589): log_admin_action writes the audit row when this form opens, on GET.
 @principals_bp.route("/principals/create", methods=["GET", "POST"])
 @require_tenant_access()
 @log_admin_action(
@@ -194,6 +195,7 @@ def create_principal(tenant_id):
         return redirect(url_for("tenants.tenant_settings", tenant_id=tenant_id, section="advertisers"))
 
 
+# FIXME(#2589): log_admin_action writes the audit row when this form opens, on GET.
 @principals_bp.route("/principals/<principal_id>/edit", methods=["GET", "POST"])
 @require_tenant_access()
 @log_admin_action(

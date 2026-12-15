@@ -57,6 +57,7 @@ def list_accounts(tenant_id):
         )
 
 
+# FIXME(#2589): log_admin_action writes the audit row when this form opens, on GET.
 @accounts_bp.route("/create", methods=["GET", "POST"])
 @require_tenant_access()
 @log_admin_action("create_account")
@@ -144,6 +145,7 @@ def account_detail(tenant_id, account_id):
         )
 
 
+# FIXME(#2589): log_admin_action writes the audit row when this form opens, on GET.
 @accounts_bp.route("/<account_id>/edit", methods=["GET", "POST"])
 @require_tenant_access()
 @log_admin_action("edit_account")
