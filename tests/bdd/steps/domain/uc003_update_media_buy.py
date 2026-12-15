@@ -3900,6 +3900,13 @@ def then_readback_package_paused(ctx: dict, label: str, paused: str) -> None:
     )
 
 
+@then(parsers.parse('get_media_buys reports media buy "{label}" with status "{status}"'))
+def then_readback_status(ctx: dict, label: str, status: str) -> None:
+    """The buy's ``status`` on the get_media_buys wire is *status*."""
+    reported = _wire_media_buy(ctx, label).get("status")
+    assert reported == status, f"get_media_buys reports media buy {label!r} with status {reported!r}, expected {status}"
+
+
 @then(parsers.parse('get_media_buys reports media buy "{label}" at a revision greater than {floor:d}'))
 def then_readback_revision_above(ctx: dict, label: str, floor: int) -> None:
     """The buy's ``revision`` on the get_media_buys wire moved past *floor*: the update was stored."""

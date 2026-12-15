@@ -178,4 +178,5 @@ Feature: UC-003 update_media_buy — one request is one atomic mutation (local)
     | paused       | true        |
     When the Buyer Agent sends the update_media_buy request
     Then the response contains error code SERVICE_UNAVAILABLE
-    And the stored media buy "mb_existing" is still "active"
+    When the Buyer Agent reads media buy "mb_existing" back with get_media_buys
+    Then get_media_buys reports media buy "mb_existing" with status "active"
