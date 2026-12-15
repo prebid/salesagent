@@ -28,7 +28,7 @@ from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.http_utils import validate_virtual_host
 from src.core.operator_errors import FormIssue, InvalidFormInput
 from src.core.schemas.advertising_policy import AdvertisingPolicy
-from src.services.tenant_provisioning import TenantSetup, build_tenant
+from src.services.tenant_provisioning import TenantSetup, build_tenant, default_platform_mappings
 
 logger = logging.getLogger(__name__)
 
@@ -253,31 +253,16 @@ def create_tenant():
         if conflict is not None:
             return conflict
 
-        adapter_type = data["ad_server"]
-
         # Create default principal if requested
         principal_token = None
         if data.get("create_default_principal", True):
             principal_id = f"principal_{uuid.uuid4().hex[:8]}"
 
-            # Add a default platform mapping based on the adapter type
-            default_mappings = {}
-            if is_gam_adapter_type(adapter_type):
-                # For GAM, add a placeholder advertiser ID
-                default_mappings = {"google_ad_manager": {"advertiser_id": "placeholder"}}
-            elif adapter_type == "kevel":
-                default_mappings = {"kevel": {"advertiser_id": "placeholder"}}
-            elif adapter_type == "triton":
-                default_mappings = {"triton": {"advertiser_id": "placeholder"}}
-            else:
-                # For mock and others
-                default_mappings = {"mock": {"advertiser_id": "default"}}
-
             # The token is returned once, in the result; the row keeps its hash.
             new_principal, principal_token = PrincipalRepository(db_session, tenant_id).issue(
                 principal_id=principal_id,
                 name=f"{data['name']} Default Principal",
-                platform_mappings=default_mappings,
+                platform_mappings=default_platform_mappings(tenant_setup),
                 created_at=datetime.now(UTC),
             )
 

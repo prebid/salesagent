@@ -33,6 +33,7 @@ from src.core.database.models import (
 )
 from src.core.database.repositories.uow import TenantProvisioningUoW
 from src.core.json_validators import format_options_document
+from src.core.platform_mappings import ADAPTER_PLATFORM_MAP
 from src.core.schemas.advertising_policy import AdvertisingPolicy
 from src.services.publisher_ingest import seed_publisher_document, website_document, website_property_id
 
@@ -254,7 +255,7 @@ def _add_tenant(uow: TenantProvisioningUoW, setup: TenantSetup) -> CreatedTenant
         token,
         principal_id=principal_id,
         name=setup.principal_name or f"{setup.name} Default Principal",
-        platform_mappings=_platform_mappings(setup),
+        platform_mappings=default_platform_mappings(setup),
     )
     return CreatedTenant(tenant_id=tenant_id, subdomain=subdomain, principal_id=principal_id, token=token)
 
@@ -332,16 +333,17 @@ def build_currency_limits(tenant_id: str, limits: Iterable[CurrencyLimitSetup]) 
     ]
 
 
-def _platform_mappings(setup: TenantSetup) -> dict:
+def default_platform_mappings(setup: TenantSetup) -> dict:
+    """The platform mapping a tenant's default principal starts with: the one writer of it.
+
+    The mock adapter gets an advertiser of its own. Any other ad server gets an empty advertiser
+    under the key its adapter reads (``ADAPTER_PLATFORM_MAP``), chosen per principal in the
+    Admin UI; an ad server with no key gets no mapping.
+    """
     if setup.adapter == "mock":
         return {"mock": {"advertiser_id": f"mock_{setup.resolved_tenant_id}"}}
-    # The advertiser is chosen per principal in the Admin UI. GAM's mapping is read under the
-    # canonical key whatever spelling the setup names (adapter_factory._build_gam).
-    if is_gam_adapter_type(setup.adapter):
-        return {"google_ad_manager": {"advertiser_id": ""}}
-    if setup.adapter == "kevel":
-        return {"kevel": {"advertiser_id": ""}}
-    return {}
+    platform_key = ADAPTER_PLATFORM_MAP.get(setup.adapter) if setup.adapter is not None else None
+    return {platform_key: {"advertiser_id": ""}} if platform_key is not None else {}
 
 
 def build_adapter_config(setup: TenantSetup, *, now: datetime | None = None) -> AdapterConfig:
