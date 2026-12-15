@@ -7,10 +7,11 @@ to help new users understand what they need to do before taking their first orde
 import logging
 import time
 from datetime import UTC, datetime
-from typing import Any, NoReturn
+from typing import Any, NoReturn, TypeGuard
 
 from sqlalchemy import func, select
 
+from src.adapters import ADAPTER_REGISTRY, find_adapter_class
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import (
@@ -55,6 +56,14 @@ def _mock_adapter_config_state() -> tuple[bool, str]:
     if get_settings().mock_adapter_counts_as_configured:
         return True, "Mock adapter configured (test mode)"
     return False, "Mock adapter - Configure a real ad server for production"
+
+
+def _configures_inventory_per_product(adapter_type: str | None) -> TypeGuard[str]:
+    """Whether the record names Kevel or Triton, in any registry spelling: their inventory is per product."""
+    return adapter_type is not None and find_adapter_class(adapter_type) in (
+        ADAPTER_REGISTRY["kevel"],
+        ADAPTER_REGISTRY["triton"],
+    )
 
 
 def _is_multi_tenant_mode() -> bool:
@@ -423,7 +432,7 @@ class SetupChecklistService:
                     config_details = "GAM selected but not authenticated - Complete OAuth flow and test connection"
             elif tenant.adapter_type == "mock":
                 ad_server_fully_configured, config_details = _mock_adapter_config_state()
-            elif tenant.adapter_type in ["kevel", "triton"]:
+            elif _configures_inventory_per_product(tenant.adapter_type):
                 # Other adapters (Kevel, Triton) - assume configured once selected
                 ad_server_fully_configured = True
                 config_details = f"{tenant.adapter_type} adapter configured"
@@ -515,7 +524,7 @@ class SetupChecklistService:
                         details=inventory_details,
                     )
                 )
-            elif tenant.adapter_type in ["kevel", "triton"]:
+            elif _configures_inventory_per_product(tenant.adapter_type):
                 # Kevel and Triton adapters - mark as complete (inventory configured per product)
                 tasks.append(
                     SetupTask(
@@ -830,7 +839,7 @@ class SetupChecklistService:
                 config_details = "GAM configured - Test connection to verify"
             elif tenant.adapter_type == "mock":
                 ad_server_fully_configured, config_details = _mock_adapter_config_state()
-            elif tenant.adapter_type in ["kevel", "triton"]:
+            elif _configures_inventory_per_product(tenant.adapter_type):
                 ad_server_fully_configured = True
                 config_details = f"{tenant.adapter_type} adapter configured"
             else:
@@ -908,7 +917,7 @@ class SetupChecklistService:
                         ),
                     )
                 )
-            elif tenant.adapter_type in ["kevel", "triton"]:
+            elif _configures_inventory_per_product(tenant.adapter_type):
                 tasks.append(
                     SetupTask(
                         key="inventory_synced",
