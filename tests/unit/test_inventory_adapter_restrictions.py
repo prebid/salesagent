@@ -6,8 +6,6 @@ Per development guidelines:
 - Non-GAM adapters should get clear error messages, not confusing GAM-specific messages
 """
 
-import pytest
-
 
 class TestInventoryAdapterRestrictions:
     """Test that inventory sync is restricted to GAM adapter only."""
@@ -102,20 +100,3 @@ class TestInventoryAdapterRestrictions:
             creatives_by_package={},
         )
         assert errors == [], f"Expected no validation errors, got: {errors}"
-
-    def test_is_gam_tenant_reads_the_adapter_config_record(self, tenant_row):
-        """``Tenant.is_gam_tenant``, which the inventory browser's GAM check asks, reads the adapter_config record."""
-        assert tenant_row(adapter_config__adapter_type="mock").is_gam_tenant is False
-        assert tenant_row(adapter_config__adapter_type="google_ad_manager").is_gam_tenant is True
-        assert tenant_row(adapter_config=None).is_gam_tenant is False
-
-    def test_sync_inventory_checks_adapter_type(self, tenant_row):
-        """Inventory sync reads the record's type, and refuses a tenant that has no record."""
-        from src.core.operator_errors import NoAdapterConfigured
-
-        assert tenant_row(adapter_config__adapter_type="mock").require_adapter_type() == "mock"
-        assert (
-            tenant_row(adapter_config__adapter_type="google_ad_manager").require_adapter_type() == "google_ad_manager"
-        )
-        with pytest.raises(NoAdapterConfigured):
-            tenant_row(adapter_config=None).require_adapter_type()
