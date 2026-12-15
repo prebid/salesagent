@@ -120,9 +120,18 @@ and reporting through it. `ProductRepository` has `archive` and no delete. Witho
 completed buy whose product was deleted could no longer reach its adapter.
 
 Until #2483 lands that rule, the admin console deletes the product's row, and a stored buy whose
-products were all deleted reaches no adapter: an update refuses it, a delivery or snapshot read
-leaves it out of its answer, and a creative hold skips it and holds the creative on the
-creative's other buys.
+products were all deleted reaches no adapter: an update refuses it, a delivery read reports it
+with zero metrics and the advisory, a snapshot read answers `SNAPSHOT_UNSUPPORTED` for its
+packages, and a creative hold skips it and holds the creative on the creative's other buys. The
+delivery read follows `get_media_buy_delivery.mdx:19` at v3.2.7:
+
+> If delivery data for a buy is genuinely unavailable (e.g., the ad server has not yet reported
+> a flight), the seller returns the buy in `media_buy_deliveries` with zero or partial metrics;
+> the seller does not omit it and does not return `MEDIA_BUY_NOT_FOUND` for an account-owned
+> buy.
+
+The quote keeps the spec's words; its link on `MEDIA_BUY_NOT_FOUND` points into the spec's own
+site and is left out here.
 
 **An edit to a product reaches buys that already booked it.** An operator can change a product's
 inventory mapping while a buy waits for approval or runs, and approval, updates and creative
@@ -320,6 +329,9 @@ Amendments to the design approved on 2026-12-13, each approved by the owner:
   2026-12-14), in [Products under a live buy](#products-under-a-live-buy).
 - A snapshot read refuses the whole read for an ad server the seller can't build until #2895,
   in [Getting an adapter](#getting-an-adapter).
+- A delivery read reports a stored buy that reaches no adapter with zero metrics and the
+  advisory, and a snapshot read answers `SNAPSHOT_UNSUPPORTED` for its packages (2026-12-15), in
+  [Products under a live buy](#products-under-a-live-buy).
 
 A change to this page is an owner-approved amendment, in its own commit, listed in the pull
 request's description. When code and this page disagree, the code is wrong.
