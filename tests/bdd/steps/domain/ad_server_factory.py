@@ -16,6 +16,7 @@ from pytest_bdd import given, parsers, then, when
 from tests.bdd.steps._outcome_helpers import (
     assert_wire_snapshot_complete,
     capture_created_media_buy,
+    wire_advisory,
     wire_advisory_errors,
     wire_entry,
     wire_field,
@@ -113,13 +114,10 @@ def then_refusal_names_no_missing_task(ctx: dict) -> None:
     assert "missing_tasks" not in details, f"the setup gate refused, naming {details['missing_tasks']!r}"
 
 
-@then("the response's advisory names the media buy it just created")
-def then_advisory_names_created_buy(ctx: dict) -> None:
-    """Every advisory in the success response's errors[] names the created buy in its details, off the wire."""
-    named = [(entry.get("details") or {}).get("media_buy_id") for entry in wire_advisory_errors(ctx)]
-    assert named == [ctx["created_media_buy_id"]] * len(named) and named != [], (
-        f"the advisories name {named!r}, not the created buy {ctx['created_media_buy_id']!r}"
-    )
+@then(parsers.parse('the response\'s advisory names the media buy it just created at "{field}"'))
+def then_advisory_names_created_buy(ctx: dict, field: str) -> None:
+    """One advisory in the success response's errors[] names the created buy at *field*, its row, off the wire."""
+    wire_advisory(wire_advisory_errors(ctx), **{"details.media_buy_id": ctx["created_media_buy_id"], "field": field})
 
 
 @then("the delivery report covers the media buy it just created")

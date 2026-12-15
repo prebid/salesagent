@@ -217,15 +217,9 @@ def get_media_buy_delivery(
         # with the other buys instead of aborting the whole multi-buy request.
         adapter_errors: list[Error] = []
         # The buys grouped by their ad-server account, each group with its adapter, read on this
-        # unit's session. A buy the seller can no longer reach is reported in errors[] with the
-        # advisory for seller-owned stored state, and below with zero metrics.
+        # unit's session. A buy the seller can no longer reach is reported below with zero
+        # metrics, and in errors[] with the advisory for seller-owned stored state at its row.
         stored = BuyAdapters(identity, uow).of([media_buy_id for media_buy_id, _ in target_media_buys])
-        # structural-guard: advisory per-buy result in GetMediaBuyDeliveryResponse.errors[]
-        adapter_errors.extend(
-            unreached_buy_advisories(
-                (unreached.media_buy_id for unreached in stored.unreached), field="media_buy_deliveries"
-            )
-        )
         # THE BUYER'S HALF OF THE SUPPRESSED REPORTING STREAM. AdCP.1
         # ``L3/webhooks.mdx`` :666 asks for two things of a ``reporting_webhook``
         # registered without a correlation id — "Flag the missing value for the buyer
@@ -288,7 +282,9 @@ def get_media_buy_delivery(
         total_conversion_value: float | None = None
 
         # Each buy reads through its group's adapter, in request order; a buy no adapter reaches
-        # has none.
+        # has none. CEILING(#2483, #2890): one group per buy, as StoredBuys.one() enforces for a
+        # single buy; a buy across two keys would keep its last group here until #2483 books it
+        # across them.
         adapter_of: dict[str, Adapter] = {
             media_buy_id: group.adapter for group in stored.groups for media_buy_id in group.media_buy_ids
         }
@@ -541,6 +537,20 @@ def get_media_buy_delivery(
                     )
                 )
                 # Skip this media buy and continue with others
+
+        # Each buy no adapter reaches, at its row in media_buy_deliveries.
+        reported = [delivery.media_buy_id for delivery in deliveries]
+        adapter_errors.extend(
+            unreached_buy_advisories(
+                (
+                    unreached.media_buy_id,
+                    f"media_buy_deliveries[{reported.index(unreached.media_buy_id)}]"
+                    if unreached.media_buy_id in reported
+                    else "media_buy_deliveries",
+                )
+                for unreached in stored.unreached
+            )
+        )
 
         # --- Compute response-level webhook metadata (u5hf, uelj, 8g9e) ---
 

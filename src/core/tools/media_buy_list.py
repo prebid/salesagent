@@ -202,11 +202,15 @@ def _get_media_buys_impl(
         # and its packages answer SNAPSHOT_UNSUPPORTED. An adapter the seller cannot build
         # refuses the whole read; #2895 answers that per package instead.
         stored = BuyAdapters(identity, uow).of(all_media_buy_ids) if req.include_snapshot else StoredBuys(groups=())
-        # structural-guard: advisory per-buy result in GetMediaBuysResponse.errors[]
-        row_advisories.extend(
-            unreached_buy_advisories((unreached.media_buy_id for unreached in stored.unreached), field="media_buys")
-        )
         unsupported_buys = {unreached.media_buy_id for unreached in stored.unreached}
+        # Each unreached buy is listed at its position: media_buys[i] follows target_media_buys.
+        row_advisories.extend(
+            unreached_buy_advisories(
+                (media_buy_id, f"media_buys[{index}]")
+                for index, media_buy_id in enumerate(all_media_buy_ids)
+                if media_buy_id in unsupported_buys
+            )
+        )
 
     # Get snapshots from adapter if requested
     snapshot_data: dict[str, dict[str, Snapshot | None]] = {}  # media_buy_id -> package_id -> Snapshot

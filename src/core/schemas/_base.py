@@ -437,16 +437,18 @@ def persisted_value_advisory(details: EntityRefDetails, *, field: str | None = N
     return Error.of(AppErrorCode.PERSISTED_VALUE_UNRENDERABLE, field=field, details=details)
 
 
-def unreached_buy_advisories(media_buy_ids: Iterable[str], *, field: str) -> list[Error]:
+def unreached_buy_advisories(positions: Iterable[tuple[str, str]]) -> list[Error]:
     """The advisory for each stored buy no ad server reaches, naming the buy: the one builder of that answer.
 
     A buy whose products the seller no longer holds (``adapter_factory.StoredBuys.unreached``) is
-    seller-owned stored state the buyer cannot repair (:func:`persisted_value_advisory`). *field*
-    names the response collection the buy is reported in.
+    seller-owned stored state the buyer cannot repair (:func:`persisted_value_advisory`). Each of
+    *positions* is ``(media_buy_id, path)``, *path* the buy's row in the response
+    (``media_buys[2]``, ``media_buy_deliveries[0]``), which becomes the advisory's ``field``.
     """
+    # structural-guard: advisory per-buy result in the response's errors[]
     return [
-        persisted_value_advisory(EntityRefDetails(media_buy_id=media_buy_id), field=field)
-        for media_buy_id in media_buy_ids
+        persisted_value_advisory(EntityRefDetails(media_buy_id=media_buy_id), field=path)
+        for media_buy_id, path in positions
     ]
 
 

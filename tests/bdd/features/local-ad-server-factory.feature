@@ -393,7 +393,7 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Then the response should succeed
     And the delivery report covers the media buy it just created, with zero impressions and zero spend
     And response.errors[] should carry exactly 1 advisories with code "X_PREBID_PERSISTED_VALUE_UNRENDERABLE" and recovery "terminal"
-    And the response's advisory names the media buy it just created
+    And the response's advisory names the media buy it just created at "media_buy_deliveries[0]"
 
   # Interim: rewritten when #2483 graduates -product-removed-*. A snapshot read answers
   # SNAPSHOT_UNSUPPORTED for the buy's packages (get_media_buys.mdx, AdCP 3.2.7), with the same
@@ -408,4 +408,4 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     When the Buyer Agent requests the media buy it just created with its package snapshots
     Then every package of the media buy it just created answers SNAPSHOT_UNSUPPORTED and carries no snapshot
     And response.errors[] should carry exactly 1 advisories with code "X_PREBID_PERSISTED_VALUE_UNRENDERABLE" and recovery "terminal"
-    And the response's advisory names the media buy it just created
+    And the response's advisory names the media buy it just created at "media_buys[0]"
