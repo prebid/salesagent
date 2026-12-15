@@ -20,6 +20,7 @@ from tests.unit._architecture_helpers import (
     iter_pre_commit_hooks,
     parse_module,
     repo_root,
+    tox_env_list,
 )
 
 COVERAGE_MAP_PATH = Path(".pre-commit-coverage-map.yml")
@@ -120,8 +121,7 @@ def _gate_env_runs_in_the_full_suite(repo: Path, env_name: str) -> bool:
     tox_body = (repo / TOX_PATH).read_text(encoding="utf-8")
     if f"[testenv:{env_name}]" not in tox_body:
         return False
-    env_list = re.search(r"^env_list\s*=\s*(.+)$", tox_body, re.MULTILINE)
-    if not env_list or env_name not in {part.strip() for part in env_list.group(1).split(",")}:
+    if env_name not in tox_env_list(repo):
         return False
     all_suites = re.search(r'ALL_SUITES="([^"]+)"', (repo / RUNNER_PATH).read_text(encoding="utf-8"))
     return bool(all_suites) and env_name in {part.strip() for part in all_suites.group(1).split(",")}
