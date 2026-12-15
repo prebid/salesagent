@@ -133,6 +133,20 @@ delivery read follows `get_media_buy_delivery.mdx:19` at v3.2.7:
 The quote keeps the spec's words; its link on `MEDIA_BUY_NOT_FOUND` points into the spec's own
 site and is left out here.
 
+Until #2483, such a buy keeps the `valid_actions` its status derives, which list update actions
+that update refuses for it. That is a known departure from `get_media_buys.mdx:17` at v3.2.7:
+
+> Any media buy returned by `get_media_buys` MUST be reachable by every task in its
+> `valid_actions`. Sales agents MUST NOT mark a buy read-only, hide it, or refuse updates on the
+> basis that it was not originally created via AdCP. When an action is unavailable for business
+> reasons (contractual obligations, platform constraints, policy), the seller MUST omit only that
+> action from `valid_actions` — never the whole set, and never merely because the buy was
+> created outside AdCP. A seller that returns non-AdCP buys with a systematically empty
+> `valid_actions` is non-conformant; that pattern is indistinguishable from hiding the buy.
+
+#2483 closes it: an archived product keeps reaching its adapter, so the update the buy's
+`valid_actions` list is reachable again.
+
 **An edit to a product reaches buys that already booked it.** An operator can change a product's
 inventory mapping while a buy waits for approval or runs, and approval, updates and creative
 pushes then read the new mapping. That is true on main. RFC #2529 §3 "Product publication and
@@ -331,6 +345,9 @@ Amendments to the design approved on 2026-12-13, each approved by the owner:
   in [Getting an adapter](#getting-an-adapter).
 - A delivery read reports a stored buy that reaches no adapter with zero metrics and the
   advisory, and a snapshot read answers `SNAPSHOT_UNSUPPORTED` for its packages (2026-12-15), in
+  [Products under a live buy](#products-under-a-live-buy).
+- Until #2483, a stored buy that reaches no adapter keeps its status-derived `valid_actions`, a
+  known departure from `get_media_buys.mdx:17` (2026-12-15), in
   [Products under a live buy](#products-under-a-live-buy).
 
 A change to this page is an owner-approved amendment, in its own commit, listed in the pull
