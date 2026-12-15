@@ -779,49 +779,23 @@ def given_no_snapshot_for_package(ctx: dict, pkg_id: str) -> None:
 
 @given("the ad platform adapter supports realtime reporting")
 def given_adapter_supports_reporting(ctx: dict) -> None:
-    """Configure the adapter mock to support realtime reporting for snapshots.
+    """Stand in for the ad server with an adapter that supports realtime reporting and has no data yet.
 
-    FIXME: When the harness supports full adapter capability
-    configuration, this step should also set up mock reporting endpoints that
-    return test data (impressions, spend, etc.).
+    The same stand-in as the short-form Givens, at the factory's builders. A later
+    ``snapshot data is available for package`` Given adds the package's snapshot to it.
     """
-    env = ctx["env"]
-    assert "adapter" in env.mock, (
-        "Step claims 'the ad platform adapter supports realtime reporting' "
-        "but no adapter mock is configured in the test environment"
-    )
-    adapter_mock = env.mock["adapter"].return_value
-    adapter_mock.supports_realtime_reporting = True
-
-
-@given("the ad platform adapter does not support realtime reporting")
-def given_adapter_no_reporting(ctx: dict) -> None:
-    """Configure the adapter to NOT support realtime reporting."""
-    env = ctx["env"]
-    assert "adapter" in env.mock, (
-        "Step claims 'the ad platform adapter does not support realtime reporting' "
-        "but no adapter mock is configured in the test environment"
-    )
-    adapter_mock = env.mock["adapter"].return_value
-    adapter_mock.supports_realtime_reporting = False
-
-
-@given(parsers.parse("the ad platform adapter exists"))
-def given_adapter_exists(ctx: dict) -> None:
-    """Confirm adapter exists (default state in harness)."""
-    env = ctx["env"]
-    assert "adapter" in env.mock, (
-        "Step claims 'the ad platform adapter exists' but no adapter mock is configured in the test environment"
-    )
+    _patch_adapter_with_snapshot(ctx, {})
 
 
 @given(parsers.parse("the adapter supports realtime reporting and data is available"))
+@given("the ad platform adapter exists")
 def given_adapter_reporting_with_data(ctx: dict) -> None:
     """Adapter supports reporting AND snapshot data is available.
 
     Stands in for the ad server at the factory's builders with an adapter whose
     get_packages_snapshot returns realistic snapshot data keyed by the packages created in
-    earlier Given steps.
+    earlier Given steps. "The ad platform adapter exists" is the same adapter, so a row that
+    does not request snapshots is graded against an ad server that would answer them.
     """
 
     snapshot_data: dict[str, dict] = {}
@@ -907,6 +881,7 @@ def given_adapter_reporting_mixed(ctx: dict, pkg1: str, pkg2: str) -> None:
 
 
 @given(parsers.parse("the adapter does not support realtime reporting"))
+@given("the ad platform adapter does not support realtime reporting")
 def given_adapter_no_realtime(ctx: dict) -> None:
     """Configure adapter to NOT support realtime reporting (short form).
 
@@ -2296,23 +2271,24 @@ def then_error_code_with_suggestion(ctx: dict, code: str) -> None:
 
 @then(parsers.parse("no snapshot or snapshot_unavailable_reason on any package"))
 def then_no_snapshot_fields(ctx: dict) -> None:
-    """Assert no snapshot-related fields on any package.
+    """No package on the wire carries a ``snapshot`` or ``snapshot_unavailable_reason`` key.
 
-    Step text: 'no snapshot or snapshot_unavailable_reason on any package'.
+    Step text: 'no snapshot or snapshot_unavailable_reason on any package'. The claim is the
+    keys' absence, so it is read off the buyer's wire: a key sent as null is a violation too.
     Violations are collected across ALL packages before reporting.
     """
-
-    buys = _get_media_buys(ctx)
+    checked: list[str] = []
     snapshot_violations: list[str] = []
-    for buy in buys:
-        for pkg in getattr(buy, "packages", []) or []:
-            pkg_id = getattr(pkg, "package_id", "?")
-            snapshot = getattr(pkg, "snapshot", None)
-            reason = getattr(pkg, "snapshot_unavailable_reason", None)
-            if snapshot is not None:
-                snapshot_violations.append(f"{pkg_id}: has snapshot={snapshot!r}")
-            if reason is not None:
-                snapshot_violations.append(f"{pkg_id}: has snapshot_unavailable_reason='{reason}'")
+    for buy in wire_field(ctx, "media_buys"):
+        for package in buy.get("packages") or []:
+            checked.append(package.get("package_id", "?"))
+            snapshot_violations.extend(
+                f"{package.get('package_id', '?')}: has {key}={package[key]!r}"
+                for key in ("snapshot", "snapshot_unavailable_reason")
+                if key in package
+            )
+    seeded = set(ctx["seeded_packages"])
+    assert seeded <= set(checked), f"the response left out seeded packages {sorted(seeded - set(checked))}"
     # Violation path: snapshot fields ARE present when they should NOT be
     assert not snapshot_violations, (
         f"{len(snapshot_violations)} snapshot field violation(s) found when not requested: "

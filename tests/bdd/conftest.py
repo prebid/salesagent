@@ -4311,9 +4311,8 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             # a2a, mcp and rest. Same correction as the two status-filter outlines: the
             # obligation is the pin's schema-constraint code, not a STATUS_FILTER_* code
             # the protocol never declared.
-            # inv-153-3/4/5 moved to _UC019_SNAPSHOT_HARNESS_GAP_TAGS (#1721 M4):
-            # they were mislabeled here as production gaps but actually fail on the
-            # Given (no adapter mock in this harness), never reaching graded behavior.
+            # inv-153-3/4/5 left this set (#1721 M4): they failed on the Given, not on
+            # production, and are graduated below with main-snapshot.
             # Sandbox mode (response echo) — not implemented
             "T-UC-019-sandbox-happy",
             # Graduated (6szx): T-UC-019-sandbox-validation — BR-RULE-209 INV-7:
@@ -4361,33 +4360,17 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             # transports this module collects; its total absence of [rest] is a
             # module-wide parametrize-time gap filed separately.
         }
-        # Snapshot scenarios (main-snapshot, inv-153-3/4/5) use the long-form Givens "the ad
-        # platform adapter supports / does not support realtime reporting"
-        # (given_adapter_supports_reporting / given_adapter_no_reporting). Those assert
-        # "adapter" in env.mock and stand in no ad server, and MediaBuyListEnv has no adapter
-        # mock, so the scenarios fail on the Given before reaching production. The short-form
-        # Givens of the partition and boundary snapshot outlines do stand one in at the
-        # factory's builders, and those rows grade the capability (forcing the stand-in's
-        # realtime flag turns their SNAPSHOT_UNSUPPORTED rows red). This is a TEST-HARNESS
-        # gap, not a production one. SNAPSHOT_UNSUPPORTED from a real adapter is graded by
-        # @T-ADAPTER-FACTORY-snapshot-unsupported.
-        _UC019_SNAPSHOT_HARNESS_GAP_TAGS: set[str] = {
-            "T-UC-019-main-snapshot",
-            "T-UC-019-inv-153-3",
-            "T-UC-019-inv-153-4",
-            "T-UC-019-inv-153-5",
-        }
-        if marker_names & _UC019_SNAPSHOT_HARNESS_GAP_TAGS:
-            item.add_marker(
-                pytest.mark.xfail(
-                    reason="UC-019 test-harness gap: the long-form snapshot Givens "
-                    "(given_adapter_supports_reporting / given_adapter_no_reporting) stand in "
-                    "no ad server and assert an adapter mock MediaBuyListEnv does not have, "
-                    "so the scenarios fail on the Given before reaching production — FIXME",
-                    strict=False,
-                )
-            )
-        elif marker_names & _UC019_XFAIL_TAGS:
+        # Graduated: T-UC-019-main-snapshot, T-UC-019-inv-153-3, T-UC-019-inv-153-4 and
+        # T-UC-019-inv-153-5 (the snapshot harness gap). Their long-form Givens ("the ad platform
+        # adapter supports / does not support realtime reporting") asserted an adapter mock
+        # MediaBuyListEnv does not have, so they failed on the Given. Those Givens now stand in
+        # the same ad server as the short forms, at the factory's builders. The four XPASSed,
+        # then passed plainly with this route removed, on mcp, a2a and rest (box slice
+        # f29bf9a53aa0451ea79b24e61c3e6abf). Each turns red against its own Given with the
+        # stand-in's realtime flag flipped. Their e2e_rest nodes stay xfailed in _UC019_E2E_MOCK_TAGS: the stand-in
+        # patches the builders in the test process, and the live server's ad server is the real
+        # mock.
+        if marker_names & _UC019_XFAIL_TAGS:
             item.add_marker(
                 pytest.mark.xfail(
                     reason="UC-019 spec-production gap — feature not yet implemented",
@@ -4482,17 +4465,19 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             # and xpasses on all three transports: get-media-buys-request.json gives the
             # array branch minItems 1, so [] fails the schema. "all seven" grades and
             # passes as before.
-            # Snapshot: not-requested variant fails (include_snapshot=false path)
-            (
-                "T-UC-019-partition-snapshot",
-                {"snapshot_not_requested"},
-                "UC-019: snapshot_not_requested path not implemented",
-            ),
-            # Snapshot boundary: omitted/false/mixed variants fail
+            # Graduated: T-UC-019-partition-snapshot "snapshot_not_requested" and
+            # T-UC-019-boundary-snapshot "include_snapshot omitted" and "include_snapshot
+            # explicitly false". Their reason ("not implemented") was wrong: they failed on
+            # "the ad platform adapter exists", which asserted an adapter mock this harness
+            # does not have. The Given now stands in an ad server that would answer snapshots,
+            # and the Then reads the keys' absence off the wire. They pass on mcp, a2a and rest
+            # (box slice f29bf9a53aa0451ea79b24e61c3e6abf), and turn red with snapshots read
+            # whatever the request asks. They build no adapter, so they run on e2e_rest too.
+            # Snapshot boundary: the mixed variant fails
             (
                 "T-UC-019-boundary-snapshot",
-                {"include_snapshot omitted", "include_snapshot explicitly false", "mixed"},
-                "UC-019: snapshot boundary omitted/false/mixed paths not implemented",
+                {"mixed"},
+                "UC-019: snapshot boundary mixed path not implemented",
             ),
             # Graduated: identity_missing (impl/a2a/mcp) — only missing_principal_id
             # and principal_not_found still fail.
@@ -4565,6 +4550,11 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
                 # Adapter mock (get_adapter patch) has no effect in Docker.
                 "T-UC-019-partition-snapshot",
                 "T-UC-019-boundary-snapshot",
+                # The same stand-in, graduated in process (see the Graduated note above).
+                "T-UC-019-main-snapshot",
+                "T-UC-019-inv-153-3",
+                "T-UC-019-inv-153-4",
+                "T-UC-019-inv-153-5",
             }
             if marker_names & _UC019_E2E_SUITE_DB_SEED_TAGS:
                 item.add_marker(
@@ -4586,6 +4576,11 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
                 # - "snapshot returned"/"all packages" expect real snapshot data
                 # - "does not support" expects UNSUPPORTED but mock says supported=True
                 ("T-UC-019-boundary-snapshot", "snapshot null"),
+                # The rows that do not request snapshots build no adapter, so the stand-in's
+                # absence on the live server changes nothing they grade.
+                ("T-UC-019-partition-snapshot", "snapshot_not_requested"),
+                ("T-UC-019-boundary-snapshot", "include_snapshot omitted"),
+                ("T-UC-019-boundary-snapshot", "include_snapshot explicitly false"),
             }
             _mock_graduated = any(tag in marker_names and substr in nodeid for tag, substr in _UC019_E2E_MOCK_GRADUATED)
             if marker_names & _UC019_E2E_MOCK_TAGS and not _mock_graduated:
