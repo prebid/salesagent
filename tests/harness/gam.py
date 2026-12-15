@@ -16,6 +16,7 @@ be made into declares that, with its own reason.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -513,6 +514,7 @@ class GamSellerMixin:
             format_templates=format_templates,
             onboarding={"trafficker_id": trafficker_id},
         )
+        self._gam_requests_at_sale = self._gam_requests()
 
     def _become_gam_seller(
         self,
@@ -878,6 +880,34 @@ class GamSellerMixin:
         (``stub_gam_client``'s ``created_objects``, kept for the ``GAM_CREATE_METHODS``).
         """
         return list(self.mock["gam_client"].return_value.created_objects.get((service, method), []))
+
+    def _gam_requests(self) -> Counter[str]:
+        """Every request made of the stand-in GAM network so far, counted.
+
+        Each time a service was asked for is ``"Service"``, and each call on it
+        ``"Service.method"``. Read off the stand-in's own record (``stub_gam_client``), so
+        reading it asks GAM for nothing.
+        """
+        client = self.mock["gam_client"].return_value
+        lookups = [call.args[0] for call in client.GetService.call_args_list]
+        calls = [
+            f"{service}.{call[0]}"
+            for service in dict.fromkeys(lookups)
+            for call in client.services[service].method_calls
+        ]
+        return Counter(lookups + calls)
+
+    @realize_e2e(
+        e2e_unsupported("a real network keeps no record of the calls it answered, only of the state they left")
+    )
+    def gam_requests_since_sale(self) -> list[str]:
+        """What the seller asked of the stand-in GAM network after :meth:`sell_through_gam` made it a GAM seller.
+
+        Each service it asked for (``"Service"``) and each call on one (``"Service.method"``),
+        including a service asked for and then failed before any call. The harness's own
+        set-up of the stand-in network, before and during the sale, is not counted.
+        """
+        return sorted((self._gam_requests() - self._gam_requests_at_sale).elements())
 
     @realize_e2e(
         e2e_unsupported(

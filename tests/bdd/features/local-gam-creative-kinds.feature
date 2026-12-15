@@ -469,8 +469,7 @@ Feature: A Google Ad Manager seller creates each creative as the GAM creative it
     Given the buyer's creative "cr-sandbox-tag", under review, a display_tag carrying the tag URL "https://ads.example.com/tag.js?slot=4", is assigned to the media buy it just created
     When the seller approves creative "cr-sandbox-tag"
     Then the seller's approval of creative "cr-sandbox-tag" reports nothing
-    And Google Ad Manager created no creative
-    And Google Ad Manager received no order and no line item
+    And Google Ad Manager was asked nothing after the seller sold through it
 
   @T-UC-002-local-gam-creative-retroactive-push-html5-bundle @extension
   Scenario: An html5 creative the seller approves after its buy was booked is created as one HTML5 creative on the booked line item

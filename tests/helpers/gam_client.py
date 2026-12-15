@@ -395,6 +395,8 @@ def stub_gam_client(
 
     client.GetService.side_effect = lambda name, *_args, **_kwargs: services.setdefault(name, MagicMock())
     client.created_objects = created
+    # Each service by name, so a reader can see the calls on one without asking for it again.
+    client.services = services
     return client
 
 

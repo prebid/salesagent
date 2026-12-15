@@ -15,7 +15,6 @@ from pytest_bdd import given, parsers, then, when
 
 from tests.bdd.steps._outcome_helpers import (
     capture_created_media_buy,
-    require_payload,
     wire_advisory,
     wire_advisory_errors,
     wire_entry,
@@ -85,12 +84,9 @@ def given_seller_deletes_created_buy_product(ctx: dict) -> None:
 @then("the delivery report covers the media buy it just created, with no error")
 def then_delivery_covers_created_buy(ctx: dict) -> None:
     """The delivery response carries no error and reports the created buy, read off the wire."""
-    from src.core.schemas import GetMediaBuyDeliveryResponse
-
     media_buy_id = ctx["created_media_buy_id"]
-    payload = require_payload(ctx)
-    assert isinstance(payload, GetMediaBuyDeliveryResponse), f"not a delivery response: {payload!r}"
-    assert not payload.errors, f"delivery for {media_buy_id!r} carried {payload.errors!r}"
+    errors = wire_advisory_errors(ctx)
+    assert errors == [], f"delivery for {media_buy_id!r} carried {errors!r}"
     reported = [delivery.get("media_buy_id") for delivery in wire_field(ctx, "media_buy_deliveries")]
     assert reported == [media_buy_id], f"delivery reported {reported!r}, not the created buy {media_buy_id!r}"
 
@@ -139,3 +135,12 @@ def then_delivery_omits_created_buy_with_advisory(ctx: dict) -> None:
         **{"details.media_buy_id": media_buy_id},
     )
     assert advisory["recovery"] == "terminal", f"the advisory for {media_buy_id!r} is {advisory!r}"
+
+
+@when("the Buyer Agent requests the media buy it just created with its package snapshots")
+def when_request_created_buy_with_snapshots(ctx: dict) -> None:
+    """get_media_buys for the buy create_media_buy returned, its id read off the create wire, with snapshots."""
+    from src.core.schemas import GetMediaBuysRequest
+
+    media_buy_id = capture_created_media_buy(ctx)
+    dispatch_request(ctx, req=GetMediaBuysRequest(media_buy_ids=[media_buy_id], include_snapshot=True))

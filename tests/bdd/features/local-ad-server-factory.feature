@@ -42,33 +42,39 @@
 # success response cannot carry CONFIGURATION_ERROR (enums/error-code.json, "Wire placement"),
 # and transport-errors.mdx "Seller-Specific Error Codes" gives the X_{VENDOR}_{CODE} spelling.
 #
+# The scenarios are the factory's decision table, one row per case: the record (none, unknown,
+# registered but unbuildable, buildable) by the account (sandbox or not) by the path (class
+# facts for get_products, a built adapter for create, update, delivery and get_media_buys with
+# snapshots). A sandbox account is decided before the record, so its rows include the ad
+# servers the seller cannot build.
+#
 # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/core/product.json pointer=/properties/delivery_measurement
 # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/core/product-filters.json pointer=/properties/channels
 # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/enums/error-code.json
 # @source repo=adcp ref=v3.2.7 path=docs/media-buy/advanced-topics/sandbox.mdx
 Feature: One factory builds every adapter from the tenant's ad-server record (local)
 
+  # One row per ad server: a filter on a channel its adapter serves matches the product, and a
+  # filter on one it does not serve excludes it. The second request is what grades the adapter's
+  # defaults: with none, a product that declares no channels has no basis to be excluded.
+  # Broadstreet and Triton are ad servers the seller cannot build; their class facts still answer.
   @T-ADAPTER-FACTORY-channel-served @ad_server_factory_products
-  Scenario Outline: A channel filter matches a product with no channels on a channel its ad server serves - <adapter_type>
+  Scenario Outline: A channel filter on a product with no channels follows its ad server's channels - <adapter_type>
     Given a tenant is configured for product discovery
     And the tenant runs the "<adapter_type>" ad server
     And the seller offers product "undeclared" with no channels
-    When the buyer requests products filtering channels by "<channel>"
+    When the buyer requests products filtering channels by "<served>"
     Then the buyer receives exactly the products "undeclared"
+    When the buyer requests products filtering channels by "<unserved>"
+    Then the buyer receives no products
 
     Examples:
-      | adapter_type      | channel         |
-      | mock              | streaming_audio |
-      | google_ad_manager | olv             |
-      | kevel             | retail_media    |
-
-  @T-ADAPTER-FACTORY-channel-unserved @ad_server_factory_products
-  Scenario: A channel filter excludes a product with no channels on a channel its ad server does not serve
-    Given a tenant is configured for product discovery
-    And the tenant runs the "google_ad_manager" ad server
-    And the seller offers product "undeclared" with no channels
-    When the buyer requests products filtering channels by "streaming_audio"
-    Then the buyer receives no products
+      | adapter_type      | served          | unserved        |
+      | mock              | streaming_audio | retail_media    |
+      | google_ad_manager | olv             | streaming_audio |
+      | kevel             | retail_media    | olv             |
+      | broadstreet       | display         | olv             |
+      | triton            | podcast         | display         |
 
   @T-ADAPTER-FACTORY-measurement @ad_server_factory_products
   Scenario Outline: A product with no delivery measurement announces its ad server's default - <adapter_type>
@@ -82,6 +88,16 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
       | adapter_type      | provider          |
       | mock              | mock              |
       | google_ad_manager | google_ad_manager |
+
+  # A tenant with no ad-server record has no adapter: its products take the generic defaults
+  # (provider "publisher"), not the mock adapter's, and get_products still lists them.
+  @T-ADAPTER-FACTORY-no-record-products @ad_server_factory_products
+  Scenario: get_products answers a tenant with no ad-server record with the generic defaults
+    Given a tenant is configured for product discovery
+    And the tenant has no ad server configuration
+    And the seller offers product "unmeasured" with no delivery measurement
+    When the buyer requests products
+    Then product "unmeasured" announces delivery measurement provider "publisher"
 
   @T-ADAPTER-FACTORY-refused-get-products @ad_server_factory_products
   Scenario: get_products is refused when the tenant's ad server is unknown
@@ -159,6 +175,8 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
       | adapter_type      |
       | google_ad_manager |
       | kevel             |
+      | broadstreet       |
+      | triton            |
 
   @T-ADAPTER-FACTORY-refused-update @ad_server_factory_buys
   Scenario Outline: update_media_buy is refused when the seller cannot build its ad server - <adapter_type>
@@ -174,6 +192,7 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
       | adapter_type          |
       | __no_such_ad_server__ |
       | broadstreet           |
+      | triton                |
 
   @T-ADAPTER-FACTORY-refused-delivery @ad_server_factory_buys
   Scenario Outline: get_media_buy_delivery is refused when the seller cannot build its ad server - <adapter_type>
@@ -189,6 +208,34 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
       | adapter_type          |
       | __no_such_ad_server__ |
       | broadstreet           |
+      | triton                |
+
+  # get_media_buys builds the buys' adapters only for snapshots. Until #2895 answers an ad server
+  # the seller cannot build per package (SNAPSHOT_UNSUPPORTED), it refuses the whole read.
+  @T-ADAPTER-FACTORY-refused-snapshot @ad_server_factory_buys
+  Scenario Outline: get_media_buys with snapshots is refused when the seller cannot build its ad server - <adapter_type>
+    Given a valid create_media_buy request with packages
+    And the account exists and is active
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    Given the tenant runs the "<adapter_type>" ad server
+    When the Buyer Agent requests the media buy it just created with its package snapshots
+    Then the response contains error code CONFIGURATION_ERROR
+
+    Examples:
+      | adapter_type          |
+      | __no_such_ad_server__ |
+      | broadstreet           |
+
+  @T-ADAPTER-FACTORY-no-record-snapshot @ad_server_factory_buys
+  Scenario: get_media_buys with snapshots is refused when the tenant has no ad-server record
+    Given a valid create_media_buy request with packages
+    And the account exists and is active
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    Given the tenant has no ad server configuration
+    When the Buyer Agent requests the media buy it just created with its package snapshots
+    Then the response contains error code CONFIGURATION_ERROR
 
   @T-ADAPTER-FACTORY-no-record @ad_server_factory_buys
   Scenario: get_media_buy_delivery is refused when the tenant has no ad-server record

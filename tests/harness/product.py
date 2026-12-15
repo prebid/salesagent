@@ -160,6 +160,22 @@ class ProductEnv(PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin,
         set_adapter_type(self, self._tenant_id, adapter_type)
         self._guard("ad_server", lambda: set_adapter_type(self, self._tenant_id, restore))
 
+    def remove_ad_server_record(self) -> None:
+        """The tenant has no ``adapter_config`` record, for this scenario: its operator chose no ad server.
+
+        ``get_products`` reads the record (``adapter_factory.seller_accounts``) on every
+        transport, so deleting it is the whole setup. The product-discovery tenant is shared by
+        every scenario over e2e, so the record's ad server is put back when the env exits.
+        """
+        from src.core.database.models import AdapterConfig
+        from tests.factories.core import delete_adapter_config, set_adapter_type
+
+        previous = self.get_session().get(AdapterConfig, self._tenant_id)
+        restore = previous.adapter_type if previous is not None else "mock"
+        delete_adapter_config(self.get_session(), self._tenant_id)
+        self._commit_factory_data()
+        self._guard("ad_server", lambda: set_adapter_type(self, self._tenant_id, restore))
+
     def open_settings_page(self) -> AdminResponse:
         """The operator opens the tenant's settings page, on this env's transport; the page must render."""
         response = self.admin_request(self.tenant_id, "get", "settings")

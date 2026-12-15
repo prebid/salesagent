@@ -1197,6 +1197,13 @@ def then_gam_no_serving_change(ctx: dict) -> None:
     assert calls == [], f"expected no association action; GAM received {calls}"
 
 
+@then("Google Ad Manager was asked nothing after the seller sold through it")
+def then_gam_was_asked_nothing(ctx: dict) -> None:
+    """No request reached any GAM service: sandbox.mdx (v3.2.7) :229, "MUST NOT make real ad platform API calls"."""
+    requests = ctx["env"].gam_requests_since_sale()
+    assert requests == [], f"expected the seller to ask GAM nothing; it asked {requests}"
+
+
 @then("Google Ad Manager created no creative")
 def then_gam_created_no_creative(ctx: dict) -> None:
     """Nothing reached GAM's CreativeService."""
