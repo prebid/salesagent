@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, NewType
 
-from src.adapters import find_adapter_class, get_adapter_class
+from src.adapters import get_adapter_class
 from src.adapters.google_ad_manager import GoogleAdManager
 from src.adapters.kevel import Kevel
 from src.adapters.mock_ad_server import MockAdServer
@@ -424,9 +424,13 @@ def _build_mock(config: AdapterConfig, identity: ResolvedIdentity) -> MockAdServ
     that ad server's one creative fact: when it takes creatives onto booked orders (GAM), the
     simulator does too, and the push, the approval's upload and the hold reach the simulator.
     A tenant that configured the mock gets the mock as it is, which takes none.
+
+    Raises:
+        AdCPConfigurationError: A sandbox account stands in for an adapter type outside the
+            registry: an unknown ad server is refused everywhere.
     """
     tenant = identity.tenant
-    stands_in_for = find_adapter_class(config.adapter_type) if identity.in_sandbox else None
+    stands_in_for = get_adapter_class(config.adapter_type) if identity.in_sandbox else None
     return MockAdServer(
         _simulating_adapter_config(config),
         identity.principal,

@@ -178,6 +178,20 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
       | broadstreet       |
       | triton            |
 
+  # The sandbox decision does not reach past the registry: an unknown ad server is refused
+  # everywhere, a sandbox account included, as it is on a production account. A buy on a sandbox
+  # account whose tenant's record later names an unknown ad server is refused on update, where
+  # the simulating adapter would otherwise answer.
+  @T-ADAPTER-FACTORY-sandbox-unknown @ad_server_factory_buys
+  Scenario: update_media_buy on a sandbox account is refused when the tenant's ad server is unknown
+    Given a valid create_media_buy request with packages
+    And the request targets a sandbox account
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    Given the tenant runs the "__no_such_ad_server__" ad server
+    When the Buyer Agent changes the budget of the media buy it just created
+    Then the response contains error code CONFIGURATION_ERROR
+
   @T-ADAPTER-FACTORY-refused-update @ad_server_factory_buys
   Scenario Outline: update_media_buy is refused when the seller cannot build its ad server - <adapter_type>
     Given a valid create_media_buy request with packages

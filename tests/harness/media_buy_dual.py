@@ -346,10 +346,14 @@ class MediaBuyDualEnv(MediaBuyCreateEnv):
         When step's own docstring already named ``_flatten_update_request`` as
         the one owner of that overlay; now it is.
         """
+        from pydantic_core import to_jsonable_python
+
         kwargs.pop("credential", None)
         body = self._flatten_update_request(kwargs)
         body.pop("media_buy_id", None)
-        return body
+        # A step may name the account as the typed reference a Given seeded (``ctx["account_ref"]``):
+        # the HTTP body is JSON, which the A2A and MCP clients produce for themselves.
+        return dict(to_jsonable_python(body))
 
     def _run_update_rest_request(self, *, signed: SignatureRealization = False, **kwargs: Any) -> Any:
         # ``signed`` is DECLARED here for the same reason ``_run_rest_request`` above
