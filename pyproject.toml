@@ -19,7 +19,9 @@ dependencies = [
     "psycopg2-binary>=2.9.9",
     "authlib>=1.9.1",  # GHSA-8m4g-j4wp-wgcg (fixed in 1.9.1), GHSA-6v38-4h7w-rj9h + GHSA-fch4-3c6x-j4gc + GHSA-7vr2-2fgp-9w7p + GHSA-c5mf-xmp2-59rc + GHSA-x4rv-c3wx-4cr8 (1.9.0), GHSA-jj7h-c3hg-m23x (1.8.0); earlier GHSA-jj8c-mmj3-mmgv; PYSEC-2026-188
     "oauthlib>=4.0.0",  # GHSA-xpv3-w29h-x7cv / PYSEC-2026-4114; transitive via googleads -> google-auth-oauthlib -> requests-oauthlib
-    "fastapi>=0.133.0",  # 0.133.0 adds starlette 1.0+ support (PYSEC-2026-161)
+    # FastAPI 0.137 nests included routers in app.routes (_IncludedRouter), which
+    # tests/harness/address_table.py walks to find the REST routes.
+    "fastapi>=0.133.0,<0.137",  # 0.133.0 adds starlette 1.0+ support (PYSEC-2026-161)
     "starlette>=1.0.1",  # PYSEC-2026-161 / CVE-2026-48710 (BadHost); explicit pin — fastapi allows 0.50.x
     "uvicorn>=0.23.0",
     # aiohttp dropped (93a35c946): retry_utils imported it only for exception
@@ -30,7 +32,9 @@ dependencies = [
     # the package is no longer resolved at all. Import is banned by
     # ruff-egress.toml.
     "alembic>=1.13.0",
-    "sqlalchemy>=2.0.0",
+    # SQLAlchemy 2.1 maps postgresql:// to psycopg 3 (we ship psycopg2) and drops
+    # the sqlalchemy.ext.mypy plugin mypy.ini loads.
+    "sqlalchemy>=2.0.0,<2.1",
     "waitress>=3.0.0",
     "pytz>=2024.1",
     "httpx>=0.28.1",
@@ -75,7 +79,7 @@ dependencies = [
 # (Playwright-based UI test infra, not part of the standard dev workflow).
 [project.optional-dependencies]
 ui-tests = [
-    "playwright==1.65.2",
+    "playwright==1.66.0",
     "pytest-playwright>=0.7.2",  # 0.6.x caps pytest<9.0.0; bump to allow pytest>=9.0.3 (GHSA-6w46-j5rx-g56g)
     "pytest-asyncio>=1.1.0",
     "allure-pytest==2.16.2",
