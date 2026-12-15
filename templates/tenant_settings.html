@@ -2625,12 +2625,11 @@ result = await client.tools.get_products(brief="video ads")</pre>
 <div id="settings-config"
      data-tenant-id="{{ tenant.tenant_id }}"
      data-tenant-name="{{ tenant.name }}"
-     data-active-adapter="{{ active_adapter }}"
+     data-is-gam="{{ 'true' if is_gam else 'false' }}"
      data-a2a-port="{{ mcp_port }}"
      data-mcp-port="{{ mcp_port }}"
      data-is-production="{% if is_production %}true{% else %}false{% endif %}"
      data-virtual-host="{{ tenant.virtual_host }}"
-     data-tenant-ad-server="{{ active_adapter or '' }}"
      style="display: none;">
 </div>
 

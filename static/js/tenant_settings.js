@@ -4,7 +4,7 @@
  * Configuration is passed via data attributes on #settings-config element:
  * - data-script-name: Flask script_name for URL routing
  * - data-tenant-id: Current tenant ID
- * - data-active-adapter: Active adapter name
+ * - data-is-gam: Whether the tenant's ad server is Google Ad Manager, in any registry spelling
  * - data-a2a-port: A2A server port
  * - data-is-production: Production environment flag
  * - data-virtual-host: the host this tenant is served at
@@ -21,7 +21,7 @@ const config = (function() {
     return {
         tenantId: configEl.dataset.tenantId || '',
         tenantName: configEl.dataset.tenantName || '',
-        activeAdapter: configEl.dataset.activeAdapter || '',
+        isGam: configEl.dataset.isGam === 'true',
         a2aPort: configEl.dataset.a2aPort || '8091',
         mcpPort: configEl.dataset.mcpPort || '8080',
         isProduction: configEl.dataset.isProduction === 'true',
@@ -1171,9 +1171,7 @@ function updatePrincipal(principalId) {
 
 // Fetch GAM advertisers for principal mapping
 function fetchGAMAdvertisers() {
-    const activeAdapter = config.activeAdapter;
-
-    if (activeAdapter !== 'google_ad_manager') {
+    if (!config.isGam) {
         alert('GAM advertiser sync is only available when Google Ad Manager adapter is active');
         return;
     }
