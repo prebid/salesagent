@@ -76,6 +76,25 @@ def test_the_upgrade_writes_the_record_the_column_describes(at_previous):
     }
 
 
+def test_the_upgrade_writes_a_column_only_tenant_that_needs_no_manual_approval(at_previous):
+    """The #1976 decision: a tenant with ``ad_server = 'mock'`` and no record approves without review.
+
+    On main, ``MockAdServer`` read a missing ``manual_approval_required`` as false, so the record
+    the backfill writes carries false for every approval flag and buyers see no change.
+    """
+    engine, db_url = at_previous
+    run_alembic_upgrade(db_url, _REVISION)
+
+    with engine.connect() as conn:
+        flags = conn.execute(
+            text(
+                "SELECT gam_manual_approval_required, kevel_manual_approval_required, mock_manual_approval_required "
+                "FROM adapter_config WHERE tenant_id = 't_column_only'"
+            )
+        ).one()
+    assert tuple(flags) == (False, False, False)
+
+
 def test_the_upgrade_leaves_no_tenant_whose_column_names_an_ad_server_without_a_record(at_previous):
     engine, db_url = at_previous
     run_alembic_upgrade(db_url, _REVISION)
