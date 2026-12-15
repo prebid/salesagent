@@ -129,7 +129,7 @@ class _SimulatedCreativesManager:
     Core pushes a creative to a booked order through ``adapter.creatives_manager`` (the
     seller's approval of a buy or of a creative) and holds one through
     ``set_creative_serving``. A sandbox account is answered by this simulator whatever ad
-    server the seller runs (``adapter_factory._build``), and sandbox.mdx (v3.2.7) :232 asks
+    server the seller runs (``adapter_factory._build``), and sandbox.mdx (v3.2.7) :235 asks
     for "realistic response shapes with simulated data", so when that ad server traffics
     creatives the simulator answers both: the upload through its own
     ``add_creative_assets``, the serving toggle as a no-op.
@@ -215,6 +215,7 @@ class MockAdServer(AdServerAdapter):
         super().__init__(config, principal, creative_engine, tenant_id)
         self._order_name_template = order_name_template
         self._tenant_ai_config = tenant_ai_config
+        self.creatives_manager: _SimulatedCreativesManager | None = None
         if traffics_creatives:
             self.capabilities = replace(type(self).capabilities, supports_creative_trafficking=True)
             self.creatives_manager = _SimulatedCreativesManager(self)

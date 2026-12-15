@@ -454,15 +454,17 @@ Feature: A Google Ad Manager seller creates each creative as the GAM creative it
 
   # A buy on a sandbox account is pushed to the simulating adapter, never to the seller's live
   # ad server: docs/media-buy/advanced-topics/sandbox.mdx (v3.2.7) :11 "Once a request references
-  # a sandbox account, the entire request is treated as sandbox", and :229 "MUST NOT make real ad
+  # a sandbox account, the entire request is treated as sandbox", and :232 "MUST NOT make real ad
   # platform API calls". The seller's approval pushes as the buy's owner on the buy's account.
   # The control is the retroactive-push scenario above: the same buy on the buyer's production
   # account is pushed to Google Ad Manager. The simulator answers the push, so the seller is
-  # told it succeeded (sandbox.mdx :232, "MUST return realistic response shapes with
+  # told it succeeded (sandbox.mdx :235, "MUST return realistic response shapes with
   # simulated data"). The Thens read what the GAM network holds, so they run on every transport:
-  # a call to the live network would leave the order, the line item or the creative behind.
+  # a booking or a push that reached the live network would leave the order, the line item or the
+  # creative behind. A push refused before anything is created leaves nothing; the -no-request
+  # sibling below grades that the push was not made at all.
   @T-UC-002-local-gam-creative-retroactive-push-sandbox @extension
-  Scenario: A creative the seller approves for a buy on a sandbox account is not pushed to Google Ad Manager
+  Scenario: A creative the seller approves for a buy on a sandbox account leaves no order, line item or creative in Google Ad Manager
     Given the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product formats '{"format_options": [{"format_kind": "display_tag", "format_option_id": "tag_url_728x90", "params": {"width": 728, "height": 90, "supported_delivery_types": ["tag_url"], "slots": [{"asset_group_id": "serving_tag", "asset_type": "display_tag", "required": true}]}}]}'
     And the request targets a sandbox account
     When the Buyer Agent sends the create_media_buy request

@@ -19,8 +19,8 @@
 # CONFIGURATION_ERROR naming that setting, which tells on the wire that the Kevel adapter was
 # built. Google Ad Manager is graded where it runs for real (local-gam-seller.feature): a GAM
 # record without synced inventory is refused by the setup gate before an adapter is built. A
-# sandbox account is answered by the simulating adapter whatever the record names (sandbox.mdx
-# 3.2.7 :11, :229).
+# sandbox account is answered by the simulating adapter whatever registered ad server the record
+# names (sandbox.mdx 3.2.7 :11, :232); an unknown one is refused, as everywhere.
 #
 # An ad server the seller cannot build is a deployment misconfiguration, so the seller refuses
 # the request rather than answering with the mock adapter. AdCP 3.2.7 enums/error-code.json
@@ -37,10 +37,12 @@
 # credentials. A stored buy reaches its ad server through the products its packages book; when
 # the seller deletes that product, the buyer still sees no change: the buy keeps updating and
 # reporting delivery (#2483). Those two scenarios are strict xfails until #2483 lands; meanwhile
-# the seller refuses the update with CONFIGURATION_ERROR, and leaves the buy out of a delivery
-# read with its seller-specific advisory X_PREBID_PERSISTED_VALUE_UNRENDERABLE (terminal): a
-# success response cannot carry CONFIGURATION_ERROR (enums/error-code.json, "Wire placement"),
-# and transport-errors.mdx "Seller-Specific Error Codes" gives the X_{VENDOR}_{CODE} spelling.
+# the seller refuses the update with CONFIGURATION_ERROR, reports the buy in a delivery read with
+# zero metrics, and answers a snapshot read with SNAPSHOT_UNSUPPORTED for its packages, each read
+# with its seller-specific advisory X_PREBID_PERSISTED_VALUE_UNRENDERABLE (terminal): a success
+# response cannot carry CONFIGURATION_ERROR (enums/error-code.json, "Wire placement"), and
+# transport-errors.mdx "Seller-Specific Error Codes" gives the X_{VENDOR}_{CODE} spelling. The
+# interim scenarios grade those answers until #2483 rewrites them.
 #
 # The scenarios are the factory's decision table, one row per case: the record (none, unknown,
 # registered but unbuildable, buildable) by the account (sandbox or not) by the path (class

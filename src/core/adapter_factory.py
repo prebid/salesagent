@@ -282,7 +282,7 @@ class BuyAdapters:
 
         A buy whose products the seller no longer holds is answered as unreached, so work over
         many buys goes on for the others. An adapter the seller cannot build refuses the whole
-        work; #2895 answers that per buy instead.
+        work; #2895 answers a snapshot read per package instead.
 
         Raises:
             AdCPConfigurationError: An account's adapter cannot be built.
@@ -371,11 +371,11 @@ def _build(identity: ResolvedIdentity, config: AdapterConfig | None) -> Adapter:
 
     * :11 "Sandbox is account-level, not per-request. Once a request references a sandbox
       account, the entire request is treated as sandbox."
-    * :229 "MUST NOT make real ad platform API calls (no real orders, line items, etc.)".
-    * :232 "MUST return realistic response shapes with simulated data", which is why this
+    * :232 "MUST NOT make real ad platform API calls (no real orders, line items, etc.)".
+    * :235 "MUST return realistic response shapes with simulated data", which is why this
       ROUTES rather than refuses.
 
-    ``accounts.sandbox`` is the ONLY input, per :221 "Sandbox mode is determined solely by the
+    ``accounts.sandbox`` is the ONLY input, per :224 "Sandbox mode is determined solely by the
     account reference", and per critical pattern #11.
     """
     if config is None:

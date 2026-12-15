@@ -1657,7 +1657,7 @@ def push_creative_to_existing_buy(
         # tests/integration/test_push_creative_to_existing_buy.py): the buy's owner is read and
         # resolved with no unit open, inside the factory, before the work block opens. The push
         # acts as the buy's owner ON THE BUY'S ACCOUNT, so a buy on a sandbox account is pushed
-        # to the simulating adapter and never to a live ad server (sandbox.mdx 3.2.7 :229).
+        # to the simulating adapter and never to a live ad server (sandbox.mdx 3.2.7 :232).
         with AdminCreativeUoW(tenant_id) as buy_uow:
             assert buy_uow.media_buys is not None
             buy = buy_uow.media_buys.get_by_id(media_buy_id)
@@ -1858,7 +1858,7 @@ def hold_creative_at_ad_server(
 
     The ad server is the one the creative's booked buys sit on: their products' account, reached
     as the buys' owner on each buy's own account, so a creative on a sandbox buy is held at the
-    simulating adapter and never at a live ad server (sandbox.mdx 3.2.7 :229). Trafficking is
+    simulating adapter and never at a live ad server (sandbox.mdx 3.2.7 :232). Trafficking is
     decided by :func:`_creative_trafficker`, as for the push.
     """
     from src.core.database.repositories.uow import AdminCreativeUoW
@@ -1878,10 +1878,10 @@ def hold_creative_at_ad_server(
         stored = BuyAdapters.of_owners(tenant_id, media_buy_ids)
         for unreached in stored.unreached:
             logger.warning(
-                "[HOLD] Ad server creative %s not held on media buy %s: %s",
-                ad_server_creative_id,
-                unreached.media_buy_id,
-                unreached.cause,
+                log_safe(
+                    f"[HOLD] Ad server creative {ad_server_creative_id} not held on media buy "
+                    f"{unreached.media_buy_id}: {unreached.cause}"
+                )
             )
         for group in stored.groups:
             trafficker = _creative_trafficker(

@@ -12,6 +12,7 @@ import pytest
     ("adapter_type", "is_gam"),
     [
         ("google_ad_manager", True),
+        ("gam", True),
         ("mock", False),
         ("kevel", False),
     ],

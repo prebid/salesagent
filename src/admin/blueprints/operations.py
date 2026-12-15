@@ -227,7 +227,7 @@ def media_buy_detail(tenant_id, media_buy_id):
 
                 # The operator view acts as the buy's owner on the buy's own account, through the
                 # adapter of the buy's ad-server account, so a buy on a sandbox account is read
-                # from the simulating adapter, never a live ad server (sandbox.mdx 3.2.7 :229). A
+                # from the simulating adapter, never a live ad server (sandbox.mdx 3.2.7 :232). A
                 # buy whose products are gone is refused by ``StoredBuys.one``, logged by best_effort above.
                 adapter = BuyAdapters.of_owners(tenant_id, [media_buy_id]).one().adapter
 

@@ -37,7 +37,6 @@ from sqlalchemy.orm import Session
 
 from src.core.database.database_session import get_db_session, get_separate_session
 from src.core.database.repositories.account import AccountRepository
-from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.audit_log import AuditLogRepository
 from src.core.database.repositories.creative import CreativeAssignmentRepository, CreativeRepository
 from src.core.database.repositories.currency_limit import CurrencyLimitRepository
@@ -571,19 +570,17 @@ class SyncJobUoW(BaseUoW):
 
     A sync is a sequence of these units, never one unit around its work: every unit shares
     the thread's scoped session, so a unit opened inside another closes the outer one's
-    session (``src.services.sync_jobs.recording_job_failure``). The adapter config is here for
-    the adapter type a new job records.
+    session (``src.services.sync_jobs.recording_job_failure``). The adapter type a new job
+    records comes from its caller, which reads the tenant's record.
 
     Args:
         tenant_id: Tenant scope for all repository queries.
     """
 
     sync_jobs: SyncJobRepository | None
-    adapter_config: AdapterConfigRepository | None
 
     _REPOSITORIES: ClassVar[Mapping[str, type]] = {
         "sync_jobs": SyncJobRepository,
-        "adapter_config": AdapterConfigRepository,
     }
 
 

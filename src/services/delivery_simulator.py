@@ -96,6 +96,8 @@ class DeliverySimulator:
                 results = session.execute(stmt).all()
 
                 restarted_count = 0
+                # Each tenant's ad server, read once per tenant (None: no tenant row).
+                adapter_type_of: dict[str, str | None] = {}
                 for media_buy, _webhook_config in results:
                     # Check if simulation is already running (reaps dead
                     # entries on read — closes the prior missing-reap gap).
@@ -122,14 +124,14 @@ class DeliverySimulator:
                     if not product:
                         continue
 
-                    # Get tenant to check adapter type (adapter is configured at tenant level, not product level)
-                    tenant_stmt = select(Tenant).where(Tenant.tenant_id == media_buy.tenant_id)
-                    tenant = session.scalars(tenant_stmt).first()
-                    if not tenant:
-                        continue
+                    # The tenant's ad server (configured at tenant level, not product level)
+                    if media_buy.tenant_id not in adapter_type_of:
+                        tenant_stmt = select(Tenant).where(Tenant.tenant_id == media_buy.tenant_id)
+                        tenant = session.scalars(tenant_stmt).first()
+                        adapter_type_of[media_buy.tenant_id] = tenant.adapter_type if tenant else None
 
                     # Only restart for mock adapter tenants (simulations only run with mock adapter)
-                    if tenant.adapter_type != "mock":
+                    if adapter_type_of[media_buy.tenant_id] != "mock":
                         continue
 
                     # Get simulation config from product

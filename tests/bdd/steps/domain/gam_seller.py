@@ -1210,7 +1210,7 @@ def then_gam_no_serving_change(ctx: dict) -> None:
 
 @then("Google Ad Manager was asked nothing after the seller sold through it")
 def then_gam_was_asked_nothing(ctx: dict) -> None:
-    """No request reached any GAM service: sandbox.mdx (v3.2.7) :229, "MUST NOT make real ad platform API calls"."""
+    """No request reached any GAM service: sandbox.mdx (v3.2.7) :232, "MUST NOT make real ad platform API calls"."""
     requests = ctx["env"].gam_requests_since_sale()
     assert requests == [], f"expected the seller to ask GAM nothing; it asked {requests}"
 

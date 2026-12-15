@@ -262,11 +262,10 @@ def read_adapter_config(tenant_id: str) -> AdapterConfig | None:
     """Read a tenant's AdapterConfig in a fresh, single-use session, detached
     for use after the session closes.
 
-    The ONE session-owning read for AdapterConfig outside the UoW/impl layer.
-    ``src/core/helpers/adapter_helpers.py`` (4 call sites) routes through this
-    instead of each opening its own ``get_db_session()`` -- the guard's
-    legitimate session home is the repository layer, not a helper module one
-    call frame from ``_impl`` (#1721 M2). ``AdapterConfig`` has no
+    The ONE session-owning read for AdapterConfig outside the UoW/impl layer:
+    ``adapter_factory.seller_accounts`` and the GAM admin blueprint route through it
+    instead of each opening its own ``get_db_session()`` -- the guard's legitimate
+    session home is the repository layer (#1721 M2). ``AdapterConfig`` has no
     relationships and every column is eagerly loaded by the plain SELECT below,
     so ``session.expunge()`` is enough to detach it safely -- no
     ``DetachedInstanceError`` risk on later attribute access.
