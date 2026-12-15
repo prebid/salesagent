@@ -467,7 +467,7 @@ adapters (`BuyAdapters(identity, uow).of(media_buy_ids)` and `.for_products(prod
 buyer's request, `BuyAdapters.of_owners(tenant_id, media_buy_ids)` for work that acts as each buy's
 owner, each answering the groups and the buys no adapter reaches), `get_adapter(identity, product)`
 for work on a product, and `seller_accounts(tenant_id)` for work with no product. A single buy has
-one group until #2483 books one buy across keys: `.one(media_buy_id)` on the answer returns it, and
+one group until #2483 books one buy across keys: `.one()` on the answer returns it, and
 refuses a stored buy that reaches no ad server. There is no fallback to the mock adapter.
 Tests stand in for the ad server at the factory's builders only (`AdServerStandInMixin`,
 `ad_server_stand_in` in `tests/harness/_mixins.py`). Registry keys: `gam`/`google_ad_manager`,

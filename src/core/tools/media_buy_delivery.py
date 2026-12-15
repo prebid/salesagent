@@ -66,7 +66,7 @@ from adcp.types.domains.media_buy.get_media_buy_delivery_request import (
     AttributionWindow,
 )
 
-from src.core.schemas import Error, persisted_value_advisory
+from src.core.schemas import Error, unreached_buy_advisories
 
 # Seller platform default attribution model (BR-RULE-092). The AdCP response
 # AttributionWindow requires a non-null ``model``; when the buyer does not
@@ -220,9 +220,11 @@ def get_media_buy_delivery(
         # unit's session. A buy the seller can no longer reach is reported in errors[] with the
         # advisory for seller-owned stored state, and below with zero metrics.
         stored = BuyAdapters(identity, uow).of([media_buy_id for media_buy_id, _ in target_media_buys])
+        # structural-guard: advisory per-buy result in GetMediaBuyDeliveryResponse.errors[]
         adapter_errors.extend(
-            persisted_value_advisory(EntityRefDetails(media_buy_id=unreached.media_buy_id))
-            for unreached in stored.unreached
+            unreached_buy_advisories(
+                (unreached.media_buy_id for unreached in stored.unreached), field="media_buy_deliveries"
+            )
         )
         # THE BUYER'S HALF OF THE SUPPRESSED REPORTING STREAM. AdCP.1
         # ``L3/webhooks.mdx`` :666 asks for two things of a ``reporting_webhook``
@@ -285,15 +287,13 @@ def get_media_buy_delivery(
         total_conversions: float | None = None
         total_conversion_value: float | None = None
 
-        # Each group's buys read through the group's adapter, in the order the buys were asked
-        # for within a group, then the buys no adapter reaches, with no adapter.
-        buy_of = dict(target_media_buys)
-        reads: list[tuple[str, Adapter | None]] = [
-            (media_buy_id, group.adapter) for group in stored.groups for media_buy_id in group.media_buy_ids
-        ]
-        reads.extend((unreached.media_buy_id, None) for unreached in stored.unreached)
+        # Each buy reads through its group's adapter, in request order; a buy no adapter reaches
+        # has none.
+        adapter_of: dict[str, Adapter] = {
+            media_buy_id: group.adapter for group in stored.groups for media_buy_id in group.media_buy_ids
+        }
         for media_buy_id, buy, adapter in (
-            (media_buy_id, buy_of[media_buy_id], adapter) for media_buy_id, adapter in reads
+            (media_buy_id, buy, adapter_of.get(media_buy_id)) for media_buy_id, buy in target_media_buys
         ):
             try:
                 # Determine status from the persisted lifecycle column,

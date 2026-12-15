@@ -118,15 +118,17 @@ def then_inventory_sync_status(ctx: dict, shows: str) -> None:
     assert ("Inventory Sync Status" in headings) is expected, f"the inventory section's headings are {headings!r}"
 
 
-@then("the response's errors carry no CONFIGURATION_ERROR")
-def then_success_errors_carry_no_configuration_error(ctx: dict) -> None:
-    """No entry of the success response's errors[] has code CONFIGURATION_ERROR, read off the wire.
+@then(parsers.parse("the response's errors carry no {code}"))
+def then_success_errors_carry_no_code(ctx: dict, code: str) -> None:
+    """No entry of the success response's errors[] has code *code*, read off the wire.
 
-    AdCP 3.2.7 enums/error-code.json, CONFIGURATION_ERROR: "Wire placement. The deployment cannot
-    produce a success artifact, so sellers MUST flip transport-level failure markers".
+    For CONFIGURATION_ERROR, AdCP 3.2.7 enums/error-code.json: "Wire placement. The deployment
+    cannot produce a success artifact, so sellers MUST flip transport-level failure markers". For
+    X_PREBID_PERSISTED_VALUE_UNRENDERABLE, the advisory for a buy no ad server reaches: its
+    absence tells a buy that reached an ad server from one that did not.
     """
     codes = [entry.get("code") for entry in wire_advisory_errors(ctx)]
-    assert "CONFIGURATION_ERROR" not in codes, f"a success response carried errors with codes {codes!r}"
+    assert code not in codes, f"a success response carried errors with codes {codes!r}"
 
 
 @when("the Buyer Agent requests the media buy it just created with its package snapshots")

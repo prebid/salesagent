@@ -31,8 +31,13 @@ from src.adapters import find_adapter_class, get_adapter_class
 from src.adapters.google_ad_manager import GoogleAdManager
 from src.adapters.kevel import Kevel
 from src.adapters.mock_ad_server import MockAdServer
-from src.core.errors.details import ConfigurationDetails
-from src.core.exceptions import AdCPConfigurationError, AdCPPersistedStateError
+from src.core.errors.details import ConfigurationDetails, EntityRefDetails
+from src.core.exceptions import (
+    AdCPConfigurationError,
+    AdCPInternalError,
+    AdCPPersistedStateError,
+    AdCPSalesAgentError,
+)
 
 if TYPE_CHECKING:
     from src.adapters.base import AdServerAdapter
@@ -126,14 +131,22 @@ class UnreachedCause(StrEnum):
     #: The seller no longer holds any product the buy's packages book (until #2483 archives
     #: products instead of deleting them).
     NO_PRODUCT_HELD = "no_product_held"
+    #: The buy's owner does not resolve from its row (``identity_of``): its principal is gone, or
+    #: its account refuses, for one. Work that acts as the owner cannot act on this buy.
+    OWNER_UNRESOLVED = "owner_unresolved"
 
 
 @dataclass(frozen=True)
 class UnreachedBuy:
-    """A stored buy no adapter reaches, and why: a defect in the seller's store the buyer cannot repair."""
+    """A stored buy no adapter reaches, and why: a defect in the seller's store the buyer cannot repair.
+
+    ``error`` is the refusal that left it unreached, when one was raised: an owner that does not
+    resolve carries ``identity_of``'s, which a single-buy flow raises as it is (:meth:`StoredBuys.one`).
+    """
 
     media_buy_id: str
     cause: UnreachedCause
+    error: AdCPSalesAgentError | None = None
 
 
 @dataclass(frozen=True)
@@ -148,16 +161,22 @@ class StoredBuys:
 
     groups: tuple[BuyGroup, ...]
     unreached: tuple[UnreachedBuy, ...] = ()
+    #: The stored buys asked for, in request order; none for a buy being created.
+    requested: tuple[str, ...] = ()
 
-    def one(self, media_buy_id: str | None) -> BuyGroup:
-        """The one group of work on the single buy *media_buy_id*: a buy being created is ``None``.
+    def one(self) -> BuyGroup:
+        """The one group of work on the single buy asked for, stored or being created.
 
         For update, approval, the push, create and the operations page, which run one flow with
-        one adapter. A stored buy in no group reaches no ad server, and is refused here, once, for
-        every single-buy flow.
+        one adapter. A stored buy in no group reaches no ad server (its products are gone, or the
+        buy has no row), and is refused here, once, for every single-buy flow. A buy being created
+        always has its products, so its group is always there.
 
         Raises:
+            AdCPSalesAgentError: The refusal the buy's owner raised when it did not resolve, as
+                it is.
             AdCPPersistedStateError: CONFIGURATION_ERROR, terminal: the buy reaches no ad server.
+            AdCPInternalError: The buy reached more than one ad-server account (the ceiling below).
 
         CEILING: one group per buy. RFC #2529 §6 fixes the order: "Step 3 (#2483) groups a buy's
         packages by the connection key of their products' adapters" and lands before the
@@ -165,11 +184,21 @@ class StoredBuys:
         load has the tenant's key, and #2483 rewrites update, approval and create to plan and
         execute per connection before #2890 can make a second key. So a second group is an
         invariant violated in this code, not a request to refuse: the owner replaced the
-        cross-account refusal with booking, and it never reaches a buyer as an error code. The
-        first group is never taken silently.
+        cross-account refusal with booking, so a second group is this seller's own fault, never
+        a buyer's: it is raised as INTERNAL_ERROR, and the first group is never taken silently.
         """
+        media_buy_id = self.requested[0] if self.requested else None
+        for unreached in self.unreached:
+            if unreached.error is not None:
+                raise unreached.error
         groups = self.groups
-        assert len(groups) <= 1, f"a single buy reached {len(groups)} ad-server accounts before #2483 books across them"
+        if len(groups) > 1:
+            raise AdCPInternalError(
+                details=EntityRefDetails(media_buy_id=media_buy_id),
+                internal_detail=RuntimeError(
+                    f"a single buy reached {len(groups)} ad-server accounts before #2483 books across them"
+                ),
+            )
         if not groups:
             raise AdCPPersistedStateError(details=ConfigurationDetails(media_buy_id=media_buy_id))
         return groups[0]
@@ -208,9 +237,12 @@ class BuyAdapters:
         sessions of its own), and the products are loaded in a second unit. The adapters outlive
         it: an adapter holds no session. A buy with no row is left out.
 
+        Each owner resolves on its own: a buy whose owner does not (its principal is gone, its
+        account refuses) is answered as unreached, carrying the refusal, so work over many buys
+        goes on for the others and a single-buy flow raises it (:meth:`StoredBuys.one`).
+
         Raises:
-            AdCPConfigurationError: A buy's owner row is gone, or an account's adapter cannot be
-                built.
+            AdCPConfigurationError: An account's adapter cannot be built.
         """
         # Call-time import: tests patch src.core.database.repositories.MediaBuyUoW.
         from src.core.database.repositories import MediaBuyUoW
@@ -221,19 +253,29 @@ class BuyAdapters:
             owner_of = {
                 buy.media_buy_id: (buy.principal_id, buy.account_id) for buy in uow.media_buys.get_by_ids(media_buy_ids)
             }
-        identities = {
-            (principal_id, account_id): identity_of(tenant_id, principal_id, account_id)
-            for principal_id, account_id in dict.fromkeys(owner_of.values())
-        }
+        identities: dict[tuple[str, str | None], ResolvedIdentity] = {}
+        refusals: dict[tuple[str, str | None], AdCPSalesAgentError] = {}
+        for principal_id, account_id in dict.fromkeys(owner_of.values()):
+            try:
+                identities[principal_id, account_id] = identity_of(tenant_id, principal_id, account_id)
+            except AdCPSalesAgentError as refusal:
+                refusals[principal_id, account_id] = refusal
+        stored_ids = [media_buy_id for media_buy_id in media_buy_ids if media_buy_id in owner_of]
         with MediaBuyUoW(tenant_id) as uow:
-            return _stored_buys(
+            stored = _stored_buys(
                 uow,
                 {
                     media_buy_id: identities[owner_of[media_buy_id]]
-                    for media_buy_id in media_buy_ids
-                    if media_buy_id in owner_of
+                    for media_buy_id in stored_ids
+                    if owner_of[media_buy_id] in identities
                 },
             )
+        unresolved = tuple(
+            UnreachedBuy(media_buy_id, UnreachedCause.OWNER_UNRESOLVED, refusals[owner_of[media_buy_id]])
+            for media_buy_id in stored_ids
+            if owner_of[media_buy_id] in refusals
+        )
+        return StoredBuys(groups=stored.groups, unreached=stored.unreached + unresolved, requested=tuple(media_buy_ids))
 
     def of(self, media_buy_ids: Sequence[str]) -> StoredBuys:
         """The stored buys *media_buy_ids*, grouped, acting for the request's caller.
@@ -288,7 +330,7 @@ def _stored_buys(uow: MediaBuyUoW | AdminCreativeUoW, identity_of_buy: Mapping[s
             unreached.append(UnreachedBuy(media_buy_id, UnreachedCause.NO_PRODUCT_HELD))
             continue
         rows.extend((identity, media_buy_id, product) for product in products)
-    return StoredBuys(groups=_grouped(rows), unreached=tuple(unreached))
+    return StoredBuys(groups=_grouped(rows), unreached=tuple(unreached), requested=tuple(identity_of_buy))
 
 
 def _grouped(rows: Iterable[tuple[ResolvedIdentity, str | None, Product]]) -> tuple[BuyGroup, ...]:

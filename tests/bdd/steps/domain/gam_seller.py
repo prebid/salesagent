@@ -721,6 +721,12 @@ def given_buyer_holds_booked_buy(
         ctx["other_buyers_media_buy"] = media_buy
 
 
+@given(parsers.parse('the account of the buyer\'s buy with package "{package_id}" is {status}'))
+def given_booked_buy_account_status(ctx: dict, package_id: str, status: str) -> None:
+    """The buyer's buy booking *package_id* is on an account of its own, in *status* (enums/account-status.json)."""
+    ctx["env"].put_booked_buy_on_account(package_id, status=status)
+
+
 @given(parsers.parse('the seller deletes the product of package "{package_id}"'))
 def given_seller_deletes_product_of_package(ctx: dict, package_id: str) -> None:
     """The seller deletes the product the booked package books, through the Admin UI's product delete route."""

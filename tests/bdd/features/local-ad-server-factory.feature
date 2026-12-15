@@ -238,6 +238,7 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     And the buyer is advertiser "kevel-advertiser-1" at its "kevel" ad server
     When the Buyer Agent requests the media buy it just created with its package snapshots
     Then every package of the media buy it just created answers SNAPSHOT_UNSUPPORTED and carries no snapshot
+    And the response's errors carry no X_PREBID_PERSISTED_VALUE_UNRENDERABLE
 
   # get_media_buys builds the buys' adapters only for snapshots. Until #2895 answers an ad server
   # the seller cannot build per package (SNAPSHOT_UNSUPPORTED), it refuses the whole read.

@@ -122,6 +122,7 @@ from src.core.schemas import (
     SnapshotUnavailableReason,
     Targeting,
     persisted_value_advisory,
+    unreached_buy_advisories,
 )
 from src.core.schemas._pinned_fields import revision_minimum
 
@@ -201,9 +202,9 @@ def _get_media_buys_impl(
         # and its packages answer SNAPSHOT_UNSUPPORTED. An adapter the seller cannot build
         # refuses the whole read; #2895 answers that per package instead.
         stored = BuyAdapters(identity, uow).of(all_media_buy_ids) if req.include_snapshot else StoredBuys(groups=())
+        # structural-guard: advisory per-buy result in GetMediaBuysResponse.errors[]
         row_advisories.extend(
-            persisted_value_advisory(EntityRefDetails(media_buy_id=unreached.media_buy_id))
-            for unreached in stored.unreached
+            unreached_buy_advisories((unreached.media_buy_id for unreached in stored.unreached), field="media_buys")
         )
         unsupported_buys = {unreached.media_buy_id for unreached in stored.unreached}
 

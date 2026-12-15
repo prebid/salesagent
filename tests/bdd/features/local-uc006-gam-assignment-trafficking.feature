@@ -259,6 +259,21 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
     Then Google Ad Manager holds one creative, showing "https://example.com/banner.png"
     And Google Ad Manager holds that creative on line items "5000016, 5000017" as not serving
 
+  # The same obligation when the account of one of its buys is suspended. The hold acts as each
+  # buy's owner, on the buy's own account, and an owner that does not resolve leaves out its own
+  # buy only: the creative is still held from serving.
+  @T-UC-006-local-gam-change-under-review-held-beside-suspended-account
+  Scenario: A changed creative under review stops serving at GAM when the account of one of its buys is suspended
+    Given the buyer holds a buy booked in Google Ad Manager as order "6000018" in status "pending_start" whose package "pkg-kept" is line item "5000018" accepting 300x250
+    And the buyer holds a buy booked in Google Ad Manager as order "6000019" in status "pending_start" whose package "pkg-suspended" is line item "5000019" accepting 300x250
+    And the buyer synced a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to packages "pkg-kept, pkg-suspended"
+    And the account of the buyer's buy with package "pkg-suspended" is suspended
+    And the tenant has approval_mode "require-human"
+    And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner-v2.png" assigned to package "pkg-kept"
+    When the Buyer Agent syncs the creative with assignments
+    Then Google Ad Manager holds one creative, showing "https://example.com/banner.png"
+    And Google Ad Manager holds that creative on line items "5000018, 5000019" as not serving
+
   # The same content sent again under review is not a revision: nothing enters review, and GAM
   # keeps serving it.
   @T-UC-006-local-gam-unchanged-under-review-serves

@@ -1060,7 +1060,7 @@ def _update_media_buy_impl(
             # inside the unit, after the last write: on the thread whose cached ContextManager
             # session is the unit's session, that record commits and closes it (#2682).
             # A buy whose products the seller no longer holds is refused by ``StoredBuys.one``.
-            adapter = BuyAdapters(identity, uow).of([media_buy_id_to_use]).one(media_buy_id_to_use).adapter
+            adapter = BuyAdapters(identity, uow).of([media_buy_id_to_use]).one().adapter
             today = date.today()
 
             # spec (core/product.json `property_targeting_allowed`): reject property_list targeting

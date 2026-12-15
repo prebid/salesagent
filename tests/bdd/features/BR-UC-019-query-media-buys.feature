@@ -627,7 +627,11 @@ Feature: BR-UC-019 Query Media Buys
     Then the response is compliant with the get_media_buys spec
     And package "pkg-001" should have snapshot_unavailable_reason "SNAPSHOT_UNSUPPORTED"
     And package "pkg-002" should have snapshot_unavailable_reason "SNAPSHOT_UNSUPPORTED"
+    And the response's errors carry no X_PREBID_PERSISTED_VALUE_UNRENDERABLE
     # BR-RULE-153 INV-3: All packages get SNAPSHOT_UNSUPPORTED
+    # Locally added: the buy reached its ad server, which reports no realtime delivery. A buy that
+    # reached none answers SNAPSHOT_UNSUPPORTED too, with the seller's persisted-value advisory;
+    # its absence tells the two apart.
 
   @T-UC-019-inv-153-4 @invariant @BR-RULE-153
   Scenario: INV-4 holds - temporarily unavailable when adapter supports but no data

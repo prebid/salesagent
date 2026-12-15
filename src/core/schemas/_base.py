@@ -7,7 +7,7 @@
 import copy
 import re
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
@@ -435,6 +435,19 @@ def persisted_value_advisory(details: EntityRefDetails, *, field: str | None = N
     the response, when the caller knows one.
     """
     return Error.of(AppErrorCode.PERSISTED_VALUE_UNRENDERABLE, field=field, details=details)
+
+
+def unreached_buy_advisories(media_buy_ids: Iterable[str], *, field: str) -> list[Error]:
+    """The advisory for each stored buy no ad server reaches, naming the buy: the one builder of that answer.
+
+    A buy whose products the seller no longer holds (``adapter_factory.StoredBuys.unreached``) is
+    seller-owned stored state the buyer cannot repair (:func:`persisted_value_advisory`). *field*
+    names the response collection the buy is reported in.
+    """
+    return [
+        persisted_value_advisory(EntityRefDetails(media_buy_id=media_buy_id), field=field)
+        for media_buy_id in media_buy_ids
+    ]
 
 
 def canonical_agent_url(agent_url: object) -> str:
