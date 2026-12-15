@@ -1159,16 +1159,20 @@ def then_gam_creative_unmodified(ctx: dict) -> None:
     )
 )
 def then_gam_association_serving(ctx: dict, line_items: str, status: str) -> None:
-    """Each association of the one creative GAM created is ACTIVE (serving) or INACTIVE, line items in order."""
+    """Each association of the one creative GAM created is ACTIVE (serving) or INACTIVE.
+
+    Compared sorted: GAM gives its associations no meaningful order, and a repeated
+    association still counts.
+    """
     (creative,) = _creatives_created(ctx)
-    expected = [
-        (line_item.strip(), "ACTIVE" if status == "serving" else "INACTIVE") for line_item in line_items.split(",")
-    ]
-    held = [
+    expected = sorted(
+        [(line_item.strip(), "ACTIVE" if status == "serving" else "INACTIVE") for line_item in line_items.split(",")]
+    )
+    held = sorted(
         (str(a["lineItemId"]), a.get("status", "ACTIVE"))
         for a in _licas_created(ctx)
         if str(a["creativeId"]) == str(creative["id"])
-    ]
+    )
     assert held == expected, f"expected GAM to hold that creative as {expected}; it holds {held}"
 
 
