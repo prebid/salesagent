@@ -1440,13 +1440,9 @@ def execute_approved_media_buy(
 
                     # The approval goes on without the upload when the ad server takes creatives
                     # but this adapter cannot upload them, as it did before the one decision.
-                    try:
-                        trafficker = _creative_trafficker(adapter)
-                    except AdCPConfigurationError as unavailable:
-                        logger.warning(
-                            log_safe(f"[APPROVAL] Creatives of media buy {media_buy_id} not uploaded: {unavailable!r}")
-                        )
-                        trafficker = None
+                    trafficker = _creative_trafficker(
+                        adapter, skip_unavailable_as=f"[APPROVAL] Creatives of media buy {media_buy_id} not uploaded"
+                    )
 
                     # Call adapter's add_creative_assets method
                     # For GAM, the media_buy_id is the GAM order ID
@@ -1585,7 +1581,9 @@ def execute_approved_media_buy(
         return _mark_approval_failed(tenant_id, media_buy_id, _approval_error(e))
 
 
-def _creative_trafficker(adapter: Adapter) -> "GAMCreativesManager | _SimulatedCreativesManager | None":
+def _creative_trafficker(
+    adapter: Adapter, *, skip_unavailable_as: str | None = None
+) -> "GAMCreativesManager | _SimulatedCreativesManager | None":
     """The service that takes creatives onto *adapter*'s booked orders, or None when it takes none.
 
     The one place core decides creative trafficking, for the approval's upload, the push and
@@ -1594,15 +1592,24 @@ def _creative_trafficker(adapter: Adapter) -> "GAMCreativesManager | _SimulatedC
     the ad server it stands in for (``adapter_factory._build_mock``). The ``hasattr`` probe is
     the pre-existing one, kept here alone until #2483 moves creatives behind the contract.
 
+    An ad server that takes creatives through an adapter that cannot upload them (GAM with no
+    advertiser) is refused, for the push, which reports it to the seller. A caller that goes on
+    without the upload (the approval, as on main, and the hold) names its work in
+    *skip_unavailable_as*: the refusal is logged under that label and answered as None.
+
     Raises:
         AdCPConfigurationError: The ad server takes creatives, but this adapter cannot upload
-            them (GAM with no advertiser). Each caller decides what that means for its work.
+            them, and *skip_unavailable_as* is None.
     """
     if not adapter.capabilities.supports_creative_trafficking:
         return None
     if hasattr(adapter, "creatives_manager") and adapter.creatives_manager:
         return adapter.creatives_manager
-    raise AdCPConfigurationError(field="creatives_manager")
+    unavailable = AdCPConfigurationError(field="creatives_manager")
+    if skip_unavailable_as is None:
+        raise unavailable
+    logger.warning(log_safe(f"{skip_unavailable_as}: {unavailable!r}"))
+    return None
 
 
 @dataclass(frozen=True)
@@ -1872,11 +1879,9 @@ def hold_creative_at_ad_server(
         # creative once for the group's buys. A buy the seller can no longer reach (its product
         # was deleted) is skipped and logged; the creative is still held for the others.
         for group in BuyAdapters.of_owners(tenant_id, media_buy_ids, []):
-            try:
-                trafficker = _creative_trafficker(group.adapter)
-            except AdCPConfigurationError as unavailable:
-                logger.warning(log_safe(f"[HOLD] Ad server creative {ad_server_creative_id} not held: {unavailable!r}"))
-                continue
+            trafficker = _creative_trafficker(
+                group.adapter, skip_unavailable_as=f"[HOLD] Ad server creative {ad_server_creative_id} not held"
+            )
             if trafficker is not None:
                 trafficker.set_creative_serving(ad_server_creative_id, serving=False)
     except Exception as e:
