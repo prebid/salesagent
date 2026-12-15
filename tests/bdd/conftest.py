@@ -4361,14 +4361,16 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             # transports this module collects; its total absence of [rest] is a
             # module-wide parametrize-time gap filed separately.
         }
-        # Snapshot scenarios (main-snapshot, inv-153-3/4/5): given_adapter_supports_reporting /
-        # given_adapter_no_reporting assert "adapter" in env.mock, but MediaBuyListEnv
-        # (the UC-019 harness) deliberately runs get_media_buys against a real DB with
-        # NO adapter mock at all ("list is a pure read" — see the UC-019 harness comment).
-        # This is a TEST-HARNESS gap (the snapshot Given can never succeed), not a
-        # production behavior gap -- was mislabeled "spec-production gap" (#1721 M4
-        # dormancy tripwire caught it: the scenarios fail on the Given, before ever
-        # reaching the production code the reason claimed was ungraded).
+        # Snapshot scenarios (main-snapshot, inv-153-3/4/5) use the long-form Givens "the ad
+        # platform adapter supports / does not support realtime reporting"
+        # (given_adapter_supports_reporting / given_adapter_no_reporting). Those assert
+        # "adapter" in env.mock and stand in no ad server, and MediaBuyListEnv has no adapter
+        # mock, so the scenarios fail on the Given before reaching production. The short-form
+        # Givens of the partition and boundary snapshot outlines do stand one in at the
+        # factory's builders, and those rows grade the capability (forcing the stand-in's
+        # realtime flag turns their SNAPSHOT_UNSUPPORTED rows red). This is a TEST-HARNESS
+        # gap, not a production one. SNAPSHOT_UNSUPPORTED from a real adapter is graded by
+        # @T-ADAPTER-FACTORY-snapshot-unsupported.
         _UC019_SNAPSHOT_HARNESS_GAP_TAGS: set[str] = {
             "T-UC-019-main-snapshot",
             "T-UC-019-inv-153-3",
@@ -4378,10 +4380,10 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
         if marker_names & _UC019_SNAPSHOT_HARNESS_GAP_TAGS:
             item.add_marker(
                 pytest.mark.xfail(
-                    reason="UC-019 test-harness gap: MediaBuyListEnv wires no adapter mock "
-                    "(get_media_buys list is a pure DB read), so the snapshot Given steps "
-                    "(given_adapter_supports_reporting / given_adapter_no_reporting) cannot "
-                    "configure anything and fail before reaching the graded behavior — FIXME",
+                    reason="UC-019 test-harness gap: the long-form snapshot Givens "
+                    "(given_adapter_supports_reporting / given_adapter_no_reporting) stand in "
+                    "no ad server and assert an adapter mock MediaBuyListEnv does not have, "
+                    "so the scenarios fail on the Given before reaching production — FIXME",
                     strict=False,
                 )
             )

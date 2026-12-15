@@ -3504,6 +3504,19 @@ class IntegrationEnv(BaseTestEnv):
         # request defaults, and MediaBuyFactory.
         return tenant, principal
 
+    def map_principal_to_advertiser(self, platform_key: str, advertiser_id: str) -> None:
+        """This env's principal is *advertiser_id* at the ad server whose mapping key is *platform_key*.
+
+        The principal's ``platform_mappings`` entry the adapter reads its advertiser from
+        (``platform_mappings.resolve_adapter_id``), committed. Other entries are kept.
+        """
+        _tenant, principal = self.setup_default_data()
+        principal.platform_mappings = {
+            **(principal.platform_mappings or {}),
+            platform_key: {"advertiser_id": advertiser_id},
+        }
+        self._commit_factory_data()
+
     def setup_default_account(self, principal_id: str | None = None) -> Any:
         """Get-or-create the default Account (plus this principal's access to it).
 

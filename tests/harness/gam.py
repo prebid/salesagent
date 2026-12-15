@@ -536,12 +536,9 @@ class GamSellerMixin:
         from tests.factories import GAMInventoryFactory
         from tests.utils.tenant_setup import onboard_gam
 
-        tenant, principal = self.setup_default_data()
+        tenant, _principal = self.setup_default_data()
         onboard_gam(tenant, **onboarding)
-        principal.platform_mappings = {
-            **(principal.platform_mappings or {}),
-            "google_ad_manager": {"advertiser_id": advertiser_id},
-        }
+        self.map_principal_to_advertiser("google_ad_manager", advertiser_id)
         GAMInventoryFactory(tenant=tenant, inventory_id=ad_unit_id)
         self._gam_ad_unit_id = ad_unit_id
         settings = self._gam_product_settings(implementation_config, native_template_id, format_templates)

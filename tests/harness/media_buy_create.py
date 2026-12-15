@@ -82,6 +82,11 @@ def _live_ad_server_on_the_live_stack(
     self._write_adapter_config(adapter_type, gam_network_code=gam_network_code)
 
 
+#: The Kevel network a ``kevel`` record names (``run_ad_server``): never dialled, since building
+#: the adapter makes no network call.
+_KEVEL_NETWORK_ID = "kevel-network-1"
+_KEVEL_API_KEY = "kevel-api-key-1"
+
 #: Audit operation the Mock adapter writes, one row per creative push, as
 #: ``"<adapter_name>.<operation>"`` — so the lookup below is a substring match.
 _CREATIVE_PUSH_OPERATION = "add_creative_assets"
@@ -790,7 +795,10 @@ class MediaBuyCreateEnv(
            ``AdCPConfigurationError(field="authentication")``
            (google_ad_manager.py:176) before it builds a client manager, so the
            refusal reaches the wire as CONFIGURATION_ERROR and costs no network
-           call at all.
+           call at all. For ``kevel`` the network credentials go with it: Kevel's constructor
+           checks the principal's Kevel advertiser first, so a principal mapped to none is
+           still refused naming ``advertiser_id``, and one mapped to an advertiser builds the
+           real Kevel adapter, which makes no network call to be built.
 
         2. The fake adapter STOPS answering. The env stands in for the ad server at the
            factory's builders, so by default every adapter is the env's MagicMock, whatever
@@ -833,9 +841,17 @@ class MediaBuyCreateEnv(
         from tests.factories.core import set_adapter_type
 
         self.setup_default_data()
-        # The network code is read only on the GAM branch; harmless on the others, and spelling
-        # it unconditionally keeps one call site rather than a per-adapter kwargs dict.
-        set_adapter_type(self, self._tenant_id, adapter_type, gam_network_code=gam_network_code)
+        # The network code is read only on the GAM branch and the Kevel network credentials only
+        # on the Kevel one; harmless on the others, and spelling them unconditionally keeps one
+        # call site rather than a per-adapter kwargs dict.
+        set_adapter_type(
+            self,
+            self._tenant_id,
+            adapter_type,
+            gam_network_code=gam_network_code,
+            kevel_network_id=_KEVEL_NETWORK_ID,
+            kevel_api_key=_KEVEL_API_KEY,
+        )
 
     def _default_account_id(self) -> str:
         """The seeded account's id, or a literal when there is no DB bound.

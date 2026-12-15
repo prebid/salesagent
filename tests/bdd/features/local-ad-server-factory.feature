@@ -223,6 +223,22 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     When the Buyer Agent requests the media buy it just created with its package snapshots
     Then every package of the media buy it just created carries a snapshot
 
+  # A seller whose ad server reports no realtime delivery answers get_media_buys with snapshots
+  # SNAPSHOT_UNSUPPORTED for every package, with no snapshot (get_media_buys.mdx v3.2.7,
+  # SNAPSHOT_UNSUPPORTED: "the seller does not support package snapshots for this
+  # integration"). Kevel's adapter declares no realtime reporting, and the buy, created on the
+  # mock ad server, books products the seller holds, so the answer comes from the built adapter.
+  @T-ADAPTER-FACTORY-snapshot-unsupported @ad_server_factory_buys
+  Scenario: get_media_buys with snapshots answers SNAPSHOT_UNSUPPORTED from an ad server without realtime reporting
+    Given a valid create_media_buy request with packages
+    And the account exists and is active
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    Given the tenant runs the "kevel" ad server
+    And the buyer is advertiser "kevel-advertiser-1" at its "kevel" ad server
+    When the Buyer Agent requests the media buy it just created with its package snapshots
+    Then every package of the media buy it just created answers SNAPSHOT_UNSUPPORTED and carries no snapshot
+
   # get_media_buys builds the buys' adapters only for snapshots. Until #2895 answers an ad server
   # the seller cannot build per package (SNAPSHOT_UNSUPPORTED), it refuses the whole read.
   @T-ADAPTER-FACTORY-refused-snapshot @ad_server_factory_buys

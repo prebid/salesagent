@@ -28,7 +28,6 @@ from src.core.schemas import (
     GetMediaBuysRequest,
     GetMediaBuysResponse,
     Snapshot,
-    SnapshotUnavailableReason,
 )
 from src.core.tools.media_buy_list import (
     _compute_status,
@@ -37,7 +36,6 @@ from src.core.tools.media_buy_list import (
     _map_creative_status,
     _resolve_status_filter,
 )
-from tests.harness._mixins import ad_server_stand_in
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -124,8 +122,7 @@ def make_package(
     pkg.package_id = package_id
     pkg.budget = budget
     pkg.bid_price = bid_price
-    # Every package books a product; "prod_1" is the one the buys below book.
-    pkg.package_config = {"product_id": "prod_1", **(package_config or {})}
+    pkg.package_config = package_config or {}
     return pkg
 
 
@@ -394,8 +391,6 @@ def patched_internals():
         patch("src.core.tools.media_buy_list._fetch_creative_approvals") as m_approvals,
     ):
         m_approvals.return_value = {}
-        # Every buy books one product the seller holds, so the factory reaches its account.
-        uow = m_uow.return_value.__enter__.return_value
         yield SimpleNamespace(
             uow=m_uow,
             buys=m_buys,
@@ -444,40 +439,6 @@ class TestGetMediaBuysImpl:
     # transport-errors.mdx :206-220) and is graded where it is decided: the resolver mints
     # the refusal for every tool and every transport at once, and the wire shape is asserted
     # by the transport-blind auth scenarios rather than once per tool.
-
-    def test_snapshot_not_requested_when_false(self, patched_internals):
-        """When include_snapshot=False, adapter.get_packages_snapshot not called."""
-        buy = make_media_buy(start_date=date(2020, 1, 1), end_date=date(2099, 12, 31))
-        patched_internals.buys.return_value = [buy]
-        patched_internals.packages.return_value = {"buy_1": [make_package()]}
-
-        mock_adapter = MagicMock()
-        mock_adapter.capabilities.supports_realtime_reporting = True
-        mock_adapter.get_packages_snapshot = MagicMock()
-
-        with ad_server_stand_in(mock_adapter):
-            req = self._make_request()
-            _get_media_buys_impl(req.model_copy(update={"include_snapshot": False}), identity=make_identity())
-
-        mock_adapter.get_packages_snapshot.assert_not_called()
-
-    def test_snapshot_unavailable_when_adapter_lacks_support(self, patched_internals):
-        """When include_snapshot=True but adapter lacks get_packages_snapshot, mark as unsupported."""
-        buy = make_media_buy(start_date=date(2020, 1, 1), end_date=date(2099, 12, 31))
-        pkg = make_package()
-        patched_internals.buys.return_value = [buy]
-        patched_internals.packages.return_value = {"buy_1": [pkg]}
-
-        mock_adapter = MagicMock()
-        mock_adapter.capabilities.supports_realtime_reporting = False
-
-        with ad_server_stand_in(mock_adapter):
-            req = self._make_request()
-            response = _get_media_buys_impl(req.model_copy(update={"include_snapshot": True}), identity=make_identity())
-
-        pkg_response = response.media_buys[0].packages[0]
-        assert pkg_response.snapshot is None
-        assert pkg_response.snapshot_unavailable_reason == SnapshotUnavailableReason.SNAPSHOT_UNSUPPORTED
 
 
 class TestTargetingOverlayRoundTrip:
