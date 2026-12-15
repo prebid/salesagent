@@ -303,6 +303,15 @@ def _read_a_line_item_on_the_configured_network(self: Any, line_item_id: str) ->
     return self._configured_network().line_item(line_item_id)
 
 
+def _sync_a_line_item_on_the_configured_network(self: Any, line_item_id: str, *, impressions: int) -> None:
+    """``record_line_item_sync`` on e2e: the cache row is keyed on the network's id for the scenario's line item.
+
+    The booking stored that id as the package's ``platform_line_item_id``
+    (``_book_on_the_configured_network``), and the live server reads the row by it.
+    """
+    self._cache_line_item_stats(self._configured_network().network_id(line_item_id), impressions)
+
+
 def _read_back_from_the_configured_network(self: Any, service: str, method: str) -> list[Any]:
     """``gam_objects_created`` on e2e: what the configured network holds of the seller's work for this scenario."""
     return self._configured_network().created(service, method, recorded_creative_ids=self._recorded_creative_ids())
@@ -939,6 +948,27 @@ class GamSellerMixin:
             if str(item.get("id")) == line_item_id
         ]
         return held
+
+    @realize_e2e(_sync_a_line_item_on_the_configured_network)
+    def record_line_item_sync(self, line_item_id: str, *, impressions: int) -> None:
+        """The seller's last sync of GAM line item *line_item_id*, just now, recorded *impressions*."""
+        self._cache_line_item_stats(line_item_id, impressions)
+
+    def _cache_line_item_stats(self, line_item_id: str, impressions: int) -> None:
+        """The ``GAMLineItem`` cache row the background orders sync stores, as of now, committed."""
+        from datetime import UTC, datetime
+
+        from tests.factories import GAMLineItemFactory
+
+        tenant, _principal = self.setup_default_data()
+        GAMLineItemFactory(
+            tenant=tenant,
+            line_item_id=line_item_id,
+            status="DELIVERING",
+            stats_impressions=impressions,
+            last_synced=datetime.now(UTC),
+        )
+        self._commit_factory_data()
 
     @realize_e2e(_hold_on_the_configured_network)
     def hold_gam_creative(self, gam_id: str, image_url: str) -> str:

@@ -1541,18 +1541,7 @@ def then_gam_associated_with_both_created_line_items(ctx: dict) -> None:
 )
 def given_synced_line_item_stats(ctx: dict, line_item_id: str, impressions: int) -> None:
     """The seller's cache of GAM line item stats, as the background orders sync stores it, holds *impressions*."""
-    from datetime import UTC, datetime
-
-    from tests.factories import GAMLineItemFactory
-
-    GAMLineItemFactory(
-        tenant=ctx["tenant"],
-        line_item_id=line_item_id,
-        status="DELIVERING",
-        stats_impressions=impressions,
-        last_synced=datetime.now(UTC),
-    )
-    ctx["env"]._commit_factory_data()
+    ctx["env"].record_line_item_sync(line_item_id, impressions=impressions)
 
 
 @when("the Buyer Agent requests the buyer's booked media buy with its package snapshots")
