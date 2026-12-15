@@ -23,7 +23,6 @@ from src.core.exceptions import AdCPPersistedStateError
 from src.core.schemas import (
     ApprovalStatus,
     CreativeApproval,
-    DeliveryStatus,
     GetMediaBuysMediaBuy,
     GetMediaBuysPackage,
     GetMediaBuysRequest,
@@ -39,7 +38,6 @@ from src.core.tools.media_buy_list import (
     _resolve_status_filter,
 )
 from tests.harness._mixins import ad_server_stand_in
-from tests.harness._mock_uow import serve_one_booked_product
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -398,7 +396,6 @@ def patched_internals():
         m_approvals.return_value = {}
         # Every buy books one product the seller holds, so the factory reaches its account.
         uow = m_uow.return_value.__enter__.return_value
-        serve_one_booked_product(uow.media_buys, uow.products)
         yield SimpleNamespace(
             uow=m_uow,
             buys=m_buys,
@@ -463,36 +460,6 @@ class TestGetMediaBuysImpl:
             _get_media_buys_impl(req.model_copy(update={"include_snapshot": False}), identity=make_identity())
 
         mock_adapter.get_packages_snapshot.assert_not_called()
-
-    def test_snapshot_requested_calls_adapter(self, patched_internals):
-        """When include_snapshot=True, adapter.get_packages_snapshot is called."""
-        buy = make_media_buy(start_date=date(2020, 1, 1), end_date=date(2099, 12, 31))
-        pkg = make_package(package_config={"platform_line_item_id": "li_123"})
-        patched_internals.buys.return_value = [buy]
-        patched_internals.packages.return_value = {"buy_1": [pkg]}
-
-        snapshot = Snapshot(
-            as_of=datetime(2025, 6, 15, tzinfo=UTC),
-            impressions=50000,
-            spend=100.0,
-            staleness_seconds=300,
-            delivery_status=DeliveryStatus.delivering,
-        )
-        mock_adapter = MagicMock()
-        mock_adapter.capabilities.supports_realtime_reporting = True
-        mock_adapter.get_packages_snapshot.return_value = {"buy_1": {"pkg_1": snapshot}}
-
-        with ad_server_stand_in(mock_adapter):
-            req = self._make_request()
-            response = _get_media_buys_impl(req.model_copy(update={"include_snapshot": True}), identity=make_identity())
-
-        mock_adapter.get_packages_snapshot.assert_called_once()
-        # The package_refs passed should include the platform_line_item_id
-        call_args = mock_adapter.get_packages_snapshot.call_args[0][0]
-        assert any("li_123" in ref for ref in call_args)
-
-        # Response should contain the snapshot
-        assert response.media_buys[0].packages[0].snapshot is not None
 
     def test_snapshot_unavailable_when_adapter_lacks_support(self, patched_internals):
         """When include_snapshot=True but adapter lacks get_packages_snapshot, mark as unsupported."""

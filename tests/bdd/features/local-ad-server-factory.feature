@@ -210,6 +210,19 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
       | broadstreet           |
       | triton                |
 
+  # A snapshot comes from the adapter the tenant's record names, built for the buy's account.
+  # get-media-buys-response.json (v3.2.7) requires as_of, staleness_seconds, impressions and
+  # spend on a snapshot; with one, a package names no snapshot_unavailable_reason.
+  @T-ADAPTER-FACTORY-snapshot @ad_server_factory_buys
+  Scenario: get_media_buys with snapshots reads each package's snapshot from the ad server the record names
+    Given a valid create_media_buy request with packages
+    And the account exists and is active
+    And the tenant runs the "mock" ad server
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    When the Buyer Agent requests the media buy it just created with its package snapshots
+    Then every package of the media buy it just created carries a snapshot
+
   # get_media_buys builds the buys' adapters only for snapshots. Until #2895 answers an ad server
   # the seller cannot build per package (SNAPSHOT_UNSUPPORTED), it refuses the whole read.
   @T-ADAPTER-FACTORY-refused-snapshot @ad_server_factory_buys

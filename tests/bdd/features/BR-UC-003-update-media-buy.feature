@@ -802,6 +802,43 @@ Feature: BR-UC-003 Update Media Buy
     # POST-F2: Error explains daily cap exceeded
     # POST-F3: Suggestion for recovery
 
+  # LOCAL ADDITION: the daily spend is the package budget over the flight the update leaves.
+  # Shortening the flight alone can push an unchanged budget over the cap: 5000 over a
+  # 10-day flight is 500 a day, under 1000; over 2 days it is 2500, over it. The control
+  # row keeps the daily spend under the cap. Mirror upstream on BR-RULE ext-g.
+  # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json pointer=/enumDescriptions/BUDGET_EXCEEDED
+  @T-UC-003-ext-g-shortened-flight @extension @ext-g @error
+  Scenario: Daily spend cap exceeded -- shortening the flight raises an unchanged budget's daily spend
+    Given the tenant has max_daily_package_spend of 1000
+    And the media buy flight is 10 days
+    And a valid update_media_buy request with:
+    | field        | value       |
+    | media_buy_id | mb_existing |
+    And the request includes 1 package update with:
+    | field      | value   |
+    | package_id | pkg_001 |
+    | budget     | 5000    |
+    And the request shortens the flight to 2 days
+    And the package "pkg_001" exists in the media buy
+    When the Buyer Agent sends the update_media_buy request
+    Then the response contains error code BUDGET_EXCEEDED
+
+  @T-UC-003-ext-g-shortened-flight-under-cap @extension @ext-g
+  Scenario: Daily spend cap kept -- shortening the flight keeps the daily spend under the cap
+    Given the tenant has max_daily_package_spend of 1000
+    And the media buy flight is 10 days
+    And a valid update_media_buy request with:
+    | field        | value       |
+    | media_buy_id | mb_existing |
+    And the request includes 1 package update with:
+    | field      | value   |
+    | package_id | pkg_001 |
+    | budget     | 5000    |
+    And the request shortens the flight to 9 days
+    And the package "pkg_001" exists in the media buy
+    When the Buyer Agent sends the update_media_buy request
+    Then the response status should be "completed"
+
   @T-UC-003-ext-h @extension @ext-h @error @post-f1 @post-f2 @post-f3
   Scenario: Missing package ID -- package update without identifier
     Given a valid update_media_buy request with:

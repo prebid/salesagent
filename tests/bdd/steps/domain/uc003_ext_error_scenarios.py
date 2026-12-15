@@ -255,6 +255,18 @@ def given_media_buy_flight_days(ctx: dict, days: int) -> None:
     env._commit_factory_data()
 
 
+@given(parsers.parse("the request shortens the flight to {days:d} days"))
+def given_request_shortens_flight(ctx: dict, days: int) -> None:
+    """The update's end_time is *days* days after the stored buy's start_time."""
+    from datetime import timedelta
+
+    from tests.bdd.steps.domain.uc003_update_media_buy import _ensure_update_defaults
+
+    mb = ctx.get("existing_media_buy")
+    assert mb is not None, "No existing_media_buy in ctx"
+    _ensure_update_defaults(ctx)["end_time"] = (mb.start_time + timedelta(days=days)).isoformat()
+
+
 # ═══════════════════════════════════════════════════════════════════════
 # GIVEN steps — package errors
 # ═══════════════════════════════════════════════════════════════════════

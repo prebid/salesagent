@@ -142,3 +142,40 @@ Feature: UC-003 update_media_buy — one request is one atomic mutation (local)
     Then get_media_buys reports package "pkg_001" with paused false
     And get_media_buys reports package "pkg_002" with budget 5000
     And the media buy "mb_existing" revision should be 7
+
+  # A campaign-level paused change is the one call the ad server is told about when nothing
+  # else changes: paused true pauses the whole buy, paused false resumes it
+  # (media-buy/update-media-buy-request.json `paused`: "Pause/resume the entire media buy
+  # (true = paused, false = active)", v3.2.7). The ad server's own record of the call is read
+  # back, so a seller that answers completed without telling the ad server fails here.
+  @T-UC-003-local-campaign-paused-reaches-ad-server @post-s1
+  Scenario Outline: a campaign-level paused change reaches the ad server - <change>
+    Given the tenant is configured for auto-approval
+    And the media buy "mb_existing" exists with status "<status>"
+    And a valid update_media_buy request with:
+    | field        | value       |
+    | media_buy_id | mb_existing |
+    | paused       | <paused>    |
+    When the Buyer Agent sends the update_media_buy request
+    Then the response status should be "completed"
+    And the ad server received the updates "<action>"
+
+    Examples:
+      | change | status | paused | action           |
+      | pause  | active | true   | pause_media_buy  |
+      | resume | paused | false  | resume_media_buy |
+
+  # The ad server failing the campaign pause is its transient failure, SERVICE_UNAVAILABLE
+  # (enums/error-code.json, v3.2.7), and the buy stays as it was.
+  @T-UC-003-local-campaign-pause-refused @post-f1
+  Scenario: a campaign pause the ad server refuses is answered SERVICE_UNAVAILABLE
+    Given the tenant is configured for auto-approval
+    And the media buy "mb_existing" exists with status "active"
+    And the ad server refuses the "pause_media_buy" update
+    And a valid update_media_buy request with:
+    | field        | value       |
+    | media_buy_id | mb_existing |
+    | paused       | true        |
+    When the Buyer Agent sends the update_media_buy request
+    Then the response contains error code SERVICE_UNAVAILABLE
+    And the stored media buy "mb_existing" is still "active"

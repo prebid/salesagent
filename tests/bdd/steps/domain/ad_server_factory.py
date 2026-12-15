@@ -134,3 +134,21 @@ def when_request_created_buy_with_snapshots(ctx: dict) -> None:
 
     media_buy_id = capture_created_media_buy(ctx)
     dispatch_request(ctx, req=GetMediaBuysRequest(media_buy_ids=[media_buy_id], include_snapshot=True))
+
+
+@then("every package of the media buy it just created carries a snapshot")
+def then_every_package_carries_snapshot(ctx: dict) -> None:
+    """Each package of the created buy, on the wire, has a snapshot with the fields the pin requires.
+
+    get-media-buys-response.json (v3.2.7): a snapshot requires as_of, staleness_seconds,
+    impressions and spend, and a package with one names no snapshot_unavailable_reason.
+    """
+    media_buy_id = ctx["created_media_buy_id"]
+    packages = wire_entry(ctx, "media_buys", media_buy_id=media_buy_id)["packages"]
+    assert packages, f"media buy {media_buy_id!r} came back with no packages"
+    for package in packages:
+        snapshot = package.get("snapshot")
+        assert isinstance(snapshot, dict), f"package {package.get('package_id')!r} carries no snapshot: {package!r}"
+        missing = {"as_of", "staleness_seconds", "impressions", "spend"} - snapshot.keys()
+        assert missing == set(), f"package {package.get('package_id')!r}'s snapshot lacks {sorted(missing)}"
+        assert "snapshot_unavailable_reason" not in package, f"package {package.get('package_id')!r}: {package!r}"
