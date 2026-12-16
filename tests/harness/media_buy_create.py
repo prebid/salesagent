@@ -366,19 +366,31 @@ class MediaBuyCreateEnv(
         )
         return product, options[0] if options else None
 
-    def _persist_product_format_ids(self, product_id: str, format_ids: list[dict[str, str]]) -> None:
+    def _persist_product_columns(self, product_id: str, **columns: Any) -> None:
         """Change the real catalog row every transport reads, the live server included."""
         from src.core.database.models import Product
 
         product = self._session.get(Product, (self._tenant_id, product_id))
         assert product is not None, f"Product {product_id} was not seeded"
-        product.format_ids = format_ids
+        for column, value in columns.items():
+            setattr(product, column, value)
         self._commit_factory_data()
+
+    def _persist_product_format_ids(self, product_id: str, format_ids: list[dict[str, str]]) -> None:
+        self._persist_product_columns(product_id, format_ids=format_ids)
 
     @realize_e2e(_persist_product_format_ids)
     def set_product_format_ids(self, product_id: str, format_ids: list[dict[str, str]]) -> None:
         """Declare *format_ids* as the product's legacy formats, in-process and on the live server alike."""
         self._persist_product_format_ids(product_id, format_ids)
+
+    def _persist_property_targeting_allowed(self, product_id: str, allowed: bool) -> None:
+        self._persist_product_columns(product_id, property_targeting_allowed=allowed)
+
+    @realize_e2e(_persist_property_targeting_allowed)
+    def set_product_property_targeting_allowed(self, product_id: str, allowed: bool) -> None:
+        """Set whether the product accepts property-list targeting, in-process and on the live server alike."""
+        self._persist_property_targeting_allowed(product_id, allowed)
 
     def _build_mock_context_manager(self, tool_name: str) -> MagicMock:
         """Mock context manager that delegates create_context / create_workflow_step /

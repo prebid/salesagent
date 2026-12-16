@@ -1139,6 +1139,18 @@ def when_query_for_ids(ctx: dict, ids: str) -> None:
     _dispatch_query(ctx, media_buy_ids=real_ids)
 
 
+@when(
+    parsers.parse(
+        'the Buyer Agent sends a get_media_buys request naming media_buy_ids {ids} and status_filter "{status}"'
+    )
+)
+def when_query_for_ids_with_status_filter(ctx: dict, ids: str, status: str) -> None:
+    """Send get_media_buys naming these buys AND an explicit status_filter."""
+    import json
+
+    _dispatch_query(ctx, media_buy_ids=_resolve_media_buy_ids(ctx, json.loads(ids)), status_filter=[status])
+
+
 @when(parsers.parse("the Buyer Agent sends a get_media_buys request with include_snapshot false"))
 def when_query_snapshot_false(ctx: dict) -> None:
     """Send get_media_buys with include_snapshot=False."""
@@ -1423,10 +1435,9 @@ def then_response_includes_two(ctx: dict, mb1: str, mb2: str) -> None:
 
 @then(parsers.parse('the response should not include media buy "{mb_id}"'))
 def then_response_excludes(ctx: dict, mb_id: str) -> None:
-    """Assert response does not include the specified media buy."""
+    """Assert the buyer's wire document does not carry the specified media buy."""
     real_id = _resolve_media_buy_id(ctx, mb_id)
-    buys = _get_media_buys(ctx)
-    ids = {getattr(b, "media_buy_id", None) for b in buys}
+    ids = {buy.get("media_buy_id") for buy in wire_field(ctx, "media_buys")}
     assert real_id not in ids, f"Expected '{mb_id}' (real_id={real_id}) NOT in response, but it was present"
 
 

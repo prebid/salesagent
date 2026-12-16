@@ -264,6 +264,16 @@ def given_package_pricing(ctx: dict, pkg_id: str, pricing_model: str, rate: floa
 
 @given(
     parsers.parse(
+        'packages "{pkg1}" and "{pkg2}" use pricing_model "{pricing_model}" with rate {rate:g} and currency "{currency}"'
+    )
+)
+def given_two_packages_pricing(ctx: dict, pkg1: str, pkg2: str, pricing_model: str, rate: float, currency: str) -> None:
+    """The most recently seeded buy carries exactly these TWO packages, both on these fixed-rate terms."""
+    _seed_package_terms(ctx, pkg1, pkg2, pricing_model=pricing_model, rate=rate, currency=currency, is_fixed=True)
+
+
+@given(
+    parsers.parse(
         'package "{pkg_id}" is bought at auction on pricing_model "{pricing_model}" '
         'with bid_price {bid_price:g} and currency "{currency}"'
     )
@@ -460,6 +470,22 @@ def given_adapter_package_metrics(ctx: dict, impressions: int, spend: float, pkg
         impressions=impressions,
         spend=spend,
         packages=[{"package_id": pkg_id, "impressions": impressions, "spend": spend}],
+    )
+
+
+@given(parsers.parse('the ad server adapter reports these package figures for "{mb_id}":'))
+def given_adapter_package_figures(ctx: dict, mb_id: str, datatable: list[list[str]]) -> None:
+    """The adapter reports one ``by_package`` entry per table row, with that row's figures.
+
+    The stand-in's buy totals are the sum of the rows (``set_adapter_response``), which is
+    what an ad server reporting these packages states.
+    """
+    ctx["env"].set_adapter_response(
+        media_buy_id=_resolve_media_buy_id(ctx, mb_id),
+        packages=[
+            {"package_id": row["package"], "impressions": int(row["impressions"]), "spend": float(row["spend"])}
+            for row in table_rows(datatable)
+        ],
     )
 
 
@@ -2045,12 +2071,24 @@ def then_aggregated_cost_per_acquisition(ctx: dict) -> None:
 
 @then(parsers.parse('the aggregated_totals should include "media_buy_count" equal to {count:d}'))
 def then_aggregated_media_buy_count(ctx: dict, count: int) -> None:
-    """Assert aggregated_totals.media_buy_count matches the scenario's buy count."""
-    resp = require_payload(ctx)
-    agg = resp.aggregated_totals
-    assert agg.media_buy_count == count, (
-        f"aggregated_totals.media_buy_count ({agg.media_buy_count}) != expected ({count})"
+    """Assert aggregated_totals.media_buy_count on the wire matches the scenario's buy count."""
+    actual = wire_field(ctx, "aggregated_totals.media_buy_count")
+    assert actual == count, f"aggregated_totals.media_buy_count ({actual!r}) != expected ({count})"
+
+
+@then(parsers.parse("the aggregated_totals should report {impressions:d} impressions and {spend:g} spend"))
+def then_aggregated_totals_figures(ctx: dict, impressions: int, spend: float) -> None:
+    """``aggregated_totals`` on the wire carries exactly these impressions and this spend."""
+    _assert_impressions_and_spend(
+        wire_field(ctx, "aggregated_totals"), impressions=impressions, spend=spend, subject="aggregated_totals"
     )
+
+
+@then(parsers.parse('the response currency should be "{currency}"'))
+def then_response_currency(ctx: dict, currency: str) -> None:
+    """The response's top-level ``currency`` on the wire is *currency*."""
+    actual = wire_field(ctx, "currency")
+    assert actual == currency, f"Expected response currency {currency!r}, got {actual!r}"
 
 
 @then("the aggregated impressions should equal the sum of individual impressions")
@@ -3698,9 +3736,14 @@ def _assert_wire_delivery_totals(ctx: dict, mb_id: str, *, impressions: int, spe
     delivery) and compares exact values, not lower bounds.
     """
     totals = wire_entry(ctx, "media_buy_deliveries", media_buy_id=mb_id).get("totals") or {}
+    _assert_impressions_and_spend(totals, impressions=impressions, spend=spend, subject=repr(mb_id))
+
+
+def _assert_impressions_and_spend(totals: dict, *, impressions: int, spend: float, subject: str) -> None:
+    """A wire totals object carries exactly these impressions and this spend."""
     actual = (totals.get("impressions"), totals.get("spend"))
     assert actual == (impressions, spend), (
-        f"Expected {mb_id!r} with {impressions} impressions and {spend} spend, got {actual}"
+        f"Expected {subject} with {impressions} impressions and {spend} spend, got {actual}"
     )
 
 
@@ -4143,20 +4186,19 @@ def _ensure_media_buy_in_db(
 
 def _seed_package_terms(
     ctx: dict,
-    pkg_id: str,
-    *,
+    *pkg_ids: str,
     pricing_model: str,
     rate: float | None,
     currency: str,
     is_fixed: bool,
     bid_price: float | None = None,
 ) -> None:
-    """Give the buy seeded by the preceding Given exactly one package on these terms.
+    """Give the buy seeded by the preceding Given exactly these packages, all on these terms.
 
     Both halves of a package's identity move together: the persisted request names
-    *pkg_id* and the option, and the ``MediaPackage`` row carries the matching
+    each of *pkg_ids* and the option, and each ``MediaPackage`` row carries the matching
     ``pricing_info``. The buy's rows are its packages, so the factory's default package
-    is dropped (delete-orphan) and the named one is the only row the buy carries.
+    is dropped (delete-orphan) and the named ones are the only rows the buy carries.
     """
     env = ctx["env"]
     if env is None or not hasattr(env, "_session"):
@@ -4175,16 +4217,18 @@ def _seed_package_terms(
         is_fixed=is_fixed,
         rate=Decimal(str(rate)) if rate is not None else None,
     )
-    package = request_package(package_id=pkg_id, pricing_option_id=option.pricing_option_id)
+    packages = [request_package(package_id=pkg_id, pricing_option_id=option.pricing_option_id) for pkg_id in pkg_ids]
     if bid_price is not None:
-        package["bid_price"] = bid_price
+        for package in packages:
+            package["bid_price"] = bid_price
 
     buy = _seeded_media_buy(ctx, _latest_seeded_media_buy_id(ctx))
 
-    buy.raw_request = {**(buy.raw_request or {}), "packages": [package]}
+    buy.raw_request = {**(buy.raw_request or {}), "packages": packages}
     attributes.flag_modified(buy, "raw_request")
-    buy.packages[:] = [row for row in buy.packages if row.package_id == pkg_id]
-    MediaPackageFactory(media_buy=buy, package_id=pkg_id, pricing_option=option)
+    buy.packages[:] = [row for row in buy.packages if row.package_id in pkg_ids]
+    for pkg_id in pkg_ids:
+        MediaPackageFactory(media_buy=buy, package_id=pkg_id, pricing_option=option)
     env._session.commit()
 
 

@@ -46,6 +46,46 @@ Feature: BR-UC-004 Deliver Media Buy Metrics
     # POST-S5: Media buy status present
     # POST-S6: Unambiguous success (status=completed)
 
+  # LOCAL ADDITION. A buy's report lists every package the buy carries, each with the figures
+  # the ad server reported for it, and the buy's totals are the ad server's totals for the buy.
+  # get-media-buy-delivery-response.json requires `totals` and `by_package` ("Metrics broken
+  # down by package") on every media_buy_deliveries[] entry. The stand-in ad server states its
+  # buy totals as the sum of the package rows it reports.
+  # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-media-buy-delivery-response.json pointer=/properties/media_buy_deliveries/items/properties/by_package
+  @T-UC-004-local-two-package-report @main-flow @polling @post-s2
+  Scenario: A buy with two packages reports each package's own figures and the buy's totals
+    Given a media buy "mb-001" owned by "buyer-001" with status "active"
+    And packages "pkg_A" and "pkg_B" use pricing_model "cpm" with rate 50.00 and currency "USD"
+    And the ad server adapter reports these package figures for "mb-001":
+      | package | impressions | spend  |
+      | pkg_A   | 10000       | 500.00 |
+      | pkg_B   | 5000        | 250.00 |
+    When the Buyer Agent requests delivery metrics for media_buy_ids ["mb-001"]
+    Then the response is compliant with the get_media_buy_delivery spec
+    And the response should include "mb-001" with 15000 impressions and 750.00 spend
+    And the delivery report for "mb-001" has exactly these packages:
+      | package | impressions | spend  |
+      | pkg_A   | 10000       | 500.00 |
+      | pkg_B   | 5000        | 250.00 |
+
+  # LOCAL ADDITION. A report for one buy carries aggregated totals equal to that buy's own
+  # figures, a media_buy_count of 1, and the response-wide currency. Both top-level fields are
+  # deprecated at the pin, and sellers SHOULD omit aggregated_totals; this seller still sends it,
+  # and the schema's allOf makes currency required whenever aggregated_totals is present.
+  # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-media-buy-delivery-response.json pointer=/allOf/2
+  # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-media-buy-delivery-response.json pointer=/properties/aggregated_totals
+  @T-UC-004-local-single-buy-aggregates @main-flow @polling @post-s4
+  Scenario: A report for one buy carries the response currency and aggregated totals equal to the buy's figures
+    Given a media buy "mb-001" owned by "buyer-001" with status "active"
+    And package "pkg_a" uses pricing_model "cpm" with rate 50.00 and currency "USD"
+    And the ad server adapter reports 8000 impressions and 400.00 spend for "pkg_a"
+    When the Buyer Agent requests delivery metrics for media_buy_ids ["mb-001"]
+    Then the response is compliant with the get_media_buy_delivery spec
+    And the response currency should be "USD"
+    And the aggregated_totals should report 8000 impressions and 400.00 spend
+    And the aggregated_totals should include "media_buy_count" equal to 1
+    And the response should include "mb-001" with 8000 impressions and 400.00 spend
+
   @T-UC-004-main-multi @main-flow @polling @post-s4
   Scenario: Polling delivery metrics for multiple media buys with aggregated totals
     Given a media buy "mb-001" owned by "buyer-001" with status "active"

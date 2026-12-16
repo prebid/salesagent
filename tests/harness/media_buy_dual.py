@@ -35,9 +35,12 @@ if TYPE_CHECKING:
 _UPDATE_MODULE = "src.core.tools.media_buy_update"
 
 
-def _adapter_update_actions_on_the_live_stack(self: MediaBuyDualEnv) -> list[str]:
-    """The actions the SERVER's ad server was handed, read off the receipts it wrote."""
-    return [details["action"] for details in _adapter_operation_receipts(self, "update_media_buy")]
+def _adapter_update_calls_on_the_live_stack(self: MediaBuyDualEnv) -> list[tuple[str, str | None]]:
+    """The (action, package_id) the SERVER's ad server was handed, read off the receipts it wrote."""
+    return [
+        (details["action"], details.get("package_id"))
+        for details in _adapter_operation_receipts(self, "update_media_buy")
+    ]
 
 
 def _refuse_update_action_on_the_live_stack(self: MediaBuyDualEnv, action: str) -> None:
@@ -101,11 +104,15 @@ class MediaBuyDualEnv(MediaBuyCreateEnv):
         super()._configure_mocks()
         self._configure_update_mocks()
 
-    @realize_e2e(_adapter_update_actions_on_the_live_stack)
+    @realize_e2e(_adapter_update_calls_on_the_live_stack)
+    def adapter_update_calls(self) -> list[tuple[str, str | None]]:
+        """The ``action`` and ``package_id`` of each ``update_media_buy`` the ad server was handed, in order."""
+        calls = self.mock["adapter"].return_value.update_media_buy.call_args_list
+        return [(call.kwargs["action"], call.kwargs.get("package_id")) for call in calls]
+
     def adapter_update_actions(self) -> list[str]:
         """The ``action`` of each ``update_media_buy`` the ad server was handed, in order."""
-        calls = self.mock["adapter"].return_value.update_media_buy.call_args_list
-        return [call.kwargs["action"] for call in calls]
+        return [action for action, _package_id in self.adapter_update_calls()]
 
     @realize_e2e(_refuse_update_action_on_the_live_stack)
     def refuse_adapter_update_action(self, action: str) -> None:

@@ -54,6 +54,31 @@ Feature: BR-UC-003 Update Media Buy
     # POST-S5: Buyer knows request completed successfully (status "completed")
     # POST-S6: Buyer knows sandbox mode (sandbox flag present)
 
+  # LOCAL ADDITION: the part of @T-UC-003-main this seller answers today, in a scenario that can
+  # pass (the main scenario is a strict xfail for implementation_date, the affected package's
+  # budget and the sandbox flag). update-media-buy-response.json (v3.2.7): affected_packages,
+  # "Array of packages that were modified"; the ad server is handed the package's budget change.
+  # The budget differs from the 5000 the Background seeds, so only a persisted write satisfies
+  # the stored-budget Then.
+  # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/update-media-buy-response.json
+  @T-UC-003-local-budget-update-reported @post-s1 @post-s2
+  Scenario: Package budget update -- the buyer is told the buy and the package it changed
+    Given the tenant is configured for auto-approval
+    And a valid update_media_buy request with:
+    | field        | value       |
+    | media_buy_id | mb_existing |
+    And the request includes 1 package update with:
+    | field      | value   |
+    | package_id | pkg_001 |
+    | budget     | 7500    |
+    And the package "pkg_001" exists in the media buy
+    When the Buyer Agent sends the update_media_buy request
+    Then the response status should be "completed"
+    And the response should contain media_buy_id "mb_existing"
+    And the response should contain affected_packages including "pkg_001"
+    And the ad server received "update_package_budget" for packages "pkg_001"
+    And the package budget should be persisted as 7500
+
   # LOCAL ADDITION: implementation_date is "ISO 8601 timestamp when changes take effect"
   # (media-buy/update-media-buy-response.json, v3.2.7): this update's instant. A pause or a
   # creative-only package change can leave the stored buy's row untouched, so the row's
@@ -560,7 +585,27 @@ Feature: BR-UC-003 Update Media Buy
     And the response should contain a task_id
     And the response should NOT contain "media_buy_id" field
     And the response should NOT contain "implementation_date" field
+    And the response should NOT contain "affected_packages" field
+    And the ad server received no update call
     # BR-RULE-017 INV-3: Adapter flag true → manual approval
+    # LOCAL ADDITION: an update awaiting the seller's approval is not applied yet, so the ad
+    # server is handed nothing and no package is reported changed.
+
+  # LOCAL ADDITION: a pause is held for the seller's approval like a budget change: the
+  # approval gate runs before the pause is handed to the ad server.
+  @T-UC-003-local-approval-adapter-pause @invariant @BR-RULE-017
+  Scenario: Approval workflow -- a pause awaits the seller's approval when the adapter requires manual review
+    Given the tenant human_review_required is false
+    And the adapter manual_approval_required is true
+    And a valid update_media_buy request with:
+    | field        | value       |
+    | media_buy_id | mb_existing |
+    | paused       | true        |
+    When the Buyer Agent sends the update_media_buy request
+    Then the response status should be "submitted"
+    And the response should contain a task_id
+    And the response should NOT contain "media_buy_id" field
+    And the ad server received no update call
 
   @T-UC-003-adapter-success @invariant @BR-RULE-020
   Scenario: Adapter atomicity -- success persists changes
@@ -1049,6 +1094,141 @@ Feature: BR-UC-003 Update Media Buy
     # POST-F1: System state unchanged
     # POST-F2: Error explains which creatives blocked the update, and why
 
+  # LOCAL ADDITION: the same refusals through the other request member that names creatives.
+  # creative_ids and creative_assignments reach one validation (see @T-UC-003-ext-i), so a
+  # creative in a state that cannot be assigned is refused INVALID_STATE through either, and
+  # every such creative is named.
+  @T-UC-003-local-ext-j-creative-ids @extension @ext-j @error @post-f1 @post-f2
+  Scenario Outline: Creative validation through creative_ids -- <case>
+    Given a valid update_media_buy request with:
+    | field        | value       |
+    | media_buy_id | mb_existing |
+    And the request includes 1 package update with:
+    | field      | value   |
+    | package_id | pkg_001 |
+    And the package update references creatives "<creatives>" via creative_ids
+    And creative "cr_error" is in "error" state
+    And creative "cr_rejected" is in "rejected" state
+    And the package "pkg_001" exists in the media buy
+    When the Buyer Agent sends the update_media_buy request
+    Then the operation should fail
+    And the error code should be "INVALID_STATE"
+    And the error details should name each rejected creative with its state
+    And the ad server received no update call
+
+    Examples:
+      | case                        | creatives             |
+      | creative in error state     | cr_error              |
+      | creative in rejected state  | cr_rejected           |
+      | every unassignable creative | cr_error, cr_rejected |
+
+  # LOCAL ADDITION: a creative_ids list naming one creative the buyer holds and one it does not
+  # is refused for the missing one, CREATIVE_NOT_FOUND on the array, as @T-UC-003-ext-i.
+  @T-UC-003-local-ext-i-creative-ids-mixed @extension @ext-i @error @post-f1 @post-f2
+  Scenario: Creative not found -- creative_ids naming a held creative and a missing one
+    Given a valid update_media_buy request with:
+    | field        | value       |
+    | media_buy_id | mb_existing |
+    And the request includes 1 package update with:
+    | field      | value   |
+    | package_id | pkg_001 |
+    And the package update references creatives "cr_held, cr_missing" via creative_ids
+    And creative "cr_held" is in "approved" state
+    And creative "cr_missing" does not exist in the creative library
+    And the package "pkg_001" exists in the media buy
+    When the Buyer Agent sends the update_media_buy request
+    Then the operation should fail
+    And the error code should be "CREATIVE_NOT_FOUND"
+    And the response error field is packages[0].creative_ids
+    And the wire error details should include missing_creative_ids "cr_missing"
+
+  # LOCAL ADDITION: a creative_ids update the seller accepts is stored as the package's
+  # assignments and handed to no ad server.
+  @T-UC-003-local-creative-ids-update @post-s1
+  Scenario: Creative update through creative_ids -- assigned, with no ad-server call
+    Given the tenant is configured for auto-approval
+    And a valid update_media_buy request with:
+    | field        | value       |
+    | media_buy_id | mb_existing |
+    And the request includes 1 package update with:
+    | field      | value   |
+    | package_id | pkg_001 |
+    And the package update references creative "cr_lib" via creative_ids
+    And all referenced creative_ids exist in the creative library
+    And the package "pkg_001" exists in the media buy
+    When the Buyer Agent sends the update_media_buy request
+    Then the response status should be "completed"
+    And the package "pkg_001" should have creative assignments [cr_lib]
+    And the ad server received no update call
+
+  # LOCAL ADDITION: an update that names both flight bounds, or only a start, is checked against
+  # the window it leaves: create_media_buy.mdx (v3.2.7) "Flight date validation", inverted dates
+  # "SHOULD return an INVALID_REQUEST error"; the refusal names end_time, as -ext-e does.
+  # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/create_media_buy.mdx
+  @T-UC-003-local-ext-e-window @extension @ext-e @error @post-f1 @post-f2
+  Scenario Outline: Date range invalid -- <case>
+    Given the existing media buy has start_time "2099-04-01T00:00:00Z" and end_time "2099-05-31T23:59:59Z"
+    And a valid update_media_buy request with:
+    | field        | value       |
+    | media_buy_id | mb_existing |
+    | start_time   | <start>     |
+    | end_time     | <end>       |
+    When the Buyer Agent sends the update_media_buy request
+    Then the operation should fail
+    And the error code should be "INVALID_REQUEST"
+    And the response error field is end_time
+    And the existing start_time and end_time should remain unchanged
+    And the ad server received no update call
+
+    Examples:
+      | case                                 | start                | end                  |
+      | both bounds sent, end before start   | 2099-04-10T00:00:00Z | 2099-04-05T00:00:00Z |
+      | both bounds sent, end equal to start | 2099-04-10T00:00:00Z | 2099-04-10T00:00:00Z |
+      | start alone, after the stored end    | 2099-06-15T00:00:00Z | (omitted)            |
+
+  # LOCAL ADDITION: property_list on update. On a product that allows it, the new list replaces
+  # the stored one: core/targeting-input.json (v3.2.7), on update "a non-null value replaces that
+  # dimension". A product whose property_targeting_allowed is false (core/product.json) refuses
+  # it, as create does: VALIDATION_ERROR on the packages array, and the stored list is kept.
+  # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/product.json pointer=/properties/property_targeting_allowed
+  @T-UC-003-local-property-list-replaced
+  Scenario: Property list on update -- the new list replaces the stored one
+    Given the tenant is configured for auto-approval
+    And a valid update_media_buy request with:
+    | field        | value       |
+    | media_buy_id | mb_existing |
+    And the request includes 1 package update with:
+    | field      | value   |
+    | package_id | pkg_001 |
+    And the package targeting_overlay is set to: {"property_list": {"agent_url": "https://gov.example", "list_id": "B"}}
+    And the package "pkg_001" exists in the media buy
+    And the product of package "pkg_001" allows property-list targeting
+    And an earlier update gave package "pkg_001" the targeting_overlay {"property_list": {"agent_url": "https://gov.example", "list_id": "A"}}
+    When the Buyer Agent sends the update_media_buy request
+    Then the response status should be "completed"
+    And the package "pkg_001" should have stored targeting_overlay property_list {"agent_url": "https://gov.example", "list_id": "B"}
+
+  @T-UC-003-local-property-list-refused
+  Scenario: Property list on update -- refused on a product that does not allow it
+    Given the tenant is configured for auto-approval
+    And a valid update_media_buy request with:
+    | field        | value       |
+    | media_buy_id | mb_existing |
+    And the request includes 1 package update with:
+    | field      | value   |
+    | package_id | pkg_001 |
+    And the package targeting_overlay is set to: {"property_list": {"agent_url": "https://gov.example", "list_id": "B"}}
+    And the package "pkg_001" exists in the media buy
+    And the product of package "pkg_001" allows property-list targeting
+    And an earlier update gave package "pkg_001" the targeting_overlay {"property_list": {"agent_url": "https://gov.example", "list_id": "A"}}
+    And the product of package "pkg_001" does not allow property-list targeting
+    When the Buyer Agent sends the update_media_buy request
+    Then the operation should fail
+    And the error code should be "VALIDATION_ERROR"
+    And the response error field is packages
+    And the package "pkg_001" should have stored targeting_overlay property_list {"agent_url": "https://gov.example", "list_id": "A"}
+    And the ad server received no update call
+
   @T-UC-003-ext-j-format @extension @ext-j @error @post-f1 @post-f2 @post-f3
   Scenario: Creative validation -- format incompatible with product
     Given a valid update_media_buy request with:
@@ -1085,6 +1265,8 @@ Feature: BR-UC-003 Update Media Buy
     And the operation should fail
     And the error should include "suggestion" field
     And the error code should be "SERVICE_UNAVAILABLE"
+    And the ad server received no update call
+    # LOCAL ADDITION: POST-F1, nothing reached the ad server.
     # POST-F1: System state unchanged
     # POST-F2: Error explains sync failure
     # POST-F3: Suggestion to retry
@@ -2308,6 +2490,8 @@ Feature: BR-UC-003 Update Media Buy
     When the Buyer Agent sends the update_media_buy request
     Then the response is compliant with the update_media_buy spec
     And the result should be <outcome>
+    And the ad server received no update call
+    # LOCAL ADDITION: a targeting change is stored by the seller and handed to no ad server.
 
     Examples: Valid partitions
       | partition                        | overlay_value                                                                     | outcome |
@@ -2543,6 +2727,7 @@ Feature: BR-UC-003 Update Media Buy
     When the Buyer Agent sends the update_media_buy request
     Then the response is compliant with the update_media_buy spec
     And the result should be <outcome>
+    And the ad server received no update call
     # LOCAL CORRECTION: the rows were graded by "error with suggestion", which accepts any
     # refusal, and by a bare "success", which reads nothing back. The refusal rows now pin
     # the code and the field: INVALID_REQUEST on end_time, the one code for this rule that

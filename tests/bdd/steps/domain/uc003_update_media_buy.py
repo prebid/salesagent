@@ -775,9 +775,9 @@ def given_package_update_creative_assignments(ctx: dict, datatable: list[list[st
     ctx["referenced_placement_ids"] = [pid for a in assignments for pid in (a.get("placement_ids") or [])]
 
 
-@given(parsers.parse('the package update references creative "{creative_id}" via {array}'))
-def given_package_update_references_creative(ctx: dict, creative_id: str, array: str) -> None:
-    """Reference one creative through the named ARRAY parameter, and only that one.
+@given(parsers.re(r'the package update references creatives? "(?P<creative_ids>[^"]+)" via (?P<array>\w+)$'))
+def given_package_update_references_creative(ctx: dict, creative_ids: str, array: str) -> None:
+    """Reference the comma-separated creatives through the named ARRAY parameter, and only those.
 
     ``creative_ids`` and ``creative_assignments`` are the two request members that
     name creatives, they reach the same validation helper, and the only thing that
@@ -791,17 +791,18 @@ def given_package_update_references_creative(ctx: dict, creative_id: str, array:
     if not kwargs.get("packages"):
         kwargs["packages"] = [{"package_id": "pkg_001"}]
     pkg = kwargs["packages"][0]
+    referenced = [creative_id.strip() for creative_id in creative_ids.split(",")]
     if array == "creative_ids":
-        pkg["creative_ids"] = [creative_id]
+        pkg["creative_ids"] = referenced
     elif array == "creative_assignments":
-        pkg["creative_assignments"] = [{"creative_id": creative_id, "weight": 1.0}]
+        pkg["creative_assignments"] = [{"creative_id": creative_id, "weight": 1.0} for creative_id in referenced]
     else:
         raise AssertionError(
             f"{array!r} is not a request member that references creatives. The two are "
             "'creative_ids' and 'creative_assignments'; a third spelling means the "
             "scenario names something update_media_buy does not accept."
         )
-    ctx["referenced_creative_ids"] = [creative_id]
+    ctx["referenced_creative_ids"] = referenced
 
 
 @given("all referenced creative_ids exist in the creative library")
@@ -2845,6 +2846,28 @@ def _assert_adapter_update_actions(ctx: dict, expected: list[str]) -> None:
     """The ad server was handed exactly *expected*, in order, read from its own record (``adapter_update_actions``)."""
     actions = ctx["env"].adapter_update_actions()
     assert actions == expected, f"the ad server was handed {actions}, expected {expected}"
+
+
+@then(parsers.parse('the ad server received "{action}" for packages "{package_ids}"'))
+def then_ad_server_received_action_for_packages(ctx: dict, action: str, package_ids: str) -> None:
+    """The ad server was handed *action* once per package, for exactly these packages, in order.
+
+    Read from the ad server's own record on every transport (``adapter_update_calls``).
+    """
+    expected = [(action, _resolve_package_id(ctx, label.strip())) for label in package_ids.split(",")]
+    calls = ctx["env"].adapter_update_calls()
+    assert calls == expected, f"the ad server was handed {calls}, expected {expected}"
+
+
+@given(
+    parsers.re(
+        r'the product of package "(?P<package_id>[^"]+)" (?P<allows>allows|does not allow) property-list targeting$'
+    )
+)
+def given_package_product_property_targeting(ctx: dict, package_id: str, allows: str) -> None:
+    """The product the package books has ``property_targeting_allowed`` as stated (core/product.json)."""
+    _budget, config = _stored_package(ctx, package_id)
+    ctx["env"].set_product_property_targeting_allowed(config["product_id"], allows == "allows")
 
 
 @then("the ad server received an update_package_budget call")

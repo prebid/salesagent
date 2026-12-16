@@ -51,6 +51,9 @@ Feature: UC-003 update_media_buy — one request is one atomic mutation (local)
     When the Buyer Agent sends the update_media_buy request
     Then the response status should be "completed"
     And the response should include "revision" with an integer value of at least 8
+    And the response should contain affected_packages including "pkg_001"
+    And the response should contain affected_packages including "pkg_002"
+    And the ad server received "update_package_budget" for packages "pkg_001, pkg_002"
     When the Buyer Agent reads media buy "mb_existing" back with get_media_buys
     Then get_media_buys reports package "pkg_001" with budget 6000
     And get_media_buys reports package "pkg_002" with budget 7000
