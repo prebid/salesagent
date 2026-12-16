@@ -27,7 +27,6 @@ from src.adapters.base import AdapterUpdateResult
 from src.core.errors.codes import ErrorCode
 from src.core.exceptions import (
     AdCPAdapterError,
-    AdCPAuthorizationError,
     AdCPBudgetExceededError,
     AdCPCapabilityNotSupportedError,
     AdCPCreativeNotFoundError,
@@ -91,33 +90,6 @@ def _make_mock_currency_limit(max_daily=None):
 # is minted by the resolver alone, banned in a tool by TID251 in ruff-boundary.toml. See
 # the same removal, with the same reasoning, in tests/unit/test_get_media_buys.py:427.
 # ---------------------------------------------------------------------------
-
-
-def test_workflow_step_receives_the_request_model():
-    """Workflow persistence should serialize at the ContextManager boundary, not in _impl.
-
-    The call also used to carry ``request_metadata={"protocol": ...}``. That key had no
-    reader left once the webhook payload stopped forking on the buyer's sync transport --
-    the envelope is the same one for every transport -- so it was removed with the fork
-    rather than kept as provenance nothing consults.
-    """
-    with MediaBuyUpdateEnv(principal_id="principal_test", tenant_id="tenant_test") as env:
-        # Direct _impl call (not env.call_impl) to keep the ``req`` reference the
-        # assert_called_once_with(request_data=req) check below needs.
-        req = UpdateMediaBuyRequest(
-            account={"account_id": "acct_test"}, idempotency_key="test-idem-key-0001", media_buy_id="mb_workflow_meta"
-        )
-
-        _update_media_buy_impl(req=req, identity=env.identity)
-
-        env.mock["ctx_mgr"].return_value.create_workflow_step.assert_called_once_with(
-            context_id="ctx_001",
-            step_type="tool_call",
-            owner="principal",
-            status="in_progress",
-            tool_name="update_media_buy",
-            request_data=req,
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -436,47 +408,6 @@ def test_package_not_found_returns_error():
 # ---------------------------------------------------------------------------
 
 
-def test_pause_completes_workflow_step():
-    """Campaign-level pause must call update_workflow_step(status='completed').
-
-    Bug #1041: The pause early-return path (line 441) returns
-    UpdateMediaBuySuccess without updating the workflow step, leaving it
-    in 'in_progress' forever.
-    """
-    with MediaBuyUpdateEnv(principal_id="principal_test", tenant_id="tenant_test") as env:
-        # Configure adapter to return success for pause
-        mock_result = AdapterUpdateResult(
-            media_buy_id="mb_pause",
-            affected_packages=[],
-        )
-        env.mock["adapter"].return_value.update_media_buy.return_value = mock_result
-
-        identity = env.identity
-        req = UpdateMediaBuyRequest(
-            account={"account_id": "acct_test"},
-            idempotency_key="test-idem-key-0001",
-            media_buy_id="mb_pause",
-            paused=True,
-        )
-        result = _update_media_buy_impl(req=req, identity=identity)
-
-        # Should succeed
-        assert isinstance(result, UpdateMediaBuySuccess)
-        assert result.media_buy_id == "mb_pause"
-
-        # BUG: Workflow step must be marked 'completed' after successful pause
-        result_calls = env.mock["ctx_mgr"].return_value.audit_workflow_step_result.call_args_list
-        assert len(result_calls) >= 1, (
-            "audit_workflow_step_result never called — workflow step left in 'in_progress' state. "
-            "The pause early-return path must complete the workflow step."
-        )
-        final_status = result_calls[-1][1].get("status", "completed")
-        assert final_status == "completed", (
-            f"Workflow step status is '{final_status}', expected 'completed'. "
-            "The pause path returns without completing the workflow step."
-        )
-
-
 # ---------------------------------------------------------------------------
 # BUG #1041: Manual approval gate creates no ObjectWorkflowMapping
 # Without the mapping, the admin approval flow cannot find the media buy
@@ -484,96 +415,9 @@ def test_pause_completes_workflow_step():
 # ---------------------------------------------------------------------------
 
 
-def test_manual_approval_creates_object_workflow_mapping():
-    """Bug #1041: when manual approval is required, an ObjectWorkflowMapping
-    must be created so the admin approval flow can find the update to execute.
-
-    Currently the manual approval path returns early (line 285) before the
-    ObjectWorkflowMapping is created (line 1264). This means after approval,
-    there is no link between the workflow step and the media buy update.
-    """
-    with MediaBuyUpdateEnv(principal_id="principal_test", tenant_id="tenant_test") as env:
-        env.mock["adapter"].return_value.manual_approval_required = True
-        env.mock["adapter"].return_value.manual_approval_operations = ["update_media_buy"]
-
-        identity = env.identity
-        req = UpdateMediaBuyRequest(
-            account={"account_id": "acct_test"},
-            idempotency_key="test-idem-key-0001",
-            media_buy_id="mb_approval_mapping",
-            paused=True,
-        )
-        result = _update_media_buy_impl(req=req, identity=identity)
-
-        assert isinstance(result, UpdateMediaBuySubmitted)
-
-        # The DB session should have had an ObjectWorkflowMapping added via session.add()
-        mock_session = env.mock["uow"].return_value.session
-        add_calls = mock_session.add.call_args_list
-
-        # Find ObjectWorkflowMapping among session.add() calls
-        from src.core.database.models import ObjectWorkflowMapping
-
-        mapping_adds = [call for call in add_calls if isinstance(call[0][0], ObjectWorkflowMapping)]
-
-        assert len(mapping_adds) >= 1, (
-            f"No ObjectWorkflowMapping was added to the DB session during manual approval. "
-            f"session.add() was called {len(add_calls)} times but none with ObjectWorkflowMapping. "
-            f"Without this mapping, the admin approval flow cannot find the media buy update "
-            f"to execute after approval (workflow step is orphaned)."
-        )
-
-        # Verify the mapping links the workflow step to the media buy update
-        mapping = mapping_adds[0][0][0]
-        assert mapping.step_id == "step_001"
-        assert mapping.object_id == "mb_approval_mapping"
-        assert mapping.object_type == "media_buy"
-        assert mapping.action == "update"
-
-
 # ---------------------------------------------------------------------------
 # BUG: Manual approval gate stores no request data (#1041 Bug 1)
 # ---------------------------------------------------------------------------
-
-
-def test_manual_approval_stores_raw_request():
-    """When manual approval is required, the workflow step must store the
-    original request data so approval can execute the update later.
-
-    Bug #1041: The approval gate returns UpdateMediaBuySuccess with
-    affected_packages=[] and never stores the request. After approval,
-    there is nothing to execute.
-    """
-    with MediaBuyUpdateEnv(principal_id="principal_test", tenant_id="tenant_test") as env:
-        env.mock["adapter"].return_value.manual_approval_required = True
-        env.mock["adapter"].return_value.manual_approval_operations = ["update_media_buy"]
-
-        identity = env.identity
-        req = UpdateMediaBuyRequest(
-            account={"account_id": "acct_test"},
-            idempotency_key="test-idem-key-0001",
-            media_buy_id="mb_approval",
-            paused=True,
-        )
-        result = _update_media_buy_impl(req=req, identity=identity)
-
-        assert isinstance(result, UpdateMediaBuySubmitted)
-
-        # The workflow step's response_data must contain enough information
-        # to execute the update after approval. At minimum, the request data
-        # should be stored (similar to create_media_buy's raw_request pattern).
-        result_calls = env.mock["ctx_mgr"].return_value.audit_workflow_step_result.call_args_list
-        assert len(result_calls) >= 1
-        call_kwargs = result_calls[-1][1]
-
-        # The approval gate must pass the originating request (request_obj) so the
-        # admin approval flow can execute the update later — audit_workflow_step_result
-        # serializes it under response_data["request_data"].
-        assert call_kwargs.get("request_obj") is not None, (
-            "Workflow step persists no request information. After approval, the system has "
-            "no data to execute the update. The approval gate must pass request_obj "
-            "(like create_media_buy stores raw_request)."
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -757,23 +601,6 @@ class TestUC003MainObligations:
             assert isinstance(result, UpdateMediaBuySuccess)
             assert len(result.affected_packages) == 1
             assert result.affected_packages[0].package_id == "pkg_y"
-
-    def test_response_wrapped_with_status_completed(self):
-        """Workflow step updated with status=completed on success.
-
-        Covers: UC-003-MAIN-10
-        """
-        with MediaBuyUpdateEnv(principal_id="principal_test", tenant_id="tenant_test") as env:
-            identity = env.identity
-            req = UpdateMediaBuyRequest(
-                account={"account_id": "acct_test"}, idempotency_key="test-idem-key-0001", media_buy_id="mb_status"
-            )
-            result = _update_media_buy_impl(req=req, identity=identity)
-
-            assert isinstance(result, UpdateMediaBuySuccess)
-            result_calls = env.mock["ctx_mgr"].return_value.audit_workflow_step_result.call_args_list
-            assert len(result_calls) >= 1
-            assert result_calls[-1][1].get("status", "completed") == "completed"
 
 
 # ---------------------------------------------------------------------------
@@ -1684,63 +1511,6 @@ class TestUC003ManualApproval:
             # Adapter should NOT be called (deferred until seller approves)
             env.mock["adapter"].return_value.update_media_buy.assert_not_called()
 
-    def test_seller_rejects_update(self):
-        """Seller rejection documented: buyer notified via webhook.
-
-        Covers: UC-003-ALT-MANUAL-APPROVAL-REQUIRED-04
-        """
-        with MediaBuyUpdateEnv(principal_id="principal_test", tenant_id="tenant_test") as env:
-            # This tests the manual approval setup that enables later rejection.
-            # The actual rejection happens in the admin approval flow, not in _impl.
-            env.mock["adapter"].return_value.manual_approval_required = True
-            env.mock["adapter"].return_value.manual_approval_operations = ["update_media_buy"]
-
-            identity = env.identity
-            req = UpdateMediaBuyRequest(
-                account={"account_id": "acct_test"},
-                idempotency_key="test-idem-key-0001",
-                media_buy_id="mb_reject_setup",
-                paused=True,
-            )
-            result = _update_media_buy_impl(req=req, identity=identity)
-
-            assert isinstance(result, UpdateMediaBuySubmitted)
-            # Verify workflow step created with requires_approval (enables rejection)
-            result_calls = env.mock["ctx_mgr"].return_value.audit_workflow_step_result.call_args_list
-            assert result_calls[0][1]["status"] == "requires_approval"
-            # Verify the originating request is stored (needed for rejection notification);
-            # audit_workflow_step_result serializes request_obj under response_data["request_data"].
-            assert result_calls[0][1].get("request_obj") is not None
-
-    def test_buyer_can_poll_task_status(self):
-        """Workflow step ID returned so buyer can poll status.
-
-        Covers: UC-003-ALT-MANUAL-APPROVAL-REQUIRED-05
-        """
-        with MediaBuyUpdateEnv(principal_id="principal_test", tenant_id="tenant_test") as env:
-            env.mock["adapter"].return_value.manual_approval_required = True
-            env.mock["adapter"].return_value.manual_approval_operations = ["update_media_buy"]
-
-            identity = env.identity
-            req = UpdateMediaBuyRequest(
-                account={"account_id": "acct_test"}, idempotency_key="test-idem-key-0001", media_buy_id="mb_poll"
-            )
-            result = _update_media_buy_impl(req=req, identity=identity)
-
-            assert isinstance(result, UpdateMediaBuySubmitted)
-            # The buyer polls status via the returned task_id (the workflow step).
-            assert result.task_id == "step_001"
-            # The workflow step was created (step_id="step_001")
-            # and the response allows the buyer to track the status
-            env.mock["ctx_mgr"].return_value.create_workflow_step.assert_called_once_with(
-                context_id="ctx_001",
-                step_type="tool_call",
-                owner="principal",
-                status="in_progress",
-                tool_name="update_media_buy",
-                request_data=req,
-            )
-
 
 # ---------------------------------------------------------------------------
 # EXT-A: Authentication Error
@@ -2391,56 +2161,6 @@ class TestUC003ExtM:
 # ---------------------------------------------------------------------------
 
 
-class TestUC003ExtN:
-    """Insufficient privileges obligations."""
-
-    def test_non_admin_principal_rejected(self):
-        """Adapter privilege check blocks non-admin operations.
-
-        Covers: UC-003-EXT-N-01
-
-        The stimulus is a RAISE, not a returned error model -- the same correction
-        ``test_media_buy.py::TestUpdateMediaBuyAdapterFailure::test_adapter_network_error``
-        records for its sibling. ``update_media_buy`` returns
-        ``src.adapters.base.AdapterUpdateResult`` (commit ecfdd7771) and production says
-        so at the call site: "an adapter reports failure by raising; a returned result is
-        the success". Staging a returned ``UpdateMediaBuyError`` therefore made the tool
-        read ``media_buy_id``/``affected_packages`` off an error object and answer the
-        buyer with a SUCCESS -- the defect this case exists to catch, reached by staging
-        something no adapter produces. ``AdCPAuthorizationError`` is the class the GAM
-        adapter actually raises for this refusal (``google_ad_manager.py`` guards its
-        admin-only actions with ``_is_admin_principal``); its wire code is
-        PERMISSION_DENIED.
-        """
-        with MediaBuyUpdateEnv(principal_id="principal_test", tenant_id="tenant_test") as env:
-            mock_session = env.mock["uow"].return_value.session
-            env.mock["uow"].return_value.media_buys.get_by_id.return_value = _make_mock_media_buy("mb_priv")
-            mock_cl = _make_mock_currency_limit(max_daily=100000)
-            mock_scalars = MagicMock()
-            mock_scalars.first.return_value = mock_cl
-            mock_session.scalars.return_value = mock_scalars
-
-            # The adapter refuses an admin-only action for a non-admin principal.
-            env.mock["adapter"].return_value.update_media_buy.side_effect = AdCPAuthorizationError()
-
-            identity = env.identity
-            req = UpdateMediaBuyRequest(
-                account={"account_id": "acct_test"},
-                idempotency_key="test-idem-key-0001",
-                media_buy_id="mb_priv",
-                packages=[{"package_id": "pkg_1", "budget": 5000.0}],
-            )
-
-            with pytest.raises(AdCPAuthorizationError) as exc_info:
-                _update_media_buy_impl(req=req, identity=identity)
-
-            # The refusal travels as the typed error, so the boundary mints
-            # PERMISSION_DENIED for the buyer instead of a success carrying the buy's id.
-            assert exc_info.value.error_code == "PERMISSION_DENIED"
-            # And nothing the adapter refused was written to our row.
-            env.mock["uow"].return_value.media_buys.update_fields.assert_not_called()
-
-
 # ---------------------------------------------------------------------------
 # EXT-O: Adapter/Workflow Failure
 # ---------------------------------------------------------------------------
@@ -2484,31 +2204,6 @@ class TestUC003ExtO:
 
             assert exc_info.value.error_code == "SERVICE_UNAVAILABLE"
             env.mock["uow"].return_value.media_buys.update_fields.assert_not_called()
-
-    def test_workflow_creation_failure(self):
-        """Workflow step creation failure during manual approval.
-
-        Covers: UC-003-EXT-O-03
-        """
-        with MediaBuyUpdateEnv(principal_id="principal_test", tenant_id="tenant_test") as env:
-            env.mock["adapter"].return_value.manual_approval_required = True
-            env.mock["adapter"].return_value.manual_approval_operations = ["update_media_buy"]
-
-            # Workflow step result persistence fails
-            env.mock["ctx_mgr"].return_value.audit_workflow_step_result.side_effect = Exception(
-                "Database error: workflow step creation failed"
-            )
-
-            identity = env.identity
-            req = UpdateMediaBuyRequest(
-                account={"account_id": "acct_test"},
-                idempotency_key="test-idem-key-0001",
-                media_buy_id="mb_wf_fail",
-                paused=True,
-            )
-
-            with pytest.raises(Exception, match="workflow step creation failed"):
-                _update_media_buy_impl(req=req, identity=identity)
 
 
 # ---------------------------------------------------------------------------

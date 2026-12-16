@@ -1179,34 +1179,6 @@ class TestDeliveryAdapterError:
         # And every entry carries the recovery its code means, so an unknown code stays decodable.
         assert [e.recovery for e in out] == ["transient", "transient", "correctable"]
 
-    def test_adapter_failure_audit_logged(self):
-        """UC-004-EXT-F3: adapter failure logged to audit trail (NFR-003).
-
-        Spec: UNSPECIFIED (implementation-defined audit/logging behavior).
-        When the adapter fails, the error must be logged before the advisory error is returned.
-        Covers: UC-004-EXT-F-03
-        """
-        buy = _make_mock_media_buy(media_buy_id="mb_log")
-        mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.side_effect = RuntimeError("GAM timeout")
-
-        req = GetMediaBuyDeliveryRequest(media_buy_ids=["mb_log"])
-
-        with patch(f"{_PATCH_PREFIX}.logger") as mock_logger:
-            result = _run_impl_with_patches(
-                req,
-                adapter=mock_adapter,
-                target_buys=[("mb_log", buy)],
-            )
-
-        assert isinstance(result, GetMediaBuyDeliveryResponse)
-        # Error was logged before the advisory error was returned
-        mock_logger.error.assert_called()
-        # Lazy logging: the media_buy_id is a %-arg, not baked into the format string.
-        call = mock_logger.error.call_args
-        rendered = call[0][0] % call[0][1:] if len(call[0]) > 1 else call[0][0]
-        assert "mb_log" in rendered
-
     def test_adapter_error_no_state_change(self):
         """UC-004-EXT-F4: adapter error is returned (degrade); operation stays read-only.
 

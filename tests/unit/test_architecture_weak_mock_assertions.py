@@ -42,7 +42,6 @@ SCAN_DIRS = (ROOT / "tests",)
 WEAK_ASSERTION_ALLOWLIST: set[tuple[str, str]] = {
     ("tests/unit/test_creative_repository.py", "test_creates_and_flushes"),
     ("tests/unit/test_creative_repository.py", "test_creates_assignment"),
-    ("tests/unit/test_delivery.py", "test_adapter_failure_audit_logged"),
     ("tests/unit/test_gam_creative_rotation.py", "test_lica_payload_excludes_weight_when_default"),
     ("tests/unit/test_gam_creative_rotation.py", "test_lica_payload_includes_weight_when_non_default"),
     ("tests/unit/test_gam_service_account_auth.py", "test_service_account_credentials_creation"),
