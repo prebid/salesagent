@@ -727,6 +727,53 @@ def given_booked_buy_account_status(ctx: dict, package_id: str, status: str) -> 
     ctx["env"].put_booked_buy_on_account(package_id, status=status)
 
 
+@given(
+    parsers.parse(
+        'the buyer holds a buy on a sandbox account, which the seller\'s simulator booked as order "{order_id}" '
+        'in status "{status}", whose package "{package_id}" is line item "{line_item_id}"'
+    )
+)
+def given_buy_booked_on_sandbox_account(
+    ctx: dict, order_id: str, status: str, package_id: str, line_item_id: str
+) -> None:
+    """The buyer's buy on a sandbox account, which the simulating adapter booked: nothing of it is in GAM.
+
+    The rows the create path leaves for a sandbox buy (sandbox.mdx v3.2.7 :232): the simulator's
+    order and line item ids on the package, and the buy on a sandbox account of the buyer's.
+    """
+    env = ctx["env"]
+    env.book_at_ad_server(
+        line_items={package_id: line_item_id}, order_id=order_id, product=ctx["default_product"], status=status
+    )
+    env.put_booked_buy_on_account(package_id, status="active", sandbox=True)
+
+
+@given(
+    parsers.parse(
+        'the buyer\'s 300x250 image creative "{creative_id}" showing "{url}", already held by Google Ad Manager as '
+        'creative "{gam_id}", is assigned to package "{package_id}"'
+    )
+)
+def given_creative_gam_holds_assigned_to_package(
+    ctx: dict, creative_id: str, url: str, gam_id: str, package_id: str
+) -> None:
+    """The buyer's approved library creative, whose record holds GAM's id for it, assigned to *package_id*."""
+    from src.core.database.models import MediaPackage
+    from tests.factories import CreativeAssignmentFactory
+
+    env = ctx["env"]
+    creative = store_creative(
+        ctx,
+        creative_id,
+        library_image_assets(url),
+        fmt=LIBRARY_IMAGE_FORMAT,
+        ad_server_creative_id=env.hold_gam_creative(gam_id, url),
+    )
+    package = env.get_one(MediaPackage, package_id=package_id)
+    CreativeAssignmentFactory(creative=creative, media_buy=package.media_buy, package_id=package_id)
+    env._commit_factory_data()
+
+
 @given(parsers.parse('the seller deletes the product of package "{package_id}"'))
 def given_seller_deletes_product_of_package(ctx: dict, package_id: str) -> None:
     """The seller deletes the product the booked package books, through the Admin UI's product delete route."""

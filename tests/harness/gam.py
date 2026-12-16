@@ -661,8 +661,8 @@ class GamSellerMixin:
         self._commit_factory_data()
         return media_buy
 
-    def put_booked_buy_on_account(self, package_id: str, *, status: str) -> None:
-        """The buyer's buy that books *package_id* is on an account of its own, in *status*.
+    def put_booked_buy_on_account(self, package_id: str, *, status: str, sandbox: bool | None = None) -> None:
+        """The buyer's buy that books *package_id* is on an account of its own, in *status*, sandbox if *sandbox*.
 
         A new account of the env's buyer, granted to it as any of its accounts is; the buy row and
         its stored request name it. The same rows on e2e: the live server reads the shared database.
@@ -672,7 +672,7 @@ class GamSellerMixin:
         from tests.helpers.account_seeding import seed_account_with_access
 
         tenant, buyer = self.setup_default_data()
-        account = seed_account_with_access(tenant, buyer, account_id=mint_id("acc"), status=status)
+        account = seed_account_with_access(tenant, buyer, account_id=mint_id("acc"), status=status, sandbox=sandbox)
         media_buy = self.get_one(MediaBuy, media_buy_id=self.get_one(MediaPackage, package_id=package_id).media_buy_id)
         media_buy.account_id = account.account_id
         media_buy.raw_request = {**media_buy.raw_request, "account": {"account_id": account.account_id}}
