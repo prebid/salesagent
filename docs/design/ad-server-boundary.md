@@ -122,8 +122,9 @@ completed buy whose product was deleted could no longer reach its adapter.
 Until #2483 lands that rule, the admin console deletes the product's row, and a stored buy whose
 products were all deleted reaches no adapter: an update refuses it, a delivery read reports it
 with zero metrics and the advisory, a snapshot read answers `SNAPSHOT_UNSUPPORTED` for its
-packages, and a creative hold skips it and holds the creative on the creative's other buys. The
-delivery read follows `get_media_buy_delivery.mdx:19` at v3.2.7:
+packages, and a creative hold skips it and holds the creative on the creative's other buys. A
+creative push to it is refused and the operations page shows it without delivery metrics, as
+[Work outside a request](#work-outside-a-request) describes. The delivery read follows `get_media_buy_delivery.mdx:19` at v3.2.7:
 
 > If delivery data for a buy is genuinely unavailable (e.g., the ad server has not yet reported
 > a flight), the seller returns the buy in `media_buy_deliveries` with zero or partial metrics;
@@ -178,6 +179,18 @@ registered on `create_media_buy`. The daily delivery report, the admin's approva
 operations page all build the identity from the buy, `identity_of(buy)`. The delivery scheduler
 already works this way: it reads delivery for each buy and sends it to the webhook of the buy's
 principal.
+
+The creative push and the operations page's delivery metrics act as the buy's owner on the buy's
+own account, so they refuse a buy whose owner does not resolve, and a buy whose products were
+deleted ([Products under a live buy](#products-under-a-live-buy)). An owner does not resolve when
+the buy's account is in a status that blocks operations (suspended, closed, payment required:
+the statuses a request on that account is refused for) or the buy's principal is gone. On main
+they acted as the buy's principal with no account and built the tenant's adapter, so they pushed
+to, and read from, the ad server of a buy whose account was suspended or whose products were
+deleted; a principal that was gone was refused there too. Now `sync_creatives` reports the
+refused push to the buyer: the package goes to `assignment_errors`, and a creative the request
+only referenced fails with the refusal's code when it has one. The ad server is asked nothing.
+The operations page shows the buy without its delivery metrics and logs the refusal.
 
 Operator work (inventory and orders sync, Test Connection, the operator's reporting pages) acts
 for no buyer. It reaches the ad server by connection key, as
@@ -349,6 +362,9 @@ Amendments to the design approved on 2026-12-13, each approved by the owner:
 - Until #2483, a stored buy that reaches no adapter keeps its status-derived `valid_actions`, a
   known departure from `get_media_buys.mdx:17` (2026-12-15), in
   [Products under a live buy](#products-under-a-live-buy).
+- The creative push and the operations page's delivery metrics refuse a buy whose owner does not
+  resolve on the buy's account, or whose products were deleted, where main pushed and read
+  (2026-12-16), in [Work outside a request](#work-outside-a-request).
 
 A change to this page is an owner-approved amendment, in its own commit, listed in the pull
 request's description. When code and this page disagree, the code is wrong.
