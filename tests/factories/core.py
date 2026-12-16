@@ -59,12 +59,20 @@ def get_or_create(env: Any, model: type, filters: dict[str, Any], create: Any):
 
 
 def updated_in_place(session: Any, model_class: type, key: Any, fields: dict[str, Any]) -> Any:
-    """The *model_class* row at primary key *key*, set to *fields* and committed; None when there is none.
+    """The *model_class* row *key* names, set to *fields* and committed; None when there is none.
 
-    For a factory whose primary key names a row another factory already created: a caller naming
-    that row is asking for it, and inserting a second is an IntegrityError.
+    For a factory whose key names a row another factory already created: a caller naming that
+    row is asking for it, and inserting a second is an IntegrityError. *key* is the primary key,
+    or a mapping of the columns of a unique key.
     """
-    existing = session.get(model_class, key) if session is not None else None
+    if session is None:
+        return None
+    if isinstance(key, Mapping):
+        from sqlalchemy import select
+
+        existing = session.scalars(select(model_class).filter_by(**key)).first()
+    else:
+        existing = session.get(model_class, key)
     if existing is None:
         return None
     for field, value in fields.items():

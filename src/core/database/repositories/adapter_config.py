@@ -202,6 +202,18 @@ class AdapterConfigRepository:
     # Write methods
     # ------------------------------------------------------------------
 
+    def find_or_add(self, adapter_type: str) -> AdapterConfig:
+        """The tenant's record, or a new one naming *adapter_type* when the tenant has none.
+
+        An existing record is returned as it is: its ``adapter_type`` is not changed here. The
+        caller writes what it changes and commits.
+        """
+        config = self.find_by_tenant()
+        if config is None:
+            config = AdapterConfig(tenant_id=self._tenant_id, adapter_type=adapter_type)
+            self._session.add(config)
+        return config
+
     def gam_sign_in_record(self) -> AdapterConfig:
         """The record GAM sign-in stores its credentials on: the tenant's own, or a new GAM record.
 
@@ -210,11 +222,7 @@ class AdapterConfigRepository:
         until its operator switches the ad server, as on main (owner ruling 2026-12-15). The
         caller stores the credentials and commits.
         """
-        config = self.find_by_tenant()
-        if config is None:
-            config = AdapterConfig(tenant_id=self._tenant_id, adapter_type="google_ad_manager")
-            self._session.add(config)
-        return config
+        return self.find_or_add("google_ad_manager")
 
     def update_custom_targeting_keys(self, keys: dict[str, str]) -> None:
         """Update the cached custom targeting key mappings.

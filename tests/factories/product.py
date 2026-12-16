@@ -13,7 +13,7 @@ from sqlalchemy.orm.attributes import flag_modified, set_committed_value
 from src.core.database.models import PricingOption, Product, ProductPublisherSelection
 from src.core.helpers.publisher_property_helpers import AuthorizedPropertyRef
 from src.core.schemas.pricing import CpmPricingOption
-from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory
+from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory, updated_in_place
 from tests.factories.publisher import (  # noqa: F401 -- re-exported for the tests that seed selections
     SellsPublishersMixin,
     authorize_publishers,
@@ -206,6 +206,16 @@ class PricingOptionFactory(ParentRowsFactory):
     pricing_option_id = LazyAttribute(
         lambda o: PricingOption.default_option_id(o.pricing_model, o.currency, o.is_fixed)
     )
+
+    # A product holds one option under a ``pricing_option_id`` (``uq_pricing_options_option_id``):
+    # a caller naming an option the product already holds is asking for that row, with the terms
+    # it states, as ``updated_in_place`` answers for a primary key.
+    @classmethod
+    def _create(cls, model_class: type, *args: Any, **kwargs: Any) -> Any:
+        key = {column: kwargs[column] for column in ("tenant_id", "product_id", "pricing_option_id")}
+        fields = {column: value for column, value in kwargs.items() if column != "product"}
+        existing = updated_in_place(cls._meta.sqlalchemy_session, model_class, key, fields)
+        return existing if existing is not None else super()._create(model_class, *args, **kwargs)
 
 
 def priced_product(

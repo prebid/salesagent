@@ -14,9 +14,9 @@ from bs4 import BeautifulSoup
 from pytest_bdd import given, parsers, then, when
 
 from tests.bdd.steps._outcome_helpers import (
+    advisory_errors,
     assert_wire_snapshot_complete,
     capture_created_media_buy,
-    delivered_report_errors,
     wire_advisory,
     wire_advisory_errors,
     wire_entry,
@@ -123,7 +123,7 @@ def then_scheduled_report_interim(ctx: dict) -> None:
     assert (totals.get("impressions"), totals.get("spend")) == (0, 0.0), f"the report's totals are {totals!r}"
     assert report.get("partial_data") is True, f"the report carries partial_data={report.get('partial_data')!r}"
     wire_advisory(
-        delivered_report_errors(report),
+        advisory_errors(report),
         code="X_PREBID_PERSISTED_VALUE_UNRENDERABLE",
         recovery="terminal",
         field="media_buy_deliveries[0]",

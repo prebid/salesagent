@@ -339,17 +339,9 @@ def update_adapter(tenant_id):
         adapter_configs = AdapterConfigRepository(db_session, tenant_id)
         new_adapter = new_adapter or adapter_configs.require_adapter_type()
 
-        # Update or create adapter config
-        adapter_config_obj = adapter_configs.find_by_tenant()
-        if adapter_config_obj:
-            # Update existing config
-            adapter_config_obj.adapter_type = new_adapter
-        else:
-            # Create new config
-            from src.core.database.models import AdapterConfig
-
-            adapter_config_obj = AdapterConfig(tenant_id=tenant_id, adapter_type=new_adapter)
-            db_session.add(adapter_config_obj)
+        # Update or create adapter config: the operator's choice is the record's ad server
+        adapter_config_obj = adapter_configs.find_or_add(new_adapter)
+        adapter_config_obj.adapter_type = new_adapter
 
         # Extract AXE keys (adapter-agnostic, work for all adapters)
         if request.is_json:

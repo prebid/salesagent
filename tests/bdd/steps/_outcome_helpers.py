@@ -368,18 +368,18 @@ def wire_advisory_errors(ctx: dict) -> list:
     absence is an outcome to assert on rather than a missing wire. ``message`` is
     stripped for the same reason it is stripped per entry.
     """
-    return _errors_array(_wire_body(ctx).get("errors") or [], "response errors")
+    return advisory_errors(_wire_body(ctx))
 
 
-def delivered_report_errors(report: dict) -> list:
-    """The top-level ``errors[]`` of a delivery report a webhook delivered (the envelope's ``result``).
+def advisory_errors(document: dict) -> list:
+    """The top-level ``errors[]`` of a success *document*: the response, or a report a webhook delivered.
 
-    The same advisory channel as :func:`wire_advisory_errors`, in the fourth document it
-    appears in: a report the seller POSTed to the buyer's endpoint, read off the delivered
-    bytes rather than off a response to a request. Defaults to ``[]``; ``message`` is stripped
-    as in its siblings.
+    The one reader of that advisory channel. :func:`wire_advisory_errors` hands it the
+    response's wire body; a step grading a delivered report hands it the report (the
+    webhook envelope's ``result``). Defaults to ``[]``; ``message`` is stripped through
+    :func:`_errors_array`.
     """
-    return _errors_array(report.get("errors") or [], "delivered report errors")
+    return _errors_array(document.get("errors") or [], "response errors")
 
 
 def wire_advisory(entries: list, **match: Any) -> dict:

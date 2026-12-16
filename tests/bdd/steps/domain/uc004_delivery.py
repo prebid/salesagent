@@ -494,13 +494,7 @@ def given_catalog_reprices_package_option(ctx: dict, pkg_id: str, pricing_model:
     # The package's own product exists: the buy booked it. Its option under this id now carries
     # the new terms, whether the product held one under it or gains one.
     booked = booked_product(ctx["db_tenant"], package.package_config["product_id"])
-    existing = [row for row in booked.pricing_options if row.pricing_option_id == option["pricing_option_id"]]
-    if existing:
-        for column, value in option.items():
-            setattr(existing[0], column, value)
-        ctx["env"]._commit_factory_data()
-    else:
-        PricingOptionFactory(product=booked, **option)
+    PricingOptionFactory(product=booked, **option)
     priced_product(ctx["db_tenant"], pricing_options=[option])
 
 
