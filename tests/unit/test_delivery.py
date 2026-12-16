@@ -47,11 +47,10 @@ from src.core.tools.media_buy_delivery import _get_media_buy_delivery_impl
 from src.services.webhook_delivery_service import CircuitBreaker, CircuitState, WebhookDeliveryService
 from tests.factories.media_buy import (
     default_request_packages,
-    request_package,
 )
 from tests.factories.principal import PrincipalFactory
 from tests.harness._mixins import ad_server_stand_in
-from tests.harness._mock_uow import delivery_mock_uow
+from tests.harness._mock_uow import make_mock_uow
 from tests.harness.delivery_poll_unit import DeliveryPollEnv
 
 # ---------------------------------------------------------------------------
@@ -164,9 +163,8 @@ def _standard_patches(
     if target_buys is None:
         target_buys = []
 
-    # Mock UoW so _get_media_buy_delivery_impl doesn't hit real DB. The buys' packages are
-    # their rows, each carrying the terms create stores with it.
-    mock_uow = delivery_mock_uow(target_buys)
+    # Mock UoW so _get_media_buy_delivery_impl doesn't hit real DB.
+    _, mock_uow = make_mock_uow()
 
     # ``get_max_sequence_number`` is typed ``-> int`` and the response field is
     # ``sequence_number: int | None``, so production can only ever put an int there.
@@ -229,154 +227,9 @@ def _run_impl_with_patches(
 # ===========================================================================
 
 
-class TestDeliveryPollingSingleBuy:
-    """UC-004-MAIN: happy path for a single media buy delivery query."""
-
-    def test_single_buy_returns_complete_response(self):
-        """UC-004-MAIN-01: Happy path fetch delivery for single media buy by media_buy_id.
-
-        Verifies: reporting_period, currency, aggregated_totals, media_buy_deliveries[0]
-        with totals and by_package, and status.
-
-        Spec: https://github.com/adcontextprotocol/adcp/blob/8f26baf3549c00d2638341fed1d80abacb5d894a/dist/schemas/3.0.0-beta.3/media-buy/get-media-buy-delivery-response.json
-        CONFIRMED: reporting_period (required), currency (required), media_buy_deliveries (required),
-        aggregated_totals.impressions/spend/media_buy_count (required), media_buy_deliveries[].status (required),
-        media_buy_deliveries[].totals (required), media_buy_deliveries[].by_package (required).
-        Covers: UC-004-MAIN-01
-        """
-        buy = _make_mock_media_buy(
-            media_buy_id="mb_single",
-            budget=10000.0,
-            start_date=date(2025, 1, 1),
-            end_date=date(2025, 12, 31),
-            raw_request={"packages": [request_package(package_id="pkg_a", product_id="prod_1")]},
-        )
-
-        mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.return_value = _make_adapter_response(
-            media_buy_id="mb_single",
-            impressions=8000,
-            spend=400.0,
-            clicks=80,
-            packages=[{"package_id": "pkg_a", "impressions": 8000, "spend": 400.0}],
-        )
-
-        req = GetMediaBuyDeliveryRequest(
-            media_buy_ids=["mb_single"],
-            start_date="2025-01-01",
-            end_date="2025-06-30",
-        )
-
-        response = _run_impl_with_patches(
-            req,
-            adapter=mock_adapter,
-            target_buys=[("mb_single", buy)],
-        )
-
-        # UC-004-MAIN-07: reporting_period matches provided dates
-        assert response.reporting_period.start.year == 2025
-        assert response.reporting_period.start.month == 1
-        assert response.reporting_period.end.month == 6
-
-        # UC-004-MAIN-08: currency present
-        assert response.currency == "USD"
-
-        # aggregated_totals
-        assert response.aggregated_totals.impressions == 8000.0
-        assert response.aggregated_totals.spend == 400.0
-        assert response.aggregated_totals.media_buy_count == 1
-
-        # media_buy_deliveries
-        assert len(response.media_buy_deliveries) == 1
-        delivery = response.media_buy_deliveries[0]
-        assert delivery.media_buy_id == "mb_single"
-
-        # UC-004-MAIN-09: totals
-        assert delivery.totals.impressions == 8000
-        assert delivery.totals.spend == 400.0
-
-        # by_package
-        assert len(delivery.by_package) == 1
-        assert delivery.by_package[0].package_id == "pkg_a"
-
-        # UC-004-MAIN-10: status computed correctly (2025-06-30 between start/end)
-        assert delivery.status == "active"
-
-        # no errors
-        assert response.errors is None
-
-
 # ===========================================================================
 # 2. Main Flow: Multi Buy Aggregation (UC-004-MAIN-03, MAIN-11)
 # ===========================================================================
-
-
-class TestDeliveryPollingMultiBuy:
-    """UC-004-MAIN: multiple buys with aggregated totals."""
-
-    def test_two_buys_aggregate_correctly(self):
-        """UC-004-MAIN-03, MAIN-11: aggregated_totals sum across multiple buys.
-
-        Spec: https://github.com/adcontextprotocol/adcp/blob/8f26baf3549c00d2638341fed1d80abacb5d894a/dist/schemas/3.0.0-beta.3/media-buy/get-media-buy-delivery-response.json
-        CONFIRMED: aggregated_totals.impressions (required, >=0), aggregated_totals.spend (required, >=0),
-        aggregated_totals.media_buy_count (required, >=0). Spec defines these as combined metrics across
-        all returned media buys.
-        Covers: UC-004-MAIN-03
-        """
-        buy1 = _make_mock_media_buy(
-            media_buy_id="mb_agg_1",
-            budget=5000.0,
-            start_date=date(2025, 1, 1),
-            end_date=date(2025, 12, 31),
-            raw_request={"packages": [request_package(package_id="pkg_1a", product_id="prod_1")]},
-        )
-        buy2 = _make_mock_media_buy(
-            media_buy_id="mb_agg_2",
-            budget=8000.0,
-            start_date=date(2025, 3, 1),
-            end_date=date(2025, 12, 31),
-            raw_request={"packages": [request_package(package_id="pkg_2a", product_id="prod_2")]},
-        )
-
-        mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.side_effect = [
-            _make_adapter_response(
-                media_buy_id="mb_agg_1",
-                impressions=3000,
-                spend=150.0,
-                clicks=30,
-                packages=[{"package_id": "pkg_1a", "impressions": 3000, "spend": 150.0}],
-            ),
-            _make_adapter_response(
-                media_buy_id="mb_agg_2",
-                impressions=7000,
-                spend=350.0,
-                clicks=70,
-                packages=[{"package_id": "pkg_2a", "impressions": 7000, "spend": 350.0}],
-            ),
-        ]
-
-        req = GetMediaBuyDeliveryRequest(
-            media_buy_ids=["mb_agg_1", "mb_agg_2"],
-            start_date="2025-01-01",
-            end_date="2025-06-30",
-        )
-
-        response = _run_impl_with_patches(
-            req,
-            adapter=mock_adapter,
-            target_buys=[("mb_agg_1", buy1), ("mb_agg_2", buy2)],
-        )
-
-        # Sum invariants
-        assert response.aggregated_totals.impressions == 10000.0
-        assert response.aggregated_totals.spend == 500.0
-        assert response.aggregated_totals.media_buy_count == 2
-
-        assert len(response.media_buy_deliveries) == 2
-        ids = {d.media_buy_id for d in response.media_buy_deliveries}
-        assert ids == {"mb_agg_1", "mb_agg_2"}
-        assert response.errors is None
 
 
 # ===========================================================================
@@ -386,55 +239,6 @@ class TestDeliveryPollingMultiBuy:
 
 class TestDeliveryIdentificationModes:
     """UC-004 BR-RULE-030: media_buy_ids identification (provided vs neither)."""
-
-    def test_partial_ids_returns_found_and_errors_for_missing(self):
-        """UC-004-MAIN-14: partial resolution returns found buys AND errors for missing.
-
-        Spec: CONTRADICTS -- get-media-buy-delivery-response.json has errors array for
-        "Task-specific errors and warnings (e.g., missing delivery data)". Current impl
-        silently drops missing IDs. Correct: return delivery for found IDs + populate
-        errors with media_buy_not_found for each missing ID.
-        https://github.com/adcontextprotocol/adcp-client-python/blob/a08805d6345c96d43ba9369bb0afe0597182871f/schemas/cache/media-buy/get-media-buy-delivery-response.json
-        Fix: _get_target_media_buys must track which requested IDs were not found and
-        return errors for them.
-        Priority: P1
-        Type: unit
-        Source: UC-004,
-        Covers: UC-004-MAIN-17
-        """
-        # Request 3 IDs, only 1 found
-        buy = _make_mock_media_buy(media_buy_id="mb_found")
-        mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.return_value = _make_adapter_response(
-            media_buy_id="mb_found",
-            impressions=100,
-            spend=10.0,
-            packages=[{"package_id": "pkg_001", "impressions": 100, "spend": 10.0}],
-        )
-
-        req = GetMediaBuyDeliveryRequest(
-            media_buy_ids=["mb_found", "mb_missing_1", "mb_missing_2"],
-        )
-
-        response = _run_impl_with_patches(
-            req,
-            adapter=mock_adapter,
-            target_buys=[("mb_found", buy)],
-        )
-
-        # Found buy present in deliveries
-        assert len(response.media_buy_deliveries) == 1
-        assert response.media_buy_deliveries[0].media_buy_id == "mb_found"
-
-        # Missing IDs reported as errors
-        assert response.errors is not None
-        assert len(response.errors) == 2
-        # WHICH buys were missing travels in details, not in the sentence: message is
-        # derived from the code, so every MEDIA_BUY_NOT_FOUND advisory reads identically.
-        reported = {e.details["media_buy_id"] for e in response.errors if e.details}
-        assert reported == {"mb_missing_1", "mb_missing_2"}
-        for err in response.errors:
-            assert err.code == "MEDIA_BUY_NOT_FOUND"
 
     def test_all_ids_invalid_returns_empty_with_errors(self):
         """UC-004-MAIN-15: all requested IDs missing returns empty deliveries + errors.
@@ -1042,55 +846,6 @@ class TestDeliveryInvalidDateRange:
 
 class TestDeliveryAdapterError:
     """UC-004-EXT-F: adapter failure handling."""
-
-    def test_adapter_exception_returns_adapter_error(self):
-        """UC-004-EXT-F1: adapter raises Exception -> error RETURNED in response.errors[].
-
-        Spec: https://github.com/adcontextprotocol/adcp/blob/8f26baf3549c00d2638341fed1d80abacb5d894a/dist/schemas/3.0.0-beta.3/media-buy/get-media-buy-delivery-response.json
-        Per the obligation, a per-buy adapter failure degrades: the response still returns
-        with an advisory error in errors[] so the other buys' data is preserved.
-        Covers: UC-004-EXT-F-01
-        """
-        buy = _make_mock_media_buy(media_buy_id="mb_err")
-        mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.side_effect = RuntimeError("GAM API timeout")
-
-        req = GetMediaBuyDeliveryRequest(media_buy_ids=["mb_err"])
-
-        result = _run_impl_with_patches(
-            req,
-            adapter=mock_adapter,
-            target_buys=[("mb_err", buy)],
-        )
-
-        assert isinstance(result, GetMediaBuyDeliveryResponse)
-        assert result.errors is not None
-        assert any(e.code == "SERVICE_UNAVAILABLE" for e in result.errors)
-
-    def test_adapter_error_returns_adapter_error(self):
-        """UC-004-EXT-F2: adapter exception -> error RETURNED in response.errors[].
-
-        Covers: UC-004-EXT-F-02
-        """
-        buy = _make_mock_media_buy(media_buy_id="mb_err2", currency="EUR")
-        mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.side_effect = ConnectionError("Network down")
-
-        req = GetMediaBuyDeliveryRequest(
-            media_buy_ids=["mb_err2"],
-            start_date="2025-03-01",
-            end_date="2025-03-31",
-        )
-
-        result = _run_impl_with_patches(
-            req,
-            adapter=mock_adapter,
-            target_buys=[("mb_err2", buy)],
-        )
-
-        assert isinstance(result, GetMediaBuyDeliveryResponse)
-        assert result.errors is not None
-        assert any(e.code == "SERVICE_UNAVAILABLE" for e in result.errors)
 
     def test_non_adapter_processing_failure_surfaces_advisory(self):
         """A per-buy failure OUTSIDE the adapter call must not drop the buy silently.

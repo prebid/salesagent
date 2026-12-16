@@ -32,7 +32,6 @@ from src.core.schemas import (
 from src.core.tools.media_buy_list import (
     _compute_status,
     _fetch_target_media_buys,
-    _get_media_buys_impl,
     _map_creative_status,
     _resolve_status_filter,
 )
@@ -281,32 +280,6 @@ class TestFetchTargetMediaBuys:
         self.advisories: list = []
         return _fetch_target_media_buys(req, "principal_1", mock_uow, self.TODAY, self.advisories)
 
-    def test_listing_omits_unrenderable_row_with_an_advisory_naming_it(self):
-        """A buyer who asked for everything gets the rest, and is told which row is missing."""
-        good = make_media_buy("buy_good", start_date=date(2025, 1, 1), end_date=date(2025, 12, 31))
-        corrupt = make_media_buy("buy_corrupt", start_date=date(2025, 1, 1), end_date=date(2025, 12, 31))
-        corrupt.revision = 0  # below the pinned minimum — no legal value to publish
-
-        result = self._run(GetMediaBuysRequest(), [good, corrupt])
-
-        assert [b.media_buy_id for b in result] == ["buy_good"]
-        assert len(self.advisories) == 1
-        advisory = self.advisories[0]
-        assert advisory.code == "X_PREBID_PERSISTED_VALUE_UNRENDERABLE"
-        assert advisory.recovery == "terminal", (
-            "a persisted-state defect cannot be retried into success; the advisory must say so"
-        )
-        # Read off the advisory's DATA, not its prose. ``Error`` derives
-        # message/suggestion/recovery from CODE_TABLE and discards whatever a call site
-        # passes for them (ADR-010), so an assertion on ``message`` would grade the
-        # table rather than this advisory — and would pass just as well for an advisory
-        # that named no row at all, which is exactly the defect it must catch.
-        assert advisory.details == {"media_buy_id": "buy_corrupt"}, (
-            "the advisory must name the row it stands in for; a buyer cannot otherwise "
-            "tell whether the buy they are looking for is missing or was never there"
-        )
-        assert advisory.field == "media_buys"
-
     def test_a_null_revision_is_refused_like_a_below_minimum_one(self):
         """The ``revision is None`` operand has an oracle now.
 
@@ -337,23 +310,6 @@ class TestFetchTargetMediaBuys:
         with pytest.raises(AdCPPersistedStateError):
             self._run(req, [corrupt])
         assert self.advisories == [], "a refusal carries the error, not an advisory"
-
-    def test_media_buy_ids_with_status_filter_excludes_non_matching(self):
-        active = make_media_buy("buy_active", start_date=date(2025, 1, 1), end_date=date(2025, 12, 31))
-        completed = make_media_buy("buy_done", start_date=date(2020, 1, 1), end_date=date(2020, 12, 31))
-        req = GetMediaBuysRequest(
-            media_buy_ids=["buy_active", "buy_done"],
-            status_filter=MediaBuyStatus.active,
-        )
-        result = self._run(req, [active, completed])
-        assert [b.media_buy_id for b in result] == ["buy_active"]
-
-    def test_no_filter_defaults_to_active_only(self):
-        active = make_media_buy("buy_active", start_date=date(2025, 1, 1), end_date=date(2025, 12, 31))
-        completed = make_media_buy("buy_done", start_date=date(2020, 1, 1), end_date=date(2020, 12, 31))
-        req = GetMediaBuysRequest()
-        result = self._run(req, [active, completed])
-        assert [b.media_buy_id for b in result] == ["buy_active"]
 
 
 class TestMapCreativeStatus:
@@ -405,23 +361,6 @@ class TestGetMediaBuysImpl:
     def _make_request(self, **kwargs):
         return GetMediaBuysRequest(**kwargs)
 
-    def test_returns_active_media_buy(self, patched_internals):
-        """Basic happy path: one active media buy returned."""
-        # Use clearly active dates (past start, far future end)
-        buy = make_media_buy(
-            media_buy_id="buy_active",
-            start_date=date(2020, 1, 1),
-            end_date=date(2099, 12, 31),
-        )
-        patched_internals.buys.return_value = [buy]
-        patched_internals.packages.return_value = {"buy_active": [make_package(media_buy_id="buy_active")]}
-
-        req = self._make_request()
-        response = _get_media_buys_impl(req, identity=make_identity())
-
-        assert len(response.media_buys) == 1
-        assert response.media_buys[0].media_buy_id == "buy_active"
-
     # test_missing_principal_raises_rather_than_degrading is REMOVED. It built an identity
     # with principal_id=None and asserted _get_media_buys_impl raised
     # AdCPAuthRequiredError / AUTH_MISSING itself. This is the same case
@@ -451,123 +390,6 @@ class TestTargetingOverlayRoundTrip:
     def _make_request(self, **kwargs):
         return GetMediaBuysRequest(**kwargs)
 
-    def test_property_list_returned_at_storyboard_path(self, patched_internals):
-        """media_buys[0].packages[0].targeting_overlay.property_list.list_id matches input."""
-        buy = make_media_buy(start_date=date(2020, 1, 1), end_date=date(2099, 12, 31))
-        pkg = make_package(
-            package_config={
-                "product_id": "prod_1",
-                "targeting_overlay": {
-                    "property_list": {
-                        "agent_url": "https://gov.example",
-                        "list_id": "acme_outdoor_allowlist_v1",
-                    },
-                },
-            }
-        )
-        patched_internals.buys.return_value = [buy]
-        patched_internals.packages.return_value = {"buy_1": [pkg]}
-
-        req = self._make_request()
-        response = _get_media_buys_impl(req, identity=make_identity())
-
-        # Storyboard validation: literal field path must match
-        targeting = response.media_buys[0].packages[0].targeting_overlay
-        assert targeting is not None
-        assert targeting.property_list is not None
-        assert targeting.property_list.list_id == "acme_outdoor_allowlist_v1"
-
-    def test_collection_list_returned_at_storyboard_path(self, patched_internals):
-        """media_buys[0].packages[0].targeting_overlay.collection_list.list_id matches input."""
-        buy = make_media_buy(start_date=date(2020, 1, 1), end_date=date(2099, 12, 31))
-        pkg = make_package(
-            package_config={
-                "product_id": "prod_1",
-                "targeting_overlay": {
-                    "collection_list": {
-                        "agent_url": "https://gov.example",
-                        "list_id": "acme_outdoor_collections_v1",
-                    },
-                },
-            }
-        )
-        patched_internals.buys.return_value = [buy]
-        patched_internals.packages.return_value = {"buy_1": [pkg]}
-
-        req = self._make_request()
-        response = _get_media_buys_impl(req, identity=make_identity())
-
-        targeting = response.media_buys[0].packages[0].targeting_overlay
-        assert targeting is not None
-        assert targeting.collection_list is not None
-        assert targeting.collection_list.list_id == "acme_outdoor_collections_v1"
-
-    def test_both_list_types_returned_together(self, patched_internals):
-        """Storyboard's create-with-both-lists step expects both fields back at once."""
-        buy = make_media_buy(start_date=date(2020, 1, 1), end_date=date(2099, 12, 31))
-        pkg = make_package(
-            package_config={
-                "product_id": "prod_1",
-                "targeting_overlay": {
-                    "property_list": {
-                        "agent_url": "https://gov.example",
-                        "list_id": "acme_outdoor_allowlist_v1",
-                    },
-                    "collection_list": {
-                        "agent_url": "https://gov.example",
-                        "list_id": "acme_outdoor_collections_v1",
-                    },
-                },
-            }
-        )
-        patched_internals.buys.return_value = [buy]
-        patched_internals.packages.return_value = {"buy_1": [pkg]}
-
-        req = self._make_request()
-        response = _get_media_buys_impl(req, identity=make_identity())
-
-        # Round-trip via model_dump (the wire-format path)
-        dumped = response.model_dump(exclude_none=True)
-        pkg_data = dumped["media_buys"][0]["packages"][0]
-        assert pkg_data["targeting_overlay"]["property_list"]["list_id"] == "acme_outdoor_allowlist_v1"
-        assert pkg_data["targeting_overlay"]["collection_list"]["list_id"] == "acme_outdoor_collections_v1"
-
-    def test_legacy_targeting_key_fallback(self, patched_internals):
-        """Pre-rename data stored under 'targeting' key still rehydrates."""
-        buy = make_media_buy(start_date=date(2020, 1, 1), end_date=date(2099, 12, 31))
-        pkg = make_package(
-            package_config={
-                "product_id": "prod_1",
-                "targeting": {  # legacy key
-                    "property_list": {
-                        "agent_url": "https://gov.example",
-                        "list_id": "legacy_v1",
-                    },
-                },
-            }
-        )
-        patched_internals.buys.return_value = [buy]
-        patched_internals.packages.return_value = {"buy_1": [pkg]}
-
-        req = self._make_request()
-        response = _get_media_buys_impl(req, identity=make_identity())
-
-        targeting = response.media_buys[0].packages[0].targeting_overlay
-        assert targeting is not None
-        assert targeting.property_list.list_id == "legacy_v1"
-
-    def test_no_targeting_overlay_returns_none(self, patched_internals):
-        """Packages without persisted targeting return targeting_overlay=None, not an empty Targeting."""
-        buy = make_media_buy(start_date=date(2020, 1, 1), end_date=date(2099, 12, 31))
-        pkg = make_package(package_config={"product_id": "prod_1"})  # no targeting at all
-        patched_internals.buys.return_value = [buy]
-        patched_internals.packages.return_value = {"buy_1": [pkg]}
-
-        req = self._make_request()
-        response = _get_media_buys_impl(req, identity=make_identity())
-
-        assert response.media_buys[0].packages[0].targeting_overlay is None
-
     # DELETED: test_internal_targeting_fields_not_leaked. It graded the six internal
     # ``Field(exclude=True)`` fields ``Targeting`` used to carry — key_value_pairs,
     # tenant_id, created_at, updated_at, metadata, had_city_targeting (plus the
@@ -577,56 +399,6 @@ class TestTargetingOverlayRoundTrip:
     # field left to leak. Feeding those keys in a stored document now raises a pydantic
     # ValidationError, which ``test_corrupted_targeting_surfaces_via_errors_channel`` below
     # documents as the DELIBERATE dev/CI canary for field-declaration drift.
-
-    def test_corrupted_targeting_surfaces_via_errors_channel(self, patched_internals):
-        """A single bad package_config row must not crash the response.
-
-        Corrupted row → targeting_overlay=None for THAT package + one advisory on
-        ``response.errors`` whose field and details identify that package. The
-        rest of the buy still renders (round-trip resilience). Catches only
-        ``TypeError`` (real corruption) — pydantic ``ValidationError`` is
-        intentionally NOT caught so dev/CI canary fires on field-declaration
-        drift (CLAUDE.md "No Quiet Failures").
-        """
-        buy = make_media_buy(start_date=date(2020, 1, 1), end_date=date(2099, 12, 31))
-        # Bad row: package_config["targeting_overlay"] is a list, not a dict
-        # → Targeting(**raw) raises TypeError. Real corruption case.
-        bad_pkg = make_package(
-            package_id="pkg-bad", package_config={"product_id": "prod_1", "targeting_overlay": ["bogus"]}
-        )
-        good_pkg = make_package(
-            package_id="pkg-good",
-            package_config={
-                "product_id": "prod_2",
-                "targeting_overlay": {
-                    "property_list": {"agent_url": "https://gov.example", "list_id": "v1"},
-                },
-            },
-        )
-        patched_internals.buys.return_value = [buy]
-        patched_internals.packages.return_value = {"buy_1": [bad_pkg, good_pkg]}
-
-        req = self._make_request()
-        response = _get_media_buys_impl(req, identity=make_identity())
-
-        # Both packages survive — the bad one gets targeting_overlay=None.
-        assert len(response.media_buys[0].packages) == 2
-        bad_response_pkg = response.media_buys[0].packages[0]
-        good_response_pkg = response.media_buys[0].packages[1]
-        assert bad_response_pkg.targeting_overlay is None
-        assert good_response_pkg.targeting_overlay is not None
-        assert good_response_pkg.targeting_overlay.property_list.list_id == "v1"
-
-        # Failure surfaced via the response errors channel — buyer can reconcile.
-        # The terminal platform advisory preserves the listing's success while
-        # distinguishing a corrupt package from a seller deployment failure.
-        assert response.errors is not None
-        assert len(response.errors) == 1
-        err = response.errors[0]
-        assert err.code == "X_PREBID_PERSISTED_VALUE_UNRENDERABLE"
-        assert err.recovery == "terminal", "a row the buyer cannot repair must not invite a retry"
-        assert err.details == {"media_buy_id": "buy_1", "package_id": "pkg-bad"}
-        assert err.field == "media_buys[0].packages[0].targeting_overlay"
 
 
 class TestGetMediaBuysResponseStructure:

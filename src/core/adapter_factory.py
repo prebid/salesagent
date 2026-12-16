@@ -41,7 +41,7 @@ from src.core.exceptions import (
 )
 
 if TYPE_CHECKING:
-    from src.core.database.models import AdapterConfig, Product
+    from src.core.database.models import AdapterConfig, MediaBuy, Product
     from src.core.database.repositories.uow import AdminCreativeUoW, MediaBuyUoW
     from src.core.resolved_identity import ResolvedIdentity
 
@@ -219,20 +219,20 @@ class StoredBuys:
 class BuyAdapters:
     """The adapters of buys' ad-server accounts: the one entry point for work on a buy.
 
-    Two entries share one grouping (:func:`_grouped`), which calls :func:`get_adapter` for each
-    product a buy books and groups the buys by the product's connection key and the identity the
-    adapter acts for, building one adapter per group:
+    One identity per call, and one grouping (:func:`_grouped`), which calls :func:`get_adapter`
+    for each product a buy books and groups the buys by the product's connection key, building
+    one adapter per group:
 
     * a buyer's request (update, delivery, ``get_media_buys``, create) acts with the REQUEST
-      identity: :meth:`of` for stored buys and :meth:`for_products` for a buy being created, on
-      the caller's open unit of work, whose session loads the products and the record each is
-      read through (#1644, #2647);
+      identity: :meth:`of` for the stored buy rows the caller read and :meth:`for_products` for a
+      buy being created, on the caller's open unit of work, whose session loads the packages,
+      the products and the record each is read through (#1644, #2647);
     * work with no request (approval, push, hold, the operations page) acts as each buy's owner,
-      on the buy's own account: :meth:`of_owners` resolves the owners from the buy rows with no
-      unit open, then loads the products in a unit of its own.
+      on the buy's own account: :meth:`of_owners` resolves the owners with no unit open, then
+      calls :meth:`of` for each owner's buys in a unit of its own.
 
     A sandbox account is decided by the identity, so buys of one owner on a sandbox account and
-    on a live one fall in two groups under one key.
+    on a live one are two owners, and fall in two groups under one key.
     """
 
     def __init__(self, identity: ResolvedIdentity, uow: MediaBuyUoW | AdminCreativeUoW):
@@ -244,10 +244,12 @@ class BuyAdapters:
     def of_owners(cls, tenant_id: str, media_buy_ids: Sequence[str]) -> StoredBuys:
         """The stored buys *media_buy_ids*, grouped, each acting as the buy's owner on its account.
 
-        Two phases, never nested (#1644): the buy rows are read in one batch in a unit that
-        closes, each distinct owner is resolved with ``identity_of`` with nothing open (it opens
-        sessions of its own), and the products are loaded in a second unit. The adapters outlive
-        it: an adapter holds no session. A buy with no row is left out.
+        The owners first, never nested (#1644): each buy's owner (principal and account) is read
+        in a unit that closes, and each distinct owner is resolved with ``identity_of`` with
+        nothing open (it opens sessions of its own). Then the typical path, in one unit: the buys
+        are read, and each owner's buys go through :meth:`of`, acting for that owner; the answers
+        are merged. The adapters outlive the unit: an adapter holds no session. A buy with no row
+        is left out.
 
         Each owner resolves on its own: a buy whose owner does not (its principal is gone, its
         account refuses) is answered as unreached, carrying the refusal, so work over many buys
@@ -273,33 +275,68 @@ class BuyAdapters:
             except AdCPSalesAgentError as refusal:
                 refusals[principal_id, account_id] = refusal
         stored_ids = [media_buy_id for media_buy_id in media_buy_ids if media_buy_id in owner_of]
-        with MediaBuyUoW(tenant_id) as uow:
-            stored = _stored_buys(
-                uow,
-                {
-                    media_buy_id: identities[owner_of[media_buy_id]]
-                    for media_buy_id in stored_ids
-                    if owner_of[media_buy_id] in identities
-                },
-            )
-        unresolved = tuple(
+        groups: list[BuyGroup] = []
+        unreached: list[UnreachedBuy] = [
             UnreachedBuy(media_buy_id, UnreachedCause.OWNER_UNRESOLVED, refusals[owner_of[media_buy_id]])
             for media_buy_id in stored_ids
             if owner_of[media_buy_id] in refusals
-        )
-        return StoredBuys(groups=stored.groups, unreached=stored.unreached + unresolved, requested=tuple(media_buy_ids))
+        ]
+        with MediaBuyUoW(tenant_id) as uow:
+            assert uow.media_buys is not None
+            row_of = {
+                buy.media_buy_id: buy
+                for buy in uow.media_buys.get_by_ids([i for i in stored_ids if owner_of[i] in identities])
+            }
+            for owner, identity in identities.items():
+                answer = cls(identity, uow).of(
+                    [
+                        row_of[media_buy_id]
+                        for media_buy_id in stored_ids
+                        if owner_of[media_buy_id] == owner and media_buy_id in row_of
+                    ]
+                )
+                groups.extend(answer.groups)
+                unreached.extend(answer.unreached)
+        return StoredBuys(groups=tuple(groups), unreached=tuple(unreached), requested=tuple(media_buy_ids))
 
-    def of(self, media_buy_ids: Sequence[str]) -> StoredBuys:
-        """The stored buys *media_buy_ids*, grouped, acting for the request's caller.
+    def of(self, buys: Sequence[MediaBuy]) -> StoredBuys:
+        """The stored *buys*, grouped by the products their packages book, acting for this caller.
 
-        A buy whose products the seller no longer holds is answered as unreached, so work over
-        many buys goes on for the others. An adapter the seller cannot build refuses the whole
-        work; #2895 answers a snapshot read per package instead.
+        The rows are the caller's, read on this unit of work, whose session loads the packages
+        (``MediaBuy.packages``; a read of many buys loads them with the buys) and the products
+        they book, in one read. A buy whose products the seller no longer holds is answered as
+        unreached, so work over many buys goes on for the others. An adapter the seller cannot
+        build refuses the whole work; #2895 answers a snapshot read per package instead.
 
         Raises:
             AdCPConfigurationError: An account's adapter cannot be built.
         """
-        return _stored_buys(self._uow, dict.fromkeys(media_buy_ids, self._identity))
+        from src.core.database.repositories.media_buy import stored_package_of
+
+        assert self._uow.products is not None
+        product_ids_of = {
+            buy.media_buy_id: sorted(
+                {product_id for package in buy.packages if (product_id := stored_package_of(package).product_id)}
+            )
+            for buy in buys
+        }
+        held = {
+            product.product_id: product
+            for product in self._uow.products.list_by_ids(
+                sorted({pid for ids in product_ids_of.values() for pid in ids})
+            )
+        }
+        rows: list[tuple[str | None, Product]] = []
+        unreached: list[UnreachedBuy] = []
+        for media_buy_id, product_ids in product_ids_of.items():
+            products = [held[product_id] for product_id in product_ids if product_id in held]
+            if not products:
+                unreached.append(UnreachedBuy(media_buy_id, UnreachedCause.NO_PRODUCT_HELD))
+                continue
+            rows.extend((media_buy_id, product) for product in products)
+        return StoredBuys(
+            groups=_grouped(self._identity, rows), unreached=tuple(unreached), requested=tuple(product_ids_of)
+        )
 
     def for_products(self, products: Sequence[Product]) -> StoredBuys:
         """The groups of the products a buy being created names, acting for the request's caller.
@@ -307,64 +344,29 @@ class BuyAdapters:
         Raises:
             AdCPConfigurationError: An account's adapter cannot be built.
         """
-        return StoredBuys(groups=_grouped((self._identity, None, product) for product in products))
+        return StoredBuys(groups=_grouped(self._identity, ((None, product) for product in products)))
 
 
-def _stored_buys(uow: MediaBuyUoW | AdminCreativeUoW, identity_of_buy: Mapping[str, ResolvedIdentity]) -> StoredBuys:
-    """Group the stored buys of *identity_of_buy* by the products their packages book, on *uow*'s session.
-
-    The packages of every buy load in one read, and the products they book in a second. A buy
-    booking no product the seller holds is answered as unreached.
-    """
-    from src.core.database.repositories.media_buy import stored_package_of
-
-    assert uow.media_buys is not None and uow.products is not None
-    packages_of = uow.media_buys.get_packages_for_ids(list(identity_of_buy))
-    product_ids_of = {
-        media_buy_id: sorted(
-            {
-                product_id
-                for package in packages_of.get(media_buy_id, [])
-                if (product_id := stored_package_of(package).product_id)
-            }
-        )
-        for media_buy_id in identity_of_buy
-    }
-    held = {
-        product.product_id: product
-        for product in uow.products.list_by_ids(sorted({pid for ids in product_ids_of.values() for pid in ids}))
-    }
-    rows: list[tuple[ResolvedIdentity, str | None, Product]] = []
-    unreached: list[UnreachedBuy] = []
-    for media_buy_id, identity in identity_of_buy.items():
-        products = [held[product_id] for product_id in product_ids_of[media_buy_id] if product_id in held]
-        if not products:
-            unreached.append(UnreachedBuy(media_buy_id, UnreachedCause.NO_PRODUCT_HELD))
-            continue
-        rows.extend((identity, media_buy_id, product) for product in products)
-    return StoredBuys(groups=_grouped(rows), unreached=tuple(unreached), requested=tuple(identity_of_buy))
-
-
-def _grouped(rows: Iterable[tuple[ResolvedIdentity, str | None, Product]]) -> tuple[BuyGroup, ...]:
-    """Group (identity, media_buy_id, product) rows by the product's connection key and the identity.
+def _grouped(identity: ResolvedIdentity, rows: Iterable[tuple[str | None, Product]]) -> tuple[BuyGroup, ...]:
+    """Group (media_buy_id, product) rows by the product's connection key, acting for *identity*.
 
     :func:`get_adapter` is called for the first product of each group, so a read over many buys
     on one account builds one ad-server client. A buy whose products span keys lands in each
     key's group (#2483 books it across them). A row with no buy id (a buy being created) adds
     no id.
     """
-    adapters: dict[tuple[ConnectionKey, tuple[str, str, str | None]], tuple[ResolvedIdentity, Adapter]] = {}
-    buys: dict[tuple[ConnectionKey, tuple[str, str, str | None]], dict[str, None]] = {}
-    for identity, media_buy_id, product in rows:
-        group = (_key(product), identity.replay_scope())
-        if group not in adapters:
-            adapters[group] = (identity, get_adapter(identity, product))
-            buys[group] = {}
+    adapters: dict[ConnectionKey, Adapter] = {}
+    buys: dict[ConnectionKey, dict[str, None]] = {}
+    for media_buy_id, product in rows:
+        key = _key(product)
+        if key not in adapters:
+            adapters[key] = get_adapter(identity, product)
+            buys[key] = {}
         if media_buy_id is not None:
-            buys[group][media_buy_id] = None
+            buys[key][media_buy_id] = None
     return tuple(
-        BuyGroup(key=group[0], identity=identity, adapter=adapter, media_buy_ids=tuple(buys[group]))
-        for group, (identity, adapter) in adapters.items()
+        BuyGroup(key=key, identity=identity, adapter=adapter, media_buy_ids=tuple(buys[key]))
+        for key, adapter in adapters.items()
     )
 
 

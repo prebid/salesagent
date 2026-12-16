@@ -40,7 +40,6 @@ from src.core.errors.details import EntityRefDetails
 from tests.factories.creative import stamp_format_identity
 from tests.harness._base import BaseTestEnv
 from tests.harness._mixins import AdServerStandInMixin
-from tests.harness._mock_uow import serve_one_booked_product
 from tests.helpers.media_buy_row_stubs import stub_package_row
 
 _MODULE = "src.core.tools.media_buy_update"
@@ -237,8 +236,6 @@ class MediaBuyUpdateEnv(AdServerStandInMixin, BaseTestEnv):
         mock_adapter.manual_approval_required = False
         mock_adapter.manual_approval_operations = []
         self._stand_in_for_the_ad_server().return_value = mock_adapter
-        # The buy books one product the seller holds, so the factory reaches its account.
-        serve_one_booked_product(self._uow_instance.media_buys, self._uow_instance.products)
 
         # Tenant context
 

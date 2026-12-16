@@ -272,30 +272,6 @@ class TestGetPackage:
             assert pkg is None
 
 
-class TestGetPackagesForIds:
-    """get_packages_for_ids returns packages grouped by media_buy_id, tenant-scoped."""
-
-    def test_groups_packages_by_media_buy(self, seed_data):
-        from src.core.database.repositories import MediaBuyRepository
-
-        with get_db_session() as session:
-            repo = MediaBuyRepository(session, seed_data["tenant_a"])
-            grouped = repo.get_packages_for_ids(["mb_a1", "mb_a2"])
-            assert "mb_a1" in grouped
-            assert len(grouped["mb_a1"]) == 2
-            # mb_a2 has no packages, should be empty list or absent
-            assert len(grouped.get("mb_a2", [])) == 0
-
-    def test_excludes_other_tenant_packages(self, seed_data):
-        """Even if we pass tenant B's media_buy_id, we get nothing."""
-        from src.core.database.repositories import MediaBuyRepository
-
-        with get_db_session() as session:
-            repo = MediaBuyRepository(session, seed_data["tenant_a"])
-            grouped = repo.get_packages_for_ids(["mb_b1"])
-            assert len(grouped.get("mb_b1", [])) == 0
-
-
 class TestFindPackageWithMediaBuyPrincipalScope:
     """The lookup resolves the caller's packages and no one else's."""
 

@@ -219,7 +219,7 @@ def get_media_buy_delivery(
         # The buys grouped by their ad-server account, each group with its adapter, read on this
         # unit's session. A buy the seller can no longer reach is reported below with zero
         # metrics, and in errors[] with the advisory for seller-owned stored state at its row.
-        stored = BuyAdapters(identity, uow).of([media_buy_id for media_buy_id, _ in target_media_buys])
+        stored = BuyAdapters(identity, uow).of([buy for _, buy in target_media_buys])
         # THE BUYER'S HALF OF THE SUPPRESSED REPORTING STREAM. AdCP.1
         # ``L3/webhooks.mdx`` :666 asks for two things of a ``reporting_webhook``
         # registered without a correlation id — "Flag the missing value for the buyer
@@ -264,11 +264,9 @@ def get_media_buy_delivery(
                         )
                     )
 
-        # Per-request invariants, hoisted out of the per-buy loop:
-        # - the circuit breaker is tenant-scoped, so one check covers every buy;
-        # - packages are fetched in one batch query instead of one per buy.
+        # Per-request invariant, hoisted out of the per-buy loop: the circuit breaker is
+        # tenant-scoped, so one check covers every buy. The packages loaded with the buys.
         reporting_circuit_open = _is_circuit_breaker_open(tenant.tenant_id)
-        packages_by_buy = repo.get_packages_for_ids([buy_id for buy_id, _ in target_media_buys])
 
         # Collect delivery data for each media buy
         deliveries = []
@@ -404,8 +402,7 @@ def get_media_buy_delivery(
                 # One entry per persisted package: the rows are the buy's packages, under the
                 # ids create_media_buy returned, each priced from the terms stored with it.
                 package_deliveries = []
-                media_packages = packages_by_buy.get(media_buy_id, [])
-                for media_pkg in media_packages:
+                for media_pkg in buy.packages:
                     package_id = media_pkg.package_id
                     pricing = _package_pricing(package_id, media_pkg.package_config.get("pricing_info"))
 
@@ -424,8 +421,8 @@ def get_media_buy_delivery(
                         raw_device_type = _raw_dt if isinstance(_raw_dt, list) else None
                     else:
                         # Fallback: divide equally if adapter didn't return this package
-                        package_spend = spend / len(media_packages)
-                        package_impressions = impressions / len(media_packages)
+                        package_spend = spend / len(buy.packages)
+                        package_impressions = impressions / len(buy.packages)
 
                     package_clicks = (
                         # FIXME(#2394): the base is the buy's spend, not the package's.

@@ -87,6 +87,8 @@ class _MediaBuyData:
     revision: int
     # Optional on media_buys[]; NULL when the adapter reported no deadline on create.
     creative_deadline: datetime | None
+    # The buy's packages (``MediaBuy.packages``), read with the buy.
+    packages: list[_PackageData]
 
 
 @dataclass
@@ -180,10 +182,9 @@ def _get_media_buys_impl(
     # dataclasses inside the UoW scope so nothing is accessed after session close.
     with MediaBuyUoW(tenant_id) as uow:
         assert uow.media_buys is not None
-        # Resolve which media buys to return
-        target_media_buys = _fetch_target_media_buys(
-            req, principal_id, uow, today, row_advisories, account_id=account_filter
-        )
+        # Resolve which media buys to return: each row, and the plain data read off it
+        target_rows = _fetch_target_media_buys(req, principal_id, uow, today, row_advisories, account_id=account_filter)
+        target_media_buys = [data for _, data in target_rows]
 
         # Resolve creative approvals for all packages in one batch query
         all_media_buy_ids = [buy.media_buy_id for buy in target_media_buys]
@@ -193,9 +194,6 @@ def _get_media_buys_impl(
             all_media_buy_ids, tenant_id, principal_id, uow.session
         )
 
-        # Resolve package configs for all media buys in one batch query
-        packages_by_media_buy = _fetch_packages(all_media_buy_ids, uow)
-
         # The buys grouped by their ad-server account, each group with its adapter, read on this
         # unit's session, and only when the buyer asked for snapshots. A buy the seller can no
         # longer reach is reported in errors[] with the advisory for seller-owned stored state,
@@ -203,7 +201,11 @@ def _get_media_buys_impl(
         # enums/snapshot-unavailable-reason.json, "The seller platform does not support delivery
         # snapshots for this entity". An adapter the seller cannot build refuses the whole read;
         # #2895 answers that per package instead.
-        stored = BuyAdapters(identity, uow).of(all_media_buy_ids) if req.include_snapshot else StoredBuys(groups=())
+        stored = (
+            BuyAdapters(identity, uow).of([row for row, _ in target_rows])
+            if req.include_snapshot
+            else StoredBuys(groups=())
+        )
         unsupported_buys = {unreached.media_buy_id for unreached in stored.unreached}
         # Each unreached buy is listed at its position: media_buys[i] follows target_media_buys.
         row_advisories.extend(
@@ -219,6 +221,7 @@ def _get_media_buys_impl(
 
     # One snapshot read per group, over the packages of the group's buys. An adapter with no
     # realtime reporting answers SNAPSHOT_UNSUPPORTED for its buys' packages.
+    packages_by_media_buy = {buy.media_buy_id: buy.packages for buy in target_media_buys}
     for group in stored.groups:
         if not group.adapter.capabilities.supports_realtime_reporting:
             unsupported_buys.update(group.media_buy_ids)
@@ -242,7 +245,7 @@ def _get_media_buys_impl(
         buy_path = f"media_buys[{buy_index}]"
 
         # Build packages
-        packages = packages_by_media_buy.get(buy.media_buy_id, [])
+        packages = buy.packages
         response_packages: list[GetMediaBuysPackage] = []
         buy_snapshots = snapshot_data.get(buy.media_buy_id, {})
 
@@ -463,8 +466,8 @@ def _fetch_target_media_buys(
     today: date,
     row_advisories: list[Error],
     account_id: str | None = None,
-) -> list[_MediaBuyData]:
-    """Fetch media buys from database matching the request filters.
+) -> list[tuple[MediaBuy, _MediaBuyData]]:
+    """Fetch media buys from database matching the request filters: each row, and its plain data.
 
     A row whose spec-required ``status`` or ``revision`` cannot be published is
     either REFUSED or OMITTED, and ``_buyer_named_rows`` decides which. See the module
@@ -492,7 +495,7 @@ def _fetch_target_media_buys(
         account_id=account_id,
     )
 
-    renderable: list[_MediaBuyData] = []
+    renderable: list[tuple[MediaBuy, _MediaBuyData]] = []
     for buy in buys:
         try:
             # UNCONDITIONAL, and the ``and`` short-circuit that used to guard it is the
@@ -518,18 +521,31 @@ def _fetch_target_media_buys(
             )
             continue
         renderable.append(
-            _MediaBuyData(
-                media_buy_id=buy.media_buy_id,
-                name=buy.name,
-                currency=buy.currency,
-                budget=buy.budget,
-                raw_request=buy.raw_request,
-                created_at=buy.created_at,
-                updated_at=buy.updated_at,
-                wire_status=wire_status,
-                confirmed_at=buy.confirmed_at,
-                revision=revision,
-                creative_deadline=buy.creative_deadline,
+            (
+                buy,
+                _MediaBuyData(
+                    media_buy_id=buy.media_buy_id,
+                    name=buy.name,
+                    currency=buy.currency,
+                    budget=buy.budget,
+                    raw_request=buy.raw_request,
+                    created_at=buy.created_at,
+                    updated_at=buy.updated_at,
+                    wire_status=wire_status,
+                    confirmed_at=buy.confirmed_at,
+                    revision=revision,
+                    creative_deadline=buy.creative_deadline,
+                    packages=[
+                        _PackageData(
+                            media_buy_id=pkg.media_buy_id,
+                            package_id=pkg.package_id,
+                            package_config=pkg.package_config,
+                            budget=pkg.budget,
+                            bid_price=pkg.bid_price,
+                        )
+                        for pkg in buy.packages
+                    ],
+                ),
             )
         )
     return renderable
@@ -625,29 +641,6 @@ def _compute_status(buy: MediaBuy, today: date) -> MediaBuyStatus:
     if canonical == "failed":
         return MediaBuyStatus.rejected
     return MediaBuyStatus(canonical)
-
-
-def _fetch_packages(media_buy_ids: list[str], uow: MediaBuyUoW) -> dict[str, list[_PackageData]]:
-    """Fetch all packages for the given media buy IDs, grouped by media_buy_id."""
-    assert uow.media_buys is not None
-    if not media_buy_ids:
-        return {}
-
-    packages_by_buy = uow.media_buys.get_packages_for_ids(media_buy_ids)
-
-    result: dict[str, list[_PackageData]] = {}
-    for media_buy_id, packages in packages_by_buy.items():
-        result[media_buy_id] = [
-            _PackageData(
-                media_buy_id=pkg.media_buy_id,
-                package_id=pkg.package_id,
-                package_config=pkg.package_config,
-                budget=pkg.budget,
-                bid_price=pkg.bid_price,
-            )
-            for pkg in packages
-        ]
-    return result
 
 
 def _fetch_creative_approvals(

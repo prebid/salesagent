@@ -18,7 +18,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import and_, select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from src.core.database.models import (
     CreativeAssignment,
@@ -140,15 +140,17 @@ class MediaBuyRepository(SessionEffectsMixin):
         ).first()
 
     def get_by_ids(self, media_buy_ids: Collection[str]) -> list[MediaBuy]:
-        """The tenant's buys among *media_buy_ids*, in one read; an id with no row is left out."""
+        """The tenant's buys among *media_buy_ids*, with their packages; an id with no row is left out."""
         if not media_buy_ids:
             return []
         return list(
             self._session.scalars(
-                select(MediaBuy).where(
+                select(MediaBuy)
+                .where(
                     MediaBuy.tenant_id == self._tenant_id,
                     MediaBuy.media_buy_id.in_(list(media_buy_ids)),
                 )
+                .options(selectinload(MediaBuy.packages))
             ).all()
         )
 
@@ -234,13 +236,18 @@ class MediaBuyRepository(SessionEffectsMixin):
         statuses: list[PersistedMediaBuyStatus] | None = None,
         account_id: str | None = None,
     ) -> list[MediaBuy]:
-        """Get media buys for a principal within the tenant.
+        """Get media buys for a principal within the tenant, with their packages (``MediaBuy.packages``).
 
-        Filters are combined with AND. Pass None to skip a filter.
+        Filters are combined with AND. Pass None to skip a filter. The packages of every buy load
+        in one more read, for the reads that work through them (delivery, ``get_media_buys``).
         """
-        stmt = select(MediaBuy).where(
-            MediaBuy.tenant_id == self._tenant_id,
-            MediaBuy.principal_id == principal_id,
+        stmt = (
+            select(MediaBuy)
+            .where(
+                MediaBuy.tenant_id == self._tenant_id,
+                MediaBuy.principal_id == principal_id,
+            )
+            .options(selectinload(MediaBuy.packages))
         )
         if media_buy_ids is not None:
             stmt = stmt.where(MediaBuy.media_buy_id.in_(media_buy_ids))
@@ -335,29 +342,6 @@ class MediaBuyRepository(SessionEffectsMixin):
                 field=field,
             )
         return package
-
-    def get_packages_for_ids(self, media_buy_ids: list[str]) -> dict[str, list[MediaPackage]]:
-        """Get packages for multiple media buys, grouped by media_buy_id.
-
-        Only returns packages for media buys belonging to this tenant.
-        Media buy IDs not belonging to this tenant are silently excluded.
-        """
-        if not media_buy_ids:
-            return {}
-
-        packages = self._session.scalars(
-            select(MediaPackage)
-            .join(MediaBuy, MediaPackage.media_buy_id == MediaBuy.media_buy_id)
-            .where(
-                MediaBuy.tenant_id == self._tenant_id,
-                MediaPackage.media_buy_id.in_(media_buy_ids),
-            )
-        ).all()
-
-        result: dict[str, list[MediaPackage]] = {}
-        for pkg in packages:
-            result.setdefault(pkg.media_buy_id, []).append(pkg)
-        return result
 
     def find_package_with_media_buy(self, package_id: str, principal_id: str) -> tuple[MediaPackage, MediaBuy] | None:
         """Find a package and its parent media buy by package_id, on the caller's buys.

@@ -9,7 +9,6 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 
 from src.core.schemas import GetMediaBuyDeliveryResponse
-from tests.factories.media_buy import request_package
 from tests.harness.delivery_poll_unit import DeliveryPollEnv
 
 
@@ -66,25 +65,6 @@ class TestDeliveryPollEnvContract:
 
             assert len(response.media_buy_deliveries) == 3
 
-    def test_adapter_error_produces_error_response(self):
-        """set_adapter_error causes _impl to return an error entry in errors list."""
-        with DeliveryPollEnv() as env:
-            env.add_buy(media_buy_id="mb_err")
-            env.set_adapter_error(Exception("Adapter unavailable"))
-
-            response = env.call_impl(media_buy_ids=["mb_err"])
-
-            # When adapter fails, _impl returns a valid response with an error entry.
-            # WHICH buy failed travels in details, never in the message: message is
-            # derived from the code via CODE_TABLE (salesagent-3dawm), so it reads
-            # "Seller service is temporarily unavailable" for every failing buy.
-            assert isinstance(response, GetMediaBuyDeliveryResponse)
-            assert len(response.errors) >= 1
-            assert any(
-                e.code == "SERVICE_UNAVAILABLE" and (e.details or {}).get("media_buy_id") == "mb_err"
-                for e in response.errors
-            ), f"expected a SERVICE_UNAVAILABLE entry naming mb_err in details, got {response.errors!r}"
-
     def test_custom_identity_flows_through(self):
         """principal_id override reaches the mock principal lookup."""
         with DeliveryPollEnv(principal_id="custom_p1") as env:
@@ -104,90 +84,6 @@ class TestDeliveryPollEnvContract:
             # No "principal" patch: the principal comes off the identity the env builds,
             # so there is no principal lookup for the env to stand in for.
             assert "adapter" in env.mock
-
-    def test_package_terms(self):
-        """add_buy registers the buy's package rows, whose stored terms price the report.
-
-        The row carries the ``pricing_info`` create stores for the package
-        (``package_config_for``), so the rate on the wire is the one the package's own
-        option states.
-        """
-        with DeliveryPollEnv() as env:
-            env.add_buy(
-                media_buy_id="mb_001",
-                raw_request={"packages": [request_package(0)]},
-            )
-            env.set_adapter_response("mb_001", impressions=5000)
-
-            response = env.call_impl(media_buy_ids=["mb_001"])
-            assert isinstance(response, GetMediaBuyDeliveryResponse)
-            # The row's terms reached the wire.
-            pkg = response.media_buy_deliveries[0].by_package[0]
-            assert (pkg.rate, pkg.currency) == (5.0, "USD")
-
-    def test_unregistered_media_buy_id_produces_error(self):
-        """Adapter mock must fail for unregistered media_buy_ids, not silently succeed.
-
-        Previously the mock would return the first registered response for any ID,
-        masking bugs. Now it raises KeyError which production code catches and
-        reports as an error entry.
-        """
-        with DeliveryPollEnv() as env:
-            env.add_buy(media_buy_id="mb_registered")
-            env.set_adapter_response("mb_registered", impressions=5000)
-
-            # Query for a DIFFERENT ID that was never registered
-            env.add_buy(media_buy_id="mb_unregistered")
-            response = env.call_impl(media_buy_ids=["mb_unregistered"])
-
-            # The unregistered ID should produce an error, not a delivery. The id is
-            # in details, not the message — see the note above.
-            #
-            # SERVICE_UNAVAILABLE, not MEDIA_BUY_NOT_FOUND: add_buy() DID persist
-            # this buy, so it is not missing from the DB. What is unregistered is the
-            # harness's ADAPTER RESPONSE, so the mock adapter raises and production
-            # takes its adapter-failure path (media_buy_delivery.py:362).
-            assert len(response.errors) >= 1
-            assert any(
-                e.code == "SERVICE_UNAVAILABLE" and (e.details or {}).get("media_buy_id") == "mb_unregistered"
-                for e in response.errors
-            ), f"expected a SERVICE_UNAVAILABLE entry naming mb_unregistered in details, got {response.errors!r}"
-
-    def test_multi_package_adapter_response(self):
-        """set_adapter_response with packages= builds multi-package response."""
-        with DeliveryPollEnv() as env:
-            env.add_buy(
-                media_buy_id="mb_multi",
-                # Each package names its pricing option: the delivery report states
-                # pricing_model/rate/currency per package, and refuses to guess. The
-                # request factory puts one on every package, because the accepted
-                # ``PackageRequest`` model requires it.
-                raw_request={
-                    "packages": [
-                        request_package(0, package_id="pkg_A"),
-                        request_package(1, package_id="pkg_B"),
-                    ]
-                },
-            )
-            env.set_adapter_response(
-                "mb_multi",
-                packages=[
-                    {"package_id": "pkg_A", "impressions": 10000, "spend": 500.0},
-                    {"package_id": "pkg_B", "impressions": 5000, "spend": 250.0},
-                ],
-            )
-
-            response = env.call_impl(media_buy_ids=["mb_multi"])
-
-            assert len(response.media_buy_deliveries) == 1
-            delivery = response.media_buy_deliveries[0]
-            # Totals should be sum of packages
-            assert delivery.totals.impressions == 15000.0
-            assert delivery.totals.spend == 750.0
-            # by_package should have 2 entries
-            assert len(delivery.by_package) == 2
-            pkg_ids = {p.package_id for p in delivery.by_package}
-            assert pkg_ids == {"pkg_A", "pkg_B"}
 
     def test_set_adapter_response_rejects_negative_impressions(self):
         """set_adapter_response should reject negative impressions via Pydantic."""

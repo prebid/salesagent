@@ -1016,8 +1016,9 @@ def _update_media_buy_impl(
             # ``AdCPGoneError`` carries the spec-mandated ``INVALID_STATE`` code
             # for both terminal states and disallowed actions — see
             # ``adcp.server.helpers.MEDIA_BUY_STATE_MACHINE`` for the source of truth.
-            _current_mb = uow.media_buys.get_by_id(media_buy_id_to_use)
-            _current_status = _current_mb.status if _current_mb else ""
+            # _verify_principal has refused a buy with no row.
+            _current_mb = uow.media_buys.get_by_id_or_raise(media_buy_id_to_use)
+            _current_status = _current_mb.status
             if is_terminal_status(_current_status):
                 # specification.mdx (media buy state transitions): a cancel of a buy already
                 # `canceled` "MUST reject with `NOT_CANCELLABLE`", and "All other updates to media
@@ -1060,7 +1061,7 @@ def _update_media_buy_impl(
             # inside the unit, after the last write: on the thread whose cached ContextManager
             # session is the unit's session, that record commits and closes it (#2682).
             # A buy whose products the seller no longer holds is refused by ``StoredBuys.one``.
-            adapter = BuyAdapters(identity, uow).of([media_buy_id_to_use]).one().adapter
+            adapter = BuyAdapters(identity, uow).of([_current_mb]).one().adapter
             today = date.today()
 
             # spec (core/product.json `property_targeting_allowed`): reject property_list targeting
