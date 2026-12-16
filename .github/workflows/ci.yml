@@ -224,6 +224,13 @@ jobs:
 
   integration-tests:
     name: Integration (${{ matrix.group }})
+    # The heavy suites (integration, E2E, BDD In-Network, Storyboard
+    # Conformance, Admin UI and the BDD shards) each need Quality Gate, Type
+    # Check and Unit Tests, so a run that fails one of those quick gates never
+    # takes a runner for them. They then show as skipped; the run still fails,
+    # and the BDD Tests aggregate fails with it, so a skipped suite never reads
+    # as a pass.
+    needs: [quality-gate, type-check, unit-tests]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -365,6 +372,7 @@ jobs:
 
   e2e-tests:
     name: E2E Tests
+    needs: [quality-gate, type-check, unit-tests]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -445,6 +453,7 @@ jobs:
     # repo-admin rights updates the setting out of band. Frozen by
     # tests/unit/test_architecture_required_ci_checks_frozen.py.
     name: BDD In-Network (e2e_rest)
+    needs: [quality-gate, type-check, unit-tests]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -531,6 +540,7 @@ jobs:
     # separate, out-of-band GitHub settings change either way — matches
     # e2e_rest_known_failures.txt's own comment on this).
     name: Storyboard Conformance
+    needs: [quality-gate, type-check, unit-tests]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -677,6 +687,7 @@ jobs:
 
   admin-ui-tests:
     name: Admin UI Tests
+    needs: [quality-gate, type-check, unit-tests]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -715,6 +726,7 @@ jobs:
 
   bdd-tests-shard:
     name: BDD Tests (Shard ${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: [quality-gate, type-check, unit-tests]
     strategy:
       fail-fast: false
       matrix:
