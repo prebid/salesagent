@@ -18,7 +18,7 @@ from adcp.types.legacy import LegacyProduct as LibraryProduct
 # guarding against shapes a converted product cannot hold. One fewer library type imported
 # past its local subclass, which is what that FIXME asked for.
 from src.adapters.base import AdServerAdapter
-from src.core.adapter_factory import AdServerAccount, seller_accounts
+from src.core.adapter_factory import adapter_class_of, seller_accounts
 from src.core.audit_logger import get_audit_logger
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import CapabilityRefusalDetails, ErrorDetails, PolicyViolationDetails
@@ -60,7 +60,7 @@ from src.services.policy_check_service import PolicyCheckService, PolicyStatus
 from src.services.setup_checklist_service import require_advertising_policy
 
 if TYPE_CHECKING:
-    from src.core.database.models import Product as ProductModel
+    pass
 
 logger = logging.getLogger(__name__)
 
@@ -425,7 +425,7 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
         for offered in uow.list_offered():
             product_obj = offered.product
             try:
-                adapter_class = _adapter_class_of(product_obj, accounts)
+                adapter_class = adapter_class_of(product_obj, accounts)
                 validated_product = convert_product_model_to_schema(
                     product_obj, adapter_class=adapter_class, publisher_properties=offered.publisher_properties
                 )
@@ -521,7 +521,7 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
             # Convert Product models to Product schemas for response
 
             for offered_variant in offered_products(dynamic_variants, publisher_catalog):
-                adapter_class = _adapter_class_of(offered_variant.product, accounts)
+                adapter_class = adapter_class_of(offered_variant.product, accounts)
                 products.append(
                     convert_product_model_to_schema(
                         offered_variant.product,
@@ -957,20 +957,8 @@ def get_product_catalog(tenant_id: str) -> list[Product]:
         return [
             convert_product_model_to_schema(
                 offered.product,
-                adapter_class=_adapter_class_of(offered.product, accounts),
+                adapter_class=adapter_class_of(offered.product, accounts),
                 publisher_properties=offered.publisher_properties,
             )
             for offered in uow.list_offered()
         ]
-
-
-def _adapter_class_of(product: "ProductModel", accounts: list[AdServerAccount]) -> type[AdServerAdapter]:
-    """The adapter class of the account that serves *product*.
-
-    The base class when the tenant has no ad-server record: no adapter channels, and the
-    generic ``publisher`` delivery measurement, as a tenant with no ad server has always had.
-    It answers rather than refuses because get_products builds no adapter, so it keeps listing
-    a tenant's products without one (#2523, design decision 14). The one lookup of a product's
-    class: get_products' offered and dynamic-variant loops and get_product_catalog all call it.
-    """
-    return next((account.adapter_class for account in accounts if account.serves(product)), AdServerAdapter)

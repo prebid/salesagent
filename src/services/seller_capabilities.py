@@ -53,7 +53,7 @@ from adcp.types.domains.protocol.get_adcp_capabilities_response import (
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from src.adapters.base import TargetingCapabilities
-from src.core.adapter_factory import AdServerAccount, seller_accounts
+from src.core.adapter_factory import AdServerAccount, adapter_class_of, seller_accounts
 from src.core.agent_identity import AGENT_ENDPOINT_PATHS, brand_json_url, canonical_agent_url, jwks_origin
 from src.core.billing_policy import BillingParty, resolve_account_sandbox, resolve_supported_billing
 from src.core.database.repositories.uow import TrustRootUoW
@@ -533,21 +533,24 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
         # constant cannot answer this: it is per-adapter-type and does not vary by
         # tenant, so it describes a catalog it has never read.
         #
-        # A tenant with NO catalog falls back to the adapter's defaults: an empty
-        # catalog is not a claim of "no channels", and the ad server is the
-        # next-best answer -- the same reasoning channel_helpers applies to a
+        # Each product's fallback channels are those of its own account (adapter_class_of), as
+        # get_products answers them. A tenant with NO catalog falls back to the union of its
+        # accounts' defaults: an empty catalog is not a claim of "no channels", and the ad
+        # servers are the next-best answer -- the same reasoning channel_helpers applies to a
         # product that declares none.
         from src.core.database.repositories.uow import ProductUoW
 
-        defaults = list(dict.fromkeys(name for account in accounts for name in account.adapter_class.default_channels))
         # Resolved INSIDE the UoW block: the rows are session-bound, and reading
         # `channels` after the block closed raises DetachedInstanceError.
         with ProductUoW(tenant_id) as uow:
             assert uow.products is not None
             per_product = [
-                effective_channel_names(product.channels, adapter_defaults=defaults)
+                effective_channel_names(
+                    product.channels, adapter_defaults=adapter_class_of(product, accounts).default_channels
+                )
                 for product in uow.products.list_all()
             ]
+        defaults = list(dict.fromkeys(name for account in accounts for name in account.adapter_class.default_channels))
         names = set().union(*per_product) if per_product else effective_channel_names(None, adapter_defaults=defaults)
         # Emitted in the pinned enum's own order (channels.json#/enum), not the
         # catalog's or a set's. A union has no order, and the wire list must be
@@ -664,16 +667,16 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
         # lives in the creative block and is not declared here
         # (docs/creative/sales-agent-creative-capabilities.mdx § Creative management modes).
         inline_creative_management=True,
-        # property_list_filtering: True iff EVERY account's adapter actually compiles
-        # `targeting_overlay.property_list` into native ad-server targeting, since a buy
-        # may land on any of them; none at all is False.
+        # property_list_filtering: the union rule the sibling fields follow (owner ruling
+        # 2026-12-10, one rule, 2026-12-16): True when any account's adapter compiles
+        # `targeting_overlay.property_list` into native ad-server targeting; none at all is
+        # False. The policy across several accounts waits for #2892.
         # Today no adapter sets this — capability remains False; create/update
         # emit per-package UNSUPPORTED_FEATURE advisories on the success envelope
         # so buyers can see the silent-drop window. Kevel's siteId resolver flips
         # this True and the other 4 adapters hard-reject — same source of truth
         # via `supports_property_list_filtering()`.
-        property_list_filtering=bool(accounts)
-        and all(supports_property_list_filtering(account.adapter_class) for account in accounts),
+        property_list_filtering=any(supports_property_list_filtering(account.adapter_class) for account in accounts),
         # catalog_management: declared False until a sync_catalogs tool ships.
         # AdCP spec binds this flag to the buyer-driven sync_catalogs task
         # (SyncCatalogsRequest with account + catalogs[] + delete_missing) —

@@ -28,6 +28,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, NewType
 
 from src.adapters import get_adapter_class
+from src.adapters.base import AdServerAdapter
 from src.adapters.google_ad_manager import GoogleAdManager
 from src.adapters.kevel import Kevel
 from src.adapters.mock_ad_server import MockAdServer
@@ -40,7 +41,6 @@ from src.core.exceptions import (
 )
 
 if TYPE_CHECKING:
-    from src.adapters.base import AdServerAdapter
     from src.core.database.models import AdapterConfig, Product
     from src.core.database.repositories.uow import AdminCreativeUoW, MediaBuyUoW
     from src.core.resolved_identity import ResolvedIdentity
@@ -86,6 +86,18 @@ class AdServerAccount:
     def serves(self, product: Product) -> bool:
         """Whether *product* sits on this account."""
         return _key(product) == self.key
+
+
+def adapter_class_of(product: Product, accounts: Sequence[AdServerAccount]) -> type[AdServerAdapter]:
+    """The adapter class of the account in *accounts* (``seller_accounts``' answer) that serves *product*.
+
+    The base class when the tenant has no ad-server record: no adapter channels, and the
+    generic ``publisher`` delivery measurement, as a tenant with no ad server has always had.
+    It answers rather than refuses because a catalog read builds no adapter, so it keeps listing
+    a tenant's products without one (#2523, design decision 14). The one lookup of a product's
+    class: get_products, get_product_catalog and the capabilities' channels all call it.
+    """
+    return next((account.adapter_class for account in accounts if account.serves(product)), AdServerAdapter)
 
 
 def seller_accounts(tenant_id: str) -> list[AdServerAccount]:
