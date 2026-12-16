@@ -541,9 +541,9 @@ class MediaBuyRepository(SessionEffectsMixin):
 
         media_buy = MediaBuy(**kwargs)
         self._stamp_confirmation_if_needed(media_buy, seller_committed=seller_committed)
+        # Through the relationship, so the buy's loaded ``packages`` holds its rows.
+        media_buy.packages = [self._requested_package_row(media_buy_id, requested, currency) for requested in packages]
         self._session.add(media_buy)
-        for requested in packages:
-            self._session.add(self._requested_package_row(media_buy_id, requested, currency))
         self._session.flush()
         return media_buy
 
@@ -830,7 +830,8 @@ class MediaBuyRepository(SessionEffectsMixin):
             bid_price=bid_price,
             pacing=pacing,
         )
-        self._session.add(package)
+        # Through the relationship, so a ``packages`` the session already loaded holds the new row.
+        media_buy.packages.append(package)
         self._bump_revision(media_buy)
         self._session.flush()
         return package
@@ -902,7 +903,7 @@ class MediaBuyRepository(SessionEffectsMixin):
                 raise ValueError(
                     f"Package {pkg.package_id!r} has media_buy_id={pkg.media_buy_id!r} but expected {media_buy_id!r}"
                 )
-            self._session.add(pkg)
+            media_buy.packages.append(pkg)
         self._bump_revision(media_buy)
         self._session.flush()
         return packages

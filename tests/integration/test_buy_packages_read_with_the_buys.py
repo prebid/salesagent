@@ -86,3 +86,19 @@ def test_a_buy_the_unit_already_holds_gets_its_packages_from_the_same_read(integ
 
     assert len(_package_reads(sent)) == 1, _package_reads(sent)
     assert all(len(package_ids) == 1 for package_ids in packages.values()), packages
+
+
+def test_a_package_written_in_the_unit_is_in_the_buys_loaded_packages(integration_db: Any) -> None:
+    """A package the repository writes is in a ``packages`` the same unit already loaded."""
+    with IntegrationEnv() as env:
+        tenant, principal = env.setup_default_data()
+        buy = MediaBuyFactory(tenant=tenant, principal=principal)
+        env._commit_factory_data()
+        with MediaBuyUoW(tenant.tenant_id) as uow:
+            assert uow.media_buys is not None
+            (row,) = uow.media_buys.get_by_ids([buy.media_buy_id])
+            before = [package.package_id for package in row.packages]
+            uow.media_buys.create_package(buy.media_buy_id, "pkg_added", {"package_id": "pkg_added"})
+            after = [package.package_id for package in row.packages]
+
+    assert after == [*before, "pkg_added"], (before, after)
