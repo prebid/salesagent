@@ -1266,7 +1266,28 @@ Feature: BR-UC-003 Update Media Buy
     And the error should include "suggestion" field
     And the error code should be "SERVICE_UNAVAILABLE"
     And the ad server received no update call
-    # LOCAL ADDITION: POST-F1, nothing reached the ad server.
+    # LOCAL ADDITION: POST-F1, nothing reached the ad server. The agent being down fails the
+    # whole sync (a transient error propagates, creatives/_sync.py), so no creative is named;
+    # -ext-k-creative-named grades the per-creative report.
+
+  # LOCAL ADDITION: POST-F2 when one inline creative fails on its own and the agent answers. The
+  # sync's failed entry becomes the update's refusal, and details.problems names the creative
+  # with the code its entry carries (media_buy_update.py, the failed_creatives branch).
+  @T-UC-003-ext-k-creative-named @extension @ext-k @error @post-f1 @post-f2
+  Scenario: Creative sync failure -- the inline creative that failed is named with its code
+    Given a valid update_media_buy request with:
+    | field        | value       |
+    | media_buy_id | mb_existing |
+    And the request includes 1 package update with inline creatives
+    And the package update's inline creative names format "display_unpublished_by_agent", which the creative agent does not publish
+    And the package exists in the media buy
+    When the Buyer Agent sends the update_media_buy request
+    Then the operation should fail
+    And the error code should be "SERVICE_UNAVAILABLE"
+    And the SERVICE_UNAVAILABLE refusal's problems are exactly:
+    | subject_type | subject_id      | code                |
+    | creative     | inline-cr-ext-k | REFERENCE_NOT_FOUND |
+    And the ad server received no update call
     # POST-F1: System state unchanged
     # POST-F2: Error explains sync failure
     # POST-F3: Suggestion to retry

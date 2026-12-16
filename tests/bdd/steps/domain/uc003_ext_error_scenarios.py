@@ -442,6 +442,18 @@ def given_package_update_inline_creatives_bare(ctx: dict) -> None:
     ]
 
 
+@given(
+    parsers.parse(
+        'the package update\'s inline creative names format "{format_id}", which the creative agent does not publish'
+    )
+)
+def given_inline_creative_format_unpublished(ctx: dict, format_id: str) -> None:
+    """One inline creative fails on its own: its format id is one the reachable agent does not publish."""
+    kwargs = _ensure_update_defaults(ctx)
+    creative = kwargs["packages"][0]["creatives"][0]
+    creative["format_id"] = {**creative["format_id"], "id": format_id}
+
+
 @given("the creative upload/sync process fails")
 def given_creative_sync_fails(ctx: dict) -> None:
     """The creative agent the inline creatives' format names does not answer.
