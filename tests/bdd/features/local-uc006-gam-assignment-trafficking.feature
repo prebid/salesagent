@@ -285,11 +285,11 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
   # code when it has one an entry can carry: ACCOUNT_SUSPENDED, "Recovery: terminal"
   # (enums/error-code.json). A deleted product is the seller's configuration,
   # CONFIGURATION_ERROR, which reaches no entry (see @T-UC-006-local-gam-refused-assignment-resent),
-  # so the package's assignment_errors message is the whole report. The last Then counts the
-  # requests the seller made of the in-process stand-in network, which a real GAM network keeps
-  # no record of; the Thens before it run on every transport.
+  # so the package's assignment_errors message is the whole report. Every Then reads the wire or
+  # the GAM network, so it runs on every transport; the -no-request sibling below grades that
+  # the push was not made at all.
   @T-UC-006-local-gam-push-to-unreached-buy-refused
-  Scenario Outline: A creative assigned to a buy that reaches no ad server is reported in assignment_errors, and GAM is asked nothing - <cause>
+  Scenario Outline: A creative assigned to a buy that reaches no ad server is reported in assignment_errors, and GAM creates no creative - <cause>
     Given the buyer holds a buy booked in Google Ad Manager as order "6000020" in status "pending_start" whose package "pkg-unreached" is line item "5000020" accepting 300x250, on a product selling '{"format_ids": [{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_image"}, {"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_html"}]}'
     And <what happened to the buy>
     And the buyer holds an approved 300x250 HTML creative "cr-html" with markup "<div>Example ad</div>", recorded with the creative agent's preview link "https://preview.example.com/cr-html" as its URL
@@ -298,31 +298,57 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
     And the creatives entry for "cr-html" has action "<action>"
     And <entry errors>
     And Google Ad Manager created no creative
-    And Google Ad Manager was asked nothing after the seller sold through it
 
     Examples:
-      | cause             | what happened to the buy                                                     | action    | entry errors                                                               |
-      | product deleted   | the seller deletes the product of package "pkg-unreached"                    | unchanged | the creatives entry for "cr-html" omits the "errors" field                 |
-      | account suspended | the account of the buyer's buy with package "pkg-unreached" is suspended     | failed    | creative "cr-html" failed with error ACCOUNT_SUSPENDED and recovery terminal |
+      | cause             | what happened to the buy                                                 | action    | entry errors                                                                 |
+      | product deleted   | the seller deletes the product of package "pkg-unreached"                | unchanged | the creatives entry for "cr-html" omits the "errors" field                   |
+      | account suspended | the account of the buyer's buy with package "pkg-unreached" is suspended | failed    | creative "cr-html" failed with error ACCOUNT_SUSPENDED and recovery terminal |
+
+  # The push that is not made. A push sent to the ad server and refused there leaves no creative
+  # either, so the scenario above cannot see it. This sibling counts the requests the seller made
+  # of the in-process stand-in network, which only the in-process transports can read (a real
+  # GAM network keeps no record of the requests it served).
+  @T-UC-006-local-gam-push-to-unreached-buy-refused-no-request
+  Scenario Outline: A creative assigned to a buy that reaches no ad server asks GAM nothing - <cause>
+    Given the buyer holds a buy booked in Google Ad Manager as order "6000020" in status "pending_start" whose package "pkg-unreached" is line item "5000020" accepting 300x250, on a product selling '{"format_ids": [{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_image"}, {"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_html"}]}'
+    And <what happened to the buy>
+    And the buyer holds an approved 300x250 HTML creative "cr-html" with markup "<div>Example ad</div>", recorded with the creative agent's preview link "https://preview.example.com/cr-html" as its URL
+    When the Buyer Agent references library creative "cr-html", without resending it, assigned to package "pkg-unreached"
+    Then Google Ad Manager was asked nothing after the seller sold through it
+
+    Examples:
+      | cause             | what happened to the buy                                                 |
+      | product deleted   | the seller deletes the product of package "pkg-unreached"                |
+      | account suspended | the account of the buyer's buy with package "pkg-unreached" is suspended |
 
   # A creative on a buy on a sandbox account is held at the simulating adapter, never at the
   # seller's live ad server: docs/media-buy/advanced-topics/sandbox.mdx (v3.2.7) :232 "MUST NOT
   # make real ad platform API calls". The hold of a changed creative under review acts as the
   # buy's owner on the buy's account, as the push does
   # (@T-UC-002-local-gam-creative-retroactive-push-sandbox). The creative is one GAM already
-  # holds, so a hold that reached the live ad server would ask GAM to stop serving it. The
-  # simulator answers the hold without a trace a Then can read, so the last Then counts the
-  # requests the seller made of the in-process stand-in network; the Then before it runs on
-  # every transport.
+  # holds, so a hold that reached the live ad server would ask GAM to stop serving it. This
+  # scenario grades the buyer's answer on every transport; the simulator answers the hold
+  # without a trace the network keeps, so the -no-request sibling below grades the hold.
   @T-UC-006-local-gam-change-under-review-held-on-sandbox-buy
-  Scenario: A changed creative under review on a buy on a sandbox account is held without asking GAM anything
+  Scenario: A changed creative under review on a buy on a sandbox account is accepted and assigned
     Given the buyer holds a buy on a sandbox account, which the seller's simulator booked as order "sim-order-1" in status "pending_start", whose package "pkg-sandbox" is line item "sim-line-1"
     And the buyer's 300x250 image creative "cr-banner" showing "https://example.com/banner.png", already held by Google Ad Manager as creative "7000001", is assigned to package "pkg-sandbox"
     And the tenant has approval_mode "require-human"
     And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner-v2.png" assigned to package "pkg-sandbox"
     When the Buyer Agent syncs the creative with assignments
     Then creative "cr-banner" is assigned to package "pkg-sandbox"
-    And Google Ad Manager was asked nothing after the seller sold through it
+
+  # The hold that is not sent to GAM. It counts the requests the seller made of the in-process
+  # stand-in network, which only the in-process transports can read (a real GAM network keeps no
+  # record of the requests it served).
+  @T-UC-006-local-gam-change-under-review-held-on-sandbox-buy-no-request
+  Scenario: A changed creative under review on a buy on a sandbox account is held without asking GAM anything
+    Given the buyer holds a buy on a sandbox account, which the seller's simulator booked as order "sim-order-1" in status "pending_start", whose package "pkg-sandbox" is line item "sim-line-1"
+    And the buyer's 300x250 image creative "cr-banner" showing "https://example.com/banner.png", already held by Google Ad Manager as creative "7000001", is assigned to package "pkg-sandbox"
+    And the tenant has approval_mode "require-human"
+    And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner-v2.png" assigned to package "pkg-sandbox"
+    When the Buyer Agent syncs the creative with assignments
+    Then Google Ad Manager was asked nothing after the seller sold through it
 
   # The same content sent again under review is not a revision: nothing enters review, and GAM
   # keeps serving it.
