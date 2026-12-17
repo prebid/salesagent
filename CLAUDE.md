@@ -13,6 +13,7 @@ This guide surfaces the repository-specific rules for the Prebid Sales Agent cod
 - **Database changes**: Reach the data through a repository inside a Unit of Work → Use `JSONType` for JSON columns → Create migration with `alembic revision`
 - **Any feature or bug fix**: TDD — the failing test comes first, and every change is gated by `make quality` (full cycles in `.claude/rules/workflows/tdd-workflow.md` and `bug-reporting.md`)
 - **Refactorings**: additionally run `tox -e integration` and verify imports with `uv run python -c "from module import thing"` — pre-commit hooks can't catch import errors
+- **Behavior changes and the guides**: when a PR changes behavior a guide under `docs/` describes (deployment, user guide, adapter, security or development pages), update the guide in the same PR. Guides describe the current code, not pull requests: never tell readers to build from a branch "until #N merges" or to check a PR's status. When the PR closes an issue, run `grep -rn "#<issue>" docs/` and rewrite any passage that still calls it a known issue or open work.
 - **Scope and review**: read [engineering-standards.md § Keep the change to that outcome](docs/development/engineering-standards.md#keep-the-change-to-that-outcome) and [§ Review the change](docs/development/engineering-standards.md#review-the-change) before opening or reviewing a pull request
 
 ### Key files to know
