@@ -5554,6 +5554,7 @@ def _uc010_wired_tags() -> frozenset[str]:
             # (local-uc010-declaration-backing.feature): the real GoogleAdManager class
             # answers get_targeting_capabilities.
             "T-UC-010-local-gam-postal",
+            "T-UC-010-local-gam-declared-macro-ceiling",
         }
     )
     return _UC010_WIRED_TAGS
@@ -7240,6 +7241,12 @@ ENV_ROUTES: list[EnvRoute] = [
         seed=_seed_media_buy_chain_full_create,
     ),
     # ── UC-002 ──────────────────────────────────────────────────────────────
+    EnvRoute(
+        tag="uc002-real-format-resolution",
+        when=_uc("UC-002", lambda m: "real-format-resolution" in m),
+        env_builder=_env("tests.harness.media_buy_create.RealFormatResolverMediaBuyCreateEnv"),
+        seed=_seed_media_buy_chain_create_dispatch,
+    ),
     EnvRoute(
         tag="uc002-account",
         when=_uc("UC-002", lambda m: "account" in m),

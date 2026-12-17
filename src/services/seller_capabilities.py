@@ -42,6 +42,7 @@ from adcp.types.domains.protocol.get_adcp_capabilities_response import (
 from adcp.types.domains.protocol.get_adcp_capabilities_response import (
     Adcp,
     CreativeApprovalMode,
+    CreativeSpecs,
     Execution,
     GeoMetros,
     MajorVersion,
@@ -52,7 +53,7 @@ from adcp.types.domains.protocol.get_adcp_capabilities_response import (
 )
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from src.adapters.base import TargetingCapabilities
+from src.adapters.base import AdServerAdapter, TargetingCapabilities
 from src.core.agent_identity import AGENT_ENDPOINT_PATHS, brand_json_url, canonical_agent_url, jwks_origin
 from src.core.billing_policy import BillingParty, resolve_account_sandbox, resolve_supported_billing
 from src.core.database.repositories.uow import TrustRootUoW
@@ -513,7 +514,7 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
     # cascading into two more absent sections, and the pricing-models one would
     # vanish with no advisory of its own (its `if adapter` guard just skips).
     # Two lookups, two independently-reported degradations.
-    adapter: type | None = _resolve_or_degrade(
+    adapter: type[AdServerAdapter] | None = _resolve_or_degrade(
         advisories, "adapter", lambda: get_adapter_class_for_tenant(tenant), default=None
     )
 
@@ -725,9 +726,13 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
 
     # Build execution capabilities. Declared blocks merge in; undeclared stay absent
     # (honest omission, never an empty object).
+    macro_capabilities = adapter.macro_resolution_capabilities() if adapter is not None else ()
     execution = Execution(
         targeting=targeting,
         trusted_match=declarations.trusted_match,
+        creative_specs=(
+            CreativeSpecs(macro_resolution_capabilities=list(macro_capabilities)) if macro_capabilities else None
+        ),
     )
 
     # creative_approval_mode is the tenant-wide CREATIVE-review posture

@@ -3191,3 +3191,9 @@ def given_advertising_policy_without_description(ctx: dict) -> None:
 def then_advertising_policies_equals(ctx: dict, expected: str) -> None:
     actual = wire_field(ctx, "media_buy.portfolio.advertising_policies")
     assert actual == expected, f"advertising_policies {actual!r} != {expected!r}"
+
+
+@then(parsers.parse("media_buy.execution.creative_specs.macro_resolution_capabilities should equal {expected}"))
+def then_declared_macro_ceiling(ctx: dict, expected: str) -> None:
+    """Grade the actual backed seller ceiling on the ordinary wire field."""
+    _assert_wire_equals(ctx, "media_buy.execution.creative_specs.macro_resolution_capabilities", expected)

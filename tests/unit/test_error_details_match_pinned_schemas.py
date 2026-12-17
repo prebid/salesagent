@@ -53,6 +53,7 @@ _BUNDLE = _locate_bundle()
 #: exist; a schema with no live raise site has no class and is not listed.
 _PAIRINGS = {
     "billing-not-permitted-for-agent": "BillingNotPermittedForAgentDetails",
+    "macro-resolution-failed": "MacroResolutionFailedDetails",
     "version-unsupported": "VersionUnsupportedDetails",
 }
 

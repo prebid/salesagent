@@ -11,6 +11,9 @@ if TYPE_CHECKING:
     from src.core.schemas import Snapshot, Targeting
 
 from adcp.types import BrandReference
+from adcp.types.domains.core.macro_resolution_capability import (
+    MacroProcessingCapability as LibraryMacroProcessingCapability,
+)
 
 # ``LegacyPackage`` from the module that contains only the legacy arm, not the unprefixed
 # ``adcp.types.aliases.Package`` this used to read. The two names differ by the word
@@ -331,6 +334,11 @@ class CreativeEngineAdapter(ABC):
 
 class AdServerAdapter(ABC):
     """Abstract base class for ad server adapters."""
+
+    @classmethod
+    def macro_resolution_capabilities(cls) -> tuple[LibraryMacroProcessingCapability, ...]:
+        """Exact backed macro tuples; an adapter that implements none advertises none."""
+        return ()
 
     # Default advertising channels supported by this adapter
     # Subclasses should override with their supported channels
