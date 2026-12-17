@@ -333,7 +333,7 @@ def build_currency_limits(tenant_id: str, limits: Iterable[CurrencyLimitSetup]) 
     ]
 
 
-def default_platform_mappings(setup: TenantSetup) -> dict:
+def default_platform_mappings(setup: TenantSetup) -> dict[str, dict[str, str]]:
     """The platform mapping a tenant's default principal starts with: the one writer of it.
 
     The mock adapter gets an advertiser of its own. Any other ad server gets an empty advertiser

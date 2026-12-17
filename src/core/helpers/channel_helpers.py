@@ -15,7 +15,7 @@ differently, and a buyer would then be offered a channel the filter would refuse
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from src.adapters.base import AdServerAdapter
@@ -49,7 +49,14 @@ def effective_channel_names(declared: Iterable[Any] | None, *, adapter_defaults:
     return {name.lower() for name in adapter_defaults}
 
 
-def product_channel_names(product: Any, adapter_class: type[AdServerAdapter]) -> set[str]:
+class HasChannels(Protocol):
+    """A product as either reader holds it: the ORM row or the Pydantic model, each with ``channels``."""
+
+    @property
+    def channels(self) -> Iterable[Any] | None: ...
+
+
+def product_channel_names(product: HasChannels, adapter_class: type[AdServerAdapter]) -> set[str]:
     """The lowercase channel names *product* offers: those it declares, else its own account's defaults.
 
     *adapter_class* is the adapter class of the product's own ad-server account
