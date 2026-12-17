@@ -686,6 +686,22 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | an inventory sync |
       | an orders sync    |
 
+  # A tenant with no ad-server record has no ad server to sync. Both inventory-sync entry points
+  # refuse it the same way: AdapterConfigRepository.require_adapter_type raises NoAdapterConfigured,
+  # a conflict, as T-ADMIN-REFUSAL-019 refuses an adapter update for that tenant.
+  @T-ADMIN-REFUSAL-068 @json @adapter @sync-api
+  Scenario Outline: An inventory sync of a tenant with no ad server chosen is refused as a conflict - <entry>
+    Given another tenant of this seller, with no ad server chosen
+    When <request>
+    Then the page returns status 409
+    And the JSON response has "success" as false
+    And the JSON error is the "NoAdapterConfigured" refusal
+
+    Examples:
+      | entry          | request                                                    |
+      | inventory page | a page's script asks for an inventory sync of that tenant  |
+      | sync API       | the sync API is asked for an inventory sync of that tenant |
+
   # The line item routes show what the orders sync stored; they never ask GAM. A line item
   # it did not store is refused by GAMLineItemRepository.require, as a script's request is
   # in T-ADMIN-REFUSAL-040.

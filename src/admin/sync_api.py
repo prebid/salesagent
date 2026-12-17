@@ -18,6 +18,7 @@ from sqlalchemy import func, select
 from src.adapters.google_ad_manager import GoogleAdManager
 from src.admin.auth_helpers import api_key_prefix, mint_stored_api_key, require_api_key_auth
 from src.admin.form_validation import json_object_body
+from src.core.ad_server_names import is_gam_adapter_type
 from src.core.database.models import SyncJob, Tenant
 from src.core.database.repositories.adapter_config import AdapterConfigRepository, list_gam_tenants
 from src.core.operator_errors import FormIssue, InvalidFormInput
@@ -69,10 +70,13 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 
-        if not tenant.is_gam_tenant:
+        # A tenant with no record is refused NoAdapterConfigured (409), as the inventory page's
+        # sync refuses it; one whose ad server is not GAM has nothing this route syncs (400).
+        adapter_configs = AdapterConfigRepository(db_session(), tenant_id)
+        if not is_gam_adapter_type(adapter_configs.require_adapter_type()):
             return jsonify({"error": "Only Google Ad Manager sync is currently supported"}), 400
 
-        adapter_config = AdapterConfigRepository(db_session(), tenant_id).require_gam_config()
+        adapter_config = adapter_configs.require_gam_config()
 
         # Get request parameters
         data = json_object_body()
