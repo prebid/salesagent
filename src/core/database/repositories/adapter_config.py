@@ -159,7 +159,8 @@ class AdapterConfigRepository:
         Raises:
             AdCPConfigurationError: The record does not name the GAM adapter.
         """
-        from src.adapters.gam import build_gam_config_from_adapter
+        # FIXME(#2523): the services that build a GAM client move behind the access by connection key (PR 3).
+        from src.adapters.gam import build_gam_config_from_adapter  # noqa: TID251
 
         if not is_gam_adapter_type(config.adapter_type):
             raise AdCPConfigurationError(

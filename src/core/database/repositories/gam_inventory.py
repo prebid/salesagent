@@ -13,7 +13,12 @@ from sqlalchemy.orm import Session
 from src.core.database.models import GAMInventory
 
 if TYPE_CHECKING:
-    from src.adapters.gam_inventory_discovery import CustomTargetingKey, CustomTargetingValue, GAMInventoryDiscovery
+    # FIXME(#2523): the GAM inventory service moves behind the access by connection key (PR 3).
+    from src.adapters.gam_inventory_discovery import (  # noqa: TID251
+        CustomTargetingKey,
+        CustomTargetingValue,
+        GAMInventoryDiscovery,
+    )
 
 logger = logging.getLogger(__name__)
 

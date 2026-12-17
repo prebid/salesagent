@@ -1,0 +1,23 @@
+# LAYER import bans: the data layer (src/core/database/) names no ad-server adapter.
+#
+# Run as its own line in `make quality` and `make quality-ci`, beside ruff-ownership.toml:
+#
+#     uv run ruff check --config ruff-layers.toml --no-respect-gitignore src/core/database/
+#
+# WHY. Importing any module under src.adapters runs the package's __init__, which imports
+# every adapter, and each adapter imports back into src.core. An ORM model or a repository
+# that asks "is this record GAM" through src.adapters therefore loads every adapter on its
+# first call, and the import has to sit inside a function to dodge the cycle, where no
+# import check sees it. The ad-server names the data layer needs live in
+# src/core/ad_server_names.py, a module with no imports (#2523).
+#
+# TID251 flags a banned module however it is imported: at the top, inside a function, under
+# TYPE_CHECKING, or as a submodule (src.adapters.gam). The lines that still import an adapter
+# module carry `# noqa: TID251` with the issue that moves them; this config runs without
+# --ignore-noqa so those stay visible, one line each, and the list only shrinks.
+
+[lint]
+select = ["TID251"]
+
+[lint.flake8-tidy-imports.banned-api]
+"src.adapters".msg = "the data layer names no adapter; read ad-server names from src.core.ad_server_names"
