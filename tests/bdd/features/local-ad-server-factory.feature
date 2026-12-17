@@ -164,6 +164,12 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Then the response contains error code CONFIGURATION_ERROR
     And the response error field is advertiser_id
 
+  # The setup gate refuses first: the setup checklist marks the ad server not configured when
+  # the factory does not build it (AdServerAccount.buildable: Broadstreet until #2024, live
+  # Triton until #2539) or refuses it (a type outside the registry), and create_media_buy is
+  # gated on that task. The factory's own build refusal is graded by -refused-update,
+  # -refused-delivery and -refused-snapshot, which no setup gate precedes, and through
+  # create_media_buy by -sandbox-unknown-create below.
   @T-ADAPTER-FACTORY-refused-create @ad_server_factory_buys
   Scenario Outline: create_media_buy is refused when the seller cannot build its ad server - <adapter_type>
     Given a valid create_media_buy request with packages
@@ -171,7 +177,7 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     And the tenant runs the "<adapter_type>" ad server
     When the Buyer Agent sends the create_media_buy request
     Then the response contains error code CONFIGURATION_ERROR
-    And the refusal names no missing setup task
+    And the wire error CONFIGURATION_ERROR details missing_tasks should be ["ad_server_connected"]
 
     Examples:
       | adapter_type          |
@@ -193,6 +199,18 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
       | kevel             |
       | broadstreet       |
       | triton            |
+
+  # The factory's refusal of an unknown ad server, through create_media_buy. A sandbox account
+  # skips the setup gate's ad-server tasks (_REAL_PLATFORM_TASKS), so the request reaches the
+  # factory, and the sandbox decision does not reach past the registry: the factory refuses it.
+  @T-ADAPTER-FACTORY-sandbox-unknown-create @ad_server_factory_buys
+  Scenario: create_media_buy on a sandbox account is refused by the factory when the tenant's ad server is unknown
+    Given a valid create_media_buy request with packages
+    And the tenant runs the "__no_such_ad_server__" ad server
+    And the request targets a sandbox account
+    When the Buyer Agent sends the create_media_buy request
+    Then the response contains error code CONFIGURATION_ERROR
+    And the refusal names no missing setup task
 
   # The sandbox decision does not reach past the registry: an unknown ad server is refused
   # everywhere, a sandbox account included, as it is on a production account. A buy on a sandbox

@@ -679,44 +679,62 @@ class TestTaskDetails:
         )
 
     @pytest.mark.parametrize(
-        ("adapter_type", "ad_server_details", "inventory_details"),
+        ("adapter_type", "ad_server", "inventory_details"),
         [
             (
                 "kevel",
-                "kevel adapter configured",
+                (True, "kevel adapter configured"),
                 "Kevel adapter configures inventory targeting at product level",
             ),
+            # Registered, not built until #2539 (Triton's live adapter) and #2024 (Broadstreet):
+            # every buy on them is refused, so the BLOCKER task is not done.
             (
                 "triton_digital",
-                "triton_digital adapter configured",
-                "Triton_Digital adapter configures inventory targeting at product level",
+                (False, "triton_digital adapter cannot take a buy: this seller does not build it yet"),
+                None,
+            ),
+            (
+                "broadstreet",
+                (False, "broadstreet adapter cannot take a buy: this seller does not build it yet"),
+                None,
             ),
             (
                 "__no_such_ad_server__",
-                "__no_such_ad_server__ adapter - verify configuration",
-                "__no_such_ad_server__ adapter - verify inventory configuration requirements",
+                # The factory's refusal, as its message reads (CODE_TABLE's CONFIGURATION_ERROR).
+                (False, "Configuration error"),
+                None,
             ),
         ],
-        ids=["kevel", "triton-alias", "unknown-type"],
+        ids=["kevel", "triton-alias", "broadstreet", "unknown-type"],
     )
     def test_ad_server_and_inventory_tasks_read_the_record_through_its_account(
-        self, integration_db, adapter_type, ad_server_details, inventory_details
+        self, integration_db, adapter_type, ad_server, inventory_details
     ):
         """The ad-server and inventory tasks answer from the record's account (``seller_accounts``).
 
-        Kevel and Triton, in any registry spelling, configure their inventory on each product
-        (``AdapterCapabilities.configures_inventory_per_product``). A record naming a type
-        outside the registry is refused by ``seller_accounts``; the checklist shows it as an ad
-        server to verify rather than failing the page. Both enumeration paths answer alike.
+        Kevel configures its inventory on each product
+        (``AdapterCapabilities.configures_inventory_per_product``). An ad server the factory
+        refuses to build leaves the ad-server task incomplete: a registered class it does not build
+        yet says so, and a type outside the registry shows the factory's refusal. The inventory task,
+        shown only once the ad server is configured, is absent. Both enumeration paths answer
+        alike.
         """
         with BareIntegrationEnv() as env:
             TenantFactory(tenant_id="chk-adsrv", adapter_config__adapter_type=adapter_type)
             env._commit_factory_data()
-            ad_server = checklist_task_on_both_paths("chk-adsrv", "critical", "ad_server_connected")
-            inventory = checklist_task_on_both_paths("chk-adsrv", "critical", "inventory_synced")
+            ad_server_task = checklist_task_on_both_paths("chk-adsrv", "critical", "ad_server_connected")
+            if inventory_details is None:
+                statuses = checklist_on_both_paths("chk-adsrv")
+            else:
+                inventory = checklist_task_on_both_paths("chk-adsrv", "critical", "inventory_synced")
 
-        assert (ad_server["is_complete"], ad_server["details"]) == (True, ad_server_details)
-        assert (inventory["is_complete"], inventory["details"]) == (True, inventory_details)
+        assert (ad_server_task["is_complete"], ad_server_task["details"]) == ad_server
+        if inventory_details is None:
+            assert [
+                [task["key"] for task in status["critical"] if task["key"] == "inventory_synced"] for status in statuses
+            ] == [[], []]
+        else:
+            assert (inventory["is_complete"], inventory["details"]) == (True, inventory_details)
 
     @pytest.mark.parametrize(
         ("policy", "tenant_fields", "is_complete"),

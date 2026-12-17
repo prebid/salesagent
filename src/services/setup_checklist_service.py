@@ -6,13 +6,14 @@ to help new users understand what they need to do before taking their first orde
 
 import logging
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, NoReturn
 
 from sqlalchemy import func, select
 
 from src.adapters.base import AdServerAdapter
-from src.core.adapter_factory import seller_accounts
+from src.core.adapter_factory import AdServerAccount, seller_accounts
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import (
@@ -31,6 +32,8 @@ from src.core.database.repositories.publisher import (
 from src.core.database.repositories.signing_key import SigningKeyRepository
 from src.core.database.repositories.tenant_counts import count_by_tenant
 from src.core.database.repositories.tenant_lookup import TenantLookupRepository
+from src.core.errors.details import ConfigurationDetails
+from src.core.exceptions import AdCPConfigurationError
 from src.core.schemas.advertising_policy import AdvertisingPolicy
 from src.core.signing.posture import KeyBacking, signing_key_backed
 from src.services.ai.config import SellerAIConfig, TenantAIConfig
@@ -59,22 +62,40 @@ def _mock_adapter_config_state() -> tuple[bool, str]:
     return False, "Mock adapter - Configure a real ad server for production"
 
 
-def _seller_adapter_class(tenant_id: str) -> "type[AdServerAdapter]":
-    """The class of the seller's ad-server account (``seller_accounts``), or the base class when it has none we know.
+@dataclass(frozen=True)
+class _SellerAdServer:
+    """The seller's ad-server account as the checklist reads it (``seller_accounts``).
 
-    The base class, as ``adapter_class_of`` answers, for a tenant with no record and for a record
-    naming an adapter type outside the registry, which the checklist shows as an ad server to
-    verify. Opens a session of its own, so it is read before the checklist opens one (#1644).
+    ``account`` is None for a tenant with no record, and for a record naming an adapter type
+    outside the registry, which the factory refuses: ``refusal`` holds that refusal.
     """
-    from src.core.exceptions import AdCPConfigurationError
 
+    account: AdServerAccount | None
+    refusal: AdCPConfigurationError | None = None
+
+    @property
+    def adapter_class(self) -> type[AdServerAdapter]:
+        """The account's class, for its class-level facts; the base class without one, as ``adapter_class_of`` answers."""
+        return self.account.adapter_class if self.account is not None else AdServerAdapter
+
+    @property
+    def takes_buys(self) -> bool:
+        """Whether the seller's ad server can take a buy: the factory builds its adapter (``AdServerAccount.buildable``)."""
+        return self.account is not None and self.account.buildable
+
+
+def _seller_ad_server(tenant_id: str) -> _SellerAdServer:
+    """The seller's ad-server account (``seller_accounts``), as :class:`_SellerAdServer` reads it.
+
+    Opens a session of its own, so it is read before the checklist opens one (#1644).
+    """
     try:
         accounts = seller_accounts(tenant_id)
-    except AdCPConfigurationError:
-        return AdServerAdapter
+    except AdCPConfigurationError as refusal:
+        return _SellerAdServer(None, refusal=refusal)
     # CEILING(#2890): a seller has at most one ad-server account until connections land, so the
     # first account is the seller's. With connections the checklist reads each account.
-    return accounts[0].adapter_class if accounts else AdServerAdapter
+    return _SellerAdServer(accounts[0] if accounts else None)
 
 
 def _is_multi_tenant_mode() -> bool:
@@ -267,7 +288,7 @@ class SetupChecklistService:
         # CEILING(#2890): one seller_accounts read, with its own session, per uncached tenant.
         # Owner decision 2 leaves seller_accounts the only entry for work with no product, so no
         # batch helper sits beside it; connections (#2890) reshape this read with the accounts.
-        adapter_classes = {tenant_id: _seller_adapter_class(tenant_id) for tenant_id in uncached_ids}
+        ad_servers = {tenant_id: _seller_ad_server(tenant_id) for tenant_id in uncached_ids}
 
         with get_db_session() as session:
             tenants = TenantLookupRepository(session).find_by_ids(uncached_ids)
@@ -295,7 +316,7 @@ class SetupChecklistService:
                 service = SetupChecklistService(tenant_id)
                 status = service._build_status_from_data(
                     tenant=tenant,
-                    adapter_class=adapter_classes[tenant_id],
+                    ad_server=ad_servers[tenant_id],
                     currency_count=currency_counts.get(tenant_id, 0),
                     budget_limit_count=budget_limit_counts.get(tenant_id, 0),
                     authorized=authorized_counts.get(tenant_id, NO_PUBLISHERS),
@@ -333,7 +354,7 @@ class SetupChecklistService:
         Returns:
             Dict with critical, recommended, optional tasks and overall progress.
         """
-        adapter_class = _seller_adapter_class(self.tenant_id)
+        ad_server = _seller_ad_server(self.tenant_id)
         with get_db_session() as session:
             # Get tenant
             stmt = select(Tenant).filter_by(tenant_id=self.tenant_id)
@@ -342,7 +363,7 @@ class SetupChecklistService:
                 raise ValueError(f"Tenant {self.tenant_id} not found")
 
             # Check all tasks
-            critical_tasks = self._check_critical_tasks(session, tenant, adapter_class)
+            critical_tasks = self._check_critical_tasks(session, tenant, ad_server)
             recommended_tasks = self._check_recommended_tasks(session, tenant)
             optional_tasks = self._check_optional_tasks(session, tenant)
 
@@ -368,7 +389,7 @@ class SetupChecklistService:
     def _build_status_from_data(
         self,
         tenant: Tenant,
-        adapter_class: "type[AdServerAdapter]",
+        ad_server: _SellerAdServer,
         currency_count: int,
         budget_limit_count: int,
         authorized: AuthorizedCounts,
@@ -381,7 +402,7 @@ class SetupChecklistService:
 
         Args:
             tenant: Tenant object
-            adapter_class: The class of the seller's ad-server account (``_seller_adapter_class``)
+            ad_server: The seller's ad-server account (``_seller_ad_server``)
             currency_count: Number of currency limits
             budget_limit_count: Number of currency limits with budget controls
             authorized: What the tenant's publishers' stored files authorize now
@@ -397,7 +418,7 @@ class SetupChecklistService:
         # Build tasks using pre-fetched counts (no session queries)
         critical_tasks = self._build_critical_tasks(
             tenant,
-            adapter_class,
+            ad_server,
             currency_count,
             authorized,
             gam_inventory_count,
@@ -426,13 +447,13 @@ class SetupChecklistService:
             "optional": [task.to_dict() for task in optional_tasks],
         }
 
-    def _check_critical_tasks(self, session, tenant: Tenant, adapter_class: "type[AdServerAdapter]") -> list[SetupTask]:
+    def _check_critical_tasks(self, session, tenant: Tenant, ad_server: _SellerAdServer) -> list[SetupTask]:
         """Check critical tasks required before first order."""
         tasks = []
 
         # 1. Ad Server FULLY CONFIGURED - CRITICAL BLOCKER
         # This is the most important task - nothing else can be done until ad server works
-        ad_server_task = self._ad_server_task(tenant, adapter_class)
+        ad_server_task = self._ad_server_task(tenant, ad_server)
         ad_server_fully_configured = ad_server_task.is_complete
         tasks.append(ad_server_task)
 
@@ -488,7 +509,7 @@ class SetupChecklistService:
         # 4. Inventory Synced - Only show after ad server is configured
         if ad_server_fully_configured:
             stmt = select(func.count()).select_from(GAMInventory).where(GAMInventory.tenant_id == self.tenant_id)
-            tasks.append(self._inventory_task(tenant, adapter_class, session.scalar(stmt) or 0))
+            tasks.append(self._inventory_task(tenant, ad_server.adapter_class, session.scalar(stmt) or 0))
 
         # 5. Products Created - Only show after ad server is configured
         if ad_server_fully_configured:
@@ -529,26 +550,32 @@ class SetupChecklistService:
 
         return tasks
 
-    def _ad_server_task(self, tenant: Tenant, adapter_class: "type[AdServerAdapter]") -> SetupTask:
-        """The ad-server task: complete once the tenant's ad server is configured.
+    def _ad_server_task(self, tenant: Tenant, ad_server: _SellerAdServer) -> SetupTask:
+        """The ad-server task: complete once the tenant's ad server is configured and can take a buy.
 
-        *adapter_class* is the class of the seller's account (``_seller_adapter_class``); an ad
-        server whose inventory is configured on each product (Kevel, Triton) is configured once
-        selected, read off its capabilities.
+        *ad_server* is the seller's account (``_seller_ad_server``). An ad server the factory
+        refuses is incomplete: a type outside the registry, and one this seller does not build
+        yet (Broadstreet, live Triton), since every buy on it is refused. An ad server whose
+        inventory is configured on each product (Kevel) is configured once selected, read off
+        its capabilities.
         """
         ad_server_fully_configured = False
         config_details = "No ad server configured"
         if tenant.adapter_type is not None:
-            if tenant.is_gam_tenant:
+            if ad_server.refusal is not None:
+                config_details = ad_server.refusal.message
+            elif not ad_server.takes_buys:
+                config_details = f"{tenant.adapter_type} adapter cannot take a buy: this seller does not build it yet"
+            elif tenant.is_gam_tenant:
                 ad_server_fully_configured = True
                 config_details = "GAM configured - Test connection to verify"
             elif tenant.adapter_type == "mock":
                 ad_server_fully_configured, config_details = _mock_adapter_config_state()
-            elif adapter_class.capabilities.configures_inventory_per_product:
+            elif ad_server.adapter_class.capabilities.configures_inventory_per_product:
                 ad_server_fully_configured = True
                 config_details = f"{tenant.adapter_type} adapter configured"
             else:
-                # Unknown adapter type - show warning but don't block
+                # An ad server the seller builds with no rule of its own here: not blocked.
                 ad_server_fully_configured = True
                 config_details = f"{tenant.adapter_type} adapter - verify configuration"
         return SetupTask(
@@ -832,7 +859,7 @@ class SetupChecklistService:
     def _build_critical_tasks(
         self,
         tenant: Tenant,
-        adapter_class: "type[AdServerAdapter]",
+        ad_server: _SellerAdServer,
         currency_count: int,
         authorized: AuthorizedCounts,
         gam_inventory_count: int,
@@ -843,7 +870,7 @@ class SetupChecklistService:
         tasks = []
 
         # 1. Ad Server Configuration
-        ad_server_task = self._ad_server_task(tenant, adapter_class)
+        ad_server_task = self._ad_server_task(tenant, ad_server)
         ad_server_fully_configured = ad_server_task.is_complete
         tasks.append(ad_server_task)
 
@@ -891,7 +918,7 @@ class SetupChecklistService:
 
         # 4. Inventory Synced - Only show after ad server is configured
         if ad_server_fully_configured:
-            tasks.append(self._inventory_task(tenant, adapter_class, gam_inventory_count))
+            tasks.append(self._inventory_task(tenant, ad_server.adapter_class, gam_inventory_count))
 
         # 5. Products Created - Only show after ad server is configured
         if ad_server_fully_configured:
@@ -1189,9 +1216,6 @@ class SetupChecklistService:
         # Limit to top 3 next steps
         return next_steps[:3]
 
-
-from src.core.errors.details import ConfigurationDetails
-from src.core.exceptions import AdCPConfigurationError
 
 # SetupIncompleteError is gone. A subclass exists to bind a code, and it bound none: it
 # declared no _code, inherited CONFIGURATION_ERROR from AdCPConfigurationError, and could not

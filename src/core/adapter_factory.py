@@ -83,6 +83,15 @@ class AdServerAccount:
         """The adapter of this account, acting for *identity*."""
         return _build(identity, self._config)
 
+    @property
+    def buildable(self) -> bool:
+        """Whether this seller builds the account's adapter for a live account (``_BUILDERS``).
+
+        False for a class that is registered but not built yet, which :meth:`adapter` refuses
+        unless the account is a sandbox one: Broadstreet until #2024, Triton until #2539.
+        """
+        return self.adapter_class in _BUILDERS
+
     def serves(self, product: Product) -> bool:
         """Whether *product* sits on this account."""
         return _key(product) == self.key
