@@ -14,9 +14,9 @@ from bs4 import BeautifulSoup
 from pytest_bdd import given, parsers, then, when
 
 from tests.bdd.steps._outcome_helpers import (
-    advisory_errors,
     assert_wire_snapshot_complete,
     capture_created_media_buy,
+    delivered_advisory_errors,
     wire_advisory,
     wire_advisory_errors,
     wire_entry,
@@ -124,7 +124,7 @@ def then_scheduled_report_interim(ctx: dict) -> None:
     )
     assert report.get("partial_data") is True, f"the report carries partial_data={report.get('partial_data')!r}"
     wire_advisory(
-        advisory_errors(report),
+        delivered_advisory_errors(ctx),
         code="X_PREBID_PERSISTED_VALUE_UNRENDERABLE",
         recovery="terminal",
         field="media_buy_deliveries[0]",

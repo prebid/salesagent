@@ -368,16 +368,27 @@ def wire_advisory_errors(ctx: dict) -> list:
     absence is an outcome to assert on rather than a missing wire. ``message`` is
     stripped for the same reason it is stripped per entry.
     """
-    return advisory_errors(_wire_body(ctx))
+    return _advisory_errors(_wire_body(ctx))
 
 
-def advisory_errors(document: dict) -> list:
-    """The top-level ``errors[]`` of a success *document*: the response, or a report a webhook delivered.
+def delivered_advisory_errors(ctx: dict) -> list:
+    """The top-level ``errors[]`` of the delivery report the last webhook delivered, as it crossed the socket.
 
-    The one reader of that advisory channel. :func:`wire_advisory_errors` hands it the
-    response's wire body; a step grading a delivered report hands it the report (the
-    webhook envelope's ``result``). Defaults to ``[]``; ``message`` is stripped through
-    :func:`_errors_array`.
+    The report is the webhook envelope's ``result`` (UC-004's reader,
+    ``_get_last_webhook_result``), which carries the same advisory channel as a response.
+    """
+    from tests.bdd.steps.domain.uc004_delivery import _get_last_webhook_result
+
+    return _advisory_errors(_get_last_webhook_result(ctx))
+
+
+def _advisory_errors(document: dict) -> list:
+    """The top-level ``errors[]`` of a success *document*: the one reader of that advisory channel.
+
+    Private: a step reads it through :func:`wire_advisory_errors` (the response) or
+    :func:`delivered_advisory_errors` (a delivered report), each of which reads the document
+    off the wire itself, so no step hands it a document of its own making. Defaults to ``[]``;
+    ``message`` is stripped through :func:`_errors_array`.
     """
     return _errors_array(document.get("errors") or [], "response errors")
 
