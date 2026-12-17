@@ -108,6 +108,7 @@ from src.core.adapter_factory import BuyAdapters, StoredBuys
 from src.core.database.models import CreativeAssignment, MediaBuy
 from src.core.database.repositories import MediaBuyUoW
 from src.core.database.repositories.creative import CreativeRepository
+from src.core.database.repositories.media_buy import stored_line_item_id
 from src.core.exceptions import (
     AdCPPersistedStateError,
     AdCPValidationError,
@@ -228,7 +229,7 @@ def _get_media_buys_impl(
             continue
         # (media_buy_id, package_id, platform_line_item_id) for each package of the group's buys
         package_refs = [
-            (media_buy_id, pkg.package_id, (pkg.package_config or {}).get("platform_line_item_id"))
+            (media_buy_id, pkg.package_id, stored_line_item_id(pkg))
             for media_buy_id in group.media_buy_ids
             for pkg in packages_by_media_buy.get(media_buy_id, [])
         ]

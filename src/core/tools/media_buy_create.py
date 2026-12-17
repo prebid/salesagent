@@ -1033,7 +1033,7 @@ def execute_approved_media_buy(
             )
 
             # Load packages from media_packages table
-            # FIXME(#1119): migrate to uow.media_buys.get_packages()
+            # FIXME(#1119): read media_buy.packages, the buy's one package collection
             stmt_packages = select(DBMediaPackage).filter_by(media_buy_id=media_buy_id)
             db_packages = session.scalars(stmt_packages).all()
 

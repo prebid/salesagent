@@ -12,10 +12,10 @@ session and do not enforce tenant isolation — these are system-level operation
 from __future__ import annotations
 
 import datetime
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
@@ -67,7 +67,14 @@ class RequestedPackage:
     booked_format_contract: dict[str, list[Any]] | None = None
 
 
-def stored_line_item_id(package: MediaPackage) -> str | None:
+class StoresPackageConfig(Protocol):
+    """A package as a reader holds it: the ORM row, or plain data copied off it, each with ``package_config``."""
+
+    @property
+    def package_config(self) -> Mapping[str, Any] | None: ...
+
+
+def stored_line_item_id(package: StoresPackageConfig) -> str | None:
     """The ad server line item a package row stores, None for a package not booked as one."""
     return (package.package_config or {}).get("platform_line_item_id")
 
@@ -288,21 +295,15 @@ class MediaBuyRepository(SessionEffectsMixin):
     # ------------------------------------------------------------------
 
     def get_packages(self, media_buy_id: str) -> list[MediaPackage]:
-        """Get all packages for a media buy, verified to belong to this tenant.
+        """Every package of the tenant's buy *media_buy_id*, read through ``MediaBuy.packages``; none for another's.
 
-        Joins through MediaBuy to enforce tenant isolation — MediaPackage has
-        no tenant_id column, so we verify via the parent MediaBuy.
+        The buy's one package collection: a unit reads and writes a buy's packages through it,
+        so a package written on the unit is in every later read, and an in-place change to a
+        package is a change to the collection's row. Tenant isolation is the buy's
+        (:meth:`get_by_id`): ``MediaPackage`` has no ``tenant_id`` column.
         """
-        return list(
-            self._session.scalars(
-                select(MediaPackage)
-                .join(MediaBuy, MediaPackage.media_buy_id == MediaBuy.media_buy_id)
-                .where(
-                    MediaBuy.tenant_id == self._tenant_id,
-                    MediaPackage.media_buy_id == media_buy_id,
-                )
-            ).all()
-        )
+        buy = self.get_by_id(media_buy_id)
+        return [] if buy is None else list(buy.packages)
 
     def get_stored_packages(self, media_buy_id: str) -> list[StoredPackage]:
         """Every package of the buy as an adapter reads it (``stored_package_of``)."""
@@ -331,16 +332,8 @@ class MediaBuyRepository(SessionEffectsMixin):
         return [(buy, package) for buy, package in rows]
 
     def get_package(self, media_buy_id: str, package_id: str) -> MediaPackage | None:
-        """Get a specific package, verified to belong to this tenant."""
-        return self._session.scalars(
-            select(MediaPackage)
-            .join(MediaBuy, MediaPackage.media_buy_id == MediaBuy.media_buy_id)
-            .where(
-                MediaBuy.tenant_id == self._tenant_id,
-                MediaPackage.media_buy_id == media_buy_id,
-                MediaPackage.package_id == package_id,
-            )
-        ).first()
+        """The package *package_id* of the tenant's buy *media_buy_id*, from :meth:`get_packages`, or None."""
+        return next((package for package in self.get_packages(media_buy_id) if package.package_id == package_id), None)
 
     def get_package_or_raise(self, media_buy_id: str, package_id: str, *, field: str | None = None) -> MediaPackage:
         """Get a package or raise ``AdCPPackageNotFoundError``, naming *field* when given.
@@ -810,9 +803,9 @@ class MediaBuyRepository(SessionEffectsMixin):
         For the two package writers that hold only the package (set_package_config_keys,
         update_package_fields).
 
-        Raises rather than skipping when the parent is missing: get_package joins
-        through MediaBuy under the tenant filter, so a package that was found
-        guarantees a parent that exists. Swallowing a miss here would leave the
+        Raises rather than skipping when the parent is missing: get_package reads
+        the package off the tenant's buy, so a package that was found guarantees a
+        parent that exists. Swallowing a miss here would leave the
         buyer's concurrency token stale with no signal.
         """
         self._bump_revision(self.get_by_id_or_raise(media_buy_id))
