@@ -325,38 +325,6 @@ Feature: BR-UC-001 Discover Available Inventory
     # POST-F3: Buyer knows how to revise
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
-  @T-UC-001-ext-b @extension @ext-b @error @analysis-2026-03-09 @schema-v3.1
-  Scenario: Extension *b - authentication required but caller is anonymous
-    Given the Buyer has no authentication credentials
-    And the tenant brand_manifest_policy is "require_auth"
-    When the Buyer Agent sends a get_products request with:
-    | field        | value        |
-    | buying_mode  | brief        |
-    | brief        | Display ads  |
-    Then the operation should fail with error code "AUTH_MISSING"
-    And the error code should be "AUTH_MISSING"
-    And the error should include "suggestion" field
-    And the suggestion should contain "credentials" or "authenticate"
-    # POST-F1: System state is unchanged
-    # POST-F2: Buyer knows authentication is required
-    # POST-F3: Buyer knows to obtain credentials
-
-  @T-UC-001-ext-c @extension @ext-c @error @analysis-2026-03-09 @schema-v3.1
-  Scenario: Extension *c - brand required but not provided
-    Given the Buyer is authenticated with a valid principal_id
-    And the tenant brand_manifest_policy is "require_brand"
-    When the Buyer Agent sends a get_products request with:
-    | field        | value                               |
-    | buying_mode  | brief                               |
-    | brief        | Display ads for tech audience        |
-    Then the operation should fail with error code "VALIDATION_ERROR"
-    And the error code should be "VALIDATION_ERROR"
-    And the error should include "suggestion" field
-    And the suggestion should contain "brand" or "domain"
-    # POST-F1: System state is unchanged
-    # POST-F2: Buyer knows brand is required
-    # POST-F3: Buyer knows to provide brand reference
-
   @T-UC-001-ext-d @extension @ext-d @error @analysis-2026-03-09 @schema-v3.1
   Scenario Outline: Extension *d - buying mode constraint violation - <violation>
     Given the Buyer is authenticated with a valid principal_id
@@ -450,6 +418,14 @@ Feature: BR-UC-001 Discover Available Inventory
     Then the discovery result should be error AUTH_MISSING
     And the error recovery should be "correctable"
     # INV-1 violated: policy is require_auth and request is unauthenticated
+    # Folds in Extension *b "authentication required but caller is anonymous"
+    # (@T-UC-001-ext-b): the same tuple (require_auth, no credentials, AUTH_MISSING). The
+    # resolver refuses the call before the brief is read, so ext-b's brief changed nothing.
+    # Its suggestion-text assertions are dropped, because the suggestion is a function of
+    # the code through CODE_TABLE.
+    # LOCAL CORRECTION (mirror upstream in adcp-req): remove Extension *b, folded here.
+    # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/get_products.mdx section="Error Handling"
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-001-2 @invariant @BR-RULE-001 @analysis-2026-03-09 @schema-v3.1
@@ -474,6 +450,15 @@ Feature: BR-UC-001 Discover Available Inventory
     # LOCAL CORRECTION (mirror upstream in adcp-req): this seller's brand access policy
     # is implementation-only; refusal is PERMISSION_DENIED, not a schema validation error.
     # Grade the code and recovery on the wire, rather than the error's message text.
+    # Folds in Extension *c "brand required but not provided" (@T-UC-001-ext-c): the same
+    # tuple (require_brand, authenticated, no brand), refused at the brand check before the
+    # brief is read. ext-c graded VALIDATION_ERROR, which would tell the buyer the request
+    # is malformed; it is schema-valid (brand is optional) and refused by a seller policy.
+    # error-handling.mdx reserves PERMISSION_DENIED "for generic seller policy rejections
+    # where scope is not the right abstraction". Its suggestion-text assertions are dropped,
+    # because the suggestion is a function of the code through CODE_TABLE.
+    # LOCAL CORRECTION (mirror upstream in adcp-req): remove Extension *c, folded here.
+    # @source repo=adcp ref=v3.2.7 path=docs/building/by-layer/L3/error-handling.mdx section="Authorization (RBAC)"
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
