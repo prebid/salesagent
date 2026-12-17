@@ -989,12 +989,11 @@ Replay is a property of the boundary, not of a tool. A nested call carries its o
 because a controller delegates to a service rather than re-entering the boundary. Reads take
 no key: a read is idempotent by construction, and no read schema declares one.
 
-This tree does not implement concurrent same-key requests. The intended design writes the
-attempt row before the work, so a second concurrent request observes a row whose response slot
-is empty and answers `IDEMPOTENCY_IN_FLIGHT`. It is filed as prebid/salesagent#2217, which
-carries the scenario shape: the observable state is a row, so a Given seeds an incomplete
-attempt and the When dispatches a second request with the same key — the harness needs no
-concurrency.
+Concurrent same-key requests are answered by `create_media_buy` only. When its duplicate-booking
+check finds the first request's buy inside the replay window but no cached response yet, it
+answers `IDEMPOTENCY_IN_FLIGHT` with a short `retry_after` (AdCP idempotency rule 9). The
+buyer's retry with the same key replays the first response once it is cached
+(`src/core/tools/media_buy_create.py`, `AdCPIdempotencyInFlightError`).
 
 ## Persistence
 
