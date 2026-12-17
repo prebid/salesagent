@@ -1304,6 +1304,12 @@ Feature: BR-UC-003 Update Media Buy
     And the package exists in the media buy
     When the Buyer Agent sends the update_media_buy request
     Then the operation should fail
+    # The refusal names the creative that failed with its code. Its code and recovery are
+    # today's, SERVICE_UNAVAILABLE and transient; when #2906 graduates -ext-k-creative-named,
+    # this line becomes that scenario's correctable refusal.
+    And the SERVICE_UNAVAILABLE refusal's problems are exactly:
+    | subject_type | subject_id      | code                |
+    | creative     | inline-cr-ext-k | REFERENCE_NOT_FOUND |
     And the ad server received no update call
     And list_creatives lists no creative "inline-cr-ext-k"
     When the Buyer Agent reads media buy "mb_existing" back with get_media_buys

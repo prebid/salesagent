@@ -330,17 +330,22 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
   # make real ad platform API calls". The hold of a changed creative under review acts as the
   # buy's owner on the buy's account, as the push does
   # (@T-UC-002-local-gam-creative-retroactive-push-sandbox). The creative is one GAM already
-  # holds, so a hold that reached the live ad server would ask GAM to stop serving it. This
-  # scenario grades the buyer's answer on every transport; the simulator answers the hold
-  # without a trace the network keeps, so the -no-request sibling below grades the hold.
+  # holds and serves on a live line item outside the creative's buys. GAM holds a creative by
+  # deactivating every association of it (DeactivateLineItemCreativeAssociations by creative
+  # id), so a hold that reached the live ad server would leave that line item not serving it.
+  # The Then reads the association GAM holds, so it grades the hold on every transport; the
+  # -no-request sibling below grades that GAM was asked nothing at all.
   @T-UC-006-local-gam-change-under-review-held-on-sandbox-buy
-  Scenario: A changed creative under review on a buy on a sandbox account is accepted and assigned
+  Scenario: A changed creative under review on a buy on a sandbox account is accepted and assigned, and GAM keeps serving it
     Given the buyer holds a buy on a sandbox account, which the seller's simulator booked as order "sim-order-1" in status "pending_start", whose package "pkg-sandbox" is line item "sim-line-1"
+    And the buyer holds a buy booked in Google Ad Manager as order "6000030" in status "pending_start" whose package "pkg-live" is line item "5000030" accepting 300x250
     And the buyer's 300x250 image creative "cr-banner" showing "https://prebid.org/banner.png", already held by Google Ad Manager as creative "7000001", is assigned to package "pkg-sandbox"
+    And Google Ad Manager serves creative "7000001" on line item "5000030"
     And the tenant has approval_mode "require-human"
     And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner-v2.png" assigned to package "pkg-sandbox"
     When the Buyer Agent syncs the creative with assignments
     Then creative "cr-banner" is assigned to package "pkg-sandbox"
+    And Google Ad Manager still serves creative "7000001" on line item "5000030"
 
   # The hold that is not sent to GAM. It counts the requests the seller made of the in-process
   # stand-in network, which only the in-process transports can read (a real GAM network keeps no

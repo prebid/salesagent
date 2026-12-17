@@ -1225,12 +1225,42 @@ def then_gam_association_serving(ctx: dict, line_items: str, status: str) -> Non
     expected = sorted(
         [(line_item.strip(), "ACTIVE" if status == "serving" else "INACTIVE") for line_item in line_items.split(",")]
     )
-    held = sorted(
+    held = _association_statuses(ctx, str(creative["id"]))
+    assert held == expected, f"expected GAM to hold that creative as {expected}; it holds {held}"
+
+
+def _association_statuses(ctx: dict, creative_id: str) -> list[tuple[str, str]]:
+    """(line item id, status) of every association GAM holds of creative *creative_id*, sorted.
+
+    Sorted, because GAM gives its associations no meaningful order. An association never acted
+    on carries no status, which GAM reads as ACTIVE.
+    """
+    return sorted(
         (str(a["lineItemId"]), a.get("status", "ACTIVE"))
         for a in _licas_created(ctx)
-        if str(a["creativeId"]) == str(creative["id"])
+        if str(a["creativeId"]) == creative_id
     )
-    assert held == expected, f"expected GAM to hold that creative as {expected}; it holds {held}"
+
+
+@given(parsers.parse('Google Ad Manager serves creative "{gam_id}" on line item "{line_item}"'))
+def given_gam_serves_creative_on_line_item(ctx: dict, gam_id: str, line_item: str) -> None:
+    """GAM holds an ACTIVE association of its creative *gam_id* with its line item *line_item*.
+
+    Made at GAM, not by the seller's push: a line item none of the creative's buys books.
+    """
+    ctx["env"].serve_gam_creative_on_line_item(gam_id, line_item)
+
+
+@then(parsers.parse('Google Ad Manager still serves creative "{gam_id}" on line item "{line_item}"'))
+def then_gam_still_serves_creative_on_line_item(ctx: dict, gam_id: str, line_item: str) -> None:
+    """The one association GAM holds of creative *gam_id* is with *line_item*, and it is still ACTIVE.
+
+    Read from what GAM holds now: a hold of the creative deactivates every association of it
+    (``DeactivateLineItemCreativeAssociations`` by creative id), so a hold that reached GAM
+    leaves this association INACTIVE.
+    """
+    held = _association_statuses(ctx, gam_id)
+    assert held == [(line_item, "ACTIVE")], f"expected GAM to serve creative {gam_id} on {line_item}; it holds {held}"
 
 
 @then("Google Ad Manager was asked to stop serving that creative, then to serve it again")

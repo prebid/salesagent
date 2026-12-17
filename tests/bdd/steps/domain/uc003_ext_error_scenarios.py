@@ -364,8 +364,6 @@ def given_creative_in_state(ctx: dict, creative_id: str, state: str) -> None:
         data={"assets": {"primary": {"url": "https://example.com/banner.png", "width": 300, "height": 250}}},
     )
     env._commit_factory_data()
-    # Also add to referenced_creative_ids for consistency with creative_assignments step
-    ctx.setdefault("referenced_creative_ids", []).append(creative_id)
 
 
 @given(parsers.parse('creative "{creative_id}" has a format incompatible with package product'))
@@ -407,7 +405,6 @@ def given_creative_format_incompatible(ctx: dict, creative_id: str) -> None:
         data={"assets": {"primary": {"url": "https://example.com/video.mp4"}}},
     )
     env._commit_factory_data()
-    ctx.setdefault("referenced_creative_ids", []).append(creative_id)
 
 
 @given("the request includes 1 package update with inline creatives")

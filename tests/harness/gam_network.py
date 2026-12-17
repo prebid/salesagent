@@ -302,6 +302,15 @@ class ConfiguredGamNetwork:
         self.name(str(creative["id"]), creative_id)
         return str(creative["id"])
 
+    def associate(self, *, creative_id: str, line_item_id: str) -> None:
+        """The network serves the scenario's creative *creative_id* on its line item *line_item_id*.
+
+        A new association is ACTIVE (``LineItemCreativeAssociation.status``, Ad Manager API).
+        """
+        self._service("LineItemCreativeAssociationService").createLineItemCreativeAssociations(
+            [{"creativeId": int(self.network_id(creative_id)), "lineItemId": int(self.network_id(line_item_id))}]
+        )
+
     def hold_template(self, *, template_id: str) -> str:
         """A native creative template the network holds, named *template_id*: its id on the network.
 

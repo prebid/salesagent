@@ -793,7 +793,8 @@ def given_package_update_references_creative(ctx: dict, creative_ids: str, array
     pkg = kwargs["packages"][0]
     referenced = [creative_id.strip() for creative_id in creative_ids.split(",")]
     if array == "creative_ids":
-        pkg["creative_ids"] = referenced
+        # A copy: the request names exactly these, whatever a later Given adds to the context's list.
+        pkg["creative_ids"] = list(referenced)
     elif array == "creative_assignments":
         pkg["creative_assignments"] = [{"creative_id": creative_id, "weight": 1.0} for creative_id in referenced]
     else:

@@ -217,6 +217,11 @@ def _hold_on_the_configured_network(self: Any, gam_id: str, image_url: str) -> s
     return self._configured_network().hold_creative(creative_id=gam_id, image_url=image_url)
 
 
+def _associate_on_the_configured_network(self: Any, gam_id: str, line_item_id: str) -> None:
+    """``serve_gam_creative_on_line_item`` on e2e: the association is created on the configured network."""
+    self._configured_network().associate(creative_id=gam_id, line_item_id=line_item_id)
+
+
 #: The buyer's bundle host on e2e: a tls-proxy alias ``publisher-origin`` serves (see
 #: ``tests/harness/publisher_authorization.py``). Bundles live under ``/bundles/<key>/``, a
 #: path no adagents.json shares.
@@ -994,6 +999,17 @@ class GamSellerMixin:
         In process the stand-in network holds any id; on e2e the creative is made on the configured network.
         """
         return gam_id
+
+    @realize_e2e(_associate_on_the_configured_network)
+    def serve_gam_creative_on_line_item(self, gam_id: str, line_item_id: str) -> None:
+        """GAM serves its creative *gam_id* on its line item *line_item_id*: an ACTIVE association, made outside the seller.
+
+        In process the stand-in network creates it as it answers the seller's create, without
+        counting it among the requests the seller made (``gam_requests_since_sale``); on e2e it
+        is made on the configured network.
+        """
+        lica = self.mock["gam_client"].return_value.services["LineItemCreativeAssociationService"]
+        lica.createLineItemCreativeAssociations.side_effect([{"creativeId": gam_id, "lineItemId": line_item_id}])
 
     def _configured_network(self) -> ConfiguredGamNetwork:
         """The configured network :meth:`sell_through_gam` made the tenant a seller on (e2e only)."""
