@@ -154,6 +154,25 @@ class MediaBuyRepository(SessionEffectsMixin):
             ).all()
         )
 
+    def owners_of(self, media_buy_ids: Collection[str]) -> dict[str, tuple[str, str | None]]:
+        """``{media_buy_id: (principal_id, account_id)}`` of the tenant's buys among *media_buy_ids*.
+
+        The owner columns alone, with no package loaded; an id with no row is left out.
+        """
+        if not media_buy_ids:
+            return {}
+        rows = self._session.execute(
+            select(MediaBuy.media_buy_id, MediaBuy.principal_id, MediaBuy.account_id).where(
+                MediaBuy.tenant_id == self._tenant_id,
+                MediaBuy.media_buy_id.in_(list(media_buy_ids)),
+            )
+        ).all()
+        return {media_buy_id: (principal_id, account_id) for media_buy_id, principal_id, account_id in rows}
+
+    def load_packages(self, buys: Sequence[MediaBuy]) -> None:
+        """Load the packages (``MediaBuy.packages``) of *buys*, rows this session holds, in one read."""
+        self.get_by_ids([buy.media_buy_id for buy in buys])
+
     def get_by_id_or_raise(self, media_buy_id: str) -> MediaBuy:
         """Get a media buy by ID or raise ``AdCPMediaBuyNotFoundError``.
 
@@ -236,18 +255,14 @@ class MediaBuyRepository(SessionEffectsMixin):
         statuses: list[PersistedMediaBuyStatus] | None = None,
         account_id: str | None = None,
     ) -> list[MediaBuy]:
-        """Get media buys for a principal within the tenant, with their packages (``MediaBuy.packages``).
+        """Get media buys for a principal within the tenant.
 
-        Filters are combined with AND. Pass None to skip a filter. The packages of every buy load
-        in one more read, for the reads that work through them (delivery, ``get_media_buys``).
+        Filters are combined with AND. Pass None to skip a filter. A caller that keeps some of
+        the buys and works through their packages loads them with :meth:`load_packages`.
         """
-        stmt = (
-            select(MediaBuy)
-            .where(
-                MediaBuy.tenant_id == self._tenant_id,
-                MediaBuy.principal_id == principal_id,
-            )
-            .options(selectinload(MediaBuy.packages))
+        stmt = select(MediaBuy).where(
+            MediaBuy.tenant_id == self._tenant_id,
+            MediaBuy.principal_id == principal_id,
         )
         if media_buy_ids is not None:
             stmt = stmt.where(MediaBuy.media_buy_id.in_(media_buy_ids))
@@ -793,9 +808,7 @@ class MediaBuyRepository(SessionEffectsMixin):
         otherwise leave the parent's token stale.
 
         For the two package writers that hold only the package (set_package_config_keys,
-        update_package_fields). The two that already hold the parent row
-        (create_package, create_packages_bulk) call ``_bump_revision`` directly rather
-        than paying for a second lookup.
+        update_package_fields).
 
         Raises rather than skipping when the parent is missing: get_package joins
         through MediaBuy under the tenant filter, so a package that was found
@@ -803,38 +816,6 @@ class MediaBuyRepository(SessionEffectsMixin):
         buyer's concurrency token stale with no signal.
         """
         self._bump_revision(self.get_by_id_or_raise(media_buy_id))
-
-    def create_package(
-        self,
-        media_buy_id: str,
-        package_id: str,
-        package_config: dict,
-        *,
-        budget: Decimal | None = None,
-        bid_price: Decimal | None = None,
-        pacing: str | None = None,
-    ) -> MediaPackage:
-        """Create a new package for a media buy within this tenant.
-
-        Verifies the parent media buy belongs to this tenant before creating.
-        Raises ValueError if the media buy is not found in this tenant.
-        """
-        media_buy = self.get_by_id(media_buy_id)
-        if media_buy is None:
-            raise ValueError(f"MediaBuy {media_buy_id!r} not found in tenant {self._tenant_id!r}")
-        package = MediaPackage(
-            media_buy_id=media_buy_id,
-            package_id=package_id,
-            package_config=package_config,
-            budget=budget,
-            bid_price=bid_price,
-            pacing=pacing,
-        )
-        # Through the relationship, so a ``packages`` the session already loaded holds the new row.
-        media_buy.packages.append(package)
-        self._bump_revision(media_buy)
-        self._session.flush()
-        return package
 
     def set_package_config_keys(self, media_buy_id: str, package_id: str, /, **keys: Any) -> MediaPackage:
         """Set *keys* in the package's ``package_config``, keep the rest, and move the buy's revision.
@@ -878,35 +859,6 @@ class MediaBuyRepository(SessionEffectsMixin):
         self._bump_parent_revision(media_buy_id)
         self._session.flush()
         return package
-
-    # ------------------------------------------------------------------
-    # Bulk operations
-    # ------------------------------------------------------------------
-
-    def create_packages_bulk(
-        self,
-        media_buy_id: str,
-        packages: list[MediaPackage],
-    ) -> list[MediaPackage]:
-        """Create multiple packages for a media buy within this tenant.
-
-        Verifies the parent media buy belongs to this tenant before creating.
-        Each package's media_buy_id must match the provided media_buy_id.
-        Raises ValueError if the media buy is not found or if any package
-        has a mismatched media_buy_id.
-        """
-        media_buy = self.get_by_id(media_buy_id)
-        if media_buy is None:
-            raise ValueError(f"MediaBuy {media_buy_id!r} not found in tenant {self._tenant_id!r}")
-        for pkg in packages:
-            if pkg.media_buy_id != media_buy_id:
-                raise ValueError(
-                    f"Package {pkg.package_id!r} has media_buy_id={pkg.media_buy_id!r} but expected {media_buy_id!r}"
-                )
-            media_buy.packages.append(pkg)
-        self._bump_revision(media_buy)
-        self._session.flush()
-        return packages
 
     # ------------------------------------------------------------------
     # Cross-tenant queries (for system-level schedulers)

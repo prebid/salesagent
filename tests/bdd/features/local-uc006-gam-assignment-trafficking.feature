@@ -285,9 +285,12 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
   # code when it has one an entry can carry: ACCOUNT_SUSPENDED, "Recovery: terminal"
   # (enums/error-code.json). A deleted product is the seller's configuration,
   # CONFIGURATION_ERROR, which reaches no entry (see @T-UC-006-local-gam-refused-assignment-resent),
-  # so the package's assignment_errors message is the whole report. Every Then reads the wire or
-  # the GAM network, so it runs on every transport; the -no-request sibling below grades that
-  # the push was not made at all.
+  # so the package's assignment_errors message is the whole report. Interim, as on main for
+  # every push failure (#2381): the assignment row is written before the push and kept, so
+  # list_creatives reads it back; the refusal moves ahead of the write when the run re-checks
+  # the buy's account per task (#2903, #2904). Every Then reads the wire or the GAM network, so
+  # it runs on every transport; the -no-request sibling below grades that the push was not made
+  # at all.
   @T-UC-006-local-gam-push-to-unreached-buy-refused
   Scenario Outline: A creative assigned to a buy that reaches no ad server is reported in assignment_errors, and GAM creates no creative - <cause>
     Given the buyer holds a buy booked in Google Ad Manager as order "6000020" in status "pending_start" whose package "pkg-unreached" is line item "5000020" accepting 300x250, on a product selling '{"format_ids": [{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_image"}, {"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_html"}]}'
@@ -298,6 +301,7 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
     And the creatives entry for "cr-html" has action "<action>"
     And <entry errors>
     And Google Ad Manager created no creative
+    And list_creatives reports creative "cr-html" assigned to package "pkg-unreached" of the buy it booked
 
     Examples:
       | cause             | what happened to the buy                                                 | action    | entry errors                                                                 |
@@ -332,7 +336,7 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
   @T-UC-006-local-gam-change-under-review-held-on-sandbox-buy
   Scenario: A changed creative under review on a buy on a sandbox account is accepted and assigned
     Given the buyer holds a buy on a sandbox account, which the seller's simulator booked as order "sim-order-1" in status "pending_start", whose package "pkg-sandbox" is line item "sim-line-1"
-    And the buyer's 300x250 image creative "cr-banner" showing "https://example.com/banner.png", already held by Google Ad Manager as creative "7000001", is assigned to package "pkg-sandbox"
+    And the buyer's 300x250 image creative "cr-banner" showing "https://prebid.org/banner.png", already held by Google Ad Manager as creative "7000001", is assigned to package "pkg-sandbox"
     And the tenant has approval_mode "require-human"
     And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner-v2.png" assigned to package "pkg-sandbox"
     When the Buyer Agent syncs the creative with assignments
@@ -344,7 +348,7 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
   @T-UC-006-local-gam-change-under-review-held-on-sandbox-buy-no-request
   Scenario: A changed creative under review on a buy on a sandbox account is held without asking GAM anything
     Given the buyer holds a buy on a sandbox account, which the seller's simulator booked as order "sim-order-1" in status "pending_start", whose package "pkg-sandbox" is line item "sim-line-1"
-    And the buyer's 300x250 image creative "cr-banner" showing "https://example.com/banner.png", already held by Google Ad Manager as creative "7000001", is assigned to package "pkg-sandbox"
+    And the buyer's 300x250 image creative "cr-banner" showing "https://prebid.org/banner.png", already held by Google Ad Manager as creative "7000001", is assigned to package "pkg-sandbox"
     And the tenant has approval_mode "require-human"
     And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner-v2.png" assigned to package "pkg-sandbox"
     When the Buyer Agent syncs the creative with assignments

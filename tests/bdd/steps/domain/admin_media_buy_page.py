@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from bs4 import BeautifulSoup
 from pytest_bdd import given, parsers, then, when
@@ -36,6 +36,28 @@ def given_buy_package_budget(ctx: dict, label: str, package_id: str, budget: int
     )
 
 
+@given(
+    parsers.parse(
+        'the buy "{label}" is active, and its ad server reports {impressions:d} impressions and {spend:f} spend'
+    )
+)
+def given_active_buy_reporting(ctx: dict, label: str, impressions: int, spend: float) -> None:
+    """An active buy whose ad server answers its delivery read with these figures."""
+    _env(ctx).seed_active_buy_reporting(_buy_id(ctx, label), impressions=impressions, spend=spend)
+
+
+@given(parsers.parse('the seller deleted the product of the buy "{label}"'))
+def given_seller_deleted_buy_product(ctx: dict, label: str) -> None:
+    """The seller deletes the product the buy books, through the Admin UI's delete route."""
+    _env(ctx).delete_product_of_buy(_buy_id(ctx, label))
+
+
+@given(parsers.parse('the account of the buy "{label}" is {status}'))
+def given_buy_account_status(ctx: dict, label: str, status: str) -> None:
+    """The buy is on an account of its principal's in *status* (enums/account-status.json)."""
+    _env(ctx).put_buy_on_account(_buy_id(ctx, label), status=status)
+
+
 @when(parsers.parse('the operator opens the page of the buy "{label}"'))
 def when_operator_opens_buy_page(ctx: dict, label: str) -> None:
     ctx["admin_page"] = _env(ctx).get_media_buy_page(_buy_id(ctx, label))
@@ -55,3 +77,32 @@ def then_page_shows_package_budget(ctx: dict, package_id: str, budget: str) -> N
         for row in card.find_all(class_="detail-row")
     }
     assert rows.get("Budget:") == budget, f"package {package_id!r} shows {rows}"
+
+
+def _delivery_card(ctx: dict) -> Any:
+    """The rendered page's Delivery Metrics card."""
+    page = _require_admin_page(ctx)
+    assert page.status_code == 200, f"the buy page answered {page.status_code}"
+    soup = BeautifulSoup(page.data, "html.parser")
+    (title,) = [h for h in soup.find_all("h2") if "Delivery Metrics" in h.get_text()]
+    return title.find_parent(class_="custom-card")
+
+
+@then(parsers.parse('the page shows delivery of "{impressions}" impressions and "{spend}" spend'))
+def then_page_shows_delivery(ctx: dict, impressions: str, spend: str) -> None:
+    """The Delivery Metrics card's ``Impressions:`` and ``Spend:`` rows read the ad server's figures."""
+    card = _delivery_card(ctx)
+    rows = {
+        row.find(class_="label").get_text(strip=True): row.find(class_="value").get_text(strip=True)
+        for row in card.find_all(class_="detail-row")
+    }
+    assert (rows.get("Impressions:"), rows.get("Spend:")) == (impressions, spend), f"the card shows {rows}"
+
+
+@then(parsers.parse("the page shows no delivery figures, and names the refusal {code}"))
+def then_page_shows_delivery_refusal(ctx: dict, code: str) -> None:
+    """The Delivery Metrics card carries no figures, and the code the seller's factory refused the read with."""
+    card = _delivery_card(ctx)
+    refusals = [p.get("data-error-code") for p in card.find_all(class_="delivery-refusal")]
+    figures = [row.get_text(strip=True) for row in card.find_all(class_="detail-row")]
+    assert (refusals, figures) == ([code], []), f"the card shows refusals {refusals} and figures {figures}"

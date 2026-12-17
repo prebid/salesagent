@@ -366,8 +366,12 @@ class MediaBuyCreateEnv(
         )
         return product, options[0] if options else None
 
-    def _persist_product_columns(self, product_id: str, **columns: Any) -> None:
-        """Change the real catalog row every transport reads, the live server included."""
+    def set_product_columns(self, product_id: str, **columns: Any) -> None:
+        """Set *columns* on the seeded catalog row *product_id*, which every transport reads.
+
+        No ``realize_e2e``: the row is the one the live server reads too, so the in-process
+        and e2e realizations are the same write.
+        """
         from src.core.database.models import Product
 
         product = self._session.get(Product, (self._tenant_id, product_id))
@@ -376,29 +380,15 @@ class MediaBuyCreateEnv(
             setattr(product, column, value)
         self._commit_factory_data()
 
-    def _persist_product_format_ids(self, product_id: str, format_ids: list[dict[str, str]]) -> None:
-        self._persist_product_columns(product_id, format_ids=format_ids)
-
-    @realize_e2e(_persist_product_format_ids)
-    def set_product_format_ids(self, product_id: str, format_ids: list[dict[str, str]]) -> None:
-        """Declare *format_ids* as the product's legacy formats, in-process and on the live server alike."""
-        self._persist_product_format_ids(product_id, format_ids)
-
-    def _persist_property_targeting_allowed(self, product_id: str, allowed: bool) -> None:
-        self._persist_product_columns(product_id, property_targeting_allowed=allowed)
-
-    @realize_e2e(_persist_property_targeting_allowed)
-    def set_product_property_targeting_allowed(self, product_id: str, allowed: bool) -> None:
-        """Set whether the product accepts property-list targeting, in-process and on the live server alike."""
-        self._persist_property_targeting_allowed(product_id, allowed)
-
     def _build_mock_context_manager(self, tool_name: str) -> MagicMock:
         """Mock context manager that delegates create_context / create_workflow_step /
-        link_workflow_to_object to the REAL one.
+        link_workflow_to_object, and the step's status writes, to the REAL one.
 
         Persisting real Context / WorkflowStep / ObjectWorkflowMapping rows lets both
         the manual-approval path and the auto-approve path satisfy the FK constraints
-        that _send_push_notifications relies on to deliver webhooks.
+        that _send_push_notifications relies on to deliver webhooks. The step's status is
+        written for real too (``update_workflow_step``, ``audit_workflow_step_result``):
+        get_task_status and list_tasks read it, as they do on the live server.
         """
         from src.core.context_manager import get_context_manager
 
@@ -437,7 +427,8 @@ class MediaBuyCreateEnv(
         mgr.get_or_create_context.side_effect = _get_or_create_context
         mgr.create_workflow_step.side_effect = _create_workflow_step
         mgr.link_workflow_to_object.side_effect = _link_workflow_to_object
-        mgr.update_workflow_step.return_value = None
+        mgr.update_workflow_step.side_effect = real.update_workflow_step
+        mgr.audit_workflow_step_result.side_effect = real.audit_workflow_step_result
         mgr.add_message.return_value = None
         return mgr
 

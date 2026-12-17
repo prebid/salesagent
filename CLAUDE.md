@@ -463,7 +463,7 @@ every variable — read it before touching credentials or auth configuration.
 Adapters are registered in `src/adapters/__init__.py`. `src/core/adapter_factory.py` builds every
 adapter from the tenant's `adapter_config` record, the one source for which ad server a tenant uses:
 `BuyAdapters` for work on a buy, which groups buys by the connection key of their products'
-adapters (`BuyAdapters(identity, uow).of(media_buy_ids)` and `.for_products(products)` for a
+adapters (`BuyAdapters(identity, uow).of(buys)`, the rows the caller read on that unit, and `.for_products(products)` for a
 buyer's request, `BuyAdapters.of_owners(tenant_id, media_buy_ids)` for work that acts as each buy's
 owner, each answering the groups and the buys no adapter reaches), `get_adapter(identity, product)`
 for work on a product, and `seller_accounts(tenant_id)` for work with no product. A single buy has

@@ -676,8 +676,11 @@ def assert_wire_rejection(ctx: dict, code: str, *, recovery: str, field: str) ->
 _PROBLEM_COLUMNS = ("subject_type", "subject_id", "field", "code")
 
 
-def assert_refusal_problems(ctx: dict, code: str, expected: list[dict[str, str]]) -> None:
+def assert_refusal_problems(ctx: dict, code: str | None, expected: list[dict[str, str]]) -> None:
     """Assert ``details.problems[]`` of the *code* refusal is exactly *expected*, on the keys its rows name.
+
+    *code* ``None`` is a refusal whose code the scenario does not fix, only that it is
+    correctable: the one ``errors[]`` entry of the envelope must carry recovery ``correctable``.
 
     One implementation for every "the refusal's problems are exactly" Then step, so a change
     to the problem shape is made here. A row names ``code`` and any of ``subject_type |
@@ -694,10 +697,20 @@ def assert_refusal_problems(ctx: dict, code: str, expected: list[dict[str, str]]
     unknown = [column for column in columns if column not in _PROBLEM_COLUMNS]
     assert not unknown, f"the problems table names {unknown}, which are none of {list(_PROBLEM_COLUMNS)}"
     assert "code" in columns, f"the problems table names {columns} and no 'code', which every problem has"
-    problems = _require(ctx, "result", hint="no dispatch was recorded").wire_error_details(code).get("problems") or []
+    if code is None:
+        (error,) = wire_envelope_errors(ctx)
+        assert error.get("recovery") == "correctable", (
+            f"the refusal is {error.get('code')!r}, recovery {error.get('recovery')!r}"
+        )
+        problems = (error.get("details") or {}).get("problems") or []
+    else:
+        result = _require(ctx, "result", hint="no dispatch was recorded")
+        problems = result.wire_error_details(code).get("problems") or []
     held = sorted(tuple(str(problem.get(column) or "") for column in columns) for problem in problems)
     wanted = sorted(tuple(row[column] for column in columns) for row in expected)
-    assert held == wanted, f"the {code} refusal's problems are {held} as {columns}, not {wanted}: {problems}"
+    assert held == wanted, (
+        f"the {code or 'correctable'} refusal's problems are {held} as {columns}, not {wanted}: {problems}"
+    )
 
 
 def _require(ctx: dict, key: str, *, hint: str | None = None) -> object:

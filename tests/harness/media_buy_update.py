@@ -169,8 +169,8 @@ class MediaBuyUpdateEnv(AdServerStandInMixin, BaseTestEnv):
         # next column the projection starts reading does not reopen this.
         #
         # ``return_value``, deliberately NOT ``side_effect``: a side_effect WINS over a
-        # later ``get_package.return_value = None``, so the not-found tests
-        # (TestUC003ExtL) would have been unable to configure their own absence.
+        # later ``get_package.return_value = None``, so a test could not configure the
+        # package's absence.
         _mb_repo.get_package.return_value = stub_package_row(package_config={"paused": False})
 
         # creatives repo: by default every referenced creative "exists" with an

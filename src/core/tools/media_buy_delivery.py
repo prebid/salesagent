@@ -745,7 +745,9 @@ def _get_target_media_buys(
     def _matches(buy: MediaBuy) -> bool:
         return resolve_canonical_status(buy, reference_date) in filter_statuses
 
-    return [(buy.media_buy_id, buy) for buy in fetched_buys if _matches(buy)]
+    kept = [buy for buy in fetched_buys if _matches(buy)]
+    repo.load_packages(kept)
+    return [(buy.media_buy_id, buy) for buy in kept]
 
 
 def _resolve_attribution_window(

@@ -481,7 +481,9 @@ def _process_assignments(
                 errors = assignment_errors_by_creative[creative_id]
                 for package_id in package_ids:
                     assigned.remove(package_id)
-                    errors[package_id] = f"The ad server did not accept creative {creative_id} for package {package_id}"
+                    # One wording for both causes: the ad server refused the creative, or the
+                    # seller refused before asking it (the buy reaches no ad server).
+                    errors[package_id] = f"Creative {creative_id} was not trafficked for package {package_id}"
                 index = next(i for i, r in enumerate(results) if r.creative_id == creative_id)
                 cause = failure.error or AdCPValidationError(details=ValidationDetails(creative_id=creative_id))
                 if creative_id in referenced_only and not assigned and not cause.envelope_only:

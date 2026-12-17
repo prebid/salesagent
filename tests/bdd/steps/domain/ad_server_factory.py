@@ -165,6 +165,11 @@ def then_delivery_reports_created_buy(ctx: dict) -> None:
     assert reported == [media_buy_id], f"delivery reported {reported!r}, not the created buy {media_buy_id!r}"
 
 
+@when("the seller saves a Google Ad Manager sign-in on the settings page")
+def when_seller_saves_gam_sign_in(ctx: dict) -> None:
+    ctx["env"].save_gam_sign_in()
+
+
 @when("the seller opens the settings page")
 def when_seller_opens_settings_page(ctx: dict) -> None:
     ctx["admin_page"] = ctx["env"].open_settings_page()

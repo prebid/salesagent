@@ -355,11 +355,21 @@ def given_package_references_creative_gam_holds(
     store_package_creative(
         ctx,
         creative_id,
-        library_image_assets(url),
-        fmt=LIBRARY_IMAGE_FORMAT,
         status="approved" if status == "approved" else "pending_review",
-        ad_server_creative_id=ctx["env"].hold_gam_creative(gam_id, url),
+        **_gam_held_image(ctx, url, gam_id),
     )
+
+
+def _gam_held_image(ctx: dict, url: str, gam_id: str) -> dict[str, Any]:
+    """The store arguments of a 300x250 library image creative showing *url* that GAM holds as *gam_id*.
+
+    GAM's stand-in holds the creative, and the creative's record carries GAM's id for it.
+    """
+    return {
+        "assets": library_image_assets(url),
+        "fmt": LIBRARY_IMAGE_FORMAT,
+        "ad_server_creative_id": ctx["env"].hold_gam_creative(gam_id, url),
+    }
 
 
 @given(
@@ -762,13 +772,7 @@ def given_creative_gam_holds_assigned_to_package(
     from tests.factories import CreativeAssignmentFactory
 
     env = ctx["env"]
-    creative = store_creative(
-        ctx,
-        creative_id,
-        library_image_assets(url),
-        fmt=LIBRARY_IMAGE_FORMAT,
-        ad_server_creative_id=env.hold_gam_creative(gam_id, url),
-    )
+    creative = store_creative(ctx, creative_id, **_gam_held_image(ctx, url, gam_id))
     package = env.get_one(MediaPackage, package_id=package_id)
     CreativeAssignmentFactory(creative=creative, media_buy=package.media_buy, package_id=package_id)
     env._commit_factory_data()

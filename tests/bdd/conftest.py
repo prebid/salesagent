@@ -526,6 +526,14 @@ _XFAIL_TAGS: dict[str, str] = {
         "a buy whose product the seller removed reports zero delivery with X_PREBID_PERSISTED_VALUE_UNRENDERABLE; "
         "#2483: a buy whose product was archived keeps reporting delivery — prebid/salesagent#2483"
     ),
+    # An inline creative that fails on its own merits (a format its agent does not publish) is
+    # refused SERVICE_UNAVAILABLE, recovery transient; the failure is correctable, and
+    # update_media_buy.mdx (v3.2.7, Compatibility transaction boundary) fails the request for
+    # the buyer's input. Graduates when the refusal is correctable (#2906).
+    "T-UC-003-ext-k-creative-named": (
+        "an inline creative that fails on its own is refused SERVICE_UNAVAILABLE (transient) where the "
+        "failure is correctable — prebid/salesagent#2906"
+    ),
     # The tenant arm of BR-RULE-017. Its Given now sets the tenant flag alone (see
     # given_tenant_human_review_flag), so the scenario grades the tenant column; before, the
     # Given also raised the adapter's flag and the pass rode the adapter arm.

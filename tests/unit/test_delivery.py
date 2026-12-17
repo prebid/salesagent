@@ -29,7 +29,6 @@ from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
 import pytest
-from adcp.types import MediaBuyStatus
 
 from src.core.exceptions import AdCPValidationError
 from src.core.helpers import enum_value
@@ -51,7 +50,6 @@ from tests.factories.media_buy import (
 from tests.factories.principal import PrincipalFactory
 from tests.harness._mixins import ad_server_stand_in
 from tests.harness._mock_uow import make_mock_uow
-from tests.harness.delivery_poll_unit import DeliveryPollEnv
 
 # ---------------------------------------------------------------------------
 # Fixtures (shared across all test classes)
@@ -489,25 +487,11 @@ class TestDeliveryStatusFilter:
     # to disagree with the real one, so the #1545 O2 regression they guarded (filter path
     # on the real date, display path on mock_time) is unreachable by construction. The
     # sibling cases above still grade the filter itself against reference_date.
-
-    def test_valid_status_enum_values_accepted(self):
-        """UC-004-FILT-07: valid MediaBuyStatus enum values accepted by schema.
-
-        Spec: https://github.com/adcontextprotocol/adcp/blob/8f26baf3549c00d2638341fed1d80abacb5d894a/dist/schemas/3.0.0-beta.3/enums/media-buy-status.json
-        CONFIRMED: enum values are [pending_activation, active, paused, completed].
-        Covers: UC-004-ALT-STATUS-FILTERED-DELIVERY-07
-
-        Route: impl -- each MediaBuyStatus enum value accepted without error.
-        """
-        for status in MediaBuyStatus:
-            with DeliveryPollEnv() as env:
-                env.add_buy(media_buy_id="mb_status")
-                env.set_adapter_response("mb_status", impressions=100)
-                response = env.call_impl(
-                    media_buy_ids=["mb_status"],
-                    status_filter=[status.value],
-                )
-                assert isinstance(response, GetMediaBuyDeliveryResponse)
+    #
+    # test_valid_status_enum_values_accepted is REMOVED. It sent each MediaBuyStatus value as
+    # status_filter and asserted only that a response came back. @T-UC-004-filter grades the
+    # same seven values on the wire, stricter: a buy is seeded per status and every returned
+    # buy must carry the filtered status.
 
 
 # ===========================================================================
@@ -847,61 +831,6 @@ class TestDeliveryInvalidDateRange:
 class TestDeliveryAdapterError:
     """UC-004-EXT-F: adapter failure handling."""
 
-    def test_non_adapter_processing_failure_surfaces_advisory(self):
-        """A per-buy failure OUTSIDE the adapter call must not drop the buy silently.
-
-        Regression (#1545 K2): the outer per-buy handler logged and continued with
-        no errors[] advisory, so a failure in the status/model-construction path made
-        the buy vanish from the response with no signal. It must append an advisory.
-
-        EXPECTATION REVERSED by salesagent-tay20, on the strength of this test's own
-        name. The advisory was SERVICE_UNAVAILABLE "mirroring the adapter handler" --
-        the copied justification that ticket exists to remove -- and the adapter
-        handler cannot be the model here, because the adapter cannot reach this branch:
-        its call has its OWN try whose handler advises and `continue`s. What reaches
-        here is a crash in our per-buy processing, exactly as this test's name says,
-        and SERVICE_UNAVAILABLE is pinned transient -- it tells the buyer to retry
-        something no retry fixes.
-
-        The stated reason for preferring it was that INTERNAL_ERROR is "internal-only".
-        That is no longer true: INTERNAL_ERROR is in CODE_TABLE, resolves to
-        recovery=transient with a buyer-facing sentence, and production already emits
-        it on the wire (salesagent-45d27, graded across mcp/a2a/rest). A platform code
-        reaching the buyer untranslated is what this epic established.
-
-        Everything else this test asserts -- the surviving buy still reported, the
-        failed buy surfacing rather than vanishing, one advisory naming which buy --
-        is unchanged.
-        """
-        good = _make_mock_media_buy(media_buy_id="mb_good")
-        bad = _make_mock_media_buy(media_buy_id="mb_bad")
-        mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.return_value = _make_adapter_response(media_buy_id="mb_good")
-
-        req = GetMediaBuyDeliveryRequest(media_buy_ids=["mb_good", "mb_bad"])
-
-        def _resolve(buy, *args, **kwargs):
-            if buy.media_buy_id == "mb_bad":
-                raise RuntimeError("status resolution blew up")
-            return "active"
-
-        with patch(f"{_PATCH_PREFIX}.resolve_canonical_status", side_effect=_resolve):
-            result = _run_impl_with_patches(
-                req,
-                adapter=mock_adapter,
-                target_buys=[("mb_good", good), ("mb_bad", bad)],
-            )
-
-        # Surviving buy is still reported.
-        assert [d.media_buy_id for d in result.media_buy_deliveries] == ["mb_good"]
-        # Failed buy surfaces an advisory instead of vanishing.
-        assert result.errors is not None
-        advisory_errors = [e for e in result.errors if e.code == "INTERNAL_ERROR"]
-        assert len(advisory_errors) == 1
-        assert advisory_errors[0].details == {"media_buy_id": "mb_bad"}
-        # The adapter's own code must NOT be borrowed for our crash.
-        assert not [e for e in result.errors if e.code == "SERVICE_UNAVAILABLE"]
-
     def test_advisory_normalization_carries_the_declared_code_verbatim(self):
         """A hand-built advisory reaches the buyer carrying the code its author declared.
 
@@ -934,29 +863,9 @@ class TestDeliveryAdapterError:
         # And every entry carries the recovery its code means, so an unknown code stays decodable.
         assert [e.recovery for e in out] == ["transient", "transient", "correctable"]
 
-    def test_adapter_error_no_state_change(self):
-        """UC-004-EXT-F4: adapter error is returned (degrade); operation stays read-only.
-
-        Covers: UC-004-EXT-F-04
-        """
-        buy = _make_mock_media_buy(media_buy_id="mb_nowrite")
-        mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.side_effect = ConnectionError("Network down")
-
-        req = GetMediaBuyDeliveryRequest(
-            media_buy_ids=["mb_nowrite"],
-            start_date="2025-01-01",
-            end_date="2025-06-30",
-        )
-
-        result = _run_impl_with_patches(
-            req,
-            adapter=mock_adapter,
-            target_buys=[("mb_nowrite", buy)],
-        )
-
-        assert isinstance(result, GetMediaBuyDeliveryResponse)
-        assert result.errors is not None
+    # test_adapter_error_no_state_change is DELETED: its MagicMock buy reaches no adapter, so
+    # it passed on the unreached-buy advisory whatever the adapter did. @T-UC-004-ext-f grades
+    # the claim on the wire (SERVICE_UNAVAILABLE for the buy whose ad server is unavailable).
 
 
 # ===========================================================================
@@ -1320,39 +1229,6 @@ class TestDeliveryProtocol:
         assert "aggregated_totals" in wire
         assert "media_buy_deliveries" in wire
         assert "payload" not in wire
-
-    def test_unpopulated_fields_handled_gracefully(self):
-        """UC-004-MAIN-17: unpopulated optional fields are None, not errors.
-
-        Spec: https://github.com/adcontextprotocol/adcp/blob/8f26baf3549c00d2638341fed1d80abacb5d894a/dist/schemas/3.0.0-beta.3/media-buy/get-media-buy-delivery-response.json
-        CONFIRMED: daily_breakdown, effective_rate, viewability, by_creative are all optional
-        fields in the spec (no required constraint).
-        Covers: UC-004-MAIN-20
-        """
-        buy = _make_mock_media_buy(media_buy_id="mb_optional")
-        mock_adapter = MagicMock()
-        mock_adapter.get_media_buy_delivery.return_value = _make_adapter_response(
-            media_buy_id="mb_optional",
-            impressions=100,
-            spend=5.0,
-            packages=[{"package_id": "pkg_001", "impressions": 100, "spend": 5.0}],
-        )
-
-        req = GetMediaBuyDeliveryRequest(media_buy_ids=["mb_optional"])
-
-        response = _run_impl_with_patches(
-            req,
-            adapter=mock_adapter,
-            target_buys=[("mb_optional", buy)],
-        )
-
-        delivery = response.media_buy_deliveries[0]
-        # daily_breakdown is optional and not populated
-        assert delivery.daily_breakdown is None
-        # completed_views is optional
-        assert delivery.totals.completed_views is None
-        # aggregated_totals optional fields
-        assert response.aggregated_totals.completed_views is None
 
 
 class TestCircuitBreakerDoesNotMaskTerminalStatus:

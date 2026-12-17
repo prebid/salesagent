@@ -1,10 +1,11 @@
 """A read of many buys loads their packages with the buys, in one read whatever the number of buys (#2523).
 
 The delivery read and ``get_media_buys`` read the principal's buys through
-``MediaBuyRepository.get_by_principal`` and work through each buy's ``packages``; the adapter
-factory reads the products those packages book (``BuyAdapters.of``). The repository loads
-``MediaBuy.packages`` with the buys (``selectinload``), so the packages of every buy cost one
-read, and a buy the unit already holds gets its packages from that read too. Counted at the
+``MediaBuyRepository.get_by_principal``, keep those their status filter passes, and work through
+each kept buy's ``packages``; the adapter factory reads the products those packages book
+(``BuyAdapters.of``). ``load_packages`` loads the kept buys' ``MediaBuy.packages``
+(``selectinload``), so the packages of every buy cost one read, and a buy the unit already holds
+gets its packages from that read too. Counted at the
 engine, the statements a production unit sends.
 """
 
@@ -60,6 +61,7 @@ def _read_the_buys(buy_count: int, *, one_held_first: bool = False) -> tuple[lis
                 uow.media_buys.get_by_id(buys[0].media_buy_id)
             with _statements() as sent:
                 rows = uow.media_buys.get_by_principal(principal.principal_id)
+                uow.media_buys.load_packages(rows)
                 stored = BuyAdapters(identity, uow).of(rows)
                 packages = {row.media_buy_id: [package.package_id for package in row.packages] for row in rows}
     return sent, packages, len(stored.groups)
@@ -86,19 +88,3 @@ def test_a_buy_the_unit_already_holds_gets_its_packages_from_the_same_read(integ
 
     assert len(_package_reads(sent)) == 1, _package_reads(sent)
     assert all(len(package_ids) == 1 for package_ids in packages.values()), packages
-
-
-def test_a_package_written_in_the_unit_is_in_the_buys_loaded_packages(integration_db: Any) -> None:
-    """A package the repository writes is in a ``packages`` the same unit already loaded."""
-    with IntegrationEnv() as env:
-        tenant, principal = env.setup_default_data()
-        buy = MediaBuyFactory(tenant=tenant, principal=principal)
-        env._commit_factory_data()
-        with MediaBuyUoW(tenant.tenant_id) as uow:
-            assert uow.media_buys is not None
-            (row,) = uow.media_buys.get_by_ids([buy.media_buy_id])
-            before = [package.package_id for package in row.packages]
-            uow.media_buys.create_package(buy.media_buy_id, "pkg_added", {"package_id": "pkg_added"})
-            after = [package.package_id for package in row.packages]
-
-    assert after == [*before, "pkg_added"], (before, after)

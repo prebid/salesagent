@@ -495,7 +495,7 @@ def _fetch_target_media_buys(
         account_id=account_id,
     )
 
-    renderable: list[tuple[MediaBuy, _MediaBuyData]] = []
+    kept: list[tuple[MediaBuy, MediaBuyStatus, int]] = []
     for buy in buys:
         try:
             # UNCONDITIONAL, and the ``and`` short-circuit that used to guard it is the
@@ -520,6 +520,12 @@ def _fetch_target_media_buys(
                 persisted_value_advisory(EntityRefDetails(media_buy_id=buy.media_buy_id), field="media_buys")
             )
             continue
+        kept.append((buy, wire_status, revision))
+
+    # The kept buys' packages, in one read.
+    uow.media_buys.load_packages([buy for buy, _, _ in kept])
+    renderable: list[tuple[MediaBuy, _MediaBuyData]] = []
+    for buy, wire_status, revision in kept:
         renderable.append(
             (
                 buy,

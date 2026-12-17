@@ -56,10 +56,11 @@ Feature: BR-UC-003 Update Media Buy
 
   # LOCAL ADDITION: the part of @T-UC-003-main this seller answers today, in a scenario that can
   # pass (the main scenario is a strict xfail for implementation_date, the affected package's
-  # budget and the sandbox flag). update-media-buy-response.json (v3.2.7): affected_packages,
-  # "Array of packages that were modified"; the ad server is handed the package's budget change.
-  # The budget differs from the 5000 the Background seeds, so only a persisted write satisfies
-  # the stored-budget Then.
+  # budget and the sandbox flag). update-media-buy-response.json (v3.2.7) affected_packages:
+  # "Array of full Package objects showing complete post-update state ... sellers MUST NOT return
+  # package_id-only stubs", so the affected package carries its budget. The ad server is handed
+  # the package's budget change. The budget differs from the 5000 the Background seeds, so only
+  # a persisted write satisfies the stored-budget Then.
   # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/update-media-buy-response.json
   @T-UC-003-local-budget-update-reported @post-s1 @post-s2
   Scenario: Package budget update -- the buyer is told the buy and the package it changed
@@ -76,6 +77,7 @@ Feature: BR-UC-003 Update Media Buy
     Then the response status should be "completed"
     And the response should contain media_buy_id "mb_existing"
     And the response should contain affected_packages including "pkg_001"
+    And the affected package should show the updated budget of 7500
     And the ad server received "update_package_budget" for packages "pkg_001"
     And the package budget should be persisted as 7500
 
@@ -417,6 +419,7 @@ Feature: BR-UC-003 Update Media Buy
     And the response should contain media_buy_id "mb_existing"
     And the response should list no affected packages
     And the existing start_time and end_time should remain unchanged
+    And list_tasks reports the Buyer Agent's one update_media_buy task as "completed"
     # BR-RULE-022 INV-2: Field omitted → unchanged
     # LOCAL CORRECTION: the generated scenario refused this request with INVALID_REQUEST
     # (BR-RULE-022 INV-3, "No updatable fields → rejected"). The pin requires no updatable
@@ -587,6 +590,8 @@ Feature: BR-UC-003 Update Media Buy
     And the response should NOT contain "implementation_date" field
     And the response should NOT contain "affected_packages" field
     And the ad server received no update call
+    And get_task_status reports the task the update returned as "input-required"
+    And the task's history holds the update request, with package "pkg_001" at budget 5000
     # BR-RULE-017 INV-3: Adapter flag true → manual approval
     # LOCAL ADDITION: an update awaiting the seller's approval is not applied yet, so the ad
     # server is handed nothing and no package is reported changed.
@@ -606,6 +611,7 @@ Feature: BR-UC-003 Update Media Buy
     And the response should contain a task_id
     And the response should NOT contain "media_buy_id" field
     And the ad server received no update call
+    And get_task_status reports the task the update returned as "input-required"
 
   @T-UC-003-adapter-success @invariant @BR-RULE-020
   Scenario: Adapter atomicity -- success persists changes
@@ -1106,6 +1112,7 @@ Feature: BR-UC-003 Update Media Buy
     And the request includes 1 package update with:
     | field      | value   |
     | package_id | pkg_001 |
+    | budget     | 7500    |
     And the package update references creatives "<creatives>" via creative_ids
     And creative "cr_error" is in "error" state
     And creative "cr_rejected" is in "rejected" state
@@ -1169,10 +1176,11 @@ Feature: BR-UC-003 Update Media Buy
   Scenario Outline: Date range invalid -- <case>
     Given the existing media buy has start_time "2099-04-01T00:00:00Z" and end_time "2099-05-31T23:59:59Z"
     And a valid update_media_buy request with:
-    | field        | value       |
-    | media_buy_id | mb_existing |
-    | start_time   | <start>     |
-    | end_time     | <end>       |
+    | field        | value                                        |
+    | media_buy_id | mb_existing                                  |
+    | start_time   | <start>                                      |
+    | end_time     | <end>                                        |
+    | packages     | [{"package_id": "pkg_001", "budget": 7500}] |
     When the Buyer Agent sends the update_media_buy request
     Then the operation should fail
     And the error code should be "INVALID_REQUEST"
@@ -1217,6 +1225,7 @@ Feature: BR-UC-003 Update Media Buy
     And the request includes 1 package update with:
     | field      | value   |
     | package_id | pkg_001 |
+    | budget     | 7500    |
     And the package targeting_overlay is set to: {"property_list": {"agent_url": "https://gov.example", "list_id": "B"}}
     And the package "pkg_001" exists in the media buy
     And the product of package "pkg_001" allows property-list targeting
@@ -1257,6 +1266,10 @@ Feature: BR-UC-003 Update Media Buy
     Given a valid update_media_buy request with:
     | field        | value       |
     | media_buy_id | mb_existing |
+    And the request includes 1 package update with:
+    | field      | value   |
+    | package_id | pkg_001 |
+    | budget     | 7500    |
     And the request includes 1 package update with inline creatives
     And the creative upload/sync process fails
     And the package exists in the media buy
@@ -1270,21 +1283,51 @@ Feature: BR-UC-003 Update Media Buy
     # whole sync (a transient error propagates, creatives/_sync.py), so no creative is named;
     # -ext-k-creative-named grades the per-creative report.
 
-  # LOCAL ADDITION: POST-F2 when one inline creative fails on its own and the agent answers. The
-  # sync's failed entry becomes the update's refusal, and details.problems names the creative
-  # with the code its entry carries (media_buy_update.py, the failed_creatives branch).
-  @T-UC-003-ext-k-creative-named @extension @ext-k @error @post-f1 @post-f2
-  Scenario: Creative sync failure -- the inline creative that failed is named with its code
+  # LOCAL ADDITION: the compatibility transaction boundary (update_media_buy.mdx, v3.2.7):
+  # "Invalid inline creative bodies or creative assignments therefore fail the entire request ...
+  # No package, assignment, library creative, or MediaBuy field from the rejected update may
+  # change." One inline creative fails on its own while its agent answers; the update fails, the
+  # ad server is asked nothing, and the library and the package's assignments are as they were,
+  # read back on the wire.
+  # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/update_media_buy.mdx
+  @T-UC-003-local-ext-k-inline-creative-refused @extension @ext-k @error @post-f1
+  Scenario: Creative sync failure -- an inline creative that fails on its own fails the whole update, and nothing changes
     Given a valid update_media_buy request with:
     | field        | value       |
     | media_buy_id | mb_existing |
+    And the request includes 1 package update with:
+    | field      | value   |
+    | package_id | pkg_001 |
+    | budget     | 7500    |
     And the request includes 1 package update with inline creatives
     And the package update's inline creative names format "display_unpublished_by_agent", which the creative agent does not publish
     And the package exists in the media buy
     When the Buyer Agent sends the update_media_buy request
     Then the operation should fail
-    And the error code should be "SERVICE_UNAVAILABLE"
-    And the SERVICE_UNAVAILABLE refusal's problems are exactly:
+    And the ad server received no update call
+    And list_creatives lists no creative "inline-cr-ext-k"
+    When the Buyer Agent reads media buy "mb_existing" back with get_media_buys
+    Then the package "pkg_001" should report creative approvals for exactly []
+
+  # LOCAL ADDITION: POST-F2 when one inline creative fails on its own and the agent answers. The
+  # failure is the buyer's input, so the refusal is correctable, and details.problems names the
+  # creative with the code its entry carries. Strict xfail against #2906: today the refusal is
+  # SERVICE_UNAVAILABLE, recovery transient.
+  @T-UC-003-ext-k-creative-named @extension @ext-k @error @post-f1 @post-f2
+  Scenario: Creative sync failure -- the inline creative that failed is named with its code
+    Given a valid update_media_buy request with:
+    | field        | value       |
+    | media_buy_id | mb_existing |
+    And the request includes 1 package update with:
+    | field      | value   |
+    | package_id | pkg_001 |
+    | budget     | 7500    |
+    And the request includes 1 package update with inline creatives
+    And the package update's inline creative names format "display_unpublished_by_agent", which the creative agent does not publish
+    And the package exists in the media buy
+    When the Buyer Agent sends the update_media_buy request
+    Then the operation should fail
+    And the refusal is correctable, and its problems are exactly:
     | subject_type | subject_id      | code                |
     | creative     | inline-cr-ext-k | REFERENCE_NOT_FOUND |
     And the ad server received no update call

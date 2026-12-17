@@ -69,6 +69,22 @@ def seed_account_with_access(
     return account
 
 
+def put_buy_on_new_account(
+    tenant: Any, principal: Any, media_buy: Any, *, status: str, sandbox: bool | None = None
+) -> Any:
+    """Put *media_buy* on a new account of *principal*'s, in *status*, sandbox if *sandbox*; return the account.
+
+    The account is granted to the principal as any of its accounts is (:func:`seed_account_with_access`),
+    and the buy row and its stored request name it. The caller commits.
+    """
+    from tests.factories.mint import mint_id
+
+    account = seed_account_with_access(tenant, principal, account_id=mint_id("acc"), status=status, sandbox=sandbox)
+    media_buy.account_id = account.account_id
+    media_buy.raw_request = {**media_buy.raw_request, "account": {"account_id": account.account_id}}
+    return account
+
+
 def seed_natural_key_matches(
     tenant: Any,
     *,

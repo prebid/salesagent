@@ -549,7 +549,7 @@ def given_hosted_agent_previews(ctx: dict, format_id: str, preview_url: str, wid
     env = ctx["env"]
     agent_url = env.host_reference_format(format_id)
     env.answer_hosted_previews(preview_url, (width, height))
-    env.set_product_format_ids(ctx["default_product"].product_id, [{"agent_url": agent_url, "id": format_id}])
+    env.set_product_columns(ctx["default_product"].product_id, format_ids=[{"agent_url": agent_url, "id": format_id}])
     ctx["hosted_agent_url"] = agent_url
     _seed_auto_approval(ctx)
 

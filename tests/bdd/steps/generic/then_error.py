@@ -766,6 +766,12 @@ def then_error_details_name_each_subject(ctx: dict, subject_type: str) -> None:
         )
 
 
+@then("the refusal is correctable, and its problems are exactly:")
+def then_correctable_refusal_problems(ctx: dict, datatable: Any) -> None:
+    """The failed response's one error is correctable, and its ``details.problems[]`` is exactly the table's."""
+    assert_refusal_problems(ctx, None, table_rows(datatable))
+
+
 @then(parsers.parse("the {error_code:w} refusal's problems are exactly:"))
 def then_refusal_problems(ctx: dict, error_code: str, datatable: Any) -> None:
     """``details.problems[]`` of the *error_code* refusal is exactly the table's problems.

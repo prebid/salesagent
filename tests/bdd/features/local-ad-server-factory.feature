@@ -144,6 +144,17 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     And the settings page does not show the inventory sync status
     And the settings page tells its script the seller does not run Google Ad Manager
 
+  # GAM sign-in stores its credentials on the tenant's own record and keeps the record's ad
+  # server (owner ruling 2026-12-15): a seller running the mock ad server who saves a GAM
+  # sign-in keeps running the mock until its operator switches the ad server.
+  @T-ADAPTER-FACTORY-gam-sign-in-keeps-ad-server @ad_server_factory_products
+  Scenario: A seller running the mock ad server who saves a Google Ad Manager sign-in keeps running the mock
+    Given a tenant is configured for product discovery
+    And the tenant runs the "mock" ad server
+    When the seller saves a Google Ad Manager sign-in on the settings page
+    And the seller opens the settings page
+    Then the settings page tells its script the seller does not run Google Ad Manager
+
   @T-ADAPTER-FACTORY-live-built @ad_server_factory_buys
   Scenario: create_media_buy on a production account builds the adapter the record names
     Given a valid create_media_buy request with packages

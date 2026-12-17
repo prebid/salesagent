@@ -778,6 +778,8 @@ Feature: BR-UC-019 Query Media Buys
   # applied." An explicit status_filter still applies, so a named buy in another status is
   # left out.
   # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-media-buys-request.json pointer=/properties/status_filter
+  # Graded by the storyboard step filter_media_buys (media_buy_ids with status_filter ["paused"]).
+  # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/protocols/media-buy/scenarios/read_filter_behavior.yaml pointer=/phases/0/steps/0
   @T-UC-019-local-ids-with-explicit-status-filter @invariant @BR-RULE-151 @schema-v3.1
   Scenario: media_buy_ids with an explicit status_filter leaves out a named buy in another status
     Given the principal "buyer-001" owns media buy "mb-001" with status "active"

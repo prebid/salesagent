@@ -264,9 +264,7 @@ class BuyAdapters:
 
         with MediaBuyUoW(tenant_id) as uow:
             assert uow.media_buys is not None
-            owner_of = {
-                buy.media_buy_id: (buy.principal_id, buy.account_id) for buy in uow.media_buys.get_by_ids(media_buy_ids)
-            }
+            owner_of = uow.media_buys.owners_of(media_buy_ids)
         identities: dict[tuple[str, str | None], ResolvedIdentity] = {}
         refusals: dict[tuple[str, str | None], AdCPSalesAgentError] = {}
         for principal_id, account_id in dict.fromkeys(owner_of.values()):

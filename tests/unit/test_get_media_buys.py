@@ -1,19 +1,17 @@
-"""Tests for get_media_buys tool implementation.
+"""Tests for the get_media_buys helpers and schemas.
 
 Covers:
 - Status computation from date fields (pending_activation, active, completed)
-- Status filtering (default: active only; explicit filters; multiple statuses)
-- Filtering by media_buy_ids and buyer_refs
+- Status filter resolution (default: active only; explicit filters; multiple statuses)
+- Refusal of a named row the read path cannot render
 - Creative approval mapping (approved, rejected, pending_review)
-- include_snapshot=True/False path
-- Auth / missing principal handling
 - Response structure matches GetMediaBuysResponse
+- include_snapshot accepted on the request
 """
 
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 from adcp.types import MediaBuyStatus
@@ -96,33 +94,7 @@ def make_media_buy(
     # leaves them auto-generated is a row no store could ever hold.
     buy.revision = revision
     buy.confirmed_at = confirmed_at
-    # This helper stands in for BOTH shapes the module handles: the ORM row the fetch
-    # seam reads (``status``, the persisted column) and the ``_MediaBuyData`` carrier the
-    # build loop projects (``wire_status``, the resolved answer). Tests that patch
-    # ``_fetch_target_media_buys`` feed it as the latter, so it needs the resolved value
-    # too. A corrupt ``status`` deliberately leaves ``wire_status`` unset-as-invalid:
-    # those tests exercise refusal at the seam, which reads the persisted column.
-    try:
-        buy.wire_status = MediaBuyStatus(status)
-    except ValueError:
-        buy.wire_status = status
     return buy
-
-
-def make_package(
-    media_buy_id="buy_1",
-    package_id="pkg_1",
-    budget=Decimal("5000"),
-    bid_price=None,
-    package_config=None,
-):
-    pkg = MagicMock()
-    pkg.media_buy_id = media_buy_id
-    pkg.package_id = package_id
-    pkg.budget = budget
-    pkg.bid_price = bid_price
-    pkg.package_config = package_config or {}
-    return pkg
 
 
 # ---------------------------------------------------------------------------
@@ -322,83 +294,6 @@ class TestMapCreativeStatus:
     def test_unknown_maps_to_pending_review(self):
         assert _map_creative_status("under_review") == ApprovalStatus.pending_review
         assert _map_creative_status("") == ApprovalStatus.pending_review
-
-
-# ---------------------------------------------------------------------------
-# Integration-style tests for _get_media_buys_impl
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def patched_internals():
-    """Patch the 5 media_buy_list internals shared by every _impl test below.
-
-    Yields a SimpleNamespace of mocks so tests configure them as
-    ``patched_internals.buys.return_value = [...]`` instead of stacking five
-    @patch decorators and threading five positional parameters per test.
-
-    Pre-configures the always-same defaults (`principal_id="principal_1"`,
-    empty creative approvals) so individual tests only set what they care about.
-    """
-    with (
-        patch("src.core.tools.media_buy_list.MediaBuyUoW") as m_uow,
-        patch("src.core.tools.media_buy_list._fetch_target_media_buys") as m_buys,
-        patch("src.core.tools.media_buy_list._fetch_packages") as m_packages,
-        patch("src.core.tools.media_buy_list._fetch_creative_approvals") as m_approvals,
-    ):
-        m_approvals.return_value = {}
-        yield SimpleNamespace(
-            uow=m_uow,
-            buys=m_buys,
-            packages=m_packages,
-            approvals=m_approvals,
-        )
-
-
-class TestGetMediaBuysImpl:
-    """Tests for _get_media_buys_impl using mocked database."""
-
-    def _make_request(self, **kwargs):
-        return GetMediaBuysRequest(**kwargs)
-
-    # test_missing_principal_raises_rather_than_degrading is REMOVED. It built an identity
-    # with principal_id=None and asserted _get_media_buys_impl raised
-    # AdCPAuthRequiredError / AUTH_MISSING itself. This is the same case
-    # tests/unit/test_media_buy.py:3869 already documents removing (GMB-A02, Covers: #1651)
-    # -- one copy of it survived here.
-    #
-    # Neither half is constructible now. A ResolvedIdentity ALWAYS carries a principal
-    # (the field is required and make_identity takes no None), and the in-tool guards that
-    # raised went with the rest of the re-checks when the resolver became the one place a
-    # credential is judged (47d57e5d6); ruff-boundary.toml's TID251 ban forbids raising
-    # AUTH_MISSING or AUTH_INVALID anywhere but the resolver.
-    #
-    # The conformance obligation is unchanged (#1651: a fatal auth failure must populate the
-    # ENVELOPE, not answer HTTP 200 with a payload-only errors[], per
-    # transport-errors.mdx :206-220) and is graded where it is decided: the resolver mints
-    # the refusal for every tool and every transport at once, and the wire shape is asserted
-    # by the transport-blind auth scenarios rather than once per tool.
-
-
-class TestTargetingOverlayRoundTrip:
-    """get_media_buys must echo persisted targeting_overlay so callers can
-    verify what was stored (storyboard inventory_list_targeting parity).
-
-    Covers: UC-002-MAIN-14a
-    """
-
-    def _make_request(self, **kwargs):
-        return GetMediaBuysRequest(**kwargs)
-
-    # DELETED: test_internal_targeting_fields_not_leaked. It graded the six internal
-    # ``Field(exclude=True)`` fields ``Targeting`` used to carry — key_value_pairs,
-    # tenant_id, created_at, updated_at, metadata, had_city_targeting (plus the
-    # geo_city_any_of normalizer that set the last one). Every one of them is deleted from
-    # the model (``src/core/schemas/_base.py``: the seller key/value field went with
-    # salesagent-3cs7o.22, the city-level refusal with salesagent-3cs7o.15), so there is no
-    # field left to leak. Feeding those keys in a stored document now raises a pydantic
-    # ValidationError, which ``test_corrupted_targeting_surfaces_via_errors_channel`` below
-    # documents as the DELIBERATE dev/CI canary for field-declaration drift.
 
 
 class TestGetMediaBuysResponseStructure:

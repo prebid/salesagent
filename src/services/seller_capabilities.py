@@ -60,7 +60,7 @@ from src.core.database.repositories.uow import TrustRootUoW
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import CapabilityRefusalDetails
 from src.core.exceptions import AdCPConfigurationError
-from src.core.helpers.channel_helpers import effective_channel_names
+from src.core.helpers.channel_helpers import effective_channel_names, product_channel_names
 from src.core.http_utils import canonical_publisher_domain
 from src.core.resolved_identity import PublicIdentity
 from src.core.schemas import Error
@@ -545,9 +545,7 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
         with ProductUoW(tenant_id) as uow:
             assert uow.products is not None
             per_product = [
-                effective_channel_names(
-                    product.channels, adapter_defaults=adapter_class_of(product, accounts).default_channels
-                )
+                product_channel_names(product, adapter_class_of(product, accounts))
                 for product in uow.products.list_all()
             ]
         defaults = list(dict.fromkeys(name for account in accounts for name in account.adapter_class.default_channels))
@@ -667,15 +665,14 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
         # lives in the creative block and is not declared here
         # (docs/creative/sales-agent-creative-capabilities.mdx § Creative management modes).
         inline_creative_management=True,
-        # property_list_filtering: the union rule the sibling fields follow (owner ruling
-        # 2026-12-10, one rule, 2026-12-16): True when any account's adapter compiles
-        # `targeting_overlay.property_list` into native ad-server targeting; none at all is
-        # False. The policy across several accounts waits for #2892.
-        # Today no adapter sets this — capability remains False; create/update
-        # emit per-package UNSUPPORTED_FEATURE advisories on the success envelope
-        # so buyers can see the silent-drop window. Kevel's siteId resolver flips
-        # this True and the other 4 adapters hard-reject — same source of truth
-        # via `supports_property_list_filtering()`.
+        # property_list_filtering: core/media-buy-features.json (v3.2.7), "Honors property_list
+        # parameter in get_products to filter results to buyer-approved properties"; and :5, "If
+        # a seller declares a feature as true, they MUST honor requests using that feature". It
+        # follows the union rule its sibling fields follow (owner rulings 2026-12-10 and
+        # 2026-12-16): True when any account's adapter supports it
+        # (`supports_property_list_filtering()`), False with no account. With one account per
+        # tenant until #2890 that is that account's answer; whether a union can keep the
+        # commitment across several accounts is #2892's to answer. Today no adapter sets it.
         property_list_filtering=any(supports_property_list_filtering(account.adapter_class) for account in accounts),
         # catalog_management: declared False until a sync_catalogs tool ships.
         # AdCP spec binds this flag to the buyer-driven sync_catalogs task

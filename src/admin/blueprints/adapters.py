@@ -14,6 +14,7 @@ from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.helpers import error_code_message
 from src.core.database.database_session import get_db_session
 from src.core.database.models import AdapterConfig, UserRole
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.product import ProductRepository
 from src.core.exceptions import AdCPSalesAgentError
 from src.core.operator_errors import ConnectionTestFailed, FormIssue, InvalidFormInput
@@ -141,20 +142,9 @@ def save_adapter_config(tenant_id, **kwargs):
     config_value = validated_config if validated_config is not None else config_data
 
     with get_db_session() as session:
-        stmt = select(AdapterConfig).filter_by(tenant_id=tenant_id)
-        adapter_config = session.scalars(stmt).first()
-
-        if not adapter_config:
-            adapter_config = AdapterConfig(
-                tenant_id=tenant_id,
-                adapter_type=adapter_type,
-                config_json=config_value,
-            )
-            session.add(adapter_config)
-        else:
-            adapter_config.adapter_type = adapter_type
-            adapter_config.config_json = config_value
-            attributes.flag_modified(adapter_config, "config_json")
+        adapter_config = AdapterConfigRepository(session, tenant_id).choose_adapter(adapter_type)
+        adapter_config.config_json = config_value
+        attributes.flag_modified(adapter_config, "config_json")
 
         # Write to legacy columns for backwards compatibility
         if adapter_type == "mock" and validated_config is not None:

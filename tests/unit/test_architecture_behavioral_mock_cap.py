@@ -64,7 +64,11 @@ BEHAVIORAL_MOCK_CONSTRUCTION_CAP: dict[str, int] = {
     # ``stub_package_row``, which derives the attribute set from
     # ``MediaPackage.__table__.columns`` instead of setting the two attributes each site
     # happened to need.
-    "tests/unit/test_update_media_buy_behavioral.py": 5,
+    # 64 -> 5: the unit tests that served a buy's packages through mocks were deleted
+    # (#2523); BR-UC-003 scenarios grade their claims on the wire.
+    # 5 -> 1: the two helpers only those tests used (``_make_mock_currency_limit``,
+    # ``_setup_creative_mocks``) deleted with them.
+    "tests/unit/test_update_media_buy_behavioral.py": 1,
 }
 
 # unittest.mock construction callables counted as hand-rolled mocking.

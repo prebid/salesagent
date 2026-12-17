@@ -13,7 +13,7 @@ from sqlalchemy.orm.attributes import flag_modified, set_committed_value
 from src.core.database.models import PricingOption, Product, ProductPublisherSelection
 from src.core.helpers.publisher_property_helpers import AuthorizedPropertyRef
 from src.core.schemas.pricing import CpmPricingOption
-from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory, updated_in_place
+from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory, UpdatedInPlaceMixin
 from tests.factories.publisher import (  # noqa: F401 -- re-exported for the tests that seed selections
     SellsPublishersMixin,
     authorize_publishers,
@@ -179,7 +179,7 @@ def catalog_first_publisher_leaderboard(tenant) -> None:
     declare_format_options(tenant, FIRST_PUBLISHER_DOMAIN, [entry])
 
 
-class PricingOptionFactory(ParentRowsFactory):
+class PricingOptionFactory(UpdatedInPlaceMixin, ParentRowsFactory):
     """A ``PricingOption`` row. The ONLY way a test builds one.
 
     Takes a ``product``, or the ``tenant_id``/``product_id`` pair that names one, and builds
@@ -208,14 +208,10 @@ class PricingOptionFactory(ParentRowsFactory):
     )
 
     # A product holds one option under a ``pricing_option_id`` (``uq_pricing_options_option_id``):
-    # a caller naming an option the product already holds is asking for that row, with the terms
-    # it states, as ``updated_in_place`` answers for a primary key.
+    # a caller naming an option the product already holds is asking for that row.
     @classmethod
-    def _create(cls, model_class: type, *args: Any, **kwargs: Any) -> Any:
-        key = {column: kwargs[column] for column in ("tenant_id", "product_id", "pricing_option_id")}
-        fields = {column: value for column, value in kwargs.items() if column != "product"}
-        existing = updated_in_place(cls._meta.sqlalchemy_session, model_class, key, fields)
-        return existing if existing is not None else super()._create(model_class, *args, **kwargs)
+    def _in_place_key(cls, kwargs: Mapping[str, Any]) -> Any:
+        return {column: kwargs[column] for column in ("tenant_id", "product_id", "pricing_option_id")}
 
 
 def priced_product(

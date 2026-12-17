@@ -226,7 +226,7 @@ class TestDeliverySingleBuyIntegration:
 
         Covers: UC-004-MAIN-01
         Verifies real DB lookup of media buy, adapter call, and response assembly.
-        Corresponds to unit test: TestDeliveryPollingSingleBuy.test_single_buy_returns_complete_response
+        On the wire: @T-UC-004-local-single-buy-aggregates.
         """
         with get_db_session() as session:
             base = _setup_base_state(session)

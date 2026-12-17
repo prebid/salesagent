@@ -1270,18 +1270,59 @@ def then_implementation_date_not_null(ctx: dict) -> None:
 
 @then(parsers.parse('the response should contain affected_packages including "{package_id}"'))
 def then_affected_packages_include(ctx: dict, package_id: str) -> None:
-    """Assert affected_packages contains the specified package.
+    """Assert the wire ``affected_packages`` names the specified package, read as its negative twin reads it.
 
     `package_id` is a Gherkin label — resolve it to the real package_id
     produced by the factory before comparing against the production response.
     """
-    resp = require_payload(ctx)
-    affected = getattr(resp, "affected_packages", None) or []
-    pkg_ids = [
-        getattr(p, "package_id", None) or (p.get("package_id") if isinstance(p, dict) else None) for p in affected
-    ]
+    pkg_ids = [p["package_id"] for p in wire_field(ctx, "affected_packages")]
     resolved = _resolve_package_id(ctx, package_id)
     assert resolved in pkg_ids, f"Expected '{resolved}' (label '{package_id}') in affected_packages, got {pkg_ids}"
+
+
+@then(parsers.parse('the response\'s affected_packages are exactly "{package_ids}"'))
+def then_affected_packages_exactly(ctx: dict, package_ids: str) -> None:
+    """The wire ``affected_packages`` names exactly these packages, each once, in any order."""
+    named = sorted(p["package_id"] for p in wire_field(ctx, "affected_packages"))
+    expected = sorted(_resolve_package_id(ctx, label.strip()) for label in package_ids.split(","))
+    assert named == expected, f"affected_packages names {named}, expected exactly {expected}"
+
+
+@then(parsers.parse('get_task_status reports the task the update returned as "{status}"'))
+def then_returned_task_status(ctx: dict, status: str) -> None:
+    """The buyer polls the ``task_id`` the update answered with; the task's wire ``status`` is *status*.
+
+    get-task-status-response.json ``status`` (enums/task-status.json): the workflow step's status
+    as the buyer reads it.
+    """
+    from tests.bdd.steps.generic._dispatch import read_back
+
+    task = read_back(ctx, "get_task_status", {"task_id": wire_field(ctx, "task_id")})
+    assert task.get("status") == status, f"get_task_status answers {task.get('status')!r}: {task}"
+
+
+@then(parsers.parse('the task\'s history holds the update request, with package "{package_id}" at budget {budget:d}'))
+def then_task_history_holds_request(ctx: dict, package_id: str, budget: int) -> None:
+    """get_task_status with ``include_history`` serves the request the held task stores for its later run.
+
+    get-task-status-response.json ``history[]`` (``type`` request/response, ``data``).
+    """
+    from tests.bdd.steps.generic._dispatch import read_back
+
+    task = read_back(ctx, "get_task_status", {"task_id": wire_field(ctx, "task_id"), "include_history": True})
+    requests = [entry.get("data") or {} for entry in task.get("history") or [] if entry.get("type") == "request"]
+    held = [(p.get("package_id"), p.get("budget")) for data in requests for p in data.get("packages") or []]
+    assert held == [(_resolve_package_id(ctx, package_id), budget)], f"the task's stored request holds {held}"
+
+
+@then(parsers.parse('list_tasks reports the Buyer Agent\'s one update_media_buy task as "{status}"'))
+def then_update_task_listed(ctx: dict, status: str) -> None:
+    """The buyer lists its update_media_buy tasks; exactly one exists, in *status* (#1041: never stuck in working)."""
+    from tests.bdd.steps.generic._dispatch import read_back
+
+    listed = read_back(ctx, "list_tasks", {"filters": {"task_types": ["update_media_buy"]}})
+    statuses = [task.get("status") for task in listed.get("tasks") or []]
+    assert statuses == [status], f"list_tasks lists update_media_buy tasks in {statuses}"
 
 
 @then("the response should list no affected packages")
@@ -1335,54 +1376,18 @@ def then_affected_packages_present(ctx: dict) -> None:
 
 @then(parsers.parse("the affected package should show the updated budget of {budget:d}"))
 def then_affected_package_budget(ctx: dict, budget: int) -> None:
-    """Assert the specific affected package shows the updated budget value.
+    """The wire ``affected_packages`` entry of the updated package carries *budget*.
 
-    Step text: "the affected package should show the updated budget of {budget}"
-    Contract: the AffectedPackage matching ctx["existing_package"].package_id
-    MUST echo the requested budget. If production doesn't echo budget, that's
-    a SPEC-PRODUCTION GAP (xfail the scenario).
+    update-media-buy-response.json (v3.2.7) affected_packages: "Array of full Package objects
+    showing complete post-update state ... sellers MUST NOT return package_id-only stubs", so a
+    stub with no budget fails here.
     """
-    resp = require_payload(ctx)
-    # Guard: this step only makes sense on a success response
-    assert "error" not in ctx, f"Response is an error ({ctx.get('error')}) — cannot check budget on error"
-    affected = getattr(resp, "affected_packages", None) or []
     existing_pkg = ctx.get("existing_package")
-    assert existing_pkg is not None, (
-        "Test harness did not register ctx['existing_package'] — cannot identify which affected package to check"
-    )
-    expected_pkg_id = getattr(existing_pkg, "package_id", None)
-    assert expected_pkg_id is not None, f"existing_package has no package_id (type: {type(existing_pkg).__name__})"
-    # Locate the specific package we updated — not just "the first one".
-    pkg = next(
-        (
-            p
-            for p in affected
-            if (getattr(p, "package_id", None) or (p.get("package_id") if isinstance(p, dict) else None))
-            == expected_pkg_id
-        ),
-        None,
-    )
-    assert pkg is not None, (
-        f"Expected package '{expected_pkg_id}' in affected_packages, got "
-        f"{[getattr(p, 'package_id', None) or (p.get('package_id') if isinstance(p, dict) else None) for p in affected]}"
-    )
-    actual_budget = getattr(pkg, "budget", None)
-    if actual_budget is None and isinstance(pkg, dict):
-        actual_budget = pkg.get("budget")
-    # Step text claims "updated budget of {budget}" unconditionally — hard assert.
-    # If production doesn't echo budget, the SCENARIO should be xfailed in conftest.py.
-    #
-    assert actual_budget is not None, (
-        f"affected package '{expected_pkg_id}' budget is None — step text claims "
-        f"'updated budget of {budget}' unconditionally"
-    )
-    # actual_budget is not None — validate type and value
-    assert isinstance(actual_budget, (int, float)), (
-        f"Expected budget to be numeric, got {type(actual_budget).__name__}: {actual_budget!r}"
-    )
-    assert float(actual_budget) == float(budget), (
-        f"Expected budget {budget} on affected package '{expected_pkg_id}', got {actual_budget}"
-    )
+    assert existing_pkg is not None, "the Background registered no existing package to look the update up by"
+    entries = {p["package_id"]: p for p in wire_field(ctx, "affected_packages")}
+    entry = entries.get(existing_pkg.package_id)
+    assert entry is not None, f"affected_packages names {sorted(entries)}, not {existing_pkg.package_id!r}"
+    assert entry.get("budget") == budget, f"affected package {existing_pkg.package_id!r} carries {entry}"
 
 
 @then("the response envelope should include a sandbox flag")
@@ -2829,8 +2834,7 @@ def given_package_update_budget_and_catalogs(ctx: dict, kind: str) -> None:
 @then("the ad server received no update call")
 def then_ad_server_no_update_call(ctx: dict) -> None:
     """Read from the ad server's own record, on every transport (``adapter_update_actions``)."""
-    actions = ctx["env"].adapter_update_actions()
-    assert actions == [], f"the ad server was handed {actions} for a request the seller refused"
+    _assert_adapter_updates(ctx, [])
 
 
 @then(parsers.parse('the stored media buy "{label}" is still "{status}"'))
@@ -2842,10 +2846,14 @@ def then_stored_buy_status(ctx: dict, label: str, status: str) -> None:
     assert [row.status for row in rows] == [status], f"the stored media buy reads {[r.status for r in rows]}"
 
 
-def _assert_adapter_update_actions(ctx: dict, expected: list[str]) -> None:
-    """The ad server was handed exactly *expected*, in order, read from its own record (``adapter_update_actions``)."""
-    actions = ctx["env"].adapter_update_actions()
-    assert actions == expected, f"the ad server was handed {actions}, expected {expected}"
+def _assert_adapter_updates(ctx: dict, expected: list, *, with_packages: bool = False) -> None:
+    """The ad server was handed exactly *expected*, in order, read from its own record on every transport.
+
+    *expected* lists actions, or ``(action, package_id)`` pairs when *with_packages*.
+    """
+    env = ctx["env"]
+    handed = env.adapter_update_calls() if with_packages else env.adapter_update_actions()
+    assert handed == expected, f"the ad server was handed {handed}, expected {expected}"
 
 
 @then(parsers.parse('the ad server received "{action}" for packages "{package_ids}"'))
@@ -2855,8 +2863,7 @@ def then_ad_server_received_action_for_packages(ctx: dict, action: str, package_
     Read from the ad server's own record on every transport (``adapter_update_calls``).
     """
     expected = [(action, _resolve_package_id(ctx, label.strip())) for label in package_ids.split(",")]
-    calls = ctx["env"].adapter_update_calls()
-    assert calls == expected, f"the ad server was handed {calls}, expected {expected}"
+    _assert_adapter_updates(ctx, expected, with_packages=True)
 
 
 @given(
@@ -2867,19 +2874,19 @@ def then_ad_server_received_action_for_packages(ctx: dict, action: str, package_
 def given_package_product_property_targeting(ctx: dict, package_id: str, allows: str) -> None:
     """The product the package books has ``property_targeting_allowed`` as stated (core/product.json)."""
     _budget, config = _stored_package(ctx, package_id)
-    ctx["env"].set_product_property_targeting_allowed(config["product_id"], allows == "allows")
+    ctx["env"].set_product_columns(config["product_id"], property_targeting_allowed=allows == "allows")
 
 
 @then("the ad server received an update_package_budget call")
 def then_ad_server_budget_call(ctx: dict) -> None:
     """The control: this request does reach the ad server, so the no-call Then can fail."""
-    _assert_adapter_update_actions(ctx, ["update_package_budget"])
+    _assert_adapter_updates(ctx, ["update_package_budget"])
 
 
 @then(parsers.parse('the ad server received the updates "{actions}"'))
 def then_ad_server_received_updates(ctx: dict, actions: str) -> None:
     """The ad server was handed the comma-separated *actions*, in order: a refusal before the first cannot pass."""
-    _assert_adapter_update_actions(ctx, [action.strip() for action in actions.split(",")])
+    _assert_adapter_updates(ctx, [action.strip() for action in actions.split(",")])
 
 
 @given(parsers.parse('the update sets its "{member}" member'))

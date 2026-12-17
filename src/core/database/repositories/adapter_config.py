@@ -54,7 +54,8 @@ class AdapterConfigRepository:
 
     Query methods: get_by_tenant (raises), find_by_tenant (Optional).
     Logic methods: accept pre-loaded AdapterConfig, no DB access.
-    Write methods: raise on missing config.
+    Write methods: ``find_or_add``, ``choose_adapter`` and ``gam_sign_in_record`` add the record
+    when the tenant has none; the others raise on a missing config.
 
     Args:
         session: SQLAlchemy session (caller manages lifecycle).
@@ -212,6 +213,16 @@ class AdapterConfigRepository:
         if config is None:
             config = AdapterConfig(tenant_id=self._tenant_id, adapter_type=adapter_type)
             self._session.add(config)
+        return config
+
+    def choose_adapter(self, adapter_type: str) -> AdapterConfig:
+        """The tenant's record, now naming *adapter_type*: the operator chose the tenant's ad server.
+
+        The record is created when the tenant has none, and an existing record is switched to
+        *adapter_type*. The caller writes the rest of the configuration and commits.
+        """
+        config = self.find_or_add(adapter_type)
+        config.adapter_type = adapter_type
         return config
 
     def gam_sign_in_record(self) -> AdapterConfig:

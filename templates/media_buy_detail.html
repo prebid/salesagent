@@ -168,9 +168,15 @@
         </form>
         {% endif %}
     </div>
+    {% if delivery_refusal %}
+    <p class="delivery-refusal" data-error-code="{{ delivery_refusal }}" style="color: #666; margin: 0;">
+        <em>Delivery metrics unavailable: the seller cannot read this buy from its ad server ({{ delivery_refusal }}).</em>
+    </p>
+    {% else %}
     <p style="color: #666; margin: 0;">
         <em>Delivery metrics are being loaded from the ad server...</em>
     </p>
+    {% endif %}
 </div>
 {% endif %}
 

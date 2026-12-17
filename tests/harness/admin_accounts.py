@@ -654,6 +654,50 @@ class AdminAccountEnv:
                 package_config={"package_id": package_id, "budget": created_budget},
             )
 
+    def seed_active_buy_reporting(self, media_buy_id: str, *, impressions: int, spend: float) -> None:
+        """Store an active buy *media_buy_id* of this tenant whose ad server reports *impressions* and *spend*.
+
+        The buy books the product its packages name, on its principal's own account, and the
+        mock ad server answers its delivery read with the seeded row (``delivery_simulation_configs``),
+        in-process and on the live stack alike.
+        """
+        from tests.factories import DeliverySimulationConfigFactory, MediaBuyFactory, PrincipalFactory
+
+        with self._seeding() as (_, tenant):
+            MediaBuyFactory(
+                tenant=tenant, principal=PrincipalFactory(tenant=tenant), media_buy_id=media_buy_id, status="active"
+            )
+            DeliverySimulationConfigFactory(
+                tenant=tenant,
+                media_buy_id=media_buy_id,
+                response_payload={
+                    "media_buy_id": media_buy_id,
+                    "reporting_period": {"start": "2026-01-01T00:00:00+00:00", "end": "2026-01-31T00:00:00+00:00"},
+                    "totals": {"impressions": impressions, "spend": spend},
+                    "by_package": [],
+                    "currency": "USD",
+                },
+            )
+
+    def delete_product_of_buy(self, media_buy_id: str) -> None:
+        """The seller deletes the product the buy's package books, through the Admin UI's product delete route."""
+        with self._seeding() as (session, _):
+            buy = session.get(MediaBuy, media_buy_id)
+            assert buy is not None, f"no buy {media_buy_id!r}"
+            (package,) = buy.packages
+            product_id = package.package_config["product_id"]
+        response = self.client.request("delete", f"/tenant/{self._tenant_id}/products/{product_id}/delete")
+        assert response.status_code == 200, f"deleting product {product_id} answered {response.status_code}"
+
+    def put_buy_on_account(self, media_buy_id: str, *, status: str) -> None:
+        """The buy *media_buy_id* is on a new account of its principal's, in *status*."""
+        from tests.helpers.account_seeding import put_buy_on_new_account
+
+        with self._seeding() as (session, tenant):
+            buy = session.get(MediaBuy, media_buy_id)
+            assert buy is not None, f"no buy {media_buy_id!r}"
+            put_buy_on_new_account(tenant, buy.principal, buy, status=status)
+
     def get_media_buy_page(self, media_buy_id: str) -> AdminResponse:
         """GET the operator's page for the buy *media_buy_id*."""
         return self.client.request("get", f"/tenant/{self._tenant_id}/media-buy/{media_buy_id}")

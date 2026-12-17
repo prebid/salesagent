@@ -565,7 +565,6 @@ def _list_creatives_impl(
                     # it for the operator. The buyer gets the code (whose sentence and
                     # recovery come from CODE_TABLE) plus the one specific they can act
                     # on: which creative is affected.
-                    # structural-guard: advisory per-creative result in ListCreativesResponse.errors[]
                     persisted_value_advisory(EntityRefDetails(creative_id=db_creative.creative_id))
                 )
                 status_enum = CreativeStatus.processing

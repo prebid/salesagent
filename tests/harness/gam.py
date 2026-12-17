@@ -668,14 +668,11 @@ class GamSellerMixin:
         its stored request name it. The same rows on e2e: the live server reads the shared database.
         """
         from src.core.database.models import MediaBuy, MediaPackage
-        from tests.factories.mint import mint_id
-        from tests.helpers.account_seeding import seed_account_with_access
+        from tests.helpers.account_seeding import put_buy_on_new_account
 
         tenant, buyer = self.setup_default_data()
-        account = seed_account_with_access(tenant, buyer, account_id=mint_id("acc"), status=status, sandbox=sandbox)
         media_buy = self.get_one(MediaBuy, media_buy_id=self.get_one(MediaPackage, package_id=package_id).media_buy_id)
-        media_buy.account_id = account.account_id
-        media_buy.raw_request = {**media_buy.raw_request, "account": {"account_id": account.account_id}}
+        put_buy_on_new_account(tenant, buyer, media_buy, status=status, sandbox=sandbox)
         self._commit_factory_data()
 
     def pause_booked_package(self, package_id: str) -> None:

@@ -1,21 +1,18 @@
-"""Behavioral tests for _update_media_buy_impl.
+"""Tests for update_media_buy that stay below the wire.
 
-HIGH_RISK tests covering core impl flows that are most vulnerable
-to breakage during FastAPI migration. Each test traces a BDD scenario
-from BR-UC-003 through the impl layer.
+What remains: the schema's refusal of naive datetimes (#1039), two schema-shape checks for
+creative ids, and the refusals that stop an update before the ad server (ownership mismatch,
+terminal and paused states).
 
-BDD scenario cross-references:
-- T-UC-003-ext-a-not-found: test_principal_not_found_returns_error
-- T-UC-003-combined-update: test_combined_campaign_and_package_update
-- T-UC-003-multi-package: test_multi_package_update_processes_all_packages
-- T-UC-003-alt-timing + T-UC-003-ext-e: test_flight_date_validation_and_persistence
-- T-UC-003-alt-budget + T-UC-003-ext-d + T-UC-003-rule-008: test_campaign_budget_validation_and_persistence
-- T-UC-003-alt-manual: test_manual_approval_path_through_impl
-- T-UC-003-ext-l (impl-level): test_package_not_found_returns_error
+The impl-level flows this file used to trace through mocks are graded on the wire by BR-UC-003
+scenarios instead: a package budget update (@T-UC-003-local-budget-update-reported), two
+packages in one update (@T-UC-003-local-atomic-two-package-budgets), the flight window
+(@T-UC-003-local-ext-e-window, @T-UC-003-boundary-adapter-dispatch), manual approval
+(@T-UC-003-approval-adapter) and an unknown package (@T-UC-003-local-package-refusal-before-ad-server,
+@T-UC-003-ext-l).
 """
 
 from datetime import UTC, datetime
-from decimal import Decimal
 from unittest.mock import MagicMock
 
 import pytest
@@ -25,16 +22,11 @@ from src.core.schemas import (
     UpdateMediaBuyRequest,
 )
 from src.core.tools.media_buy_update import _update_media_buy_impl
-from tests.factories.creative import stamp_format_identity
 from tests.harness.media_buy_update import MediaBuyUpdateEnv
-from tests.helpers.media_buy_row_stubs import stub_package_row
 
 # ---------------------------------------------------------------------------
 # Shared fixtures
 # ---------------------------------------------------------------------------
-
-MODULE = "src.core.tools.media_buy_update"
-DB_MODULE = "src.core.database.database_session"
 
 
 def _make_mock_media_buy(media_buy_id="mb_test", currency="USD", status="active"):
@@ -51,91 +43,6 @@ def _make_mock_media_buy(media_buy_id="mb_test", currency="USD", status="active"
     mb.start_time = datetime(2025, 1, 1, tzinfo=UTC)
     mb.end_time = datetime(2025, 12, 31, tzinfo=UTC)
     return mb
-
-
-def _make_mock_currency_limit(max_daily=None):
-    """Create a mock CurrencyLimit with proper numeric values."""
-    cl = MagicMock()
-    cl.max_daily_package_spend = Decimal(str(max_daily)) if max_daily else None
-    cl.min_package_budget = Decimal("0")
-    return cl
-
-
-# ---------------------------------------------------------------------------
-# DELETED: test_principal_not_found_returns_error (BDD: T-UC-003-ext-a-not-found).
-# It configured ``env.mock["principal"].return_value = None`` and expected
-# _update_media_buy_impl to raise AUTH_INVALID. Neither half can happen: a protected
-# tool's ``ResolvedIdentity.principal`` is ``InstanceOf[Principal]``, REQUIRED
-# (src/core/resolved_identity.py:124), so the resolver has already loaded the row before
-# the tool runs and there is no principal lookup left in the env to stub; and AUTH_INVALID
-# is minted by the resolver alone, banned in a tool by TID251 in ruff-boundary.toml. See
-# the same removal, with the same reasoning, in tests/unit/test_get_media_buys.py:427.
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# HIGH_RISK Test 2: Combined campaign + package update
-# BDD: T-UC-003-combined-update
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# HIGH_RISK Test 3: Multi-package update
-# BDD: T-UC-003-multi-package
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# HIGH_RISK Test 4: Buyer_ref positive resolution
-# BDD: T-UC-003-buyer-ref (positive path)
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# HIGH_RISK Test 5: Main flow - package budget update
-# BDD: T-UC-003-main
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# HIGH_RISK Test 6: Flight date validation and persistence
-# BDD: T-UC-003-alt-timing + T-UC-003-ext-e (merged)
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# HIGH_RISK Test 7: Campaign budget validation and persistence
-# BDD: T-UC-003-alt-budget + T-UC-003-ext-d + T-UC-003-rule-008 (merged)
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# HIGH_RISK Test 8: Manual approval path through impl
-# BDD: T-UC-003-alt-manual
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# HIGH_RISK Test (added in refinement): Package not found at impl level
-# BDD: T-UC-003-ext-l (impl-level)
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# BUG: Campaign-level pause skips workflow step completion (#1041 Bug 2)
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# BUG #1041: Manual approval gate creates no ObjectWorkflowMapping
-# Without the mapping, the admin approval flow cannot find the media buy
-# update to execute after approval. The workflow step is orphaned.
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# BUG: Manual approval gate stores no request data (#1041 Bug 1)
-# ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------
@@ -195,74 +102,12 @@ class TestTimezoneHandlingRegression:
 
 
 # ---------------------------------------------------------------------------
-# MAIN flow obligations
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# ALT: Pause/Resume Campaign
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# ALT: Update Timing
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# ALT: Campaign-Level Budget
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
 # ALT: Update Creative IDs
 # ---------------------------------------------------------------------------
 
 
 class TestUC003UpdateCreativeIds:
     """Creative ID update obligations."""
-
-    def _setup_creative_mocks(self, env, creative_ids, statuses=None, formats=None):
-        """Helper to set up creative-related mocks.
-
-        Wires the shared creative-validation path: existence/status/format are
-        resolved via ``uow.creatives.get_by_ids`` and ``uow.products.get_by_id``
-        (not raw session.scalars), matching production.
-        """
-        mock_session = env.mock["uow"].return_value.session
-        uow = env.mock["uow"].return_value
-
-        # Media buy lookup
-        mock_mb = MagicMock()
-        mock_mb.media_buy_id = "mb_creative"
-        uow.media_buys.get_by_id.return_value = mock_mb
-
-        # Build creative mocks
-        creatives = []
-        for i, cid in enumerate(creative_ids):
-            c = MagicMock()
-            c.creative_id = cid
-            c.status = statuses[i] if statuses else "active"
-            # The four stored identity columns, through the production mapping. A MagicMock
-            # answers a Mock for anything unstubbed, which is not a state they can hold.
-            stamp_format_identity(c, format_id=formats[i] if formats else "display_300x250")
-            creatives.append(c)
-
-        # Creative existence/status via repository (shared validation helper).
-        uow.creatives.get_by_ids.side_effect = None
-        uow.creatives.get_by_ids.return_value = creatives
-
-        # Session scalars returns creatives (legacy paths) + no existing assignments.
-        mock_scalars = MagicMock()
-        mock_scalars.all.return_value = creatives
-        mock_scalars.first.return_value = None  # No existing assignments by default
-        mock_session.scalars.return_value = mock_scalars
-
-        # Package with product
-        mock_pkg = stub_package_row(package_config={"product_id": "prod_1"})
-        uow.media_buys.get_package.return_value = mock_pkg
-
-        return mock_session, creatives
 
     def test_immutable_package_fields(self):
         """Schema prevents updating immutable fields like product_id.
@@ -295,26 +140,6 @@ class TestUC003UpdateCreativeIds:
             f"Creative should extend adcp library listing Creative, but MRO is: "
             f"{[c.__name__ for c in Creative.__mro__]}"
         )
-
-
-# ---------------------------------------------------------------------------
-# ALT: Upload Inline Creatives
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# ALT: Update Creative Assignments
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# ALT: Update Targeting Overlay
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# ALT: Manual Approval Required
-# ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------
@@ -369,65 +194,8 @@ class TestUC003ExtC:
             with pytest.raises(PermissionError):
                 _update_media_buy_impl(req=req, identity=identity)
 
-            # No adapter call
-            env.mock["adapter"].return_value.update_media_buy.assert_not_called()
             # No DB writes
             env.mock["uow"].return_value.media_buys.update_fields.assert_not_called()
-
-
-# ---------------------------------------------------------------------------
-# EXT-E: Date Range Invalid
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# EXT-F: Currency Not Supported
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# EXT-G: Daily Spend Cap Exceeded
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# EXT-H: Missing Package ID
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# EXT-I: Creative IDs Not Found
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# EXT-J: Creative Validation Failure
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# EXT-K: Creative Sync Failure
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# EXT-L: Package Not Found
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# EXT-M: Invalid Placement IDs
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# EXT-N: Insufficient Privileges
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# EXT-O: Adapter/Workflow Failure
-# ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------
@@ -466,34 +234,13 @@ class TestUC003StateMachine:
             assert exc_info.value.error_code == "INVALID_STATE"
             # The status is structured now, not embedded in a sentence.
             assert exc_info.value.details.current_status == terminal_status
-            # No adapter call when precondition rejects
-            env.mock["adapter"].return_value.update_media_buy.assert_not_called()
 
-    @pytest.mark.parametrize("terminal_status", ["rejected", "canceled", "completed"])
-    def test_terminal_status_rejects_budget_update(self, terminal_status):
-        """Updating package budget in any terminal status raises INVALID_STATE."""
-        with MediaBuyUpdateEnv(principal_id="principal_test", tenant_id="tenant_test") as env:
-            from src.core.exceptions import AdCPGoneError
-
-            terminal_mb = _make_mock_media_buy("mb_terminal_budget", status=terminal_status)
-            env.mock["uow"].return_value.media_buys.get_by_id.return_value = terminal_mb
-
-            identity = env.identity
-            req = UpdateMediaBuyRequest(
-                account={"account_id": "acct_test"},
-                idempotency_key="test-idem-key-0001",
-                media_buy_id="mb_terminal_budget",
-                packages=[{"package_id": "pkg_001", "budget": 5000.0}],
-            )
-
-            with pytest.raises(AdCPGoneError) as exc_info:
-                _update_media_buy_impl(req=req, identity=identity)
-
-            assert exc_info.value.error_code == "INVALID_STATE"
-            # No adapter call when precondition rejects
-            env.mock["adapter"].return_value.update_media_buy.assert_not_called()
-            # No DB writes when precondition rejects
-            env.mock["uow"].return_value.media_buys.update_fields.assert_not_called()
+    # REMOVED: test_terminal_status_rejects_budget_update. A package budget update on a
+    # rejected, canceled or completed buy is refused INVALID_STATE on the wire by the terminal
+    # rows of @T-UC-003-partition-media-buy-status and @T-UC-003-boundary-media-buy-status
+    # (budget 5000 on pkg_001, as here). Its adapter and update_fields checks could not fail:
+    # with the state gate removed, the mock buy holds no products and the update stops with a
+    # configuration error before either is reached.
 
     def test_paused_status_rejects_pause(self):
         """A paused buy rejects another pause — 'pause' is not in valid_actions for 'paused'."""

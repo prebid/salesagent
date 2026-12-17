@@ -8,7 +8,7 @@ import logging
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 from adcp.types import BuyingMode, PropertyListReference
 from adcp.types.legacy import LegacyProduct as LibraryProduct
@@ -42,7 +42,7 @@ from src.core.format_resolver import (
 )
 from src.core.format_satisfaction import accepts_legacy_reference
 from src.core.helpers import enum_value
-from src.core.helpers.channel_helpers import effective_channel_names
+from src.core.helpers.channel_helpers import product_channel_names
 from src.core.logging_config import log_safe
 from src.core.resolved_identity import PublicIdentity
 from src.core.schemas import (
@@ -58,9 +58,6 @@ from src.services.ai import AIServiceFactory
 from src.services.ai.factory import AIProviderError
 from src.services.policy_check_service import PolicyCheckService, PolicyStatus
 from src.services.setup_checklist_service import require_advertising_policy
-
-if TYPE_CHECKING:
-    pass
 
 logger = logging.getLogger(__name__)
 
@@ -735,9 +732,7 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
                 # The one rule (channel_helpers), shared with the portfolio summary
                 # get_adcp_capabilities builds: declared channels if the product has
                 # any, the defaults of the adapter that serves it otherwise.
-                product_channels = effective_channel_names(
-                    product.channels, adapter_defaults=adapter_class_by_product[product.product_id].default_channels
-                )
+                product_channels = product_channel_names(product, adapter_class_by_product[product.product_id])
 
                 # Extract channel values from filter (enum values)
                 request_channels: set[str] = set()

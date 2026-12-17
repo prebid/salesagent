@@ -313,7 +313,6 @@ class TestCreateMediaBuyManualApproval:
         """UC-002-MA02: raw_request preserved in DB for deferred adapter call.
 
         Covers: UC-002-ALT-MANUAL-APPROVAL-REQUIRED-03
-        Integration equivalent of unit xfail test_manual_approval_stores_raw_request.
         """
         from src.core.tools.media_buy_create import _create_media_buy_impl
 

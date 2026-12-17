@@ -74,7 +74,7 @@ ALLOWLIST: set[tuple[str, str]] = {
     # ── Admin blueprints ──
     ("src/admin/blueprints/activity_stream.py", "get_recent_activities"),
     ("src/admin/blueprints/adapters.py", "list_broadstreet_zones"),
-    ("src/admin/blueprints/adapters.py", "save_adapter_config"),
+    # save_adapter_config removed — uses AdapterConfigRepository.choose_adapter
     ("src/admin/blueprints/api.py", "get_tenant_products"),
     ("src/admin/blueprints/auth.py", "gam_authorize"),
     ("src/admin/blueprints/auth.py", "gam_callback"),

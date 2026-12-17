@@ -1095,21 +1095,6 @@ def when_query_no_filters(ctx: dict, principal_id: str | None = None) -> None:
     _dispatch_query(ctx)
 
 
-@when(
-    parsers.re(
-        r"the Buyer Agent sends a get_media_buys request with no status_filter and media_buy_ids (?P<ids>\[.+\])"
-    )
-)
-def when_query_no_filter_with_ids(ctx: dict, ids: str) -> None:
-    """No status_filter but explicit media_buy_ids — the by-ID path returns every
-    matching buy regardless of status (status filter is skipped for explicit IDs).
-    """
-    import json
-
-    real_ids = _resolve_media_buy_ids(ctx, json.loads(ids))
-    _dispatch_query(ctx, media_buy_ids=real_ids)
-
-
 @when("the Buyer Agent sends a get_media_buys request without authentication")
 def when_query_no_auth(ctx: dict) -> None:
     """Send get_media_buys presenting whatever credential the Given established.
@@ -1128,27 +1113,25 @@ def when_query_no_auth(ctx: dict) -> None:
     _dispatch_query(ctx)
 
 
+@when(
+    parsers.re(
+        r"the Buyer Agent sends a get_media_buys request with no status_filter and media_buy_ids (?P<ids>\[.+\])"
+    )
+)
 @when(parsers.parse("the Buyer Agent sends a get_media_buys request for media_buy_ids {ids}"))
 @when(parsers.parse("the Buyer Agent sends a get_media_buys request with media_buy_ids {ids}"))
-def when_query_for_ids(ctx: dict, ids: str) -> None:
-    """Send get_media_buys filtered by media_buy_ids."""
-    import json
-
-    parsed_labels = json.loads(ids)
-    real_ids = _resolve_media_buy_ids(ctx, parsed_labels)
-    _dispatch_query(ctx, media_buy_ids=real_ids)
-
-
 @when(
     parsers.parse(
         'the Buyer Agent sends a get_media_buys request naming media_buy_ids {ids} and status_filter "{status}"'
     )
 )
-def when_query_for_ids_with_status_filter(ctx: dict, ids: str, status: str) -> None:
-    """Send get_media_buys naming these buys AND an explicit status_filter."""
-    import json
+def when_query_for_ids(ctx: dict, ids: str, status: str | None = None) -> None:
+    """Send get_media_buys naming these labelled buys, with the status_filter when the sentence names one.
 
-    _dispatch_query(ctx, media_buy_ids=_resolve_media_buy_ids(ctx, json.loads(ids)), status_filter=[status])
+    With no status_filter, the by-ID path returns every matching buy regardless of status.
+    """
+    filters = {"status_filter": [status]} if status is not None else {}
+    _dispatch_query(ctx, media_buy_ids=_resolve_media_buy_ids(ctx, json.loads(ids)), **filters)
 
 
 @when(parsers.parse("the Buyer Agent sends a get_media_buys request with include_snapshot false"))
@@ -1272,10 +1255,12 @@ def _get_media_buys(ctx: dict) -> list:
     if resp is None and "error" in ctx:
         raise AssertionError(f"Expected a response but got error: {ctx['error']}")
     assert resp is not None, "Expected a response"
-    buys = getattr(resp, "media_buys", None)
-    if buys is None and hasattr(resp, "model_dump"):
-        buys = resp.model_dump().get("media_buys", [])
-    return buys or []
+    return getattr(resp, "media_buys", None) or []
+
+
+def _returned_media_buy_ids(ctx: dict) -> list[str]:
+    """The ``media_buy_id`` of every buy in the buyer's wire ``media_buys``, in order."""
+    return [buy["media_buy_id"] for buy in wire_field(ctx, "media_buys")]
 
 
 @then(parsers.parse('the response should include media buy "{mb_id}" with status "{status}"'))
@@ -1424,11 +1409,10 @@ def then_buyer_campaign_ref_for_correlation(ctx: dict) -> None:
 
 @then(parsers.parse('the response should include media buys "{mb1}" and "{mb2}"'))
 def then_response_includes_two(ctx: dict, mb1: str, mb2: str) -> None:
-    """Assert response includes both specified media buys."""
+    """Assert the buyer's wire document carries both specified media buys."""
     real_id1 = _resolve_media_buy_id(ctx, mb1)
     real_id2 = _resolve_media_buy_id(ctx, mb2)
-    buys = _get_media_buys(ctx)
-    ids = {getattr(b, "media_buy_id", None) for b in buys}
+    ids = _returned_media_buy_ids(ctx)
     assert real_id1 in ids, f"Expected '{mb1}' (real_id={real_id1}) in response, got {ids}"
     assert real_id2 in ids, f"Expected '{mb2}' (real_id={real_id2}) in response, got {ids}"
 
@@ -1437,16 +1421,15 @@ def then_response_includes_two(ctx: dict, mb1: str, mb2: str) -> None:
 def then_response_excludes(ctx: dict, mb_id: str) -> None:
     """Assert the buyer's wire document does not carry the specified media buy."""
     real_id = _resolve_media_buy_id(ctx, mb_id)
-    ids = {buy.get("media_buy_id") for buy in wire_field(ctx, "media_buys")}
+    ids = _returned_media_buy_ids(ctx)
     assert real_id not in ids, f"Expected '{mb_id}' (real_id={real_id}) NOT in response, but it was present"
 
 
 @then(parsers.parse('the response should include media buy "{mb_id}"'))
 def then_response_includes_one(ctx: dict, mb_id: str) -> None:
-    """Assert response includes the specified media buy."""
+    """Assert the buyer's wire document carries the specified media buy."""
     real_id = _resolve_media_buy_id(ctx, mb_id)
-    buys = _get_media_buys(ctx)
-    ids = {getattr(b, "media_buy_id", None) for b in buys}
+    ids = _returned_media_buy_ids(ctx)
     assert real_id in ids, f"Expected '{mb_id}' (real_id={real_id}) in response, got {ids}"
 
 
@@ -2042,13 +2025,12 @@ def then_response_count_scoped(ctx: dict, count: int, principal_id: str) -> None
     Step text claims 'scoped to {principal_id}' — scoping MUST be verified,
     not just the count.
     """
-    buys = _get_media_buys(ctx)
-    assert len(buys) == count, f"Expected {count} media buys for '{principal_id}', got {len(buys)}"
+    returned_ids = _returned_media_buy_ids(ctx)
+    assert len(returned_ids) == count, f"Expected {count} media buys for '{principal_id}', got {len(returned_ids)}"
     # Verify scoping: all returned buys should belong to the claimed principal
     seeded = ctx.get("seeded_media_buys", {})
     # Build reverse map: real_id → ORM object
     real_id_to_mb = {mb_obj.media_buy_id: mb_obj for mb_obj in seeded.values()}
-    returned_ids = {getattr(b, "media_buy_id", None) for b in buys}
     resolved = _resolve_principal_id(ctx, principal_id)
     scoping_checked = 0
     for real_id in returned_ids:
@@ -2911,14 +2893,13 @@ def when_query_captured_media_buy_id(ctx: dict) -> None:
 def then_media_buys_include_created_buy(ctx: dict) -> None:
     """Assert the polled document carries exactly the buy that was just created.
 
-    Reads the buyer-visible wire via ``wire_dict``, which raises rather than
+    Reads the buyer-visible wire via ``wire_field``, which raises rather than
     falling back to a re-serialized payload on a wire transport — the same
     document the schema-valid Then grades, with a guard against the fallback
     turning this into a tautology.
     """
     media_buy_id = ctx["created_media_buy_id"]
-    document = wire_dict(ctx)
-    returned_ids = [buy.get("media_buy_id") for buy in document.get("media_buys", [])]
+    returned_ids = _returned_media_buy_ids(ctx)
     assert media_buy_id in returned_ids, (
         f"get_media_buys did not return the freshly-created buy {media_buy_id!r}; media_buys carried {returned_ids!r}"
     )

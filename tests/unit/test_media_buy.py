@@ -1378,7 +1378,7 @@ class TestUpdateMediaBuyTiming:
 
         Spec: CONFIRMED -- update-media-buy-request.json has start_time and end_time properties
         https://github.com/adcontextprotocol/adcp/blob/8f26baf3549c00d2638341fed1d80abacb5d894a/schemas/media-buy/update-media-buy-request.json
-        Ported from test_update_media_buy_behavioral.py::test_valid_date_range_persists_to_db
+        The persisted range is graded on the wire by @T-UC-003-boundary-adapter-dispatch.
         Covers: UC-003-ALT-UPDATE-TIMING-01
         """
         # Schema accepts valid range

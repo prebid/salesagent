@@ -2,6 +2,7 @@
 
 Factories: TenantFactory, CurrencyLimitFactory, PropertyTagFactory
 Base: ParentRowsFactory, whose ParentRow declarations build a parent only when no key names it
+Mixin: UpdatedInPlaceMixin, which updates the row a factory's key names instead of inserting a second
 Helpers: set_adapter_test_behavior (persist adapter test-behavior to AdapterConfig),
 get_or_create (idempotent factory seeding for shared-DB e2e_rest scenarios),
 seed_property_tag_selection (the property-tag rows the admin product form requires)
@@ -48,14 +49,19 @@ def get_or_create(env: Any, model: type, filters: dict[str, Any], create: Any):
     factory kwargs stay independent (e.g. Principal filters use ``tenant_id``
     while ``PrincipalFactory`` takes the ``tenant`` object).
     """
-    from sqlalchemy import select
-
     session = getattr(env, "_session", None)
     if session is not None:
-        existing = session.scalars(select(model).filter_by(**filters)).first()
+        existing = _row_named(session, model, filters)
         if existing is not None:
             return existing
     return create()
+
+
+def _row_named(session: Any, model: type, filters: Mapping[str, Any]) -> Any:
+    """The first *model* row on *session* whose columns equal *filters*; None when there is none."""
+    from sqlalchemy import select
+
+    return session.scalars(select(model).filter_by(**filters)).first()
 
 
 def updated_in_place(session: Any, model_class: type, key: Any, fields: dict[str, Any]) -> Any:
@@ -67,18 +73,38 @@ def updated_in_place(session: Any, model_class: type, key: Any, fields: dict[str
     """
     if session is None:
         return None
-    if isinstance(key, Mapping):
-        from sqlalchemy import select
-
-        existing = session.scalars(select(model_class).filter_by(**key)).first()
-    else:
-        existing = session.get(model_class, key)
+    existing = _row_named(session, model_class, key) if isinstance(key, Mapping) else session.get(model_class, key)
     if existing is None:
         return None
     for field, value in fields.items():
         setattr(existing, field, value)
     session.commit()
     return existing
+
+
+class UpdatedInPlaceMixin:
+    """A factory whose ``_in_place_key`` names a row that may already exist: that row is updated, or one is inserted.
+
+    A caller naming a row another factory already created is asking for THAT row; inserting a
+    second is an IntegrityError, not a second row. The row is set to the fields the caller
+    states and returned. Relationships are left alone: the key columns already name the parent,
+    so only column (and property) fields are set. Put it before the factory base in the bases.
+    """
+
+    @classmethod
+    def _in_place_key(cls, kwargs: Mapping[str, Any]) -> Any:
+        """The primary key, or a mapping of the columns of a unique key, that *kwargs* name."""
+        raise NotImplementedError
+
+    @classmethod
+    def _create(cls, model_class: type, *args: Any, **kwargs: Any) -> Any:
+        from sqlalchemy import inspect
+
+        relationships = inspect(model_class).relationships.keys()
+        fields = {field: value for field, value in kwargs.items() if field not in relationships}
+        session = cls._meta.sqlalchemy_session
+        existing = updated_in_place(session, model_class, cls._in_place_key(kwargs), fields)
+        return existing if existing is not None else super()._create(model_class, *args, **kwargs)
 
 
 def tenant_subdomain(tenant_id: str) -> str:
@@ -368,7 +394,7 @@ class CurrencyLimitFactory(factory.alchemy.SQLAlchemyModelFactory):
     min_package_budget = Decimal("100.00")
 
 
-class AdapterConfigFactory(factory.alchemy.SQLAlchemyModelFactory):
+class AdapterConfigFactory(UpdatedInPlaceMixin, factory.alchemy.SQLAlchemyModelFactory):
     class Meta:
         model = AdapterConfig
         sqlalchemy_session = None
@@ -379,13 +405,10 @@ class AdapterConfigFactory(factory.alchemy.SQLAlchemyModelFactory):
     adapter_type = "mock"
 
     # ``tenant_id`` is the primary key, and ``TenantFactory`` already creates the record every
-    # production tenant has. A caller naming a tenant is asking for THAT record -- inserting a
-    # second is an IntegrityError, not a second ad server -- so the record is updated in place
-    # with whatever the caller states and returned (the ``MediaPackageFactory`` precedent).
+    # production tenant has: a caller naming a tenant is asking for THAT record.
     @classmethod
-    def _create(cls, model_class: type, *args: Any, **kwargs: Any) -> Any:
-        existing = updated_in_place(cls._meta.sqlalchemy_session, model_class, kwargs["tenant_id"], kwargs)
-        return existing if existing is not None else super()._create(model_class, *args, **kwargs)
+    def _in_place_key(cls, kwargs: Mapping[str, Any]) -> Any:
+        return kwargs["tenant_id"]
 
 
 class GAMInventoryFactory(ParentRowsFactory):

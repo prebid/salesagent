@@ -20,7 +20,7 @@ from src.core.database.models import MediaBuy, MediaPackage, PricingOption, is_m
 from src.core.helpers.pricing_helpers import pricing_info_for
 from src.core.schemas import GetMediaBuysMediaBuy
 from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID, seed_default_account
-from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory, updated_in_place
+from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory, UpdatedInPlaceMixin
 from tests.factories.principal import PrincipalFactory
 from tests.factories.product import DEFAULT_PRICING_OPTION_ID, PricingOptionFactory
 from tests.factories.request import PackageRequestFactory
@@ -420,24 +420,25 @@ def _first_request_package(media_buy) -> dict[str, Any]:
     return _request_package(media_buy, _first_package_id(media_buy))
 
 
-class MediaPackageFactory(ParentRowsFactory):
+class MediaPackageFactory(UpdatedInPlaceMixin, ParentRowsFactory):
     class Meta:
         model = MediaPackage
         sqlalchemy_session = None
         sqlalchemy_session_persistence = "commit"
 
     # ``(media_buy_id, package_id)`` is the primary key, and ``MediaBuyFactory`` already
-    # materializes a row for every package its ``raw_request`` names. A caller naming one
-    # of those packages is asking for THAT row — inserting a second is an IntegrityError,
-    # not a second package — so the row is updated in place with whatever the caller
-    # states and returned.
+    # materializes a row for every package its ``raw_request`` names: a caller naming one
+    # of those packages is asking for THAT row.
+    @classmethod
+    def _in_place_key(cls, kwargs):
+        return (kwargs["media_buy_id"], kwargs["package_id"])
+
     @classmethod
     def _create(cls, model_class, *args, **kwargs):
         session = cls._meta.sqlalchemy_session
         if session is not None and "package_config" in kwargs:
             kwargs["package_config"] = _with_booked_contract(session, kwargs)
-        existing = updated_in_place(session, model_class, (kwargs["media_buy_id"], kwargs["package_id"]), kwargs)
-        return existing if existing is not None else super()._create(model_class, *args, **kwargs)
+        return super()._create(model_class, *args, **kwargs)
 
     class Params:
         #: The request package this row is the stored form of. Read off the buy's

@@ -51,8 +51,7 @@ Feature: UC-003 update_media_buy — one request is one atomic mutation (local)
     When the Buyer Agent sends the update_media_buy request
     Then the response status should be "completed"
     And the response should include "revision" with an integer value of at least 8
-    And the response should contain affected_packages including "pkg_001"
-    And the response should contain affected_packages including "pkg_002"
+    And the response's affected_packages are exactly "pkg_001, pkg_002"
     And the ad server received "update_package_budget" for packages "pkg_001, pkg_002"
     When the Buyer Agent reads media buy "mb_existing" back with get_media_buys
     Then get_media_buys reports package "pkg_001" with budget 6000
@@ -150,7 +149,9 @@ Feature: UC-003 update_media_buy — one request is one atomic mutation (local)
   # else changes: paused true pauses the whole buy, paused false resumes it
   # (media-buy/update-media-buy-request.json `paused`: "Pause/resume the entire media buy
   # (true = paused, false = active)", v3.2.7). The ad server's own record of the call is read
-  # back, so a seller that answers completed without telling the ad server fails here.
+  # back, so a seller that answers completed without telling the ad server fails here. The
+  # update's task is completed too, never left working (#1041): list-tasks-response.json
+  # carries each task's status (enums/task-status.json).
   @T-UC-003-local-campaign-paused-reaches-ad-server @post-s1
   Scenario Outline: a campaign-level paused change reaches the ad server - <change>
     Given the tenant is configured for auto-approval
@@ -162,6 +163,7 @@ Feature: UC-003 update_media_buy — one request is one atomic mutation (local)
     When the Buyer Agent sends the update_media_buy request
     Then the response status should be "completed"
     And the ad server received the updates "<action>"
+    And list_tasks reports the Buyer Agent's one update_media_buy task as "completed"
 
     Examples:
       | change | status | paused | action           |
