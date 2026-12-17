@@ -727,9 +727,12 @@ Feature: BR-UC-001 Discover Available Inventory
   @T-UC-001-inv-005-3 @invariant @BR-RULE-005 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-005 INV-3 holds - no brief provided, no threshold applied
     Given the Buyer is authenticated with a valid principal_id
-    And no brief is provided (wholesale mode)
-    When the Buyer Agent sends a get_products request
-    Then all products should be returned without ranking or threshold filtering
+    And ranking is configured with the seller's AI in ai_config
+    And a product has relevance_score 0.05
+    When the Buyer Agent sends a get_products request in wholesale buying mode
+    Then the discovery result should be products prod_a_banner
+    # LOCAL CORRECTION (mirror upstream in adcp-req): the seller ranks, and would score the
+    # product below 0.1, so returning it shows that no threshold ran without a brief.
     # INV-3 holds: no brief, no threshold applied
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
@@ -1093,22 +1096,27 @@ Feature: BR-UC-001 Discover Available Inventory
 
   @T-UC-001-partition-relevance @partition @relevance_score @analysis-2026-03-09 @schema-v3.1
   Scenario Outline: relevance_score partition validation - <partition>
-    Given AI ranking is applied to products
-    When a product has relevance in the <partition> range
-    Then the product should be <outcome>
+    Given the Buyer is authenticated with a valid principal_id
+    And ranking is configured with the seller's AI in ai_config
+    And a product has relevance_score <score>
+    When the Buyer Agent sends a get_products request in <buying_mode> buying mode
+    Then the discovery result should be <outcome>
+    # LOCAL CORRECTION (mirror upstream in adcp-req): each row declares the score the
+    # seller's AI gives the Background's product and the request's buying_mode (only brief mode
+    # sends a brief), and grades the products[] the buyer receives.
     # ----------------------------------------------------------
     # pricing_option_xor partitions
     # ----------------------------------------------------------
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Valid partitions
-      | partition              | outcome                     |
-      | above_threshold        | included in results         |
-      | ranking_not_applied    | included (no ranking)       |
+      | partition              | score | buying_mode | outcome                |
+      | above_threshold        | 0.15  | brief       | products prod_a_banner |
+      | ranking_not_applied    | 0.05  | wholesale   | products prod_a_banner |
 
     Examples: Invalid partitions
-      | partition              | outcome                     |
-      | below_threshold        | excluded from results       |
+      | partition              | score | buying_mode | outcome                |
+      | below_threshold        | 0.05  | brief       | no products            |
 
   @T-UC-001-partition-pricing-xor @partition @pricing_option_xor @analysis-2026-03-09 @schema-v3.1
   Scenario Outline: pricing_option_xor partition validation - <partition>
@@ -1444,20 +1452,24 @@ Feature: BR-UC-001 Discover Available Inventory
 
   @T-UC-001-boundary-relevance @boundary @relevance_score @analysis-2026-03-09 @schema-v3.1
   Scenario Outline: relevance_score boundary validation - <boundary_point>
-    Given AI ranking is applied to products
-    When a product has relevance score at boundary <boundary_point>
-    Then the product should be <outcome>
+    Given the Buyer is authenticated with a valid principal_id
+    And ranking is configured with the seller's AI in ai_config
+    And a product has relevance_score <score>
+    When the Buyer Agent sends a get_products request in <buying_mode> buying mode
+    Then the discovery result should be <outcome>
+    # LOCAL CORRECTION (mirror upstream in adcp-req): as in the partition outline. 0.1 is
+    # included and anything below it is not.
     # ----------------------------------------------------------
     # pricing_option_xor boundaries
     # ----------------------------------------------------------
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Boundary values
-      | boundary_point                               | outcome   |
-      | score = 0.1 (threshold, included)            | valid     |
-      | score = 0.09 (just below threshold)          | invalid   |
-      | score = 0.0 (minimum)                        | invalid   |
-      | ranking not applied (no brief)               | valid     |
+      | boundary_point                               | score | buying_mode | outcome                |
+      | score = 0.1 (threshold, included)            | 0.1   | brief       | products prod_a_banner |
+      | score = 0.09 (just below threshold)          | 0.09  | brief       | no products            |
+      | score = 0.0 (minimum)                        | 0.0   | brief       | no products            |
+      | ranking not applied (no brief)               | 0.0   | wholesale   | products prod_a_banner |
 
   @T-UC-001-boundary-pricing-xor @boundary @pricing_option_xor @analysis-2026-03-09 @schema-v3.1
   Scenario Outline: pricing_option_xor boundary validation - <boundary_point>
