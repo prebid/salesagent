@@ -678,15 +678,20 @@ Feature: BR-UC-001 Discover Available Inventory
   Scenario: BR-RULE-004 INV-1 holds - anonymous request, pricing suppressed
     Given the Buyer has no authentication credentials
     And the tenant brand_manifest_policy is "public"
-    When the Buyer Agent sends a get_products request
-    Then every product should have pricing_options as an empty array
+    When the Buyer Agent sends a valid get_products request
+    Then every product should have pricing options without price values
     # INV-1 holds: anonymous request, pricing stripped
+    # LOCAL CORRECTION (mirror upstream in adcp-req): core/product.json requires at least one
+    # pricing option, so suppression keeps each option's metadata and omits its price values,
+    # as the bound alt-anonymous scenario grades. An empty array is not schema-valid.
+    # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/get_products.mdx section="Authentication Behavior"
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/product.json
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-inv-004-2 @invariant @BR-RULE-004 @analysis-2026-03-09 @schema-v3.1
   Scenario: BR-RULE-004 INV-2 holds - authenticated request, full pricing retained
     Given the Buyer is authenticated with a valid principal_id
-    When the Buyer Agent sends a get_products request
+    When the Buyer Agent sends a valid get_products request
     Then every product should retain its full pricing_options
     # INV-2 holds: authenticated request, full pricing
 
@@ -1078,18 +1083,24 @@ Feature: BR-UC-001 Discover Available Inventory
 
   @T-UC-001-partition-anon-pricing @partition @anonymous_pricing @analysis-2026-03-09 @schema-v3.1
   Scenario Outline: anonymous_pricing partition validation - <partition>
-    Given pricing suppression logic is applied
-    When the Buyer Agent sends a get_products request under <partition> conditions
-    Then the pricing result should be <outcome>
+    Given the Buyer <authentication>
+    And the tenant brand_manifest_policy is "public"
+    When the Buyer Agent sends a valid get_products request
+    Then every product should <pricing>
+    # LOCAL CORRECTION (mirror upstream in adcp-req): each row declares its caller. Anonymous
+    # suppression keeps option metadata without price values, because core/product.json
+    # requires at least one pricing option; "pricing_options set to []" is not schema-valid.
+    # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/get_products.mdx section="Authentication Behavior"
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/product.json
     # ----------------------------------------------------------
     # relevance_score partitions
     # ----------------------------------------------------------
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Valid partitions
-      | partition                    | outcome                          |
-      | authenticated_full_pricing   | full pricing options returned    |
-      | anonymous_suppressed         | pricing_options set to []        |
+      | partition                    | authentication                             | pricing                                      |
+      | authenticated_full_pricing   | is authenticated with a valid principal_id | retain its full pricing_options              |
+      | anonymous_suppressed         | has no authentication credentials          | have pricing options without price values    |
 
   @T-UC-001-partition-relevance @partition @relevance_score @analysis-2026-03-09 @schema-v3.1
   Scenario Outline: relevance_score partition validation - <partition>
@@ -1429,18 +1440,20 @@ Feature: BR-UC-001 Discover Available Inventory
 
   @T-UC-001-boundary-anon-pricing @boundary @anonymous_pricing @analysis-2026-03-09 @schema-v3.1
   Scenario Outline: anonymous_pricing boundary validation - <boundary_point>
-    Given pricing suppression logic is applied
-    When the Buyer Agent sends a get_products request at boundary <boundary_point>
-    Then the pricing result should be <outcome>
+    Given the Buyer <authentication>
+    And the tenant brand_manifest_policy is "public"
+    When the Buyer Agent sends a valid get_products request
+    Then every product should <pricing>
+    # LOCAL CORRECTION (mirror upstream in adcp-req): as in the partition outline.
     # ----------------------------------------------------------
     # relevance_score boundaries
     # ----------------------------------------------------------
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
     Examples: Boundary values
-      | boundary_point                     | outcome   |
-      | authenticated (full pricing)       | valid     |
-      | anonymous (pricing suppressed)     | valid     |
+      | boundary_point                     | authentication                             | pricing                                   |
+      | authenticated (full pricing)       | is authenticated with a valid principal_id | retain its full pricing_options           |
+      | anonymous (pricing suppressed)     | has no authentication credentials          | have pricing options without price values |
 
   @T-UC-001-boundary-relevance @boundary @relevance_score @analysis-2026-03-09 @schema-v3.1
   Scenario Outline: relevance_score boundary validation - <boundary_point>
