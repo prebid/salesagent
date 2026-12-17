@@ -158,6 +158,9 @@ _REAL_HOST_SCRIPTS = (
     "scripts/ci/merge_shard_reports.py",
     "scripts/ci/shard_split.py",
     "scripts/ci/__init__.py",
+    "tests/__init__.py",
+    "tests/helpers/__init__.py",
+    "tests/helpers/signals_origin.py",
 )
 
 #: Helper scripts run_all_tests.sh executes on the host that must NOT run for
@@ -266,6 +269,7 @@ def _run_with_stubbed_docker(tmp_path: Path, **extra_env: str) -> tuple[subproce
             "RUN_ALL_SKIP_AUDIT": "1",
             **extra_env,
         },
+        unset=("PYTHONPATH",),
         cwd=workdir,
     )
 
