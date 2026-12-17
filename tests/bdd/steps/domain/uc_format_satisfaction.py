@@ -1846,6 +1846,13 @@ def given_existing_media_buy(ctx: dict) -> None:
     ctx["existing_media_buy"] = media_buy
     ctx["existing_package"] = package
 
+    from tests.bdd.steps.domain.uc003_update_media_buy import record_package_placement_purchase
+
+    record_package_placement_purchase(
+        ctx,
+        [p["placement_id"] for p in ctx["default_product"].placements or [] if p.get("mode") == "included"],
+    )
+
 
 @given(parsers.re(r"^that package was booked selecting (?P<selection>that option|no option)$"))
 def given_package_booked(ctx: dict, selection: str) -> None:
