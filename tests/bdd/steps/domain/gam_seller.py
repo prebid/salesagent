@@ -37,6 +37,7 @@ from pytest_bdd import given, parsers, then, when
 
 from tests.bdd.steps._outcome_helpers import (
     assert_by_package_exactly,
+    assert_wire_snapshot_complete,
     capture_created_media_buy,
     wire_entry,
     wire_entry_errors,
@@ -354,11 +355,21 @@ def given_package_references_creative_gam_holds(
     store_package_creative(
         ctx,
         creative_id,
-        library_image_assets(url),
-        fmt=LIBRARY_IMAGE_FORMAT,
         status="approved" if status == "approved" else "pending_review",
-        ad_server_creative_id=ctx["env"].hold_gam_creative(gam_id, url),
+        **_gam_held_image(ctx, url, gam_id),
     )
+
+
+def _gam_held_image(ctx: dict, url: str, gam_id: str) -> dict[str, Any]:
+    """The store arguments of a 300x250 library image creative showing *url* that GAM holds as *gam_id*.
+
+    GAM's stand-in holds the creative, and the creative's record carries GAM's id for it.
+    """
+    return {
+        "assets": library_image_assets(url),
+        "fmt": LIBRARY_IMAGE_FORMAT,
+        "ad_server_creative_id": ctx["env"].hold_gam_creative(gam_id, url),
+    }
 
 
 @given(
@@ -513,9 +524,7 @@ def given_gam_sells_product_with_formats(
 @given(parsers.parse('the seller\'s ad server is now "{adapter_type}", which takes no creatives from the seller'))
 def given_seller_ad_server_takes_no_creatives(ctx: dict, adapter_type: str) -> None:
     """The tenant's adapter becomes *adapter_type*; its packages keep the line item ids they store."""
-    tenant = ctx["tenant"]
-    tenant.ad_server = adapter_type
-    tenant.adapter_config.adapter_type = adapter_type
+    ctx["tenant"].adapter_config.adapter_type = adapter_type
     ctx["env"]._commit_factory_data()
 
 
@@ -720,6 +729,59 @@ def given_buyer_holds_booked_buy(
         ctx["live_media_buy"] = media_buy
     else:
         ctx["other_buyers_media_buy"] = media_buy
+
+
+@given(parsers.parse('the account of the buyer\'s buy with package "{package_id}" is {status}'))
+def given_booked_buy_account_status(ctx: dict, package_id: str, status: str) -> None:
+    """The buyer's buy booking *package_id* is on an account of its own, in *status* (enums/account-status.json)."""
+    ctx["env"].put_booked_buy_on_account(package_id, status=status)
+
+
+@given(
+    parsers.parse(
+        'the buyer holds a buy on a sandbox account, which the seller\'s simulator booked as order "{order_id}" '
+        'in status "{status}", whose package "{package_id}" is line item "{line_item_id}"'
+    )
+)
+def given_buy_booked_on_sandbox_account(
+    ctx: dict, order_id: str, status: str, package_id: str, line_item_id: str
+) -> None:
+    """The buyer's buy on a sandbox account, which the simulating adapter booked: nothing of it is in GAM.
+
+    The rows the create path leaves for a sandbox buy (sandbox.mdx v3.2.7 :232): the simulator's
+    order and line item ids on the package, and the buy on a sandbox account of the buyer's.
+    """
+    env = ctx["env"]
+    env.book_at_ad_server(
+        line_items={package_id: line_item_id}, order_id=order_id, product=ctx["default_product"], status=status
+    )
+    env.put_booked_buy_on_account(package_id, status="active", sandbox=True)
+
+
+@given(
+    parsers.parse(
+        'the buyer\'s 300x250 image creative "{creative_id}" showing "{url}", already held by Google Ad Manager as '
+        'creative "{gam_id}", is assigned to package "{package_id}"'
+    )
+)
+def given_creative_gam_holds_assigned_to_package(
+    ctx: dict, creative_id: str, url: str, gam_id: str, package_id: str
+) -> None:
+    """The buyer's approved library creative, whose record holds GAM's id for it, assigned to *package_id*."""
+    from src.core.database.models import MediaPackage
+    from tests.factories import CreativeAssignmentFactory
+
+    env = ctx["env"]
+    creative = store_creative(ctx, creative_id, **_gam_held_image(ctx, url, gam_id))
+    package = env.get_one(MediaPackage, package_id=package_id)
+    CreativeAssignmentFactory(creative=creative, media_buy=package.media_buy, package_id=package_id)
+    env._commit_factory_data()
+
+
+@given(parsers.parse('the seller deletes the product of package "{package_id}"'))
+def given_seller_deletes_product_of_package(ctx: dict, package_id: str) -> None:
+    """The seller deletes the product the booked package books, through the Admin UI's product delete route."""
+    ctx["env"].delete_product_of_package_as_seller(package_id)
 
 
 @given(parsers.re(r'the buyer has (?P<state>paused|left) package "(?P<package>[^"]+)" of the buy$'))
@@ -1154,16 +1216,20 @@ def then_gam_creative_unmodified(ctx: dict) -> None:
     )
 )
 def then_gam_association_serving(ctx: dict, line_items: str, status: str) -> None:
-    """Each association of the one creative GAM created is ACTIVE (serving) or INACTIVE, line items in order."""
+    """Each association of the one creative GAM created is ACTIVE (serving) or INACTIVE.
+
+    Compared sorted: GAM gives its associations no meaningful order, and a repeated
+    association still counts.
+    """
     (creative,) = _creatives_created(ctx)
-    expected = [
-        (line_item.strip(), "ACTIVE" if status == "serving" else "INACTIVE") for line_item in line_items.split(",")
-    ]
-    held = [
+    expected = sorted(
+        [(line_item.strip(), "ACTIVE" if status == "serving" else "INACTIVE") for line_item in line_items.split(",")]
+    )
+    held = sorted(
         (str(a["lineItemId"]), a.get("status", "ACTIVE"))
         for a in _licas_created(ctx)
         if str(a["creativeId"]) == str(creative["id"])
-    ]
+    )
     assert held == expected, f"expected GAM to hold that creative as {expected}; it holds {held}"
 
 
@@ -1191,6 +1257,13 @@ def then_gam_no_serving_change(ctx: dict) -> None:
         "LineItemCreativeAssociationService", "performLineItemCreativeAssociationAction"
     )
     assert calls == [], f"expected no association action; GAM received {calls}"
+
+
+@then("Google Ad Manager was asked nothing after the seller sold through it")
+def then_gam_was_asked_nothing(ctx: dict) -> None:
+    """No request reached any GAM service: sandbox.mdx (v3.2.7) :232, "MUST NOT make real ad platform API calls"."""
+    requests = ctx["env"].gam_requests_since_sale()
+    assert requests == [], f"expected the seller to ask GAM nothing; it asked {requests}"
 
 
 @then("Google Ad Manager created no creative")
@@ -1516,3 +1589,35 @@ def then_gam_associated_with_both_created_line_items(ctx: dict) -> None:
     line_items = _line_items_created(ctx)
     assert len(line_items) == 2, f"expected two booked line items, got {len(line_items)}"
     then_gam_associated_with_line_items(ctx, ", ".join(str(line_item["id"]) for line_item in line_items))
+
+
+@given(
+    parsers.parse(
+        'the seller\'s last sync of Google Ad Manager line item "{line_item_id}" recorded {impressions:d} impressions'
+    )
+)
+def given_synced_line_item_stats(ctx: dict, line_item_id: str, impressions: int) -> None:
+    """The seller's cache of GAM line item stats, as the background orders sync stores it, holds *impressions*."""
+    ctx["env"].record_line_item_sync(line_item_id, impressions=impressions)
+
+
+@when("the Buyer Agent requests the buyer's booked media buy with its package snapshots")
+def when_request_booked_buy_with_snapshots(ctx: dict) -> None:
+    """get_media_buys for the buy the seller booked in GAM, with snapshots."""
+    from src.core.schemas import GetMediaBuysRequest
+
+    dispatch_request(
+        ctx, req=GetMediaBuysRequest(media_buy_ids=[ctx["live_media_buy"].media_buy_id], include_snapshot=True)
+    )
+
+
+@then(parsers.parse('package "{package_id}" of the booked media buy carries a snapshot of {impressions:d} impressions'))
+def then_booked_package_snapshot_impressions(ctx: dict, package_id: str, impressions: int) -> None:
+    """The package's snapshot on the get_media_buys wire is complete and reports *impressions*."""
+    buy = wire_entry(ctx, "media_buys", media_buy_id=ctx["live_media_buy"].media_buy_id)
+    (package,) = [p for p in buy["packages"] if p.get("package_id") == package_id]
+    assert_wire_snapshot_complete(package)
+    reported = package["snapshot"]["impressions"]
+    assert reported == impressions, (
+        f"package {package_id!r}'s snapshot reports {reported!r} impressions, not {impressions}"
+    )

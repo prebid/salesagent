@@ -74,7 +74,7 @@ ALLOWLIST: set[tuple[str, str]] = {
     # ── Admin blueprints ──
     ("src/admin/blueprints/activity_stream.py", "get_recent_activities"),
     ("src/admin/blueprints/adapters.py", "list_broadstreet_zones"),
-    ("src/admin/blueprints/adapters.py", "save_adapter_config"),
+    # save_adapter_config removed — uses AdapterConfigRepository.choose_adapter
     ("src/admin/blueprints/api.py", "get_tenant_products"),
     ("src/admin/blueprints/auth.py", "gam_authorize"),
     ("src/admin/blueprints/auth.py", "gam_callback"),
@@ -185,7 +185,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/admin/domain_access.py", "find_tenants_by_authorized_email"),
     ("src/admin/domain_access.py", "find_tenants_by_user_record"),
     ("src/admin/services/business_activity_service.py", "get_business_activities"),
-    ("src/admin/services/dashboard_service.py", "get_tenant"),
     ("src/admin/services/media_buy_readiness_service.py", "get_readiness_state"),
     ("src/admin/sync_api.py", "get_sync_history"),
     ("src/admin/sync_api.py", "get_sync_stats"),

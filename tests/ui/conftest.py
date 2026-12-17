@@ -125,7 +125,7 @@ def _ensure_test_auth_enabled(server_db_url):
             )
         conn.execute(text("UPDATE tenants SET auth_setup_mode = true WHERE tenant_id = 'default'"))
         # Configure as GAM tenant so inventory tree UI paths are exercised
-        conn.execute(text("UPDATE tenants SET ad_server = 'google_ad_manager' WHERE tenant_id = 'default'"))
+        conn.execute(text("UPDATE adapter_config SET adapter_type = 'google_ad_manager' WHERE tenant_id = 'default'"))
         # Seed one ad unit so inventory_synced=True and Browse Ad Units is enabled
         conn.execute(
             text(

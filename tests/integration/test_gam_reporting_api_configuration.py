@@ -1,7 +1,7 @@
 """The GAM reporting routes read a tenant's ad server and a principal's advertiser id from the model.
 
-A tenant is on Google Ad Manager when either its legacy ``ad_server`` column or its adapter
-config says so (``Tenant.is_gam_tenant``), and the admin UI stores a principal's advertiser
+A tenant is on Google Ad Manager when its ``adapter_config`` record says so
+(``Tenant.is_gam_tenant``), and the admin UI stores a principal's advertiser
 as ``platform_mappings["google_ad_manager"]["advertiser_id"]`` (``Principal.get_adapter_id``
 reads that and the legacy root key). Each case here is a configuration the admin UI writes,
 answered with the report rather than a 400.
@@ -35,8 +35,7 @@ def reporting_service():
 def test_a_tenant_on_gam_through_its_adapter_config_gets_reporting(
     authenticated_admin_session, bound_factory_session, reporting_service
 ):
-    tenant = TenantFactory(ad_server="mock")
-    AdapterConfigFactory(tenant=tenant, adapter_type="google_ad_manager")
+    tenant = TenantFactory(adapter_config__adapter_type="google_ad_manager")
 
     response = authenticated_admin_session.get(
         f"/api/tenant/{tenant.tenant_id}/gam/reporting/advertiser/123/summary?date_range=today"
@@ -52,7 +51,7 @@ def test_a_tenant_on_gam_through_its_adapter_config_gets_reporting(
 def test_a_principal_mapped_in_the_admin_ui_gets_its_reporting(
     authenticated_admin_session, bound_factory_session, reporting_service
 ):
-    tenant = TenantFactory(ad_server="google_ad_manager")
+    tenant = TenantFactory(adapter_config__adapter_type="google_ad_manager")
     principal = PrincipalFactory(tenant=tenant, platform_mappings={"google_ad_manager": {"advertiser_id": "4242"}})
 
     response = authenticated_admin_session.get(
@@ -73,22 +72,19 @@ _SERVICE_ACCOUNT_WITHOUT_KEY = {"gam_auth_method": "service_account", "gam_netwo
 
 
 @pytest.mark.parametrize(
-    ("ad_server", "adapter_config"),
+    "adapter_config",
     [
-        pytest.param("google_ad_manager", None, id="no-adapter-config"),
-        pytest.param("google_ad_manager", {"gam_auth_method": "oauth"}, id="no-network-code"),
-        pytest.param("google_ad_manager", _SERVICE_ACCOUNT_WITHOUT_KEY, id="service-account-without-key"),
-        # On GAM through its adapter config alone, as the route's own check reads it.
-        pytest.param("mock", _SERVICE_ACCOUNT_WITHOUT_KEY, id="gam-through-adapter-config-without-key"),
+        pytest.param({}, id="no-credentials"),
+        pytest.param({"gam_auth_method": "oauth"}, id="no-network-code"),
+        pytest.param(_SERVICE_ACCOUNT_WITHOUT_KEY, id="service-account-without-key"),
     ],
 )
 def test_a_gam_tenant_not_set_up_for_reporting_is_refused(
-    authenticated_admin_session, bound_factory_session, ad_server, adapter_config
+    authenticated_admin_session, bound_factory_session, adapter_config
 ):
     """Each is a configuration the admin UI writes, so the operator is told what to fix, not a 500."""
-    tenant = TenantFactory(ad_server=ad_server)
-    if adapter_config is not None:
-        AdapterConfigFactory(tenant=tenant, adapter_type="google_ad_manager", **adapter_config)
+    tenant = TenantFactory()
+    AdapterConfigFactory(tenant=tenant, adapter_type="google_ad_manager", **adapter_config)
 
     response = authenticated_admin_session.get(
         f"/api/tenant/{tenant.tenant_id}/gam/reporting/advertiser/123/summary?date_range=today"

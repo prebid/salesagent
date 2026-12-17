@@ -95,6 +95,11 @@ def given_tenant_on_gam_with_service_account(ctx: dict, email: str) -> None:
     _env(ctx).onboard_gam(service_account_email=email)
 
 
+@given(parsers.parse('the tenant\'s ad-server record names Google Ad Manager "{spelling}"'))
+def given_record_spells_gam(ctx: dict, spelling: str) -> None:
+    _env(ctx).spell_adapter_type(spelling)
+
+
 @given(parsers.parse('the tenant\'s inventory sync "{sync_id}" is running'))
 def given_inventory_sync_running(ctx: dict, sync_id: str) -> None:
     _env(ctx).seed_running_inventory_sync(sync_id)

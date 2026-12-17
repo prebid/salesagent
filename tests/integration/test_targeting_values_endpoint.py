@@ -17,7 +17,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 @pytest.fixture
 def gam_custom_targeting_key(bound_factory_session):
     """A GAM tenant with OAuth credentials and one synced custom targeting key."""
-    tenant = TenantFactory(ad_server="google_ad_manager")
+    tenant = TenantFactory()
     AdapterConfigFactory(
         tenant=tenant,
         adapter_type="google_ad_manager",

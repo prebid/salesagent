@@ -6,10 +6,10 @@ quartet (design doc §1) and dispatches purely from the derived
 ``ADDRESS_TABLE`` + the shared ``_run_mcp_client``/``_run_a2a_handler``/
 ``get_rest_client`` primitives on ``BaseTestEnv``/``IntegrationEnv``.
 
-These tests deliberately use envs that do NOT implement ``call_a2a``/
-``call_mcp`` (e.g. ``tests.harness.product_unit.ProductEnv``) to prove the
-client does not need those per-env methods at all — the whole point of the
-design (§1 "MediaBuyDualEnv is the reductio").
+These tests use envs that do NOT implement ``call_a2a``/``call_mcp`` to prove the
+client does not need those per-env methods at all — the whole point of the design
+(§1 "MediaBuyDualEnv is the reductio"). Dispatch of a real tool over MCP and A2A is
+graded by every BDD scenario on those transports.
 """
 
 from __future__ import annotations
@@ -23,47 +23,6 @@ from tests.harness.address_table import NoAddressForTransport, ToolAddress
 from tests.harness.client import AdCPTestClient, _wrap_rest, unwrap_rest_response
 from tests.harness.transport import Transport
 from tests.helpers.credentials import credential_headers
-
-
-class TestClientMcpDispatchNoDb:
-    """MCP dispatch through the generic client — no per-env call_mcp needed."""
-
-    def test_get_products_via_mcp_succeeds(self):
-        from tests.harness.product_unit import ProductEnv
-
-        with ProductEnv() as env:
-            env.add_product(product_id="prod_001", name="Display Ad")
-            client = AdCPTestClient(env)
-
-            result = client.call("get_products", {"brief": "display ads"}, Transport.MCP)
-
-        assert result.is_success, result.error
-        assert result.envelope["transport"] == "mcp"
-        assert result.wire_response is not None
-        # payload is the pinned GetProductsResponse model, not the raw dict —
-        # attribute access, not subscripting.
-        product_ids = [p.product_id for p in result.payload.products]
-        assert product_ids == ["prod_001"]
-
-
-class TestClientA2ADispatchNoDb:
-    """A2A dispatch through the generic client — no per-env call_a2a needed."""
-
-    def test_get_products_via_a2a_succeeds(self):
-        from tests.harness.product_unit import ProductEnv
-
-        with ProductEnv() as env:
-            env.add_product(product_id="prod_001", name="Display Ad")
-            client = AdCPTestClient(env)
-
-            result = client.call("get_products", {"brief": "display ads"}, Transport.A2A)
-
-        assert result.is_success, result.error
-        assert result.envelope["transport"] == "a2a"
-        # payload is the pinned GetProductsResponse model, not the raw dict —
-        # attribute access, not subscripting.
-        product_ids = [p.product_id for p in result.payload.products]
-        assert product_ids == ["prod_001"]
 
 
 class TestClientNoAddressForTransport:

@@ -533,7 +533,6 @@ def seed_targeting_test_tenant(
             tenant_id=tenant_id,
             name=tenant_name,
             subdomain=subdomain,
-            ad_server="mock",
             auth_setup_mode=False,
         )
         session.flush()

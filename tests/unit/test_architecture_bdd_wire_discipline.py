@@ -442,7 +442,7 @@ def _exempted_envelope_get_ids(func: ast.FunctionDef | ast.AsyncFunctionDef) -> 
 _PRIMITIVE_FUNCTIONS = frozenset(
     {
         "bdd/steps/_outcome_helpers.py wire_entry_errors",
-        "bdd/steps/_outcome_helpers.py wire_advisory_errors",
+        "bdd/steps/_outcome_helpers.py advisory_errors",
         # The third document the same protocol position appears in: the errors[] of a
         # FAILED response's envelope. Blessed on the same terms as its two siblings --
         # it goes through result.error_envelope() (which raises on a dead wire) and

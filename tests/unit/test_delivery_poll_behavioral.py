@@ -50,7 +50,6 @@ class TestStatusFilterCompleted:
             env.add_buy(media_buy_id="mb_completed", start_date=date(2025, 1, 1), end_date=date(2025, 6, 30))
             env.add_buy(media_buy_id="mb_active", start_date=date(2026, 1, 1), end_date=date(2026, 12, 31))
             env.add_buy(media_buy_id="mb_ready", start_date=date(2027, 6, 1), end_date=date(2027, 12, 31))
-            env.set_adapter_response("mb_completed", impressions=5000, spend=250.0)
 
             response = env.call_impl(status_filter="completed")
 

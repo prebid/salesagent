@@ -62,7 +62,6 @@ def test_tenant(integration_db):
             subdomain="inv-prof-test",
             # The host this tenant is served at; mandatory on every tenant.
             virtual_host="inv-prof-test.real-configured-domain.test",
-            ad_server="mock",
             is_active=True,
         )
         session.add(tenant)

@@ -450,10 +450,18 @@ def _process_assignments(
             rolls back and never gets here. When update_media_buy is the caller (inline
             creatives), this unit is its unit joined, so this runs once that unit has committed.
             """
-            from src.core.helpers.adapter_helpers import get_adapter_class_for_tenant
+            from src.core.adapter_factory import seller_accounts
             from src.core.tools.media_buy_create import push_creative_to_existing_buy
 
-            if not get_adapter_class_for_tenant(tenant).capabilities.supports_creative_trafficking:
+            # Read with nothing open: the unit that wrote the assignments has committed. A seller
+            # none of whose ad servers takes creatives onto its orders builds no adapter for the
+            # sync: the push's own gate, the built adapter's capability, answers the same for
+            # every buy, a sandbox buy's simulator included (adapter_factory._build_mock), and
+            # an ad server this seller cannot build (Broadstreet) is never asked.
+            if not any(
+                account.adapter_class.capabilities.supports_creative_trafficking
+                for account in seller_accounts(tenant.tenant_id)
+            ):
                 return
             for (creative_id, media_buy_id), package_ids in ad_server_pushes.items():
                 # structural-guard: nested-unit-of-work - after_commit runs this once the unit that committed has closed
@@ -473,7 +481,9 @@ def _process_assignments(
                 errors = assignment_errors_by_creative[creative_id]
                 for package_id in package_ids:
                     assigned.remove(package_id)
-                    errors[package_id] = f"The ad server did not accept creative {creative_id} for package {package_id}"
+                    # One wording for both causes: the ad server refused the creative, or the
+                    # seller refused before asking it (the buy reaches no ad server).
+                    errors[package_id] = f"Creative {creative_id} was not trafficked for package {package_id}"
                 index = next(i for i, r in enumerate(results) if r.creative_id == creative_id)
                 cause = failure.error or AdCPValidationError(details=ValidationDetails(creative_id=creative_id))
                 if creative_id in referenced_only and not assigned and not cause.envelope_only:

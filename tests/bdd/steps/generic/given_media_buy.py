@@ -269,19 +269,19 @@ def _sync_adapter_error_to_db(
 def set_update_adapter_outcome(ctx: dict, error: Exception | None) -> None:
     """Make the adapter the UPDATE path calls succeed (``error`` None) or raise ``error``.
 
-    In process that adapter is ``env.mock['update_adapter']`` (MediaBuyDualEnv); the
-    create-module ``env.mock['adapter']`` is never asked during an update, so a Given
-    that configured only that one changed nothing the update could observe. Success
+    In process that adapter is the env's one ad-server stand-in, ``env.mock['adapter']``
+    (MediaBuyDualEnv), which answers create and update alike. Success
     restores the harness's own adapter contract rather than clearing the side effect,
     which would leave a bare MagicMock as the adapter's answer. The DB knob carries the
     same outcome to the live server's mock adapter on e2e_rest, which raises its
     default transient class (SERVICE_UNAVAILABLE) — the class given here in process.
     """
     from tests.harness._mixins import make_adapter_update_side_effect
+    from tests.harness.media_buy_dual import MediaBuyDualEnv
 
     env = ctx["env"]
-    if "update_adapter" in env.mock:
-        env.mock["update_adapter"].return_value.update_media_buy.side_effect = (
+    if isinstance(env, MediaBuyDualEnv):
+        env.mock["adapter"].return_value.update_media_buy.side_effect = (
             make_adapter_update_side_effect() if error is None else error
         )
     _sync_adapter_error_to_db(
@@ -302,12 +302,11 @@ _REAL_ADAPTER_APPROVAL_OPERATIONS = frozenset({"create_media_buy", "update_media
 
 
 def _configure_adapter_manual_approval(env: Any, *, required: bool, operations: frozenset[str] | None = None) -> None:
-    """Set manual-approval config on EVERY adapter mock the env exposes.
+    """Set manual-approval config on the adapter mock the env exposes (``env.adapter_mocks()``).
 
-    ``env.adapter_mocks()`` lists them: the create module's on MediaBuyCreateEnv, and the
-    update module's as well on MediaBuyDualEnv. The production create/update manual-approval
-    gate reads ``manual_approval_required`` + ``'<op>' in manual_approval_operations``
-    from its OWN module's adapter, so each must be configured.
+    The production create/update manual-approval gate reads ``manual_approval_required`` +
+    ``'<op>' in manual_approval_operations`` from the adapter the factory builds, which in
+    process is the env's one stand-in.
 
     ``operations`` defaults to the two media-buy operations when ``required`` and to none
     otherwise. A Given that wants the adapter to act as a real one with its flag off passes
@@ -369,8 +368,8 @@ def given_tenant_manual_approval(ctx: dict) -> None:
     _set_tenant_human_review(ctx, required=True)
     # Production code checks: manual_approval_required AND
     # "<op>" in adapter.manual_approval_operations. The mock adapter defaults to
-    # manual_approval_operations=[], so configure every adapter mock (create +
-    # update) for manual approval — the update submitted path reads update_adapter.
+    # manual_approval_operations=[], so configure the env's adapter mock for manual
+    # approval — the create and the update submitted paths both read it.
     _configure_adapter_manual_approval(ctx["env"], required=True)
     # Also write to DB so Docker-hosted adapter reads the correct config
     _sync_adapter_approval_to_db(ctx, manual_approval_required=True)

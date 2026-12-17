@@ -34,6 +34,7 @@ from tests.helpers.environ import isolated_environ
 from tests.helpers.settings_injection import ADMIN_UI_AI_CONFIG, KEYLESS_AI_CONFIG, PlatformAICredential
 from tests.helpers.setup_checklist import checklist_on_both_paths, checklist_task_on_both_paths
 from tests.helpers.signing import deployment_kek
+from tests.utils.tenant_setup import seed_ad_server_record
 
 pytestmark = pytest.mark.requires_db
 
@@ -67,7 +68,7 @@ def setup_minimal_tenant(integration_db, test_tenant_id):
             # Required (NOT NULL) and UNIQUE; derived from the tenant_id so sibling
             # fixtures in this module stay distinct.
             virtual_host=f"{test_tenant_id}.adcp.test",
-            ad_server=None,  # Not configured
+            # No adapter_config record: no ad server configured
             created_at=now,
             updated_at=now,
             is_active=True,
@@ -116,7 +117,6 @@ def setup_complete_tenant(integration_db, test_tenant_id):
             name="Complete Tenant",
             subdomain="complete",
             virtual_host=f"{test_tenant_id}.adcp.test",
-            ad_server="google_ad_manager",
             human_review_required=True,
             auto_approve_format_ids=["display_300x250"],
             slack_webhook_url="https://hooks.slack.com/test",
@@ -130,6 +130,7 @@ def setup_complete_tenant(integration_db, test_tenant_id):
         )
         db_session.add(tenant)
         db_session.flush()  # Ensure tenant is created before adding auth config
+        seed_ad_server_record(db_session, tenant, "google_ad_manager")
 
         # Add SSO configuration (required for complete setup)
         auth_config = TenantAuthConfig(
@@ -239,7 +240,7 @@ class TestSetupChecklistService:
 
         # Check critical tasks are incomplete
         # Note: Currency limits, inventory sync, products, and principals only appear
-        # after ad server is configured. A minimal tenant (ad_server=None) won't have these tasks.
+        # after ad server is configured. A minimal tenant (no adapter_config record) won't have these tasks.
         # In single-tenant mode (default), SSO is critical.
         critical = {task["key"]: task for task in status["critical"]}
         assert not critical["ad_server_connected"]["is_complete"]
@@ -309,12 +310,13 @@ class TestSetupChecklistService:
                 name="Partial Tenant",
                 subdomain="partial",
                 virtual_host=f"{test_tenant_id}.adcp.test",
-                ad_server="mock",
                 created_at=now,
                 updated_at=now,
                 is_active=True,
             )
             db_session.add(tenant)
+            db_session.flush()
+            seed_ad_server_record(db_session, tenant)
 
             # Add 2 out of 4 critical items (currency + property)
             currency = CurrencyLimit(
@@ -382,7 +384,6 @@ class TestSetupChecklistService:
                 name="Bulk Test Tenant 1",
                 subdomain="bulk1",
                 virtual_host=f"{tenant_ids[0]}.adcp.test",
-                ad_server=None,
                 created_at=now,
                 updated_at=now,
                 is_active=True,
@@ -395,12 +396,13 @@ class TestSetupChecklistService:
                 name="Bulk Test Tenant 2",
                 subdomain="bulk2",
                 virtual_host=f"{tenant_ids[1]}.adcp.test",
-                ad_server="mock",
                 created_at=now,
                 updated_at=now,
                 is_active=True,
             )
             db_session.add(tenant2)
+            db_session.flush()
+            seed_ad_server_record(db_session, tenant2)
 
             # Add currency and product for tenant 2
             from tests.fixtures.factories import PrincipalFactory
@@ -425,7 +427,6 @@ class TestSetupChecklistService:
                 name="Bulk Test Tenant 3",
                 subdomain="bulk3",
                 virtual_host=f"{tenant_ids[2]}.adcp.test",
-                ad_server="mock",  # Mock adapter is accepted in test environments
                 created_at=now,
                 updated_at=now,
                 is_active=True,
@@ -678,6 +679,46 @@ class TestTaskDetails:
         )
 
     @pytest.mark.parametrize(
+        ("adapter_type", "ad_server_details", "inventory_details"),
+        [
+            (
+                "kevel",
+                "kevel adapter configured",
+                "Kevel adapter configures inventory targeting at product level",
+            ),
+            (
+                "triton_digital",
+                "triton_digital adapter configured",
+                "Triton_Digital adapter configures inventory targeting at product level",
+            ),
+            (
+                "__no_such_ad_server__",
+                "__no_such_ad_server__ adapter - verify configuration",
+                "__no_such_ad_server__ adapter - verify inventory configuration requirements",
+            ),
+        ],
+        ids=["kevel", "triton-alias", "unknown-type"],
+    )
+    def test_ad_server_and_inventory_tasks_read_the_record_through_its_account(
+        self, integration_db, adapter_type, ad_server_details, inventory_details
+    ):
+        """The ad-server and inventory tasks answer from the record's account (``seller_accounts``).
+
+        Kevel and Triton, in any registry spelling, configure their inventory on each product
+        (``AdapterCapabilities.configures_inventory_per_product``). A record naming a type
+        outside the registry is refused by ``seller_accounts``; the checklist shows it as an ad
+        server to verify rather than failing the page. Both enumeration paths answer alike.
+        """
+        with BareIntegrationEnv() as env:
+            TenantFactory(tenant_id="chk-adsrv", adapter_config__adapter_type=adapter_type)
+            env._commit_factory_data()
+            ad_server = checklist_task_on_both_paths("chk-adsrv", "critical", "ad_server_connected")
+            inventory = checklist_task_on_both_paths("chk-adsrv", "critical", "inventory_synced")
+
+        assert (ad_server["is_complete"], ad_server["details"]) == (True, ad_server_details)
+        assert (inventory["is_complete"], inventory["details"]) == (True, inventory_details)
+
+    @pytest.mark.parametrize(
         ("policy", "tenant_fields", "is_complete"),
         [
             (None, {}, False),
@@ -724,12 +765,13 @@ class TestTaskDetails:
                 name="Test",
                 subdomain="test",
                 virtual_host=f"{test_tenant_id}.adcp.test",
-                ad_server="google_ad_manager",  # Real ad server so currency task appears
                 created_at=now,
                 updated_at=now,
                 is_active=True,
             )
             db_session.add(tenant)
+            db_session.flush()
+            seed_ad_server_record(db_session, tenant, "google_ad_manager")  # Real ad server so currency task appears
 
             # Add 2 currencies
             for currency_code in ["USD", "EUR"]:
@@ -769,12 +811,13 @@ class TestTaskDetails:
                 name="Test",
                 subdomain="test_sso_opt",
                 virtual_host=f"{test_tenant_id}.adcp.test",
-                ad_server="mock",
                 created_at=now,
                 updated_at=now,
                 is_active=True,
             )
             db_session.add(tenant)
+            db_session.flush()
+            seed_ad_server_record(db_session, tenant)
             db_session.commit()
 
         # In multi-tenant mode, SSO is optional
@@ -804,7 +847,6 @@ class TestTaskDetails:
                 name="Multi-tenant Publisher",
                 subdomain="test_mtp",
                 virtual_host=f"{test_tenant_id}.adcp.test",
-                ad_server="mock",
                 advertising_policy=AdvertisingPolicyFactory(enabled=False),  # Policy saved (#2698)
                 created_at=now,
                 updated_at=now,
@@ -812,6 +854,7 @@ class TestTaskDetails:
             )
             db_session.add(tenant)
             db_session.flush()
+            seed_ad_server_record(db_session, tenant)
 
             # Add required items to complete critical tasks (SSO is NOT required in multi-tenant mode)
             currency = CurrencyLimit(

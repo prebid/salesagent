@@ -26,11 +26,13 @@ from tests.bdd.steps._outcome_helpers import (
     payload_or_none,
     require_payload,
     wire_advisory_errors,
+    wire_dict,
     wire_entry,
     wire_field,
     wire_matching_entries,
 )
 from tests.bdd.steps.generic._dispatch import dispatch_request
+from tests.bdd.steps.generic._table import comma_list
 from tests.bdd.steps.generic._table import rows as table_rows
 from tests.bdd.steps.generic.then_error import _get_error_message
 from tests.bdd.steps.generic.then_payload import register_boundary_handler
@@ -243,14 +245,15 @@ def given_media_buy_with_status(ctx: dict, mb_id: str, owner: str, status: str) 
 
 
 @given(
-    parsers.parse(
-        'package "{pkg_id}" uses pricing_model "{pricing_model}" with rate {rate:g} and currency "{currency}"'
+    parsers.re(
+        r'packages? "(?P<pkg_ids>[^"]+)" uses? pricing_model "(?P<pricing_model>[^"]+)" '
+        r'with rate (?P<rate>[\d.]+) and currency "(?P<currency>[^"]+)"$'
     )
 )
-def given_package_pricing(ctx: dict, pkg_id: str, pricing_model: str, rate: float, currency: str) -> None:
-    """The most recently seeded buy carries ONE package bought on these terms.
+def given_package_pricing(ctx: dict, pkg_ids: str, pricing_model: str, rate: str, currency: str) -> None:
+    """The most recently seeded buy carries exactly the comma-separated packages, all bought on these terms.
 
-    Rewrites the buy's persisted request to name *pkg_id* and stores the matching
+    Rewrites the buy's persisted request to name each of *pkg_ids* and stores the matching
     ``MediaPackage`` row, both through the fixture machinery: the request package comes
     from ``request_package`` (bound to ``PackageRequest``), the option is named by
     the option row's own ``pricing_option_id``, and its ``pricing_info`` is the same projection
@@ -259,7 +262,9 @@ def given_package_pricing(ctx: dict, pkg_id: str, pricing_model: str, rate: floa
     Fixed-rate terms. The auction Given below is separate because auction pricing carries
     a bid and the rate the buyer is owed is derived, not agreed.
     """
-    _seed_package_terms(ctx, pkg_id, pricing_model=pricing_model, rate=rate, currency=currency, is_fixed=True)
+    _seed_package_terms(
+        ctx, *comma_list(pkg_ids), pricing_model=pricing_model, rate=float(rate), currency=currency, is_fixed=True
+    )
 
 
 @given(
@@ -455,11 +460,29 @@ def given_adapter_package_metrics(ctx: dict, impressions: int, spend: float, pkg
     Per-package, because an effective rate is a ratio of what THIS package delivered; a
     buy-level total would not pin it.
     """
+    _report_package_figures(
+        ctx, _latest_seeded_media_buy_id(ctx), [{"package": pkg_id, "impressions": impressions, "spend": spend}]
+    )
+
+
+@given(parsers.parse('the ad server adapter reports these package figures for "{mb_id}":'))
+def given_adapter_package_figures(ctx: dict, mb_id: str, datatable: list[list[str]]) -> None:
+    """The adapter reports one ``by_package`` entry per table row, with that row's figures.
+
+    The stand-in's buy totals are the sum of the rows (``set_adapter_response``), which is
+    what an ad server reporting these packages states.
+    """
+    _report_package_figures(ctx, _resolve_media_buy_id(ctx, mb_id), table_rows(datatable))
+
+
+def _report_package_figures(ctx: dict, media_buy_id: str, rows: list[dict[str, Any]]) -> None:
+    """The ad server reports one ``by_package`` entry per row; its buy totals are the rows' sum."""
     ctx["env"].set_adapter_response(
-        media_buy_id=_latest_seeded_media_buy_id(ctx),
-        impressions=impressions,
-        spend=spend,
-        packages=[{"package_id": pkg_id, "impressions": impressions, "spend": spend}],
+        media_buy_id=media_buy_id,
+        packages=[
+            {"package_id": row["package"], "impressions": int(row["impressions"]), "spend": float(row["spend"])}
+            for row in rows
+        ],
     )
 
 
@@ -480,7 +503,8 @@ def given_catalog_reprices_package_option(ctx: dict, pkg_id: str, pricing_model:
     """
     from decimal import Decimal
 
-    from tests.factories.product import priced_product
+    from tests.factories import PricingOptionFactory
+    from tests.factories.product import booked_product, priced_product
 
     package = _seeded_package(ctx, pkg_id)
     option = {
@@ -490,7 +514,10 @@ def given_catalog_reprices_package_option(ctx: dict, pkg_id: str, pricing_model:
         "is_fixed": True,
         "rate": Decimal(str(rate)),
     }
-    priced_product(ctx["db_tenant"], product_id=package.package_config["product_id"], pricing_options=[option])
+    # The package's own product exists: the buy booked it. Its option under this id now carries
+    # the new terms, whether the product held one under it or gains one.
+    booked = booked_product(ctx["db_tenant"], package.package_config["product_id"])
+    PricingOptionFactory(product=booked, **option)
     priced_product(ctx["db_tenant"], pricing_options=[option])
 
 
@@ -1972,22 +1999,25 @@ def then_legacy_status_alias(ctx: dict, legacy_status: str, status: str) -> None
     )
 
 
+def _wire_delivery_totals(ctx: dict, metric: str) -> list[Any]:
+    """Each ``media_buy_deliveries[].totals.<metric>`` on the wire, in order; ``None`` where a buy omits it."""
+    return [entry["totals"].get(metric) for entry in wire_field(ctx, "media_buy_deliveries")]
+
+
+def _assert_aggregate_is_sum(ctx: dict, metric: str) -> None:
+    """``aggregated_totals.<metric>`` on the wire equals the sum of the buys' ``totals.<metric>`` on the wire."""
+    aggregate = wire_field(ctx, f"aggregated_totals.{metric}")
+    individual = sum(_wire_delivery_totals(ctx, metric))
+    assert aggregate == individual, (
+        f"aggregated_totals.{metric} ({aggregate}) != sum of the buys' {metric} ({individual})"
+    )
+
+
 @then("the response should include aggregated totals across both media buys")
 def then_has_aggregated_totals(ctx: dict) -> None:
-    """Assert aggregated totals equal the sum of per-delivery totals."""
-    resp = require_payload(ctx)
-    agg = resp.aggregated_totals
-    deliveries = resp.media_buy_deliveries
-    # Aggregated impressions must equal the sum of individual delivery impressions
-    individual_impressions = sum(d.totals.impressions for d in deliveries)
-    assert agg.impressions == individual_impressions, (
-        f"aggregated_totals.impressions ({agg.impressions}) != sum of individual impressions ({individual_impressions})"
-    )
-    # Aggregated spend must equal the sum of individual delivery spend
-    individual_spend = sum(d.totals.spend for d in deliveries)
-    assert agg.spend == individual_spend, (
-        f"aggregated_totals.spend ({agg.spend}) != sum of individual spend ({individual_spend})"
-    )
+    """Assert aggregated impressions and spend on the wire equal the sums of the per-buy totals."""
+    _assert_aggregate_is_sum(ctx, "impressions")
+    _assert_aggregate_is_sum(ctx, "spend")
 
 
 @then('the aggregated_totals should include "roas" as total conversion_value over total spend')
@@ -2001,11 +2031,8 @@ def then_aggregated_roas(ctx: dict) -> None:
     from production's own per-delivery output) means a same-source extraction
     bug cannot self-validate (PR #1430 review).
     """
-    resp = require_payload(ctx)
-    agg = resp.aggregated_totals
-    roas = getattr(agg, "roas", None)
-    assert roas is not None, "aggregated_totals.roas is missing — production does not compute roas"
-    conversion_values = [getattr(d.totals, "conversion_value", None) for d in resp.media_buy_deliveries]
+    roas = wire_field(ctx, "aggregated_totals.roas")
+    conversion_values = _wire_delivery_totals(ctx, "conversion_value")
     assert all(v is not None for v in conversion_values), (
         f"per-delivery totals.conversion_value missing (roas input must be reported per buy): {conversion_values}"
     )
@@ -2024,13 +2051,8 @@ def then_aggregated_cost_per_acquisition(ctx: dict) -> None:
     each, so cpa = 500 / 20 = 25.0. Literal assertion for the same
     same-source-extraction reason as the roas step above.
     """
-    resp = require_payload(ctx)
-    agg = resp.aggregated_totals
-    cpa = getattr(agg, "cost_per_acquisition", None)
-    assert cpa is not None, (
-        "aggregated_totals.cost_per_acquisition is missing — production does not compute cost_per_acquisition"
-    )
-    conversions = [getattr(d.totals, "conversions", None) for d in resp.media_buy_deliveries]
+    cpa = wire_field(ctx, "aggregated_totals.cost_per_acquisition")
+    conversions = _wire_delivery_totals(ctx, "conversions")
     assert all(c is not None for c in conversions), (
         f"per-delivery totals.conversions missing (cpa input must be reported per buy): {conversions}"
     )
@@ -2041,36 +2063,49 @@ def then_aggregated_cost_per_acquisition(ctx: dict) -> None:
 
 @then(parsers.parse('the aggregated_totals should include "media_buy_count" equal to {count:d}'))
 def then_aggregated_media_buy_count(ctx: dict, count: int) -> None:
-    """Assert aggregated_totals.media_buy_count matches the scenario's buy count."""
-    resp = require_payload(ctx)
-    agg = resp.aggregated_totals
-    assert agg.media_buy_count == count, (
-        f"aggregated_totals.media_buy_count ({agg.media_buy_count}) != expected ({count})"
+    """Assert aggregated_totals.media_buy_count on the wire matches the scenario's buy count."""
+    actual = wire_field(ctx, "aggregated_totals.media_buy_count")
+    assert actual == count, f"aggregated_totals.media_buy_count ({actual!r}) != expected ({count})"
+
+
+@then(parsers.parse('the response carries currency "{currency}" whenever it carries aggregated_totals'))
+def then_currency_with_aggregated_totals(ctx: dict, currency: str) -> None:
+    """get-media-buy-delivery-response.json ``/allOf/2`` (v3.2.7): ``currency`` is required when ``aggregated_totals`` is present.
+
+    aggregated_totals is deprecated ("Sellers SHOULD omit this field"), so its absence passes;
+    present, the response's currency must be there and be *currency*.
+    """
+    body = wire_dict(ctx)
+    carried = (("aggregated_totals" in body), body.get("currency"))
+    assert carried in {(False, None), (False, currency), (True, currency)}, (
+        f"aggregated_totals present={carried[0]} with currency {carried[1]!r}; expected currency {currency!r}"
     )
+
+
+@then(parsers.parse('the delivery of "{mb_id}" omits {members}'))
+def then_delivery_omits(ctx: dict, mb_id: str, members: str) -> None:
+    """The buy's ``media_buy_deliveries[]`` entry on the wire carries none of the quoted (dotted) members."""
+    entry = wire_entry(ctx, "media_buy_deliveries", media_buy_id=mb_id)
+    present = []
+    for path in re.findall(r'"([^"]+)"', members):
+        node: Any = entry
+        for key in path.split("."):
+            node = node.get(key) if isinstance(node, dict) else None
+        if node is not None:
+            present.append(path)
+    assert present == [], f"the delivery of {mb_id!r} carries {present}: {entry}"
 
 
 @then("the aggregated impressions should equal the sum of individual impressions")
 def then_aggregated_impressions(ctx: dict) -> None:
-    """Assert aggregated impressions equal sum of individual values."""
-    resp = require_payload(ctx)
-    deliveries = getattr(resp, "media_buy_deliveries", None) or []
-    individual_sum = sum(getattr(getattr(d, "totals", None), "impressions", 0.0) for d in deliveries)
-    agg = getattr(resp, "aggregated_totals", None)
-    assert agg is not None, "Missing aggregated_totals"
-    agg_impressions = getattr(agg, "impressions", 0.0)
-    assert agg_impressions == individual_sum, f"Aggregated impressions {agg_impressions} != sum {individual_sum}"
+    """Assert aggregated impressions on the wire equal the sum of the per-buy impressions."""
+    _assert_aggregate_is_sum(ctx, "impressions")
 
 
 @then("the aggregated spend should equal the sum of individual spend")
 def then_aggregated_spend(ctx: dict) -> None:
-    """Assert aggregated spend equals sum of individual values."""
-    resp = require_payload(ctx)
-    deliveries = getattr(resp, "media_buy_deliveries", None) or []
-    individual_sum = sum(getattr(getattr(d, "totals", None), "spend", 0.0) for d in deliveries)
-    agg = getattr(resp, "aggregated_totals", None)
-    assert agg is not None, "Missing aggregated_totals"
-    agg_spend = getattr(agg, "spend", 0.0)
-    assert agg_spend == individual_sum, f"Aggregated spend {agg_spend} != sum {individual_sum}"
+    """Assert aggregated spend on the wire equals the sum of the per-buy spend."""
+    _assert_aggregate_is_sum(ctx, "spend")
 
 
 @then(parsers.parse('the response should not include an error for "{mb_id}"'))
@@ -3694,9 +3729,14 @@ def _assert_wire_delivery_totals(ctx: dict, mb_id: str, *, impressions: int, spe
     delivery) and compares exact values, not lower bounds.
     """
     totals = wire_entry(ctx, "media_buy_deliveries", media_buy_id=mb_id).get("totals") or {}
+    _assert_impressions_and_spend(totals, impressions=impressions, spend=spend, subject=repr(mb_id))
+
+
+def _assert_impressions_and_spend(totals: dict, *, impressions: int, spend: float, subject: str) -> None:
+    """A wire totals object carries exactly these impressions and this spend."""
     actual = (totals.get("impressions"), totals.get("spend"))
     assert actual == (impressions, spend), (
-        f"Expected {mb_id!r} with {impressions} impressions and {spend} spend, got {actual}"
+        f"Expected {subject} with {impressions} impressions and {spend} spend, got {actual}"
     )
 
 
@@ -4139,20 +4179,19 @@ def _ensure_media_buy_in_db(
 
 def _seed_package_terms(
     ctx: dict,
-    pkg_id: str,
-    *,
+    *pkg_ids: str,
     pricing_model: str,
     rate: float | None,
     currency: str,
     is_fixed: bool,
     bid_price: float | None = None,
 ) -> None:
-    """Give the buy seeded by the preceding Given exactly one package on these terms.
+    """Give the buy seeded by the preceding Given exactly these packages, all on these terms.
 
     Both halves of a package's identity move together: the persisted request names
-    *pkg_id* and the option, and the ``MediaPackage`` row carries the matching
+    each of *pkg_ids* and the option, and each ``MediaPackage`` row carries the matching
     ``pricing_info``. The buy's rows are its packages, so the factory's default package
-    is dropped (delete-orphan) and the named one is the only row the buy carries.
+    is dropped (delete-orphan) and the named ones are the only rows the buy carries.
     """
     env = ctx["env"]
     if env is None or not hasattr(env, "_session"):
@@ -4171,16 +4210,18 @@ def _seed_package_terms(
         is_fixed=is_fixed,
         rate=Decimal(str(rate)) if rate is not None else None,
     )
-    package = request_package(package_id=pkg_id, pricing_option_id=option.pricing_option_id)
+    packages = [request_package(package_id=pkg_id, pricing_option_id=option.pricing_option_id) for pkg_id in pkg_ids]
     if bid_price is not None:
-        package["bid_price"] = bid_price
+        for package in packages:
+            package["bid_price"] = bid_price
 
     buy = _seeded_media_buy(ctx, _latest_seeded_media_buy_id(ctx))
 
-    buy.raw_request = {**(buy.raw_request or {}), "packages": [package]}
+    buy.raw_request = {**(buy.raw_request or {}), "packages": packages}
     attributes.flag_modified(buy, "raw_request")
-    buy.packages[:] = [row for row in buy.packages if row.package_id == pkg_id]
-    MediaPackageFactory(media_buy=buy, package_id=pkg_id, pricing_option=option)
+    buy.packages[:] = [row for row in buy.packages if row.package_id in pkg_ids]
+    for pkg_id in pkg_ids:
+        MediaPackageFactory(media_buy=buy, package_id=pkg_id, pricing_option=option)
     env._session.commit()
 
 

@@ -6,6 +6,7 @@ from typing import Any
 from pydantic import JsonValue
 
 from src.adapters.base import (
+    AdapterCapabilities,
     AdapterCreateRequest,
     AdapterCreateResult,
     AdapterUpdateResult,
@@ -37,6 +38,10 @@ class TritonDigital(AdServerAdapter):
     # Triton Digital specializes in streaming_audio and podcast advertising
     # V3 channel names: audio → streaming_audio
     default_channels = ["streaming_audio", "podcast"]
+
+    # The seller configures this ad server's inventory on each product; nothing else changes from
+    # the base defaults.
+    capabilities = AdapterCapabilities(configures_inventory_per_product=True)
 
     def __init__(
         self,

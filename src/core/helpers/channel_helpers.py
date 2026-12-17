@@ -15,7 +15,10 @@ differently, and a buyer would then be offered a channel the filter would refuse
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from src.adapters.base import AdServerAdapter
 
 
 def effective_channel_names(declared: Iterable[Any] | None, *, adapter_defaults: Sequence[str]) -> set[str]:
@@ -31,8 +34,8 @@ def effective_channel_names(declared: Iterable[Any] | None, *, adapter_defaults:
             members (the Pydantic model's type) and plain strings (the ORM
             column's), because the two readers hold the product in different
             forms and normalizing here is what lets them share the rule.
-        adapter_defaults: Channel names the tenant's adapter reports, from
-            ``get_adapter_default_channels``.
+        adapter_defaults: Channel names the adapter class of the product's ad-server account
+            reports (its ``default_channels``).
 
     Returns:
         Lowercase names. EMPTY means "no basis to answer" -- the product declares
@@ -44,3 +47,13 @@ def effective_channel_names(declared: Iterable[Any] | None, *, adapter_defaults:
     if declared:
         return {str(getattr(channel, "value", channel)).lower() for channel in declared}
     return {name.lower() for name in adapter_defaults}
+
+
+def product_channel_names(product: Any, adapter_class: type[AdServerAdapter]) -> set[str]:
+    """The lowercase channel names *product* offers: those it declares, else its own account's defaults.
+
+    *adapter_class* is the adapter class of the product's own ad-server account
+    (``adapter_class_of``). *product* is the ORM row or the Pydantic model: each carries
+    ``channels``. The rule is :func:`effective_channel_names`.
+    """
+    return effective_channel_names(product.channels, adapter_defaults=adapter_class.default_channels)

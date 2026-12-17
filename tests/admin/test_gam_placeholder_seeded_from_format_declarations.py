@@ -60,11 +60,11 @@ EXPECTED_970x250 = {"width": 970, "height": 250, "expected_creative_count": 1, "
 def gam_seller(factory_session):
     """A GAM tenant an operator can author a product for, built by factories only.
 
-    ``ad_server="google_ad_manager"`` because ``add_product`` reads
-    ``adapter_type = tenant.ad_server or "mock"`` and only that value reaches the GAM
-    branch -- the one that seeds a GAM ``implementation_config``.
+    A GAM ``adapter_config`` record because ``add_product`` reads the record's
+    ``adapter_type`` and only that value reaches the GAM branch -- the one that seeds a GAM
+    ``implementation_config``.
     """
-    tenant = TenantFactory(ad_server="google_ad_manager")
+    tenant = TenantFactory(adapter_config__adapter_type="google_ad_manager")
     selection = seed_property_tag_selection(tenant)
     factory_session.commit()
     return tenant, selection

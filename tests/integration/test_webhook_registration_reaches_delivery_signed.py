@@ -127,7 +127,7 @@ def _register(env: MediaBuyPushRegistrationEnv, what: str, **kwargs: Any) -> Any
     return result.payload
 
 
-def _register_via_create(env: MediaBuyPushRegistrationEnv, *, with_push_config: bool) -> Any:
+def _register_via_create(env: MediaBuyPushRegistrationEnv, *, with_push_config: bool, held: bool = False) -> Any:
     """Run a real create_media_buy over MCP, optionally registering the webhook.
 
     ``with_push_config=False`` is how the update case gets a media buy to
@@ -136,8 +136,13 @@ def _register_via_create(env: MediaBuyPushRegistrationEnv, *, with_push_config: 
     no credentials, so nothing escalates it and it is dispatched UNSIGNED: the
     escalation :func:`_register` describes fires on the ``authentication`` block
     alone, not on the tool.
+
+    ``held`` makes the create wait for the seller's approval, so nothing is delivered until
+    the case completes the step itself.
     """
     tenant, _principal, product, pricing_option = env.setup_media_buy_data()
+    if held:
+        env.hold_creates_for_approval()
     kwargs = env.minimal_create_kwargs(product, pricing_option)
     if not with_push_config:
         return env.call_mcp(**kwargs)
@@ -206,18 +211,17 @@ class TestCreateMediaBuyRegistrationDeliversSigned:
     """``create_media_buy`` registers; the workflow step's status change delivers signed."""
 
     def test_workflow_step_webhook_carries_the_registered_signature(self, integration_db):
+        """The delivery create's own completion sends (media_buy_create.py completes its step)."""
         with MediaBuyPushRegistrationEnv() as env:
-            _register_via_create(env, with_push_config=True)
             env.set_http_status(200)
-
-            env.complete_step(env.push_step("create_media_buy"))
+            _register_via_create(env, with_push_config=True)
 
             _assert_delivered_signed(env)
 
     def test_control_the_delivery_goes_unsigned_when_the_stash_loses_the_credentials(self, integration_db):
         """Reverse-TDD: damage only the stash, and the case above must go red."""
         with MediaBuyPushRegistrationEnv() as env:
-            _register_via_create(env, with_push_config=True)
+            _register_via_create(env, with_push_config=True, held=True)
             env.set_http_status(200)
 
             step = env.push_step("create_media_buy")
@@ -336,7 +340,7 @@ class TestRefusedStashCostsTheWebhookNotTheTransition:
 
     def test_a_gate_refusing_stash_delivers_nothing_and_still_completes(self, integration_db):
         with MediaBuyPushRegistrationEnv() as env:
-            _register_via_create(env, with_push_config=True)
+            _register_via_create(env, with_push_config=True, held=True)
             env.set_http_status(200)
 
             step = env.push_step("create_media_buy")

@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import MagicMock
@@ -28,6 +29,7 @@ from src.core.schemas import CreateMediaBuyRequest, Principal
 from src.core.schemas._base import CreateMediaBuyResult
 from tests.factories.mint import mint, mint_id
 from tests.harness._base import IntegrationEnv, json_safe
+from tests.harness._mixins import AdServerStandInMixin
 from tests.harness._realize import realize_e2e
 from tests.harness.admin_client import AdminOperatorMixin
 from tests.harness.gam import GAM_CLIENT_PATCH, GamSellerMixin
@@ -54,7 +56,16 @@ OMIT_IDEMPOTENCY_KEY: Any = object()
 OMIT_ACCOUNT: Any = object()
 
 
-def _live_ad_server_on_the_live_stack(self: MediaBuyCreateEnv, adapter_type: str) -> None:
+def _no_ad_server_record_on_the_live_stack(self: MediaBuyCreateEnv) -> None:
+    """Realize ``remove_ad_server_record`` on the live e2e stack: delete the row the live server reads."""
+    from tests.factories.core import remove_adapter_config
+
+    remove_adapter_config(self, self._tenant_id)
+
+
+def _live_ad_server_on_the_live_stack(
+    self: MediaBuyCreateEnv, adapter_type: str, *, gam_network_code: str | None = "123456789"
+) -> None:
     """Realize ``run_ad_server`` on the live e2e stack: the row, and only the row.
 
     The live server runs with no patches, so the half of the in-process method that
@@ -68,8 +79,13 @@ def _live_ad_server_on_the_live_stack(self: MediaBuyCreateEnv, adapter_type: str
     and claiming to have set something in a process that is not the server's is the
     silent lie :func:`realize_e2e` exists to prevent.
     """
-    self._write_adapter_config(adapter_type)
+    self._write_adapter_config(adapter_type, gam_network_code=gam_network_code)
 
+
+#: The Kevel network a ``kevel`` record names (``run_ad_server``): never dialled, since building
+#: the adapter makes no network call.
+_KEVEL_NETWORK_ID = "kevel-network-1"
+_KEVEL_API_KEY = "kevel-api-key-1"
 
 #: Audit operation the Mock adapter writes, one row per creative push, as
 #: ``"<adapter_name>.<operation>"`` — so the lookup below is a substring match.
@@ -189,7 +205,12 @@ def _restore_creative_ids(req: CreateMediaBuyRequest, flat: dict[str, Any]) -> N
 
 
 class MediaBuyCreateEnv(
-    GamSellerMixin, PublisherAdagentsMixin, AdminOperatorMixin, PeerCreativeAgentMixin, IntegrationEnv
+    AdServerStandInMixin,
+    GamSellerMixin,
+    PublisherAdagentsMixin,
+    AdminOperatorMixin,
+    PeerCreativeAgentMixin,
+    IntegrationEnv,
 ):
     """Integration test environment for _create_media_buy_impl.
 
@@ -205,7 +226,6 @@ class MediaBuyCreateEnv(
     """
 
     EXTERNAL_PATCHES = {
-        "adapter": "src.core.tools.media_buy_create.get_adapter",
         "slack": "src.core.tools.media_buy_create.get_slack_notifier",
         "context_mgr": "src.core.tools.media_buy_create.get_context_manager",
         "format_spec": "src.core.tools._creative_trafficking._get_format_spec_sync",
@@ -346,27 +366,29 @@ class MediaBuyCreateEnv(
         )
         return product, options[0] if options else None
 
-    def _persist_product_format_ids(self, product_id: str, format_ids: list[dict[str, str]]) -> None:
-        """Change the real catalog row every transport reads, the live server included."""
+    def set_product_columns(self, product_id: str, **columns: Any) -> None:
+        """Set *columns* on the seeded catalog row *product_id*, which every transport reads.
+
+        No ``realize_e2e``: the row is the one the live server reads too, so the in-process
+        and e2e realizations are the same write.
+        """
         from src.core.database.models import Product
 
         product = self._session.get(Product, (self._tenant_id, product_id))
         assert product is not None, f"Product {product_id} was not seeded"
-        product.format_ids = format_ids
+        for column, value in columns.items():
+            setattr(product, column, value)
         self._commit_factory_data()
-
-    @realize_e2e(_persist_product_format_ids)
-    def set_product_format_ids(self, product_id: str, format_ids: list[dict[str, str]]) -> None:
-        """Declare *format_ids* as the product's legacy formats, in-process and on the live server alike."""
-        self._persist_product_format_ids(product_id, format_ids)
 
     def _build_mock_context_manager(self, tool_name: str) -> MagicMock:
         """Mock context manager that delegates create_context / create_workflow_step /
-        link_workflow_to_object to the REAL one.
+        link_workflow_to_object, and the step's status writes, to the REAL one.
 
         Persisting real Context / WorkflowStep / ObjectWorkflowMapping rows lets both
         the manual-approval path and the auto-approve path satisfy the FK constraints
-        that _send_push_notifications relies on to deliver webhooks.
+        that _send_push_notifications relies on to deliver webhooks. The step's status is
+        written for real too (``update_workflow_step``, ``audit_workflow_step_result``):
+        get_task_status and list_tasks read it, as they do on the live server.
         """
         from src.core.context_manager import get_context_manager
 
@@ -405,7 +427,8 @@ class MediaBuyCreateEnv(
         mgr.get_or_create_context.side_effect = _get_or_create_context
         mgr.create_workflow_step.side_effect = _create_workflow_step
         mgr.link_workflow_to_object.side_effect = _link_workflow_to_object
-        mgr.update_workflow_step.return_value = None
+        mgr.update_workflow_step.side_effect = real.update_workflow_step
+        mgr.audit_workflow_step_result.side_effect = real.audit_workflow_step_result
         mgr.add_message.return_value = None
         return mgr
 
@@ -476,6 +499,8 @@ class MediaBuyCreateEnv(
 
     def _configure_mocks(self) -> None:
         """Set up happy-path defaults for external mocks."""
+        # The ad server: every adapter the factory builds is the mock below.
+        self._stand_in_for_the_ad_server()
         # Adapter: mock create_media_buy — the side_effect returns one response
         # package per package the tool handed it, echoing each package_id.
         mock_adapter = MagicMock()
@@ -550,8 +575,11 @@ class MediaBuyCreateEnv(
         mock_adapter.manual_approval_required = False
         mock_adapter.manual_approval_operations = []
         # What the mock ad server declares, not a MagicMock answering truthy for every flag:
-        # core reads the adapter's capabilities to decide what it does before booking.
-        mock_adapter.capabilities = MockAdServer.capabilities
+        # core reads the adapter's capabilities to decide what it does before booking. The one
+        # difference: this ad server takes creatives onto its booked orders, through the
+        # creatives manager above, because the approval replay and the retroactive push
+        # scenarios grade what it is handed, and core asks only such an ad server.
+        mock_adapter.capabilities = replace(MockAdServer.capabilities, supports_creative_trafficking=True)
         self.mock["adapter"].return_value = mock_adapter
 
         # The audit logger is NOT patched: it is our own code, and the audit trail it writes
@@ -676,9 +704,9 @@ class MediaBuyCreateEnv(
         :class:`AdminClient` (``approve_creative_as_seller``), each with this env's adapter
         patch in force and production's engine pointed at the live server's database. So the
         call lands on this mock over e2e_rest too. The server leaves no trace to read
-        instead: ``MockAdServer`` has no ``creatives_manager``, so a server-side approval
-        replay skips the upload ("Adapter does not support creative upload") and a
-        server-side push returns that refusal, writing nothing.
+        instead: a live ``MockAdServer`` takes no creatives onto its orders
+        (``supports_creative_trafficking`` is False), so a server-side approval replay skips
+        the upload and a server-side push has nothing to push, writing nothing.
         """
         return self._assets_handed_to(lambda adapter: adapter.creatives_manager.add_creative_assets)
 
@@ -701,12 +729,11 @@ class MediaBuyCreateEnv(
         return uploaded
 
     def adapter_mocks(self) -> list[MagicMock]:
-        """Every ad-server adapter this env patches, one entry per production ``get_adapter``.
+        """The ad-server adapter this env stands in with, which every tool is handed.
 
         The one list a Given configuring the adapter and a Then reading what it received
-        both walk, so a module that gains its own patched ``get_adapter`` is added here once
-        and both sides see it. This env patches the create module's; a subclass that patches
-        another module's overrides this and appends its own.
+        both walk. The env stands in for the ad server at the factory's builders, so one
+        adapter answers create, update, delivery and the snapshot read alike.
         """
         return [self.mock["adapter"].return_value]
 
@@ -754,13 +781,13 @@ class MediaBuyCreateEnv(
         self.mock["adapter"].return_value.create_media_buy.side_effect = error
 
     @realize_e2e(_live_ad_server_on_the_live_stack)
-    def run_ad_server(self, adapter_type: str) -> None:
+    def run_ad_server(self, adapter_type: str, *, gam_network_code: str | None = "123456789") -> None:
         """Give the tenant a REAL ad-server configuration of *adapter_type*.
 
         Two halves, and the second is the reason this is not just a factory call.
 
-        1. The ``adapter_config`` row, so ``resolve_tenant_adapter_type`` answers
-           *adapter_type* instead of the ``tenant.ad_server`` default. For
+        1. The ``adapter_config`` row, so the factory builds *adapter_type* instead of the
+           mock default. For
            ``google_ad_manager`` a network code goes with it: without one,
            selection refuses at its own ``network_code is required`` check and the
            scenario would grade a half-configured tenant rather than a reachable
@@ -771,25 +798,33 @@ class MediaBuyCreateEnv(
            ``AdCPConfigurationError(field="authentication")``
            (google_ad_manager.py:176) before it builds a client manager, so the
            refusal reaches the wire as CONFIGURATION_ERROR and costs no network
-           call at all.
+           call at all. For ``kevel`` the network credentials go with it: Kevel's constructor
+           checks the principal's Kevel advertiser first, so a principal mapped to none is
+           still refused naming ``advertiser_id``, and one mapped to an advertiser builds the
+           real Kevel adapter, which makes no network call to be built.
 
-        2. The fake adapter STOPS answering. ``EXTERNAL_PATCHES`` replaces
-           ``media_buy_create.get_adapter`` wholesale, so by default no scenario in
-           this env can see which adapter production would have chosen — the
-           decision is the thing being faked. Pointing the patched name's
-           ``side_effect`` at the real :func:`get_adapter` hands the decision back
-           to production while leaving the patch in place for the rest of the env.
-           A scenario that says the tenant runs google_ad_manager and is then
-           served by a MagicMock is not running that ad server, so the two halves
-           have to move together.
+        2. The fake adapter STOPS answering. The env stands in for the ad server at the
+           factory's builders, so by default every adapter is the env's MagicMock, whatever
+           the record names. Handing construction back to the real builders
+           (``run_the_real_ad_server``) makes the record's ad server the one built. A
+           scenario that says the tenant runs google_ad_manager and is then served by a
+           MagicMock is not running that ad server, so the two halves have to move together.
 
         The e2e branch does only half 1: the live server patches nothing, so the
         decision is already production's there.
         """
-        from src.core.helpers.adapter_helpers import get_adapter
+        self._write_adapter_config(adapter_type, gam_network_code=gam_network_code)
+        self._run_the_tenant_adapter_here()
 
-        self._write_adapter_config(adapter_type)
-        self.mock["adapter"].side_effect = get_adapter
+    @realize_e2e(_no_ad_server_record_on_the_live_stack)
+    def remove_ad_server_record(self) -> None:
+        """The tenant has no ``adapter_config`` record: no ad server is configured for it.
+
+        A tenant whose record an operator removed. The record is deleted, and construction is
+        handed back to the real builders, which refuse a tenant with no record.
+        """
+        _no_ad_server_record_on_the_live_stack(self)
+        self._run_the_tenant_adapter_here()
 
     def get_currency_limit(self, currency: str) -> Any:
         """The tenant's ``CurrencyLimit`` row for ``currency``. Raises when there is none.
@@ -804,19 +839,22 @@ class MediaBuyCreateEnv(
         stmt = select(CurrencyLimit).filter_by(tenant_id=self._tenant_id, currency_code=currency)
         return self.get_session().scalars(stmt).one()
 
-    def _write_adapter_config(self, adapter_type: str) -> None:
-        """The ``adapter_config`` row naming *adapter_type*, committed."""
-        from tests.factories import AdapterConfigFactory
+    def _write_adapter_config(self, adapter_type: str, *, gam_network_code: str | None) -> None:
+        """The tenant's ``adapter_config`` record names *adapter_type*, committed."""
+        from tests.factories.core import set_adapter_type
 
-        tenant, _principal = self.setup_default_data()
-        AdapterConfigFactory(
-            tenant=tenant,
-            adapter_type=adapter_type,
-            # Only read on the GAM branch; harmless on the others, and spelling it
-            # unconditionally keeps one call site rather than a per-adapter kwargs dict.
-            gam_network_code="123456789",
+        self.setup_default_data()
+        # The network code is read only on the GAM branch and the Kevel network credentials only
+        # on the Kevel one; harmless on the others, and spelling them unconditionally keeps one
+        # call site rather than a per-adapter kwargs dict.
+        set_adapter_type(
+            self,
+            self._tenant_id,
+            adapter_type,
+            gam_network_code=gam_network_code,
+            kevel_network_id=_KEVEL_NETWORK_ID,
+            kevel_api_key=_KEVEL_API_KEY,
         )
-        self._commit_factory_data()
 
     def _default_account_id(self) -> str:
         """The seeded account's id, or a literal when there is no DB bound.

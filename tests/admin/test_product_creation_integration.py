@@ -85,7 +85,6 @@ def test_tenant(integration_db):
             tenant_id="test_product_tenant",
             name="Test Product Tenant",
             subdomain="test-product",
-            ad_server="mock",
             enable_axe_signals=True,
             auto_approve_format_ids=[],  # Formats now come from creative agents, not local database
             human_review_required=False,

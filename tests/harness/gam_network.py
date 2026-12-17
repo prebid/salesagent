@@ -220,9 +220,14 @@ class ConfiguredGamNetwork:
             )
         )
 
+    def network_id(self, scenario_id: str) -> str:
+        """The network's id for the object the scenario named *scenario_id*."""
+        (network_id,) = [network for network, named in self._scenario_ids.items() if named == scenario_id]
+        return network_id
+
     def line_item(self, scenario_id: str) -> dict[str, Any]:
         """The line item the scenario named *scenario_id*, as the network holds it now."""
-        (network_id,) = [network for network, named in self._scenario_ids.items() if named == scenario_id]
+        network_id = self.network_id(scenario_id)
         (item,) = self._select("LineItemService", "getLineItemsByStatement", f"id = {int(network_id)}")
         return self._scenario_named([item])[0]
 

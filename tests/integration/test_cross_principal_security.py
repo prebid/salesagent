@@ -40,7 +40,6 @@ class TestCrossPrincipalSecurity:
                 name="Security Test Tenant",
                 subdomain="security-test",
                 is_active=True,
-                ad_server="mock",
                 enable_axe_signals=True,
                 authorized_emails=[],
                 authorized_domains=[],
@@ -215,7 +214,6 @@ class TestCrossPrincipalSecurity:
                 name="Second Tenant",
                 subdomain="second-tenant",
                 is_active=True,
-                ad_server="mock",
             )
             session.add(tenant2)
 

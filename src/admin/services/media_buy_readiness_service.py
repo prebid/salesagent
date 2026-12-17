@@ -161,7 +161,7 @@ class MediaBuyReadinessService:
             # Determine if tenant uses GAM
             tenant_stmt = select(Tenant).filter_by(tenant_id=tenant_id)
             tenant = session.scalars(tenant_stmt).first()
-            if tenant and hasattr(tenant, "ad_server") and tenant.ad_server == "google_ad_manager":
+            if tenant and tenant.is_gam_tenant:
                 # Check if we have GAM order data for this media buy
                 order_stmt = select(GAMOrder).filter_by(tenant_id=tenant_id, order_id=media_buy_id)
                 gam_order = session.scalars(order_stmt).first()

@@ -1,6 +1,5 @@
 # from .xandr import XandrAdapter  # Temporarily disabled - needs schema updates
 from dataclasses import dataclass
-from typing import cast
 
 from src.core.exceptions import AdCPConfigurationError
 
@@ -10,14 +9,14 @@ from .base import BaseConnectionConfig as BaseConnectionConfig
 from .base import BaseProductConfig as BaseProductConfig
 from .base import TargetingCapabilities as TargetingCapabilities
 from .broadstreet import BroadstreetAdapter
-from .creative_engine import CreativeEngineAdapter
 from .google_ad_manager import GoogleAdManager as GAMAdapter
 from .kevel import Kevel as KevelAdapter
 from .mock_ad_server import MockAdServer as MockAdapter
 from .triton_digital import TritonDigital as TritonAdapter
 
-# Map of adapter type strings to adapter classes
-ADAPTER_REGISTRY = {
+# Map of adapter type strings to adapter classes. Each is an ad-server adapter;
+# ``creative_engine`` left it because CreativeEngineAdapter is not one (#2523).
+ADAPTER_REGISTRY: dict[str, type[AdServerAdapter]] = {
     "gam": GAMAdapter,
     "google_ad_manager": GAMAdapter,
     "broadstreet": BroadstreetAdapter,
@@ -25,10 +24,23 @@ ADAPTER_REGISTRY = {
     "mock": MockAdapter,
     "triton": TritonAdapter,
     "triton_digital": TritonAdapter,
-    "creative_engine": CreativeEngineAdapter,
     # 'xandr': XandrAdapter,
     # 'microsoft_monetize': XandrAdapter
 }
+
+
+#: Every ``adapter_type`` spelling the registry resolves to Google Ad Manager: the set a SQL
+#: filter on ``adapter_config.adapter_type`` matches, lower-cased as the lookup is.
+GAM_ADAPTER_TYPES: frozenset[str] = frozenset(name for name, cls in ADAPTER_REGISTRY.items() if cls is GAMAdapter)
+
+
+def is_gam_adapter_type(adapter_type: str | None) -> bool:
+    """Whether *adapter_type* names Google Ad Manager: the registry resolves it to the GAM class.
+
+    The one answer to "is this record GAM", so ``gam`` and ``google_ad_manager`` agree
+    everywhere, as they do where the adapter factory builds the adapter.
+    """
+    return adapter_type is not None and find_adapter_class(adapter_type) is GAMAdapter
 
 
 @dataclass
@@ -49,7 +61,7 @@ def get_adapter_schemas(adapter_type: str) -> AdapterSchemas | None:
     Returns:
         AdapterSchemas if adapter exists, None otherwise
     """
-    adapter_class = ADAPTER_REGISTRY.get(adapter_type.lower())
+    adapter_class = find_adapter_class(adapter_type)
     if not adapter_class:
         return None
 
@@ -61,54 +73,14 @@ def get_adapter_schemas(adapter_type: str) -> AdapterSchemas | None:
     )
 
 
-def get_adapter(adapter_type: str, config: dict, principal):
-    """Factory function to get the appropriate adapter instance."""
-    adapter_class = ADAPTER_REGISTRY.get(adapter_type.lower())
-    if not adapter_class:
-        raise AdCPConfigurationError()
-    return adapter_class(config, principal)
+def find_adapter_class(adapter_type: str) -> type[AdServerAdapter] | None:
+    """The adapter class the registry names for *adapter_type*, in any letter case, or None."""
+    return ADAPTER_REGISTRY.get(adapter_type.lower())
 
 
 def get_adapter_class(adapter_type: str) -> type[AdServerAdapter]:
     """Get the adapter class for a given adapter type."""
-    adapter_class = ADAPTER_REGISTRY.get(adapter_type.lower())
+    adapter_class = find_adapter_class(adapter_type)
     if not adapter_class:
-        raise AdCPConfigurationError()
-    return cast("type[AdServerAdapter]", adapter_class)
-
-
-def get_adapter_default_channels(adapter_type: str | None) -> list[str]:
-    """Get default advertising channels for an adapter type.
-
-    Default channels are defined on each adapter class's default_channels attribute.
-
-    Args:
-        adapter_type: Adapter type name (e.g., "google_ad_manager", "mock", "kevel", "triton"),
-            or ``None`` for a tenant with no ad server configured, which has no defaults.
-
-    Returns:
-        List of default channel names for the adapter; empty when none is configured.
-    """
-    adapter_class = ADAPTER_REGISTRY.get(adapter_type) if adapter_type else None
-    if adapter_class and hasattr(adapter_class, "default_channels"):
-        return adapter_class.default_channels
-    return []
-
-
-def get_adapter_default_delivery_measurement(adapter_type: str) -> dict[str, str]:
-    """Get default delivery_measurement for an adapter type.
-
-    Per AdCP spec, delivery_measurement is REQUIRED on all products.
-    This function returns the adapter-specific default when a product
-    does not have delivery_measurement configured.
-
-    Args:
-        adapter_type: Adapter type name (e.g., "google_ad_manager", "mock")
-
-    Returns:
-        Dict with at least "provider" key for the adapter's default measurement.
-    """
-    adapter_class = ADAPTER_REGISTRY.get(adapter_type)
-    if adapter_class and hasattr(adapter_class, "default_delivery_measurement"):
-        return adapter_class.default_delivery_measurement
-    return {"provider": "publisher"}
+        raise AdCPConfigurationError(internal_detail=LookupError(f"adapter type {adapter_type!r} is not registered"))
+    return adapter_class

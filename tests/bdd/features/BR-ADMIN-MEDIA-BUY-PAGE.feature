@@ -24,3 +24,31 @@ Feature: BR-ADMIN-MEDIA-BUY-PAGE The operator's media buy page shows what the se
     Given the buy "mb_updated" holds package "pkg_001" with a budget of 7000, created with 5000
     When the operator opens the page of the buy "mb_updated"
     Then the page shows the package "pkg_001" with the budget "$7000.00"
+
+  # The page's delivery metrics are read as the buy's owner on the buy's own account, through
+  # the adapter of the buy's ad-server account (docs/design/ad-server-boundary.md, "Work outside
+  # a request"). The seller's mock ad server answers with the figures the Given seeds.
+  @T-ADMIN-MBPAGE-002 @main-flow
+  Scenario: The page shows an active buy's delivery figures
+    Given the buy "mb_live" is active, and its ad server reports 1200 impressions and 34.50 spend
+    When the operator opens the page of the buy "mb_live"
+    Then the page shows delivery of "1,200" impressions and "USD 34.50" spend
+
+  # A buy whose product the seller deleted reaches no ad server until #2483 archives products
+  # instead; the page still renders, and says why it has no figures where they would be.
+  @T-ADMIN-MBPAGE-003
+  Scenario: The page renders a buy whose product was deleted, naming the refusal where the metrics would be
+    Given the buy "mb_live" is active, and its ad server reports 1200 impressions and 34.50 spend
+    And the seller deleted the product of the buy "mb_live"
+    When the operator opens the page of the buy "mb_live"
+    Then the page shows no delivery figures, and names the refusal CONFIGURATION_ERROR
+
+  # Interim: the owner's 2026-12-16 ruling lets reads proceed on a suspended account
+  # (docs/accounts/overview.mdx :117 at v3.2.7); this row flips when the run re-checks the
+  # account per task (#2903, #2904). Today the owner does not resolve, so the page names that.
+  @T-ADMIN-MBPAGE-004
+  Scenario: The page renders a buy on a suspended account, naming the refusal where the metrics would be
+    Given the buy "mb_live" is active, and its ad server reports 1200 impressions and 34.50 spend
+    And the account of the buy "mb_live" is suspended
+    When the operator opens the page of the buy "mb_live"
+    Then the page shows no delivery figures, and names the refusal ACCOUNT_SUSPENDED

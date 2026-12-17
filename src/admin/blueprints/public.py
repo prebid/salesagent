@@ -7,6 +7,7 @@ from decimal import Decimal
 from flask import Blueprint, flash, redirect, render_template, request, session, url_for
 from sqlalchemy import select
 
+from src.adapters import is_gam_adapter_type
 from src.admin.blueprints.core import get_tenant_from_hostname
 from src.admin.utils import tenant_access_refusal
 from src.admin.utils.helpers import clear_session_identity, session_is_tenant_scoped
@@ -19,7 +20,6 @@ from src.core.database.repositories.principal import PrincipalRepository
 from src.services.tenant_provisioning import (
     CurrencyLimitSetup,
     TenantSetup,
-    build_adapter_config,
     build_admin_user,
     build_currency_limits,
     build_tenant,
@@ -209,7 +209,7 @@ def provision_tenant():
         gam_network_code = None
         kevel_network_id = None
         kevel_api_key = None
-        if adapter_type == "google_ad_manager" and session.get("gam_oauth_completed"):
+        if is_gam_adapter_type(adapter_type) and session.get("gam_oauth_completed"):
             gam_refresh_token = session.pop("gam_refresh_token")
             gam_network_code = session.pop("gam_network_code", None)
             session.pop("gam_oauth_completed", None)
@@ -249,11 +249,6 @@ def provision_tenant():
         # same name — the SELECT above is a paranoia fast path, not a claim check.
         # The user-facing subdomain race is answered in tenant_management_api.
         db_session.add(new_tenant)  # structural-guard: uniqueness-index-verdict - generated ids, no user race
-
-        # Create adapter configuration
-        adapter_config = build_adapter_config(tenant_setup, now=now)
-
-        db_session.add(adapter_config)
 
         # Create default currency limit (USD with $10,000 daily budget)
         currency_limit = build_currency_limits(tenant_id, tenant_setup.currency_limits)[0]
@@ -321,7 +316,13 @@ def provision_tenant():
         # credential is readable by anyone who holds the cookie. So there is no
         # flash, no session stash and no redirect: rendering here is what keeps the
         # credential in the response body alone.
-        return render_template("signup_complete.html", tenant=new_tenant, api_token=demo_token)
+        return render_template(
+            "signup_complete.html",
+            tenant=new_tenant,
+            adapter_type=adapter_type,
+            is_gam=is_gam_adapter_type(adapter_type),
+            api_token=demo_token,
+        )
 
 
 @public_bp.route("/signup/complete")
@@ -339,5 +340,7 @@ def signup_complete():
         if not tenant:
             flash("Tenant not found", "error")
             return redirect(url_for("public.landing"))
+        adapter_type = tenant.adapter_type
+        is_gam = tenant.is_gam_tenant
 
-    return render_template("signup_complete.html", tenant=tenant)
+    return render_template("signup_complete.html", tenant=tenant, adapter_type=adapter_type, is_gam=is_gam)

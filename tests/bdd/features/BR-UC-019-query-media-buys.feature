@@ -627,7 +627,11 @@ Feature: BR-UC-019 Query Media Buys
     Then the response is compliant with the get_media_buys spec
     And package "pkg-001" should have snapshot_unavailable_reason "SNAPSHOT_UNSUPPORTED"
     And package "pkg-002" should have snapshot_unavailable_reason "SNAPSHOT_UNSUPPORTED"
+    And the response's errors carry no X_PREBID_PERSISTED_VALUE_UNRENDERABLE
     # BR-RULE-153 INV-3: All packages get SNAPSHOT_UNSUPPORTED
+    # Locally added: the buy reached its ad server, which reports no realtime delivery. A buy that
+    # reached none answers SNAPSHOT_UNSUPPORTED too, with the seller's persisted-value advisory;
+    # its absence tells the two apart.
 
   @T-UC-019-inv-153-4 @invariant @BR-RULE-153
   Scenario: INV-4 holds - temporarily unavailable when adapter supports but no data
@@ -767,6 +771,23 @@ Feature: BR-UC-019 Query Media Buys
     And the response should include media buy "mb-002"
     And the response should include media buy "mb-003"
     # BR-RULE-151 INV-5: explicit media_buy_ids suppresses the implicit {active} default
+
+  # LOCAL ADDITION, the other half of BR-RULE-151 INV-5: media_buy_ids suppresses only the
+  # IMPLICIT filter. get-media-buys-request.json status_filter: "Defaults to ["active"] when
+  # media_buy_ids is omitted. When media_buy_ids is provided, no implicit status filter is
+  # applied." An explicit status_filter still applies, so a named buy in another status is
+  # left out.
+  # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-media-buys-request.json pointer=/properties/status_filter
+  # Graded by the storyboard step filter_media_buys (media_buy_ids with status_filter ["paused"]).
+  # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/protocols/media-buy/scenarios/read_filter_behavior.yaml pointer=/phases/0/steps/0
+  @T-UC-019-local-ids-with-explicit-status-filter @invariant @BR-RULE-151 @schema-v3.1
+  Scenario: media_buy_ids with an explicit status_filter leaves out a named buy in another status
+    Given the principal "buyer-001" owns media buy "mb-001" with status "active"
+    And the principal "buyer-001" owns media buy "mb-002" with status "completed"
+    When the Buyer Agent sends a get_media_buys request naming media_buy_ids ["mb-001","mb-002"] and status_filter "active"
+    Then the response is compliant with the get_media_buys spec
+    And the response should include media buy "mb-001" with status "active"
+    And the response should not include media buy "mb-002"
 
   @T-UC-019-partition-history @partition @include_history @schema-v3.1
   Scenario Outline: include_history partitions - <partition>
@@ -1329,6 +1350,14 @@ Feature: BR-UC-019 Query Media Buys
 
   # AdCP 3.2.7 error-handling: usable results may carry terminal platform advisories.
   # Stored-value rehydration is ungraded by the upstream storyboard (BR-RULE-294).
+  # LOCAL ADDITION: the three *_list_* rows. A stored property_list and collection_list read
+  # back at media_buys[].packages[].targeting_overlay, alone and together (core/targeting.json
+  # references core/property-list-ref.json and core/collection-list-ref.json). The
+  # inventory_list_targeting storyboard reads property_list.list_id at that path after create
+  # and after update; collection_list read-back is ungraded there.
+  # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/targeting.json pointer=/properties/property_list
+  # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/targeting.json pointer=/properties/collection_list
+  # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/protocols/media-buy/scenarios/inventory_list_targeting.yaml pointer=/phases/verify_create_persisted
   @T-UC-019-partition-targeting-rehydration @partition @targeting_overlay @schema-v3.1
   Scenario Outline: targeting_overlay rehydration - <partition>
     Given the principal "buyer-001" owns media buy "mb-001" with package "pkg-001"
@@ -1344,6 +1373,9 @@ Feature: BR-UC-019 Query Media Buys
       | targeting_rehydrates_cleanly          | package "pkg-001" package_config key targeting_overlay holds the JSON value {"geo_countries": ["US"]}             | {"geo_countries": ["US"]}  | 0     |
       | legacy_targeting_key                  | package "pkg-001" package_config has no targeting_overlay key but has legacy targeting {"geo_countries": ["US"]} | {"geo_countries": ["US"]}  | 0     |
       | rehydration_typeerror_partial_success  | package "pkg-001" package_config key targeting_overlay holds the JSON value "not a dict"                         | null                       | 1     |
+      | property_list_rehydrates              | package "pkg-001" package_config key targeting_overlay holds the JSON value {"property_list": {"agent_url": "https://gov.example", "list_id": "acme_outdoor_allowlist_v1"}} | {"property_list": {"agent_url": "https://gov.example", "list_id": "acme_outdoor_allowlist_v1"}} | 0 |
+      | collection_list_rehydrates            | package "pkg-001" package_config key targeting_overlay holds the JSON value {"collection_list": {"agent_url": "https://gov.example", "list_id": "acme_outdoor_collections_v1"}} | {"collection_list": {"agent_url": "https://gov.example", "list_id": "acme_outdoor_collections_v1"}} | 0 |
+      | both_list_types_rehydrate             | package "pkg-001" package_config key targeting_overlay holds the JSON value {"property_list": {"agent_url": "https://gov.example", "list_id": "acme_outdoor_allowlist_v1"}, "collection_list": {"agent_url": "https://gov.example", "list_id": "acme_outdoor_collections_v1"}} | {"property_list": {"agent_url": "https://gov.example", "list_id": "acme_outdoor_allowlist_v1"}, "collection_list": {"agent_url": "https://gov.example", "list_id": "acme_outdoor_collections_v1"}} | 0 |
 
   @T-UC-019-inv-294-3 @invariant @BR-RULE-294 @error @schema-v3.1
   Scenario: INV-3 holds - corrupt targeting yields a terminal persisted-value advisory and null overlay

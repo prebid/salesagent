@@ -34,6 +34,7 @@ from tests.helpers.local_mcp_origin import MCPOrigin, run_mcp_origin
 from tests.helpers.tls_material import load_gen_test_tls, server_ssl_context
 from tests.integration.migration_helpers import parse_postgres_url
 from tests.utils.database_helpers import vhost_for
+from tests.utils.tenant_setup import seed_ad_server_record
 
 # ---------------------------------------------------------------------------
 # Shared test helpers for media buy repository tests
@@ -247,7 +248,6 @@ def test_tenant_with_data(integration_db):
             # routes to it by Host — these fixtures address the tenant directly.
             virtual_host=vhost_for(tenant_data["tenant_id"]),
             is_active=tenant_data["is_active"],
-            ad_server="mock",  # Mock adapter is accepted in test environments (ADCP_TESTING=true)
             auth_setup_mode=False,  # Disable setup mode for production-ready auth
             auto_approve_format_ids=[],  # JSONType expects list, not json.dumps()
             human_review_required=False,
@@ -261,6 +261,10 @@ def test_tenant_with_data(integration_db):
 
         # Add all required setup data for tests to pass setup checklist validation
         tenant_id = tenant_data["tenant_id"]
+
+        # The adapter_config record every production tenant has, which the adapter factory
+        # reads (#2523): the mock adapter.
+        seed_ad_server_record(db_session, tenant)
 
         # CurrencyLimit (required for budget validation)
         currency_limit = CurrencyLimit(
@@ -286,7 +290,7 @@ def test_tenant_with_data(integration_db):
         seed_verified_website(db_session, tenant_id, "fixture-default.psatest.com", name="Fixture Default Property")
 
         # Principal (required for setup completion)
-        # Include both kevel and mock mappings to support ad_server="kevel" (which is production-ready)
+        # Include both kevel and mock mappings to support a kevel adapter record (which is production-ready)
         # with_token, not access_token=: the row keeps sha256 plus a display prefix,
         # so the plaintext is an ARGUMENT to the constructor rather than a column.
         principal = Principal.with_token(
@@ -374,7 +378,6 @@ def sample_tenant(integration_db):
             subdomain="test",
             virtual_host="test-tenant.adcp.test",
             is_active=True,
-            ad_server="mock",  # Mock adapter is accepted in test environments (ADCP_TESTING=true)
             auth_setup_mode=False,  # Disable setup mode for production-ready auth
             enable_axe_signals=True,
             authorized_emails=["test@example.com"],
@@ -387,6 +390,10 @@ def sample_tenant(integration_db):
         )
         session.add(tenant)
         session.commit()
+
+        # The adapter_config record every production tenant has, which the adapter factory
+        # reads (#2523): the mock adapter.
+        seed_ad_server_record(session, tenant)
 
         # Add required CurrencyLimit (required for media buys)
         currency_limit = CurrencyLimit(
@@ -967,8 +974,9 @@ def add_required_setup_data(session, tenant_id: str):
             tenant.authorized_emails = ["test@example.com"]
             attributes.flag_modified(tenant, "authorized_emails")
         tenant.auth_setup_mode = False
-        if tenant.ad_server is None:
-            tenant.ad_server = "mock"
+        # The adapter_config record every production tenant has, which the adapter factory
+        # reads (#2523): the mock adapter, when the tenant has none.
+        seed_ad_server_record(session, tenant)
         # A tenant with no saved policy fails the advertising_policy task (#2698).
         if tenant.advertising_policy is None:
             tenant.advertising_policy = AdvertisingPolicyFactory(enabled=False)
@@ -1103,7 +1111,6 @@ def seed_error_test_tenant(
         tenant_id=tenant_id,
         name=tenant_name,
         subdomain=subdomain,
-        ad_server="mock",
         human_review_required=False,
         is_active=True,
     )

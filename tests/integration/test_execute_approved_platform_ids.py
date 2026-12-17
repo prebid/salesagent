@@ -33,6 +33,7 @@ import pytest
 from src.adapters.base import AdapterCreateResult
 from src.core.database.database_session import get_db_session, get_engine
 from src.core.database.models import MediaPackage as DBMediaPackage
+from tests.harness._mixins import ad_server_stand_in
 from tests.helpers.gam_client import build_gam_adapter, gam_line_item, gam_tag_asset, stub_gam_client_manager
 from tests.helpers.media_buy_approval import run_approval
 
@@ -232,10 +233,7 @@ def _run_execute_approved(media_buy_id, tenant_id, adapter_response):
             return_value=adapter_response,
         ),
         patch("src.core.tools.media_buy_create._validate_creatives_before_adapter_call"),
-        patch(
-            "src.core.tools.media_buy_create.get_adapter",
-            return_value=type("MockAdapter", (), {"orders_manager": None})(),
-        ),
+        ad_server_stand_in(type("MockAdapter", (), {"orders_manager": None})()),
     ):
         return run_approval(media_buy_id, tenant_id)
 
@@ -266,10 +264,7 @@ class TestExecuteApprovedPlatformIds:
                 return_value=adapter_response,
             ),
             patch("src.core.tools.media_buy_create._validate_creatives_before_adapter_call"),
-            patch(
-                "src.core.tools.media_buy_create.get_adapter",
-                return_value=type("MockAdapter", (), {"orders_manager": None})(),
-            ),
+            ad_server_stand_in(type("MockAdapter", (), {"orders_manager": None})()),
         ):
             result = run_approval(media_buy_id, tenant_id)
 
@@ -520,7 +515,7 @@ class TestExecuteApprovedEnrichesSellerConcept:
                 "src.core.tools.media_buy_create._build_adapter_asset_from_creative",
                 return_value=(valid_asset, None),
             ),
-            patch("src.core.tools.media_buy_create.get_adapter", return_value=mock_adapter),
+            ad_server_stand_in(mock_adapter),
         ):
             result = run_approval(media_buy_id, tenant_id)
 

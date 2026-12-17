@@ -321,12 +321,13 @@ validation, production, and anything adapter-specific — see
 
 ### The tenant does not use the mock adapter
 
-Check which adapter the tenant selects — `adapter_config.adapter_type` is the
-source of truth, with `tenants.ad_server` as fallback:
+Check which adapter the tenant selects. The `adapter_config` record is the one
+source; a tenant with no record has no adapter and is refused with
+`CONFIGURATION_ERROR`:
 
 ```bash
 docker compose exec postgres psql -U adcp_user -d adcp \
-  -c "SELECT t.tenant_id, t.ad_server, a.adapter_type
+  -c "SELECT t.tenant_id, a.adapter_type
       FROM tenants t LEFT JOIN adapter_config a USING (tenant_id)
       WHERE t.tenant_id = 'your-tenant';"
 ```

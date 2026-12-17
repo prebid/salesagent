@@ -92,8 +92,8 @@ class Tenant(Base, JSONValidatorMixin):
     billing_plan: Mapped[str] = mapped_column(String(50), default="standard")
     billing_contact: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
-    # New columns from migration
-    ad_server: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    # The tenants table's ``ad_server`` column is no longer mapped: the ``adapter_config`` record is the
+    # one source for which ad server a tenant uses (``adapter_type`` below). #2890 drops the column.
     # NOTE: currency_code, max_daily_budget, min_product_spend moved to currency_limits table
     enable_axe_signals: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     authorized_emails: Mapped[list[str] | None] = mapped_column(JSONType, nullable=True)
@@ -360,24 +360,20 @@ class Tenant(Base, JSONValidatorMixin):
         return canonical_agent_url(self)
 
     @property
-    def is_gam_tenant(self) -> bool:
-        """Check if this tenant is using Google Ad Manager adapter.
+    def adapter_type(self) -> str | None:
+        """The ad server this tenant uses: its ``adapter_config`` record's ``adapter_type``.
 
-        Checks both legacy ad_server field and current adapter_config.adapter_type.
-        This is the single source of truth for GAM tenant detection.
-
-        Returns:
-            bool: True if tenant is using GAM, False otherwise
+        None when the tenant has no record. The record is the one source; nothing falls back
+        to the mock adapter.
         """
-        # Check legacy ad_server field
-        if self.ad_server == "google_ad_manager":
-            return True
+        return self.adapter_config.adapter_type if self.adapter_config else None
 
-        # Check adapter_config relationship
-        if self.adapter_config and self.adapter_config.adapter_type == "google_ad_manager":
-            return True
+    @property
+    def is_gam_tenant(self) -> bool:
+        """Whether this tenant's ``adapter_config`` record names Google Ad Manager, in any spelling."""
+        from src.adapters import is_gam_adapter_type
 
-        return False
+        return is_gam_adapter_type(self.adapter_type)
 
 
 # There is no CreativeFormat model and no formats table: creative formats are fetched from

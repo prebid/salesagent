@@ -12,7 +12,7 @@ from src.admin.services.business_activity_service import get_business_activities
 from src.admin.services.media_buy_readiness_service import MediaBuyReadinessService
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Creative, PersistedMediaBuyStatus, Product, Tenant
-from src.core.database.repositories import MediaBuyRepository
+from src.core.database.repositories import MediaBuyRepository, TenantLookupRepository
 from src.core.operator_errors import best_effort
 from src.core.schemas import CreativeStatusEnum
 
@@ -34,10 +34,7 @@ class DashboardService:
         """Get tenant object, cached for this service instance."""
         if self._tenant is None:
             with get_db_session() as db_session:
-                from sqlalchemy import select
-
-                stmt = select(Tenant).filter_by(tenant_id=self.tenant_id)
-                self._tenant = db_session.scalars(stmt).first()
+                self._tenant = TenantLookupRepository(db_session).find_by_id(self.tenant_id)
         return self._tenant
 
     def get_dashboard_metrics(self) -> dict[str, Any]:

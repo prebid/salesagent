@@ -831,9 +831,9 @@
                         <p>Perfect for development and testing. No external setup required.</p>
                     </div>
 
-                    <div id="gam-adapter-card" class="adapter-card {% if active_adapter == 'google_ad_manager' %}current{% endif %}"
+                    <div id="gam-adapter-card" class="adapter-card {% if is_gam %}current{% endif %}"
                          onclick="selectGAMAdapter()">
-                        {% if active_adapter == 'google_ad_manager' %}
+                        {% if is_gam %}
                         <span class="adapter-badge">Current</span>
                         {% endif %}
                         <h4>Google Ad Manager</h4>
@@ -875,11 +875,12 @@
             <!-- Adapter-specific configuration loaded from adapter templates -->
             <div id="adapter-config">
                 {% if active_adapter %}
-                {% include "adapters/" ~ active_adapter ~ "/connection_config.html" ignore missing %}
+                {# GAM in any registry spelling ("gam" too) has one panel directory #}
+                {% include "adapters/" ~ ("google_ad_manager" if is_gam else active_adapter) ~ "/connection_config.html" ignore missing %}
                 {% endif %}
 
                 {# LEGACY: Keep original GAM config as fallback until fully migrated #}
-                {% if active_adapter == 'google_ad_manager' and false %}{# Disabled - using adapter template #}
+                {% if is_gam and false %}{# Disabled - using adapter template #}
                 <div class="form-section" style="margin-top: 2rem;">
                     <h3>Google Ad Manager Configuration</h3>
 
@@ -1793,7 +1794,7 @@ Exclude any products that don't match the brand's tone.</pre>
                 <p>Sync and manage ad units, placements, and targeting options from your ad server</p>
             </div>
 
-            {% if active_adapter == 'google_ad_manager' %}
+            {% if is_gam %}
             <div class="form-section">
                 <h3>Inventory Sync Status</h3>
 
@@ -2625,12 +2626,11 @@ result = await client.tools.get_products(brief="video ads")</pre>
 <div id="settings-config"
      data-tenant-id="{{ tenant.tenant_id }}"
      data-tenant-name="{{ tenant.name }}"
-     data-active-adapter="{{ active_adapter }}"
+     data-is-gam="{{ 'true' if is_gam else 'false' }}"
      data-a2a-port="{{ mcp_port }}"
      data-mcp-port="{{ mcp_port }}"
      data-is-production="{% if is_production %}true{% else %}false{% endif %}"
      data-virtual-host="{{ tenant.virtual_host }}"
-     data-tenant-ad-server="{{ tenant.ad_server if tenant.ad_server else '' }}"
      style="display: none;">
 </div>
 

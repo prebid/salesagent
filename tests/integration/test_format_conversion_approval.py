@@ -32,6 +32,7 @@ from tests.factories.principal import plaintext_token_for
 from tests.helpers.adcp_factories import create_test_db_product
 from tests.helpers.media_buy_approval import run_approval
 from tests.utils.database_helpers import bind_factories_to_session, vhost_for
+from tests.utils.tenant_setup import seed_ad_server_record
 
 
 def create_media_package(media_buy_id: str, package_id: str) -> None:
@@ -80,9 +81,10 @@ def test_tenant(integration_db):
             subdomain="formattest",
             virtual_host=vhost_for(tenant_id),
             is_active=True,
-            ad_server="mock",
         )
         session.add(tenant)
+        session.flush()
+        seed_ad_server_record(session, tenant)
         session.commit()
 
     yield tenant_id

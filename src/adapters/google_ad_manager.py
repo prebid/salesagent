@@ -592,7 +592,7 @@ class GoogleAdManager(AdServerAdapter):
                     f"\n  2. Click 'Sync Inventory' to load ad units from GAM"
                     f"\n  3. Assign ad units or placements to this product"
                     f"\n  4. Save changes"
-                    f"\n\nAlternatively, for testing you can use Mock adapter instead of GAM (set ad_server='mock' on tenant)."
+                    f"\n\nAlternatively, for testing you can use Mock adapter instead of GAM (set adapter_type='mock' on the tenant's adapter_config record)."
                 )
                 self.log(f"[red]Error: {error_msg}[/red]")
                 raise AdCPProductUnavailableError()

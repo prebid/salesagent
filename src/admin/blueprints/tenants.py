@@ -23,6 +23,7 @@ from src.core.config import get_settings
 from src.core.config_loader import is_single_tenant_mode
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Tenant, UserRole
+from src.core.database.repositories.adapter_config import read_adapter_config
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.uow import TenantConfigUoW
 from src.core.operator_errors import ConnectionTestFailed, StateConflict, best_effort_call
@@ -90,10 +91,14 @@ def dashboard(tenant_id):
     # Show widget always (users can access recommended tasks even after critical complete)
     setup_status = _setup_status_tile(tenant_id)
 
+    # The tenant's ad server, read through its record's repository for the header.
+    ad_server_record = read_adapter_config(tenant_id)
+
     return render_template(
         "tenant_dashboard.html",
         tenant=tenant,
         tenant_id=tenant_id,
+        ad_server=ad_server_record.adapter_type if ad_server_record else None,
         # Legacy template variables (calculated by service)
         active_campaigns=metrics["live_buys"],
         total_spend=metrics["total_revenue"],
@@ -158,16 +163,14 @@ def tenant_settings(tenant_id, section=None):
         # Get adapter config
         adapter_config_obj = tenant.adapter_config
 
-        # Get active adapter - this was missing!
-        active_adapter = None
-        if tenant.ad_server:
-            active_adapter = tenant.ad_server
-        elif adapter_config_obj and adapter_config_obj.adapter_type:
-            active_adapter = adapter_config_obj.adapter_type
+        active_adapter = tenant.adapter_type
+        # Whether the record names GAM in any registry spelling: the template branches on this,
+        # never on the stored string.
+        is_gam = tenant.is_gam_tenant
 
         # Get OAuth status for GAM
         oauth_configured = False
-        if adapter_config_obj and adapter_config_obj.adapter_type == "google_ad_manager":
+        if is_gam:
             oauth_configured = bool(adapter_config_obj._gam_refresh_token)
 
         # Check if GAM OAuth credentials are configured
@@ -184,7 +187,7 @@ def tenant_settings(tenant_id, section=None):
         from src.core.database.models import SyncJob
 
         running_sync = None
-        if active_adapter == "google_ad_manager":
+        if is_gam:
             stmt = (
                 select(SyncJob)
                 .filter_by(tenant_id=tenant_id, status="running", sync_type="inventory")
@@ -195,7 +198,7 @@ def tenant_settings(tenant_id, section=None):
         # Get last sync time from most recently updated inventory item
         last_sync_time = None
         print(f"DEBUG: Checking last sync time - active_adapter: {active_adapter}")
-        if active_adapter == "google_ad_manager":
+        if is_gam:
             stmt = (
                 select(GAMInventory.updated_at)
                 .filter_by(tenant_id=tenant_id)
@@ -321,6 +324,7 @@ def tenant_settings(tenant_id, section=None):
             tenant_id=tenant_id,
             section=section or "general",
             active_adapter=active_adapter,
+            is_gam=is_gam,
             adapter_config=adapter_config_dict,  # Use dict format
             oauth_configured=oauth_configured,
             gam_oauth_configured=gam_oauth_configured,  # Environment check for GAM OAuth

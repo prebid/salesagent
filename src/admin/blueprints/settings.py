@@ -17,6 +17,7 @@ from babel import numbers as babel_numbers
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
 from sqlalchemy import select
 
+from src.adapters import is_gam_adapter_type
 from src.admin.form_validation import form_number, json_object_body, required_values, validated_form_document
 from src.admin.utils import require_auth, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
@@ -28,6 +29,7 @@ from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant, UserRole
 from src.core.database.repositories import TenantLookupRepository
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.operator_errors import (
     FormIssue,
@@ -35,7 +37,6 @@ from src.core.operator_errors import (
     OperatorRefusal,
     RecordedFailure,
     ServerNotConfigured,
-    StateConflict,
     TenantNotFound,
     UpstreamFailure,
     safe_error_message,
@@ -316,12 +317,6 @@ def update_general(tenant_id):
     return redirect(url_for("tenants.tenant_settings", tenant_id=tenant_id, section="general"))
 
 
-class NoAdapterConfigured(StateConflict):
-    """An adapter update that names no adapter, for a tenant that has not chosen one."""
-
-    MESSAGE = "No adapter configured. Choose an ad server adapter first."
-
-
 @settings_bp.route("/adapter", methods=["POST"])
 @require_tenant_access(role=UserRole.ADMIN)
 @log_admin_action(
@@ -341,22 +336,10 @@ def update_adapter(tenant_id):
             raise TenantNotFound(f"Tenant {tenant_id}")
 
         # If no adapter specified, use current adapter (for updating config only)
-        if not new_adapter:
-            new_adapter = tenant.ad_server
-            if not new_adapter:
-                raise NoAdapterConfigured(f"Adapter update for tenant {tenant_id} names no adapter, and it has none")
+        adapter_configs = AdapterConfigRepository(db_session, tenant_id)
+        new_adapter = new_adapter or adapter_configs.require_adapter_type()
 
-        # Update or create adapter config
-        adapter_config_obj = tenant.adapter_config
-        if adapter_config_obj:
-            # Update existing config
-            adapter_config_obj.adapter_type = new_adapter
-        else:
-            # Create new config
-            from src.core.database.models import AdapterConfig
-
-            adapter_config_obj = AdapterConfig(tenant_id=tenant_id, adapter_type=new_adapter)
-            db_session.add(adapter_config_obj)
+        adapter_config_obj = adapter_configs.choose_adapter(new_adapter)
 
         # Extract AXE keys (adapter-agnostic, work for all adapters)
         if request.is_json:
@@ -383,7 +366,7 @@ def update_adapter(tenant_id):
             adapter_config_obj.axe_macro_key = axe_macro_key
 
         # Handle adapter-specific configuration
-        if new_adapter == "google_ad_manager":
+        if is_gam_adapter_type(new_adapter):
             if request.is_json:
                 network_code = (
                     request.json.get("gam_network_code", "").strip() if request.json.get("gam_network_code") else ""
@@ -467,8 +450,6 @@ def update_adapter(tenant_id):
                 manual_approval = request.form.get("mock_manual_approval") == "on"
             adapter_config_obj.mock_manual_approval_required = manual_approval
 
-        # Update the tenant
-        tenant.ad_server = new_adapter
         tenant.updated_at = datetime.now(UTC)
         db_session.commit()
 
@@ -1127,7 +1108,7 @@ def update_business_rules(tenant_id):
                     # Update ALL adapters' manual approval settings
                     if tenant.adapter_config:
                         adapter_type = tenant.adapter_config.adapter_type
-                        if adapter_type == "google_ad_manager":
+                        if is_gam_adapter_type(adapter_type):
                             tenant.adapter_config.gam_manual_approval_required = manual_approval_value
                         elif adapter_type == "mock":
                             tenant.adapter_config.mock_manual_approval_required = manual_approval_value
@@ -1138,7 +1119,7 @@ def update_business_rules(tenant_id):
                     tenant.human_review_required = False
                     if tenant.adapter_config:
                         adapter_type = tenant.adapter_config.adapter_type
-                        if adapter_type == "google_ad_manager":
+                        if is_gam_adapter_type(adapter_type):
                             tenant.adapter_config.gam_manual_approval_required = False
                         elif adapter_type == "mock":
                             tenant.adapter_config.mock_manual_approval_required = False

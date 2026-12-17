@@ -9,9 +9,9 @@ GH #1078 H1.
 
 import pytest
 
-from src.core.database.models import AdapterConfig, TenantAuthConfig
+from src.core.database.models import TenantAuthConfig
 from src.core.exceptions import AdCPConfigurationError
-from tests.factories import TenantFactory
+from tests.factories import AdapterConfigFactory, TenantFactory
 from tests.harness._base import IntegrationEnv
 
 pytestmark = [pytest.mark.requires_db, pytest.mark.integration]
@@ -41,14 +41,11 @@ class TestDecryptionFailureRaises:
     def test_adapter_config_gam_json_raises_on_corrupt_data(self, integration_db):
         """AdapterConfig.gam_service_account_json raises on corrupt ciphertext."""
         with _BareEnv() as env:
-            tenant = TenantFactory(tenant_id="t-decrypt2")
-            config = AdapterConfig(
-                tenant_id=tenant.tenant_id,
+            config = AdapterConfigFactory(
+                tenant=TenantFactory(tenant_id="t-decrypt2"),
                 adapter_type="google_ad_manager",
                 _gam_service_account_json="not-valid-fernet-token",
             )
-            env._session.add(config)
-            env._session.commit()
 
             with pytest.raises(AdCPConfigurationError):
                 _ = config.gam_service_account_json

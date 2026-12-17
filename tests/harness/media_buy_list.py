@@ -18,11 +18,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Mapping
 from typing import Any, cast
 
 from src.core.schemas._base import GetMediaBuysRequest, GetMediaBuysResponse
 from tests.harness._base import IntegrationEnv, rest_body_from_kwargs
-from tests.harness._realize import realize_e2e
+from tests.harness._mixins import AdServerStandInMixin
+from tests.harness._realize import E2EUnsupportedSetup, realize_e2e
 from tests.harness.database_faults import DatabaseFaultMixin
 from tests.harness.transport import DeliverResult
 from tests.helpers.scheduler_isolation import run_status_tick
@@ -187,7 +189,30 @@ class MediaBuyListDispatchMixin:
         return cast("GetMediaBuysResponse", GetMediaBuysResponse.revive(data))
 
 
-class MediaBuyListEnv(DatabaseFaultMixin, MediaBuyListDispatchMixin, IntegrationEnv):
+def _snapshot_adapter_on_the_live_stack(
+    _env: object, *, realtime: bool, snapshots: Mapping[str, Mapping[str, Any]], exists_only: bool = False
+) -> None:
+    """``stand_in_snapshot_adapter`` on e2e: the live server's own ad server, where it answers so.
+
+    The live server builds the tenant's mock adapter, which reports realtime delivery and holds
+    no delivery for a buy it did not book itself, so it answers each package of a seeded buy with
+    no snapshot. That realizes an ad server that only exists, and one with realtime reporting and
+    no data. Any other stand-in lives in this process only, and is declared so.
+    """
+    if exists_only or (realtime and not any(by_package for by_package in snapshots.values())):
+        return
+    if not realtime:
+        raise E2EUnsupportedSetup(
+            "the live server's ad server is the tenant's mock adapter, which reports realtime delivery; "
+            "an ad server without it stands in only in the test process"
+        )
+    raise E2EUnsupportedSetup(
+        "the live server's mock adapter holds no delivery for a seeded buy, so its snapshots carry none; "
+        "snapshot data stands in only in the test process"
+    )
+
+
+class MediaBuyListEnv(AdServerStandInMixin, DatabaseFaultMixin, MediaBuyListDispatchMixin, IntegrationEnv):
     """Integration test environment for _get_media_buys_impl.
 
     No patches — list is read-only, no external service calls.
@@ -223,8 +248,27 @@ class MediaBuyListEnv(DatabaseFaultMixin, MediaBuyListDispatchMixin, Integration
     # (`media_buy_create_list.py::REST_ENDPOINT`) — one constant, two envs.
     REST_ENDPOINT = MediaBuyListDispatchMixin.LIST_REST_ENDPOINT
 
+    _snapshot_adapter: Any = None
+
     def _configure_mocks(self) -> None:
         """No mocks needed for read-only list operation."""
+
+    @realize_e2e(_snapshot_adapter_on_the_live_stack)
+    def stand_in_snapshot_adapter(
+        self, *, realtime: bool, snapshots: Mapping[str, Mapping[str, Any]], exists_only: bool = False
+    ) -> None:
+        """The tenant's ad server, for a snapshot read: *realtime* reporting, answering *snapshots*.
+
+        *snapshots* maps a media buy id to its packages' snapshots; a package it leaves out has
+        none. The stand-in sits at the factory's builders (``ad_server_patcher``), once per env:
+        a later call states the ad server again. *exists_only* says the scenario claims only that
+        the ad server exists; the stand-in answers snapshots all the same, so a read that asks for
+        none is graded against an ad server that would answer them.
+        """
+        if self._snapshot_adapter is None:
+            self._snapshot_adapter = self._stand_in_for_the_ad_server().return_value
+        self._snapshot_adapter.capabilities.supports_realtime_reporting = realtime
+        self._snapshot_adapter.get_packages_snapshot.return_value = snapshots
 
     def call_impl(self, **kwargs: Any) -> GetMediaBuysResponse:
         return self._call_list_impl(**kwargs)

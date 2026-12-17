@@ -57,7 +57,7 @@ from tests.bdd.steps.domain.uc006_sync_creatives import (
     when_sync_creative,
 )
 from tests.bdd.steps.generic._account_resolution import ensure_tenant_principal
-from tests.bdd.steps.generic._dispatch import dispatch_via_client
+from tests.bdd.steps.generic._dispatch import read_back
 from tests.factories.creative import format_option_ref_for_scope
 from tests.factories.creative_asset import (
     build_assets,
@@ -567,8 +567,8 @@ def then_every_status_in_creative_status_enum(ctx: dict) -> None:
 # ═══════════════════════════════════════════════════════════════════════
 
 
-def _listed_back(ctx: dict, creative_id: str) -> dict:
-    """The library entry for *creative_id* exactly as ``list_creatives`` puts it on the wire.
+def _listed_back(ctx: dict, creative_id: str, **params: Any) -> dict:
+    """The library entry for *creative_id* exactly as ``list_creatives`` puts it on the wire, asked with *params*.
 
     sync-creatives-response.json carries no format identity per creative, so what a sync
     STORED is observable to the buyer only through a following ``list_creatives``; this is
@@ -584,22 +584,33 @@ def _listed_back(ctx: dict, creative_id: str) -> dict:
     a ctx of its own: the scenario's ``ctx["result"]`` is the one being graded and must not
     be overwritten by the read.
     """
-    from tests.harness.client import AdCPTestClient
-
-    read_back: dict = {"client": ctx.get("client") or AdCPTestClient(ctx["env"]), "transport": ctx["transport"]}
-    dispatch_via_client(read_back, "list_creatives", {})
-    listed = read_back["result"]
-    wire = listed.wire_response
-    assert isinstance(wire, dict), (
-        f"list_creatives returned no wire body to read the synced creative back from "
-        f"(error={listed.error!r}); the readback cannot be graded on this transport"
-    )
+    wire = read_back(ctx, "list_creatives", params)
     matches = [c for c in (wire.get("creatives") or []) if c.get("creative_id") == creative_id]
     assert len(matches) == 1, (
         f"expected creative {creative_id!r} exactly once on the list_creatives wire, found {len(matches)}; "
         f"wire listed {sorted(c.get('creative_id') or '' for c in wire.get('creatives') or [])!r}"
     )
     return matches[0]
+
+
+@then(
+    parsers.parse(
+        'list_creatives reports creative "{creative_id}" assigned to package "{package_id}" of the buy it booked'
+    )
+)
+def then_list_creatives_reports_assignment(ctx: dict, creative_id: str, package_id: str) -> None:
+    """The stored assignment, read back on the wire: list-creatives-response.json ``assignments.assigned_packages``."""
+    listed = _listed_back(ctx, creative_id, include_assignments=True)
+    assigned = [entry.get("package_id") for entry in (listed.get("assignments") or {}).get("assigned_packages") or []]
+    assert assigned == [package_id], f"list_creatives lists creative {creative_id!r} on packages {assigned}"
+
+
+@then(parsers.parse('list_creatives lists no creative "{creative_id}"'))
+def then_list_creatives_lists_no_creative(ctx: dict, creative_id: str) -> None:
+    """The buyer's library, read on the wire, holds no creative under *creative_id*."""
+    wire = read_back(ctx, "list_creatives", {})
+    listed = [c.get("creative_id") for c in wire.get("creatives") or []]
+    assert creative_id not in listed, f"list_creatives lists {creative_id!r} among {listed}"
 
 
 @then("the seller's own format_id object should roundtrip through sync_creatives without modification")

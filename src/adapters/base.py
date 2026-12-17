@@ -5,7 +5,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol, TypeVar
 
 if TYPE_CHECKING:
     from src.core.schemas import Snapshot, Targeting
@@ -169,6 +169,27 @@ class AdapterCapabilities:
     supports_creative_trafficking: bool = False
     # Creatives: its ad server takes an html5 creative's zip bytes, which core fetches before booking
     uploads_html5_bundles: bool = False
+
+    # Setup: the seller configures its inventory on each product, not through an inventory sync
+    configures_inventory_per_product: bool = False
+
+
+class CreativeTrafficker(Protocol):
+    """The service that takes creatives onto an ad server's booked orders, and holds them from serving.
+
+    What core calls for creative trafficking (``media_buy_create._creative_trafficker``): an
+    adapter that traffics creatives exposes one, whatever class implements it.
+    """
+
+    def add_creative_assets(
+        self,
+        media_buy_id: str,
+        assets: list[AdapterCreativeAsset],
+        today: datetime,
+        placement_targeting_map: dict[str, str] | None = None,
+    ) -> list[AssetStatus]: ...
+
+    def set_creative_serving(self, creative_id: str, /, *, serving: bool) -> None: ...
 
 
 class BaseConnectionConfig(BaseModel):
@@ -487,7 +508,7 @@ class AdServerAdapter(ABC):
 
         Default implementation supports only CPM. Override in subclasses.
         Staticmethod: no per-principal state, so it can be resolved from the
-        adapter CLASS alone via get_adapter_class_for_tenant() (salesagent-r9rf,
+        adapter CLASS alone, off each of the seller's accounts (salesagent-r9rf,
         same INV-4 pattern as get_targeting_capabilities(), salesagent-dn2s) —
         capability data must not require a resolved Principal to read.
 
@@ -739,9 +760,9 @@ class AdServerAdapter(ABC):
         one fabricates the identity every comparison downstream keys on.
 
         A CLASSMETHOD because the catalogue is a property of the adapter and the tenant,
-        not of a configured connection: the discovery paths resolve the adapter CLASS for
-        a tenant (``get_adapter_class_for_tenant``) and have no Principal to construct one
-        with.
+        not of a configured connection: the discovery paths read the adapter CLASS off the
+        seller's accounts (``adapter_factory.seller_accounts``) and have no Principal to
+        construct one with.
 
         Args:
             tenant_id: the seller whose catalogue this is; it names the ``agent_url``.

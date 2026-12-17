@@ -58,7 +58,7 @@ def editable_product(factory_session):
     create POST missing either returns the re-rendered form (200) and never reaches the fault
     this module injects.
     """
-    tenant = TenantFactory(ad_server="mock")
+    tenant = TenantFactory()
     selection = seed_property_tag_selection(tenant)
     product = ProductFactory(tenant=tenant, product_id="edit_me")
     PricingOptionFactory(product=product, pricing_model="cpm", currency="USD", is_fixed=True)

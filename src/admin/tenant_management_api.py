@@ -5,8 +5,9 @@ import uuid
 from datetime import UTC, datetime
 
 from flask import Blueprint, jsonify, request
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, select
 
+from src.adapters import is_gam_adapter_type
 from src.admin.auth_helpers import require_api_key_auth
 from src.admin.form_validation import json_object_body, validated_form_document
 from src.admin.utils.url_policy import require_allowed_url
@@ -27,7 +28,7 @@ from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.http_utils import validate_virtual_host
 from src.core.operator_errors import FormIssue, InvalidFormInput
 from src.core.schemas.advertising_policy import AdvertisingPolicy
-from src.services.tenant_provisioning import TenantSetup, build_adapter_config, build_tenant
+from src.services.tenant_provisioning import TenantSetup, build_tenant, default_platform_mappings
 
 logger = logging.getLogger(__name__)
 
@@ -103,7 +104,7 @@ def list_tenants():
     from src.core.database.models import AdapterConfig
 
     with get_db_session() as db_session:
-        # Query with left join and group by
+        # adapter_config is keyed by tenant_id, so the left join keeps one row per tenant.
         stmt = (
             select(
                 Tenant.tenant_id,
@@ -111,12 +112,10 @@ def list_tenants():
                 Tenant.subdomain,
                 Tenant.is_active,
                 Tenant.billing_plan,
-                Tenant.ad_server,
                 Tenant.created_at,
-                func.count(AdapterConfig.tenant_id).label("has_adapter"),
+                AdapterConfig.adapter_type,
             )
             .outerjoin(AdapterConfig, Tenant.tenant_id == AdapterConfig.tenant_id)
-            .group_by(Tenant.tenant_id)
             .order_by(Tenant.created_at.desc())
         )
         tenants_query = db_session.execute(stmt)
@@ -130,9 +129,9 @@ def list_tenants():
                     "subdomain": row.subdomain,
                     "is_active": bool(row.is_active),
                     "billing_plan": row.billing_plan,
-                    "ad_server": row.ad_server,
+                    "ad_server": row.adapter_type,
                     "created_at": row.created_at.isoformat() if row.created_at else None,
-                    "adapter_configured": bool(row.has_adapter),
+                    "adapter_configured": row.adapter_type is not None,
                 }
             )
 
@@ -242,9 +241,9 @@ def create_tenant():
                 return jsonify({"error": "Subdomain already exists"}), 409
             return None
 
-        # Only the tenant INSERT is contested. The adapter config and default
-        # principal are added after, so a conflict returns 409 before they
-        # are ever staged.
+        # Only the tenant INSERT is contested; its adapter config is written with it.
+        # The default principal is added after, so a conflict returns 409 before it
+        # is ever staged.
         conflict = resolve_or_write(
             db_session,
             conflict=host_or_subdomain_taken,
@@ -254,36 +253,16 @@ def create_tenant():
         if conflict is not None:
             return conflict
 
-        # Create adapter config
-        adapter_type = data["ad_server"]
-
-        new_adapter = build_adapter_config(tenant_setup)
-
-        db_session.add(new_adapter)
-
         # Create default principal if requested
         principal_token = None
         if data.get("create_default_principal", True):
             principal_id = f"principal_{uuid.uuid4().hex[:8]}"
 
-            # Add a default platform mapping based on the adapter type
-            default_mappings = {}
-            if adapter_type == "google_ad_manager":
-                # For GAM, add a placeholder advertiser ID
-                default_mappings = {"google_ad_manager": {"advertiser_id": "placeholder"}}
-            elif adapter_type == "kevel":
-                default_mappings = {"kevel": {"advertiser_id": "placeholder"}}
-            elif adapter_type == "triton":
-                default_mappings = {"triton": {"advertiser_id": "placeholder"}}
-            else:
-                # For mock and others
-                default_mappings = {"mock": {"advertiser_id": "default"}}
-
             # The token is returned once, in the result; the row keeps its hash.
             new_principal, principal_token = PrincipalRepository(db_session, tenant_id).issue(
                 principal_id=principal_id,
                 name=f"{data['name']} Default Principal",
-                platform_mappings=default_mappings,
+                platform_mappings=default_platform_mappings(tenant_setup),
                 created_at=datetime.now(UTC),
             )
 
@@ -326,7 +305,7 @@ def get_tenant(tenant_id):
             "is_active": bool(tenant.is_active),
             "billing_plan": tenant.billing_plan,
             "billing_contact": tenant.billing_contact,
-            "ad_server": tenant.ad_server,
+            "ad_server": tenant.adapter_type,
             "created_at": tenant.created_at.isoformat() if tenant.created_at else None,
             "updated_at": tenant.updated_at.isoformat() if tenant.updated_at else None,
             "settings": {
@@ -355,7 +334,7 @@ def get_tenant(tenant_id):
                 "created_at": adapter.created_at.isoformat() if adapter.created_at else None,
             }
 
-            if adapter.adapter_type == "google_ad_manager":
+            if is_gam_adapter_type(adapter.adapter_type):
                 adapter_data.update(
                     {
                         "gam_network_code": adapter.gam_network_code,
@@ -446,7 +425,7 @@ def update_tenant(tenant_id):
             adapter = db_session.scalars(stmt).first()
 
             if adapter:
-                if adapter.adapter_type == "google_ad_manager":
+                if is_gam_adapter_type(adapter.adapter_type):
                     if "gam_network_code" in adapter_data:
                         adapter.gam_network_code = adapter_data["gam_network_code"]
                     if "gam_refresh_token" in adapter_data:

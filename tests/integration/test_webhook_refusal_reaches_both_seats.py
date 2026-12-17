@@ -245,8 +245,12 @@ class TestSeatOneStoredRowsRefuseAtTheSeam:
 class TestSeatTwoTheStashPathRefusesWithoutAnOutcome:
     """Rehydration refuses, the status transition survives, and nothing reaches the seam."""
 
-    def _register_and_stash(self, env: MediaBuyPushRegistrationEnv) -> Any:
+    def _register_and_stash(self, env: MediaBuyPushRegistrationEnv, *, held: bool = True) -> Any:
         """Register a CONFORMING webhook, SIGNED, and return its workflow step.
+
+        ``held`` (the default) makes the create wait for the seller's approval, so the case
+        can rewrite the stash before the step completes and delivers; a create that is not
+        held completes its own step and delivers at once.
 
         Conforming on purpose: the row has to be one the ingest gate accepts, or
         the case would be grading ingest a second time instead of grading what a
@@ -284,6 +288,8 @@ class TestSeatTwoTheStashPathRefusesWithoutAnOutcome:
         from tests.harness.transport import Transport
 
         _tenant, _principal, product, pricing_option = env.setup_media_buy_data()
+        if held:
+            env.hold_creates_for_approval()
         env.enable_request_signing()
         result = env.call_via(
             Transport.MCP,
@@ -396,10 +402,8 @@ class TestSeatTwoTheStashPathRefusesWithoutAnOutcome:
         docstring exists to prevent, arriving from the other end.
         """
         with MediaBuyPushRegistrationEnv() as env:
-            step = self._register_and_stash(env)
             env.set_http_status(200)
-
-            env.complete_step(step)
+            self._register_and_stash(env, held=False)
 
             assert env.delivery_attempts == 1, (
                 f"a conforming stored registration produced {env.delivery_attempts} deliveries"

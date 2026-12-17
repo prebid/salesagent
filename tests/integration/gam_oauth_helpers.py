@@ -65,7 +65,7 @@ def persisted(session, tenant_id: str) -> tuple[str, bool, str | None]:
     session.expire_all()
     adapter_config = session.get(AdapterConfig, tenant_id)
     return (
-        session.get(Tenant, tenant_id).ad_server,
+        session.get(Tenant, tenant_id).adapter_type,
         adapter_config is not None,
         adapter_config.gam_refresh_token if adapter_config else None,
     )

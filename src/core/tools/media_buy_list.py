@@ -52,7 +52,6 @@ from pydantic import BaseModel, RootModel, TypeAdapter, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from src.core.errors.codes import AppErrorCode
 from src.core.errors.details import ConfigurationDetails, EntityRefDetails
 from src.core.resolved_identity import ResolvedIdentity
 from src.core.tools._media_buy_status import resolve_canonical_status, seller_valid_actions
@@ -88,6 +87,8 @@ class _MediaBuyData:
     revision: int
     # Optional on media_buys[]; NULL when the adapter reported no deadline on create.
     creative_deadline: datetime | None
+    # The buy's packages (``MediaBuy.packages``), read with the buy.
+    packages: list[_PackageData]
 
 
 @dataclass
@@ -103,6 +104,7 @@ class _PackageData:
 
 from adcp.types import MediaBuyStatus
 
+from src.core.adapter_factory import BuyAdapters, StoredBuys
 from src.core.database.models import CreativeAssignment, MediaBuy
 from src.core.database.repositories import MediaBuyUoW
 from src.core.database.repositories.creative import CreativeRepository
@@ -110,7 +112,6 @@ from src.core.exceptions import (
     AdCPPersistedStateError,
     AdCPValidationError,
 )
-from src.core.helpers.adapter_helpers import get_adapter
 from src.core.schemas import (
     ApprovalStatus,
     CreativeApproval,
@@ -122,6 +123,8 @@ from src.core.schemas import (
     Snapshot,
     SnapshotUnavailableReason,
     Targeting,
+    persisted_value_advisory,
+    unreached_buy_advisories,
 )
 from src.core.schemas._pinned_fields import revision_minimum
 
@@ -179,10 +182,9 @@ def _get_media_buys_impl(
     # dataclasses inside the UoW scope so nothing is accessed after session close.
     with MediaBuyUoW(tenant_id) as uow:
         assert uow.media_buys is not None
-        # Resolve which media buys to return
-        target_media_buys = _fetch_target_media_buys(
-            req, principal_id, uow, today, row_advisories, account_id=account_filter
-        )
+        # Resolve which media buys to return: each row, and the plain data read off it
+        target_rows = _fetch_target_media_buys(req, principal_id, uow, today, row_advisories, account_id=account_filter)
+        target_media_buys = [data for _, data in target_rows]
 
         # Resolve creative approvals for all packages in one batch query
         all_media_buy_ids = [buy.media_buy_id for buy in target_media_buys]
@@ -192,26 +194,46 @@ def _get_media_buys_impl(
             all_media_buy_ids, tenant_id, principal_id, uow.session
         )
 
-        # Resolve package configs for all media buys in one batch query
-        packages_by_media_buy = _fetch_packages(all_media_buy_ids, uow)
+        # The buys grouped by their ad-server account, each group with its adapter, read on this
+        # unit's session, and only when the buyer asked for snapshots. A buy the seller can no
+        # longer reach is reported in errors[] with the advisory for seller-owned stored state,
+        # and its packages answer SNAPSHOT_UNSUPPORTED: AdCP 3.2
+        # enums/snapshot-unavailable-reason.json, "The seller platform does not support delivery
+        # snapshots for this entity". An adapter the seller cannot build refuses the whole read;
+        # #2895 answers that per package instead.
+        stored = (
+            BuyAdapters(identity, uow).of([row for row, _ in target_rows])
+            if req.include_snapshot
+            else StoredBuys(groups=())
+        )
+        unsupported_buys = {unreached.media_buy_id for unreached in stored.unreached}
+        # Each unreached buy is listed at its position: media_buys[i] follows target_media_buys.
+        row_advisories.extend(
+            unreached_buy_advisories(
+                (media_buy_id, f"media_buys[{index}]")
+                for index, media_buy_id in enumerate(all_media_buy_ids)
+                if media_buy_id in unsupported_buys
+            )
+        )
 
     # Get snapshots from adapter if requested
     snapshot_data: dict[str, dict[str, Snapshot | None]] = {}  # media_buy_id -> package_id -> Snapshot
-    unavailable_reason: SnapshotUnavailableReason | None = None
 
-    if req.include_snapshot:
-        adapter = get_adapter(identity)
-        if adapter.capabilities.supports_realtime_reporting:
-            # Build list of (media_buy_id, package_id, platform_line_item_id) for the adapter
-            package_refs = []
-            for buy in target_media_buys:
-                for pkg in packages_by_media_buy.get(buy.media_buy_id, []):
-                    line_item_id = (pkg.package_config or {}).get("platform_line_item_id")
-                    package_refs.append((buy.media_buy_id, pkg.package_id, line_item_id))
-
-            snapshot_data = adapter.get_packages_snapshot(package_refs)
-        else:
-            unavailable_reason = SnapshotUnavailableReason.SNAPSHOT_UNSUPPORTED
+    # One snapshot read per group, over the packages of the group's buys. An adapter with no
+    # realtime reporting answers SNAPSHOT_UNSUPPORTED for its buys' packages.
+    packages_by_media_buy = {buy.media_buy_id: buy.packages for buy in target_media_buys}
+    for group in stored.groups:
+        if not group.adapter.capabilities.supports_realtime_reporting:
+            unsupported_buys.update(group.media_buy_ids)
+            continue
+        # (media_buy_id, package_id, platform_line_item_id) for each package of the group's buys
+        package_refs = [
+            (media_buy_id, pkg.package_id, (pkg.package_config or {}).get("platform_line_item_id"))
+            for media_buy_id in group.media_buy_ids
+            for pkg in packages_by_media_buy.get(media_buy_id, [])
+        ]
+        for media_buy_id, by_package in group.adapter.get_packages_snapshot(package_refs).items():
+            snapshot_data.setdefault(media_buy_id, {}).update(by_package)
 
     # Build response
     response_media_buys: list[GetMediaBuysMediaBuy] = []
@@ -223,7 +245,7 @@ def _get_media_buys_impl(
         buy_path = f"media_buys[{buy_index}]"
 
         # Build packages
-        packages = packages_by_media_buy.get(buy.media_buy_id, [])
+        packages = buy.packages
         response_packages: list[GetMediaBuysPackage] = []
         buy_snapshots = snapshot_data.get(buy.media_buy_id, {})
 
@@ -239,7 +261,11 @@ def _get_media_buys_impl(
             snapshot = buy_snapshots.get(pkg_id)
             snapshot_unavailable = None
             if req.include_snapshot and snapshot is None:
-                snapshot_unavailable = unavailable_reason or SnapshotUnavailableReason.SNAPSHOT_TEMPORARILY_UNAVAILABLE
+                snapshot_unavailable = (
+                    SnapshotUnavailableReason.SNAPSHOT_UNSUPPORTED
+                    if buy.media_buy_id in unsupported_buys
+                    else SnapshotUnavailableReason.SNAPSHOT_TEMPORARILY_UNAVAILABLE
+                )
 
             # Materialize targeting_overlay from package_config so callers can verify
             # what was persisted. Tolerates the legacy "targeting" key for data written
@@ -273,10 +299,9 @@ def _get_media_buys_impl(
                         exc,
                     )
                     row_advisories.append(
-                        _persisted_value_advisory(
-                            field_path=f"{package_path}.targeting_overlay",
-                            media_buy_id=buy.media_buy_id,
-                            package_id=pkg_id,
+                        persisted_value_advisory(
+                            EntityRefDetails(media_buy_id=buy.media_buy_id, package_id=pkg_id),
+                            field=f"{package_path}.targeting_overlay",
                         )
                     )
                     targeting_overlay = None
@@ -426,32 +451,12 @@ def _resolve_blob_field(
         TypeAdapter(annotation).validate_python(value)
     except ValidationError:
         advisories.append(
-            _persisted_value_advisory(
-                field_path=field_path,
-                media_buy_id=media_buy_id,
-                package_id=package_id,
+            persisted_value_advisory(
+                EntityRefDetails(media_buy_id=media_buy_id, package_id=package_id), field=field_path
             )
         )
         return None
     return value
-
-
-def _persisted_value_advisory(*, field_path: str, media_buy_id: str, package_id: str | None = None) -> Error:
-    """Report a degraded value in a usable result, with stable identity in details.
-
-    AdCP 3.2.7 L3/error-handling.mdx requires failed transport for CONFIGURATION_ERROR.
-    Its open code vocabulary permits this terminal advisory for seller-owned data
-    that the buyer cannot repair. AdCP 3.2.7 transport-errors.mdx, Seller-Specific
-    Error Codes, requires X_{VENDOR}_{CODE}; terminal seller repair is local policy
-    (BR-RULE-294 / UC019; upstream storyboard ungraded).
-    Returned values use positional JSONPath-lite fields; omitted rows name the
-    collection because they have no position in the response.
-    """
-    return Error.of(  # structural-guard: advisory in GetMediaBuysResponse.errors[] for degraded/omitted data
-        AppErrorCode.PERSISTED_VALUE_UNRENDERABLE,
-        field=field_path,
-        details=EntityRefDetails(media_buy_id=media_buy_id, package_id=package_id),
-    )
 
 
 def _fetch_target_media_buys(
@@ -461,8 +466,8 @@ def _fetch_target_media_buys(
     today: date,
     row_advisories: list[Error],
     account_id: str | None = None,
-) -> list[_MediaBuyData]:
-    """Fetch media buys from database matching the request filters.
+) -> list[tuple[MediaBuy, _MediaBuyData]]:
+    """Fetch media buys from database matching the request filters: each row, and its plain data.
 
     A row whose spec-required ``status`` or ``revision`` cannot be published is
     either REFUSED or OMITTED, and ``_buyer_named_rows`` decides which. See the module
@@ -490,7 +495,7 @@ def _fetch_target_media_buys(
         account_id=account_id,
     )
 
-    renderable: list[_MediaBuyData] = []
+    kept: list[tuple[MediaBuy, MediaBuyStatus, int]] = []
     for buy in buys:
         try:
             # UNCONDITIONAL, and the ``and`` short-circuit that used to guard it is the
@@ -510,21 +515,43 @@ def _fetch_target_media_buys(
                 # media buy" — a worse answer than the terminal error naming the
                 # seller-side defect (ruling R-M1).
                 raise
-            row_advisories.append(_persisted_value_advisory(field_path="media_buys", media_buy_id=buy.media_buy_id))
+            # Omitted rows name the collection: they have no position in the response.
+            row_advisories.append(
+                persisted_value_advisory(EntityRefDetails(media_buy_id=buy.media_buy_id), field="media_buys")
+            )
             continue
+        kept.append((buy, wire_status, revision))
+
+    # The kept buys' packages, in one read.
+    uow.media_buys.load_packages([buy for buy, _, _ in kept])
+    renderable: list[tuple[MediaBuy, _MediaBuyData]] = []
+    for buy, wire_status, revision in kept:
         renderable.append(
-            _MediaBuyData(
-                media_buy_id=buy.media_buy_id,
-                name=buy.name,
-                currency=buy.currency,
-                budget=buy.budget,
-                raw_request=buy.raw_request,
-                created_at=buy.created_at,
-                updated_at=buy.updated_at,
-                wire_status=wire_status,
-                confirmed_at=buy.confirmed_at,
-                revision=revision,
-                creative_deadline=buy.creative_deadline,
+            (
+                buy,
+                _MediaBuyData(
+                    media_buy_id=buy.media_buy_id,
+                    name=buy.name,
+                    currency=buy.currency,
+                    budget=buy.budget,
+                    raw_request=buy.raw_request,
+                    created_at=buy.created_at,
+                    updated_at=buy.updated_at,
+                    wire_status=wire_status,
+                    confirmed_at=buy.confirmed_at,
+                    revision=revision,
+                    creative_deadline=buy.creative_deadline,
+                    packages=[
+                        _PackageData(
+                            media_buy_id=pkg.media_buy_id,
+                            package_id=pkg.package_id,
+                            package_config=pkg.package_config,
+                            budget=pkg.budget,
+                            bid_price=pkg.bid_price,
+                        )
+                        for pkg in buy.packages
+                    ],
+                ),
             )
         )
     return renderable
@@ -620,29 +647,6 @@ def _compute_status(buy: MediaBuy, today: date) -> MediaBuyStatus:
     if canonical == "failed":
         return MediaBuyStatus.rejected
     return MediaBuyStatus(canonical)
-
-
-def _fetch_packages(media_buy_ids: list[str], uow: MediaBuyUoW) -> dict[str, list[_PackageData]]:
-    """Fetch all packages for the given media buy IDs, grouped by media_buy_id."""
-    assert uow.media_buys is not None
-    if not media_buy_ids:
-        return {}
-
-    packages_by_buy = uow.media_buys.get_packages_for_ids(media_buy_ids)
-
-    result: dict[str, list[_PackageData]] = {}
-    for media_buy_id, packages in packages_by_buy.items():
-        result[media_buy_id] = [
-            _PackageData(
-                media_buy_id=pkg.media_buy_id,
-                package_id=pkg.package_id,
-                package_config=pkg.package_config,
-                budget=pkg.budget,
-                bid_price=pkg.bid_price,
-            )
-            for pkg in packages
-        ]
-    return result
 
 
 def _fetch_creative_approvals(

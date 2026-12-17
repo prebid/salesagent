@@ -42,7 +42,6 @@ def _create_test_tenant(session, unique_id: str) -> TenantModel:
         subdomain=f"test-{unique_id}",
         virtual_host=f"test-{unique_id}.example.com",
         is_active=True,
-        ad_server="mock",
         created_at=now,
         updated_at=now,
     )

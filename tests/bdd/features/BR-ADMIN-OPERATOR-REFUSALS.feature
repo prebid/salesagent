@@ -97,15 +97,24 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     And the JSON response has "error" as "Not Found"
 
   @T-ADMIN-REFUSAL-009 @json @inventory-sync
-  Scenario: A sync started while one is running is refused with the running sync's id
+  Scenario Outline: A sync started while one is running is refused with the running sync's id - <spelling>
     # The settings page's script follows the sync it is given, so the refusal names it.
+    # A record names Google Ad Manager by either spelling the adapter registry resolves to it
+    # (src/adapters/__init__.py ADAPTER_REGISTRY, "gam" and "google_ad_manager"). The adapter
+    # factory builds GAM for both, so the admin treats both as GAM.
     Given the tenant is onboarded to Google Ad Manager
+    And the tenant's ad-server record names Google Ad Manager "<spelling>"
     And the tenant's inventory sync "sync_bdd_already_running" is running
     When the settings page starts an inventory sync
     Then the page returns status 409
     And the JSON response has "success" as false
     And the JSON error is the "SyncAlreadyRunning" refusal
     And the JSON response has "sync_id" as "sync_bdd_already_running"
+
+    Examples:
+      | spelling          |
+      | google_ad_manager |
+      | gam               |
 
   # The answer's format is decided from the caller, never the route
   # (src/admin/utils/helpers.py caller_reads_json): only a browser asking for a page gets
@@ -159,6 +168,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
 
   @T-ADMIN-REFUSAL-010 @json @service-account
   Scenario: A service account for a tenant with no ad server configuration is refused
+    Given the tenant has no ad server configuration
     When the settings page creates a GAM service account
     Then the page returns status 409
     And the JSON response has "success" as false

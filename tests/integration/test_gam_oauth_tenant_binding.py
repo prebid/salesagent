@@ -25,8 +25,8 @@ from tests.integration.gam_oauth_helpers import AUTH_CODE, authorize, callback, 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
 _REFRESH_TOKEN = "1//refresh-token-from-google"
-# TenantFactory's ``ad_server`` default, no ``adapter_config`` row, so no token.
-_UNTOUCHED = ("mock", False, None)
+# No ``adapter_config`` row (the tenants below are made with none), so no adapter type and no token.
+_UNTOUCHED = (None, False, None)
 
 
 @pytest.fixture
@@ -44,12 +44,12 @@ def token_exchange(monkeypatch) -> list[str]:
 
 @pytest.fixture
 def own_tenant(bound_factory_session) -> Tenant:
-    return TenantFactory()
+    return TenantFactory(adapter_config=None)
 
 
 @pytest.fixture
 def other_tenant(bound_factory_session) -> Tenant:
-    return TenantFactory()
+    return TenantFactory(adapter_config=None)
 
 
 @pytest.fixture
@@ -92,6 +92,27 @@ def test_member_connects_gam_with_the_state_it_was_issued(
     assert urlsplit(response.headers["Location"]).path == f"{script_root}/tenant/{own_tenant.tenant_id}/settings"
     assert token_exchange == [AUTH_CODE]
     assert persisted(bound_factory_session, own_tenant.tenant_id) == ("google_ad_manager", True, _REFRESH_TOKEN)
+
+
+def test_member_connects_gam_and_the_tenants_record_keeps_its_ad_server(
+    admin_client, member, own_tenant, gam_oauth_configured, token_exchange, bound_factory_session
+):
+    """GAM sign-in stores the token on the tenant's record and never changes its ad server.
+
+    A tenant that runs the mock keeps running it until its operator switches the ad server, as
+    on main (owner ruling 2026-12-15); ``AdapterConfigRepository.gam_sign_in_record`` creates a
+    GAM record only for a tenant with none, which the test above grades.
+    """
+    from tests.factories import AdapterConfigFactory
+
+    AdapterConfigFactory(tenant=own_tenant, adapter_type="mock")
+    log_in(admin_client, member)
+    state = start_flow(admin_client, own_tenant.tenant_id)
+
+    callback(admin_client, state)
+
+    assert token_exchange == [AUTH_CODE]
+    assert persisted(bound_factory_session, own_tenant.tenant_id) == ("mock", True, _REFRESH_TOKEN)
 
 
 def test_each_flow_is_issued_a_fresh_unguessable_state(admin_client, member, own_tenant, gam_oauth_configured):

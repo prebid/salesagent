@@ -43,7 +43,7 @@ def seeded_tenant(integration_db):
     from tests.integration.conftest import add_required_setup_data
 
     with BareIntegrationEnv() as env:
-        tenant = TenantFactory(tenant_id=_TENANT_ID, ad_server="mock", human_review_required=False)
+        tenant = TenantFactory(tenant_id=_TENANT_ID, human_review_required=False)
         PrincipalFactory(tenant=tenant, principal_id=_PRINCIPAL_ID)
         AccountFactory(tenant_id=_TENANT_ID, account_id=_ACCOUNT_ID)
         # A product with a pricing option: "Products" is one of the critical checklist

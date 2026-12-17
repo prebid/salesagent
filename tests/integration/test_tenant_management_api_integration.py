@@ -72,7 +72,6 @@ def test_tenant(integration_db):
             subdomain="test",
             # A tenant declares the host it is served at; the column refuses NULL.
             virtual_host="test-tenant.adcp.test",
-            ad_server="mock",
             enable_axe_signals=True,
             auto_approve_format_ids=[],
             human_review_required=False,

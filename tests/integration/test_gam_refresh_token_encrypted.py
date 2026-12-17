@@ -46,7 +46,7 @@ def _reloaded(env) -> AdapterConfig:
 def _gam_config(token: str | None) -> AdapterConfig:
     from tests.factories import AdapterConfigFactory, TenantFactory
 
-    tenant = TenantFactory(tenant_id=TENANT_ID, ad_server="google_ad_manager")
+    tenant = TenantFactory(tenant_id=TENANT_ID)
     return AdapterConfigFactory(
         tenant=tenant,
         adapter_type="google_ad_manager",

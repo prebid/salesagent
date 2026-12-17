@@ -72,18 +72,17 @@ def reporting(tenant_id):
         tenant = {
             "tenant_id": tenant_obj.tenant_id,
             "name": tenant_obj.name,
-            "ad_server": tenant_obj.ad_server,
             "subdomain": tenant_obj.subdomain,
             "is_active": tenant_obj.is_active,
         }
 
         # Check if tenant is using Google Ad Manager
-        if tenant_obj.ad_server != "google_ad_manager":
+        if not tenant_obj.is_gam_tenant:
             return (
                 render_template(
                     "error.html",
                     error_title="GAM Reporting Not Available",
-                    error_message=f"This tenant is currently using {tenant_obj.ad_server or 'no ad server'}. GAM Reporting is only available for tenants using Google Ad Manager.",
+                    error_message=f"This tenant is currently using {tenant_obj.adapter_type or 'no ad server'}. GAM Reporting is only available for tenants using Google Ad Manager.",
                     back_url=f"{request.script_root}/tenant/{tenant_id}",
                 ),
                 400,
@@ -107,6 +106,10 @@ def media_buy_detail(tenant_id, media_buy_id):
         WorkflowStep,
     )
 
+    # Before the page's own session opens: the metrics read opens units of its own, and one opened
+    # while the page holds the thread's session would close it under the page (#1644).
+    delivery_metrics, delivery_refusal = _delivery_metrics(tenant_id, media_buy_id)
+
     with get_db_session() as db_session:
         repo = MediaBuyRepository(db_session, tenant_id)
         media_buy = repo.get_by_id(media_buy_id)
@@ -114,9 +117,9 @@ def media_buy_detail(tenant_id, media_buy_id):
         if not media_buy:
             return "Media buy not found", 404
 
-        # The buy's owner, loaded ONCE: the same stored-ids resolution the approval
-        # path uses, so the template's principal and the adapter's identity are one
-        # load. A buy whose owner row is gone renders without one.
+        # The buy's owner, shown on the page. Display data only: the operations page's delivery
+        # metrics reach the ad server through the factory, which resolves the owner for itself. A
+        # buy whose owner row is gone renders without one.
         from src.core.exceptions import AdCPConfigurationError
         from src.core.resolved_identity import identity_of
 
@@ -216,48 +219,6 @@ def media_buy_detail(tenant_id, media_buy_id):
                 "message": "This media buy is pending. It may be waiting for creatives or other requirements.",
             }
 
-        # Fetch delivery metrics if media buy is active or completed
-        delivery_metrics = None
-        if media_buy.status in ["active", "approved", "completed"]:
-            # A tile on the page: without metrics the page still renders.
-            with best_effort(f"Could not fetch delivery metrics for media buy {media_buy_id}"):
-                from datetime import UTC, datetime, timedelta
-
-                from src.core.helpers.adapter_helpers import get_adapter
-                from src.core.schemas import ReportingPeriod
-
-                if owner:
-                    # The operator view acts as the buy's owner, resolved above.
-                    adapter = get_adapter(owner)
-
-                    # Calculate date range (last 7 days or campaign duration) - always use UTC
-                    end_date = datetime.now(UTC)
-                    seven_days_ago = datetime.now(UTC) - timedelta(days=7)
-
-                    # Convert media_buy.start_date (date) to datetime with UTC timezone
-                    mb_start = media_buy.start_date
-                    if mb_start:
-                        # Convert date to datetime (start of day) with UTC timezone
-                        mb_start = datetime.combine(mb_start, datetime.min.time()).replace(tzinfo=UTC)
-
-                    start_date = max(mb_start if mb_start else seven_days_ago, seven_days_ago)
-
-                    reporting_period = ReportingPeriod(start=start_date, end=end_date)
-
-                    # Fetch delivery metrics from adapter
-                    delivery_response = adapter.get_media_buy_delivery(
-                        media_buy_id=media_buy_id, date_range=reporting_period, today=datetime.now(UTC)
-                    )
-
-                    delivery_metrics = {
-                        "impressions": delivery_response.totals.impressions,
-                        "spend": delivery_response.totals.spend,
-                        "clicks": delivery_response.totals.clicks,
-                        "ctr": delivery_response.totals.ctr,
-                        "currency": delivery_response.currency,
-                        "by_package": delivery_response.by_package,
-                    }
-
         return render_template(
             "media_buy_detail.html",
             tenant_id=tenant_id,
@@ -271,7 +232,61 @@ def media_buy_detail(tenant_id, media_buy_id):
             computed_state=computed_state,
             readiness=readiness,
             delivery_metrics=delivery_metrics,
+            delivery_refusal=delivery_refusal,
         )
+
+
+def _delivery_metrics(tenant_id: str, media_buy_id: str) -> tuple[dict[str, Any] | None, str | None]:
+    """The operations page's delivery metrics for an active or completed buy, or the code that refused them.
+
+    Read as the buy's owner on the buy's own account, through the adapter of the buy's ad-server
+    account, so a buy on a sandbox account is read from the simulating adapter, never a live ad
+    server (sandbox.mdx 3.2.7 :232). A buy the factory refuses (its products are gone, or its
+    owner does not resolve) answers that refusal's code, shown where the metrics would be. Any
+    other failure is logged and the page renders without metrics.
+    """
+    from datetime import UTC, datetime, timedelta
+
+    from src.core.adapter_factory import BuyAdapters
+    from src.core.database.repositories.uow import MediaBuyUoW
+    from src.core.exceptions import AdCPSalesAgentError
+    from src.core.schemas import ReportingPeriod
+
+    with MediaBuyUoW(tenant_id) as uow:
+        assert uow.media_buys is not None
+        buy = uow.media_buys.get_by_id(media_buy_id)
+        if buy is None or buy.status not in ["active", "approved", "completed"]:
+            return None, None
+        # A date at runtime; the model annotates the column with SQLAlchemy's ``Date`` type.
+        buy_start: Any = buy.start_date
+
+    with best_effort(f"Could not fetch delivery metrics for media buy {media_buy_id}"):
+        try:
+            adapter = BuyAdapters.of_owners(tenant_id, [media_buy_id]).one().adapter
+        except AdCPSalesAgentError as refusal:
+            logger.warning(f"Delivery metrics for media buy {media_buy_id} refused: {refusal!r}")
+            return None, refusal.error_code
+
+        # The last 7 days, or the flight so far when it started less than 7 days ago, in UTC.
+        end_date = datetime.now(UTC)
+        seven_days_ago = end_date - timedelta(days=7)
+        mb_start = datetime.combine(buy_start, datetime.min.time()).replace(tzinfo=UTC) if buy_start else None
+        start_date = max(mb_start or seven_days_ago, seven_days_ago)
+
+        delivery_response = adapter.get_media_buy_delivery(
+            media_buy_id=media_buy_id,
+            date_range=ReportingPeriod(start=start_date, end=end_date),
+            today=datetime.now(UTC),
+        )
+        return {
+            "impressions": delivery_response.totals.impressions,
+            "spend": delivery_response.totals.spend,
+            "clicks": delivery_response.totals.clicks,
+            "ctr": delivery_response.totals.ctr,
+            "currency": delivery_response.currency,
+            "by_package": delivery_response.by_package,
+        }, None
+    return None, None
 
 
 def _media_buy_webhook_task(

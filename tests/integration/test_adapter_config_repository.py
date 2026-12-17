@@ -22,6 +22,7 @@ from src.core.database.repositories.adapter_config import (
     AdapterConfigRepository,
     TenantNotConfiguredError,
 )
+from src.core.exceptions import AdCPConfigurationError
 
 # Test encryption key
 _TEST_ENCRYPTION_KEY = Fernet.generate_key().decode()
@@ -58,7 +59,6 @@ def _tenants(integration_db, _encryption_key):
                 tenant_id="repo_test_oauth",
                 name="OAuth",
                 subdomain="oauth",
-                ad_server="google_ad_manager",
                 is_active=True,
             )
         )
@@ -79,11 +79,7 @@ def _tenants(integration_db, _encryption_key):
         session.add(oauth_config)
 
         # Service account tenant
-        session.add(
-            create_tenant_with_timestamps(
-                tenant_id="repo_test_sa", name="SA", subdomain="sa", ad_server="google_ad_manager", is_active=True
-            )
-        )
+        session.add(create_tenant_with_timestamps(tenant_id="repo_test_sa", name="SA", subdomain="sa", is_active=True))
         sa_config = AdapterConfig(
             tenant_id="repo_test_sa",
             adapter_type="google_ad_manager",
@@ -97,9 +93,7 @@ def _tenants(integration_db, _encryption_key):
 
         # Mock adapter tenant (not GAM)
         session.add(
-            create_tenant_with_timestamps(
-                tenant_id="repo_test_mock", name="Mock", subdomain="mock", ad_server="mock", is_active=True
-            )
+            create_tenant_with_timestamps(tenant_id="repo_test_mock", name="Mock", subdomain="mock", is_active=True)
         )
         session.add(
             AdapterConfig(
@@ -110,9 +104,7 @@ def _tenants(integration_db, _encryption_key):
 
         # Unconfigured tenant (no AdapterConfig row)
         session.add(
-            create_tenant_with_timestamps(
-                tenant_id="repo_test_none", name="None", subdomain="none", ad_server=None, is_active=True
-            )
+            create_tenant_with_timestamps(tenant_id="repo_test_none", name="None", subdomain="none", is_active=True)
         )
 
         session.commit()
@@ -163,15 +155,20 @@ class TestAdapterConfigRepositoryRead:
             config = repo.find_by_tenant()
         assert config is None
 
-    def test_get_adapter_type_oauth(self, _tenants):
-        with get_db_session() as session:
-            repo = AdapterConfigRepository(session, "repo_test_oauth")
-            assert repo.get_adapter_type() == "google_ad_manager"
+    def test_require_adapter_type_reads_the_record(self, _tenants):
+        from tests.harness._base import IntegrationEnv
 
-    def test_get_adapter_type_unconfigured(self, _tenants):
-        with get_db_session() as session:
-            repo = AdapterConfigRepository(session, "repo_test_none")
-            assert repo.get_adapter_type() is None
+        with IntegrationEnv() as env:
+            assert AdapterConfigRepository(env.get_session(), "repo_test_oauth").require_adapter_type() == (
+                "google_ad_manager"
+            )
+
+    def test_require_adapter_type_refuses_a_tenant_without_a_record(self, _tenants):
+        from src.core.operator_errors import NoAdapterConfigured
+        from tests.harness._base import IntegrationEnv
+
+        with IntegrationEnv() as env, pytest.raises(NoAdapterConfigured):
+            AdapterConfigRepository(env.get_session(), "repo_test_none").require_adapter_type()
 
 
 @pytest.mark.integration
@@ -225,7 +222,7 @@ class TestAdapterConfigRepositoryLogicMethods:
         with get_db_session() as session:
             repo = AdapterConfigRepository(session, "repo_test_mock")
             config = repo.get_by_tenant()
-            with pytest.raises(ValueError, match="not a GAM adapter"):
+            with pytest.raises(AdCPConfigurationError):
                 repo.get_gam_config(config)
 
     def test_get_gam_targeting_config(self, _tenants):

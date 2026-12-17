@@ -118,6 +118,7 @@ pytest_plugins = [
     "tests.bdd.steps.domain.uc_get_products_format_options",
     "tests.bdd.steps.domain.uc_get_products_format_id_filter",
     "tests.bdd.steps.domain.uc_get_products_canonical_format_filters",
+    "tests.bdd.steps.domain.ad_server_factory",
     "tests.bdd.steps.domain.uc_format_satisfaction",
     "tests.bdd.steps.domain.egress_ssrf",
     "tests.bdd.steps.domain.local_constraint_relaxations",
@@ -511,6 +512,27 @@ _XFAIL_TAGS: dict[str, str] = {
         "update_media_buy syncs and assigns a package's inline creatives but never calls the "
         "ad server's add_creative_assets, which create_media_buy does; create and update "
         "disagree — prebid/salesagent#2483"
+    ),
+    # A buy keeps updating and reporting delivery after the seller removes its product.
+    # Until #2483 stores each package's placement, BuyAdapters reaches the buy's ad server
+    # only through its products: an update is refused with CONFIGURATION_ERROR, and a delivery
+    # read reports the buy with zero metrics and the seller's persisted-value advisory, on every
+    # transport (local-ad-server-factory.feature).
+    "T-ADAPTER-FACTORY-product-removed-update": (
+        "a buy whose product the seller removed is refused CONFIGURATION_ERROR on update; "
+        "#2483: a buy whose product was archived keeps updating — prebid/salesagent#2483"
+    ),
+    "T-ADAPTER-FACTORY-product-removed-delivery": (
+        "a buy whose product the seller removed reports zero delivery with X_PREBID_PERSISTED_VALUE_UNRENDERABLE; "
+        "#2483: a buy whose product was archived keeps reporting delivery — prebid/salesagent#2483"
+    ),
+    # An inline creative that fails on its own merits (a format its agent does not publish) is
+    # refused SERVICE_UNAVAILABLE, recovery transient; the failure is correctable, and
+    # update_media_buy.mdx (v3.2.7, Compatibility transaction boundary) fails the request for
+    # the buyer's input. Graduates when the refusal is correctable (#2906).
+    "T-UC-003-ext-k-creative-named": (
+        "an inline creative that fails on its own is refused SERVICE_UNAVAILABLE (transient) where the "
+        "failure is correctable — prebid/salesagent#2906"
     ),
     # The tenant arm of BR-RULE-017. Its Given now sets the tenant flag alone (see
     # given_tenant_human_review_flag), so the scenario grades the tenant column; before, the
@@ -4297,9 +4319,8 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             # a2a, mcp and rest. Same correction as the two status-filter outlines: the
             # obligation is the pin's schema-constraint code, not a STATUS_FILTER_* code
             # the protocol never declared.
-            # inv-153-3/4/5 moved to _UC019_SNAPSHOT_HARNESS_GAP_TAGS (#1721 M4):
-            # they were mislabeled here as production gaps but actually fail on the
-            # Given (no adapter mock in this harness), never reaching graded behavior.
+            # inv-153-3/4/5 left this set (#1721 M4): they failed on the Given, not on
+            # production, and are graduated below with main-snapshot.
             # Sandbox mode (response echo) — not implemented
             "T-UC-019-sandbox-happy",
             # Graduated (6szx): T-UC-019-sandbox-validation — BR-RULE-209 INV-7:
@@ -4347,31 +4368,16 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             # transports this module collects; its total absence of [rest] is a
             # module-wide parametrize-time gap filed separately.
         }
-        # Snapshot scenarios (main-snapshot, inv-153-3/4/5): given_adapter_supports_reporting /
-        # given_adapter_no_reporting assert "adapter" in env.mock, but MediaBuyListEnv
-        # (the UC-019 harness) deliberately runs get_media_buys against a real DB with
-        # NO adapter mock at all ("list is a pure read" — see the UC-019 harness comment).
-        # This is a TEST-HARNESS gap (the snapshot Given can never succeed), not a
-        # production behavior gap -- was mislabeled "spec-production gap" (#1721 M4
-        # dormancy tripwire caught it: the scenarios fail on the Given, before ever
-        # reaching the production code the reason claimed was ungraded).
-        _UC019_SNAPSHOT_HARNESS_GAP_TAGS: set[str] = {
-            "T-UC-019-main-snapshot",
-            "T-UC-019-inv-153-3",
-            "T-UC-019-inv-153-4",
-            "T-UC-019-inv-153-5",
-        }
-        if marker_names & _UC019_SNAPSHOT_HARNESS_GAP_TAGS:
-            item.add_marker(
-                pytest.mark.xfail(
-                    reason="UC-019 test-harness gap: MediaBuyListEnv wires no adapter mock "
-                    "(get_media_buys list is a pure DB read), so the snapshot Given steps "
-                    "(given_adapter_supports_reporting / given_adapter_no_reporting) cannot "
-                    "configure anything and fail before reaching the graded behavior — FIXME",
-                    strict=False,
-                )
-            )
-        elif marker_names & _UC019_XFAIL_TAGS:
+        # Graduated: T-UC-019-main-snapshot, T-UC-019-inv-153-3, T-UC-019-inv-153-4 and
+        # T-UC-019-inv-153-5 (the snapshot harness gap). Their long-form Givens ("the ad platform
+        # adapter supports / does not support realtime reporting") asserted an adapter mock
+        # MediaBuyListEnv does not have, so they failed on the Given. Those Givens now stand in
+        # the same ad server as the short forms, at the factory's builders. The four XPASSed,
+        # then passed plainly with this route removed, on mcp, a2a and rest (box slice
+        # f29bf9a53aa0451ea79b24e61c3e6abf). Each turns red against its own Given with the
+        # stand-in's realtime flag flipped. On e2e_rest the stand-in is declared by
+        # MediaBuyListEnv.stand_in_snapshot_adapter.
+        if marker_names & _UC019_XFAIL_TAGS:
             item.add_marker(
                 pytest.mark.xfail(
                     reason="UC-019 spec-production gap — feature not yet implemented",
@@ -4466,17 +4472,19 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             # and xpasses on all three transports: get-media-buys-request.json gives the
             # array branch minItems 1, so [] fails the schema. "all seven" grades and
             # passes as before.
-            # Snapshot: not-requested variant fails (include_snapshot=false path)
-            (
-                "T-UC-019-partition-snapshot",
-                {"snapshot_not_requested"},
-                "UC-019: snapshot_not_requested path not implemented",
-            ),
-            # Snapshot boundary: omitted/false/mixed variants fail
+            # Graduated: T-UC-019-partition-snapshot "snapshot_not_requested" and
+            # T-UC-019-boundary-snapshot "include_snapshot omitted" and "include_snapshot
+            # explicitly false". Their reason ("not implemented") was wrong: they failed on
+            # "the ad platform adapter exists", which asserted an adapter mock this harness
+            # does not have. The Given now stands in an ad server that would answer snapshots,
+            # and the Then reads the keys' absence off the wire. They pass on mcp, a2a and rest
+            # (box slice f29bf9a53aa0451ea79b24e61c3e6abf), and turn red with snapshots read
+            # whatever the request asks. They build no adapter, so they run on e2e_rest too.
+            # Snapshot boundary: the mixed variant fails
             (
                 "T-UC-019-boundary-snapshot",
-                {"include_snapshot omitted", "include_snapshot explicitly false", "mixed"},
-                "UC-019: snapshot boundary omitted/false/mixed paths not implemented",
+                {"mixed"},
+                "UC-019: snapshot boundary mixed path not implemented",
             ),
             # Graduated: identity_missing (impl/a2a/mcp) — only missing_principal_id
             # and principal_not_found still fail.
@@ -4545,11 +4553,11 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
         # effective end in the future, so the live scheduler cannot complete
         # the seed and mask a resolver regression (GH #2503).
         if is_e2e_rest and any(t.startswith("T-UC-019") for t in marker_names):
-            _UC019_E2E_MOCK_TAGS: set[str] = {
-                # Adapter mock (get_adapter patch) has no effect in Docker.
-                "T-UC-019-partition-snapshot",
-                "T-UC-019-boundary-snapshot",
-            }
+            # The snapshot stand-in is declared on MediaBuyListEnv.stand_in_snapshot_adapter: on
+            # e2e_rest the live server's own ad server realizes an ad server that exists, and one
+            # with realtime reporting and no data, and every other stand-in raises
+            # E2EUnsupportedSetup with its reason. The partition and boundary snapshot outlines,
+            # main-snapshot and inv-153-3/4/5 therefore need no ledger entry here.
             if marker_names & _UC019_E2E_SUITE_DB_SEED_TAGS:
                 item.add_marker(
                     pytest.mark.xfail(
@@ -4558,24 +4566,6 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
                             "the live server reads its own DB, so the seeded buys are invisible. "
                             "Needs realize_e2e seeding, not a production change."
                         ),
-                        strict=False,
-                    )
-                )
-            _UC019_E2E_MOCK_GRADUATED = {
-                ("T-UC-019-partition-snapshot", "supported_but_unavailable"),
-                # Only "snapshot null" passes on e2e_rest: Docker's mock adapter
-                # has no test media buy data, so get_packages_snapshot returns None,
-                # and production maps that to SNAPSHOT_TEMPORARILY_UNAVAILABLE —
-                # matching the expected outcome. Other variants FAIL because:
-                # - "snapshot returned"/"all packages" expect real snapshot data
-                # - "does not support" expects UNSUPPORTED but mock says supported=True
-                ("T-UC-019-boundary-snapshot", "snapshot null"),
-            }
-            _mock_graduated = any(tag in marker_names and substr in nodeid for tag, substr in _UC019_E2E_MOCK_GRADUATED)
-            if marker_names & _UC019_E2E_MOCK_TAGS and not _mock_graduated:
-                item.add_marker(
-                    pytest.mark.xfail(
-                        reason="e2e_rest: adapter mock has no effect in Docker — snapshot data not controllable",
                         strict=False,
                     )
                 )
@@ -6559,8 +6549,11 @@ _UC003_INLINE_CREATIVES_READBACK_TAGS = frozenset(
         "T-UC-003-local-atomic-two-package-budgets",
         "T-UC-003-local-atomic-budget-and-campaign-pause",
         "T-UC-003-local-atomic-refused-midway",
+        "T-UC-003-local-campaign-pause-refused",
         "T-UC-003-local-atomic-assignments-and-inline-creatives",
         "T-UC-003-media-buy-name-absent",
+        # It reads the package's creatives back after a refused inline creative.
+        "T-UC-003-local-ext-k-inline-creative-refused",
     }
 )
 
@@ -6843,8 +6836,42 @@ ENV_ROUTES: list[EnvRoute] = [
     # ahead of the UC rows, so neither uc002-not-wired nor uc004-poll claims these tags.
     EnvRoute(
         tag="local-buy-readback",
-        when=lambda m: any(t.startswith(("T-UC-002-local-initial-status-", "T-UC-004-local-gam-readback-")) for t in m),
+        when=lambda m: any(
+            t.startswith(
+                ("T-UC-002-local-initial-status-", "T-UC-004-local-gam-readback-", "T-UC-019-local-gam-snapshot-")
+            )
+            for t in m
+        ),
         env_builder=_build_media_buy_create_list_env,
+        seed=_seed_buy_readback,
+    ),
+    # local-ad-server-factory (#2523): one factory builds every adapter from the tenant's
+    # adapter_config record. The get_products scenarios read which ad server's defaults a
+    # product inherits; the buy scenarios create, update and read delivery for a buy on the
+    # tenant's real adapter, on one env and one identity. Their identity tags are not
+    # T-UC-<n>, so detect_uc returns None and without these rows they would xfail at setup.
+    EnvRoute(
+        tag="ad-server-factory-products",
+        when=lambda m: "ad_server_factory_products" in m,
+        env_builder=_build_product_env,
+    ),
+    # The one factory scenario that reads a scheduled delivery report: the buy env with a webhook
+    # endpoint (a local origin in process, the capture service on e2e), so no other buy scenario
+    # starts an origin or opens the private-egress hatch.
+    EnvRoute(
+        tag="ad-server-factory-webhook",
+        when=lambda m: "ad_server_factory_webhook" in m,
+        env_builder=_env(
+            "tests.harness.media_buy_create_update_list.AdServerFactoryWebhookEnv", principal_id="buyer-001"
+        ),
+        seed=_seed_buy_readback,
+    ),
+    EnvRoute(
+        tag="ad-server-factory-buys",
+        when=lambda m: "ad_server_factory_buys" in m,
+        env_builder=_env(
+            "tests.harness.media_buy_create_update_list.MediaBuyCreateUpdateListEnv", principal_id="buyer-001"
+        ),
         seed=_seed_buy_readback,
     ),
     # ── @tenantid (local tenant-identification-routes feature) ──────────────

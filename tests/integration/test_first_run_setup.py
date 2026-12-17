@@ -76,7 +76,7 @@ def test_setup_tenant_creates_exactly_what_it_says(bound_factory_session):
         "PricingOption": 0,
     }
     tenant = session.get(Tenant, "acme")
-    assert (tenant.name, tenant.subdomain, tenant.virtual_host, tenant.ad_server) == (
+    assert (tenant.name, tenant.subdomain, tenant.virtual_host, tenant.adapter_type) == (
         "Acme Publisher",
         "acme",
         "acme.adcp.test",
@@ -184,7 +184,7 @@ def test_the_demo_tenant_answers_a_buyer_with_the_printed_token(bound_factory_se
     session = bound_factory_session
     session.expire_all()
     tenant = session.get(Tenant, DEMO_TENANT_ID)
-    assert tenant.ad_server == "mock"
+    assert tenant.adapter_type == "mock"
     assert tenant.advertising_policy == unchecked_advertising_policy()
     assert sorted(session.scalars(select(Product.product_id).filter_by(tenant_id=DEMO_TENANT_ID))) == sorted(
         p["product_id"] for p in DEMO_PRODUCTS

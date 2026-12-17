@@ -16,6 +16,7 @@ from flask import (
 )
 from sqlalchemy import select
 
+from src.adapters import is_gam_adapter_type
 from src.admin.utils import is_super_admin, require_auth
 from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.helpers import session_caller_email
@@ -108,11 +109,11 @@ def render_super_admin_index():
         # Helper function to apply filters consistently
         def apply_tenant_filters(query, config_filter, activity_filter):
             """Apply configuration and activity filters to tenant query."""
-            # Configuration filter
+            # Configuration filter: whether the tenant has an adapter_config record (EXISTS)
             if config_filter == "configured":
-                query = query.where(Tenant.ad_server.isnot(None), Tenant.ad_server != "")
+                query = query.where(Tenant.adapter_config.has())
             elif config_filter == "not-configured":
-                query = query.where((Tenant.ad_server.is_(None)) | (Tenant.ad_server == ""))
+                query = query.where(~Tenant.adapter_config.has())
 
             # Activity filter (use EXISTS for better performance than subquery)
             if activity_filter == "has-activity":
@@ -177,7 +178,8 @@ def render_super_admin_index():
                     "virtual_host": tenant.virtual_host,
                     "is_active": tenant.is_active,
                     "created_at": tenant.created_at,
-                    "ad_server": tenant.ad_server,
+                    "adapter_type": tenant.adapter_type,
+                    "is_gam": tenant.is_gam_tenant,
                     "is_configured": is_configured,
                     "recent_buys_count": recent_buys_count,
                     "total_buys_count": total_buys_count,
@@ -437,19 +439,20 @@ def create_tenant():
             is_active=True,
             measurement_providers={"providers": ["Publisher Ad Server"], "default": "Publisher Ad Server"},
             adapter=ad_server,
+            # GAM's network and token go into its adapter_config record, the one source the
+            # adapter factory reads (#2523).
+            # An empty field is no network code: None, never "".
+            gam_network_code=(request.form.get("gam_network_code") or None) if is_gam_adapter_type(ad_server) else None,
+            gam_refresh_token=request.form.get("gam_refresh_token", "") if is_gam_adapter_type(ad_server) else None,
             authorized_emails=email_list or None,
             authorized_domains=domains,
             auto_approve_format_ids=None,
             enable_axe_signals="enable_axe_signals" in request.form,
             human_review_required="human_review_required" in request.form,
         )
+        # A tenant that chose no ad server has no adapter_config record and configures one in
+        # its settings.
         new_tenant = build_tenant(tenant_setup, now=datetime.now(UTC))
-
-        # Set default configuration based on ad server
-        if ad_server == "google_ad_manager":
-            # GAM requires additional configuration
-            new_tenant.gam_network_code = request.form.get("gam_network_code", "")
-            new_tenant.gam_refresh_token = request.form.get("gam_refresh_token", "")
 
         # Set feature flags
         new_tenant.max_daily_budget = float(request.form.get("max_daily_budget", "10000"))

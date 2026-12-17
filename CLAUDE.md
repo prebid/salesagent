@@ -460,10 +460,19 @@ every variable — read it before touching credentials or auth configuration.
 
 ## Adapter support
 
-Adapters are registered in `src/adapters/__init__.py` and selected per tenant.
-Registry keys: `gam`/`google_ad_manager`, `broadstreet`, `kevel`, `triton`/`triton_digital`, `mock`.
-Maturity varies — GAM is by far the most complete. (`creative_engine` in the
-registry is a creative-processing base class, not an ad-server adapter.)
+Adapters are registered in `src/adapters/__init__.py`. `src/core/adapter_factory.py` builds every
+adapter from the tenant's `adapter_config` record, the one source for which ad server a tenant uses:
+`BuyAdapters` for work on a buy, which groups buys by the connection key of their products'
+adapters (`BuyAdapters(identity, uow).of(buys)`, the rows the caller read on that unit, and `.for_products(products)` for a
+buyer's request, `BuyAdapters.of_owners(tenant_id, media_buy_ids)` for work that acts as each buy's
+owner, each answering the groups and the buys no adapter reaches), `get_adapter(identity, product)`
+for work on a product, and `seller_accounts(tenant_id)` for work with no product. A single buy has
+one group until #2483 books one buy across keys: `.one()` on the answer returns it, and
+refuses a stored buy that reaches no ad server. There is no fallback to the mock adapter.
+Tests stand in for the ad server at the factory's builders only (`AdServerStandInMixin`,
+`ad_server_stand_in` in `tests/harness/_mixins.py`). Registry keys: `gam`/`google_ad_manager`,
+`broadstreet`, `kevel`, `triton`/`triton_digital`, `mock`. GAM is by far the most complete; the
+factory refuses Broadstreet (#2024) and a live Triton configuration (#2539) with `CONFIGURATION_ERROR`.
 The Broadstreet integration lives at `src/adapters/broadstreet/`.
 
 ### GAM adapter

@@ -247,6 +247,8 @@ class AdminTenantScopingEnv(AdminAccountEnv):
                 # Only the principal id is set: PrincipalFactory derives token_hash/token_prefix
                 # from it (tests/factories/principal.py), so a unique id is a unique credential.
                 principal__principal_id=mint_id("principal"),
+                # The tenant does not hold the product the buy names (asserted below).
+                booked_products=False,
             )
             _seed_member(tenant, OTHER_MEMBER_EMAIL, role=NON_MATCHING_ROW_ROLE)
             products_payload = [

@@ -43,12 +43,11 @@ def _inject_privilege_error(ctx: dict) -> None:
     from src.core.exceptions import AdCPAuthorizationError
 
     env = ctx["env"]
-    # MediaBuyDualEnv keys the UPDATE adapter under "update_adapter" (the create
-    # adapter is "adapter" and is never used by the update path). Inject into the
-    # update adapter's update_media_buy — the method production invokes during
+    # One ad server answers create and update (MediaBuyDualEnv's "adapter" stand-in).
+    # Inject into the adapter's update_media_buy — the method production invokes during
     # the adapter execution step (media_buy_update.py:628/692/760) — NOT
     # validate_media_buy_request, which the update path never calls.
-    mock_adapter = env.mock["update_adapter"].return_value
+    mock_adapter = env.mock["adapter"].return_value
     # The CLASS that names PERMISSION_DENIED, not the code named on the base. This read
     # "no typed subclass models it, so synthesize the code" and that was simply untrue --
     # AdCPAuthorizationError has carried ``_code = PERMISSION_DENIED`` all along
@@ -256,6 +255,18 @@ def given_media_buy_flight_days(ctx: dict, days: int) -> None:
     env._commit_factory_data()
 
 
+@given(parsers.parse("the request shortens the flight to {days:d} days"))
+def given_request_shortens_flight(ctx: dict, days: int) -> None:
+    """The update's end_time is *days* days after the stored buy's start_time."""
+    from datetime import timedelta
+
+    from tests.bdd.steps.domain.uc003_update_media_buy import _ensure_update_defaults
+
+    mb = ctx.get("existing_media_buy")
+    assert mb is not None, "No existing_media_buy in ctx"
+    _ensure_update_defaults(ctx)["end_time"] = (mb.start_time + timedelta(days=days)).isoformat()
+
+
 # ═══════════════════════════════════════════════════════════════════════
 # GIVEN steps — package errors
 # ═══════════════════════════════════════════════════════════════════════
@@ -429,6 +440,18 @@ def given_package_update_inline_creatives_bare(ctx: dict) -> None:
             assets=build_assets(image_spec("primary")),
         )
     ]
+
+
+@given(
+    parsers.parse(
+        'the package update\'s inline creative names format "{format_id}", which the creative agent does not publish'
+    )
+)
+def given_inline_creative_format_unpublished(ctx: dict, format_id: str) -> None:
+    """One inline creative fails on its own: its format id is one the reachable agent does not publish."""
+    kwargs = _ensure_update_defaults(ctx)
+    creative = kwargs["packages"][0]["creatives"][0]
+    creative["format_id"] = {**creative["format_id"], "id": format_id}
 
 
 @given("the creative upload/sync process fails")
@@ -616,10 +639,10 @@ def given_update_requires_admin(ctx: dict) -> None:
     # This catches the case where step ordering left the env unconfigured.
     if ctx.get("update_requires_admin") and not ctx.get("buyer_is_admin", True):
         env = ctx["env"]
-        mock_adapter = env.mock["update_adapter"].return_value
+        mock_adapter = env.mock["adapter"].return_value
         assert mock_adapter.update_media_buy.side_effect is not None, (
             "Both 'update_requires_admin' and 'buyer_is_admin=False' are set, "
-            "but update_adapter.update_media_buy.side_effect was not injected — "
+            "but the adapter's update_media_buy.side_effect was not injected — "
             "the privilege error will not fire during the When step"
         )
 

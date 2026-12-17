@@ -21,7 +21,7 @@ from pytest_bdd import given, parsers, then, when
 
 from src.core.format_resolver import registry_projects
 from src.core.schemas import FormatId
-from tests.bdd.steps._outcome_helpers import assert_refusal_problems
+from tests.bdd.steps._outcome_helpers import assert_refusal_problems, capture_created_media_buy
 from tests.bdd.steps.generic._creative_seeding import store_creative, store_package_creative
 from tests.bdd.steps.generic._table import comma_list
 from tests.bdd.steps.generic._table import rows as table_rows
@@ -438,7 +438,8 @@ def given_live_booked_buy(
         r'(?: in the reference format "(?P<unserved_format>[^"]+)", which the creative agent does not serve)?'
         r"|an html5 creative bundled by the buyer's bundle host"
         r'(?P<revised>, which the buyer revises while the seller fetches it)?, with backup image "(?P<backup_url>[^"]+)"), '
-        r'is assigned to (?:packages? "(?P<package_ids>[^"]+)" of the live media buy|the media buy awaiting approval)$'
+        r'is assigned to (?:packages? "(?P<package_ids>[^"]+)" of the live media buy|the media buy awaiting approval'
+        r"|(?P<created>the media buy it just created))$"
     )
 )
 def given_creative_assigned_to_buy(
@@ -453,6 +454,7 @@ def given_creative_assigned_to_buy(
     revised: str | None,
     backup_url: str | None,
     package_ids: str | None,
+    created: str | None,
 ) -> None:
     """A creative already assigned to a stored buy: the live one's named packages, or the held buy's one package.
 
@@ -473,6 +475,11 @@ def given_creative_assigned_to_buy(
     if package_ids is not None:
         media_buy = ctx["live_media_buy"]
         packages = comma_list(package_ids)
+    elif created is not None:
+        from src.core.database.models import MediaBuy
+
+        media_buy = env.get_one(MediaBuy, media_buy_id=capture_created_media_buy(ctx))
+        packages = [package.package_id for package in media_buy.packages]
     else:
         (media_buy,) = env.media_buys_awaiting_approval()
         packages = [package.package_id for package in media_buy.packages]
@@ -542,7 +549,7 @@ def given_hosted_agent_previews(ctx: dict, format_id: str, preview_url: str, wid
     env = ctx["env"]
     agent_url = env.host_reference_format(format_id)
     env.answer_hosted_previews(preview_url, (width, height))
-    env.set_product_format_ids(ctx["default_product"].product_id, [{"agent_url": agent_url, "id": format_id}])
+    env.set_product_columns(ctx["default_product"].product_id, format_ids=[{"agent_url": agent_url, "id": format_id}])
     ctx["hosted_agent_url"] = agent_url
     _seed_auto_approval(ctx)
 
@@ -764,9 +771,19 @@ def then_seller_told_creative_withheld(ctx: dict, withheld: str, code: str, push
         f"expected the seller to be told {withheld!r} was not pushed to {buy_id!r} with {code}; "
         f"the approval answered {approvals[withheld]!r}"
     )
-    assert "warnings" not in approvals[pushed], (
-        f"the approval of {pushed!r}, which was pushed, answered {approvals[pushed]!r}"
-    )
+    then_seller_approval_reports_nothing(ctx, pushed)
+
+
+@then(parsers.parse('the seller\'s approval of creative "{creative_id}" reports nothing'))
+def then_seller_approval_reports_nothing(ctx: dict, creative_id: str) -> None:
+    """The Admin UI route's answer carries no warning for the creative.
+
+    For a buy on a production account, a push the ad server refused is reported as a warning
+    (``then_seller_told_creative_withheld``). A push refused before anything was created is
+    not, so on its own this answer does not show the push reached its ad server.
+    """
+    answer = ctx["seller_creative_approvals"][creative_id]
+    assert "warnings" not in answer, f"the approval of {creative_id!r}, which was pushed, answered {answer!r}"
 
 
 @then("the ad server's creative manager is handed no creative")

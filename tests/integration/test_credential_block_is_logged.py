@@ -106,7 +106,6 @@ def seeded(integration_db, bound_factory_session):
         tenant = TenantFactory(
             tenant_id=TENANT_ID,
             subdomain="cred-log",
-            ad_server="mock",
             approval_mode="auto-approve",
             capability_declarations={"request_signing": declaration},
         )

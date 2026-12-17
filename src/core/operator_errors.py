@@ -125,6 +125,12 @@ class GAMNotConnected(StateConflict):
     MESSAGE = "Connect your GAM account first. Go to Ad Server settings to configure GAM."
 
 
+class NoAdapterConfigured(StateConflict):
+    """A request needs the tenant's ad server, and the tenant has no ``adapter_config`` record."""
+
+    MESSAGE = "No adapter configured. Choose an ad server adapter first."
+
+
 # One RecordNotFound per kind of record. The repository for that kind names it as its
 # NOT_FOUND, and Repository.require (src/core/database/repositories/base.py) raises it.
 

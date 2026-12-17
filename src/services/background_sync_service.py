@@ -49,6 +49,7 @@ class SyncAlreadyRunning(StateConflict):
 
 def start_inventory_sync_background(
     tenant_id: str,
+    adapter_type: str,
     sync_mode: str = "incremental",
     sync_types: list[str] | None = None,
     custom_targeting_limit: int | None = None,
@@ -59,6 +60,8 @@ def start_inventory_sync_background(
 
     Args:
         tenant_id: Tenant ID to sync
+        adapter_type: The tenant's ad server, read from its adapter_config record by the caller,
+            which refuses a tenant with none (NoAdapterConfigured)
         sync_mode: "full" (delete all and resync) or "incremental" (only sync changed items since last successful sync)
         sync_types: Optional list of inventory types to sync
         custom_targeting_limit: Optional limit on custom targeting values
@@ -73,9 +76,7 @@ def start_inventory_sync_background(
 
     # Create sync job record
     with SyncJobUoW(tenant_id) as uow:
-        assert uow.sync_jobs is not None and uow.adapter_config is not None
-        # Get adapter type for the tenant via repository
-        adapter_type = uow.adapter_config.get_adapter_type() or "mock"
+        assert uow.sync_jobs is not None
 
         # Check if sync already running
         existing_sync = uow.sync_jobs.find_running("inventory")

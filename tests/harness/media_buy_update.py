@@ -1,7 +1,7 @@
 """MediaBuyUpdateEnv — unit test environment for _update_media_buy_impl.
 
 Patches: MediaBuyUoW, _verify_principal,
-         get_context_manager, build_adapter, get_audit_logger,
+         get_context_manager, the adapter factory's builders, get_audit_logger,
          seller_format_catalogue, ensure_tenant_context, get_db_session.
 
 Usage::
@@ -19,7 +19,7 @@ Available mocks via env.mock:
     "uow"       -- MediaBuyUoW class mock (env.mock["uow"].return_value is the UoW instance)
     "verify"    -- _verify_principal mock
     "ctx_mgr"   -- get_context_manager mock
-    "adapter"   -- build_adapter mock
+    "adapter"   -- the ad-server builder stand-in; its return_value is the adapter
     "audit"     -- get_audit_logger mock
     "catalogue" -- seller_format_catalogue mock (fetched before the unit for inline creatives)
     "db"        -- get_db_session mock
@@ -39,6 +39,7 @@ from unittest.mock import MagicMock
 from src.core.errors.details import EntityRefDetails
 from tests.factories.creative import stamp_format_identity
 from tests.harness._base import BaseTestEnv
+from tests.harness._mixins import AdServerStandInMixin
 from tests.helpers.media_buy_row_stubs import stub_package_row
 
 _MODULE = "src.core.tools.media_buy_update"
@@ -77,7 +78,7 @@ class _SimpleClock:
         return self._iso(datetime.now(UTC) - timedelta(days=days))
 
 
-class MediaBuyUpdateEnv(BaseTestEnv):
+class MediaBuyUpdateEnv(AdServerStandInMixin, BaseTestEnv):
     """Unit test environment for _update_media_buy_impl.
 
     All external dependencies are mocked. Fast, isolated.
@@ -89,7 +90,7 @@ class MediaBuyUpdateEnv(BaseTestEnv):
 
     Inspect interactions via:
         env.mock["uow"].return_value  -- the mock UoW instance (media_buys, currency_limits repos)
-        env.mock["adapter"]           -- build_adapter mock
+        env.mock["adapter"]           -- the ad-server builder stand-in (return_value: the adapter)
         env.mock["ctx_mgr"]           -- get_context_manager mock
     """
 
@@ -98,7 +99,6 @@ class MediaBuyUpdateEnv(BaseTestEnv):
         "uow": f"{_MODULE}.MediaBuyUoW",
         "verify": f"{_MODULE}._verify_principal",
         "ctx_mgr": f"{_MODULE}.get_context_manager",
-        "adapter": f"{_MODULE}.build_adapter",
         "audit": f"{_MODULE}.get_audit_logger",
         "catalogue": f"{_MODULE}.seller_format_catalogue",
         "db": f"{_DB_MODULE}.get_db_session",
@@ -169,8 +169,8 @@ class MediaBuyUpdateEnv(BaseTestEnv):
         # next column the projection starts reading does not reopen this.
         #
         # ``return_value``, deliberately NOT ``side_effect``: a side_effect WINS over a
-        # later ``get_package.return_value = None``, so the not-found tests
-        # (TestUC003ExtL) would have been unable to configure their own absence.
+        # later ``get_package.return_value = None``, so a test could not configure the
+        # package's absence.
         _mb_repo.get_package.return_value = stub_package_row(package_config={"paused": False})
 
         # creatives repo: by default every referenced creative "exists" with an
@@ -235,7 +235,7 @@ class MediaBuyUpdateEnv(BaseTestEnv):
         mock_adapter = MagicMock()
         mock_adapter.manual_approval_required = False
         mock_adapter.manual_approval_operations = []
-        self.mock["adapter"].return_value = mock_adapter
+        self._stand_in_for_the_ad_server().return_value = mock_adapter
 
         # Tenant context
 

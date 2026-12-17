@@ -260,7 +260,6 @@ class TestJSONValidation:
                 name="Test Tenant",
                 subdomain="test",
                 virtual_host="workflow-comments.adcp.test",
-                ad_server="mock",
                 is_active=True,
             )
             session.add(tenant)

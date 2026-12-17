@@ -29,6 +29,7 @@ from tests.harness._realize import e2e_unsupported, realize_e2e
 from tests.harness.admin_client import AdminClient, AdminResponse
 from tests.helpers.admin_session import admin_session_payload
 from tests.utils.database_helpers import bind_factories_to_session, create_tenant_with_timestamps
+from tests.utils.tenant_setup import seed_ad_server_record
 
 
 class AdminTransport(StrEnum):
@@ -653,6 +654,50 @@ class AdminAccountEnv:
                 package_config={"package_id": package_id, "budget": created_budget},
             )
 
+    def seed_active_buy_reporting(self, media_buy_id: str, *, impressions: int, spend: float) -> None:
+        """Store an active buy *media_buy_id* of this tenant whose ad server reports *impressions* and *spend*.
+
+        The buy books the product its packages name, on its principal's own account, and the
+        mock ad server answers its delivery read with the seeded row (``delivery_simulation_configs``),
+        in-process and on the live stack alike.
+        """
+        from tests.factories import DeliverySimulationConfigFactory, MediaBuyFactory, PrincipalFactory
+
+        with self._seeding() as (_, tenant):
+            MediaBuyFactory(
+                tenant=tenant, principal=PrincipalFactory(tenant=tenant), media_buy_id=media_buy_id, status="active"
+            )
+            DeliverySimulationConfigFactory(
+                tenant=tenant,
+                media_buy_id=media_buy_id,
+                response_payload={
+                    "media_buy_id": media_buy_id,
+                    "reporting_period": {"start": "2026-01-01T00:00:00+00:00", "end": "2026-01-31T00:00:00+00:00"},
+                    "totals": {"impressions": impressions, "spend": spend},
+                    "by_package": [],
+                    "currency": "USD",
+                },
+            )
+
+    def delete_product_of_buy(self, media_buy_id: str) -> None:
+        """The seller deletes the product the buy's package books, through the Admin UI's product delete route."""
+        with self._seeding() as (session, _):
+            buy = session.get(MediaBuy, media_buy_id)
+            assert buy is not None, f"no buy {media_buy_id!r}"
+            (package,) = buy.packages
+            product_id = package.package_config["product_id"]
+        response = self.client.request("delete", f"/tenant/{self._tenant_id}/products/{product_id}/delete")
+        assert response.status_code == 200, f"deleting product {product_id} answered {response.status_code}"
+
+    def put_buy_on_account(self, media_buy_id: str, *, status: str) -> None:
+        """The buy *media_buy_id* is on a new account of its principal's, in *status*."""
+        from tests.helpers.account_seeding import put_buy_on_new_account
+
+        with self._seeding() as (session, tenant):
+            buy = session.get(MediaBuy, media_buy_id)
+            assert buy is not None, f"no buy {media_buy_id!r}"
+            put_buy_on_new_account(tenant, buy.principal, buy, status=status)
+
     def get_media_buy_page(self, media_buy_id: str) -> AdminResponse:
         """GET the operator's page for the buy *media_buy_id*."""
         return self.client.request("get", f"/tenant/{self._tenant_id}/media-buy/{media_buy_id}")
@@ -750,6 +795,13 @@ class AdminAccountEnv:
         from tests.helpers.gam_credentials import service_account_json
 
         self.onboard_gam(tenant_id=tenant_id, service_account_json=service_account_json())
+
+    def spell_adapter_type(self, spelling: str) -> None:
+        """This env's tenant's ``adapter_config`` record names its ad server *spelling*, keeping the rest."""
+        from tests.factories import AdapterConfigFactory
+
+        with self._seeding() as (_, tenant):
+            AdapterConfigFactory(tenant=tenant, adapter_type=spelling)
 
     def seed_running_inventory_sync(self, sync_id: str, *, tenant_id: str | None = None, **columns: Any) -> None:
         """Store an inventory sync *sync_id* of *tenant_id* (this env's by default), still running.
@@ -880,11 +932,20 @@ class AdminAccountEnv:
                     tenant_id=tenant_id,
                     name=f"BDD Test Tenant {tenant_id}",
                     subdomain=f"bdd-{tenant_id}".replace("_", "-"),
-                    ad_server="mock",
                     is_active=True,
                 )
                 session.add(tenant)
+                session.flush()
+                # The mock ad server the tenant runs, as every tenant production creates has one.
+                seed_ad_server_record(session, tenant)
                 session.commit()
+
+    def remove_ad_server_record(self, tenant_id: str | None = None) -> None:
+        """*tenant_id* (this env's tenant by default) has no ``adapter_config`` record: no ad server chosen."""
+        from tests.factories.core import delete_adapter_config
+
+        with self._seeding(tenant_id) as (session, tenant):
+            delete_adapter_config(session, tenant.tenant_id)
 
     def _cleanup_accounts(self) -> None:
         """Remove the accounts THIS env created, by id.
@@ -928,12 +989,13 @@ class AdminAccountEnv:
 
     # ── API callers, the business-rules fetch, sync jobs (BR-ADMIN-UNEXPECTED-ERRORS) ──
 
-    def seed_tenant(self, *, gam: bool = False, ad_server: str | None = "mock", **columns: Any) -> str:
+    def seed_tenant(self, *, gam: bool = False, adapter_type: str | None = "mock", **columns: Any) -> str:
         """Store a tenant of its own, for a scenario whose fault or write must not reach the shared one.
 
         With *gam*, the tenant is onboarded to Google Ad Manager (:meth:`onboard_gam`), so the
-        sync API builds its adapter without calling Google. *ad_server* is the tenant's adapter;
-        ``None`` is a tenant that has chosen none. *columns* are further ``Tenant`` columns.
+        sync API builds its adapter without calling Google. *adapter_type* is the type of the
+        tenant's ``adapter_config`` record; ``None`` is a tenant that has chosen none (no record).
+        *columns* are further ``Tenant`` columns.
         Returns the tenant id.
         """
         import uuid
@@ -945,7 +1007,9 @@ class AdminAccountEnv:
             TenantFactory(
                 tenant_id=tenant_id,
                 virtual_host=f"{tenant_id.replace('_', '-')}.example.com",
-                ad_server=ad_server,
+                **(
+                    {"adapter_config": None} if adapter_type is None else {"adapter_config__adapter_type": adapter_type}
+                ),
                 **columns,
             )
         if gam:
@@ -1237,19 +1301,24 @@ class AdminAccountEnv:
     def serve_gam_oauth_client(self) -> None:
         """The deployment has a GAM OAuth client, and Google accepts every refresh token for it, until ``__exit__``.
 
-        Patches the client id and secret onto this process's settings and stands in for
-        googleads' ``GoogleRefreshTokenClient``, so ``Refresh()`` calls nobody.
+        Injects the client id and secret into this process's settings and stands in for
+        googleads' ``GoogleRefreshTokenClient``, so ``Refresh()`` calls nobody. The injection
+        composes the app first, so a later first import of ``src.app`` cannot replace the
+        settings and drop the client.
         """
         from unittest.mock import patch
 
-        from src.core.config import get_settings
+        import pytest
 
-        gam_auth = get_settings().auth
-        for field, value in (
-            ("gam_oauth_client_id", "bdd-gam-oauth-client.apps.googleusercontent.com"),
-            ("gam_oauth_client_secret", "GOCSPX-bdd-gam-oauth-client-secret"),
-        ):
-            self._in_process_cleanups.enter_context(patch.object(gam_auth, field, value))
+        from tests.helpers.settings_injection import inject_auth
+
+        oauth_client = pytest.MonkeyPatch()
+        self._in_process_cleanups.callback(oauth_client.undo)
+        inject_auth(
+            oauth_client,
+            gam_oauth_client_id="bdd-gam-oauth-client.apps.googleusercontent.com",
+            gam_oauth_client_secret="GOCSPX-bdd-gam-oauth-client-secret",
+        )
         self._gam_refresh_token_client = self._in_process_cleanups.enter_context(
             patch("googleads.oauth2.GoogleRefreshTokenClient")
         )

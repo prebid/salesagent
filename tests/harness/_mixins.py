@@ -13,7 +13,8 @@ from __future__ import annotations
 import itertools
 import json
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
@@ -799,7 +800,79 @@ def make_adapter_update_side_effect() -> Any:
     return _update_response
 
 
-class DeliveryPollMixin:
+def stand_in_builders(builder: MagicMock, *, is_real: Callable[[], bool] = lambda: False) -> Any:
+    """A ``patch`` of the adapter factory's builders: every adapter it builds is *builder*'s answer.
+
+    The ad server is the one system an in-process env stands in for, and the factory's builder
+    table (``src.core.adapter_factory._BUILDERS``) is where an adapter is constructed. Patching it,
+    and nothing above it, lets the real record read, sandbox decision, buy-to-account resolution
+    and refusals run in every test: *builder* is called as a builder is, with the record and the
+    identity, and its ``return_value`` is the adapter. While *is_real* answers True the real
+    builders build instead, which is how an env hands the decision back to production.
+    """
+    from src.core import adapter_factory
+
+    originals = dict(adapter_factory._BUILDERS)
+
+    def stand_in(adapter_class: type) -> Callable[[Any, Any], Any]:
+        def build(config: Any, identity: Any) -> Any:
+            return originals[adapter_class](config, identity) if is_real() else builder(config, identity)
+
+        return build
+
+    return patch.dict(
+        adapter_factory._BUILDERS, {adapter_class: stand_in(adapter_class) for adapter_class in originals}
+    )
+
+
+def ad_server_patcher(adapter: Any = None, *, is_real: Callable[[], bool] = lambda: False) -> Any:
+    """A ``patch`` that makes *adapter* (a fresh ``MagicMock`` by default) the ad server every build answers.
+
+    Not started: the caller starts it and stops it, or uses :func:`ad_server_stand_in`. The
+    patch's builder mock is its ``stand_in_builder``. While *is_real* answers True the real
+    builders build instead (:func:`stand_in_builders`).
+    """
+    builder = MagicMock(name="ad_server", return_value=MagicMock() if adapter is None else adapter)
+    patcher = stand_in_builders(builder, is_real=is_real)
+    patcher.stand_in_builder = builder
+    return patcher
+
+
+@contextmanager
+def ad_server_stand_in(adapter: Any = None) -> Iterator[MagicMock]:
+    """For a test with no env: the ad server is *adapter* (a fresh ``MagicMock`` by default).
+
+    Yields the builder mock; its ``return_value`` is the adapter, assignable as before.
+    """
+    patcher = ad_server_patcher(adapter)
+    with patcher:
+        yield patcher.stand_in_builder
+
+
+class AdServerStandInMixin:
+    """An env whose ad server is a stand-in: ``self.mock["adapter"]`` builds every adapter.
+
+    Call :meth:`_stand_in_for_the_ad_server` from ``_configure_mocks``. ``self.mock["adapter"]``
+    is the builder; its ``return_value`` is the adapter the tools are handed.
+    :meth:`run_the_real_ad_server` hands construction back to production for the rest of the env.
+    """
+
+    _ad_server_is_real: bool = False
+
+    def _stand_in_for_the_ad_server(self) -> MagicMock:
+        patcher = ad_server_patcher(is_real=lambda: self._ad_server_is_real)
+        patcher.start()
+        self._guard("patch:ad_server", patcher.stop)  # type: ignore[attr-defined]
+        builder: MagicMock = patcher.stand_in_builder
+        self.mock["adapter"] = builder  # type: ignore[attr-defined]
+        return builder
+
+    def run_the_real_ad_server(self) -> None:
+        """From here on the factory's real builders build every adapter, from the tenant's record."""
+        self._ad_server_is_real = True
+
+
+class DeliveryPollMixin(AdServerStandInMixin):
     """Shared fluent API for delivery poll testing.
 
     Requires concrete class to set ``self._adapter_responses: dict`` in __init__.
@@ -808,7 +881,8 @@ class DeliveryPollMixin:
     _adapter_responses: dict[str, AdapterGetMediaBuyDeliveryResponse]
 
     def _configure_adapter_mock(self) -> None:
-        """Wire adapter mock with side_effect lookup. Call from _configure_mocks."""
+        """Stand in for the ad server, with the delivery lookup. Call from _configure_mocks."""
+        self._stand_in_for_the_ad_server()
         mock_adapter = MagicMock()
         mock_adapter.get_media_buy_delivery.side_effect = self._adapter_lookup
         self.mock["adapter"].return_value = mock_adapter  # type: ignore[attr-defined]

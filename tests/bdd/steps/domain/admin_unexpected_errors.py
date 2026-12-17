@@ -116,7 +116,7 @@ def given_another_gam_tenant(ctx: dict) -> None:
 
 @given("another tenant of this seller, with no ad server chosen")
 def given_another_tenant_without_ad_server(ctx: dict) -> None:
-    ctx["admin_other_tenant_id"] = _env(ctx).seed_tenant(ad_server=None)
+    ctx["admin_other_tenant_id"] = _env(ctx).seed_tenant(adapter_type=None)
 
 
 def script_accept(accept: str) -> str | None:

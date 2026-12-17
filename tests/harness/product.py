@@ -52,7 +52,7 @@ from src.core.schemas import GetProductsResponse
 from tests.harness._base import IntegrationEnv
 from tests.harness._mixins import ProductMixin
 from tests.harness._realize import realize_e2e
-from tests.harness.admin_client import AdminOperatorMixin
+from tests.harness.admin_client import AdminOperatorMixin, AdminResponse
 from tests.harness.database_faults import DatabaseFaultMixin
 from tests.harness.egress import EgressHatchMixin
 from tests.harness.publisher_authorization import PublisherAdagentsMixin
@@ -143,6 +143,62 @@ class ProductEnv(PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin,
         if "brief" in kwargs:
             self._dispatched_brief = kwargs["brief"]
         return super().call_via(transport, **kwargs)
+
+    def run_ad_server(self, adapter_type: str) -> None:
+        """The tenant's ``adapter_config`` record names *adapter_type*, for this scenario.
+
+        ``get_products`` builds no adapter: it reads the class the record names
+        (``adapter_factory.seller_accounts``), on every transport, so the record is the whole
+        setup. The product-discovery tenant is shared by every scenario over e2e, so the
+        record's previous ad server is put back when the env exits.
+        """
+        from tests.factories.core import set_adapter_type
+
+        self._restore_ad_server_on_exit()
+        set_adapter_type(self, self._tenant_id, adapter_type)
+
+    def remove_ad_server_record(self) -> None:
+        """The tenant has no ``adapter_config`` record, for this scenario: its operator chose no ad server.
+
+        ``get_products`` reads the record (``adapter_factory.seller_accounts``) on every
+        transport, so deleting it is the whole setup. The product-discovery tenant is shared by
+        every scenario over e2e, so the record's ad server is put back when the env exits.
+        """
+        from tests.factories.core import remove_adapter_config
+
+        self._restore_ad_server_on_exit()
+        remove_adapter_config(self, self._tenant_id)
+
+    def _restore_ad_server_on_exit(self) -> None:
+        """Put the tenant's ad server back when the env exits, as the record names it now (``mock`` if none)."""
+        from src.core.database.models import AdapterConfig
+        from tests.factories.core import set_adapter_type
+
+        previous = self.get_session().get(AdapterConfig, self._tenant_id)
+        restore = previous.adapter_type if previous is not None else "mock"
+        self._guard("ad_server", lambda: set_adapter_type(self, self._tenant_id, restore))
+
+    def save_gam_sign_in(self) -> None:
+        """The operator saves a Google Ad Manager OAuth sign-in on the settings page, as its script posts it."""
+        response = self.admin_request(
+            self.tenant_id,
+            "post",
+            "gam/configure",
+            json={
+                "auth_method": "oauth",
+                "network_code": "123456",
+                "refresh_token": "1//sign-in-refresh-token",
+                "trafficker_id": "7654321",
+                "network_currency": "USD",
+            },
+        )
+        assert response.status_code == 200, f"saving the GAM sign-in answered {response.status_code}"
+
+    def open_settings_page(self) -> AdminResponse:
+        """The operator opens the tenant's settings page, on this env's transport; the page must render."""
+        response = self.admin_request(self.tenant_id, "get", "settings")
+        assert response.status_code == 200, f"the settings page answered {response.status_code}"
+        return response
 
     def save_policy_page(self, form: Mapping[str, str]) -> None:
         """The operator saves the admin Policy page with *form*, as a browser posts it, on this env's transport.

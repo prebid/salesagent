@@ -2,6 +2,7 @@
 
 Factories: TenantFactory, CurrencyLimitFactory, PropertyTagFactory
 Base: ParentRowsFactory, whose ParentRow declarations build a parent only when no key names it
+Mixin: UpdatedInPlaceMixin, which updates the row a factory's key names instead of inserting a second
 Helpers: set_adapter_test_behavior (persist adapter test-behavior to AdapterConfig),
 get_or_create (idempotent factory seeding for shared-DB e2e_rest scenarios),
 seed_property_tag_selection (the property-tag rows the admin product form requires)
@@ -48,14 +49,62 @@ def get_or_create(env: Any, model: type, filters: dict[str, Any], create: Any):
     factory kwargs stay independent (e.g. Principal filters use ``tenant_id``
     while ``PrincipalFactory`` takes the ``tenant`` object).
     """
-    from sqlalchemy import select
-
     session = getattr(env, "_session", None)
     if session is not None:
-        existing = session.scalars(select(model).filter_by(**filters)).first()
+        existing = _row_named(session, model, filters)
         if existing is not None:
             return existing
     return create()
+
+
+def _row_named(session: Any, model: type, filters: Mapping[str, Any]) -> Any:
+    """The first *model* row on *session* whose columns equal *filters*; None when there is none."""
+    from sqlalchemy import select
+
+    return session.scalars(select(model).filter_by(**filters)).first()
+
+
+def updated_in_place(session: Any, model_class: type, key: Any, fields: dict[str, Any]) -> Any:
+    """The *model_class* row *key* names, set to *fields* and committed; None when there is none.
+
+    For a factory whose key names a row another factory already created: a caller naming that
+    row is asking for it, and inserting a second is an IntegrityError. *key* is the primary key,
+    or a mapping of the columns of a unique key.
+    """
+    if session is None:
+        return None
+    existing = _row_named(session, model_class, key) if isinstance(key, Mapping) else session.get(model_class, key)
+    if existing is None:
+        return None
+    for field, value in fields.items():
+        setattr(existing, field, value)
+    session.commit()
+    return existing
+
+
+class UpdatedInPlaceMixin:
+    """A factory whose ``_in_place_key`` names a row that may already exist: that row is updated, or one is inserted.
+
+    A caller naming a row another factory already created is asking for THAT row; inserting a
+    second is an IntegrityError, not a second row. The row is set to the fields the caller
+    states and returned. Relationships are left alone: the key columns already name the parent,
+    so only column (and property) fields are set. Put it before the factory base in the bases.
+    """
+
+    @classmethod
+    def _in_place_key(cls, kwargs: Mapping[str, Any]) -> Any:
+        """The primary key, or a mapping of the columns of a unique key, that *kwargs* name."""
+        raise NotImplementedError
+
+    @classmethod
+    def _create(cls, model_class: type, *args: Any, **kwargs: Any) -> Any:
+        from sqlalchemy import inspect
+
+        relationships = inspect(model_class).relationships.keys()
+        fields = {field: value for field, value in kwargs.items() if field not in relationships}
+        session = cls._meta.sqlalchemy_session
+        existing = updated_in_place(session, model_class, cls._in_place_key(kwargs), fields)
+        return existing if existing is not None else super()._create(model_class, *args, **kwargs)
 
 
 def tenant_subdomain(tenant_id: str) -> str:
@@ -251,7 +300,6 @@ class TenantFactory(factory.alchemy.SQLAlchemyModelFactory):
     virtual_host = Sequence(lambda n: f"vhost-{n:04d}.example.com")
     is_active = True
     billing_plan = "standard"
-    ad_server = "mock"
     # Auto-approval by default: the Tenant model's column default is True
     # (production-safe), but factory tenants back tests whose success paths
     # assume a synchronous create_media_buy. The live e2e server reads this ROW
@@ -281,7 +329,7 @@ class TenantFactory(factory.alchemy.SQLAlchemyModelFactory):
         Pass **overrides for domain fields (approval_mode, gemini_api_key, etc).
         """
         # Overrides win over the defaults rather than colliding with them. Spelling the
-        # defaults as keyword arguments meant passing name= or ad_server=
+        # defaults as keyword arguments meant passing name= or virtual_host=
         # raised "got multiple values for keyword argument", so a caller holding a whole
         # tenant dict could not hand it over — which is what made ``tenant={...}`` a dead
         # end at every call site.
@@ -293,7 +341,6 @@ class TenantFactory(factory.alchemy.SQLAlchemyModelFactory):
                 # from the tenant_id here so two contexts built in one test differ, the way
                 # the ORM factory's Sequence does.
                 "virtual_host": tenant_virtual_host(tenant_id),
-                "ad_server": "mock",
                 "advertising_policy": AdvertisingPolicyFactory(enabled=False),
                 **overrides,
             }
@@ -302,6 +349,14 @@ class TenantFactory(factory.alchemy.SQLAlchemyModelFactory):
     # Auto-create required CurrencyLimit (USD) for budget validation
     currency_usd = RelatedFactory(
         "tests.factories.core.CurrencyLimitFactory",
+        factory_related_name="tenant",
+    )
+    #: The tenant's ``adapter_config`` record, which every production path that creates a tenant
+    #: writes and the adapter factory reads (#2523): the mock adapter unless a test names
+    #: another, ``TenantFactory(adapter_config__adapter_type="google_ad_manager")``.
+    #: ``adapter_config=None`` makes a tenant that has chosen no ad server.
+    adapter_config = RelatedFactory(
+        "tests.factories.core.AdapterConfigFactory",
         factory_related_name="tenant",
     )
 
@@ -339,7 +394,7 @@ class CurrencyLimitFactory(factory.alchemy.SQLAlchemyModelFactory):
     min_package_budget = Decimal("100.00")
 
 
-class AdapterConfigFactory(factory.alchemy.SQLAlchemyModelFactory):
+class AdapterConfigFactory(UpdatedInPlaceMixin, factory.alchemy.SQLAlchemyModelFactory):
     class Meta:
         model = AdapterConfig
         sqlalchemy_session = None
@@ -348,6 +403,12 @@ class AdapterConfigFactory(factory.alchemy.SQLAlchemyModelFactory):
     tenant = SubFactory(TenantFactory)
     tenant_id = LazyAttribute(lambda o: o.tenant.tenant_id)
     adapter_type = "mock"
+
+    # ``tenant_id`` is the primary key, and ``TenantFactory`` already creates the record every
+    # production tenant has: a caller naming a tenant is asking for THAT record.
+    @classmethod
+    def _in_place_key(cls, kwargs: Mapping[str, Any]) -> Any:
+        return kwargs["tenant_id"]
 
 
 class GAMInventoryFactory(ParentRowsFactory):
@@ -511,25 +572,37 @@ class SignalsAgentFactory(factory.alchemy.SQLAlchemyModelFactory):
     timeout = 30
 
 
-def set_adapter_type(env: Any, tenant_id: str, adapter_type: str) -> AdapterConfig:
-    """Point a tenant's ``AdapterConfig`` at *adapter_type* (BDD/E2E support).
+def set_adapter_type(env: Any, tenant_id: str, adapter_type: str, **columns: Any) -> AdapterConfig:
+    """Point a tenant's ``AdapterConfig`` at *adapter_type*, with any other *columns* (BDD/E2E support).
 
-    ``resolve_tenant_adapter_type`` reads this column as the authoritative adapter
-    for a tenant, so writing a name outside ``ADAPTER_REGISTRY`` reproduces an
-    ordinary operator misconfiguration: ``get_adapter_class`` refuses it with
+    The adapter factory (``src.core.adapter_factory``) reads this record as the one source
+    for a tenant's ad server, so writing a name outside ``ADAPTER_REGISTRY`` reproduces an
+    ordinary operator misconfiguration: the factory refuses it with
     ``AdCPConfigurationError``. That is a real production state, which is why the
     capability-degradation scenarios use it instead of a fault-injection flag.
 
-    Factory-based upsert -- no raw model construction in step bodies.
+    Written through ``AdapterConfigFactory``, which updates the tenant's record in place.
     """
-    session = env.get_session()
-    row = session.get(AdapterConfig, tenant_id)
-    if row is None:
-        row = AdapterConfigFactory(tenant=session.get(Tenant, tenant_id), adapter_type=adapter_type)
-    else:
-        row.adapter_type = adapter_type
+    row = AdapterConfigFactory(tenant=env.get_session().get(Tenant, tenant_id), adapter_type=adapter_type, **columns)
     env._commit_factory_data()
     return row
+
+
+def delete_adapter_config(session: Any, tenant_id: str) -> None:
+    """Delete a tenant's ``AdapterConfig`` record on *session*; the caller commits (BDD/E2E support).
+
+    A tenant with no record has no ad server configured, which the adapter factory refuses
+    with ``AdCPConfigurationError`` wherever it builds an adapter.
+    """
+    row = session.get(AdapterConfig, tenant_id)
+    if row is not None:
+        session.delete(row)
+
+
+def remove_adapter_config(env: Any, tenant_id: str) -> None:
+    """Delete a tenant's ``AdapterConfig`` record on *env*'s session and commit it (BDD/E2E support)."""
+    delete_adapter_config(env.get_session(), tenant_id)
+    env._commit_factory_data()
 
 
 def set_adapter_test_behavior(env: Any, tenant_id: str, **behavior: Any) -> AdapterConfig:
@@ -539,7 +612,7 @@ def set_adapter_test_behavior(env: Any, tenant_id: str, **behavior: Any) -> Adap
     ``fail_on_create``, ``fail_on_update``, ``fail_on_update_action``, ``error_message``, ``error_details``,
     ``recovery``, ``reject_on_create``/``rejection_reason`` — from
     ``AdapterConfig.config_json["test_behavior"]`` (see
-    ``adapter_helpers._simulating_adapter_config``). In-process transports use the env's
+    ``adapter_factory._simulating_adapter_config``). In-process transports use the env's
     MagicMock adapter directly and ignore this row; it exists so the same BDD Given
     steps also drive the real adapter over E2E.
 
@@ -557,7 +630,7 @@ def set_adapter_test_behavior(env: Any, tenant_id: str, **behavior: Any) -> Adap
     config["test_behavior"] = test_behavior
     row.config_json = config
     if "manual_approval_required" in behavior:
-        # Mirror to the typed column — adapter_helpers reads
+        # Mirror to the typed column — the adapter factory reads
         # AdapterConfig.mock_manual_approval_required when constructing the
         # real mock adapter from config (the E2E manual-approval read path).
         row.mock_manual_approval_required = bool(behavior["manual_approval_required"])

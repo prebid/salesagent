@@ -20,6 +20,7 @@ from adcp.types import DeliveryType as LibraryDeliveryType
 from adcp.types import PricingModel as LibraryPricingModel
 from adcp.types.domains.core.product_format_declaration import ProductFormatDeclaration as LibraryFormatDeclaration
 
+from src.adapters import is_gam_adapter_type
 from src.core.credentials import mint_token
 from src.core.database.models import (
     AdapterConfig,
@@ -32,6 +33,7 @@ from src.core.database.models import (
 )
 from src.core.database.repositories.uow import TenantProvisioningUoW
 from src.core.json_validators import format_options_document
+from src.core.platform_mappings import ADAPTER_PLATFORM_MAP
 from src.core.schemas.advertising_policy import AdvertisingPolicy
 from src.services.publisher_ingest import seed_publisher_document, website_document, website_property_id
 
@@ -243,7 +245,6 @@ def _add_tenant(uow: TenantProvisioningUoW, setup: TenantSetup) -> CreatedTenant
     admin_email = setup.admin_email.lower() if setup.admin_email else None
     uow.provisioning.add_tenant(
         build_tenant(setup, now=now),
-        build_adapter_config(setup, now=now),
         build_currency_limits(tenant_id, setup.currency_limits),
         admin_user=build_admin_user(setup, now=now) if admin_email else None,
     )
@@ -254,23 +255,26 @@ def _add_tenant(uow: TenantProvisioningUoW, setup: TenantSetup) -> CreatedTenant
         token,
         principal_id=principal_id,
         name=setup.principal_name or f"{setup.name} Default Principal",
-        platform_mappings=_platform_mappings(setup),
+        platform_mappings=default_platform_mappings(setup),
     )
     return CreatedTenant(tenant_id=tenant_id, subdomain=subdomain, principal_id=principal_id, token=token)
 
 
 def build_tenant(setup: TenantSetup, *, now: datetime | None = None) -> Tenant:
-    """Build the tenant row for every provisioning entry point; the caller owns persistence."""
+    """Build the tenant row for every provisioning entry point; the caller owns persistence.
+
+    A tenant set up with an ad server gets its ``adapter_config`` record here, saved with the
+    tenant through the relationship: the record is the one source every adapter is built from.
+    """
     now = now or datetime.now(UTC)
     emails = setup.authorized_emails
     if emails is None and setup.admin_email:
         emails = (setup.admin_email.lower(),)
-    return Tenant(
+    tenant = Tenant(
         tenant_id=setup.resolved_tenant_id,
         name=setup.name,
         subdomain=setup.resolved_subdomain,
         virtual_host=setup.virtual_host,
-        ad_server=setup.adapter,
         enable_axe_signals=setup.enable_axe_signals,
         auto_approve_format_ids=list(setup.auto_approve_format_ids)
         if setup.auto_approve_format_ids is not None
@@ -293,6 +297,9 @@ def build_tenant(setup: TenantSetup, *, now: datetime | None = None) -> Tenant:
         created_at=now,
         updated_at=now,
     )
+    if setup.adapter:
+        tenant.adapter_config = build_adapter_config(setup, now=now)
+    return tenant
 
 
 def build_admin_user(setup: TenantSetup, *, now: datetime | None = None) -> User:
@@ -326,13 +333,17 @@ def build_currency_limits(tenant_id: str, limits: Iterable[CurrencyLimitSetup]) 
     ]
 
 
-def _platform_mappings(setup: TenantSetup) -> dict:
+def default_platform_mappings(setup: TenantSetup) -> dict:
+    """The platform mapping a tenant's default principal starts with: the one writer of it.
+
+    The mock adapter gets an advertiser of its own. Any other ad server gets an empty advertiser
+    under the key its adapter reads (``ADAPTER_PLATFORM_MAP``), chosen per principal in the
+    Admin UI; an ad server with no key gets no mapping.
+    """
     if setup.adapter == "mock":
         return {"mock": {"advertiser_id": f"mock_{setup.resolved_tenant_id}"}}
-    if setup.adapter in ("google_ad_manager", "kevel"):
-        # The advertiser is chosen per principal in the Admin UI.
-        return {setup.adapter: {"advertiser_id": ""}}
-    return {}
+    platform_key = ADAPTER_PLATFORM_MAP.get(setup.adapter) if setup.adapter is not None else None
+    return {platform_key: {"advertiser_id": ""}} if platform_key is not None else {}
 
 
 def build_adapter_config(setup: TenantSetup, *, now: datetime | None = None) -> AdapterConfig:
@@ -342,7 +353,7 @@ def build_adapter_config(setup: TenantSetup, *, now: datetime | None = None) -> 
     now = now or datetime.now(UTC)
     tenant_id = setup.resolved_tenant_id
     common = {"tenant_id": tenant_id, "adapter_type": setup.adapter, "created_at": now, "updated_at": now}
-    if setup.adapter == "google_ad_manager":
+    if is_gam_adapter_type(setup.adapter):
         config = AdapterConfig(
             **common,
             gam_network_code=setup.gam_network_code,

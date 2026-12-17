@@ -108,8 +108,6 @@ INTEGRATION_SESSION_ADD_ALLOWLIST = {
     ("tests/integration/conftest.py", "sample_tenant"),
     ("tests/integration/conftest.py", "sample_principal"),
     ("tests/integration/conftest.py", "sample_products"),
-    # tests/integration/test_adapter_factory.py
-    ("tests/integration/test_adapter_factory.py", "setup_adapters"),
     # tests/integration/test_gam_adapter_auth.py — no AdapterConfigFactory exists yet
     # FIXME(#2133): migrate to factory when AdapterConfigFactory is created
     ("tests/integration/test_gam_adapter_auth.py", "oauth_tenant"),
@@ -341,7 +339,6 @@ INTEGRATION_SESSION_ADD_ALLOWLIST = {
     ("tests/integration/test_tenant_utils.py", "test_serialize_tenant_nullable_fields_have_defaults"),
     # tests/integration/test_update_media_buy_persistence.py
     ("tests/integration/test_update_media_buy_persistence.py", "test_tenant_setup"),
-    ("tests/integration/test_update_media_buy_persistence.py", "test_update_media_buy_with_database_persisted_buy"),
     # tests/integration/test_workflow_lifecycle.py
     ("tests/integration/test_workflow_lifecycle.py", "setup"),
     # tests/integration/conftest.py
@@ -399,13 +396,6 @@ INTEGRATION_SESSION_ADD_ALLOWLIST = {
     ("tests/integration/test_session_json_validation.py", "test_principal_platform_mappings"),
     ("tests/integration/test_session_json_validation.py", "test_workflow_step_comments"),
     # tests/integration/test_tool_result_format.py — deleted (#1233 D11)
-    # tests/integration/test_creative_formats_aggregation.py
-    ("tests/integration/test_creative_formats_aggregation.py", "test_broadstreet_formats_merged_with_agent_formats"),
-    ("tests/integration/test_creative_formats_aggregation.py", "test_broadstreet_formats_are_non_standard"),
-    # tests/integration/test_creative_formats_validation_a.py
-    ("tests/integration/test_creative_formats_validation_a.py", "test_broadstreet_formats_merged_into_response"),
-    ("tests/integration/test_creative_formats_validation_a.py", "test_broadstreet_formats_have_correct_structure"),
-    ("tests/integration/test_creative_formats_validation_a.py", "test_non_broadstreet_adapter_no_extra_formats"),
     # tests/integration/test_dynamic_products.py
     ("tests/integration/test_dynamic_products.py", "_ensure_tenant"),
     ("tests/integration/test_dynamic_products.py", "_create_dynamic_template"),
@@ -643,8 +633,6 @@ GET_DB_SESSION_IN_TESTS_ALLOWLIST: set[tuple[str, str]] = {
     ("tests/integration/test_adapter_config_repository.py", "_tenants"),
     ("tests/integration/test_adapter_config_repository.py", "test_find_by_tenant_returns_config"),
     ("tests/integration/test_adapter_config_repository.py", "test_find_by_tenant_returns_none_for_unconfigured"),
-    ("tests/integration/test_adapter_config_repository.py", "test_get_adapter_type_oauth"),
-    ("tests/integration/test_adapter_config_repository.py", "test_get_adapter_type_unconfigured"),
     ("tests/integration/test_adapter_config_repository.py", "test_get_by_tenant_raises_for_unconfigured"),
     ("tests/integration/test_adapter_config_repository.py", "test_get_by_tenant_returns_config"),
     ("tests/integration/test_adapter_config_repository.py", "test_get_gam_config_oauth"),
@@ -657,7 +645,6 @@ GET_DB_SESSION_IN_TESTS_ALLOWLIST: set[tuple[str, str]] = {
     ("tests/integration/test_adapter_config_repository.py", "test_has_gam_credentials_oauth"),
     ("tests/integration/test_adapter_config_repository.py", "test_has_gam_credentials_service_account"),
     ("tests/integration/test_adapter_config_repository.py", "test_update_custom_targeting_keys_raises_when_missing"),
-    ("tests/integration/test_adapter_factory.py", "setup_adapters"),
     ("tests/integration/test_admin_ui_data_validation.py", "_bind_factories_for_sizes"),
     ("tests/integration/test_admin_ui_data_validation.py", "test_dashboard_media_buy_count_accurate"),
     ("tests/integration/test_admin_ui_data_validation.py", "test_inventory_browser_no_duplicate_ad_units"),
@@ -689,11 +676,6 @@ GET_DB_SESSION_IN_TESTS_ALLOWLIST: set[tuple[str, str]] = {
     ("tests/integration/test_creative_async_lifecycle_obligations.py", "test_async_input_required_response"),
     ("tests/integration/test_creative_async_lifecycle_obligations.py", "test_async_submitted_response"),
     ("tests/integration/test_creative_async_lifecycle_obligations.py", "test_async_working_response"),
-    ("tests/integration/test_creative_formats_aggregation.py", "test_broadstreet_formats_are_non_standard"),
-    ("tests/integration/test_creative_formats_aggregation.py", "test_broadstreet_formats_merged_with_agent_formats"),
-    ("tests/integration/test_creative_formats_validation_a.py", "test_broadstreet_formats_have_correct_structure"),
-    ("tests/integration/test_creative_formats_validation_a.py", "test_broadstreet_formats_merged_into_response"),
-    ("tests/integration/test_creative_formats_validation_a.py", "test_non_broadstreet_adapter_no_extra_formats"),
     ("tests/integration/test_creative_lifecycle_mcp.py", "setup_test_data"),
     ("tests/integration/test_creative_lifecycle_mcp.py", "test_create_media_buy_with_creative_ids"),
     ("tests/integration/test_creative_lifecycle_mcp.py", "test_list_creatives_no_filters"),
@@ -944,11 +926,9 @@ GET_DB_SESSION_IN_TESTS_ALLOWLIST: set[tuple[str, str]] = {
     ("tests/integration/test_media_buy_repository.py", "tenant_b"),
     ("tests/integration/test_media_buy_repository.py", "test_create_from_request_stores_idempotency_key"),
     ("tests/integration/test_media_buy_repository.py", "test_does_not_return_other_tenant_media_buy"),
-    ("tests/integration/test_media_buy_repository.py", "test_excludes_other_tenant_packages"),
     ("tests/integration/test_media_buy_repository.py", "test_find_by_idempotency_key_returns_existing"),
     ("tests/integration/test_media_buy_repository.py", "test_find_by_idempotency_key_returns_none_when_missing"),
     ("tests/integration/test_media_buy_repository.py", "test_get_by_id_or_idempotency_key_threads_account_id"),
-    ("tests/integration/test_media_buy_repository.py", "test_groups_packages_by_media_buy"),
     ("tests/integration/test_media_buy_repository.py", "test_idempotency_key_scoped_to_tenant"),
     ("tests/integration/test_media_buy_repository.py", "test_media_buy_ids_filter"),
     ("tests/integration/test_media_buy_repository.py", "test_relationship_empty_when_no_packages"),
@@ -967,9 +947,7 @@ GET_DB_SESSION_IN_TESTS_ALLOWLIST: set[tuple[str, str]] = {
     ("tests/integration/test_media_buy_repository_writes.py", "principal_b"),
     ("tests/integration/test_media_buy_repository_writes.py", "tenant_a"),
     ("tests/integration/test_media_buy_repository_writes.py", "tenant_b"),
-    ("tests/integration/test_media_buy_repository_writes.py", "test_roundtrip_bulk_create"),
     ("tests/integration/test_media_buy_repository_writes.py", "test_roundtrip_create_and_read_back"),
-    ("tests/integration/test_media_buy_repository_writes.py", "test_roundtrip_create_package"),
     ("tests/integration/test_media_buy_repository_writes.py", "test_roundtrip_update_config"),
     ("tests/integration/test_media_buy_repository_writes.py", "test_roundtrip_update_fields"),
     ("tests/integration/test_media_buy_repository_writes.py", "test_roundtrip_update_package_fields"),

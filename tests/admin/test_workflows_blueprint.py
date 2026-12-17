@@ -66,7 +66,6 @@ def test_tenant(integration_db):
             tenant_id=_TENANT_ID,
             name="Workflow Test Tenant",
             subdomain="wf-test",
-            ad_server="mock",
             is_active=True,
         )
         session.add(tenant)

@@ -39,7 +39,6 @@ def test_get_product_catalog_loads_pricing_options(integration_db):
             subdomain=f"test-{unique_id}",  # Use hyphens, not underscores
             virtual_host=f"test-{unique_id}.example.com",  # Valid domain per AdCP pattern
             is_active=True,
-            ad_server="mock",
             created_at=now,
             updated_at=now,
         )
@@ -118,7 +117,6 @@ def test_product_query_with_eager_loading(integration_db):
             subdomain=f"test-{unique_id}",
             virtual_host=f"test-{unique_id}.example.com",
             is_active=True,
-            ad_server="mock",
             created_at=now,
             updated_at=now,
         )
@@ -195,7 +193,6 @@ def test_product_without_eager_loading_fails_validation(integration_db):
             subdomain=f"test-{unique_id}",
             virtual_host=f"test-{unique_id}.example.com",
             is_active=True,
-            ad_server="mock",
             created_at=now,
             updated_at=now,
         )
@@ -340,7 +337,6 @@ def test_create_media_buy_loads_pricing_options(integration_db):
             subdomain=f"test-{unique_id}",
             virtual_host=f"test-{unique_id}.example.com",
             is_active=True,
-            ad_server="mock",
             created_at=now,
             updated_at=now,
         )
