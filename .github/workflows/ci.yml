@@ -156,27 +156,14 @@ jobs:
           tb: short
           extra_args: -v
 
-  # One job, one row per OS. The Windows row catches a guard that reads files
-  # in the platform's default encoding, builds paths with "\\", or reaches for
-  # a POSIX-only module; tests that grade POSIX-only behaviour carry
-  # @pytest.mark.posix_only and skip with a reason. Both rows gate merges: the
-  # Summary job needs `unit-tests`, whose result covers every row. Coverage is
-  # collected and uploaded by the Linux row only.
+  # Linux only on pull requests. The Windows leg is its own job below, so that a
+  # skipped Windows run still reports the "Unit Tests (Windows)" check by name.
+  # Coverage is collected and uploaded here only.
   unit-tests:
-    name: Unit Tests${{ matrix.suffix }}
-    runs-on: ${{ matrix.os }}
+    name: Unit Tests
+    runs-on: ubuntu-latest
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            suffix: ""
-            coverage: "true"
-          - os: windows-latest
-            suffix: " (Windows)"
-            coverage: "false"
     # 15 was enough while the six storyboard structural guards SKIPPED for want
     # of a pinned tree. Provisioning the release bundle below un-skips 25 of
     # them, and they parse all 121 pinned storyboards — the job went 9m38s ->
@@ -188,32 +175,15 @@ jobs:
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
-          disable-sudo-and-containers: ${{ runner.os == 'Linux' }}
+          disable-sudo-and-containers: true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/_setup-env
-      # The storyboard structural guards resolve the pinned AdCP tree via
-      # storyboard_spec.adcp_home(), which prefers this extracted release
-      # bundle. Without it they skip, which silently disabled 23 guards in every
-      # unit run — they all pass once a tree is actually resolvable.
-      - uses: ./.github/actions/_adcp-bundle
-      - uses: ./.github/actions/_pytest
+      - uses: ./.github/actions/_unit-suite
         with:
-          paths: tests/unit/ tests/harness/
-          with_coverage: ${{ matrix.coverage }}
-          # Run the unit suite the way the runner does. Without these three
-          # flags this job cannot observe the failure it is meant to gate:
-          # `--json-report` is the discriminator (pytest-json-report attaches
-          # log-record dicts that execnet's exact-type dispatch refuses), `-n`
-          # is what puts a wire between the test and the report at all, and
-          # `--dist loadgroup` is what makes the `xdist_group` marker on the
-          # nested-pytest modules mean anything. Serially, all three are inert
-          # and a green run here says nothing about the parallel one.
-          # The JSON file is not consumed; producing it is the point.
-          extra_args: -n auto --dist loadgroup --json-report --json-report-file=unit-ci.json
-      - if: matrix.coverage == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          with_coverage: "true"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unit-coverage
           path: |
@@ -221,6 +191,38 @@ jobs:
             coverage.xml
           include-hidden-files: true
           if-no-files-found: error
+
+  # The same unit + harness run on windows-latest, without coverage. It catches a
+  # guard that reads files in the platform's default encoding, builds paths with
+  # "\\", or reaches for a POSIX-only module; tests that grade POSIX-only
+  # behaviour carry @pytest.mark.posix_only and skip with a reason.
+  #
+  # It runs on pushes (main included) and manual dispatches, not on pull
+  # requests. On a pull request it cost a Windows runner per run and almost
+  # always agreed with the Linux leg; a Windows-only break now shows on the
+  # push to main instead. To check a branch first, run this workflow on it with
+  # workflow_dispatch. "Unit Tests (Windows)" is a required check: a job skipped
+  # by its `if` still reports that check, as skipped, which branch protection
+  # accepts. Summary accepts that skip on pull requests only.
+  unit-tests-windows:
+    name: Unit Tests (Windows)
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    # Same ceiling as the Linux leg, for the same reason (see unit-tests above).
+    timeout-minutes: 30
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/_setup-env
+      - uses: ./.github/actions/_unit-suite
+        with:
+          with_coverage: "false"
 
   integration-tests:
     name: Integration (${{ matrix.group }})
@@ -973,6 +975,7 @@ jobs:
         quickstart,
         smoke-tests,
         unit-tests,
+        unit-tests-windows,
         integration-tests,
         e2e-tests,
         admin-ui-tests,
@@ -987,7 +990,15 @@ jobs:
           egress-policy: audit
           disable-sudo-and-containers: true
       - name: Validate job results
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
+          # The Windows leg is skipped on pull requests by design; anywhere
+          # else it must pass.
+          windows="${{ needs.unit-tests-windows.result }}"
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$windows" = "skipped" ]; then
+            windows=success
+          fi
           if [ "${{ needs.quality-gate.result }}" != "success" ] || \
              [ "${{ needs.type-check.result }}" != "success" ] || \
              [ "${{ needs.schema-contract.result }}" != "success" ] || \
@@ -995,6 +1006,7 @@ jobs:
              [ "${{ needs.quickstart.result }}" != "success" ] || \
              [ "${{ needs.smoke-tests.result }}" != "success" ] || \
              [ "${{ needs.unit-tests.result }}" != "success" ] || \
+             [ "$windows" != "success" ] || \
              [ "${{ needs.integration-tests.result }}" != "success" ] || \
              [ "${{ needs.e2e-tests.result }}" != "success" ] || \
              [ "${{ needs.admin-ui-tests.result }}" != "success" ] || \
