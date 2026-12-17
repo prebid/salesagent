@@ -192,6 +192,16 @@ refused push to the buyer: the package goes to `assignment_errors`, and a creati
 only referenced fails with the refusal's code when it has one. The ad server is asked nothing.
 The operations page shows the buy without its delivery metrics and logs the refusal.
 
+Two parts of this are interim:
+
+- The account statuses come from the request-time check, which refuses every operation on such an
+  account. The spec is narrower (`docs/accounts/overview.mdx`, v3.2.7): `suspended` "allows
+  read-only access to existing data" and `payment_required` "allows managing existing buys". When
+  that check refuses by operation (#2905), the push and the operations page follow it.
+- A refused push still writes the assignment row before the push and keeps it, as main does for
+  every push failure, so `list_creatives` reads it back. The refusal moves ahead of the write when
+  the run re-checks the buy's account per task (#2903, #2904).
+
 Operator work (inventory and orders sync, Test Connection, the operator's reporting pages) acts
 for no buyer. It reaches the ad server by connection key, as
 [Work that has no product](#work-that-has-no-product) describes, and never through
