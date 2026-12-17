@@ -207,8 +207,6 @@ INTEGRATION_SESSION_ADD_ALLOWLIST = {
         "test_effective_values_load_the_profile_relationship_on_access",
     ),
     # tests/integration/test_inventory_profile_media_buy.py
-    ("tests/integration/test_inventory_profile_media_buy.py", "test_create_media_buy_with_profile_based_product"),
-    ("tests/integration/test_inventory_profile_media_buy.py", "test_create_media_buy_with_profile_formats"),
     ("tests/integration/test_inventory_profile_media_buy.py", "test_multiple_products_same_profile_in_media_buy"),
     ("tests/integration/test_inventory_profile_media_buy.py", "test_media_buy_reflects_profile_updates"),
     # tests/integration/test_inventory_profile_security.py
@@ -889,8 +887,6 @@ GET_DB_SESSION_IN_TESTS_ALLOWLIST: set[tuple[str, str]] = {
     ("tests/integration/test_inventory_profile_effective_properties.py", "test_product_with_profile"),
     ("tests/integration/test_inventory_profile_effective_properties.py", "test_profile"),
     ("tests/integration/test_inventory_profile_effective_properties.py", "test_tenant"),
-    ("tests/integration/test_inventory_profile_media_buy.py", "test_create_media_buy_with_profile_based_product"),
-    ("tests/integration/test_inventory_profile_media_buy.py", "test_create_media_buy_with_profile_formats"),
     ("tests/integration/test_inventory_profile_media_buy.py", "test_media_buy_reflects_profile_updates"),
     ("tests/integration/test_inventory_profile_media_buy.py", "test_multiple_products_same_profile_in_media_buy"),
     ("tests/integration/test_inventory_profile_security.py", "profile_a"),

@@ -614,6 +614,11 @@ class Product(Base, JSONValidatorMixin):
         return [row.as_selector() for row in self.publisher_selection_rows]
 
     @property
+    def inventory_comes_from_profile(self) -> bool:
+        """Whether an inventory profile supplies this product's inventory."""
+        return bool(self.inventory_profile_id and self.inventory_profile)
+
+    @property
     def effective_implementation_config(self) -> dict:
         """The product's GAM implementation config, with its inventory profile's inventory (if set) overlaid.
 
@@ -626,8 +631,11 @@ class Product(Base, JSONValidatorMixin):
         - targeted_ad_unit_ids: List of GAM ad unit IDs
         - targeted_placement_ids: List of GAM placement IDs
         - include_descendants: Whether to include child ad units
+
+        A line item booked in GAM can also take its inventory from ProductInventoryMapping
+        rows; ``line_item_config`` adds them and states the precedence between the sources.
         """
-        if self.inventory_profile_id and self.inventory_profile:
+        if self.inventory_comes_from_profile:
             profile = self.inventory_profile
             return {
                 **(self.implementation_config or {}),
@@ -636,6 +644,41 @@ class Product(Base, JSONValidatorMixin):
                 "include_descendants": profile.inventory_config.get("include_descendants", True),
             }
         return self.implementation_config or {}
+
+    def line_item_config(
+        self,
+        inventory_mappings: Iterable[tuple["ProductInventoryMapping", "GAMInventory | None"]],
+    ) -> dict[str, Any]:
+        """The implementation config a GAM line item for this product is booked with.
+
+        *inventory_mappings* is ``ProductRepository.inventory_mappings`` for this product. A
+        booking path calls ``ProductRepository.line_item_config``, which pairs the two. The
+        config before mapping rows apply is ``effective_implementation_config``, so the
+        profile's inventory is overlaid here and by no caller.
+
+        Precedence for the inventory keys (``targeted_ad_unit_ids`` /
+        ``targeted_placement_ids``), stated here and nowhere else:
+
+        1. The inventory profile. It is the operator's chosen source and the inventory the
+           product is sold with (``product_conversion`` reads ``effective_implementation_config``),
+           so the booking matches what was sold. Mapping rows on such a product are ignored.
+        2. ProductInventoryMapping rows that name synced GAM inventory, when the product has
+           no profile. Each kind replaces the product's own ids only when a row of that kind
+           resolves.
+        3. The product's own ``implementation_config``.
+        """
+        resolved = dict(self.effective_implementation_config)
+        if self.inventory_comes_from_profile:
+            return resolved
+        mapped: dict[str, list[str]] = {"ad_unit": [], "placement": []}
+        for mapping, inventory in inventory_mappings:
+            if inventory is not None and mapping.inventory_type in mapped:
+                mapped[mapping.inventory_type].append(str(inventory.inventory_id))
+        if mapped["ad_unit"]:
+            resolved["targeted_ad_unit_ids"] = mapped["ad_unit"]
+        if mapped["placement"]:
+            resolved["targeted_placement_ids"] = mapped["placement"]
+        return resolved
 
     __table_args__ = (
         Index("idx_products_tenant", "tenant_id"),
