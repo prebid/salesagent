@@ -4733,8 +4733,10 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             # hardcoded False into package_config and read the pause state back off it,
             # so a package asked for paused delivered AND reported paused=false. The ask
             # now rides MediaPackage to the ad server, which is where the response's
-            # value comes from (``Package.SELLER_DECIDED`` names paused), and GAM/Kevel/
-            # Triton create the line item held. The scenario's Then was strengthened with
+            # value comes from (``Package.SELLER_DECIDED`` names paused). Kevel and Triton
+            # create the line item held. GAM ignores ``status`` on createLineItems, so the
+            # seller pauses the line item with PauseLineItems once the order is approved
+            # (observed 2026-12-03). The scenario's Then was strengthened with
             # the graduation to read the persisted package_config as well as the response
             # -- the record get_media_buys serves the field from -- so an echo cannot
             # satisfy it. Fire-probed: restoring the hardcoded literal turns it red.
@@ -6560,7 +6562,15 @@ _UC003_INLINE_CREATIVES_READBACK_TAGS = frozenset(
         "T-UC-003-local-atomic-budget-and-campaign-pause",
         "T-UC-003-local-atomic-refused-midway",
         "T-UC-003-local-atomic-assignments-and-inline-creatives",
+        # It reads the paused package back with get_media_buys after GAM paused its line item.
+        "T-UC-003-local-gam-pause-resume-package",
         "T-UC-003-media-buy-name-absent",
+        # #2808: an update of a buy paused at buy level; one reads its valid_actions back
+        # with get_media_buys first, and the four share the seed.
+        "T-UC-003-local-paused-buy-resume",
+        "T-UC-003-local-paused-buy-package-update",
+        "T-UC-003-local-paused-buy-second-pause",
+        "T-UC-003-local-paused-buy-advertised-actions",
     }
 )
 
@@ -6838,12 +6848,18 @@ ENV_ROUTES: list[EnvRoute] = [
     ),
     # A real create through the scenario's transport, then a read of that buy on the same
     # env and identity: the initial status (get_media_buys) and a GAM buy's packages
-    # (get_media_buy_delivery). A factory-seeded buy cannot stand in, because it carries its
+    # (get_media_buy_delivery), and a GAM buy whose package was created paused
+    # (get_media_buys). A factory-seeded buy cannot stand in, because it carries its
     # package ids in raw_request and so cannot show what create persisted. Unscoped and
     # ahead of the UC rows, so neither uc002-not-wired nor uc004-poll claims these tags.
     EnvRoute(
         tag="local-buy-readback",
-        when=lambda m: any(t.startswith(("T-UC-002-local-initial-status-", "T-UC-004-local-gam-readback-")) for t in m),
+        when=lambda m: any(
+            t.startswith(
+                ("T-UC-002-local-initial-status-", "T-UC-004-local-gam-readback-", "T-UC-002-local-gam-created-paused")
+            )
+            for t in m
+        ),
         env_builder=_build_media_buy_create_list_env,
         seed=_seed_buy_readback,
     ),

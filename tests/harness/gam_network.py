@@ -212,13 +212,13 @@ class ConfiguredGamNetwork:
         line_item_ids = ",".join(str(li["id"]) for li in line_items)
         if not line_item_ids:
             return []
-        return self._scenario_named(
-            self._select(
-                "LineItemCreativeAssociationService",
-                "getLineItemCreativeAssociationsByStatement",
-                f"lineItemId IN ({line_item_ids}) ORDER BY lineItemId ASC",
-            )
+        associations = self._select(
+            "LineItemCreativeAssociationService",
+            "getLineItemCreativeAssociationsByStatement",
+            f"lineItemId IN ({line_item_ids}) ORDER BY lineItemId ASC",
         )
+        # A booked line item's own creative is the network's state before the scenario.
+        return self._scenario_named([a for a in associations if str(a["creativeId"]) not in self._harness_ids])
 
     def line_item(self, scenario_id: str) -> dict[str, Any]:
         """The line item the scenario named *scenario_id*, as the network holds it now."""
@@ -226,12 +226,17 @@ class ConfiguredGamNetwork:
         (item,) = self._select("LineItemService", "getLineItemsByStatement", f"id = {int(network_id)}")
         return self._scenario_named([item])[0]
 
-    def book(self, *, order_id: str, line_items: Sequence[tuple[str, tuple[int, int]]]) -> tuple[str, dict[str, str]]:
-        """An order of the configured advertiser, with one line item per (scenario id, size), on the network.
+    def book(
+        self, *, order_id: str, line_items: Sequence[tuple[str, tuple[int, int]]], with_creative: bool = True
+    ) -> tuple[str, dict[str, str]]:
+        """An approved order of the configured advertiser, with one line item per (scenario id, size), on the network.
 
         The network's ids, named under the scenario's: the order's, and each line item's by
         its scenario id. A line item accepts creatives of its size, on the configured ad unit,
-        over a flight that starts now and ends in 30 days.
+        over a flight that starts now and ends in 30 days. Each line item serves one image
+        creative of its size, unless *with_creative* is false, and the order is approved:
+        what a buy that serves looks like on a network, and the only line item GAM pauses
+        and resumes (prebid/salesagent#2636, probe 2).
         """
         (order,) = self._service("OrderService").createOrders(
             [
@@ -277,7 +282,61 @@ class ConfiguredGamNetwork:
         self.name(str(order["id"]), order_id)
         for scenario_id, network_id in booked.items():
             self.name(network_id, scenario_id)
+        if with_creative:
+            sizes = dict(line_items)
+            self._service("LineItemCreativeAssociationService").createLineItemCreativeAssociations(
+                [
+                    {"lineItemId": network_id, "creativeId": self._booked_creative(sizes[scenario_id])}
+                    for scenario_id, network_id in booked.items()
+                ]
+            )
+        self._approve(str(order["id"]))
         return str(order["id"]), booked
+
+    def _booked_creative(self, size: tuple[int, int]) -> str:
+        """An image creative of the configured advertiser at *size*, made for a booked line item.
+
+        It clicks through to a page on a registered domain. A test network refused this
+        creative when it clicked through to its own image address on ``example.com``
+        (``InvalidUrlError.INVALID_FORMAT @ destinationUrl``, 2026-12-10); the fault named the
+        click-through only.
+        """
+        width, height = size
+        image_url = f"https://creative.example.com/{self.prefix}/{width}x{height}.png"
+        (creative,) = self._service("CreativeService").createCreatives(
+            [
+                {
+                    "xsi_type": "ImageRedirectCreative",
+                    "name": f"{self.prefix} booked {width}x{height}",
+                    "advertiserId": self.network.advertiser_id,
+                    "size": {"width": width, "height": height, "isAspectRatio": False},
+                    "imageUrl": image_url,
+                    "destinationUrl": "https://prebid.org/landing",
+                }
+            ]
+        )
+        self._harness_ids.add(str(creative["id"]))
+        return str(creative["id"])
+
+    def _approve(self, order_id: str) -> None:
+        """Approve the order, waiting for the network's forecast as the seller does (``ForecastError.NO_FORECAST_YET``).
+
+        Ceiling: up to 20 tries 15 seconds apart, the window ``GAMOrdersManager.approve_order``
+        allows itself less one half.
+        """
+        import time
+
+        from googleads import ad_manager
+
+        statement = ad_manager.StatementBuilder().Where(f"id = {int(order_id)}").ToStatement()
+        for attempt in range(20):
+            try:
+                self._service("OrderService").performOrderAction({"xsi_type": "ApproveOrders"}, statement)
+                return
+            except Exception as fault:
+                if "NO_FORECAST_YET" not in str(fault) or attempt == 19:
+                    raise
+                time.sleep(15)
 
     def hold_creative(self, *, creative_id: str, image_url: str) -> str:
         """A 300x250 image creative of the configured advertiser the network already holds, named *creative_id*."""

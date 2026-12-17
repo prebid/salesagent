@@ -2,12 +2,14 @@
 
 GAM requires time (0-120 seconds) to run inventory forecasting before an order
 can be approved. This service polls GAM in the background and notifies via webhook
-when approval completes or fails.
+when approval completes or fails. After its approval the job pauses the line items of
+packages the buyer created paused, because GAM takes a pause only on an approved order.
 """
 
 import logging
 import threading
 import time
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -15,10 +17,12 @@ from sqlalchemy import select
 
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SyncJob
+from src.core.exceptions import AdCPSalesAgentError
 from src.core.operator_errors import GAMNotConnected, safe_error_message
 from src.core.security.webhook_egress import deliver_webhook
 from src.core.signing.outbound import delivery_signer_for_tenant
 from src.core.thread_registry import ThreadRegistry
+from src.core.tools.media_buy_create import mark_media_buy_approval_failed
 from src.core.webhook_validator import webhook_url_for_log
 from src.core.webhooks.delivery import WebhookDeliveryOutcome
 from src.services.sync_jobs import record_sync_failure
@@ -87,17 +91,21 @@ def start_order_approval_background(
     webhook_url: str | None = None,
     max_attempts: int = 12,
     poll_interval_seconds: int = 10,
+    hold_line_item_ids: Sequence[str] = (),
 ) -> str:
     """Start background order approval polling.
 
     Args:
         order_id: GAM order ID to approve
-        media_buy_id: Associated media buy ID
+        media_buy_id: The stored buy's id. A hold GAM does not apply moves this buy to FAILED.
         tenant_id: Tenant identifier
         principal_id: Principal identifier
         webhook_url: Optional webhook URL to notify on completion
         max_attempts: Maximum polling attempts (default: 12 = 2 minutes)
         poll_interval_seconds: Seconds between polling attempts (default: 10)
+        hold_line_item_ids: The line items of packages the buyer created paused.
+            GAM takes a pause only once the order is approved, so the job pauses them
+            after its approval succeeds.
 
     Returns:
         approval_id: The approval job ID for tracking progress
@@ -161,6 +169,7 @@ def start_order_approval_background(
             webhook_url,
             max_attempts,
             poll_interval_seconds,
+            tuple(hold_line_item_ids),
         ),
         daemon=True,
         name=f"approval-{approval_id}",
@@ -183,12 +192,15 @@ def _run_approval_thread(
     webhook_url: str | None,
     max_attempts: int,
     poll_interval_seconds: int,
+    hold_line_item_ids: Sequence[str],
 ):
     """Run the actual approval polling in a background thread.
 
     This function runs in a separate thread and polls GAM every 10 seconds
     for up to 2 minutes (12 attempts) to approve the order. Updates the SyncJob
-    record as it progresses.
+    record as it progresses. After the approval it pauses ``hold_line_item_ids``;
+    a pause GAM does not apply archives the order, fails the job and moves the buy to
+    FAILED.
     """
     try:
         logger.info(f"[{approval_id}] Starting order approval polling for order {order_id}")
@@ -212,7 +224,8 @@ def _run_approval_thread(
 
         orders_manager = GAMOrdersManager(client_manager)
 
-        # Poll GAM approval endpoint
+        # Poll GAM approval endpoint. Core starts this job once the buy is stored, so a
+        # failed hold's FAILED lands on the row from the first attempt.
         for attempt in range(1, max_attempts + 1):
             try:
                 _update_approval_progress(
@@ -222,7 +235,10 @@ def _run_approval_thread(
                 logger.info(f"[{approval_id}] Approval attempt {attempt}/{max_attempts} for order {order_id}")
 
                 # Attempt approval
-                success = orders_manager.approve_order(order_id, max_retries=1)
+                # The approval pauses the line items of packages created paused once GAM
+                # approves the order. A hold GAM does not apply archives the order and raises,
+                # which the handler below records as a failure that is not retried.
+                success = orders_manager.approve_order(order_id, hold_line_item_ids=hold_line_item_ids, max_retries=1)
 
                 if success:
                     # Approval succeeded
@@ -253,6 +269,21 @@ def _run_approval_thread(
                     error_msg = f"Order approval failed after {max_attempts} attempts (2 minutes). GAM forecasting may still be in progress."
                     _mark_approval_failed(approval_id, error_msg, webhook_url, tenant_id, principal_id, media_buy_id)
                     return
+
+            except AdCPSalesAgentError as hold_error:
+                # GAM approved the order and did not pause a line item of a package created
+                # paused, so approve_order archived the order. The buy cannot deliver as
+                # asked: it moves to FAILED, and the failure is not retried.
+                mark_media_buy_approval_failed(tenant_id, media_buy_id, hold_error)
+                _mark_approval_failed(
+                    approval_id,
+                    safe_error_message(hold_error, "Order approved but a paused package could not be held"),
+                    webhook_url,
+                    tenant_id,
+                    principal_id,
+                    media_buy_id,
+                )
+                return
 
             except Exception as e:
                 # The text is read to classify the failure only: the stored message and the

@@ -1528,6 +1528,9 @@ class TestUpdateMediaBuyPauseResume:
             _stub_mb = MagicMock()
             _stub_mb.name = None
             _stub_mb.status = "active"
+            _stub_mb.is_paused = False
+            _stub_mb.start_time = _stub_mb.end_time = None
+            _stub_mb.start_date = _stub_mb.end_date = None
             _stub_media_buy_reads(mock_uow.media_buys, _stub_mb)
             mock_uow.media_buys.get_stored_packages.return_value = [_STORED_PACKAGE]
             mock_uow.__enter__ = MagicMock(return_value=mock_uow)
@@ -1663,6 +1666,9 @@ class TestUpdateMediaBuyPauseResume:
             _stub_mb = MagicMock()
             _stub_mb.name = None
             _stub_mb.status = "active"
+            _stub_mb.is_paused = False
+            _stub_mb.start_time = _stub_mb.end_time = None
+            _stub_mb.start_date = _stub_mb.end_date = None
             _stub_media_buy_reads(mock_uow.media_buys, _stub_mb)
             mock_uow.__enter__ = MagicMock(return_value=mock_uow)
             mock_uow.__exit__ = MagicMock(return_value=False)
@@ -1922,6 +1928,9 @@ class TestUpdateMediaBuyCreativeIds:
             _stub_mb = MagicMock()
             _stub_mb.name = None
             _stub_mb.status = "active"
+            _stub_mb.is_paused = False
+            _stub_mb.start_time = _stub_mb.end_time = None
+            _stub_mb.start_date = _stub_mb.end_date = None
             _stub_media_buy_reads(mock_uow.media_buys, _stub_mb)
             mock_uow.__enter__ = MagicMock(return_value=mock_uow)
             mock_uow.__exit__ = MagicMock(return_value=False)
@@ -2005,6 +2014,9 @@ class TestUpdateMediaBuyCreativeIds:
             _stub_mb = MagicMock()
             _stub_mb.name = None
             _stub_mb.status = "active"
+            _stub_mb.is_paused = False
+            _stub_mb.start_time = _stub_mb.end_time = None
+            _stub_mb.start_date = _stub_mb.end_date = None
             _stub_media_buy_reads(mock_uow.media_buys, _stub_mb)
             mock_uow.__enter__ = MagicMock(return_value=mock_uow)
             mock_uow.__exit__ = MagicMock(return_value=False)
@@ -2088,6 +2100,9 @@ class TestUpdateMediaBuyCreativeIds:
             _stub_mb = MagicMock()
             _stub_mb.name = None
             _stub_mb.status = "active"
+            _stub_mb.is_paused = False
+            _stub_mb.start_time = _stub_mb.end_time = None
+            _stub_mb.start_date = _stub_mb.end_date = None
             _stub_media_buy_reads(mock_uow.media_buys, _stub_mb)
             mock_uow.__enter__ = MagicMock(return_value=mock_uow)
             mock_uow.__exit__ = MagicMock(return_value=False)
@@ -2186,6 +2201,9 @@ class TestUpdateMediaBuyCreativeIds:
             _stub_mb = MagicMock()
             _stub_mb.name = None
             _stub_mb.status = "active"
+            _stub_mb.is_paused = False
+            _stub_mb.start_time = _stub_mb.end_time = None
+            _stub_mb.start_date = _stub_mb.end_date = None
             _stub_media_buy_reads(mock_uow.media_buys, _stub_mb)
             mock_uow.__enter__ = MagicMock(return_value=mock_uow)
             mock_uow.__exit__ = MagicMock(return_value=False)
@@ -2428,6 +2446,9 @@ class TestUpdateMediaBuyManualApproval:
             _stub_mb = MagicMock()
             _stub_mb.name = None
             _stub_mb.status = "active"
+            _stub_mb.is_paused = False
+            _stub_mb.start_time = _stub_mb.end_time = None
+            _stub_mb.start_date = _stub_mb.end_date = None
             _stub_media_buy_reads(mock_uow.media_buys, _stub_mb)
             mock_uow.__enter__ = MagicMock(return_value=mock_uow)
             mock_uow.__exit__ = MagicMock(return_value=False)
@@ -2499,6 +2520,9 @@ class TestUpdateMediaBuyManualApproval:
             _stub_mb = MagicMock()
             _stub_mb.name = None
             _stub_mb.status = "active"
+            _stub_mb.is_paused = False
+            _stub_mb.start_time = _stub_mb.end_time = None
+            _stub_mb.start_date = _stub_mb.end_date = None
             _stub_media_buy_reads(mock_uow.media_buys, _stub_mb)
             mock_uow.__enter__ = MagicMock(return_value=mock_uow)
             mock_uow.__exit__ = MagicMock(return_value=False)
@@ -2630,6 +2654,9 @@ class TestUpdateMediaBuyAdapterFailure:
             _stub_mb = MagicMock()
             _stub_mb.name = None
             _stub_mb.status = "active"
+            _stub_mb.is_paused = False
+            _stub_mb.start_time = _stub_mb.end_time = None
+            _stub_mb.start_date = _stub_mb.end_date = None
             _stub_media_buy_reads(mock_uow.media_buys, _stub_mb)
             mock_uow.__enter__ = MagicMock(return_value=mock_uow)
             mock_uow.__exit__ = MagicMock(return_value=False)

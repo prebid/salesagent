@@ -14,6 +14,7 @@ Introduced by PR #1567.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
@@ -102,10 +103,27 @@ class MediaBuyDualEnv(MediaBuyCreateEnv):
         super()._configure_mocks()
         self._configure_update_mocks()
 
+    @classmethod
+    def _production_adapters(cls) -> dict[str, Callable[..., Any]]:
+        """The create module's adapter, and the update module's (``_UPDATE_PATCHES``)."""
+        from src.core.helpers.adapter_helpers import build_adapter
+
+        return {**super()._production_adapters(), "update_adapter": build_adapter}
+
+    def _update_adapter_mock(self) -> MagicMock:
+        """The update module's adapter mock. Raises when that adapter runs production."""
+        if self._adapter_runs_production("update_adapter"):
+            raise AssertionError(
+                "The update module's adapter runs production in this env, so its mock is never "
+                "called. Read the ad server's state instead (for a GAM seller: gam_line_item)."
+            )
+        mock: MagicMock = self.mock["update_adapter"].return_value
+        return mock
+
     @realize_e2e(_adapter_update_actions_on_the_live_stack)
     def adapter_update_actions(self) -> list[str]:
         """The ``action`` of each ``update_media_buy`` the ad server was handed, in order."""
-        calls = self.mock["update_adapter"].return_value.update_media_buy.call_args_list
+        calls = self._update_adapter_mock().update_media_buy.call_args_list
         return [call.kwargs["action"] for call in calls]
 
     @realize_e2e(_refuse_update_action_on_the_live_stack)
@@ -126,11 +144,7 @@ class MediaBuyDualEnv(MediaBuyCreateEnv):
                 raise AdCPAdapterError()
             return accept(*args, **kwargs)
 
-        self.mock["update_adapter"].return_value.update_media_buy.side_effect = _refuse_one_action
-
-    def adapter_mocks(self) -> list[MagicMock]:
-        """The create module's adapter, then the update module's (``_UPDATE_PATCHES``)."""
-        return [*super().adapter_mocks(), self.mock["update_adapter"].return_value]
+        self._update_adapter_mock().update_media_buy.side_effect = _refuse_one_action
 
     def _configure_update_mocks(self) -> None:
         mock_adapter = MagicMock()
