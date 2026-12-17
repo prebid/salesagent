@@ -279,6 +279,12 @@ class GamBookingSettings(BaseModel):
         ),
     )
 
+    # Creative-level placement targeting
+    placement_targeting: list[PlacementTargeting] = Field(
+        default_factory=list,
+        description="Creative-level targeting for placements. Maps placement_ids to GAM targeting rules.",
+    )
+
     @field_validator("custom_targeting_keys", mode="before")
     @classmethod
     def read_stored_custom_targeting(cls, stored: object) -> CustomTargeting:
@@ -366,12 +372,6 @@ class GAMImplementationConfig(GamBookingSettings):
     )
     allow_overbook: bool = Field(False, description="Allow overbooking of inventory")
     skip_inventory_check: bool = Field(False, description="Skip inventory availability check")
-
-    # Creative-level placement targeting
-    placement_targeting: list[PlacementTargeting] = Field(
-        default_factory=list,
-        description="Creative-level targeting for placements. Maps placement_ids to GAM targeting rules.",
-    )
 
     # Automation settings for non-guaranteed orders
     non_guaranteed_automation: str = Field(
