@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Account, MediaBuy, Product, Tenant
 from tests.harness._realize import e2e_unsupported, realize_e2e
-from tests.harness.admin_client import AdminClient, AdminResponse
+from tests.harness.admin_client import AdminClient, AdminResponse, delete_product_as_seller
 from tests.helpers.admin_session import admin_session_payload
 from tests.utils.database_helpers import bind_factories_to_session, create_tenant_with_timestamps
 from tests.utils.tenant_setup import seed_ad_server_record
@@ -686,8 +686,7 @@ class AdminAccountEnv:
             assert buy is not None, f"no buy {media_buy_id!r}"
             (package,) = buy.packages
             product_id = package.package_config["product_id"]
-        response = self.client.request("delete", f"/tenant/{self._tenant_id}/products/{product_id}/delete")
-        assert response.status_code == 200, f"deleting product {product_id} answered {response.status_code}"
+        delete_product_as_seller(self.client, self._tenant_id, product_id)
 
     def put_buy_on_account(self, media_buy_id: str, *, status: str) -> None:
         """The buy *media_buy_id* is on a new account of its principal's, in *status*."""

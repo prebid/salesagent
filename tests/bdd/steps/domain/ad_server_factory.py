@@ -113,14 +113,15 @@ def then_scheduled_report_interim(ctx: dict) -> None:
     ``result`` (UC-004's reader). The advisory is the terminal persisted-value one, at the buy's
     row in ``media_buy_deliveries``.
     """
-    from tests.bdd.steps.domain.uc004_delivery import _get_last_webhook_result
+    from tests.bdd.steps.domain.uc004_delivery import _assert_impressions_and_spend, _get_last_webhook_result
 
     media_buy_id = ctx["created_media_buy_id"]
     report = _get_last_webhook_result(ctx)
     deliveries = report.get("media_buy_deliveries") or []
     delivery = deliveries[wire_entry_position(deliveries, "media_buy_deliveries", media_buy_id=media_buy_id)]
-    totals = delivery.get("totals") or {}
-    assert (totals.get("impressions"), totals.get("spend")) == (0, 0.0), f"the report's totals are {totals!r}"
+    _assert_impressions_and_spend(
+        delivery.get("totals") or {}, impressions=0, spend=0.0, subject=f"the scheduled report of {media_buy_id!r}"
+    )
     assert report.get("partial_data") is True, f"the report carries partial_data={report.get('partial_data')!r}"
     wire_advisory(
         advisory_errors(report),

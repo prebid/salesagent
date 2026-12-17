@@ -265,6 +265,15 @@ def guarded_admin_client(
     return client
 
 
+def delete_product_as_seller(client: AdminClient, tenant_id: str, product_id: str) -> None:
+    """The seller deletes *product_id* of *tenant_id* through the Admin UI's product delete route, on *client*.
+
+    The route must accept: a refusal means the seller cannot reach this state.
+    """
+    response = client.request("DELETE", f"/tenant/{tenant_id}/products/{product_id}/delete")
+    assert response.status_code == 200, f"deleting product {product_id} answered {response.status_code}"
+
+
 class AdminOperatorMixin:
     """The seller's operator, for an ``IntegrationEnv`` whose scenario includes an admin action.
 
@@ -328,10 +337,6 @@ class AdminOperatorMixin:
         )
 
     def delete_product_as_seller(self, product_id: str) -> None:
-        """The seller deletes *product_id* through the Admin UI's product delete route.
-
-        The route must accept: a refusal means the seller cannot reach this state.
-        """
+        """The seller deletes *product_id* through the Admin UI's product delete route (:func:`delete_product_as_seller`)."""
         tenant_id = self.tenant_id  # type: ignore[attr-defined]
-        response = self.admin_request(tenant_id, "DELETE", f"products/{product_id}/delete")
-        assert response.status_code == 200, f"deleting product {product_id} answered {response.status_code}"
+        delete_product_as_seller(self.admin_client(tenant_id), tenant_id, product_id)
