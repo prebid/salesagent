@@ -216,3 +216,45 @@ def test_buying_mode_boundaries() -> None:
 @scenario(FEATURE, "BR-RULE-079 INV-6 holds - pre-v3 client without buying_mode defaults to brief")
 def test_missing_buying_mode_served_as_brief() -> None:
     """A request without buying_mode is served as a brief, not refused."""
+
+
+# ── Core discovery and filters (#2822 PR 1) ─────────────────────────
+# brief_relevance and enforced_policies: core/product.json at the pinned 3.2.7;
+# required_policies, preferred_delivery_types: media-buy/get-products-request.json;
+# filter_diagnostics: media-buy/get-products-response.json ("Sellers MAY populate");
+# filters.delivery_type / countries: core/product-filters.json. No storyboard grades these.
+
+
+@scenario(FEATURE, "Main flow - brief mode discovery")
+def test_main_flow_brief_discovery() -> None:
+    """A ranked brief answer: every product complete, ordered by score, each with its brief_relevance."""
+
+
+@scenario(FEATURE, "Wholesale mode - raw inventory access without curation")
+def test_wholesale_not_curated() -> None:
+    """Wholesale returns the catalog in catalog order, with no brief_relevance and no proposals."""
+
+
+@scenario(FEATURE, "Empty results - no matching products")
+def test_no_matching_products_is_an_empty_success() -> None:
+    """Every product scored below the threshold: a completed response with an empty products[]."""
+
+
+@scenario(FEATURE, "preferred_delivery_types is accepted without hard-excluding other delivery types")
+def test_preferred_delivery_types_excludes_nothing() -> None:
+    """A preferred delivery type keeps products of every other type."""
+
+
+@scenario(FEATURE, "required_policies filters products to those complying with every requested registry policy")
+def test_required_policies_filter() -> None:
+    """Only products enforcing every requested registry policy are returned."""
+
+
+@scenario(FEATURE, "filter_diagnostics distinguishes filter-excluded from no-inventory on an empty result")
+def test_filtered_out_without_diagnostics() -> None:
+    """Filters excluding every candidate give an empty completed result with no filter_diagnostics block."""
+
+
+@scenario(FEATURE, "Filtered discovery - structured AdCP filters applied")
+def test_delivery_type_and_countries_filters() -> None:
+    """filters.delivery_type and filters.countries each exclude the products they do not match."""

@@ -27,11 +27,12 @@ Feature: BR-UC-001 Discover Available Inventory
 
 
   @T-UC-001-main @main-flow @analysis-2026-03-09 @schema-v3.1
-  Scenario: Main flow - brief mode discovery via MCP
+  Scenario: Main flow - brief mode discovery
     Given the Buyer is authenticated with a valid principal_id
     And the tenant brand_manifest_policy is "require_auth"
     And the tenant has an advertising_policy configured
     And the product catalog contains products with valid schema (format_ids, publisher_properties, pricing_options, reporting_capabilities)
+    And the seller's AI ranks the catalog in reverse catalog order
     When the Buyer Agent sends a get_products request with:
     | field        | value                               |
     | buying_mode  | brief                               |
@@ -42,6 +43,11 @@ Feature: BR-UC-001 Discover Available Inventory
     And each product should have product_id, name, format_ids, publisher_properties, pricing_options, and reporting_capabilities
     And the products should be ordered by relevance_score descending
     And each product should include brief_relevance explanation
+    # LOCAL CORRECTION (mirror upstream in adcp-req): the title said "via MCP", but the
+    # scenario is transport-independent and runs on every transport. The ranking Given makes
+    # the order and brief_relevance observable: without a ranker, catalog order and no
+    # explanation would pass "ordered by relevance" vacuously.
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/product.json property=brief_relevance
     # POST-S1: Buyer knows what inventory matches their brief
     # POST-S2: Buyer can evaluate each product's pricing, formats, reporting_capabilities
     # POST-S3: Products ordered by relevance to brief
@@ -51,6 +57,8 @@ Feature: BR-UC-001 Discover Available Inventory
   @T-UC-001-alt-wholesale @alternative @alt-wholesale @analysis-2026-03-09 @schema-v3.1
   Scenario: Wholesale mode - raw inventory access without curation
     Given the Buyer is authenticated with a valid principal_id
+    And the product catalog contains products with valid schema (format_ids, publisher_properties, pricing_options, reporting_capabilities)
+    And the seller's AI ranks the catalog in reverse catalog order
     When the Buyer Agent sends a get_products request with:
     | field        | value                    |
     | buying_mode  | wholesale                |
@@ -60,6 +68,10 @@ Feature: BR-UC-001 Discover Available Inventory
     And the products should NOT be ranked by relevance (catalog order)
     And the products should NOT include brief_relevance field
     And the response should NOT contain "proposals" array
+    # LOCAL CORRECTION (mirror upstream in adcp-req): the two Givens after authentication
+    # give the seller a ranker that would reorder a two-product catalog, so "catalog order"
+    # and "no brief_relevance" can fail if wholesale mode were curated.
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json property=buying_mode
     # POST-S1: Buyer knows what inventory is available
     # POST-S2: Buyer can evaluate pricing, formats, reporting_capabilities (delivery_measurement optional)
     # POST-S4: Only authorized products visible
@@ -142,8 +154,9 @@ Feature: BR-UC-001 Discover Available Inventory
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-preferred-delivery-types @alternative @schema-v3.1 @analysis-2026-05-26
-  Scenario: preferred_delivery_types orders curation preference without hard-excluding other delivery types
+  Scenario: preferred_delivery_types is accepted without hard-excluding other delivery types
     Given the Buyer is authenticated with a valid principal_id
+    And the catalog also holds a guaranteed US product, a guaranteed GB product and a non-guaranteed US product
     When the Buyer Agent sends a get_products request with:
     | field                   | value                       |
     | buying_mode             | brief                       |
@@ -151,15 +164,20 @@ Feature: BR-UC-001 Discover Available Inventory
     | preferred_delivery_types | ["guaranteed"]             |
     Then the response status should be "completed"
     And the response should contain "products" array
-    And products matching the preferred delivery type should be ordered ahead of others
     And products with other delivery types should not be excluded from the response
     # Contrast with filters.delivery_type which hard-excludes; preferred_delivery_types is a soft curation preference
+    # LOCAL CORRECTION (mirror upstream in adcp-req), #2822 decision B: the pin makes the field a
+    # curation signal ("signals preference for curation — the publisher may still include other
+    # delivery types when they match the brief well") and sets no ordering obligation, so the
+    # "ordered ahead of others" Then is removed. The seller accepts the field and excludes
+    # nothing for it. The catalog Given gives the response a non-guaranteed product to keep.
     # INT-002: scope via mode/filters/catalog/property_list/preferred_delivery_types
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
   @T-UC-001-required-policies @main-flow @schema-v3.1 @analysis-2026-05-26
   Scenario: required_policies filters products to those complying with every requested registry policy
     Given the Buyer is authenticated with a valid principal_id
+    And the catalog also holds a product enforcing "no_political" and "coppa_safe" and a product enforcing only "no_political"
     When the Buyer Agent sends a get_products request with:
     | field            | value                              |
     | buying_mode      | brief                              |
@@ -168,6 +186,11 @@ Feature: BR-UC-001 Discover Available Inventory
     Then the response status should be "completed"
     And the response should contain "products" array
     And every returned product should comply with each requested registry policy id
+    # LOCAL CORRECTION (mirror upstream in adcp-req): the catalog Given seeds a product enforcing
+    # both policies, one enforcing only one, and the Background's product enforcing none, so the
+    # filter has something to keep and something to drop. Compliance is read off each product's
+    # enforced_policies (core/product.json: "Buyers can filter products by required policies").
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/product.json property=enforced_policies
     # INT-007: policy-compliant inventory only (incl. buyer required_policies)
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-request.json
 
@@ -182,16 +205,20 @@ Feature: BR-UC-001 Discover Available Inventory
     | filters     | {"delivery_type": "guaranteed", "countries": ["US"]} |
     Then the response status should be "completed"
     And the response "products" array should be empty
-    And the response may include a "filter_diagnostics" block
-    And the filter_diagnostics should report "total_candidates"
-    And the filter_diagnostics should report per-filter "excluded_by" counts
-    And the filter_diagnostics "semantics" should be one of ["only", "any", "approximate"]
+    And the response should NOT contain "filter_diagnostics" field
     # Observability-only and counts-only; buyer must inspect semantics before arithmetic on counts
+    # LOCAL CORRECTION (mirror upstream in adcp-req), #2822 decision B: filter_diagnostics is
+    # optional ("Sellers MAY populate this when meaningful narrowing occurred; buyers MAY use it
+    # for triage UX without depending on its presence"). This seller does not populate it, so the
+    # scenario grades the conformant path: an empty completed result with no diagnostics block.
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-products-response.json property=filter_diagnostics
+    # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/get_products.mdx section="filter_diagnostics"
     # POST-S1: empty is a valid success; diagnostics disambiguate filter-excluded vs no-inventory
 
   @T-UC-001-alt-filtered @alternative @alt-filtered @analysis-2026-03-09 @schema-v3.1
   Scenario: Filtered discovery - structured AdCP filters applied
     Given the Buyer is authenticated with a valid principal_id
+    And the catalog also holds a guaranteed US product, a guaranteed GB product and a non-guaranteed US product
     When the Buyer Agent sends a get_products request with:
     | field        | value                                              |
     | buying_mode  | brief                                              |
@@ -201,6 +228,10 @@ Feature: BR-UC-001 Discover Available Inventory
     And the response should contain "products" array
     And every product should match the delivery_type "guaranteed"
     And every product should have countries overlapping with ["US"]
+    # LOCAL CORRECTION (mirror upstream in adcp-req): the catalog Given gives each filter a product
+    # to exclude. core/product.json at 3.2.7 carries no countries member, so country coverage is
+    # graded by which products come back: a product declaring no countries is available everywhere.
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/product-filters.json property=countries
     # POST-S1: Buyer knows what inventory matches their filters
     # POST-S2: Buyer can evaluate each product
     # POST-S5: Status is completed

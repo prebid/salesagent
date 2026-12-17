@@ -3630,6 +3630,21 @@ class IntegrationEnv(BaseTestEnv):
                 setattr(tenant, field, value)
                 self._session.commit()
 
+    def set_product_columns(self, product_id: str, **columns: Any) -> None:
+        """Rewrite columns of a product an earlier Given seeded, in the row every transport reads.
+
+        The one writer for a seeded catalog row. Over e2e the env's session is the live
+        server's database, so the same write reaches it and no e2e realization is needed.
+        """
+        from src.core.database.models import Product
+
+        assert self._session is not None, "set_product_columns() needs the env's database session"
+        product = self._session.get(Product, (self._tenant_id, product_id))
+        assert product is not None, f"no product {product_id!r} on tenant {self._tenant_id!r}"
+        for column, value in columns.items():
+            setattr(product, column, value)
+        self._commit_factory_data()
+
     # -- Public query API (step functions must use these, not env._session) ----
 
     @property
