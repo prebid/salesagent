@@ -284,6 +284,7 @@ class TestSeatTwoTheStashPathRefusesWithoutAnOutcome:
         from tests.harness.transport import Transport
 
         _tenant, _principal, product, pricing_option = env.setup_media_buy_data()
+        env.require_pending_registration()
         env.enable_request_signing()
         result = env.call_via(
             Transport.MCP,

@@ -40,12 +40,16 @@ value outside it is reported PER ENTRY rather than refused wholesale. A model th
 the document cannot do the second. See that class's docstring for the weakened axis.
 """
 
+from adcp.types import ContextObject
+from adcp.types import McpWebhookPayload as LibraryMcpWebhookPayload
 from adcp.types import NotificationConfig as LibraryNotificationConfig
 from adcp.types import PushNotificationConfig as LibraryPushNotificationConfig
 from adcp.types.domains.core.notification_config import Authentication as LibraryNotificationAuthentication
 from adcp.types.domains.core.push_notification_config import Authentication as LibraryPushAuthentication
 from adcp.types.domains.enums.notification_type import NotificationType as LibraryNotificationType
 from pydantic import ConfigDict, Field
+
+from src.core.schemas._context import BoundaryContextGuard
 
 __all__ = ["Authentication", "NotificationConfig", "PushAuthentication", "PushNotificationConfig"]
 
@@ -160,3 +164,9 @@ class PushNotificationConfig(LibraryPushNotificationConfig):
     authentication: PushAuthentication | None = Field(
         default=None, description=LibraryPushNotificationConfig.model_fields["authentication"].description
     )
+
+
+class TaskWebhookPayload(BoundaryContextGuard, LibraryMcpWebhookPayload):
+    """Restore the written L3 webhook root-context field omitted by SDK codegen."""
+
+    context: ContextObject | None = Field(default=None)

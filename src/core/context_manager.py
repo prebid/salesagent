@@ -19,7 +19,9 @@ from src.core.database.database_session import DatabaseManager
 from src.core.database.jsonb_append import jsonb_list_append
 from src.core.database.models import Context, ObjectWorkflowMapping, WorkflowStep
 from src.core.database.models import Context as DBContext
-from src.core.database.repositories.workflow import append_step_comment, build_context, build_workflow_step
+from src.core.database.repositories import workflow as workflow_repository
+from src.core.database.repositories.uow import standalone_workflow_operation
+from src.core.database.repositories.workflow import build_context
 from src.core.exceptions import AdCPSalesAgentError, AdCPValidationError, adcp_error_for
 from src.core.schemas._base import AdcpErrorResponse
 from src.core.security.outbound_http import OutboundError
@@ -144,8 +146,7 @@ class ContextManager(DatabaseManager):
             console.print(f"[red]Failed to create context: {e}[/red]")
             raise
         finally:
-            # DatabaseManager handles session cleanup differently
-            pass
+            self.session.close()
 
     def get_context(self, context_id: str) -> Context | None:
         """Get a context by ID.
@@ -224,6 +225,7 @@ class ContextManager(DatabaseManager):
         object_mappings: list[dict[str, str]] | None = None,
         initial_comment: str | None = None,
         request_metadata: dict[str, Any] | None = None,
+        resolved_account_id: str | None = None,
     ) -> WorkflowStep:
         """Create a workflow step in the database.
 
@@ -245,44 +247,23 @@ class ContextManager(DatabaseManager):
         Returns:
             The created WorkflowStep object
         """
-        # Row construction (Pydantic boundary serialization, request_metadata
-        # merge, comments seeding, completed_at rule, object mappings) lives in
-        # the repository layer so this manager and WorkflowRepository cannot
-        # drift apart (#2002). The commit/refresh/expunge/close
-        # behaviour below is unchanged for the callers that still hold a
-        # ContextManager.
-        session = self.session
-        try:
-            step = build_workflow_step(
-                session,
-                context_id=context_id,
-                step_type=step_type,
-                owner=owner,
-                status=status,
-                tool_name=tool_name,
-                request_data=request_data,
-                response_data=response_data,
-                assigned_to=assigned_to,
-                error_message=error_message,
-                transaction_details=transaction_details,
-                object_mappings=object_mappings,
-                initial_comment=initial_comment,
-                request_metadata=request_metadata,
-            )
-            step_id = step.step_id
-
-            session.commit()
-            session.refresh(step)
-            # Detach from session
-            session.expunge(step)
-            console.print(f"[green]Created workflow step {step_id} for context {context_id}[/green]")
-            return step
-        except Exception as e:
-            session.rollback()
-            console.print(f"[red]Failed to create workflow step: {e}[/red]")
-            raise
-        finally:
-            session.close()
+        return standalone_workflow_operation(
+            workflow_repository.build_workflow_step,
+            context_id=context_id,
+            step_type=step_type,
+            owner=owner,
+            status=status,
+            tool_name=tool_name,
+            request_data=request_data,
+            response_data=response_data,
+            assigned_to=assigned_to,
+            error_message=error_message,
+            transaction_details=transaction_details,
+            object_mappings=object_mappings,
+            initial_comment=initial_comment,
+            request_metadata=request_metadata,
+            resolved_account_id=resolved_account_id,
+        )
 
     def update_workflow_step(
         self,
@@ -309,77 +290,33 @@ class ContextManager(DatabaseManager):
             tenant_id: Tenant scope — joins through Context for isolation.
                 If provided, the step must belong to this tenant or no update occurs.
         """
-        # The persistence edge: a model becomes the stored document HERE, by type, and
-        # nowhere upstream (CLAUDE.md pattern 4). A composed dict is stored as composed.
-        if isinstance(response_data, BaseModel):
-            response_data = response_data.model_dump(mode="json")
-        session = self.session
-        try:
-            stmt = select(WorkflowStep).filter_by(step_id=step_id)
-            if tenant_id:
-                stmt = stmt.join(DBContext).where(DBContext.tenant_id == tenant_id)
+        step = standalone_workflow_operation(
+            workflow_repository.update_workflow_step,
+            step_id,
+            status=status,
+            response_data=response_data,
+            error_message=error_message,
+            transaction_details=transaction_details,
+            add_comment=add_comment,
+            tenant_id=tenant_id,
+        )
+        if status and step is not None:
+            self._send_push_notifications(step, status)
 
-            step = session.scalars(stmt).first()
-            if step:
-                old_status = step.status  # Capture old status before changing
+    def notify_workflow_step(self, step_id: str, *, tenant_id: str) -> None:
+        """Notify from committed task facts, without another status/result write.
 
-                if status:
-                    step.status = status
-                    if status in ["completed", "failed"] and not step.completed_at:
-                        step.completed_at = datetime.now(UTC)
-
-                if response_data is not None:
-                    step.response_data = response_data
-                if error_message is not None:
-                    step.error_message = error_message
-                if transaction_details is not None:
-                    step.transaction_details = transaction_details
-
-                if add_comment:
-                    # Single-statement atomic append (salesagent-pgqs): the
-                    # old whole-list write-back erased concurrent comments.
-                    # Autoflush pushes the pending field updates above first;
-                    # the instance's stale comments are expired below.
-                    append_step_comment(
-                        session,
-                        step_id,
-                        user=add_comment.get("user", "system"),
-                        text=add_comment.get("text", add_comment.get("comment", "")),
-                        tenant_id=tenant_id,
-                    )
-                    session.expire(step, ["comments"])
-
-                # DEBUG: Log the condition check values BEFORE commit
-                console.print("[magenta]🔍 PRE-COMMIT WEBHOOK DEBUG:[/magenta]")
-                console.print("[magenta]   update_workflow_step called with:[/magenta]")
-                console.print(f"[magenta]     step_id={step_id}[/magenta]")
-                console.print(f"[magenta]     status parameter={status}[/magenta]")
-                console.print("[magenta]   Database state BEFORE commit:[/magenta]")
-                console.print(f"[magenta]     old_status={old_status}[/magenta]")
-                console.print(f"[magenta]     new step.status={step.status}[/magenta]")
-                console.print("[magenta]   Condition evaluation:[/magenta]")
-                console.print(f"[magenta]     status parameter truthy? {bool(status)}[/magenta]")
-                console.print(f"[magenta]     step object exists? {step is not None}[/magenta]")
-                console.print(f"[magenta]     Will trigger webhook? {status and step}[/magenta]")
-
-                session.commit()
-                console.print(f"[green]✅ Updated workflow step {step_id} (committed to database)[/green]")
-
-                # DEBUG: Log the condition check values AFTER commit
-                console.print("[yellow]🔍 POST-COMMIT WEBHOOK DEBUG:[/yellow]")
-                console.print(f"[yellow]   status={status}[/yellow]")
-                console.print(f"[yellow]   old_status={old_status}[/yellow]")
-                console.print(f"[yellow]   step exists={step is not None}[/yellow]")
-                console.print(f"[yellow]   Webhook trigger condition (status and step): {status and step}[/yellow]")
-
-                # Send push notifications if status changed
-                if status and step:
-                    console.print(f"[blue]🚀 WEBHOOK: Calling _send_push_notifications for step {step_id}[/blue]")
-                    self._send_push_notifications(step, status)
-                else:
-                    console.print(f"[yellow]⚠️ WEBHOOK SKIPPED: status={status}, step={step is not None}[/yellow]")
-        finally:
-            session.close()
+        A caller-owned transaction queues this by identifier through after_commit.
+        The existing standalone read detaches the eagerly loaded notification facts.
+        """
+        step = standalone_workflow_operation(workflow_repository.load_workflow_step, step_id, tenant_id=tenant_id)
+        if step is None:
+            logger.error(
+                "Committed workflow step missing before notification",
+                extra={"step_id": step_id, "tenant_id": tenant_id},
+            )
+            return
+        self._send_push_notifications(step, step.status)
 
     def audit_workflow_step_failure(self, step_id: str, exc: Exception) -> None:
         """Mark a workflow step failed with the spec two-layer envelope as ``response_data``.
@@ -462,6 +399,15 @@ class ContextManager(DatabaseManager):
             self.audit_workflow_step_failure_if_present(get_step(), exc)
             raise
 
+    def record_initial_workflow_response(self, step_id: str, response_obj: BaseModel, *, tenant_id: str) -> None:
+        """Record only the creation-time response kind, never overwrite later progress."""
+        standalone_workflow_operation(
+            workflow_repository.record_initial_workflow_response,
+            step_id,
+            response_obj,
+            tenant_id=tenant_id,
+        )
+
     def audit_workflow_step_result(
         self,
         step_id: str,
@@ -483,9 +429,7 @@ class ContextManager(DatabaseManager):
         given, is serialized under the ``request_data`` key so the approval step
         records the originating request alongside the response.
         """
-        response_data = response_obj.model_dump(mode="json")
-        if request_obj is not None:
-            response_data["request_data"] = request_obj.model_dump(mode="json")
+        response_data = workflow_repository.workflow_result_data(response_obj, request_obj)
         self.update_workflow_step(
             step_id,
             status=status,
@@ -793,11 +737,17 @@ class ContextManager(DatabaseManager):
             step: The workflow step that was updated
             new_status: The new status value
         """
+        if not workflow_repository.has_pending_initial_response(step):
+            return
         try:
             # step.object_mappings and step.context, not two hand-written selects:
             # both relationships already exist on WorkflowStep and express exactly
             # these two queries, keyed on the same columns.
-            mappings = step.object_mappings
+            mappings = [
+                mapping
+                for mapping in step.object_mappings
+                if mapping.action != workflow_repository.ACCOUNT_SCOPE_ACTION
+            ]
 
             if not mappings:
                 console.print(f"[yellow]No object mappings found for step {step.step_id}[/yellow]")
@@ -918,7 +868,7 @@ class ContextManager(DatabaseManager):
                 # validated COPY passed to the SDK payload builder.
                 task_type_str = step.tool_name or mapping.action or "unknown"
                 try:
-                    status_enum = GeneratedTaskStatus(new_status)
+                    status_enum = GeneratedTaskStatus(workflow_repository.TASK_STATUS_ORDER.label_for(step))
                 except ValueError:
                     status_enum = GeneratedTaskStatus.unknown
 
@@ -933,6 +883,7 @@ class ContextManager(DatabaseManager):
                     media_buy_id=None,
                     sequence_number=1,
                     notification_type=None,
+                    buyer_context=(step.request_data or {}).get("context"),
                 )
 
                 try:

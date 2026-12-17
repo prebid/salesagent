@@ -72,6 +72,7 @@ import pytest
 
 from tests.e2e._signing_e2e import (
     a2a_data_part,
+    approve_task_via_admin,
     assert_a2a_task_did_not_fail,
     ca_verified_ssl_context,
     declaring_tenant_provisioner,
@@ -146,6 +147,7 @@ def signing_capable_tenant(live_server):
         slug=_SLUG,
         declarations_from_tenant=signing_declarations(_DECLARED_OPERATION),
         buyer_access_token=_BUYER_TOKEN,
+        pending_task=True,
     ) as provision:
         yield provision
 
@@ -183,19 +185,15 @@ def _a2a_send_message(skill: str, parameters: dict[str, Any]) -> dict[str, Any]:
 
 
 def _adcp_payload(a2a_response: dict[str, Any]) -> dict[str, Any]:
-    """The AdCP payload out of an A2A 1.0 result, or ``{}`` when there is none.
-
-    A thin adaptation of ``_signing_e2e.a2a_data_part`` — the one home for that read —
-    to the ``{}``-not-``None`` contract this module's call sites want. The private copy
-    that used to live here existed only because the shared helper still spoke A2A 0.3;
-    it now speaks 1.0, so a second implementation would be the duplication the DRY
-    invariant blocks PRs for.
-    """
-    return a2a_data_part(a2a_response) or {}
+    """The actual AdCP wire payload; missing submitted or completed data raises."""
+    return a2a_data_part(a2a_response)
 
 
-async def _fire_one_delivery(client: httpx.AsyncClient, callback_url: str) -> None:
-    """Drive a real ``create_media_buy`` over A2A so production posts a webhook back.
+async def _fire_one_delivery(client: httpx.AsyncClient, callback_url: str, *, live_server: dict) -> None:
+    """Submit a real buy, then approve it through the publisher's HTTP route.
+
+    An inline terminal receipt must not emit a task webhook. This signing
+    instrument therefore grades the later completion of an actual pending task.
 
     The registration rides in the AdCP request's own ``push_notification_config``, the
     only channel this agent implements (see the module docstring), and it carries NO
@@ -228,10 +226,27 @@ async def _fire_one_delivery(client: httpx.AsyncClient, callback_url: str) -> No
     # so the hand-rolled dict never reached a delivery to grade. ``payload()`` still omits
     # ``authentication``, which is what selects the RFC 9421 arm this module is about.
     parameters["push_notification_config"] = PushNotificationConfigRequestFactory.payload(url=callback_url)
+    library = await post_a2a(
+        client,
+        _a2a_send_message("list_creatives", {"account": parameters["account"]}),
+        leg="list_creatives",
+        token=_BUYER_TOKEN,
+    )
+    assert_a2a_task_did_not_fail(library, leg="list_creatives")
+    creatives = _adcp_payload(library)["creatives"]
+    assert len(creatives) == 1 and creatives[0]["status"] == "approved"
+    # The existing compatibility reader places library IDs; canonical assignment
+    # cutover is separate. A real approved creative lets publisher approval finish.
+    parameters["packages"][0]["creative_ids"] = [creatives[0]["creative_id"]]
     result = await post_a2a(
         client, _a2a_send_message("create_media_buy", parameters), leg="create_media_buy", token=_BUYER_TOKEN
     )
     assert_a2a_task_did_not_fail(result, leg="create_media_buy")
+    submitted = _adcp_payload(result)
+    assert submitted["status"] == "submitted" and submitted["task_id"]
+    approve_task_via_admin(
+        str(client.base_url).rstrip("/"), live_server, tenant_id=_TENANT_ID, task_id=submitted["task_id"]
+    )
 
 
 async def _discover_product_and_pricing(client: httpx.AsyncClient) -> tuple[str, str]:
@@ -345,7 +360,7 @@ async def test_an_outbound_webhook_is_signed_and_verifies_against_the_published_
 
         miss_key = f"{_SLUG}-unsigned-{uuid.uuid4().hex}"
         miss_callback_url = delivery_url(miss_key)
-        await _fire_one_delivery(client, miss_callback_url)
+        await _fire_one_delivery(client, miss_callback_url, live_server=live_server)
         unsigned = _await_deliveries(miss_key)
 
     # Two assertions, never one. "No webhook arrived" and "an unsigned webhook arrived"
@@ -387,7 +402,7 @@ async def test_an_outbound_webhook_is_signed_and_verifies_against_the_published_
 
         signed_key = f"{_SLUG}-signed-{uuid.uuid4().hex}"
         signed_callback_url = delivery_url(signed_key)
-        await _fire_one_delivery(client, signed_callback_url)
+        await _fire_one_delivery(client, signed_callback_url, live_server=live_server)
         signed = _await_deliveries(signed_key)
 
     # (a) it arrived at all.

@@ -21,6 +21,7 @@ def _create_sync_workflow_steps(
     push_notification_config: PushNotificationConfig | None,
     *,
     uow: CreativeUoW,
+    resolved_account_id: str | None = None,
 ) -> None:
     """Create workflow steps for creatives requiring approval.
 
@@ -96,6 +97,7 @@ def _create_sync_workflow_steps(
             tool_name="sync_creatives",
             request_data=request_data_for_workflow,
             initial_comment=comment,
+            resolved_account_id=resolved_account_id,
         )
 
         # Create ObjectWorkflowMapping to link creative to workflow step

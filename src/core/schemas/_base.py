@@ -203,6 +203,7 @@ from src.core.exceptions import (
     AdCPSalesAgentError,
     _details_to_wire,
 )
+from src.core.schemas._context import BoundaryContextGuard
 from src.core.schemas._dependencies import Refusal, SchemaDependencies, as_local, narrowed_from, schema_refusal
 from src.core.schemas.notification import PushNotificationConfig
 from src.core.signing.grading import SignedRequestsGrading
@@ -1326,7 +1327,7 @@ def _mirror_media_buy_status(model: Any) -> Any:
 _BRANCH_ADAPTERS: dict[type, TypeAdapter] = {}
 
 
-class SalesAgentAdcpResponse(AdcpVersionEnvelope, ProtocolEnvelope):
+class SalesAgentAdcpResponse(BoundaryContextGuard, AdcpVersionEnvelope, ProtocolEnvelope):
     """What every AdCP response IS: the two envelopes its schema composes at the root.
 
     Declares NO fields of its own. It exists to name a TYPE, and a field added here would put
@@ -1353,21 +1354,6 @@ class SalesAgentAdcpResponse(AdcpVersionEnvelope, ProtocolEnvelope):
     through ``object.__setattr__``, which bypasses both; it is the one writer, and these two
     refusals are what make that true rather than customary (salesagent-3cs7o.3).
     """
-
-    @model_validator(mode="after")
-    def _context_is_the_boundarys(self) -> "SalesAgentAdcpResponse":
-        if self.__dict__.get("context") is not None:
-            raise ValueError(
-                "context is stamped by the boundary (src/core/tools/_boundary._served); a response is constructed without one"
-            )
-        return self
-
-    def __setattr__(self, name: str, value: Any) -> None:
-        if name == "context":
-            raise AttributeError(
-                "context is stamped by the boundary (src/core/tools/_boundary._served); nothing else assigns it"
-            )
-        super().__setattr__(name, value)
 
     @classmethod
     def revive(cls, data: dict[str, Any]) -> "SalesAgentAdcpResponse":
@@ -4371,6 +4357,11 @@ class GetMediaBuysMediaBuy(AlwaysIncludeFieldsMixin, LibraryGetMediaBuysMediaBuy
 class CompleteTaskRequest(BuyerRequest, LibraryAdcpRequest, AdcpVersionEnvelope):
     """Request to complete a task.
 
+    This seller extension requires the account owning the caller-action task.
+    It is an advertised required input, using the SDK AccountReference union;
+    credentials alone provide no singleton account. Stock complete-task
+    conformance is ungraded because the pin defines no such task.
+
     There used to be TWO models for this one tool: this one, and a legacy
     ``CompleteTaskRequest`` declaring resolution / resolution_detail / resolved_by. Neither
     subclassed the other and neither was SDK-grounded, so the "two vocabularies need
@@ -4399,6 +4390,7 @@ class CompleteTaskRequest(BuyerRequest, LibraryAdcpRequest, AdcpVersionEnvelope)
 
     model_config = ConfigDict(extra=get_pydantic_extra_mode())
 
+    account: LibraryAccountReference = Field(..., description="The account owning this caller-action task")
     task_id: str = Field(..., description="The task to complete")
     # REQUIRED, and only the two values the tool acts on. The impl used to re-raise
     # AdCPValidationError(field="status") for anything else while this typed it as an

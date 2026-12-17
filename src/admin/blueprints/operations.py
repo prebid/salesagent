@@ -9,15 +9,17 @@ from flask import Blueprint, request
 from sqlalchemy import select
 
 from src.admin.utils import approve_media_buy_through_writer, require_tenant_access
-from src.core.database.models import PersistedMediaBuyStatus, PushNotificationConfig
+from src.core.database.models import PersistedMediaBuyStatus
 from src.core.database.repositories.media_buy import MediaBuyRepository
 from src.core.database.repositories.principal import PrincipalRepository
+from src.core.database.repositories.workflow import has_pending_initial_response, restore_initial_response_status
 from src.core.errors.details import RejectionReasonDetails
 from src.core.exceptions import AdCPMediaBuyRejectedError
 from src.core.operator_errors import best_effort
-from src.core.schemas import CreateMediaBuyError, CreateMediaBuySuccess, Error, Package
+from src.core.schemas import CreateMediaBuyError, Error
 from src.core.tools.media_buy_create import ApprovalOutcome
 from src.core.webhooks.delivery import WebhookTaskContext
+from src.core.webhooks.registration import ValidatedWebhookRegistration
 from src.services.protocol_webhook_service import get_protocol_webhook_service
 
 logger = logging.getLogger(__name__)
@@ -298,18 +300,23 @@ def _media_buy_webhook_task(
         media_buy_id=media_buy_id,
         sequence_number=1,
         notification_type=None,
+        buyer_context=step_data["request_data"].get("context"),
     )
 
 
 def _notify_buyer(
-    webhook_config: PushNotificationConfig,
+    registration: dict[str, Any],
     task: WebhookTaskContext,
     status: AdcpTaskStatus,
-    result: CreateMediaBuySuccess | CreateMediaBuyError,
+    result: CreateMediaBuyError,
 ) -> None:
-    """Tell the buyer about the operator's decision. A failed send does not undo the decision."""
+    """Tell the buyer about rejection. A failed send does not undo the decision."""
     with best_effort(f"Failed to send webhook notification for media buy {task.media_buy_id}"):
-        asyncio.run(get_protocol_webhook_service().notify(webhook_config, task=task, status=status, result=result))
+        asyncio.run(
+            get_protocol_webhook_service().notify(
+                ValidatedWebhookRegistration.from_stash(registration), task=task, status=status, result=result
+            )
+        )
         logger.info(f"Sent webhook notification ({status.value}) for media buy {task.media_buy_id}")
 
 
@@ -348,6 +355,8 @@ def approve_media_buy(tenant_id, media_buy_id, **kwargs):
             flash("No pending approval found for this media buy", "warning")
             return redirect(url_for("operations.media_buy_detail", tenant_id=tenant_id, media_buy_id=media_buy_id))
 
+        restore_initial_response_status(db_session, step)
+
         # Extract step data to dict to avoid detached instance errors after commit/nested sessions.
         # JSONType columns are typed as dict|str|None; narrow before .get().
         request_data = _as_request_dict(step.request_data)
@@ -356,6 +365,7 @@ def approve_media_buy(tenant_id, media_buy_id, **kwargs):
             "context_id": step.context_id,
             "tool_name": step.tool_name,
             "request_data": request_data,
+            "can_notify": has_pending_initial_response(step),
         }
 
         # Get user info for audit
@@ -405,42 +415,8 @@ def approve_media_buy(tenant_id, media_buy_id, **kwargs):
 
                 logger.info(f"[APPROVAL] Adapter creation succeeded for {media_buy_id}")
 
-                # Send webhook notification to buyer
-                webhook_config = None
-                if media_buy_data and media_buy_data["push_notification_url"]:
-                    stmt_webhook = (
-                        select(PushNotificationConfig)
-                        .filter_by(
-                            tenant_id=tenant_id,
-                            principal_id=media_buy_data["principal_id"],
-                            url=media_buy_data["push_notification_url"],
-                            is_active=True,
-                        )
-                        .order_by(PushNotificationConfig.created_at.desc())
-                    )
-                    webhook_config = db_session.scalars(stmt_webhook).first()
-
-                if webhook_config and media_buy_data:
-                    approve_repo = MediaBuyRepository(db_session, tenant_id)
-                    all_packages = approve_repo.get_packages(media_buy_id)
-
-                    # Both columns come off the ApprovalResult, not a re-read. The
-                    # writer reports what it wrote; a route that re-reads the row after
-                    # the call is the shape that made a detached read possible here.
-                    create_media_buy_approved_result = CreateMediaBuySuccess.sync_success(
-                        media_buy_id=media_buy_id,
-                        message=f"Media buy {media_buy_id} created successfully.",
-                        packages=[Package(package_id=x.package_id) for x in all_packages],
-                        confirmed_at=approval.confirmed_at,
-                        revision=approval.revision,
-                    )
-                    _notify_buyer(
-                        webhook_config,
-                        _media_buy_webhook_task(step_data, tenant_id, media_buy_id, media_buy_data),
-                        AdcpTaskStatus.completed,
-                        create_media_buy_approved_result,
-                    )
-
+                # The shared approval writer commits the original task/result and
+                # releases its notification. Every approval entry point uses it.
                 flash("Media buy approved and order created successfully", "success")
             else:
                 db_session.commit()
@@ -464,22 +440,9 @@ def approve_media_buy(tenant_id, media_buy_id, **kwargs):
 
             db_session.commit()
 
-            # Send webhook notification to buyer
-            webhook_config = None
-            if media_buy_data and media_buy_data["push_notification_url"]:
-                stmt_webhook = (
-                    select(PushNotificationConfig)
-                    .filter_by(
-                        tenant_id=tenant_id,
-                        principal_id=media_buy_data["principal_id"],
-                        url=media_buy_data["push_notification_url"],
-                        is_active=True,
-                    )
-                    .order_by(PushNotificationConfig.created_at.desc())
-                )
-                webhook_config = db_session.scalars(stmt_webhook).first()
-
-            if webhook_config and media_buy_data:
+            # The originating operation owns its registration. A later request
+            # may share its URL, but has a different operation_id/token.
+            if media_buy_data and media_buy_data["push_notification_url"] and step_data["can_notify"]:
                 # A rejection is NOT a completed media buy. the pinned SDK defaults
                 # CreateMediaBuySuccess.status="completed"/confirmed_at, so embedding a
                 # Success here would assert the buy COMPLETED inside a status="rejected"
@@ -513,7 +476,7 @@ def approve_media_buy(tenant_id, media_buy_id, **kwargs):
                     message="Media buy creation encountered 1 error(s).",
                 )
                 _notify_buyer(
-                    webhook_config,
+                    request_data["push_notification_config"],
                     _media_buy_webhook_task(step_data, tenant_id, media_buy_id, media_buy_data),
                     AdcpTaskStatus.rejected,
                     create_media_buy_rejected_result,

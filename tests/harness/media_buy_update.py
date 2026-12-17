@@ -33,13 +33,16 @@ Fluent API:
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
 from src.core.errors.details import EntityRefDetails
 from tests.factories.creative import stamp_format_identity
 from tests.harness._base import BaseTestEnv
 from tests.helpers.media_buy_row_stubs import stub_package_row
+
+if TYPE_CHECKING:
+    from src.core.resolved_identity import AccountIdentity
 
 _MODULE = "src.core.tools.media_buy_update"
 _DB_MODULE = "src.core.database.database_session"
@@ -108,6 +111,22 @@ class MediaBuyUpdateEnv(BaseTestEnv):
         super().__init__(**kwargs)
         self._uow_instance: MagicMock | None = None
         self.clock = _SimpleClock()
+
+    @property
+    def identity(self) -> AccountIdentity:
+        """The account-required controller's fabricated caller, for mocked-DB tests only."""
+        from src.core.resolved_identity import AccountIdentity, ResolvedIdentity
+        from src.core.schemas.account import Account
+        from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
+        from tests.factories.principal import PrincipalFactory
+
+        identity = super().identity
+        assert isinstance(identity, ResolvedIdentity)
+        if isinstance(identity, AccountIdentity):
+            return identity
+        return PrincipalFactory.make_account_identity(
+            identity, Account(account_id=DEFAULT_TEST_ACCOUNT_ID, name="Unit Test Account", status="active")
+        )
 
     def _configure_mocks(self) -> None:
         mock_session = MagicMock()
