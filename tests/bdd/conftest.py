@@ -6552,6 +6552,8 @@ _UC003_INLINE_CREATIVES_READBACK_TAGS = frozenset(
         "T-UC-003-local-campaign-pause-refused",
         "T-UC-003-local-atomic-assignments-and-inline-creatives",
         "T-UC-003-media-buy-name-absent",
+        # It reads the package's creatives back after a refused inline creative.
+        "T-UC-003-local-ext-k-inline-creative-refused",
     }
 )
 
