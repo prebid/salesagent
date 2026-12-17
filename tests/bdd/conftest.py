@@ -7247,6 +7247,12 @@ ENV_ROUTES: list[EnvRoute] = [
         seed=_seed_media_buy_chain,
     ),
     EnvRoute(
+        tag="uc002-approved-mock-uploads",
+        when=_uc("UC-002", lambda m: "T-UC-002-local-mock-approved-uploads" in m),
+        env_builder=_env("tests.harness.media_buy_create.MockCreativeUploadEnv"),
+        seed=_seed_media_buy_chain_create_dispatch,
+    ),
+    EnvRoute(
         tag="uc002-ext",
         when=_uc(
             "UC-002",

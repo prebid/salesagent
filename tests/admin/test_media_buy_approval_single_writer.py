@@ -162,12 +162,11 @@ class TestCreativeGateIsTenantScoped:
         )
 
         login_as(client, tenant_id=seeded.tenant_id, email="approver@example.com")
-        with patch(ADAPTER_BOUNDARY, side_effect=adapter_success):
-            response = client.post(
-                f"/tenant/{seeded.tenant_id}/workflows/{seeded.context_id}/steps/{seeded.step_id}/approve",
-                content_type="application/json",
-                json={},
-            )
+        response = client.post(
+            f"/tenant/{seeded.tenant_id}/workflows/{seeded.context_id}/steps/{seeded.step_id}/approve",
+            content_type="application/json",
+            json={},
+        )
         assert response.status_code == 200, response.data
 
         after = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)

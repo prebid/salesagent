@@ -21,9 +21,8 @@
 # The ad server receives each creative as one typed value under the asset's `creative` key:
 # its canonical kind, the representation the buyer sent, and the sizes its format option
 # declares (#2547). The seller hands it over on three paths, and each is graded here: the
-# synchronous create (adapter.add_creative_assets), the seller's approval of a held buy, and
-# the retroactive push of a creative approved after its buy went live (both
-# adapter.creatives_manager.add_creative_assets).
+# synchronous create, the seller's approval of a held buy, and the retroactive push of a
+# creative approved after its buy went live. All three use adapter.add_creative_assets.
 #
 # The retroactive push withholds a misfit creative and pushes the others. The pin permits a
 # per-creative failure inside a successful sync: creative/sync-creatives-response.json, "Items
@@ -41,8 +40,8 @@
 # Ungraded by the storyboard runner: the ad server's input is not observable on the buyer's
 # wire. Transports: a2a, mcp, rest and e2e_rest. In process the ad server is the env's
 # adapter stand-in; on e2e_rest the create path's upload is read off the receipt the live
-# server's Mock adapter writes to its audit trail, and the two operator paths run in the test
-# process with the stand-in on every transport (MediaBuyCreateEnv.creative_manager_assets).
+# server's Mock adapter writes to its audit trail. The Mock order regression reads those
+# receipts for seller approval and retroactive push on every transport.
 #
 # @source repo=adcp ref=v3.2.7 path=docs/creative/channels/display.mdx
 # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/core/assets/display-tag-asset.json
@@ -293,6 +292,23 @@ Feature: The ad server receives each creative as its canonical kind and the repr
     Then the seller's approval books the media buy
     And the ad server's creative manager receives creative "cr-held-canonical" of kind "display_tag" as the ad tag "https://ads.example-adserver.com/tag?slot=13"
     And the ad server's creative manager receives creative "cr-held-canonical" sized "300x250, 728x90"
+
+  # #2580: the Mock ad server's persisted upload receipts are read for all four transports.
+  @T-UC-002-local-mock-approved-uploads @extension @creative
+  Scenario: The seller uploads both the held buy's creative and a later approved creative to its booked Mock order
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the product publishes a display_tag format option for tag_url delivery accepting sizes "300x250, 728x90"
+    And the package references the buyer's approved display_tag creative "cr-held-buy" carrying the tag URL "https://ads.example-adserver.com/tag?slot=11"
+    And the package selects that format option by its format_option_ref
+    And the tenant requires manual approval
+    When the Buyer Agent sends the create_media_buy request
+    Then the response status should be "submitted"
+    When the seller approves the media buy
+    Then the seller's approval books the media buy
+    Given the buyer's creative "cr-late", under review, a display_tag carrying the tag URL "https://ads.example-adserver.com/tag?slot=12", is assigned to the newly approved buy
+    When the seller approves creative "cr-late"
+    Then the Mock ad server's upload receipts for that order contain "cr-held-buy, cr-late" in sequence
 
   @T-UC-002-local-creative-kind-retroactive-push @extension @creative
   Scenario: A creative the seller approves after its buy went live reaches the ad server as its kind, representation and declared sizes

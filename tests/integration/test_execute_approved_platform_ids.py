@@ -498,7 +498,7 @@ class TestExecuteApprovedEnrichesSellerConcept:
         # creatives_manager returns the real producer's output.
         adapter_response = AdapterCreateResult(media_buy_id=gam_order_id, packages=[])
         mock_adapter = MagicMock()
-        mock_adapter.creatives_manager.add_creative_assets.return_value = produced
+        mock_adapter.add_creative_assets.return_value = produced
         mock_adapter.orders_manager.approve_order.return_value = True
         valid_asset = {
             "creative_id": creative_id,
@@ -525,7 +525,7 @@ class TestExecuteApprovedEnrichesSellerConcept:
             result = run_approval(media_buy_id, tenant_id)
 
         assert result.ok, f"execute_approved_media_buy failed: {result.error!r}"
-        mock_adapter.creatives_manager.add_creative_assets.assert_called_once_with(gam_order_id, ANY, ANY)
+        mock_adapter.add_creative_assets.assert_called_once_with(gam_order_id, ANY, ANY, already_approved=True)
 
         # (3) The concept is PERSISTED to the creative's data blob (the Finding 1 fix —
         # without the writeback wiring, these keys are absent).

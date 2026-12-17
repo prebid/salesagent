@@ -305,7 +305,7 @@ class Kevel(AdServerAdapter):
         return self._build_create_success(media_buy_id, packages)
 
     def add_creative_assets(
-        self, media_buy_id: str, assets: Sequence[Mapping[str, Any]], today: datetime
+        self, media_buy_id: str, assets: Sequence[Mapping[str, Any]], today: datetime, *, already_approved: bool = False
     ) -> list[AssetStatus]:
         """Creates new Creatives in Kevel and associates them with Flights."""
         self.log(f"Kevel.add_creative_assets for media buy '{media_buy_id}'")
