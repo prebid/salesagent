@@ -219,8 +219,9 @@ storyboards:
     issues: [1772]
     coverage: partial
     note: >-
-      #1772 emits BILLING_NOT_PERMITTED_FOR_AGENT from a commercial-
-      relationship model. The storyboard grades the dispatch gate across tools.
+      #1772 emits BILLING_NOT_PERMITTED_FOR_AGENT from a
+      commercial-relationship model. The storyboard grades the dispatch gate
+      across tools.
 
   universal/wholesale-feed-products.yaml:
     coverage: none
@@ -449,9 +450,6 @@ storyboards:
     coverage: none
     note: On-path since the 3.2.1 pin; not yet triaged against a measured run.
   protocols/media-buy/scenarios/total_budget_redistribution.yaml:
-    coverage: none
-    note: On-path since the 3.2.1 pin; not yet triaged against a measured run.
-  universal/governance.yaml:
     coverage: none
     note: On-path since the 3.2.1 pin; not yet triaged against a measured run.
   universal/reliable-reporting-managed-delivery.yaml:

@@ -595,6 +595,19 @@ jobs:
           # The dedicated Security Audit check owns the uv-secure scan, so it
           # is skipped here even though _setup-env now provides a host uv.
           RUN_ALL_SKIP_AUDIT: 1
+      # The runner's own output, for .github/workflows/coverage-scoreboard.yml, which
+      # publishes it beside the BDD scoreboard. The run directory's meta.json comes too:
+      # storyboard_runner_score.py picks the run by its started_utc. Not named bdd-*,
+      # which that workflow downloads as the BDD artifacts.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: storyboard-run
+          path: |
+            test-results/innet_*/meta.json
+            test-results/innet_*/storyboard/
+          retention-days: 14
+          if-no-files-found: warn
       # The runner's OWN score, which no pytest summary can show: a storyboard
       # check that PASSES produces no pytest item, so the suite's item list is
       # its failures. Reading the job as green therefore says the ledger covered

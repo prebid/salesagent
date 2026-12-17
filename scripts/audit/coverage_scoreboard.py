@@ -77,7 +77,6 @@ import argparse
 import collections
 import datetime
 import itertools
-import json
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -193,19 +192,28 @@ class Measurements:
     records: dict[str, dict[str, Any]]
 
 
-def read_measurements(artifacts: Path, repo: Path) -> Measurements:
-    """One run's liveness sessions and collection manifests under ``artifacts``, folded.
+def read_liveness(artifacts: Path, repo: Path) -> dict[str, dict[str, Any]]:
+    """``tag -> merged liveness record`` for one run's ``liveness-sessions/`` under ``artifacts``.
 
-    Sessions are folded by ``merged_records``, which refuses (``IncompleteLivenessRun``)
-    a set that lost a worker or misses a BDD module of ``repo``, and admits no filtered
-    session but the in-network one. Selected-but-unrun rows come from ``selected_rows``,
-    which admits manifests by the same rule; ``load`` refuses a missing or
-    self-contradicting manifest.
+    Folded by ``merged_records``, which refuses (``IncompleteLivenessRun``) a set that lost
+    a worker or misses a BDD module of ``repo``, and admits no filtered session but the
+    in-network one. Shared with ``storyboard_scoreboard.py``, whose roadmap joins the same
+    run's liveness.
     """
     sessions = [found for d in sorted(artifacts.glob("**/liveness-sessions")) for found in read_artifacts(d)]
     if not sessions:
         raise IncompleteLivenessRun(f"no liveness-sessions/*.json under {artifacts}: nothing was measured")
-    records = merged_records(sessions, artifacts, repo_root=repo)
+    return merged_records(sessions, artifacts, repo_root=repo)
+
+
+def read_measurements(artifacts: Path, repo: Path) -> Measurements:
+    """One run's liveness sessions and collection manifests under ``artifacts``, folded.
+
+    Sessions are folded by :func:`read_liveness`. Selected-but-unrun rows come from
+    ``selected_rows``, which admits manifests by the same rule; ``load`` refuses a missing
+    or self-contradicting manifest.
+    """
+    records = read_liveness(artifacts, repo)
     observations: dict[str, dict[str, list[dict[str, Any]]]] = collections.defaultdict(
         lambda: collections.defaultdict(list)
     )
@@ -308,15 +316,9 @@ def build(
     for scenario in scenarios:
         totals[scenario.status] += 1
 
-    repo_url = f"{server_url}/{repository}" if repository else None
     return {
         "schema_version": SCHEMA_VERSION,
-        "generated_at": (now or datetime.datetime.now(datetime.UTC)).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "repository": repository,
-        "commit": commit,
-        "commit_url": f"{repo_url}/commit/{commit}" if repo_url and commit else None,
-        "run_id": run_id,
-        "run_url": f"{repo_url}/actions/runs/{run_id}" if repo_url and run_id else None,
+        **run_identity.provenance(commit=commit, run_id=run_id, repository=repository, server_url=server_url, now=now),
         "transports": sort_transports({t for s in scenarios for t in s.transports}),
         "statuses": [{"id": i, "label": label, "description": d} for i, label, d in STATUSES],
         "totals": totals,
@@ -327,11 +329,10 @@ def build(
 
 def render_markdown(board: dict[str, Any]) -> str:
     """The per-feature table, headed by the run it was graded from."""
-    source = board["run_url"] or board["run_id"] or "local artifacts"
     lines = [
         "### BDD coverage scoreboard",
         "",
-        f"Commit `{board['commit'] or 'unknown'}`, run {source}, generated {board['generated_at']}.",
+        run_identity.provenance_line(board),
         "",
     ]
     header = ["feature", "scenarios", *STATUS_IDS]
@@ -350,23 +351,14 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="ONE run's BDD artifacts (default: the newest test-results/<run> with liveness sessions, by meta.json)",
     )
-    parser.add_argument("--out", type=Path, default=Path("test-results") / "coverage-scoreboard")
-    parser.add_argument("--commit", help="commit sha the artifacts were produced from")
-    parser.add_argument("--run-id", help="CI run id the artifacts came from")
-    parser.add_argument("--repository", help="owner/name, for links")
-    parser.add_argument("--markdown", action="store_true", help="also print the markdown table to stdout")
+    run_identity.add_publish_args(parser)
     args = parser.parse_args(argv)
 
     artifacts = args.artifacts or run_identity.newest_run(args.repo / "test-results", "liveness-sessions")
     if artifacts is None:
         parser.error("no test-results/<run> holds liveness-sessions and a meta.json; pass --artifacts")
     board = build(args.repo, artifacts, commit=args.commit, run_id=args.run_id, repository=args.repository)
-    args.out.mkdir(parents=True, exist_ok=True)
-    (args.out / "scoreboard.json").write_text(json.dumps(board, separators=(",", ":")) + "\n", encoding="utf-8")
-    markdown = render_markdown(board)
-    (args.out / "scoreboard.md").write_text(markdown, encoding="utf-8")
-    if args.markdown:
-        sys.stdout.write(markdown)
+    run_identity.publish(args.out, "scoreboard", board, render_markdown(board), echo=args.markdown)
     return 0
 
 

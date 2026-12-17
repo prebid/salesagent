@@ -236,7 +236,15 @@ def test_runner_score_build_selects_the_newest_run_by_start_time(runs_by_start_t
     result = storyboard_runner_score.build(repo, repo)
     assert result["run"] == "010126_0000"
     assert result["scores"] == [
-        {"protocol": "mcp", "run": "010126_0000", "passed": 7, "failed": 2, "skipped": 1, "storyboards": 2}
+        {
+            "protocol": "mcp",
+            "run": "010126_0000",
+            "passed": 7,
+            "failed": 2,
+            "skipped": 1,
+            "storyboards": 2,
+            "skipped_by_reason": {},
+        }
     ]
 
 

@@ -206,10 +206,19 @@ def build_index(
     scenario_ids: set[str],
     *,
     artifact_path: Path | None = None,
+    records: dict[str, dict[str, Any]] | None = None,
     env_routes: dict[str, Any] | None = None,
 ) -> dict[str, ScenarioLiveness]:
-    """One :class:`ScenarioLiveness` per claiming scenario id."""
-    artifact = load_artifact(artifact_path if artifact_path is not None else default_artifact_path())
+    """One :class:`ScenarioLiveness` per claiming scenario id.
+
+    ``records`` is an already-merged ``scenario_id -> liveness record`` map (a CI run's
+    sessions, folded by ``tests._collection_manifest.merged_records``); when given, it is
+    the measurement and no artifact file is read.
+    """
+    if records is not None:
+        artifact = records
+    else:
+        artifact = load_artifact(artifact_path if artifact_path is not None else default_artifact_path())
     routes = env_routes if env_routes is not None else load_env_routes()
     index: dict[str, ScenarioLiveness] = {}
     for scenario_id in scenario_ids:
