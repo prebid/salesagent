@@ -207,6 +207,18 @@ fails the build unless explicitly ignored with documented rationale in the
 script. Fix by bumping the affected package in `pyproject.toml` and running
 `uv lock`.
 
+## Draft pull requests
+
+On a draft pull request CI runs only the quick jobs: Quality Gate, Type Check,
+Schema Contract, Security Audit, Quickstart, Smoke Tests, Unit Tests and
+Migration Roundtrip. The Integration shards, E2E Tests, BDD In-Network,
+Storyboard Conformance, Admin UI Tests, the BDD shards, the BDD Tests aggregate,
+Coverage and Summary are skipped. Marking the pull request ready for review
+triggers a run (`ready_for_review` is one of the `pull_request` types) that
+cancels any run still going for that branch and runs every job. A draft
+cannot be merged, so skipping the required checks on it does not weaken
+branch protection.
+
 ## Postgres Health Check
 
 The service container uses `pg_isready -U adcp_user` for health checks. The
