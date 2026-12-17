@@ -97,13 +97,13 @@ class AdminResponse:
         page the browser lands on rather than waiting in the session.
         """
         alerts = BeautifulSoup(self._data, "html.parser").select(".flash-messages > .alert")
-        return [
-            (
-                next(css.removeprefix("alert-") for css in alert["class"] if css.startswith("alert-")),
-                alert.find(string=True, recursive=False).strip(),
-            )
-            for alert in alerts
-        ]
+        flashes = []
+        for alert in alerts:
+            text = alert.find(string=True, recursive=False)
+            assert text is not None, "flash alert has no message text"
+            category = next(css.removeprefix("alert-") for css in alert["class"] if css.startswith("alert-"))
+            flashes.append((category, text.strip()))
+        return flashes
 
     @classmethod
     def from_flask(cls, response: Any) -> AdminResponse:

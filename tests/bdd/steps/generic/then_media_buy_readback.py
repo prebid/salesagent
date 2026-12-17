@@ -7,7 +7,7 @@ steps or reached into its private helpers (#2683 review).
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, TypeGuard
 
 from pytest_bdd import parsers, then
 
@@ -49,7 +49,7 @@ def then_media_buy_revision_equals(ctx: dict, mb_id: str, expected: int) -> None
     )
 
 
-def _is_wire_integer(value: Any) -> bool:
+def _is_wire_integer(value: Any) -> TypeGuard[int | float]:
     """Whether a wire value is an integer in the sense the pinned schema means.
 
     The obligation is JSON Schema's ``"type": "integer"``, which is a statement

@@ -219,7 +219,7 @@ def print_report(results: list[dict], verbose: bool = False) -> bool:
                 lines = fdata["missing_lines"]
                 # Group consecutive lines into ranges
                 ranges = []
-                start = lines[0] if lines else None
+                start = lines[0]
                 end = start
                 for ln in lines[1:]:
                     if ln == end + 1:

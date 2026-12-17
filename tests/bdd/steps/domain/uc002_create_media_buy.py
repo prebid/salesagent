@@ -648,7 +648,7 @@ def given_package_unknown_format(ctx: dict) -> None:
 
     pkg = _first_package(ctx)
     pkg["format_ids"] = [
-        FormatIdFactory(agent_url="https://creative.adcontextprotocol.org", id=format_id).model_dump(mode="json")
+        FormatIdFactory.create(agent_url="https://creative.adcontextprotocol.org", id=format_id).model_dump(mode="json")
         for format_id in ("display_300x250_image", "missing-format-1933")
     ]
 
@@ -659,7 +659,7 @@ def given_package_known_format(ctx: dict, format_id: str, agent_url: str) -> Non
     from tests.factories import FormatIdFactory
 
     pkg = _first_package(ctx)
-    pkg["format_ids"] = [FormatIdFactory(agent_url=agent_url, id=format_id).model_dump(mode="json")]
+    pkg["format_ids"] = [FormatIdFactory.create(agent_url=agent_url, id=format_id).model_dump(mode="json")]
     ctx["env"].set_product_format_ids(ctx["default_product"].product_id, pkg["format_ids"])
 
 
@@ -1006,7 +1006,9 @@ def then_resolved_account_is_accessible(ctx: dict) -> None:
 
     resp = require_payload(ctx)
     media_buy_id = _get_response_field(resp, "media_buy_id")
-    assert media_buy_id, f"Expected a media_buy_id in the create response, got: {resp!r}"
+    assert isinstance(media_buy_id, str) and media_buy_id, (
+        f"Expected a media_buy_id in the create response, got: {resp!r}"
+    )
 
     env = ctx["env"]
     tenant = ctx["tenant"]
@@ -1970,22 +1972,24 @@ def _get_error_message_for_step(error: object, ctx: dict | None = None) -> str:
 
 @then("the Buyer should be notified via webhook")
 def then_webhook_notification(ctx: dict) -> None:
-    """Assert buyer webhook notification dispatch prerequisites and payload correctness.
+    """Assert the persisted prerequisites for buyer webhook notification.
+
+    This readback does not establish HTTP notification delivery (#2132).
 
     Production delivery path (src/core/context_manager.py::_send_push_notifications):
       1. Query ObjectWorkflowMapping rows by step_id.
       2. Query PushNotificationConfig (tenant_id, principal_id, is_active=True).
       3. Read ``push_notification_config.url`` from step.request_data.
-      4. Build payload (media_buy_id, status, rejection_reason) and POST to the URL.
+      4. Carry workflow response_data in the notification result.
+         Admin declines carry their reason as typed error details.
 
-    Hard assertions (all verified, all pass):
+    Assertions:
       A. PushNotificationConfig row: url matches, is_active=True, principal_id matches.
       C. ObjectWorkflowMapping exists linking step_id to the media buy.
       D. Media buy + workflow step are in terminal status.
-      E. Notification payload content: media buy carries rejection status and
-         non-empty rejection_reason (the data the webhook would deliver).
+      E. A declined workflow retains its non-empty seller reason.
 
-    Targeted xfail (harness gap -- only this check is xfailed):
+    Known delivery limitation (#2132):
       B. step.request_data carries push_notification_config URL -- required for
          _send_push_notifications to actually POST. The BDD reject path uses
          repository methods that bypass the admin flow which populates this field.
@@ -2015,6 +2019,7 @@ def then_webhook_notification(ctx: dict) -> None:
     tenant = ctx.get("tenant")
     assert tenant is not None, "No tenant in ctx — cannot verify notification scoping"
     tenant_id = getattr(tenant, "tenant_id", None) or (tenant.get("tenant_id") if isinstance(tenant, dict) else None)
+    assert isinstance(tenant_id, str), f"tenant has no text tenant_id: {tenant!r}"
 
     # --- Check push_notification_config was registered by Given step ---
     push_config = ctx.get("push_notification_config")
@@ -2067,20 +2072,12 @@ def then_webhook_notification(ctx: dict) -> None:
             "triggers webhook delivery has occurred"
         )
 
-    # --- E. Notification payload content ---
-    # _send_push_notifications builds the webhook payload from the media buy's
-    # current state. Verify the media buy carries the data the buyer expects:
-    # for rejection, the payload must include a non-empty rejection_reason.
+    # Capture the persisted status before checking the workflow's decline reason.
     with _db_session(ctx) as session:
         mb_repo = MediaBuyRepository(session, tenant_id)
         mb = mb_repo.get_by_id(str(media_buy_id))
         assert mb is not None, f"Media buy {media_buy_id} disappeared between checks"
-        if mb.status == "rejected":
-            assert mb.rejection_reason is not None and mb.rejection_reason.strip() != "", (
-                f"Media buy {media_buy_id} has status 'rejected' but rejection_reason is "
-                f"'{mb.rejection_reason}' — webhook payload would lack the rejection reason, "
-                "violating the Buyer notification contract (POST-S12)"
-            )
+        rejected = mb.status == "rejected"
 
     # --- C. Workflow step + mapping ---
     with _db_session(ctx) as session:
@@ -2109,6 +2106,18 @@ def then_webhook_notification(ctx: dict) -> None:
             f"Workflow step {mapping.step_id} has status '{step.status}' — "
             f"expected one of {terminal_step_statuses} so the status-change event fires dispatch"
         )
+
+        # The admin decline stores its operator reason on the workflow, not MediaBuy.
+        if rejected:
+            reason = step.error_message
+            assert isinstance(reason, str) and reason.strip(), (
+                f"workflow step {step.step_id} has no stored rejection reason"
+            )
+            expected_reason = ctx.get("rejection_reason")
+            if expected_reason is not None:
+                assert reason == expected_reason, (
+                    f"workflow rejection reason {reason!r} does not match {expected_reason!r}"
+                )
 
         # Cross-check the mapping links back to this step (dispatcher reads step.request_data).
         mappings_for_step = session.scalars(select(ObjectWorkflowMapping).filter_by(step_id=step.step_id)).all()

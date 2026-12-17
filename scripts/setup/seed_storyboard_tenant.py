@@ -205,7 +205,7 @@ def kit_account_references() -> tuple[tuple[str, str, bool], ...]:
                 account = (step.get("sample_request") or {}).get("account") or {}
                 domain = (account.get("brand") or {}).get("domain")
                 operator = account.get("operator")
-                if domain in kit_domains and operator:
+                if domain is not None and domain in kit_domains and operator:
                     references.add((domain, operator, bool(account.get("sandbox"))))
 
     if not references:
@@ -359,7 +359,9 @@ def seed_storyboard_tenant() -> str:
             except Exception as e:
                 session.rollback()
                 print(f"  ⚠️  Principal race condition: {e}")
-                principal_id = find_principal_by_token_hash(session, hash_token(STORYBOARD_TOKEN)).principal_id
+                raced_principal = find_principal_by_token_hash(session, hash_token(STORYBOARD_TOKEN))
+                assert raced_principal is not None
+                principal_id = raced_principal.principal_id
         else:
             principal_id = existing_principal.principal_id
             existing_principal.billing_passthrough_only = passthrough_only

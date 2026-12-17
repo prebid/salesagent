@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import sys
+from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -466,6 +467,7 @@ def _seed_vector_product(session: Session, tenant_id: str) -> None:
 
     from scripts.setup.seed_products import canonical_declaration, whole_publisher_selections
     from src.core.database.models import PricingOption, Product
+    from src.core.json_validators import format_options_document
     from tests.factories.product import DEFAULT_PRICING_OPTION_ID
     from tests.factories.request import PackageRequestFactory
 
@@ -475,7 +477,9 @@ def _seed_vector_product(session: Session, tenant_id: str) -> None:
     # format_ids alone"). The declaration asserts the named format the signed vectors were
     # written against, so a legacy buyer is still served that `format_ids` entry, derived
     # from the declaration's `v1_format_ref`.
-    format_options = [canonical_declaration("image", "display_300x250_image", width=300, height=250)]
+    format_options = format_options_document(
+        [canonical_declaration("image", "display_300x250_image", width=300, height=250)]
+    )
     existing = session.scalars(select(Product).filter_by(tenant_id=tenant_id, product_id=product_id)).first()
     if existing is not None:
         # Re-apply the capabilities rather than returning: a row left by an earlier
@@ -515,7 +519,7 @@ def _seed_vector_product(session: Session, tenant_id: str) -> None:
             # budget fits: at 10.0 the corpus's 25,000 budget asked for 2,500,000 and was
             # refused on `packages[0].impressions` -- a fixture ceiling, not a contract.
             # 50.0 carries a budget up to 50,000 inside the same cap.
-            rate=50.0,
+            rate=Decimal("50.0"),
             pricing_model="cpm",
             currency="USD",
             is_fixed=True,

@@ -78,7 +78,7 @@ class CreativeListEnv(IntegrationEnv):
             # DTO fields INTERSECT those parameters). A caller that drives the reader sets
             # them on the model the builder returns, which is what this does -- so the
             # harness exercises the same seam an internal caller in ``src/`` would.
-            internal = {name: kwargs.pop(name) for name in ("format", "page") if name in kwargs}
+            internal: dict[str, Any] = {name: kwargs.pop(name) for name in ("format", "page") if name in kwargs}
             req = ListCreativesRequest(**kwargs)
             if internal:
                 req = req.model_copy(update=internal)

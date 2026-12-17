@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 from tests.harness.transport import TransportResult
 
 if TYPE_CHECKING:
-    from src.core.database.models import AuditLog
+    from src.core.database.models import AuditLog, MediaBuy
 
 
 class _WireMissing:
@@ -499,6 +499,9 @@ def assert_sync_entry_refused_and_not_stored(
     assert resp is not None, (
         f"the dispatch produced no payload, so the batch never answered about {creative_id!r} ({ctx.get('error')!r})"
     )
+    from adcp.types.domains.creative.sync_creatives_response import SyncCreativesResponse1
+
+    assert isinstance(resp, SyncCreativesResponse1)
     entries = {entry.creative_id: entry for entry in resp.creatives}
     assert creative_id in entries, f"the batch answered about {sorted(entries)}, not {creative_id!r}"
     entry = entries[creative_id]
@@ -646,7 +649,7 @@ def assert_wire_rejection(ctx: dict, code: str, *, recovery: str, field: str) ->
     instead of matching nothing) and the no-envelope diagnosis. It is also wire-only,
     so this oracle can never be satisfied by a harness-side reconstruction.
     """
-    _require(ctx, "result", hint="no dispatch was recorded").assert_wire_error(code, recovery=recovery, field=field)
+    _require_result(ctx).assert_wire_error(code, recovery=recovery, field=field)
 
 
 #: The ``ErrorProblem`` keys (``src/core/errors/details.py``) a problems table may name as columns.
@@ -671,10 +674,16 @@ def assert_refusal_problems(ctx: dict, code: str, expected: list[dict[str, str]]
     unknown = [column for column in columns if column not in _PROBLEM_COLUMNS]
     assert not unknown, f"the problems table names {unknown}, which are none of {list(_PROBLEM_COLUMNS)}"
     assert "code" in columns, f"the problems table names {columns} and no 'code', which every problem has"
-    problems = _require(ctx, "result", hint="no dispatch was recorded").wire_error_details(code).get("problems") or []
+    problems = _require_result(ctx).wire_error_details(code).get("problems") or []
     held = sorted(tuple(str(problem.get(column) or "") for column in columns) for problem in problems)
     wanted = sorted(tuple(row[column] for column in columns) for row in expected)
     assert held == wanted, f"the {code} refusal's problems are {held} as {columns}, not {wanted}: {problems}"
+
+
+def _require_result(ctx: dict) -> TransportResult:
+    result = _require(ctx, "result", hint="no dispatch was recorded")
+    assert isinstance(result, TransportResult)
+    return result
 
 
 def _require(ctx: dict, key: str, *, hint: str | None = None) -> object:
@@ -786,7 +795,7 @@ def is_e2e(ctx: dict) -> bool:
     return transport is not None and hasattr(transport, "value") and str(transport.value).startswith("e2e_")
 
 
-def assert_media_buy_created(ctx: dict, media_buy_id: str | None = None) -> object:
+def assert_media_buy_created(ctx: dict, media_buy_id: str | None = None) -> MediaBuy:
     """Verify media buy exists in DB through the harness.
 
     Returns the MediaBuy ORM instance for further assertions. Read through ``env.get_one``,
@@ -800,12 +809,14 @@ def assert_media_buy_created(ctx: dict, media_buy_id: str | None = None) -> obje
     if media_buy_id is None:
         resp = payload_or_none(ctx)
         if resp is not None:
-            media_buy_id = _get_response_field(resp, "media_buy_id")
+            value = _get_response_field(resp, "media_buy_id")
+            assert value is None or isinstance(value, str), f"media_buy_id is not text: {value!r}"
+            media_buy_id = value
 
     assert media_buy_id is not None, "No media_buy_id available to verify creation"
 
     mb = env.get_one(MediaBuy, media_buy_id=media_buy_id, tenant_id=env.tenant_id)
-    assert mb is not None, f"the create answered {media_buy_id!r} but the seller stored no such media buy"
+    assert isinstance(mb, MediaBuy), f"the create answered {media_buy_id!r} but the seller stored no such media buy"
     return mb
 
 

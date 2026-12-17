@@ -145,7 +145,7 @@ def stub_outbound_webhooks(responder: Callable[..., Any]) -> Iterator[None]:
             body = None
         return httpx.Response(
             int(answer.status_code),
-            content=_ACCEPTED_BODY if body is None else body,
+            content=_ACCEPTED_BODY if body is None else bytes(body),
             headers={"Content-Type": "application/json"},
         )
 

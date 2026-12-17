@@ -67,6 +67,7 @@ Read-only. Emits JSON, or ``--markdown`` for the checked-in artifact.
 from __future__ import annotations
 
 import sys
+from collections.abc import Set
 from pathlib import Path
 from typing import Any
 
@@ -112,7 +113,7 @@ def classify(
     rel: str,
     text: str,
     decl: dict[str, set[str]],
-    tools: set[str],
+    tools: Set[str],
     required_by: dict[str, list[str]] | None = None,
 ) -> tuple[str, str]:
     """Return (status, reason) for one storyboard file, reading gates from raw YAML text.
@@ -136,10 +137,10 @@ def classify(
 
 def classify_gates(
     rel: str,
-    required_tools: set[str],
+    required_tools: Set[str],
     requires_capability: tuple[str, str, str] | None,
     decl: dict[str, set[str]],
-    tools: set[str],
+    tools: Set[str],
     required_by: dict[str, list[str]] | None = None,
 ) -> tuple[str, str]:
     """Return (status, reason) for one storyboard from its already-extracted gates.

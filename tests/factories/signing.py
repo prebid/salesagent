@@ -31,6 +31,7 @@ from factory import LazyAttribute, LazyFunction, Sequence, SubFactory
 from src.core.database.models import SigningKey
 from src.core.exceptions import AdCPConfigurationError
 from src.core.signing.algorithms import REQUEST_SIGNING, keygen_alg
+from tests.factories._typed import TypedFactory
 from tests.factories.core import TenantFactory
 from tests.helpers.signing import TEST_KEK_PASSPHRASE
 
@@ -63,7 +64,9 @@ def _keygen_alg_or_default(alg: str) -> Literal["ed25519", "es256"]:
         return keygen_alg(_DEFAULT_ALG)
 
 
-def _mint_profile(obj: Any) -> tuple[Literal["ed25519", "es256"], str]:
+def _mint_profile(
+    obj: Any,
+) -> tuple[Literal["ed25519", "es256"], Literal["request-signing", "webhook-signing"]]:
     """The keygen ``(alg, purpose)`` a row's keypair is minted with.
 
     Falls back to the profile defaults for deliberately-invalid values (the
@@ -74,7 +77,9 @@ def _mint_profile(obj: Any) -> tuple[Literal["ed25519", "es256"], str]:
     its PEM in key material only, never in alg or purpose as well.
     """
     alg = _keygen_alg_or_default(obj.alg)
-    purpose = obj.purpose if obj.purpose in _SDK_PURPOSES else REQUEST_SIGNING
+    purpose: Literal["request-signing", "webhook-signing"] = (
+        "webhook-signing" if obj.purpose == "webhook-signing" else "request-signing"
+    )
     return alg, purpose
 
 
@@ -120,7 +125,7 @@ def _private_pem_for(obj: Any) -> bytes:
     return _keypair_for(obj)[0]
 
 
-class SigningKeyFactory(factory.alchemy.SQLAlchemyModelFactory):
+class SigningKeyFactory(TypedFactory[SigningKey], factory.alchemy.SQLAlchemyModelFactory):
     class Meta:
         model = SigningKey
         sqlalchemy_session = None

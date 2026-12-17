@@ -110,7 +110,6 @@ onto the other source.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
 from functools import cache
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -120,6 +119,7 @@ from urllib.request import url2pathname
 import referencing
 from jsonschema.validators import Draft7Validator
 from referencing.jsonschema import DRAFT7
+from referencing.typing import Retrieve
 
 from tests.helpers.adcp_pinned_schema import (
     _EXCLUDED_TOP_LEVEL_DIRS,
@@ -600,7 +600,7 @@ def load_canonicalized(ref: str) -> dict[str, Any]:
     return _canonicalize_refs(schema, file_dir=path.parent, source=source)
 
 
-def _retrieve_in(source: _PinnedSource) -> Callable[[str], referencing.Resource]:
+def _retrieve_in(source: _PinnedSource) -> Retrieve:
     """``referencing``'s retrieve callback, BOUND to the tree that is asking.
 
     ``referencing``'s callback signature is fixed at ``(uri) -> Resource``, so

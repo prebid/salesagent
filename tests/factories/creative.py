@@ -125,7 +125,7 @@ def declared_format_spec(agent_url: str, format_id: str, kind: str = "image") ->
 
     from .format import FormatFactory
 
-    return FormatFactory(
+    return FormatFactory.create(
         format_id=FormatId(agent_url=agent_url, id=format_id),
         canonical=CanonicalProjectionReference(kind=kind),
     )
@@ -337,7 +337,7 @@ def _lowest_package_id(media_buy: MediaBuy) -> str:
     return min(package.package_id for package in media_buy.packages)
 
 
-class CreativeAssignmentFactory(ParentRowsFactory):
+class CreativeAssignmentFactory(ParentRowsFactory[CreativeAssignment]):
     class Meta:
         model = CreativeAssignment
         sqlalchemy_session = None

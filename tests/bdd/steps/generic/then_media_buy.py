@@ -27,6 +27,7 @@ from __future__ import annotations
 from pytest_bdd import parsers, then
 
 from tests.bdd.steps._harness_db import db_session as _db_session
+from tests.harness.transport import TransportResult
 
 # RE-EXPORTED, therefore LIVE despite this module being unregistered. then_success.py
 # imports this function and re-declares it under its own @then, and `from ... import name`
@@ -108,6 +109,7 @@ def then_rejection_reason_contains(ctx: dict, text: str) -> None:
         resp = ctx.get("existing_media_buy")
     assert resp is not None, "No response or media buy to check"
     reason = _get_response_field(resp, "rejection_reason") or ""
+    assert isinstance(reason, str), f"rejection_reason is not text: {reason!r}"
     assert text.lower() in reason.lower(), f"Expected '{text}' in rejection_reason: {reason}"
 
 
@@ -170,6 +172,7 @@ def _retry_after_from_wire(result: object) -> tuple[object, str] | None:
     ``details`` slot behind it): see :func:`_retry_after_from_error_object`, which
     owns that choice and its citation.
     """
+    assert result is None or isinstance(result, TransportResult)
     error_object = result.wire_error_object() if result is not None else None
     if error_object is None:
         return None

@@ -23,7 +23,10 @@ from scripts.ci.migration_helpers import (
 
 
 def _assert_heads(cfg: Config, expected: set[str], label: str) -> None:
-    engine = create_engine(cfg.get_main_option("sqlalchemy.url"))
+    url = cfg.get_main_option("sqlalchemy.url")
+    if url is None:
+        raise RuntimeError("Alembic configuration has no sqlalchemy.url")
+    engine = create_engine(url)
     with engine.connect() as conn:
         context = MigrationContext.configure(conn)
         current = set(context.get_current_heads())

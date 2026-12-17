@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 
 import pytest
+from pluggy import Result
 
 from scripts.audit import storyboard_spec
 from tests.helpers.bdd_transport import NODEID_TRANSPORTS, transport_of
@@ -54,7 +55,9 @@ if TYPE_CHECKING:
     # Real types for the EnvRoute callbacks. Under TYPE_CHECKING so
     # the annotations stay honest without importing the harness at conftest
     # import time.
-    from tests.harness._base import BaseTestEnv
+    from src.core.database.models import Product
+    from tests.harness._base import BaseTestEnv, IntegrationEnv
+    from tests.harness.admin_accounts import AdminAccountEnv
     from tests.harness.transport import E2EConfig
 
 # Register step definition modules as pytest plugins so that the fixtures
@@ -339,7 +342,9 @@ def _classify_strict_xfail_dormancy(item: pytest.Item, report: pytest.TestReport
 
 
 @pytest.hookimpl(hookwrapper=True)
-def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo) -> Generator[None, None, None]:
+def pytest_runtest_makereport(
+    item: pytest.Item, call: pytest.CallInfo
+) -> Generator[None, Result[pytest.TestReport], None]:
     """Auto-xfail scenarios that fail due to genuinely missing step definitions.
 
     Only StepDefinitionNotFoundError and NotImplementedError are converted to
@@ -5144,13 +5149,13 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             # weaker version of the same routing; it is a different routing.
             xfails = [m for m in item.own_markers if m.name == "xfail"]
             if xfails:
-                strict = next((m for m in xfails if m.kwargs.get("strict", False)), None)
-                chosen = strict or xfails[0]
+                strict_marker = next((m for m in xfails if m.kwargs.get("strict", False)), None)
+                chosen = strict_marker or xfails[0]
                 item.own_markers = [m for m in item.own_markers if m.name != "xfail"]
                 item.add_marker(
                     pytest.mark.xfail(
                         reason=chosen.kwargs.get("reason", "e2e_rest xfail"),
-                        strict=strict is not None,
+                        strict=strict_marker is not None,
                         run=all(m.kwargs.get("run", True) for m in xfails),
                     )
                 )
@@ -5962,7 +5967,9 @@ def ctx(request: pytest.FixtureRequest, e2e_stack) -> Generator[dict, None, None
                 pass  # already stopped
 
 
-def _setup_existing_media_buy(ctx: dict, env: object, tenant: object, principal: object, product: object) -> None:
+def _setup_existing_media_buy(
+    ctx: dict, env: IntegrationEnv, tenant: object, principal: object, product: Product
+) -> None:
     """Create an existing media buy + package for UC-003 update scenarios.
 
     Seeds the database with a committed media buy and one package, then
@@ -6024,14 +6031,14 @@ class EnvRoute:
     """
 
     tag: str
-    env_builder: Callable[[E2EConfig | None], AbstractContextManager[BaseTestEnv]]
-    seed: Callable[[dict, BaseTestEnv], None] | None = None
+    env_builder: Callable[[E2EConfig | None], AbstractContextManager[BaseTestEnv | AdminAccountEnv]]
+    seed: Callable[[dict, IntegrationEnv], None] | None = None
     xfail_reason: str | None = None
     when: Callable[[frozenset[str]], bool] | None = None
     uc: str | None = None
 
 
-def _seed_uc003_storyboard_generic_client(ctx: dict, env: object) -> None:
+def _seed_uc003_storyboard_generic_client(ctx: dict, env: IntegrationEnv) -> None:
     """Seed ctx for the UC-003 storyboard scenarios that dispatch via AdCPTestClient.
 
     Demonstrator: dispatches through the transport-
@@ -6056,27 +6063,31 @@ def _seed_uc003_storyboard_generic_client(ctx: dict, env: object) -> None:
     # than accepting and dropping it, so an unseeded account comes back as
     # PERMISSION_DENIED before the scenario reaches what it grades.
     env.setup_default_account()
-    product = ProductFactory(tenant=tenant)
+    product = ProductFactory.create(tenant=tenant)
     # ctx["client"] is built once by _run_env_route for every row (B8).
     ctx["tenant"] = tenant
     ctx["principal"] = principal
     _setup_existing_media_buy(ctx, env, tenant, principal, product)
 
 
-def _build_uc003_storyboard_generic_client_env(e2e_config: object | None) -> AbstractContextManager:
+def _build_uc003_storyboard_generic_client_env(
+    e2e_config: E2EConfig | None,
+) -> AbstractContextManager[BaseTestEnv | AdminAccountEnv]:
     from tests.harness._base import BareIntegrationEnv
 
     return BareIntegrationEnv(e2e_config=e2e_config)
 
 
-def _build_product_env(e2e_config: object | None) -> AbstractContextManager:
+def _build_product_env(e2e_config: E2EConfig | None) -> AbstractContextManager[BaseTestEnv | AdminAccountEnv]:
     """Shared by COMPAT and UC-GET-PRODUCTS — both are read-only product listing."""
     from tests.harness.product import ProductEnv
 
     return ProductEnv(e2e_config=e2e_config)
 
 
-def _build_admin_inventory_profile_env(e2e_config: object | None) -> AbstractContextManager:
+def _build_admin_inventory_profile_env(
+    e2e_config: E2EConfig | None,
+) -> AbstractContextManager[BaseTestEnv | AdminAccountEnv]:
     """ProductEnv plus the operator's inventory-profile form and products page (#1845).
 
     Serves both the admin feature (admin_integration / e2e_admin) and the publisher-domain
@@ -6089,7 +6100,9 @@ def _build_admin_inventory_profile_env(e2e_config: object | None) -> AbstractCon
     return AdminInventoryProfileEnv(e2e_config=e2e_config)
 
 
-def _build_admin_signing_keys_env(e2e_config: object | None) -> AbstractContextManager:
+def _build_admin_signing_keys_env(
+    e2e_config: E2EConfig | None,
+) -> AbstractContextManager[BaseTestEnv | AdminAccountEnv]:
     """A tenant with one signing key in a seeded state, and the operator's two pages (#2288).
 
     The admin requests follow the env's own transport: in process without ``e2e_config``,
@@ -6100,7 +6113,7 @@ def _build_admin_signing_keys_env(e2e_config: object | None) -> AbstractContextM
     return AdminSigningKeysEnv(e2e_config=e2e_config)
 
 
-def _build_capabilities_env(e2e_config: object | None) -> AbstractContextManager:
+def _build_capabilities_env(e2e_config: E2EConfig | None) -> AbstractContextManager[BaseTestEnv | AdminAccountEnv]:
     """UC-010 get_adcp_capabilities. Named rather than ``_env(...)``-generated so
     the parked/wired/not-wired rows below — and ``_uc010_dormancy_rows()`` above —
     all name the SAME builder.
@@ -6114,13 +6127,13 @@ def _build_capabilities_env(e2e_config: object | None) -> AbstractContextManager
     return CapabilitiesEnv(principal_id="buyer-001", e2e_config=e2e_config)
 
 
-def _build_creative_formats_env(e2e_config: object | None) -> AbstractContextManager:
+def _build_creative_formats_env(e2e_config: E2EConfig | None) -> AbstractContextManager[BaseTestEnv | AdminAccountEnv]:
     from tests.harness.creative_formats import CreativeFormatsEnv
 
     return CreativeFormatsEnv(e2e_config=e2e_config)
 
 
-def _build_media_buy_list_env(e2e_config: object | None) -> AbstractContextManager:
+def _build_media_buy_list_env(e2e_config: E2EConfig | None) -> AbstractContextManager[BaseTestEnv | AdminAccountEnv]:
     """get_media_buys — MediaBuyListEnv runs the real _get_media_buys_impl and
     its A2A/MCP wrappers against a real DB (no adapter mock; list is a pure
     read). Genuine spec-production gaps stay xfailed via _UC019_XFAIL_TAGS /
@@ -6131,7 +6144,9 @@ def _build_media_buy_list_env(e2e_config: object | None) -> AbstractContextManag
     return MediaBuyListEnv(principal_id="buyer-001", e2e_config=e2e_config)
 
 
-def _build_media_buy_create_list_env(e2e_config: object | None) -> AbstractContextManager:
+def _build_media_buy_create_list_env(
+    e2e_config: E2EConfig | None,
+) -> AbstractContextManager[BaseTestEnv | AdminAccountEnv]:
     """UC-019 @post-create-poll — create_media_buy AND get_media_buys in ONE
     scenario on ONE identity; a factory-seeded buy would make the poll vacuous.
     MediaBuyCreateListEnv extends MediaBuyCreateEnv with the shared get_media_buys
@@ -6145,7 +6160,7 @@ def _build_media_buy_create_list_env(e2e_config: object | None) -> AbstractConte
     return MediaBuyCreateListEnv(principal_id="buyer-001", e2e_config=e2e_config)
 
 
-def _seed_tenant_and_principal(ctx: dict, env: object) -> None:
+def _seed_tenant_and_principal(ctx: dict, env: IntegrationEnv) -> None:
     """``setup_default_data()``, stashed under the keys the steps read.
 
     Shared by UC-019 (its scenarios seed buys via factories under
@@ -6166,7 +6181,7 @@ def _seed_tenant_and_principal(ctx: dict, env: object) -> None:
 # the SAME route instead of re-implementing a coarser lookup.
 
 
-def _seed_default_tenant_and_principal(ctx: dict, env: object) -> None:
+def _seed_default_tenant_and_principal(ctx: dict, env: IntegrationEnv) -> None:
     """Tenant + principal only — the precondition an AUTHENTICATED dispatch needs.
 
     The two @egress sync routes below were the only EnvRoutes with no seed, so no
@@ -6188,7 +6203,7 @@ def _seed_default_tenant_and_principal(ctx: dict, env: object) -> None:
     ctx["principal"] = principal
 
 
-def _declare_seller_does_not_sign(ctx: dict, env: object) -> None:
+def _declare_seller_does_not_sign(ctx: dict, env: IntegrationEnv) -> None:
     """Declare the egress seller a NON-signing seller — what these scenarios actually test.
 
     RequestSigningPosture.supported defaults to TRUE for a tenant that declared nothing
@@ -6225,26 +6240,29 @@ def _declare_seller_does_not_sign(ctx: dict, env: object) -> None:
     env.declare_request_signing(bucket="unsupported")
 
 
-def _seed_egress_sync(ctx: dict, env: object) -> None:
+def _seed_egress_sync(ctx: dict, env: IntegrationEnv) -> None:
     """Tenant + principal for the @egress sync legs, as a non-signing seller."""
     _seed_default_tenant_and_principal(ctx, env)
     _declare_seller_does_not_sign(ctx, env)
 
 
-def _seed_egress_create(ctx: dict, env: object) -> None:
+def _seed_egress_create(ctx: dict, env: IntegrationEnv) -> None:
     """The create chain for the @egress create leg, as a non-signing seller."""
     _seed_media_buy_chain(ctx, env)
     _declare_seller_does_not_sign(ctx, env)
 
 
-def _seed_egress_update(ctx: dict, env: object) -> None:
+def _seed_egress_update(ctx: dict, env: IntegrationEnv) -> None:
     """The update chain for the @egress update leg, as a non-signing seller."""
     _seed_update_with_existing_buy(ctx, env)
     _declare_seller_does_not_sign(ctx, env)
 
 
-def _seed_media_buy_chain(ctx: dict, env: object) -> None:
+def _seed_media_buy_chain(ctx: dict, env: IntegrationEnv) -> None:
     """Seed the full create dependency chain (tenant/principal/product/pricing)."""
+    from tests.harness.media_buy_create import MediaBuyCreateEnv
+
+    assert isinstance(env, MediaBuyCreateEnv)
     tenant, principal, product, pricing_option = env.setup_media_buy_data()
     ctx["tenant"] = tenant
     ctx["principal"] = principal
@@ -6252,13 +6270,13 @@ def _seed_media_buy_chain(ctx: dict, env: object) -> None:
     ctx["default_pricing_option"] = pricing_option
 
 
-def _seed_media_buy_chain_create_dispatch(ctx: dict, env: object) -> None:
+def _seed_media_buy_chain_create_dispatch(ctx: dict, env: IntegrationEnv) -> None:
     """The chain, plus the flag telling the shared When step to dispatch a create."""
     _seed_media_buy_chain(ctx, env)
     ctx["dispatch_mode"] = "create"
 
 
-def _seed_buy_readback(ctx: dict, env: object) -> None:
+def _seed_buy_readback(ctx: dict, env: IntegrationEnv) -> None:
     """The create chain on a seller whose adapter is production's, on every transport.
 
     The read-back scenarios grade what a real adapter's create leaves behind, so the
@@ -6267,16 +6285,19 @@ def _seed_buy_readback(ctx: dict, env: object) -> None:
     tenant a GAM seller.
     """
     _seed_media_buy_chain_create_dispatch(ctx, env)
+    from tests.harness.media_buy_create import MediaBuyCreateEnv
+
+    assert isinstance(env, MediaBuyCreateEnv)
     env.sell_through_tenant_adapter()
 
 
-def _seed_media_buy_chain_full_create(ctx: dict, env: object) -> None:
+def _seed_media_buy_chain_full_create(ctx: dict, env: IntegrationEnv) -> None:
     """The chain, plus the manual-approval full-create flag (PR #1567)."""
     _seed_media_buy_chain(ctx, env)
     ctx["uc002_full_create"] = True
 
 
-def _seed_update_account_ref(ctx: dict, env: object) -> None:
+def _seed_update_account_ref(ctx: dict, env: IntegrationEnv) -> None:
     """Name the seeded account as the one every update request will carry.
 
     update-media-buy-request.json lists ``account`` in ``/required`` (v3.1), and the
@@ -6291,15 +6312,18 @@ def _seed_update_account_ref(ctx: dict, env: object) -> None:
     ctx["account_ref"] = {"account_id": env.setup_default_account().account_id}
 
 
-def _seed_update_with_existing_buy(ctx: dict, env: object) -> None:
+def _seed_update_with_existing_buy(ctx: dict, env: IntegrationEnv) -> None:
     """The chain plus an existing media buy + package for UC-003 update scenarios."""
     _seed_media_buy_chain(ctx, env)
     _setup_existing_media_buy(ctx, env, ctx["tenant"], ctx["principal"], ctx["default_product"])
+    from tests.harness.media_buy_dual import MediaBuyDualEnv
+
+    assert isinstance(env, MediaBuyDualEnv)
     env._seeded_media_buy_id = ctx["existing_media_buy"].media_buy_id
     _seed_update_account_ref(ctx, env)
 
 
-def _seed_update_with_mb_existing(ctx: dict, env: object) -> None:
+def _seed_update_with_mb_existing(ctx: dict, env: IntegrationEnv) -> None:
     """The chain plus a standalone MediaBuy carrying the literal Background id."""
     from tests.factories import MediaBuyFactory
 
@@ -6311,24 +6335,27 @@ def _seed_update_with_mb_existing(ctx: dict, env: object) -> None:
         status="active",
     )
     env._commit_factory_data()
+    from tests.harness.media_buy_dual import MediaBuyDualEnv
+
+    assert isinstance(env, MediaBuyDualEnv)
     env._seeded_media_buy_id = "mb_existing"
     ctx["existing_media_buy"] = existing_media_buy
     _seed_update_account_ref(ctx, env)
 
 
-def _seed_default_data(ctx: dict, env: object) -> None:
+def _seed_default_data(ctx: dict, env: IntegrationEnv) -> None:
     """Envs whose setup is a bare ``setup_default_data()``."""
     env.setup_default_data()
 
 
-def _seed_delivery_poll(ctx: dict, env: object) -> None:
+def _seed_delivery_poll(ctx: dict, env: IntegrationEnv) -> None:
     """UC-004 polling: stash the tenant/principal under the keys its steps read."""
     tenant, principal = env.setup_default_data()
     ctx["db_tenant"] = tenant
     ctx[f"db_principal_{env._principal_id}"] = principal
 
 
-def _harness_class(factory_path: str) -> Callable[..., AbstractContextManager]:
+def _harness_class(factory_path: str) -> Callable[..., AbstractContextManager[BaseTestEnv | AdminAccountEnv]]:
     """The harness class at dotted *factory_path*, imported when a builder runs rather than with this conftest."""
     import importlib
 
@@ -6336,16 +6363,20 @@ def _harness_class(factory_path: str) -> Callable[..., AbstractContextManager]:
     return getattr(importlib.import_module(module_name), class_name)
 
 
-def _env(factory_path: str, **kwargs: object) -> Callable[[object | None], AbstractContextManager]:
+def _env(
+    factory_path: str, **kwargs: object
+) -> Callable[[E2EConfig | None], AbstractContextManager[BaseTestEnv | AdminAccountEnv]]:
     """Build an env_builder that imports its harness lazily, as the branches did."""
 
-    def _builder(e2e_config: object | None) -> AbstractContextManager:
+    def _builder(e2e_config: E2EConfig | None) -> AbstractContextManager[BaseTestEnv | AdminAccountEnv]:
         return _harness_class(factory_path)(e2e_config=e2e_config, **kwargs)
 
     return _builder
 
 
-def _admin_env_builder(factory_path: str) -> Callable[[object | None], AbstractContextManager]:
+def _admin_env_builder(
+    factory_path: str,
+) -> Callable[[E2EConfig | None], AbstractContextManager[BaseTestEnv | AdminAccountEnv]]:
     """Build the env_builder of an ``AdminAccountEnv`` subclass, on the transport chosen at collection.
 
     ``pytest_generate_tests`` parametrizes a ``T-ADMIN-`` scenario over
@@ -6374,9 +6405,9 @@ def _admin_env_builder(factory_path: str) -> Callable[[object | None], AbstractC
     writes land in the server's database.
     """
 
-    def _builder(e2e_config: object | None) -> AbstractContextManager:
+    def _builder(e2e_config: E2EConfig | None) -> AbstractContextManager[BaseTestEnv | AdminAccountEnv]:
         mode = "e2e" if e2e_config is not None else "integration"
-        base_url = e2e_config.base_url if e2e_config is not None else None  # type: ignore[attr-defined]
+        base_url = e2e_config.base_url if e2e_config is not None else None
         return _harness_class(factory_path)(mode=mode, base_url=base_url)
 
     return _builder
@@ -6392,7 +6423,7 @@ def _uc(uc_name: str, predicate: Callable[[frozenset[str]], bool]) -> Callable[[
     return lambda markers: storyboard_spec.detect_uc(markers) == uc_name and predicate(markers)
 
 
-def _db_scope_for(request: pytest.FixtureRequest, e2e_config: object | None) -> AbstractContextManager[None]:
+def _db_scope_for(request: pytest.FixtureRequest, e2e_config: E2EConfig | None) -> AbstractContextManager[None]:
     """Select the production-DB scope for an e2e-capable harness branch.
 
     In-process transports need the per-test database (``integration_db``).
@@ -6406,11 +6437,11 @@ def _db_scope_for(request: pytest.FixtureRequest, e2e_config: object | None) -> 
     if e2e_config is None:
         request.getfixturevalue("integration_db")
         return nullcontext()
-    return production_db_pointed_at(e2e_config.postgres_url)  # type: ignore[attr-defined]
+    return production_db_pointed_at(e2e_config.postgres_url)
 
 
 def _run_env_route(
-    request: pytest.FixtureRequest, ctx: dict, route: EnvRoute, e2e_config: object | None
+    request: pytest.FixtureRequest, ctx: dict, route: EnvRoute, e2e_config: E2EConfig | None
 ) -> Generator[None, None, None]:
     """The one generic ``ENV_ROUTES`` consumer.
 
@@ -6422,6 +6453,7 @@ def _run_env_route(
     control to the scenario. A row with ``xfail_reason`` set never builds an
     env at all.
     """
+    from tests.harness._base import BaseTestEnv, IntegrationEnv
     from tests.harness.client import AdCPTestClient
 
     if route.xfail_reason is not None:
@@ -6434,8 +6466,10 @@ def _run_env_route(
         # Construction is cheap and
         # side-effect-free; a row that never dispatches via the client simply
         # does not read the key.
-        ctx["client"] = AdCPTestClient(env)
+        if isinstance(env, BaseTestEnv):
+            ctx["client"] = AdCPTestClient(env)
         if route.seed is not None:
+            assert isinstance(env, IntegrationEnv), "BDD seed requires an integration harness"
             route.seed(ctx, env)
         yield
 
@@ -7501,7 +7535,7 @@ ENV_ROUTES: list[EnvRoute] = [
     ),
     EnvRoute(
         tag="uc006-stepless",
-        when=_uc("UC-006", lambda m, s=_UC006_NO_STEP_DEFINITION: bool(m & s)),
+        when=_uc("UC-006", lambda m: bool(m & _UC006_NO_STEP_DEFINITION)),
         env_builder=_env("tests.harness.creative_sync.CreativeSyncEnv"),
         xfail_reason=(
             "UC-006 not wired: no step definition for one of its steps, so it grades nothing (tests/bdd/dormant_scenarios.txt names the blocking sentence per scenario)"
@@ -7509,7 +7543,7 @@ ENV_ROUTES: list[EnvRoute] = [
     ),
     EnvRoute(
         tag="uc006-malformation",
-        when=_uc("UC-006", lambda m, s=_UC006_UNDECLARED_MALFORMATION: bool(m & s)),
+        when=_uc("UC-006", lambda m: bool(m & _UC006_UNDECLARED_MALFORMATION)),
         env_builder=_env("tests.harness.creative_sync.CreativeSyncEnv"),
         xfail_reason=(
             "UC-006 not wired: the dispatched payload is refused by the malformation gate and not declared. Fix the payload or declare it with the code the buyer must receive -- an xfail here would hide exactly what that gate exists to show"
@@ -7517,7 +7551,7 @@ ENV_ROUTES: list[EnvRoute] = [
     ),
     EnvRoute(
         tag="uc006-harness-seam",
-        when=_uc("UC-006", lambda m, s=_UC006_MISSING_HARNESS_SEAM: bool(m & s)),
+        when=_uc("UC-006", lambda m: bool(m & _UC006_MISSING_HARNESS_SEAM)),
         env_builder=_env("tests.harness.creative_sync.CreativeSyncEnv"),
         xfail_reason=(
             "UC-006 not wired: CreativeSyncEnv lacks the seam this scenario asserts on. A harness gap, not a production one"
@@ -7525,7 +7559,7 @@ ENV_ROUTES: list[EnvRoute] = [
     ),
     EnvRoute(
         tag="uc006-unverified",
-        when=_uc("UC-006", lambda m, s=_UC006_UNVERIFIED_FAILURE: bool(m & s)),
+        when=_uc("UC-006", lambda m: bool(m & _UC006_UNVERIFIED_FAILURE)),
         env_builder=_env("tests.harness.creative_sync.CreativeSyncEnv"),
         xfail_reason=(
             "UC-006 not wired: fails for a reason that is none of the named test-side blockers and has NOT been individually diagnosed. Not filed as a production defect on a classifier's say-so"
@@ -7533,7 +7567,7 @@ ENV_ROUTES: list[EnvRoute] = [
     ),
     EnvRoute(
         tag="uc006-own-xfail",
-        when=_uc("UC-006", lambda m, s=_UC006_OWN_XFAIL: bool(m & s)),
+        when=_uc("UC-006", lambda m: bool(m & _UC006_OWN_XFAIL)),
         env_builder=_env("tests.harness.creative_sync.CreativeSyncEnv"),
         xfail_reason=(
             "UC-006 not wired: already carries its own xfail for a named reason; this row keeps it off the unclassified path and adds nothing"

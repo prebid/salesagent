@@ -226,7 +226,9 @@ TENANT_SCOPED_MODELS = (
 def tenant_row_counts(session: Session, tenant_id: str) -> dict[str, int]:
     """How many rows of each tenant-scoped table *tenant_id* holds, by table name."""
     return {
-        model.__tablename__: session.scalar(select(func.count()).select_from(model).filter_by(tenant_id=tenant_id))
+        model.__tablename__: session.scalars(
+            select(func.count()).select_from(model).filter_by(tenant_id=tenant_id)
+        ).one()
         for model in TENANT_SCOPED_MODELS
     }
 
@@ -595,7 +597,7 @@ def add_targeting_test_product(
     with bind_factories_to_session(session):
         # Look up existing tenant so SubFactory doesn't try to create a new one.
         tenant = session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
-        product = ProductFactory(
+        product = ProductFactory.create(
             tenant=tenant,
             tenant_id=tenant_id,
             product_id=product_id,

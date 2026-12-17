@@ -9,10 +9,11 @@ import factory
 from factory import LazyAttribute, Sequence, SubFactory
 
 from src.core.database.models import TenantAuthConfig, TenantManagementConfig, User
+from tests.factories._typed import TypedFactory
 from tests.factories.core import TenantFactory
 
 
-class UserFactory(factory.alchemy.SQLAlchemyModelFactory):
+class UserFactory(TypedFactory[User], factory.alchemy.SQLAlchemyModelFactory):
     class Meta:
         model = User
         sqlalchemy_session = None  # Bound dynamically by IntegrationEnv / factory fixture

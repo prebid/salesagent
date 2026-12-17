@@ -13,6 +13,7 @@ from sqlalchemy.orm.attributes import flag_modified, set_committed_value
 from src.core.database.models import PricingOption, Product, ProductPublisherSelection
 from src.core.helpers.publisher_property_helpers import AuthorizedPropertyRef
 from src.core.schemas.pricing import CpmPricingOption
+from tests.factories._typed import TypedFactory
 from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory
 from tests.factories.publisher import (  # noqa: F401 -- re-exported for the tests that seed selections
     SellsPublishersMixin,
@@ -67,7 +68,7 @@ def default_publisher_selections(session, tenant_id: str) -> list[ProductPublish
     return ProductPublisherSelection.from_selectors(tenant_id, default_publisher_properties())
 
 
-class ProductFactory(SellsPublishersMixin, factory.alchemy.SQLAlchemyModelFactory):
+class ProductFactory(SellsPublishersMixin, TypedFactory[Product], factory.alchemy.SQLAlchemyModelFactory):
     class Meta:
         model = Product
         sqlalchemy_session = None
@@ -179,7 +180,7 @@ def catalog_first_publisher_leaderboard(tenant) -> None:
     declare_format_options(tenant, FIRST_PUBLISHER_DOMAIN, [entry])
 
 
-class PricingOptionFactory(ParentRowsFactory):
+class PricingOptionFactory(ParentRowsFactory[PricingOption]):
     """A ``PricingOption`` row. The ONLY way a test builds one.
 
     Takes a ``product``, or the ``tenant_id``/``product_id`` pair that names one, and builds
@@ -221,8 +222,8 @@ def priced_product(
     writer of a product with its pricing, which the env's ``setup_product_chain`` and the
     scenario Givens call.
     """
-    product = ProductFactory(tenant=tenant, **product_fields)
-    return product, [PricingOptionFactory(product=product, **terms) for terms in pricing_options]
+    product = ProductFactory.create(tenant=tenant, **product_fields)
+    return product, [PricingOptionFactory.create(product=product, **terms) for terms in pricing_options]
 
 
 #: The id a default-shaped pricing option carries, read off the factory rather than

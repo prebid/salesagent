@@ -44,9 +44,10 @@ from enum import Enum
 from typing import Any
 from unittest.mock import MagicMock, patch
 
-from adcp.types import GetAdcpCapabilitiesRequest, GetAdcpCapabilitiesResponse
+from adcp.types import GetAdcpCapabilitiesResponse
 
 from src.adapters.base import TargetingCapabilities
+from src.core.schemas import GetAdcpCapabilitiesRequest
 from tests.harness._base import IntegrationEnv
 from tests.harness._realize import e2e_unsupported, realize_e2e
 from tests.harness.admin_client import AdminOperatorMixin
@@ -233,11 +234,11 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
             # Channels only: an authorizing publisher would add a publisher to the portfolio
             # the scenario did not declare.
             if channel in MEDIA_CHANNEL_VALUES:
-                ProductFactory(tenant=tenant, channels=[channel], authorize_publisher=False)
+                ProductFactory.create(tenant=tenant, channels=[channel], authorize_publisher=False)
             else:
                 # Outside the enum, which the column refuses on write: only residue of the
                 # channel repair holds one (GH #1532).
-                store_channel_residue(ProductFactory(tenant=tenant, authorize_publisher=False), [channel])
+                store_channel_residue(ProductFactory.create(tenant=tenant, authorize_publisher=False), [channel])
         self._commit_factory_data()
 
     def declare_signing(
@@ -503,8 +504,8 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
         majors = sorted({int(v.split(".")[0]) for v in versions})
         version_patcher = patch("src.core.version_negotiation.SUPPORTED_ADCP_VERSIONS", list(versions))
         major_patcher = patch("src.core.version_negotiation.SUPPORTED_ADCP_MAJORS", majors)
-        self.mock["supported_versions"] = version_patcher.start()
-        self.mock["supported_majors"] = major_patcher.start()
+        version_patcher.start()
+        major_patcher.start()
         self._guard("patch:supported_versions", version_patcher.stop)
         self._guard("patch:supported_majors", major_patcher.stop)
 

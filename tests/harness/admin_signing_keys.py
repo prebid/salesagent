@@ -73,7 +73,7 @@ class AdminSigningKeysEnv(AdminOperatorMixin, BareIntegrationEnv):
             overrides["revoked_at"] = now - timedelta(seconds=5)
         elif state is KeyState.NOT_YET_ACTIVE:
             overrides["not_before"] = now + timedelta(days=1)
-        row = SigningKeyFactory(tenant=tenant, kid=f"adcp-{uuid4().hex[:12]}", **overrides)
+        row = SigningKeyFactory.create(tenant=tenant, kid=f"adcp-{uuid4().hex[:12]}", **overrides)
         self._commit_factory_data()
         self.kid = row.kid
         self.revoked_at = row.revoked_at

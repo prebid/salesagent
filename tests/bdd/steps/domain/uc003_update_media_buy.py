@@ -11,9 +11,13 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import UTC, datetime
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
+from adcp.types.domains.media_buy.update_media_buy_response import (
+    UpdateMediaBuyResponse1 as LibraryUpdateMediaBuySuccess,
+)
 from pytest_bdd import given, parsers, then, when
 
 from tests.bdd.steps._harness_db import db_session
@@ -1206,6 +1210,7 @@ def then_package_budget_persisted(ctx: dict, budget: int) -> None:
 def then_implementation_date_null(ctx: dict) -> None:
     """Assert response has a null implementation_date (pending approval)."""
     resp = require_payload(ctx)
+    assert isinstance(resp, LibraryUpdateMediaBuySuccess)
     assert resp.implementation_date is None, (
         f"Expected implementation_date to be None (pending approval), got {resp.implementation_date!r}"
     )
@@ -1224,6 +1229,7 @@ def then_implementation_date_not_null(ctx: dict) -> None:
     resp = require_payload(ctx)
     # Guard: this step only makes sense on a success response, not an error
     assert "error" not in ctx, f"Response is an error ({ctx.get('error')}) — cannot check implementation_date on error"
+    assert isinstance(resp, LibraryUpdateMediaBuySuccess)
     impl_date = resp.implementation_date
     # Step text claims "not null" unconditionally — hard assert.
     # If production doesn't populate this, the SCENARIO should be xfailed in conftest.py,
@@ -1833,7 +1839,7 @@ def given_tenant_max_daily_spend(ctx: dict, cap_config: str) -> None:
             assert cl is not None, (
                 f"No CurrencyLimit for tenant {tenant.tenant_id} — cannot set max_daily_package_spend"
             )
-            cl.max_daily_package_spend = float(stripped)
+            cl.max_daily_package_spend = Decimal(stripped)
             session.commit()
 
 
@@ -1866,6 +1872,7 @@ def given_media_buy_flight_duration(ctx: dict, flight_days: str) -> None:
             select(MediaBuyModel).filter_by(media_buy_id=mb.media_buy_id, tenant_id=mb.tenant_id)
         ).first()
         assert persisted is not None, f"Media buy {mb.media_buy_id} not found in DB after _commit_factory_data()"
+        assert persisted.end_time is not None and persisted.start_time is not None
         actual_days = (persisted.end_time - persisted.start_time).days
         assert actual_days == days, (
             f"Flight duration not persisted: expected {days} days, "

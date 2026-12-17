@@ -76,6 +76,7 @@ from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 from adcp.types import AccountReferenceById
+from adcp.types.domains.core.format_id import FormatReferenceStructuredObject
 
 from src.core.creative_agent_registry import (
     PUBLIC_DEFAULT_AGENT_URL,
@@ -401,6 +402,9 @@ class HarnessCreativeAgentRegistry(ReferenceFormatsRegistry):
     ``"<MagicMock name='mock.canonical.kind' id=...>"`` through production code.
     """
 
+    preview_creative: AsyncMock
+    build_creative: AsyncMock
+
     def __init__(self) -> None:
         super().__init__()
         # The two with no capture. Defaults are the previous stand-in's defaults
@@ -530,7 +534,7 @@ class CreativeSyncEnv(GamSellerMixin, PeerCreativeAgentMixin, IntegrationEnv):
     REST_ENDPOINT = "/api/v1/creatives/sync"
 
     #: The identities :meth:`set_served_catalogue` seeded, re-homed at the peer, or None.
-    _seeded_format_ids: list[FormatId] | None = None
+    _seeded_format_ids: list[FormatReferenceStructuredObject] | None = None
 
     #: {creative_id: fingerprint-or-None} as seen by an INDEPENDENT connection at
     #: the instant the sync handed that creative to the AI-review executor. The
@@ -1299,7 +1303,7 @@ class CreativeSyncEnv(GamSellerMixin, PeerCreativeAgentMixin, IntegrationEnv):
         url = self.seed_own_creative_agent(formats, rehome=True)
         self._seeded_format_ids = [fmt.format_id.model_copy(update={"agent_url": url}) for fmt in formats]
 
-    def seeded_format_ids(self) -> list[FormatId]:
+    def seeded_format_ids(self) -> list[FormatReferenceStructuredObject]:
         """The ``format_id`` of each format :meth:`set_served_catalogue` seeded, in order, as the peer publishes it.
 
         Raises rather than answering an empty list when nothing was seeded: a When step that

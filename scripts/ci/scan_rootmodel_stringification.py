@@ -202,7 +202,7 @@ class _Visitor(ast.NodeVisitor):
                 return ast.unparse(arg.annotation).strip("\"'")
         return None
 
-    def _record(self, node: ast.AST, expr: ast.AST, form: str) -> None:
+    def _record(self, node: ast.expr, expr: ast.AST, form: str) -> None:
         attr = _terminal_attr(expr)
         if attr is None or (self.field_names is not None and attr not in self.field_names):
             return

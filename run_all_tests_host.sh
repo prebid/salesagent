@@ -29,6 +29,8 @@ PYTEST_ARGS="${@:3}"
 # from the same instant carry names two hours apart.
 RESULTS_DIR="$(pwd)/test-results/$(date -u +%d%m%y_%H%M)"
 mkdir -p "$RESULTS_DIR"
+source ./scripts/runner-reporting.sh
+write_run_metadata "$RESULTS_DIR" "not checked (host runner)" uv run --quiet python
 
 # Keep only the last 10 result directories
 ls -dt "$(pwd)/test-results"/*/ 2>/dev/null | tail -n +11 | xargs rm -rf
@@ -59,6 +61,21 @@ from src.core.tools.media_buy_create import _create_media_buy_impl
 # copy below cannot drift apart — a report present in one list and absent from
 # the other is how a stale file survives.
 _REPORT_SUITES="unit integration e2e admin bdd ui quality storyboard"
+
+# Declare scheduled report basenames before any test command runs. A dead
+# command must leave its report missing, rather than disappear from the run.
+if [ "$MODE" = "quick" ]; then
+    _scheduled_suites="unit,integration"
+elif [ "$MODE" = "ci" ] && [ -n "$PYTEST_TARGET" ]; then
+    _scheduled_suites="targeted"
+elif [ "$MODE" = "ci" ]; then
+    _scheduled_suites="${_REPORT_SUITES// /,}"
+else
+    _scheduled_suites=""
+fi
+if [ -n "$_scheduled_suites" ]; then
+    printf '%s\n' "$_scheduled_suites" > "$RESULTS_DIR/.suites"
+fi
 
 purge_stale_reports() {
     # `.tox/` persists between invocations, so a suite that dies before writing
@@ -97,7 +114,7 @@ if [ "$MODE" = "quick" ]; then
     # Redirect to file + stdout via process substitution to avoid tox-uv fd leak
     # that causes pipes (| tee) to hang after tox exits.
     purge_stale_reports
-    tox -e unit,integration -p > >(tee "$RESULTS_DIR/tox.log") 2>&1
+    tox -e "$_scheduled_suites" -p > >(tee "$RESULTS_DIR/tox.log") 2>&1
     TOX_RC=${PIPESTATUS[0]}
     set -eo pipefail
     collect_reports
@@ -109,6 +126,11 @@ elif [ "$MODE" = "ci" ]; then
     unset DATABASE_URL
     validate_imports
     if [ -n "$_saved_db" ]; then export DATABASE_URL="$_saved_db"; fi
+
+    # A failed startup must clean only this run: discard an old receipt before
+    # installing teardown, then let up record its new project before mutations.
+    rm -f .test-stack.env
+    trap './scripts/creative-agent-stack.sh down 2>/dev/null || true; ./scripts/test-stack.sh down 2>/dev/null || true' EXIT
 
     # Start Docker stack (writes .test-stack.env)
     ./scripts/test-stack.sh up
@@ -157,8 +179,6 @@ elif [ "$MODE" = "ci" ]; then
     # being deleted (salesagent-0o5xs): the origins get resolvable hosts instead.
     export ADCP_OUTBOUND_ALLOW_PRIVATE="true"
 
-    trap './scripts/creative-agent-stack.sh down 2>/dev/null || true; ./scripts/test-stack.sh down 2>/dev/null || true' EXIT
-
     if [ -n "$PYTEST_TARGET" ]; then
         # Targeted test run — see "set +eo pipefail / PIPESTATUS[0]" rationale in quick mode.
         echo -e "${BLUE}Running targeted: $PYTEST_TARGET $PYTEST_ARGS${NC}"
@@ -180,16 +200,20 @@ elif [ "$MODE" = "ci" ]; then
         collect_reports
         # Determine success from JSON reports, not tox exit code —
         # PIPESTATUS[0] with process substitution returns stale values.
-        _any_fail=false
-        for _rpt in "$RESULTS_DIR"/*.json; do
-            [ -f "$_rpt" ] || continue
-            if python3 -c "import json,sys; d=json.load(open('$_rpt')); sys.exit(0 if d.get('exitcode',1)==0 else 1)" 2>/dev/null; then
-                :
-            else
-                _any_fail=true; break
-            fi
-        done
-        [ "$_any_fail" = true ] && FAILURES="tox"
+        if ! python3 - "$RESULTS_DIR" <<'PYREPORTS'
+import json
+import sys
+
+from scripts._suite_reports import _reports
+
+for path in _reports(sys.argv[1]):
+    with open(path, encoding="utf-8") as report:
+        if json.load(report).get("exitcode", 1) != 0:
+            sys.exit(1)
+PYREPORTS
+        then
+            FAILURES="tox"
+        fi
 
         # Coverage combine runs separately — tox -p hangs when the coverage
         # env fails (e.g. missing .coverage.e2e from HTTP-only e2e tests).
@@ -231,11 +255,7 @@ fi
 # Ignored-vulnerabilities list + uv-secure invocation are single-sourced in
 # scripts/security-audit.sh (same script is called by .github/workflows/ci.yml,
 # so CI and local cannot drift).
-echo -e "${BLUE}Running security audit (uv-secure)...${NC}"
-if ./scripts/security-audit.sh --no-check-uv-tool 2>/dev/null; then
-    echo -e "${GREEN}Security audit passed${NC}"
-else
-    echo -e "${RED}Security audit FAILED — run: ./scripts/security-audit.sh${NC}"
+if ! report_security_audit "$RESULTS_DIR"; then
     FAILURES="${FAILURES:+$FAILURES }security"
 fi
 

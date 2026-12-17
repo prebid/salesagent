@@ -9,7 +9,7 @@ from __future__ import annotations
 from pytest_bdd import parsers, then
 
 from src.core.helpers import enum_value
-from tests.bdd.steps._outcome_helpers import require_payload, wire_absent_or_false, wire_field
+from tests.bdd.steps._outcome_helpers import _get_response_field, require_payload, wire_absent_or_false, wire_field
 from tests.bdd.steps.generic.then_media_buy import then_no_media_buy_persisted as _then_no_media_buy_persisted
 
 
@@ -58,7 +58,7 @@ def then_response_status(ctx: dict, status: str) -> None:
     resp_fields = getattr(type(resp), "model_fields", {})
     if "status" in resp_fields:
         # SDK 5.7: status may be a non-StrEnum; enum_value normalizes to str.
-        actual_str = enum_value(resp.status)
+        actual_str = enum_value(_get_response_field(resp, "status"))
         assert actual_str == status, f"Expected status '{status}', got '{actual_str}'"
         return
 
@@ -131,6 +131,9 @@ def then_no_sandbox_field(ctx: dict) -> None:
     which counts as "including a sandbox field".
     """
     resp = require_payload(ctx)
+    from pydantic import BaseModel
+
+    assert isinstance(resp, BaseModel), f"response is not a schema model: {resp!r}"
     dumped = resp.model_dump()
     assert "sandbox" not in dumped, (
         f"Expected no sandbox field in serialized response, got sandbox={dumped.get('sandbox')}"

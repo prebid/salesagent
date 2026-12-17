@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypedDict
 
 import factory
 from adcp.types import LegacyCreativeAsset as CreativeAsset
@@ -111,6 +111,14 @@ class CreativeAssetFactory(factory.Factory):
 # RootModel, and never re-implements containment. Add the asset once — build and
 # verify both flow through it.
 # ---------------------------------------------------------------------------
+
+
+class _URLField(TypedDict, total=False):
+    url: str
+
+
+def _url_field(url: str | None) -> _URLField:
+    return {} if url is None else {"url": url}
 
 
 @dataclass(frozen=True)
@@ -227,7 +235,9 @@ DISPLAY_TAG_SLOT = "serving_tag"
 CLICKTHROUGH_URL = "https://prebid.org/landing"
 
 
-def display_tag_spec(delivery_type: str, *, role: str = DISPLAY_TAG_SLOT, **fields: object) -> AssetSpec:
+def display_tag_spec(
+    delivery_type: str, *, role: str = DISPLAY_TAG_SLOT, multiple: bool = False, **fields: object
+) -> AssetSpec:
     """A ``display_tag`` asset of *delivery_type* (core/assets/display-tag-asset.json).
 
     ``tag_url`` takes ``url``; ``inline_markup`` takes ``markup`` and ``markup_type``;
@@ -235,7 +245,7 @@ def display_tag_spec(delivery_type: str, *, role: str = DISPLAY_TAG_SLOT, **fiel
     this asset with ``delivery_type="tag_url"``; the kind's legacy ``tag_url`` url slot is
     :func:`legacy_tag_url_spec`.
     """
-    return asset_spec(role, "display_tag", delivery_type=delivery_type, **fields)
+    return asset_spec(role, "display_tag", multiple=multiple, delivery_type=delivery_type, **fields)
 
 
 def legacy_tag_url_spec(url: str, *, url_type: str | None = None) -> AssetSpec:
@@ -260,7 +270,7 @@ def html5_bundle_specs(
     *bundle_url* ``None`` stores a zip asset carrying no ``url``, the member
     core/assets/zip-asset.json requires.
     """
-    bundle = asset_spec("html5_bundle", "zip", **({} if bundle_url is None else {"url": bundle_url}))
+    bundle = asset_spec("html5_bundle", "zip", **_url_field(bundle_url))
     return bundle, image_spec("backup_image", url=backup_url, width=backup_width, height=backup_height)
 
 
@@ -340,7 +350,7 @@ def canonical_assets(kind: str) -> dict:
     """
     from src.core.format_satisfaction import declared_slots_by_kind
 
-    builders = {
+    builders: dict[str, Callable[[str], AssetSpec]] = {
         "image": manifest_image_spec,
         "video": video_spec,
         "audio": lambda group: asset_spec(group, "audio", url="https://example.com/spot.mp3"),
@@ -402,7 +412,7 @@ def format_manifest(
     A required type with no builder raises ``KeyError`` naming it, so a scenario cannot
     silently send an incomplete manifest.
     """
-    media = {} if media_url is None else {"url": media_url}
+    media = _url_field(media_url)
     builders: dict[str, Callable[[str], AssetSpec]] = {
         "image": lambda asset_id: image_spec(asset_id, **media),
         "url": lambda asset_id: url_spec(asset_id, url=CLICKTHROUGH_URL, url_type=url_type),

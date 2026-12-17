@@ -19,6 +19,7 @@ from factory import LazyAttribute, Sequence, SubFactory
 from src.core.database.models import MediaBuy, MediaPackage, PricingOption, is_media_buy_seller_confirmed
 from src.core.helpers.pricing_helpers import pricing_info_for
 from src.core.schemas import GetMediaBuysMediaBuy
+from tests.factories._typed import TypedFactory
 from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID, seed_default_account
 from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory
 from tests.factories.principal import PrincipalFactory
@@ -187,7 +188,7 @@ def bare_package_row(media_buy_id: str, package_id: str) -> MediaPackage:
     )
 
 
-class MediaBuyFactory(factory.alchemy.SQLAlchemyModelFactory):
+class MediaBuyFactory(TypedFactory[MediaBuy], factory.alchemy.SQLAlchemyModelFactory):
     class Meta:
         model = MediaBuy
         sqlalchemy_session = None
@@ -383,7 +384,7 @@ def _first_request_package(media_buy) -> dict[str, Any]:
     return _request_package(media_buy, _first_package_id(media_buy))
 
 
-class MediaPackageFactory(ParentRowsFactory):
+class MediaPackageFactory(ParentRowsFactory[MediaPackage]):
     class Meta:
         model = MediaPackage
         sqlalchemy_session = None
@@ -481,6 +482,7 @@ def package_pricing_fields(
     """
     option = pricing_option_for(DEFAULT_PRICING_OPTION_ID)
     assert option is not None  # DEFAULT_PRICING_OPTION_ID is a default-grammar id by construction
+    assert option.rate is not None
     return {
         "pricing_model": pricing_model if pricing_model is not None else option.pricing_model,
         "rate": rate if rate is not None else float(option.rate),

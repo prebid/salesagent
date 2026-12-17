@@ -53,7 +53,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 import pytest
 
@@ -66,6 +66,13 @@ from tests.harness._base import json_safe
 #: over a results directory can never pick a payload artifact up as a pytest report.
 ARTIFACT_ENV_VAR = "BDD_PAYLOAD_ARTIFACT"
 _DEFAULT_ARTIFACT_PATH = Path("test-results") / "bdd_payloads.json"
+
+
+@runtime_checkable
+class _WorkerWithOutput(Protocol):
+    @property
+    def workeroutput(self) -> dict[str, object]: ...
+
 
 _WORKEROUTPUT_KEY = "bdd_payload_capture"
 
@@ -346,7 +353,9 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
     """Ship this worker's rows, or (on the controller) write the merged artifact."""
     config = session.config
     if _is_xdist_worker(config):
-        config.workeroutput[_WORKEROUTPUT_KEY] = _RECORDS
+        assert isinstance(config, _WorkerWithOutput), "xdist worker has no output mapping"
+        workeroutput = config.workeroutput
+        workeroutput[_WORKEROUTPUT_KEY] = _RECORDS
         return
 
     # A collect-only session observes nothing by construction rather than by

@@ -16,14 +16,15 @@ import factory
 from factory import LazyAttribute, SubFactory
 from factory import Sequence as FactorySequence
 
-from src.core.database.models import Publisher
+from src.core.database.models import InventoryProfilePublisherSelection, ProductPublisherSelection, Publisher
 from src.core.database.repositories.publisher import PublisherRepository
 from src.core.http_utils import canonical_publisher_domain
 from src.services.publisher_ingest import apply_document, website_property_id
+from tests.factories._typed import TypedFactory
 from tests.factories.core import TenantFactory
 
 
-class PublisherFactory(factory.alchemy.SQLAlchemyModelFactory):
+class PublisherFactory(TypedFactory[Publisher], factory.alchemy.SQLAlchemyModelFactory):
     """A publisher the tenant holds, never fetched: it authorizes nothing until a document is stored."""
 
     class Meta:
@@ -63,8 +64,11 @@ def store_document(
     tenant: Any, domain: str, document: dict[str, Any], *, fetched_at: datetime | None = None
 ) -> Publisher:
     """Store *document* as *tenant*'s publisher *domain*'s adagents.json, through the apply half, and commit."""
-    publisher = PublisherFactory(tenant=tenant, domain=domain)
-    session = PublisherFactory._meta.sqlalchemy_session
+    publisher = PublisherFactory.create(tenant=tenant, domain=domain)
+    from tests.factories import session_options
+
+    session = session_options(PublisherFactory).sqlalchemy_session
+    assert session is not None, "PublisherFactory must be bound to a session"
     apply_document(
         PublisherRepository(session, tenant.tenant_id),
         publisher,
@@ -83,7 +87,7 @@ def authorize_properties(tenant: Any, domain: str, properties: Iterable[tuple[st
     lists, authorizes and declares in ``formats[]`` is kept, so successive calls accumulate.
     """
     domain = canonical_publisher_domain(domain)
-    existing = dict(PublisherFactory(tenant=tenant, domain=domain).adagents or {})
+    existing = dict(PublisherFactory.create(tenant=tenant, domain=domain).adagents or {})
     listed = {prop["property_id"]: prop for prop in existing.get("properties") or ()}
     for property_id, tags in properties:
         listed.setdefault(property_id, website(property_id, domain, tags))
@@ -109,7 +113,7 @@ def declare_format_options(tenant: Any, domain: str, entries: Iterable[dict[str,
     catalog-only document (``authorized_agents: []``), which authorizes nothing.
     """
     domain = canonical_publisher_domain(domain)
-    existing = dict(PublisherFactory(tenant=tenant, domain=domain).adagents or {"authorized_agents": []})
+    existing = dict(PublisherFactory.create(tenant=tenant, domain=domain).adagents or {"authorized_agents": []})
     formats = {entry["format_option_id"]: entry for entry in existing.get("formats") or ()}
     formats.update({entry["format_option_id"]: entry for entry in entries})
     return store_document(tenant, domain, {**existing, "formats": list(formats.values())})
@@ -177,13 +181,18 @@ class SellsPublishersMixin:
     def _create(cls, model_class: type, *args: Any, **kwargs: Any) -> Any:
         tenant = kwargs["tenant"]
         for domain in dict.fromkeys(row.publisher_domain for row in kwargs.get("publisher_selections") or ()):
-            PublisherFactory(tenant=tenant, domain=domain)
+            PublisherFactory.create(tenant=tenant, domain=domain)
         if kwargs.get("format_options"):
             kwargs["format_options"] = declare_referenced_formats(tenant, kwargs["format_options"])
         return super()._create(model_class, *args, **kwargs)  # type: ignore[misc]
 
 
-def held_selections(session: Any, model: type, tenant_id: str, selectors: Iterable[dict]) -> list[Any]:
+def held_selections(
+    session: Any,
+    model: type[InventoryProfilePublisherSelection] | type[ProductPublisherSelection],
+    tenant_id: str,
+    selectors: Iterable[dict],
+) -> list[Any]:
     """Selection rows of *model* storing *selectors*, for a row a test builds by hand on *session*.
 
     Each publisher the selectors name is held first (never fetched, authorizing nothing),

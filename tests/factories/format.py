@@ -35,7 +35,7 @@ from adcp.types.domains.core.format import (  # TODO: no stable alias in adcp.ty
     DisclosureCapability,
     Renders,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 
 from src.core.creative_agent_registry import PUBLIC_DEFAULT_AGENT_URL
 from src.core.schemas import Format, FormatId
@@ -98,6 +98,7 @@ def _asset_classes_by_type(model: type[BaseModel], field: str = "assets") -> dic
 #: map. Do not widen this by hand to close that gap; a hand-written entry has no
 #: class to point at.
 _ASSET_CLASS_MAP = _asset_classes_by_type(Format)
+_ASSET_ADAPTER: TypeAdapter[FormatAssetUnion] = TypeAdapter(FormatAssetUnion)
 
 #: Every asset type the generated in-group union models. Derived, so it tracks
 #: whatever the pinned SDK generates.
@@ -147,7 +148,7 @@ def make_asset(asset_type: str, asset_id: str | None = None, **fields: Any) -> F
             "generation gap; if not, the scenario is asking for an asset that does not "
             "exist at this spec version."
         ) from None
-    return cls(asset_id=asset_id or f"{asset_type}_asset", required=True, **fields)
+    return _ASSET_ADAPTER.validate_python(cls(asset_id=asset_id or f"{asset_type}_asset", required=True, **fields))
 
 
 def make_disclosure_capabilities(*entries: tuple[str, list[str]]) -> list[DisclosureCapability]:
@@ -420,7 +421,7 @@ def asset_ids_of_type(fmt: Format, asset_type: str) -> list[str]:
 
     return [
         asset.asset_id
-        for asset in get_individual_assets(fmt)
+        for asset in get_individual_assets({"assets": fmt.assets})
         if str(getattr(asset.asset_type, "value", asset.asset_type)) == asset_type
     ]
 
@@ -483,7 +484,7 @@ def pick_reference_format(canonical_kind: str, *, without_asset_type: str | None
 # ── Factories ────────────────────────────────────────────────────────
 
 
-class FormatIdFactory(factory.Factory):
+class FormatIdFactory(factory.Factory[FormatId]):
     """Factory for FormatId Pydantic model."""
 
     class Meta:
@@ -493,7 +494,7 @@ class FormatIdFactory(factory.Factory):
     id = factory.Sequence(lambda n: f"fmt_{n}")
 
 
-class FormatFactory(factory.Factory):
+class FormatFactory(factory.Factory[Format]):
     """Factory for Format Pydantic model.
 
     Only ``format_id`` and ``name`` are required. All other fields

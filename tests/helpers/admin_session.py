@@ -31,6 +31,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
+from http.cookiejar import CookieJar
 from typing import TYPE_CHECKING, Any
 from unittest import mock
 
@@ -182,7 +183,7 @@ def state_http_session(session: requests.Session, payload: dict[str, Any]) -> No
 
 def _drop_session_cookies(session: requests.Session, *, stated_only: bool = False) -> None:
     """Remove the jar's ``session`` cookies: every one, or only the domainless stated one."""
-    for cookie in list(session.cookies):
+    for cookie in list(CookieJar.__iter__(session.cookies)):
         if cookie.name == "session" and not (stated_only and cookie.domain):
             session.cookies.clear(cookie.domain, cookie.path, cookie.name)
 

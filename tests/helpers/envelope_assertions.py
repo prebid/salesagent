@@ -31,7 +31,10 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from src.core.exceptions import AdCPSalesAgentError
 
 from tests.helpers import pinned_schema
 
@@ -388,7 +391,7 @@ def assert_envelope_shape(
 
 
 @contextmanager
-def raises_adcp(expected: type[Exception] | str) -> Iterator[Any]:
+def raises_adcp(expected: type[AdCPSalesAgentError] | str) -> Iterator[Any]:
     """Assert the block raises ``AdcpFailure`` whose RESPONSE carries *expected*'s code.
 
     The boundary answers every failure with a response and raises ``AdcpFailure`` carrying it,

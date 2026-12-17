@@ -185,7 +185,7 @@ class CircuitBreakerEnv(WebhookOutcomeRowsMixin, CircuitBreakerMixin, Integratio
         url = url if url is not None else self.webhook_url
 
         # Reuse existing tenant/principal from setup_default_data
-        session = self._session
+        session = self._bound_session()
         from src.core.database.models import Principal, Tenant
 
         tenant = session.scalars(select(Tenant).filter_by(tenant_id=self._tenant_id)).first()
@@ -193,7 +193,7 @@ class CircuitBreakerEnv(WebhookOutcomeRowsMixin, CircuitBreakerMixin, Integratio
             select(Principal).filter_by(tenant_id=self._tenant_id, principal_id=self._principal_id)
         ).first()
 
-        return PushNotificationConfigFactory(
+        return PushNotificationConfigFactory.create(
             tenant=tenant,
             principal=principal,
             url=url,
@@ -208,7 +208,7 @@ class CircuitBreakerEnv(WebhookOutcomeRowsMixin, CircuitBreakerMixin, Integratio
         Deactivates all existing configs for this tenant/principal, then
         persists the new ones (already created by make_webhook_config).
         """
-        session = self._session
+        session = self._bound_session()
         existing = session.scalars(
             select(PushNotificationConfig).filter_by(
                 tenant_id=self._tenant_id,

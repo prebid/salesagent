@@ -183,7 +183,8 @@ class DatabaseFaultMixin:
         def _commit_factory_data(self) -> None: ...
 
     def _fault_target_url(self) -> URL:
-        return self.get_session().get_bind().url
+        bind = self.get_session().get_bind()
+        return bind.engine.url
 
     def interrupt_next_statement(self, *, terminate: bool, table: str = "products", sending: str = "") -> None:
         """Make the database cancel (or, with *terminate*, drop) the seller's next statement on *table*.
@@ -280,6 +281,7 @@ class DatabaseFaultMixin:
         with _admin_cursor(url.set(database="postgres")) as cur:
             cur.execute(f'ALTER DATABASE "{url.database}" WITH ALLOW_CONNECTIONS {str(allow).lower()}')
             if not allow:
+                assert url.database is not None
                 terminate_backends(cur, url.database)
 
     @realize_e2e(_wait_out_fail_fast)

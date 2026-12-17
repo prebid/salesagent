@@ -369,6 +369,7 @@ def _registration_scopes() -> dict[str, frozenset[str]]:
         if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "pytest_plugins" for t in node.targets):
             for element in getattr(node.value, "elts", []):
                 if isinstance(element, ast.Constant):
+                    assert isinstance(element.value, str)
                     scopes[element.value.split(".")[-1] + ".py"].add("GLOBAL")
     for path in glob.glob("tests/bdd/test_*.py"):
         text = pathlib.Path(path).read_text(encoding="utf-8")

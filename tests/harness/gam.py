@@ -371,6 +371,8 @@ class GamSellerMixin:
 
         def _registered_server_files(self) -> Any: ...
 
+        def get_one[T](self, model: type[T], **filters: object) -> T | None: ...
+
     @realize_e2e(_the_configured_network_answers)
     def _configure_gam_client(self, **network_answers: Any) -> None:
         """Every ``AdManagerClient(...)`` built during the scenario is the same stand-in client.
@@ -653,6 +655,7 @@ class GamSellerMixin:
         from src.core.database.models import MediaPackage
 
         package = self.get_one(MediaPackage, package_id=package_id)
+        assert package is not None, f"no package {package_id!r} was stored"
         package.package_config = {**package.package_config, "paused": True}
         self._commit_factory_data()
 

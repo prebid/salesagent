@@ -410,6 +410,8 @@ trap cleanup EXIT
 # :9999). Host run_all_tests.sh uses the same script (same pin) — no divergence.
 echo "Building pinned creative-agent image (single-sourced)..."
 scripts/creative-agent-stack.sh build
+CREATIVE_AGENT_IMAGE="$(scripts/creative-agent-stack.sh image)"
+export CREATIVE_AGENT_IMAGE
 
 # adcp-server-storyboard is named explicitly even though it shares adcp-server's build
 # context: `dc up -d` would otherwise build it mid-bringup, after this step reported the
@@ -431,16 +433,8 @@ dc build postgres adcp-server adcp-server-storyboard proxy tests
 # interpreter that runs the suites, which is why this sits immediately after the
 # `tests` image is built and before anything uses it. A failure to read it records
 # null rather than aborting the run: an unknown pin is worth less than no run.
-_adcp_pin="$(dc run --rm --no-deps -T tests python -m scripts.audit.run_identity --adcp 2>/dev/null | tail -1)" || _adcp_pin=""
-# The asserted identity is read HERE, in shell, and passed as arguments. run_identity.py is
-# pure stdlib and cannot import the settings loader (it runs where src/ may not exist), and a
-# raw environment read inside it is banned by ruff-environment.toml. Reading the three
-# variables in the shell satisfies both: SA_RUN_* are set by whoever launched the run --
-# cassini forwards them from the client, where .git exists -- and are empty otherwise, which
-# run_identity records as an absent identity rather than guessing one.
-python3 -m scripts.audit.run_identity --write "$RESULTS_DIR" --adcp-json "$_adcp_pin" \
-    --commit "${SA_RUN_COMMIT:-}" --branch "${SA_RUN_BRANCH:-}" --tree "${SA_RUN_TREE:-}" \
-    --gam-network "${_gam_network:-unknown}"
+source ./scripts/runner-reporting.sh
+write_run_metadata "$RESULTS_DIR" "${_gam_network:-unknown}" dc run --rm --no-deps -T tests python
 
 # Pre-create logs/ group-writable + setgid BEFORE anything else touches the
 # bind mount: adcp-server bind-mounts .:/app and creates logs/audit.log at
@@ -1013,30 +1007,9 @@ elif ! command -v uvx >/dev/null 2>&1; then
     echo "Security audit FAILED — uvx not on PATH (install uv or set RUN_ALL_SKIP_AUDIT=1)"
     [ "$RC" -eq 0 ] && RC=1
 else
-    echo "Running security audit (uv-secure)..."
-    # stderr is KEPT. It used to go to /dev/null, which made this step the only
-    # one in the script that can fail the whole run while destroying the reason:
-    # three consecutive in-network runs exited 1 here with a green suite and left
-    # nothing to diagnose, and the same lockfile audits clean (243 deps, no
-    # vulnerabilities) in every isolated reproduction — the VM host, the tests
-    # image, and the supervisor image. Whatever differs is visible only in the
-    # stream that was being discarded. A failure loud enough to fail the run must
-    # be loud enough to explain itself.
-    audit_log=$(mktemp)
-    if ./scripts/security-audit.sh --no-check-uv-tool >"$audit_log" 2>&1; then
-        echo "Security audit passed"
-    else
-        # FIRST statement in this branch: $? is still the audit's status here.
-        # One echo earlier and it would report that echo instead — the same
-        # class of self-erasing diagnostic this change exists to remove.
-        audit_rc=$?
-        echo "Security audit FAILED (exit $audit_rc) — run: ./scripts/security-audit.sh"
-        echo "--- security audit output ---"
-        cat "$audit_log"
-        echo "--- end security audit output ---"
+    if ! report_security_audit "$RESULTS_DIR"; then
         [ "$RC" -eq 0 ] && RC=1
     fi
-    rm -f "$audit_log"
 fi
 
 echo "GAM network: ${_gam_network:-unknown}"

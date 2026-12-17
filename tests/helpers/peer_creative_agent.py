@@ -20,13 +20,21 @@ from __future__ import annotations
 
 import atexit
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 from uuid import uuid4
 
 if TYPE_CHECKING:
     from http.server import ThreadingHTTPServer
 
     from src.core.schemas import Format
+    from tests.e2e.webhook_capture_service import _CaptureStore
+
+
+@runtime_checkable
+class _ServerWithStore(Protocol):
+    @property
+    def store(self) -> _CaptureStore: ...
+
 
 _server: ThreadingHTTPServer | None = None
 
@@ -46,6 +54,17 @@ def _shared_peer_agent() -> ThreadingHTTPServer:
         atexit.register(close)
         _server = server
     return _server
+
+
+def _shared_peer_store() -> _CaptureStore:
+    """The capture service installs its typed store on the stdlib server dynamically."""
+    from tests.e2e.webhook_capture_service import _CaptureStore
+
+    server = _shared_peer_agent()
+    assert isinstance(server, _ServerWithStore)
+    store = server.store
+    assert isinstance(store, _CaptureStore)
+    return store
 
 
 def refuse_the_public_creative_agent(guard: Callable[[str, Callable[[], None]], None]) -> None:
@@ -104,7 +123,7 @@ def peer_agent_url(key: str) -> str:
 
 def serve_peer_tool(key: str, tool: str, document: dict) -> str:
     """Serve *document* as the answer to *tool* under *key*; return the agent URL a seller dials."""
-    _shared_peer_agent().store.serve_peer_tool(key, tool, document)
+    _shared_peer_store().serve_peer_tool(key, tool, document)
     return peer_agent_url(key)
 
 
@@ -112,7 +131,7 @@ def peer_tool_calls(key: str, tool: str) -> list[dict]:
     """The arguments of every *tool* call this process's peer received under *key*, oldest first."""
     from tests.e2e.webhook_capture_service import tool_calls
 
-    return tool_calls(_shared_peer_agent().store.get(key), tool)
+    return tool_calls(_shared_peer_store().get(key), tool)
 
 
 def catalog_entry(fmt: Format, agent_url: str | None = None) -> dict[str, Any]:

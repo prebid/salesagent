@@ -20,7 +20,7 @@ import time
 from src.core.config import get_settings, load_settings
 
 # Store process references for cleanup
-processes = []
+processes: list[subprocess.Popen[bytes]] = []
 
 
 def validate_required_env():

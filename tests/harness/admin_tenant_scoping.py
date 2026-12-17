@@ -136,7 +136,7 @@ class TargetTenant(NamedTuple):
     tenant_id: str
     principal_id: str
     principal_name: str
-    products_payload: list[dict[str, str]]
+    products_payload: list[dict[str, str | None]]
     media_buy_id: str
     #: The product id the buy's request packages name: one the tenant's own catalogue does not hold.
     media_buy_product_id: str
@@ -237,9 +237,9 @@ class AdminTenantScopingEnv(AdminAccountEnv):
         """A tenant with one catalogue product, one active media buy and an active member who is not the caller."""
         with bound_factory_session():
             # Saved no policy: the policy scenarios start from NULL, and the page says so.
-            tenant = TenantFactory(tenant_id=self._new_tenant_id("scope"), advertising_policy=None)
-            product = ProductFactory(tenant=tenant, product_id=mint_id("prod"))
-            buy = MediaBuyFactory(
+            tenant = TenantFactory.create(tenant_id=self._new_tenant_id("scope"), advertising_policy=None)
+            product = ProductFactory.create(tenant=tenant, product_id=mint_id("prod"))
+            buy = MediaBuyFactory.create(
                 tenant=tenant,
                 media_buy_id=mint_id("mb"),
                 status="active",
@@ -272,8 +272,8 @@ class AdminTenantScopingEnv(AdminAccountEnv):
     def seed_product_of_other_tenant(self, name: str) -> None:
         """Another tenant's product named *name*, under the product id the target tenant's media buy names."""
         with bound_factory_session():
-            other = TenantFactory(tenant_id=self._new_tenant_id("other"))
-            ProductFactory(tenant=other, product_id=self.target.media_buy_product_id, name=name)
+            other = TenantFactory.create(tenant_id=self._new_tenant_id("other"))
+            ProductFactory.create(tenant=other, product_id=self.target.media_buy_product_id, name=name)
 
     def target_state(self) -> TenantState:
         """The target tenant's state now, read from the database."""
@@ -299,6 +299,7 @@ class AdminTenantScopingEnv(AdminAccountEnv):
         home_tenant_id = self._new_home_tenant(with_member=False)
         with bound_factory_session() as session:
             target = session.get(Tenant, self.target.tenant_id)
+            assert target is not None, "seeded target tenant is missing"
             _seed_member(target, MEMBER_EMAIL, is_active=is_active, role=role)
         self._authenticate_member(home_tenant_id)
 
@@ -318,7 +319,7 @@ class AdminTenantScopingEnv(AdminAccountEnv):
     def _new_home_tenant(self, *, with_member: bool) -> str:
         """A tenant the session is logged in against. Never the target, so the bypass cannot fire."""
         with bound_factory_session():
-            home = TenantFactory(tenant_id=self._new_tenant_id("home"))
+            home = TenantFactory.create(tenant_id=self._new_tenant_id("home"))
             if with_member:
                 _seed_member(home, MEMBER_EMAIL, role=NON_MATCHING_ROW_ROLE)
             return home.tenant_id

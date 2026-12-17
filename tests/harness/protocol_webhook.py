@@ -140,7 +140,7 @@ class ProtocolWebhookEnv(FastOutboundBackoffMixin, WebhookOutcomeRowsMixin, Loca
         somewhere nothing is listening at all.
         """
         tenant, principal = self.setup_default_data()
-        return PushNotificationConfigFactory(
+        return PushNotificationConfigFactory.create(
             tenant=tenant,
             principal=principal,
             url=url if url is not None else self.webhook_url,
@@ -211,7 +211,7 @@ class ProtocolWebhookEnv(FastOutboundBackoffMixin, WebhookOutcomeRowsMixin, Loca
         return await self.service.send_notification(
             push_notification_config=config if config is not None else self.make_config(),
             payload=payload if payload is not None else self.make_payload(),
-            task=WebhookTaskContextFactory(
+            task=WebhookTaskContextFactory.create(
                 task_id=task_id,
                 task_type=task_type,
                 tenant_id=self._tenant_id,

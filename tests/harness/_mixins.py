@@ -32,7 +32,7 @@ from src.core.schemas import (
 )
 from src.core.schemas import GetProductsRequest as GetProductsRequestGenerated
 from src.core.tools.products import _get_products_impl
-from src.core.webhook_delivery import WebhookDelivery, deliver_webhook_with_retry
+from src.core.webhook_delivery import WebhookDelivery, WebhookDeliveryResult, deliver_webhook_with_retry
 from src.services.webhook_delivery_service import (
     CircuitBreaker,
     CircuitState,
@@ -118,13 +118,13 @@ def _e2e_set_http_sequence(env: Any, responses: list) -> None:
     """
     from tests.e2e._webhook_capture import program_rejections
 
-    statuses = [item[0] if isinstance(item, tuple) else None for item in responses]
-    if None in statuses:
+    if any(not isinstance(item, tuple) for item in responses):
         raise NotImplementedError(
             "set_http_sequence over e2e_rest accepts (status, text) pairs only; a full "
             "OriginResponse (hangs_up / malformed body / delay) has no control-plane "
             "expression on the capture service. See prebid/salesagent#2098."
         )
+    statuses = [item[0] for item in responses if isinstance(item, tuple)]
     failing = [code for code in statuses if not 200 <= code < 300]
     if len(set(failing)) > 1:
         raise NotImplementedError(
@@ -303,8 +303,8 @@ def _e2e_assert_retry_backoff_schedule(env: Any, *, expected_sleeps: int = 2, gr
     """
     from tests.helpers.backoff_assertions import BR_RULE_029_BASE_DELAYS
 
-    receipts = [entry.get("received_at") for entry in _e2e_attempts_at_one_delivery(env)]
-    missing = [index for index, value in enumerate(receipts) if not isinstance(value, int | float)]
+    raw_receipts = [entry.get("received_at") for entry in _e2e_attempts_at_one_delivery(env)]
+    missing = [index for index, value in enumerate(raw_receipts) if not isinstance(value, int | float)]
     assert not missing, (
         "the capture service must stamp every entry with a monotonic received_at for the "
         f"retry schedule to be observable at all; entries {missing} carry none. The service "
@@ -312,6 +312,7 @@ def _e2e_assert_retry_backoff_schedule(env: Any, *, expected_sleeps: int = 2, gr
         "before this field existed is still running the old module -- restart "
         "webhook-capture rather than relaxing the assertion."
     )
+    receipts = [value for value in raw_receipts if isinstance(value, int | float)]
     assert len(receipts) == expected_sleeps + 1, (
         f"expected {expected_sleeps + 1} attempts at this delivery ({expected_sleeps} waits "
         f"between them), got {len(receipts)}. Fewer means the retry schedule was never "
@@ -1149,7 +1150,7 @@ class LocalOriginMixin:
         self.origin.respond_with(code, body=(text or f"Status {code}").encode())
 
     @realize_e2e(_e2e_set_http_sequence)
-    def set_http_sequence(self, responses: list[tuple[int, str] | OriginResponse]) -> None:
+    def set_http_sequence(self, responses: Sequence[tuple[int, str] | OriginResponse]) -> None:
         """Answer each attempt with the next entry; the last entry repeats.
 
         An entry is either ``(status_code, text)`` or a full ``OriginResponse``
@@ -1267,7 +1268,7 @@ class WebhookMixin(LocalOriginMixin):
         object_id: str | None = None,
         media_buy_id: str | None = None,
         notification_type: str | None = None,
-    ) -> tuple[bool, dict[str, Any]]:
+    ) -> tuple[bool, WebhookDeliveryResult]:
         """Call deliver_webhook_with_retry with the given parameters.
 
         When ``payload`` is omitted, a structured default payload is built that
@@ -1289,9 +1290,9 @@ class WebhookMixin(LocalOriginMixin):
 
         # Per-media-buy sequence counter (simulates WebhookDeliveryService behaviour)
         if not hasattr(self, "_seq_counter"):
-            self._seq_counter = {}  # type: ignore[assignment]
-        self._seq_counter[mb] = self._seq_counter.get(mb, 0) + 1  # type: ignore[index]
-        seq: int = self._seq_counter[mb]  # type: ignore[index]
+            self._seq_counter = {}
+        self._seq_counter[mb] = self._seq_counter.get(mb, 0) + 1
+        seq: int = self._seq_counter[mb]
 
         if payload is None:
             payload = {
@@ -1482,16 +1483,16 @@ class CircuitBreakerMixin(LocalOriginMixin):
 
         self.make_origin_publishable()
 
-        repo = signing_key_repo(self, self._tenant_id)  # type: ignore[attr-defined]
+        repo = signing_key_repo(self, self._tenant_id)
         # A random suffix, not a deterministic one: this scenario runs once PER
         # TRANSPORT (a2a/mcp/rest) against the SAME tenant_id, and
         # _resolve_signing_provider (provider.py) caches resolved key material for
         # 60s keyed by (tenant_id, kid) — a deterministic kid would let one
         # transport's run resolve a STALE PEM cached under another transport's
         # identical kid, verifying against the wrong key entirely.
-        kid = f"{self._tenant_id}-webhook-signing-{uuid4().hex[:8]}"  # type: ignore[attr-defined]
+        kid = f"{self._tenant_id}-webhook-signing-{uuid4().hex[:8]}"
         with deployment_kek(monkeypatch):
-            row = provision_key(repo, self._tenant_id, kid, alg=alg)  # type: ignore[attr-defined]
+            row = provision_key(repo, self._tenant_id, kid, alg=alg)
         self._commit_factory_data()  # type: ignore[attr-defined]
         return row.kid
 
@@ -1531,10 +1532,13 @@ class CircuitBreakerMixin(LocalOriginMixin):
         from src.core.signing.posture import webhook_signing_posture
         from tests.helpers.signing import signing_key_repo
 
-        repo = signing_key_repo(self, self._tenant_id)  # type: ignore[attr-defined]
+        repo = signing_key_repo(self, self._tenant_id)
         origin = repo.canonical_origin()
         assert origin is not None, f"no tenant row for {self._tenant_id!r}"
         return webhook_signing_posture(repo, now=datetime.now(UTC), origin=origin)
+
+    if TYPE_CHECKING:
+        _tenant_id: str
 
     def get_service(self) -> WebhookDeliveryService:
         """Return a WebhookDeliveryService instance (cached per env)."""
@@ -1564,7 +1568,7 @@ class CircuitBreakerMixin(LocalOriginMixin):
         port is only known at runtime, so a test cannot spell that key as a
         literal; deriving it here keeps the one place it is built.
         """
-        return f"{tenant_id or self._tenant_id}:{self.webhook_url}"  # type: ignore[attr-defined]
+        return f"{tenant_id or self._tenant_id}:{self.webhook_url}"
 
     # -- Circuit-breaker seam ------------------------------------------------
     #
@@ -1694,7 +1698,7 @@ class CircuitBreakerMixin(LocalOriginMixin):
         test observes is what production exposes — a read of the private dict
         could report state production has no way to surface.
         """
-        return self.get_service().get_circuit_breaker_state(endpoint_url or self.webhook_url)  # type: ignore[attr-defined]
+        return self.get_service().get_circuit_breaker_state(endpoint_url or self.webhook_url)
 
     def call_send(
         self,
@@ -1703,7 +1707,7 @@ class CircuitBreakerMixin(LocalOriginMixin):
         principal_id: str | None = None,
         reporting_period_start: datetime | None = None,
         reporting_period_end: datetime | None = None,
-        impressions: float = 1000.0,
+        impressions: int = 1000,
         spend: float = 100.0,
         **extra: Any,
     ) -> bool:
@@ -1712,7 +1716,7 @@ class CircuitBreakerMixin(LocalOriginMixin):
         service = self.get_service()
         return service.send_delivery_webhook(
             media_buy_id=media_buy_id,
-            tenant_id=tenant_id or self._tenant_id,  # type: ignore[attr-defined]
+            tenant_id=tenant_id or self._tenant_id,
             principal_id=principal_id or self._principal_id,  # type: ignore[attr-defined]
             reporting_period_start=reporting_period_start or datetime(2025, 1, 1, tzinfo=UTC),
             reporting_period_end=reporting_period_end or datetime(2025, 12, 31, tzinfo=UTC),
@@ -1793,7 +1797,7 @@ class CircuitBreakerMixin(LocalOriginMixin):
             State string: 'closed', 'open', or 'half_open'
         """
         service = self.get_service()
-        if service.has_open_circuit_breaker(self._tenant_id):  # type: ignore[attr-defined]
+        if service.has_open_circuit_breaker(self._tenant_id):
             return CircuitState.OPEN.value
         state, _ = self.breaker_snapshot()
         return state.value
@@ -2115,7 +2119,7 @@ class ProductMixin:
         # Property list resolver: returns [] (AsyncMock from ASYNC_PATCHES)
         self.mock["resolve_property_list"].return_value = []  # type: ignore[attr-defined]
 
-    async def call_impl(  # type: ignore[override]
+    async def call_impl(
         self,
         brief: str = "test brief",
         brand: dict[str, Any] | None = None,
