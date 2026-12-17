@@ -1,0 +1,27 @@
+name: Cancel this pull request run
+description: >
+  Cancel the workflow run this job belongs to, so the suites still going stop
+  holding runners after one has failed. Used by ci.yml's cancel-run-on-* jobs,
+  which give only themselves actions: write. Refuses anything but a
+  pull_request run from a branch of this repository, so a push to main, a
+  release commit's run or a manual dispatch always finishes, even if a caller's
+  `if` is changed. Fork pull requests get a read-only token, so there is
+  nothing to try there.
+
+runs:
+  using: composite
+  steps:
+    - name: Cancel the rest of this run
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RUN_ID: ${{ github.run_id }}
+        REPO: ${{ github.repository }}
+        EVENT_NAME: ${{ github.event_name }}
+        HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+      run: |
+        if [ "$EVENT_NAME" != "pull_request" ] || [ "$HEAD_REPO" != "$REPO" ]; then
+          echo "::notice::Not a same-repository pull request run ($EVENT_NAME); leaving it to finish."
+          exit 0
+        fi
+        gh run cancel "$RUN_ID" --repo "$REPO"
