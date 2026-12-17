@@ -16,10 +16,10 @@ from flask import (
 )
 from sqlalchemy import select
 
-from src.adapters import is_gam_adapter_type
 from src.admin.utils import is_super_admin, require_auth
 from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.helpers import session_caller_email
+from src.core.ad_server_names import is_gam_adapter_type
 from src.core.config import get_settings
 from src.core.database.database_session import check_database_health, get_db_session
 from src.core.database.integrity import resolve_or_write

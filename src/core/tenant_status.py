@@ -8,7 +8,7 @@ import logging
 from sqlalchemy import select
 from sqlalchemy.orm import joinedload
 
-from src.adapters import is_gam_adapter_type
+from src.core.ad_server_names import is_gam_adapter_type
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Tenant
 

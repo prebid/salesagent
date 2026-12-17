@@ -9,8 +9,8 @@ import asyncio
 from flask import Blueprint, Response, jsonify, request
 from pydantic import BaseModel
 
-from src.adapters import is_gam_adapter_type
 from src.admin.utils import require_auth, tenant_access_refusal
+from src.core.ad_server_names import is_gam_adapter_type
 from src.core.creative_agent_registry import get_creative_agent_registry
 from src.core.database.database_session import get_db_session
 from src.core.database.repositories.agent import CreativeAgentRepository

@@ -7,10 +7,10 @@ from decimal import Decimal
 from flask import Blueprint, flash, redirect, render_template, request, session, url_for
 from sqlalchemy import select
 
-from src.adapters import is_gam_adapter_type
 from src.admin.blueprints.core import get_tenant_from_hostname
 from src.admin.utils import tenant_access_refusal
 from src.admin.utils.helpers import clear_session_identity, session_is_tenant_scoped
+from src.core.ad_server_names import is_gam_adapter_type
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write

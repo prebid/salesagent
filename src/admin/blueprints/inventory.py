@@ -6,10 +6,10 @@ import logging
 from flask import Blueprint, jsonify, render_template, request
 from sqlalchemy import String, func, or_, select
 
-from src.adapters import is_gam_adapter_type
 from src.admin.form_validation import json_object_body
 from src.admin.utils import execute_limited, get_tenant_config_from_db, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
+from src.core.ad_server_names import is_gam_adapter_type
 from src.core.database.database_session import get_db_session
 from src.core.database.models import GAMInventory, GAMOrder, MediaBuy, Tenant
 from src.core.database.repositories.adapter_config import AdapterConfigRepository

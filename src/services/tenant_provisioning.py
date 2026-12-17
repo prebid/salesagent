@@ -20,7 +20,7 @@ from adcp.types import DeliveryType as LibraryDeliveryType
 from adcp.types import PricingModel as LibraryPricingModel
 from adcp.types.domains.core.product_format_declaration import ProductFormatDeclaration as LibraryFormatDeclaration
 
-from src.adapters import is_gam_adapter_type
+from src.core.ad_server_names import is_gam_adapter_type
 from src.core.credentials import mint_token
 from src.core.database.models import (
     AdapterConfig,

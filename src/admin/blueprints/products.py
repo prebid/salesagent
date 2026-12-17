@@ -15,7 +15,6 @@ from pydantic import ValidationError
 from sqlalchemy import func, inspect, select
 from sqlalchemy.orm import joinedload
 
-from src.adapters import is_gam_adapter_type
 from src.adapters.gam_implementation_config_schema import CustomTargeting
 from src.admin.form_validation import (
     FORMAT_OPTIONS,
@@ -28,6 +27,7 @@ from src.admin.form_validation import (
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.operator_errors import flash_refusal
+from src.core.ad_server_names import is_gam_adapter_type
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import (

@@ -39,6 +39,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import DeclarativeBase, Mapped, backref, mapped_column, relationship, validates
 from sqlalchemy.sql import func
 
+from src.core.ad_server_names import is_gam_adapter_type
 from src.core.billing_policy import BILLING_PARTY_VALUES
 from src.core.credentials import hash_token, mint_token, token_prefix
 from src.core.database.json_type import JSONType
@@ -371,8 +372,6 @@ class Tenant(Base, JSONValidatorMixin):
     @property
     def is_gam_tenant(self) -> bool:
         """Whether this tenant's ``adapter_config`` record names Google Ad Manager, in any spelling."""
-        from src.adapters import is_gam_adapter_type
-
         return is_gam_adapter_type(self.adapter_type)
 
 

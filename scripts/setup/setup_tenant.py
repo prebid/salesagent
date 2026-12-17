@@ -17,7 +17,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from src.adapters import is_gam_adapter_type
+from src.core.ad_server_names import is_gam_adapter_type
 from src.services.tenant_provisioning import (
     DEFAULT_CURRENCIES,
     CreatedTenant,

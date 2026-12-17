@@ -4,7 +4,7 @@ import logging
 
 from googleads import ad_manager
 
-from src.adapters import is_gam_adapter_type
+from src.core.ad_server_names import is_gam_adapter_type
 from src.core.database.database_session import get_db_session
 from src.core.database.repositories.adapter_config import AdapterConfigRepository
 

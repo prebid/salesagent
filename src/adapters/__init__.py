@@ -1,6 +1,7 @@
 # from .xandr import XandrAdapter  # Temporarily disabled - needs schema updates
 from dataclasses import dataclass
 
+from src.core.ad_server_names import GAM_ADAPTER_TYPES
 from src.core.exceptions import AdCPConfigurationError
 
 from .base import AdapterCapabilities as AdapterCapabilities
@@ -29,18 +30,10 @@ ADAPTER_REGISTRY: dict[str, type[AdServerAdapter]] = {
 }
 
 
-#: Every ``adapter_type`` spelling the registry resolves to Google Ad Manager: the set a SQL
-#: filter on ``adapter_config.adapter_type`` matches, lower-cased as the lookup is.
-GAM_ADAPTER_TYPES: frozenset[str] = frozenset(name for name, cls in ADAPTER_REGISTRY.items() if cls is GAMAdapter)
-
-
-def is_gam_adapter_type(adapter_type: str | None) -> bool:
-    """Whether *adapter_type* names Google Ad Manager: the registry resolves it to the GAM class.
-
-    The one answer to "is this record GAM", so ``gam`` and ``google_ad_manager`` agree
-    everywhere, as they do where the adapter factory builds the adapter.
-    """
-    return adapter_type is not None and find_adapter_class(adapter_type) is GAMAdapter
+# The spelling table the model and the repositories read (src/core/ad_server_names.py) is
+# exactly the registry's keys for the GAM class, so the two cannot drift.
+if GAM_ADAPTER_TYPES != frozenset(name for name, cls in ADAPTER_REGISTRY.items() if cls is GAMAdapter):
+    raise RuntimeError(f"GAM_ADAPTER_TYPES {sorted(GAM_ADAPTER_TYPES)} disagrees with the registry's GAM keys")
 
 
 @dataclass

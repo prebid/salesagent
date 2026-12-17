@@ -25,6 +25,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from src.core.ad_server_names import GAM_ADAPTER_TYPES, is_gam_adapter_type
 from src.core.database.models import AdapterConfig, Tenant
 from src.core.errors.details import ConfigurationDetails
 from src.core.exceptions import AdCPConfigurationError
@@ -139,8 +140,6 @@ class AdapterConfigRepository:
         credential is stored, never decrypts one: a key this deployment cannot decrypt fails
         where the client is built, for that tenant alone.
         """
-        from src.adapters import is_gam_adapter_type
-
         if not is_gam_adapter_type(config.adapter_type):
             return False
         return bool(config._gam_refresh_token or config._gam_service_account_json)
@@ -160,7 +159,6 @@ class AdapterConfigRepository:
         Raises:
             AdCPConfigurationError: The record does not name the GAM adapter.
         """
-        from src.adapters import is_gam_adapter_type
         from src.adapters.gam import build_gam_config_from_adapter
 
         if not is_gam_adapter_type(config.adapter_type):
@@ -253,8 +251,6 @@ def list_gam_tenants(session: Session) -> list[tuple[Tenant, AdapterConfig]]:
     Cross-tenant by design, for the sync API's tenant list and stale-sync report. A record names
     GAM by any spelling the registry resolves to it (``is_gam_adapter_type``).
     """
-    from src.adapters import GAM_ADAPTER_TYPES
-
     stmt = (
         select(Tenant, AdapterConfig)
         .join(AdapterConfig, Tenant.tenant_id == AdapterConfig.tenant_id)
