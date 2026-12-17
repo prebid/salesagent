@@ -23,7 +23,6 @@ from src.core.config import get_settings
 from src.core.config_loader import is_single_tenant_mode
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Tenant, UserRole
-from src.core.database.repositories.adapter_config import read_adapter_config
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.uow import TenantConfigUoW
 from src.core.operator_errors import ConnectionTestFailed, StateConflict, best_effort_call
@@ -91,14 +90,11 @@ def dashboard(tenant_id):
     # Show widget always (users can access recommended tasks even after critical complete)
     setup_status = _setup_status_tile(tenant_id)
 
-    # The tenant's ad server, read through its record's repository for the header.
-    ad_server_record = read_adapter_config(tenant_id)
-
     return render_template(
         "tenant_dashboard.html",
         tenant=tenant,
         tenant_id=tenant_id,
-        ad_server=ad_server_record.adapter_type if ad_server_record else None,
+        ad_server=tenant.adapter_type,
         # Legacy template variables (calculated by service)
         active_campaigns=metrics["live_buys"],
         total_spend=metrics["total_revenue"],

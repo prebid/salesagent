@@ -80,9 +80,14 @@ class TenantLookupRepository:
 
         For an ADMIN view, which administers a deactivated tenant as readily as an active
         one — the routing sibling below is :meth:`find_active_by_id`, and the difference
-        matters: routing must not answer for a tenant a deployment has turned off.
+        matters: routing must not answer for a tenant a deployment has turned off. Its
+        ``adapter_config`` record loads with it, so the view reads the tenant's ad server
+        (``Tenant.adapter_type``) after the session closes.
         """
-        return self._session.get(Tenant, tenant_id)
+        # A query, not session.get: get answers a tenant already in the session's identity map
+        # without loading anything, so the record would stay unloaded (and fail detached).
+        stmt = select(Tenant).where(Tenant.tenant_id == tenant_id).options(selectinload(Tenant.adapter_config))
+        return self._session.scalars(stmt).first()
 
     def find_by_ids(self, tenant_ids: Iterable[str]) -> dict[str, Tenant]:
         """The tenants with these ids, active or not, keyed by tenant_id, in ONE query.
