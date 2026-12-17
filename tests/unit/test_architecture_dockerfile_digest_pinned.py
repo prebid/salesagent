@@ -42,12 +42,13 @@ def test_dockerfile_digest_args_detector_catches_missing_pins() -> None:
 
 
 @pytest.mark.arch_guard
-def test_dockerfile_base_image_digest_pinned() -> None:
+@pytest.mark.parametrize("dockerfile", ["Dockerfile", "Dockerfile.test"])
+def test_dockerfile_base_image_digest_pinned(dockerfile: str) -> None:
     """Every external FROM must include @sha256: or digest ARG — not tag-only."""
-    lines = (repo_root() / "Dockerfile").read_text(encoding="utf-8").splitlines()
+    lines = (repo_root() / dockerfile).read_text(encoding="utf-8").splitlines()
     violations = find_unpinned_dockerfile_from_lines(lines)
     assert not violations, format_failure(
-        summary="Dockerfile has tag-only external FROM lines",
+        summary=f"{dockerfile} has tag-only external FROM lines",
         violations=violations,
     )
 

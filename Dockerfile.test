@@ -14,7 +14,15 @@
 # bookworm-era font packages (ttf-unifont, ttf-ubuntu-font-family) that trixie
 # renamed (fonts-*), so a cold build on trixie fails at the chromium dep step.
 # Bookworm keeps the cold build reproducible (CI + fresh worktrees).
-FROM python:3.12-slim-bookworm
+#
+# Every image is pinned by manifest-list digest, as in the app Dockerfile, and uv
+# comes from the .uv-version release (test_architecture_uv_version_anchor.py keeps
+# UV_VERSION in sync with it, and UV_IMAGE_DIGEST in sync with the app Dockerfile).
+ARG UV_VERSION=0.13.4
+ARG UV_IMAGE_DIGEST=sha256:9f130421e930bfbdc563c00740466603f8723158e90297d07957c2294640262b
+FROM ghcr.io/astral-sh/uv:${UV_VERSION}@${UV_IMAGE_DIGEST} AS uv
+FROM node:20-bookworm-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0 AS node
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 
 RUN echo 'path-exclude /usr/share/doc/*' > /etc/dpkg/dpkg.cfg.d/01_nodoc \
     && apt-get update \
@@ -22,7 +30,7 @@ RUN echo 'path-exclude /usr/share/doc/*' > /etc/dpkg/dpkg.cfg.d/01_nodoc \
         gcc libpq-dev git curl postgresql-client \
     && rm -rf /var/lib/apt/lists/*
 
-RUN pip install --no-cache-dir uv
+COPY --from=uv /uv /uvx /bin/
 
 # Node 20 for the `storyboard` tox env: the AdCP conformance runner is the real
 # @adcp/sdk CLI (a Node binary), driven as a subprocess by tests/storyboard/.
@@ -35,8 +43,8 @@ RUN pip install --no-cache-dir uv
 # CI job's actions/setup-node). The node_modules themselves are NOT baked in —
 # they come from `npm ci` in the env's commands_pre, over the /app bind mount,
 # so the pinned lockfile stays the single source of truth.
-COPY --from=node:20-bookworm-slim /usr/local/bin/node /usr/local/bin/node
-COPY --from=node:20-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && node --version && npm --version
 
