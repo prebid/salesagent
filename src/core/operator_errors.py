@@ -125,6 +125,16 @@ class GAMNotConnected(StateConflict):
     MESSAGE = "Connect your GAM account first. Go to Ad Server settings to configure GAM."
 
 
+class AdServerOperationUnsupported(StateConflict):
+    """A request asks the tenant's ad server for work its adapter does not do.
+
+    Raised by an adapter asked directly for an operation it declares absent (a class-level
+    capability); a job across tenants asks the capability and passes such a tenant by.
+    """
+
+    MESSAGE = "Your ad server does not support this operation."
+
+
 class GAMNotChosen(StateConflict):
     """A request writes Google Ad Manager's settings, and the tenant's ad server is another adapter.
 

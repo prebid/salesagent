@@ -143,6 +143,16 @@ class AdapterConfigRepository:
         attributes.flag_modified(config, "config_json")
 
 
+def list_with_ad_server(session: Session) -> list[tuple[Tenant, AdapterConfig]]:
+    """Every tenant that has an ``adapter_config`` record, active or not, with its record.
+
+    Cross-tenant by design, for the jobs that run over every tenant with an ad server; each job
+    asks the tenant's adapter whether it does the job's work.
+    """
+    stmt = select(Tenant, AdapterConfig).join(AdapterConfig, Tenant.tenant_id == AdapterConfig.tenant_id)
+    return list(session.execute(stmt).tuples())
+
+
 def list_by_adapter_type(session: Session, adapter_type: str) -> list[tuple[Tenant, AdapterConfig]]:
     """Every tenant whose ``adapter_config`` record names *adapter_type*, active or not.
 

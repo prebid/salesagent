@@ -627,6 +627,22 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | field        | text                         |
       | network_code | Network code must be numeric |
 
+  # GAM's settings are written only to a record that names GAM. A tenant running another ad
+  # server keeps it, and GAM sign-in stores nothing on its record (owner ruling 2026-12-15: sign-in
+  # never changes a record's ad server; a record holds one adapter's settings, #2523). On main
+  # the token was stored on the other adapter's record.
+  @T-ADMIN-REFUSAL-069 @json @gam-config
+  Scenario: A GAM configuration for a tenant running another ad server is refused as a conflict
+    Given another tenant of this seller
+    When the settings page saves that tenant's GAM configuration with:
+      | field         | value             |
+      | auth_method   | oauth             |
+      | network_code  | 12345678          |
+      | refresh_token | bdd-refresh-token |
+    Then the page returns status 409
+    And the JSON response has "success" as false
+    And the JSON error is the "GAMNotChosen" refusal
+
   # A request that needs the tenant's GAM connection is refused by one class, GAMNotConnected,
   # wherever it is asked: require_gam_config (src.adapters.gam.connection) is the one gate. The tenant
   # chose GAM and stores its network code, but no credentials (OAuth or service account).
@@ -709,7 +725,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | ctr                   | 0.005    |
 
   # Every GAM client is built from the tenant's stored connection, so a tenant on a service
-  # account asks GAM as that account (GAMClientManager.for_adapter_config). Its token endpoint
+  # account asks GAM as that account (GAMClientManager, from GAM's settings). Its token endpoint
   # here records the JWT-bearer request and refuses it, so the GAM call fails right after.
   @T-ADMIN-REFUSAL-066 @json @gam-service-account
   Scenario Outline: A request for <request> of a tenant on a GAM service account asks GAM as that account

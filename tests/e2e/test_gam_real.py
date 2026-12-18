@@ -141,12 +141,12 @@ class TestGAMAdapter:
         assert adapter.client_manager is not None
         assert adapter.client_manager.is_connected()
 
-    def test_adapter_get_advertisers(self, gam_client_manager, gam_suite_network):
-        """Adapter can fetch advertisers via its own API."""
+    def test_adapter_lists_advertisers(self, gam_client_manager, gam_suite_network):
+        """The adapter lists the network's advertisers through its own operation."""
         adapter = self._make_adapter(gam_client_manager, gam_suite_network)
 
-        companies = adapter.get_advertisers()
-        assert len(companies) > 0
+        advertisers = adapter.list_advertisers()
+        assert len(advertisers) > 0
 
 
 @pytest.mark.requires_gam

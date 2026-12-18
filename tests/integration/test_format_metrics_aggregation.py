@@ -1,8 +1,10 @@
-"""The format metrics job aggregates every GAM-connected tenant, one on a service account too (#2728 review).
+"""The format metrics job aggregates every connected tenant whose ad server reports format delivery,
+one on a GAM service account too (#2728 review).
 
 The job's tenant query once required a stored OAuth refresh token, so a tenant on a
-service account was never listed: the job skipped it and reported nothing. It now lists
-tenants by the rule ``require_gam_config`` refuses by (``list_gam_connected_tenants``).
+service account was never listed: the job skipped it and reported nothing. It now asks each
+tenant's adapter whether it is connected (``Settings.is_connected``) and whether it reports
+format delivery (``capabilities.reports_format_delivery``).
 
 This runs the cron entry point, ``scripts/ops/aggregate_format_metrics.py``, for a tenant
 whose only credential is a service account. The account's token endpoint is a local

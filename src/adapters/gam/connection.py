@@ -1,8 +1,10 @@
-"""Whether a tenant's ad-server record is a Google Ad Manager connection, and the reads that need one.
+"""The GAM record reads that GAM's own sign-in and its inventory and orders sync still make.
 
-The GAM package answers these, not the data layer: ``AdapterConfigRepository`` stores
-``adapter_type`` as a plain string and names no adapter (#2523). ``_is_gam`` is the one
-comparison that decides a record is GAM.
+GAM's sign-in writes GAM's settings to the tenant's record (``gam_record``). The inventory and
+orders sync still build a GAM client from the record (``require_gam_config``,
+``list_gam_connected_tenants``) until their ad-server work moves behind adapter operations,
+which needs a typed inventory and order model (#2523). Every other host site asks the tenant's
+adapter, through the factory, and never which adapter a record names.
 """
 
 from __future__ import annotations
@@ -15,27 +17,11 @@ from src.core.database.repositories.adapter_config import AdapterConfigRepositor
 from src.core.operator_errors import GAMNotChosen, GAMNotConnected
 
 
-def _is_gam(config: AdapterConfig) -> bool:
-    """Whether *config* names the Google Ad Manager adapter."""
-    return config.adapter_type == gam.ID
-
-
-def has_gam_credentials(config: AdapterConfig) -> bool:
-    """Whether *config* is GAM's and its settings hold a credential (OAuth or service account).
-
-    Reads whether a credential is stored, never decrypts one: a key this deployment cannot
-    decrypt fails where the client is built, for that tenant alone.
-    """
+def _is_connected_gam(config: AdapterConfig) -> bool:
+    """Whether *config* names GAM and GAM's settings connect it (``Settings.is_connected``)."""
     from src.core.adapter_factory import settings_of
 
-    return _is_gam(config) and settings_of(gam, config).auth is not None
-
-
-def is_gam_connected(config: AdapterConfig) -> bool:
-    """Whether *config* is a GAM connection: GAM's settings hold a network code and a credential."""
-    from src.core.adapter_factory import settings_of
-
-    return _is_gam(config) and settings_of(gam, config).is_connected()
+    return config.adapter_type == gam.ID and settings_of(gam, config).is_connected()
 
 
 def gam_record(repo: AdapterConfigRepository) -> AdapterConfig:
@@ -45,7 +31,7 @@ def gam_record(repo: AdapterConfigRepository) -> AdapterConfig:
         GAMNotChosen: The tenant's record names another adapter, whose settings it holds.
     """
     config = repo.find_or_add(gam.ID)
-    if not _is_gam(config):
+    if config.adapter_type != gam.ID:
         raise GAMNotChosen(f"Tenant {repo.tenant_id}'s ad server is {config.adapter_type!r}")
     return config
 
@@ -53,35 +39,27 @@ def gam_record(repo: AdapterConfigRepository) -> AdapterConfig:
 def require_gam_config(repo: AdapterConfigRepository) -> AdapterConfig:
     """The tenant's GAM adapter configuration, with a network code and credentials.
 
-    The one gate for every request that needs the tenant's GAM connection.
+    The gate for the GAM inventory and orders sync, which build a GAM client from the record.
 
     Raises:
         GAMNotConnected: If the tenant has no AdapterConfig row, its adapter is not GAM,
-            or the row stores no network code or no credentials.
+            or GAM's settings hold no network code or no credential.
     """
     config = repo.find_by_tenant()
-    if config is None or not is_gam_connected(config):
+    if config is None or not _is_connected_gam(config):
         raise GAMNotConnected(f"Tenant {repo.tenant_id} has no GAM connection")
     return config
-
-
-def list_gam_tenants(session: Session) -> list[tuple[Tenant, AdapterConfig]]:
-    """Every tenant whose ``adapter_config`` record names GAM, active or not, connected or not.
-
-    Cross-tenant by design, for the sync API's tenant list and stale-sync report.
-    """
-    return list_by_adapter_type(session, gam.ID)
 
 
 def list_gam_connected_tenants(session: Session) -> list[tuple[Tenant, AdapterConfig]]:
     """Every active tenant with a GAM connection, with its adapter configuration.
 
-    Cross-tenant by design, for the jobs that run over all GAM tenants. A tenant is
-    connected by the rule ``require_gam_config`` refuses by (``is_gam_connected``), so a
-    tenant on a service account is listed as one on an OAuth refresh token is.
+    Cross-tenant by design, for the scheduled inventory sync. A tenant is connected by the rule
+    ``require_gam_config`` refuses by, so a tenant on a service account is listed as one on an
+    OAuth refresh token is.
     """
     return [
         (tenant, config)
-        for tenant, config in list_gam_tenants(session)
-        if tenant.is_active and is_gam_connected(config)
+        for tenant, config in list_by_adapter_type(session, gam.ID)
+        if tenant.is_active and _is_connected_gam(config)
     ]

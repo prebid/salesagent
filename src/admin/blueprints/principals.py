@@ -10,17 +10,17 @@ from flask import Blueprint, flash, jsonify, redirect, render_template, request,
 from sqlalchemy import func, select
 
 from src.adapters import gam, mock
-from src.adapters.gam.connection import require_gam_config
 from src.admin.form_validation import form_number, json_object_body
 from src.admin.services import DashboardService
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action, record_admin_action_failure
+from src.core.adapter_factory import connected_ad_server
 from src.core.database.database_session import get_db_session
 from src.core.database.models import MediaBuy, PushNotificationConfig, Tenant, UserRole
-from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.uow import PushNotificationConfigUoW
 from src.core.exceptions import AdCPValidationError
+from src.core.resolved_identity import seller_identity
 from src.core.webhook_validator import webhook_url_for_log
 from src.core.webhooks.registration import accept_push_notification_primitives
 
@@ -367,7 +367,7 @@ def update_mappings(tenant_id, principal_id):
 @log_admin_action("get_gam_advertisers")
 @require_tenant_access()
 def get_gam_advertisers(tenant_id):
-    """Get list of advertisers from GAM for a tenant.
+    """The advertisers the tenant's ad server holds, for a principal's registration.
 
     Request body (JSON):
         search: Optional search query to filter by name (uses LIKE '%query%')
@@ -379,8 +379,6 @@ def get_gam_advertisers(tenant_id):
         - fetch_all=true can take 5-10 seconds for networks with thousands of advertisers
         - Default behavior (limit=500) is fast but may not return all advertisers
     """
-    from src.adapters import gam
-
     # Get request parameters
     data = json_object_body()
     search_query = data.get("search")
@@ -393,29 +391,26 @@ def get_gam_advertisers(tenant_id):
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 
-        adapter_config = require_gam_config(AdapterConfigRepository(db_session, tenant_id))
-        logger.info(
-            f"Fetching GAM advertisers for tenant {tenant_id}: "
-            f"search={search_query}, limit={limit}, fetch_all={fetch_all}"
-        )
+    logger.info(
+        f"Fetching ad server advertisers for tenant {tenant_id}: "
+        f"search={search_query}, limit={limit}, fetch_all={fetch_all}"
+    )
+    # The seller's own ad server, acting for no buyer: the advertisers are for a buyer's registration.
+    adapter = connected_ad_server(tenant_id).adapter(seller_identity(tenant_id))
+    advertisers = [
+        advertiser.model_dump()
+        for advertiser in adapter.list_advertisers(search_query=search_query, limit=limit, fetch_all=fetch_all)
+    ]
 
-        # GAM's advertisers, read through a client built from GAM's settings.
-        from src.adapters.gam.client import GAMClientManager
-        from src.adapters.gam.managers import GAMOrdersManager
-        from src.core.adapter_factory import settings_of
-
-        orders_manager = GAMOrdersManager(GAMClientManager(settings_of(gam, adapter_config)))
-        advertisers = orders_manager.get_advertisers(search_query=search_query, limit=limit, fetch_all=fetch_all)
-
-        return jsonify(
-            {
-                "success": True,
-                "advertisers": advertisers,
-                "count": len(advertisers),
-                "search": search_query,
-                "fetch_all": fetch_all,
-            }
-        )
+    return jsonify(
+        {
+            "success": True,
+            "advertisers": advertisers,
+            "count": len(advertisers),
+            "search": search_query,
+            "fetch_all": fetch_all,
+        }
+    )
 
 
 @principals_bp.route("/api/principal/<principal_id>/config", methods=["GET"])

@@ -20,7 +20,7 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 if TYPE_CHECKING:
-    from src.core.resolved_identity import ResolvedIdentity
+    from src.core.resolved_identity import PublicIdentity
     from src.core.schemas import Snapshot
 
 
@@ -30,6 +30,8 @@ from src.adapters.base import (
     AdapterCreateResult,
     AdapterUpdateResult,
     AdServerAdapter,
+    Advertiser,
+    FormatDelivery,
     TargetingCapabilities,
 )
 
@@ -100,6 +102,8 @@ class Adapter(AdServerAdapter[Settings]):
     """Google Ad Manager adapter using modular architecture."""
 
     capabilities = AdapterCapabilities(
+        supports_inventory_sync=True,  # Ad units, placements and targeting, synced from the network
+        reports_format_delivery=True,  # Delivery by country and creative size (format_delivery)
         supports_realtime_reporting=True,  # Snapshots via cached GAM line item stats
         supports_creative_trafficking=True,
         uploads_html5_bundles=True,  # Html5Creative.html5Asset.assetByteArray
@@ -115,7 +119,7 @@ class Adapter(AdServerAdapter[Settings]):
         "notes": "Delivery measured by Google Ad Manager ad serving and reporting",
     }
 
-    def __init__(self, settings: Settings, identity: "ResolvedIdentity", *, creative_engine=None):
+    def __init__(self, settings: Settings, identity: "PublicIdentity", *, creative_engine=None):
         """The GAM adapter on the network *settings* name, acting for *identity*.
 
         Reads no principal registration: the caller's advertiser (its ``platform_mappings``
@@ -152,12 +156,13 @@ class Adapter(AdServerAdapter[Settings]):
     def advertiser_id(self) -> str | None:
         """The caller's GAM advertiser (company) id: its registration with GAM, read when first needed.
 
-        ``None`` when the caller has none; order and creative operations refuse that.
+        ``None`` when the caller has none, or when the adapter acts for the seller with no buyer;
+        order and creative operations refuse that (``field="advertiser_id (company_id)"``).
 
         Raises:
             AdCPConfigurationError: The registration is not a GAM company id (GAM's ids are integers).
         """
-        advertiser_id = self.principal.get_adapter_id(ID)
+        advertiser_id = self.principal.get_adapter_id(ID) if self.principal is not None else None
         if advertiser_id is not None and advertiser_id != "":
             try:
                 int(advertiser_id)
@@ -241,7 +246,7 @@ class Adapter(AdServerAdapter[Settings]):
     # Legacy admin/business logic methods for backward compatibility
     def _is_admin_principal(self) -> bool:
         """Check if the current principal has admin privileges."""
-        if not hasattr(self.principal, "platform_mappings"):
+        if self.principal is None:
             return False
 
         gam_mappings = self.principal.platform_mappings.get(ID, {})
@@ -743,7 +748,7 @@ class Adapter(AdServerAdapter[Settings]):
                         webhook_url = str(push_config.url)
 
                     # Get principal_id from adapter's principal object
-                    principal_id = self.principal.principal_id if hasattr(self.principal, "principal_id") else "unknown"
+                    principal_id = self.principal_id or "unknown"
 
                     # Start background approval polling task
                     from src.services.order_approval_service import start_order_approval_background
@@ -815,20 +820,58 @@ class Adapter(AdServerAdapter[Settings]):
             return False
         return self.orders_manager.archive_order(order_id)
 
-    def get_advertisers(
-        self, search_query: str | None = None, limit: int = 500, fetch_all: bool = False
-    ) -> list[dict[str, Any]]:
-        """Get list of advertisers from GAM (delegated to orders manager).
+    def list_advertisers(
+        self, *, search_query: str | None = None, limit: int = 500, fetch_all: bool = False
+    ) -> list[Advertiser]:
+        """GAM's advertisers (companies of type ADVERTISER), by name (delegated to the orders manager).
 
         Args:
             search_query: Optional search string to filter by name (uses LIKE '%query%')
             limit: Maximum number of results per page (default: 500, max: 500)
             fetch_all: If True, fetches ALL advertisers with pagination (can be slow for large networks)
-
-        Returns:
-            List of advertisers with id, name, and type
         """
-        return self.orders_manager.get_advertisers(search_query=search_query, limit=limit, fetch_all=fetch_all)
+        companies = self.orders_manager.get_advertisers(search_query=search_query, limit=limit, fetch_all=fetch_all)
+        return [Advertiser(id=company["id"], name=company["name"], type=company["type"]) for company in companies]
+
+    def approve_order(self, order_id: str) -> bool:
+        """Ask GAM once to approve the order (delegated to the orders manager, one attempt)."""
+        return self.orders_manager.approve_order(order_id, max_retries=1)
+
+    def format_delivery(self, start: datetime, end: datetime) -> list[FormatDelivery]:
+        """Delivery by country and creative size, from a GAM report with those two dimensions."""
+        from src.adapters.gam.reporting_service import GAMReportingService
+
+        report_job = {
+            "reportQuery": {
+                "dimensions": ["COUNTRY_CODE", "CREATIVE_SIZE"],
+                "columns": [
+                    "AD_SERVER_IMPRESSIONS",
+                    "AD_SERVER_CLICKS",
+                    "AD_SERVER_CPM_AND_CPC_REVENUE",
+                ],
+                "dateRangeType": "CUSTOM_DATE",
+                "startDate": {"year": start.year, "month": start.month, "day": start.day},
+                "endDate": {"year": end.year, "month": end.month, "day": end.day},
+            }
+        }
+        rows = []
+        for row in GAMReportingService(self.client)._run_report(report_job):
+            # GAM returns data with dimension/column prefixes
+            impressions = int(row.get("Column.AD_SERVER_IMPRESSIONS", 0) or 0)
+            # Skip rows with no impressions
+            if impressions == 0:
+                continue
+            rows.append(
+                FormatDelivery(
+                    country_code=row.get("Dimension.COUNTRY_CODE"),
+                    creative_size=row.get("Dimension.CREATIVE_SIZE"),
+                    impressions=impressions,
+                    clicks=int(row.get("Column.AD_SERVER_CLICKS", 0) or 0),
+                    revenue_micros=float(row.get("Column.AD_SERVER_CPM_AND_CPC_REVENUE", 0) or 0),
+                )
+            )
+        logger.info(f"Processed {len(rows)} format metric rows from GAM")
+        return rows
 
     def add_creative_assets(
         self, media_buy_id: str, assets: list[AdapterCreativeAsset], today: datetime

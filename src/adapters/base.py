@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Protocol, TypeVar
 
 if TYPE_CHECKING:
     from src.core.audit_logger import AuditLogger
-    from src.core.resolved_identity import ResolvedIdentity
+    from src.core.resolved_identity import PublicIdentity
     from src.core.schemas import Snapshot, Targeting
 
 from adcp.types import BrandReference
@@ -27,6 +27,7 @@ from src.core.enum_helpers import enum_value
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import ErrorProblem
 from src.core.exceptions import AdCPConfigurationError
+from src.core.operator_errors import AdServerOperationUnsupported
 from src.core.schemas import (
     AdapterGetMediaBuyDeliveryResponse,
     AffectedPackage,
@@ -35,6 +36,7 @@ from src.core.schemas import (
     CreateMediaBuyRequest,
     Format,
     MediaPackage,
+    Principal,
     PushNotificationConfig,
     ReportingPeriod,
 )
@@ -169,6 +171,8 @@ class AdapterCapabilities:
     supports_creative_trafficking: bool = False
     # Creatives: its ad server takes an html5 creative's zip bytes, which core fetches before booking
     uploads_html5_bundles: bool = False
+    # Reporting: answers delivery by country and creative size (``format_delivery``)
+    reports_format_delivery: bool = False
 
 
 class CreativeTrafficker(Protocol):
@@ -359,6 +363,28 @@ class AdapterUpdateResult(BaseModel):
     affected_packages: list[AffectedPackage]
 
 
+class Advertiser(BaseModel):
+    """An advertiser the ad server holds, as the principal form offers it for a buyer's registration."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str
+    name: str
+    type: str
+
+
+class FormatDelivery(BaseModel):
+    """Delivery of one creative size in one country over a period, as the ad server reported it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    country_code: str | None
+    creative_size: str | None
+    impressions: int
+    clicks: int
+    revenue_micros: float
+
+
 class CreativeEngineAdapter(ABC):
     """Abstract base class for creative engine adapters."""
 
@@ -371,10 +397,10 @@ class AdServerAdapter[SettingsT: AdapterSettings](ABC):
     """Abstract base class for ad server adapters, generic in the module's ``Settings``.
 
     Every adapter is built as ``Adapter(settings, identity)`` (docs/design/ad-server-boundary.md,
-    "Adapters and their settings"): its typed settings, and the caller it acts for. An adapter
-    serves one identity for one call, and reads the caller's registration with it (the
-    principal's ``platform_mappings`` entry under the module's ``ID``) when an operation needs
-    it, never in the constructor.
+    "Adapters and their settings"): its typed settings, and the caller it acts for, a buyer or
+    the seller itself (``seller_identity``). An adapter serves one identity for one call, and
+    reads the caller's registration with it (the principal's ``platform_mappings`` entry under
+    the module's ``ID``) when an operation needs it, never in the constructor.
     """
 
     # Default advertising channels supported by this adapter
@@ -398,14 +424,16 @@ class AdServerAdapter[SettingsT: AdapterSettings](ABC):
     def __init__(
         self,
         settings: SettingsT,
-        identity: ResolvedIdentity,
+        identity: PublicIdentity,
         *,
         creative_engine: CreativeEngineAdapter | None = None,
     ):
+        """*identity* is the buyer the adapter acts for, or the seller itself with no buyer
+        (``seller_identity``), for operator work."""
         self.settings = settings
         self.identity = identity
-        self.principal = identity.principal
-        self.principal_id = identity.principal.principal_id
+        self.principal: Principal | None = identity.principal
+        self.principal_id = identity.principal_id
         self.creative_engine = creative_engine
         self.tenant_id = identity.tenant_id
         self.console = Console()
@@ -413,6 +441,50 @@ class AdServerAdapter[SettingsT: AdapterSettings](ABC):
         # Manual approval mode - requires human approval for the operations it covers
         self.manual_approval_required = settings.manual_approval_required
         self.manual_approval_operations = set(settings.manual_approval_operations)
+
+    # ------------------------------------------------------------------
+    # Operator work: what the seller asks its ad server for, acting for no buyer. An adapter
+    # that does not do one refuses it (``AdServerOperationUnsupported``); a job across tenants
+    # asks the capability first.
+    # ------------------------------------------------------------------
+
+    def list_advertisers(
+        self, *, search_query: str | None = None, limit: int = 500, fetch_all: bool = False
+    ) -> list[Advertiser]:
+        """The advertisers the ad server holds, for a principal's registration; by name.
+
+        Raises:
+            AdServerOperationUnsupported: The adapter holds no advertisers.
+        """
+        raise AdServerOperationUnsupported(f"{type(self).__module__} lists no advertisers")
+
+    def approve_order(self, order_id: str) -> bool:
+        """Ask the ad server once to approve the booked order *order_id*; whether it did.
+
+        Raises:
+            AdServerOperationUnsupported: The adapter approves no orders.
+        """
+        raise AdServerOperationUnsupported(f"{type(self).__module__} approves no orders")
+
+    def format_delivery(self, start: datetime, end: datetime) -> list[FormatDelivery]:
+        """Delivery by country and creative size from *start* to *end* (``reports_format_delivery``).
+
+        Raises:
+            AdServerOperationUnsupported: The adapter does not report it.
+        """
+        raise AdServerOperationUnsupported(f"{type(self).__module__} reports no format delivery")
+
+    @property
+    def buyer(self) -> Principal:
+        """The buyer this adapter acts for, whose registration with the ad server it reads.
+
+        Raises:
+            AdCPConfigurationError: The adapter acts for the seller itself, with no buyer
+                (``field="principal"``): work for a buyer cannot run on it.
+        """
+        if self.principal is None:
+            raise AdCPConfigurationError(field="principal")
+        return self.principal
 
     def _require_config(self, value: _ConfigT | None, *, field: str) -> _ConfigT:
         """Return ``value`` when present; otherwise raise ``AdCPConfigurationError``.

@@ -11,7 +11,6 @@ import pytest
 from sqlalchemy import select, text
 
 from src.adapters import gam
-from src.adapters.gam.connection import has_gam_credentials
 from src.adapters.gam.settings import OAuth
 from src.core.adapter_factory import settings_of
 from src.core.database.models import AdapterConfig
@@ -104,10 +103,3 @@ def test_clearing_the_token_stores_null(env):
 
     assert _stored_column(env) is None
     assert _stored_token(env) is None
-
-
-@pytest.mark.parametrize(("token", "expected"), [(TOKEN, True), (None, False)])
-def test_has_gam_credentials_reads_the_stored_token(env, token, expected):
-    _gam_config(token)
-
-    assert has_gam_credentials(_reloaded(env)) is expected

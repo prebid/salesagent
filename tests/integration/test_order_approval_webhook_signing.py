@@ -87,13 +87,14 @@ import json
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
 from src.core.operator_errors import logged_failure_pattern
 from tests.factories.core import stand_in_gam_settings
 from tests.harness._base import BareIntegrationEnv
+from tests.harness._mixins import ad_server_stand_in
 from tests.helpers.webhook_wire import CapturedWebhook, capture_outbound_webhooks
 
 _TENANT_ID = "tenant_approval_signing"
@@ -160,22 +161,19 @@ def _register_hmac_receiver() -> None:
 
 @contextmanager
 def _gam_order_approval(*, approve_raises: Exception | None) -> Iterator[None]:
-    """Stub GAM (a true external) at the adapter boundary.
+    """Stand in for GAM (a true external) where the factory constructs the tenant's adapter.
 
     ``approve_raises=None`` is the happy path; an exception whose text carries
     neither ``NO_FORECAST_YET`` nor ``ForecastingError`` is the non-retryable
     branch, which reports fixed text and a log reference to the buyer.
     """
-    orders_manager = MagicMock()
+    adapter = MagicMock()
     if approve_raises is None:
-        orders_manager.approve_order.return_value = True
+        adapter.approve_order.return_value = True
     else:
-        orders_manager.approve_order.side_effect = approve_raises
+        adapter.approve_order.side_effect = approve_raises
 
-    with (
-        patch("src.adapters.gam.client.GAMClientManager"),
-        patch("src.adapters.gam.managers.orders.GAMOrdersManager", return_value=orders_manager),
-    ):
+    with ad_server_stand_in(adapter):
         yield
 
 

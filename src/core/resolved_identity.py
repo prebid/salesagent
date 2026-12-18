@@ -634,6 +634,27 @@ def identity_of(tenant_id: str, principal_id: str, account_id: str | None = None
     return AccountIdentity(principal=principal, tenant=tenant, account=_load_account(account_ref, tenant_id, principal))
 
 
+def seller_identity(tenant_id: str) -> PublicIdentity:
+    """The seller acting for itself, with no buyer: for work no buyer asked for.
+
+    Operator work (inventory and orders sync, the advertiser list, the reporting jobs) reaches
+    the tenant's ad server for no buyer (docs/design/ad-server-boundary.md, "Work outside a
+    request"). Its identity carries the tenant and no principal, so an adapter built for it
+    reads no buyer's registration and refuses an operation that needs one; it names no
+    account, so it is never a sandbox. It lives here because this module is the one place an
+    identity is constructed.
+
+    Raises:
+        AdCPConfigurationError: The tenant does not load.
+    """
+    from src.core.exceptions import AdCPConfigurationError
+
+    tenant = TenantContext.load(tenant_id)
+    if tenant is None:
+        raise AdCPConfigurationError()
+    return PublicIdentity(principal=None, tenant=tenant)
+
+
 def _addressed_tenant(headers: Mapping[str, str], *, signed: bool) -> TenantContext:
     """The seller this request addresses, or a refusal.
 

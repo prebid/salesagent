@@ -16,12 +16,16 @@ from flask import Blueprint, Response, jsonify, request
 from sqlalchemy import func, select
 
 from src.adapters import gam
-from src.adapters.gam.connection import list_gam_tenants, require_gam_config
+from src.adapters.gam.connection import require_gam_config
 from src.admin.auth_helpers import api_key_prefix, mint_stored_api_key, require_api_key_auth
 from src.admin.form_validation import json_object_body
-from src.core.adapter_factory import settings_of
+from src.core.adapter_factory import AdServerAccount, seller_ad_server, settings_of
 from src.core.database.models import SyncJob, Tenant
-from src.core.database.repositories.adapter_config import AdapterConfigRepository
+from src.core.database.repositories.adapter_config import (
+    AdapterConfigRepository,
+    TenantNotConfiguredError,
+    list_with_ad_server,
+)
 from src.core.operator_errors import FormIssue, InvalidFormInput
 from src.services.gam_inventory_service import db_session as gam_db_session
 
@@ -252,16 +256,33 @@ def get_sync_history(tenant_id: str) -> tuple[Response, int]:
         db_session.remove()
 
 
+def _inventory_syncing_tenants() -> list[tuple[Any, AdServerAccount]]:
+    """Every tenant with an ad server whose adapter syncs inventory, with its account.
+
+    Each tenant's adapter answers (``capabilities.supports_inventory_sync``); a tenant whose
+    adapter does not sync inventory, or whose record names no ad server, is passed by.
+    """
+    listed = []
+    for tenant, _config in list_with_ad_server(db_session()):
+        try:
+            account = seller_ad_server(tenant.tenant_id)
+        except TenantNotConfiguredError:
+            continue
+        if account.adapter_class.capabilities.supports_inventory_sync:
+            listed.append((tenant, account))
+    return listed
+
+
 @sync_api.route("/tenants", methods=["GET"])
 @require_sync_api_key
 def list_tenants() -> tuple[Response, int]:
-    """List all GAM-enabled tenants."""
+    """List every tenant whose ad server syncs inventory."""
     try:
         db_session.remove()  # Start fresh
 
-        # Get all GAM tenants with their adapter configs
         results: list[dict[str, Any]] = []
-        for tenant, adapter_config in list_gam_tenants(db_session()):
+        for tenant, account in _inventory_syncing_tenants():
+            settings = account.settings
             # Get last sync info
             sync_stmt = (
                 select(SyncJob)
@@ -285,7 +306,8 @@ def list_tenants() -> tuple[Response, int]:
                     if last_sync
                     else None
                 ),
-                "gam_network_code": settings_of(gam, adapter_config).network_code,
+                # This API's field, for a GAM tenant's network
+                "gam_network_code": settings.network_code if isinstance(settings, gam.Settings) else None,
             }
 
             results.append(tenant_info)
@@ -337,7 +359,7 @@ def get_sync_stats() -> tuple[Response, int]:
 
         # Get tenants that haven't synced recently
         stale_tenants: list[dict[str, Any]] = []
-        for tenant, _config in list_gam_tenants(db_session()):
+        for tenant, _account in _inventory_syncing_tenants():
             tenant_sync_stmt = (
                 select(SyncJob)
                 .where(SyncJob.tenant_id == tenant.tenant_id, SyncJob.status == "completed")

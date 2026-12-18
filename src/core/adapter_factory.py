@@ -38,7 +38,7 @@ from src.core.exceptions import (
 if TYPE_CHECKING:
     from src.core.database.models import AdapterConfig, MediaBuy, Product
     from src.core.database.repositories.uow import AdminCreativeUoW, MediaBuyUoW
-    from src.core.resolved_identity import ResolvedIdentity
+    from src.core.resolved_identity import PublicIdentity, ResolvedIdentity
 
 logger = logging.getLogger(__name__)
 
@@ -75,8 +75,13 @@ class AdServerAccount:
     adapter_class: type[Adapter]
     _config: AdapterConfig
 
-    def adapter(self, identity: ResolvedIdentity) -> Adapter:
-        """The adapter of this account, acting for *identity*."""
+    def adapter(self, identity: PublicIdentity) -> Adapter:
+        """The adapter of this account, acting for *identity*: a buyer, or the seller itself.
+
+        Work that acts for no buyer (inventory and orders sync, the advertiser list, the
+        reporting jobs) passes ``seller_identity(tenant_id)``; its adapter refuses an
+        operation that needs a buyer's registration.
+        """
         return _build(identity, self._config)
 
     @property
@@ -109,6 +114,26 @@ def seller_ad_server(tenant_id: str) -> AdServerAccount:
     if config is None:
         raise TenantNotConfiguredError(tenant_id)
     return AdServerAccount(key=ConnectionKey(tenant_id), adapter_class=_module(config).Adapter, _config=config)
+
+
+def connected_ad_server(tenant_id: str) -> AdServerAccount:
+    """The seller's ad-server account, connected: for operator work that reaches the ad server.
+
+    The adapter's own answer decides it (``settings.is_connected``), whichever adapter it is.
+
+    Raises:
+        GAMNotConnected: The tenant has no ad server, or its ad server is not connected.
+    """
+    from src.core.database.repositories.adapter_config import TenantNotConfiguredError
+    from src.core.operator_errors import GAMNotConnected
+
+    try:
+        account = seller_ad_server(tenant_id)
+    except TenantNotConfiguredError as e:
+        raise GAMNotConnected(f"Tenant {tenant_id} has no ad server") from e
+    if not account.settings.is_connected():
+        raise GAMNotConnected(f"Tenant {tenant_id}'s ad server is not connected")
+    return account
 
 
 @dataclass(frozen=True)
@@ -361,7 +386,7 @@ def _key(product: Product) -> ConnectionKey:
     return ConnectionKey(product.tenant_id)
 
 
-def _build(identity: ResolvedIdentity, config: AdapterConfig | None) -> Adapter:
+def _build(identity: PublicIdentity, config: AdapterConfig | None) -> Adapter:
     """The one constructor: the adapter *config* names, acting for *identity*.
 
     THE ACCOUNT DECIDES FIRST. A request naming a SANDBOX account is answered by the simulating
@@ -409,7 +434,7 @@ def _build(identity: ResolvedIdentity, config: AdapterConfig | None) -> Adapter:
 
 
 def _instantiate(
-    adapter_class: type[Adapter], settings: AdapterSettings, identity: ResolvedIdentity, **options: Any
+    adapter_class: type[Adapter], settings: AdapterSettings, identity: PublicIdentity, **options: Any
 ) -> Adapter:
     """Construct *adapter_class*: the one line that calls an adapter's constructor.
 

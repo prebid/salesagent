@@ -14,9 +14,11 @@ from typing import Any
 from sqlalchemy import select
 
 from src.adapters import gam
+from src.core.adapter_factory import connected_ad_server
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SyncJob
 from src.core.operator_errors import GAMNotConnected, safe_error_message
+from src.core.resolved_identity import seller_identity
 from src.core.security.webhook_egress import deliver_webhook
 from src.core.signing.outbound import delivery_signer_for_tenant
 from src.core.thread_registry import ThreadRegistry
@@ -194,27 +196,15 @@ def _run_approval_thread(
     try:
         logger.info(f"[{approval_id}] Starting order approval polling for order {order_id}")
 
-        # Import here to avoid circular dependencies
-        from src.adapters.gam.client import GAMClientManager
-        from src.adapters.gam.managers.orders import GAMOrdersManager
-
-        # Get adapter config via repository
-        with get_db_session() as db:
-            from src.adapters.gam.connection import require_gam_config
-            from src.core.database.repositories.adapter_config import AdapterConfigRepository
-
-            try:
-                adapter_config = require_gam_config(AdapterConfigRepository(db, tenant_id))
-            except GAMNotConnected:
-                _mark_approval_failed(
-                    approval_id, GAMNotConnected.MESSAGE, webhook_url, tenant_id, principal_id, media_buy_id
-                )
-                return
-            from src.core.adapter_factory import settings_of
-
-            client_manager = GAMClientManager(settings_of(gam, adapter_config))
-
-        orders_manager = GAMOrdersManager(client_manager)
+        # The tenant's ad server, acting for the seller: approving a booked order needs no
+        # buyer's registration.
+        try:
+            adapter = connected_ad_server(tenant_id).adapter(seller_identity(tenant_id))
+        except GAMNotConnected:
+            _mark_approval_failed(
+                approval_id, GAMNotConnected.MESSAGE, webhook_url, tenant_id, principal_id, media_buy_id
+            )
+            return
 
         # Poll GAM approval endpoint
         for attempt in range(1, max_attempts + 1):
@@ -226,7 +216,7 @@ def _run_approval_thread(
                 logger.info(f"[{approval_id}] Approval attempt {attempt}/{max_attempts} for order {order_id}")
 
                 # Attempt approval
-                success = orders_manager.approve_order(order_id, max_retries=1)
+                success = adapter.approve_order(order_id)
 
                 if success:
                     # Approval succeeded

@@ -16,6 +16,7 @@ from src.adapters.base import (
     AdapterCreateResult,
     AdapterUpdateResult,
     AdServerAdapter,
+    Advertiser,
     BaseProductConfig,
     TargetingCapabilities,
 )
@@ -58,7 +59,7 @@ from src.core.traffic_carrier import AdapterCreativeAsset, CreativesByPackage
 from src.core.validation_helpers import package_field_path
 
 if TYPE_CHECKING:
-    from src.core.resolved_identity import ResolvedIdentity
+    from src.core.resolved_identity import PublicIdentity
 
 
 def simulate_breakdowns(impressions: float, spend: float) -> tuple[list[dict], list[dict], list[dict]]:
@@ -183,7 +184,7 @@ class Adapter(AdServerAdapter[Settings]):
     def __init__(
         self,
         settings: Settings,
-        identity: "ResolvedIdentity",
+        identity: "PublicIdentity",
         *,
         creative_engine=None,
         traffics_creatives: bool = False,
@@ -208,6 +209,20 @@ class Adapter(AdServerAdapter[Settings]):
 
         # Initialize HITL configuration from principal's platform_mappings
         self._initialize_hitl_config()
+
+    def list_advertisers(
+        self, *, search_query: str | None = None, limit: int = 500, fetch_all: bool = False
+    ) -> list[Advertiser]:
+        """The simulated ad server's one advertiser, when *search_query* matches its name."""
+        advertiser = Advertiser(id="mock_advertiser", name="Mock Advertiser", type="ADVERTISER")
+        if search_query and search_query.strip().lower() not in advertiser.name.lower():
+            return []
+        return [advertiser]
+
+    def approve_order(self, order_id: str) -> bool:
+        """The simulated ad server approves every order."""
+        self.log(f"Simulated: order {order_id} approved")
+        return True
 
     @staticmethod
     def get_supported_pricing_models() -> set[str]:
@@ -322,7 +337,7 @@ class Adapter(AdServerAdapter[Settings]):
     def _initialize_hitl_config(self):
         """Initialize Human-in-the-Loop configuration from principal platform_mappings."""
         # Extract HITL config from principal's mock platform mapping
-        mock_mapping = self.principal.platform_mappings.get(ID, {})
+        mock_mapping = self.principal.platform_mappings.get(ID, {}) if self.principal is not None else {}
         self.hitl_config = mock_mapping.get("hitl_config", {})
 
         # Parse HITL settings with defaults
@@ -498,7 +513,7 @@ class Adapter(AdServerAdapter[Settings]):
 
         # Create a context for async operations if needed
         context = ctx_manager.create_context(
-            tenant_id=self.tenant_id or "unknown", principal_id=self.principal.principal_id
+            tenant_id=self.tenant_id or "unknown", principal_id=self.buyer.principal_id
         )
 
         # Create workflow step
@@ -625,7 +640,7 @@ class Adapter(AdServerAdapter[Settings]):
         payload = {
             "event": "task_completed",
             "step_id": step_id,
-            "principal_id": self.principal.principal_id,
+            "principal_id": self.buyer.principal_id,
             "status": "completed" if approved else "failed",
             "approved": approved,
             "rejection_reason": rejection_reason,
@@ -927,9 +942,9 @@ class Adapter(AdServerAdapter[Settings]):
         # Log operation start
         self.audit_logger.log_operation(
             operation="create_media_buy",
-            principal_name=self.principal.name,
-            principal_id=self.principal.principal_id,
-            adapter_id=self.principal.get_adapter_id(ID) or "unknown",
+            principal_name=self.buyer.name,
+            principal_id=self.buyer.principal_id,
+            adapter_id=self.buyer.get_adapter_id(ID) or "unknown",
             success=True,
             details={
                 "media_buy_id": media_buy_id,
@@ -1156,9 +1171,9 @@ class Adapter(AdServerAdapter[Settings]):
         # server. A real adapter wanting the same record should bound it.
         self.audit_logger.log_operation(
             operation="add_creative_assets",
-            principal_name=self.principal.name,
-            principal_id=self.principal.principal_id,
-            adapter_id=self.principal.get_adapter_id(ID) or "unknown",
+            principal_name=self.buyer.name,
+            principal_id=self.buyer.principal_id,
+            adapter_id=self.buyer.get_adapter_id(ID) or "unknown",
             success=True,
             details={"media_buy_id": media_buy_id, "creative_count": len(assets), "assets": assets},
         )
@@ -1269,7 +1284,7 @@ class Adapter(AdServerAdapter[Settings]):
     ) -> AdapterGetMediaBuyDeliveryResponse:
         """Simulates getting delivery data for a media buy with testing hooks support."""
         self.log(
-            f"[bold]mock.Adapter.get_media_buy_delivery[/bold] for principal '{self.principal.name}' and media buy '{media_buy_id}'",
+            f"[bold]mock.Adapter.get_media_buy_delivery[/bold] for principal '{self.buyer.name}' and media buy '{media_buy_id}'",
         )
         self.log(f"Reporting date: {today}")
 
@@ -1511,9 +1526,9 @@ class Adapter(AdServerAdapter[Settings]):
         # The ad server's own record of the call, written before the work can raise, as create's is.
         self.audit_logger.log_operation(
             operation="update_media_buy",
-            principal_name=self.principal.name,
-            principal_id=self.principal.principal_id,
-            adapter_id=self.principal.get_adapter_id(ID) or "unknown",
+            principal_name=self.buyer.name,
+            principal_id=self.buyer.principal_id,
+            adapter_id=self.buyer.get_adapter_id(ID) or "unknown",
             success=True,
             details={"media_buy_id": media_buy_id, "action": action, "package_id": package_id},
         )
@@ -1648,7 +1663,7 @@ class Adapter(AdServerAdapter[Settings]):
             delivery_simulator.start_simulation(
                 media_buy_id=media_buy_id,
                 tenant_id=tenant_id,
-                principal_id=self.principal.principal_id,
+                principal_id=self.buyer.principal_id,
                 start_time=start_time,
                 end_time=end_time,
                 total_budget=total_budget,

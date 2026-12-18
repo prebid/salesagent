@@ -1,9 +1,9 @@
 """
 Format Performance Metrics Aggregation Service
 
-Aggregates GAM reporting data by country + creative format for dynamic pricing.
-Queries GAM ReportService with COUNTRY_CODE + CREATIVE_SIZE dimensions.
-Stores results in format_performance_metrics table for fast lookup.
+Aggregates the ad server's delivery by country + creative format for dynamic pricing: the
+tenant's adapter reports it (``format_delivery``), and this service aggregates and stores the
+results in the format_performance_metrics table for fast lookup.
 
 Used by DynamicPricingService to calculate price_guidance (floor, recommended) and estimated_exposures.
 """
@@ -16,28 +16,34 @@ from typing import Any
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
-from src.adapters.gam.reporting_service import GAMReportingService
+from src.adapters.base import AdServerAdapter, FormatDelivery
+from src.core.adapter_factory import connected_ad_server
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import FormatPerformanceMetrics
-from src.core.operator_errors import safe_error_message
+from src.core.database.repositories.adapter_config import list_with_ad_server
+from src.core.exceptions import AdCPConfigurationError
+from src.core.operator_errors import GAMNotConnected, safe_error_message
+from src.core.resolved_identity import seller_identity
 
 logger = logging.getLogger(__name__)
 
 
 class FormatMetricsAggregationService:
-    """Service for aggregating GAM reporting data by country + format."""
+    """Service for aggregating ad-server delivery by country + format."""
 
     def __init__(self, db_session: Session):
         self.db = db_session
 
-    def aggregate_metrics_for_tenant(self, tenant_id: str, gam_client, period_days: int = 30) -> dict[str, Any]:
+    def aggregate_metrics_for_tenant(
+        self, tenant_id: str, adapter: AdServerAdapter, period_days: int = 30
+    ) -> dict[str, Any]:
         """
-        Aggregate format metrics for a tenant from GAM reporting.
+        Aggregate format metrics for a tenant from its ad server's format delivery.
 
         Args:
             tenant_id: Tenant ID
-            gam_client: Initialized GAM client
+            adapter: The tenant's ad server, which reports format delivery (``reports_format_delivery``)
             period_days: Number of days to aggregate (default 30)
 
         Returns:
@@ -45,21 +51,13 @@ class FormatMetricsAggregationService:
         """
         logger.info(f"Starting format metrics aggregation for tenant {tenant_id}")
 
-        # Initialize GAM reporting service
-        reporting_service = GAMReportingService(gam_client)
-
         # Calculate date range
         end_date = datetime.now(UTC)
         start_date = end_date - timedelta(days=period_days)
-
-        # Query GAM with COUNTRY_CODE + CREATIVE_SIZE dimensions
-        # Note: We'll use the existing reporting service but need to extend it
-        # For now, let's use a direct query approach
-        logger.info(f"Querying GAM for date range: {start_date.date()} to {end_date.date()}")
+        logger.info(f"Querying the ad server for date range: {start_date.date()} to {end_date.date()}")
 
         try:
-            # Build custom report query for format metrics
-            report_data = self._query_format_metrics(reporting_service, start_date, end_date)
+            report_data = adapter.format_delivery(start_date, end_date)
 
             # Process and store in database
             summary = self._process_and_store_metrics(tenant_id, report_data, start_date, end_date)
@@ -74,71 +72,10 @@ class FormatMetricsAggregationService:
             )
             raise
 
-    def _query_format_metrics(
-        self, reporting_service: GAMReportingService, start_date: datetime, end_date: datetime
-    ) -> list[dict[str, Any]]:
-        """
-        Query GAM for format metrics using ReportService.
-
-        Returns list of rows with: country_code, creative_size, impressions, revenue, clicks
-        """
-        # Build the report query with COUNTRY_CODE + CREATIVE_SIZE dimensions
-        report_job = {
-            "reportQuery": {
-                "dimensions": ["COUNTRY_CODE", "CREATIVE_SIZE"],
-                "columns": [
-                    "AD_SERVER_IMPRESSIONS",
-                    "AD_SERVER_CLICKS",
-                    "AD_SERVER_CPM_AND_CPC_REVENUE",
-                ],
-                "dateRangeType": "CUSTOM_DATE",
-                "startDate": {
-                    "year": start_date.year,
-                    "month": start_date.month,
-                    "day": start_date.day,
-                },
-                "endDate": {
-                    "year": end_date.year,
-                    "month": end_date.month,
-                    "day": end_date.day,
-                },
-            }
-        }
-
-        # Run the report
-        report_data = reporting_service._run_report(report_job)
-
-        # Process results
-        processed_data = []
-        for row in report_data:
-            # GAM returns data with dimension/column prefixes
-            country_code = row.get("Dimension.COUNTRY_CODE")
-            creative_size = row.get("Dimension.CREATIVE_SIZE")
-            impressions = int(row.get("Column.AD_SERVER_IMPRESSIONS", 0) or 0)
-            clicks = int(row.get("Column.AD_SERVER_CLICKS", 0) or 0)
-            revenue_micros = float(row.get("Column.AD_SERVER_CPM_AND_CPC_REVENUE", 0) or 0)
-
-            # Skip rows with no impressions
-            if impressions == 0:
-                continue
-
-            processed_data.append(
-                {
-                    "country_code": country_code,
-                    "creative_size": creative_size,
-                    "impressions": impressions,
-                    "clicks": clicks,
-                    "revenue_micros": revenue_micros,
-                }
-            )
-
-        logger.info(f"Processed {len(processed_data)} format metric rows from GAM")
-        return processed_data
-
     def _process_and_store_metrics(
         self,
         tenant_id: str,
-        report_data: list[dict[str, Any]],
+        report_data: list[FormatDelivery],
         start_date: datetime,
         end_date: datetime,
     ) -> dict[str, Any]:
@@ -148,9 +85,9 @@ class FormatMetricsAggregationService:
         Calculates CPM percentiles and aggregates by country + format.
         """
         # Group by country + creative_size
-        metrics_by_format: dict[tuple[str, str], dict[str, Any]] = {}
+        metrics_by_format: dict[tuple[str | None, str | None], dict[str, Any]] = {}
         for row in report_data:
-            key = (row["country_code"], row["creative_size"])
+            key = (row.country_code, row.creative_size)
             if key not in metrics_by_format:
                 metrics_by_format[key] = {
                     "impressions": 0,
@@ -159,13 +96,13 @@ class FormatMetricsAggregationService:
                     "line_items": [],
                 }
 
-            metrics_by_format[key]["impressions"] += row["impressions"]
-            metrics_by_format[key]["clicks"] += row["clicks"]
-            metrics_by_format[key]["revenue_micros"] += row["revenue_micros"]
+            metrics_by_format[key]["impressions"] += row.impressions
+            metrics_by_format[key]["clicks"] += row.clicks
+            metrics_by_format[key]["revenue_micros"] += row.revenue_micros
             # Track individual line item CPMs for percentile calculation
             # Revenue is in micros (1/1,000,000 dollar), so convert to dollars first
-            if row["impressions"] > 0:
-                cpm = (row["revenue_micros"] / 1_000_000 / row["impressions"]) * 1000
+            if row.impressions > 0:
+                cpm = (row.revenue_micros / 1_000_000 / row.impressions) * 1000
                 metrics_by_format[key]["line_items"].append(cpm)
 
         # Store or update metrics in database
@@ -270,7 +207,10 @@ class FormatMetricsAggregationService:
 
 def aggregate_all_tenants(period_days: int = 30) -> dict[str, Any]:
     """
-    Aggregate format metrics for all active tenants with GAM configured.
+    Aggregate format metrics for every active tenant whose ad server reports format delivery.
+
+    Each tenant's adapter answers whether it does (``reports_format_delivery``); a tenant whose
+    adapter does not, or whose ad server is not connected, is passed by.
 
     Args:
         period_days: Number of days to aggregate
@@ -278,34 +218,35 @@ def aggregate_all_tenants(period_days: int = 30) -> dict[str, Any]:
     Returns:
         Summary of aggregation across all tenants
     """
-    from src.adapters.gam.client import GAMClientManager
-    from src.adapters.gam.connection import list_gam_connected_tenants
-
     logger.info("Starting format metrics aggregation for all tenants")
 
     with get_db_session() as db_session:
-        tenants = list_gam_connected_tenants(db_session)
+        tenants = [tenant for tenant, _config in list_with_ad_server(db_session) if tenant.is_active]
 
         summary: dict[str, Any] = {
-            "total_tenants": len(tenants),
+            "total_tenants": 0,
             "successful": 0,
             "failed": 0,
             "details": [],
         }
 
-        for tenant, adapter_config in tenants:
+        for tenant in tenants:
             tenant_id = tenant.tenant_id
+            try:
+                account = connected_ad_server(tenant_id)
+            except (GAMNotConnected, AdCPConfigurationError):
+                continue
+            if not account.adapter_class.capabilities.reports_format_delivery:
+                continue
+            summary["total_tenants"] += 1
             logger.info(f"Processing tenant: {tenant.name} ({tenant_id})")
 
             try:
-                from src.adapters import gam
-                from src.core.adapter_factory import settings_of
-
-                gam_client = GAMClientManager(settings_of(gam, adapter_config)).get_client()
+                adapter = account.adapter(seller_identity(tenant_id))
 
                 # Aggregate metrics
                 service = FormatMetricsAggregationService(db_session)
-                tenant_summary = service.aggregate_metrics_for_tenant(tenant_id, gam_client, period_days)
+                tenant_summary = service.aggregate_metrics_for_tenant(tenant_id, adapter, period_days)
 
                 summary["successful"] += 1
                 summary["details"].append(
