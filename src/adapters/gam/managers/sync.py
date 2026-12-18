@@ -25,6 +25,7 @@ from src.adapters.gam.client import GAMClientManager
 from src.adapters.gam.managers.inventory import GAMInventoryManager
 from src.adapters.gam.managers.orders import GAMOrdersManager
 from src.adapters.gam_inventory_discovery import GAMInventoryDiscovery
+from src.core.adapter_id import GAM_ADAPTER_ID
 from src.core.database.models import SyncJob
 from src.services.sync_jobs import recording_job_failure
 
@@ -421,7 +422,7 @@ class GAMSyncManager:
             uow.sync_jobs.create(
                 sync_id,
                 sync_type,
-                adapter_type="google_ad_manager",
+                adapter_type=GAM_ADAPTER_ID,
                 status="pending",
                 triggered_by=triggered_by,
                 triggered_by_id=f"{triggered_by}_sync",

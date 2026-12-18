@@ -21,8 +21,8 @@ What replaced it needs no such surface:
   rule ``get_products`` applies per product. ``Product.channels`` is a real
   per-tenant column, admin-editable and AdCP-public. A tenant with no catalog
   falls back to the adapter class's defaults.
-* **degradation** -- an ``adapter_type`` outside ``ADAPTER_REGISTRY`` is ordinary
-  operator misconfiguration, and ``get_adapter_class`` already refuses it. Nothing
+* **degradation** -- an ``adapter_type`` that names no adapter id is ordinary
+  operator misconfiguration, and the factory already refuses it. Nothing
   simulates an outage.
 
 Targeting granularity has no per-tenant surface and deliberately gets none:
@@ -81,8 +81,8 @@ class TestMisconfiguredAdapterDegrades:
     def test_unresolvable_adapter_type_omits_channel_scope(self, integration_db):
         """A tenant pointed at an ad server that does not exist still gets an answer.
 
-        ``get_adapter_class`` raises ``AdCPConfigurationError`` for an
-        ``adapter_type`` outside ``ADAPTER_REGISTRY``; that call sits inside the
+        The factory raises ``TenantNotConfiguredError`` (``CONFIGURATION_ERROR``) for an
+        ``adapter_type`` that names no adapter id; that call sits inside the
         capabilities degradation boundary, so the response omits primary_channels and
         records an advisory rather than failing. Omission is the pin's spelling of
         unknown scope ("Omission means channel scope is unknown"); a present array is an

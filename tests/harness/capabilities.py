@@ -435,9 +435,9 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
         """E2E realization: point the tenant at an ad server that does not exist.
 
         A REAL operator misconfiguration, exercising a refusal production already
-        has: ``get_adapter_class`` (src/adapters/__init__.py) raises
-        ``AdCPConfigurationError`` for an ``adapter_type`` outside
-        ``ADAPTER_REGISTRY``, and ``seller_accounts`` is read inside the
+        has: the factory raises ``TenantNotConfiguredError`` (``CONFIGURATION_ERROR``) for an
+        ``adapter_type`` that names no adapter id
+        (``AdapterConfigRepository.parse_adapter_id``), and ``seller_accounts`` is read inside the
         capabilities degradation boundary, so the response degrades and records the
         advisory exactly as it would for a tenant whose operator typed the adapter
         name wrong.

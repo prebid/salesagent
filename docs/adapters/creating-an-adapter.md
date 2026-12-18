@@ -13,9 +13,14 @@ Every adapter subclasses `AdServerAdapter` in
 [`src/adapters/base.py`](../../src/adapters/base.py) and declares its
 identity and capabilities as class attributes:
 
-- `adapter_name` — the identifier the platform uses to look up per-principal
-  ad server IDs (`principal.get_adapter_id(adapter_name)`) and to tag audit
-  logs.
+- `id` — the adapter's identity, a `ClassVar` typed as `AdapterId`, the
+  `Literal` of every adapter id in
+  [`src/core/adapter_id.py`](../../src/core/adapter_id.py). It is the
+  `adapter_type` a tenant's `adapter_config` record names the adapter by, the
+  key of the registry, the key of a principal's ad server IDs
+  (`principal.get_adapter_id(cls.id)`), and the tag of the audit logs. Add the
+  new id to `AdapterId` and declare it once there; the base class refuses a
+  subclass that declares none.
 - `capabilities` — an `AdapterCapabilities` instance describing what the
   adapter supports.
 - `connection_config_class` and `product_config_class` — Pydantic schemas
@@ -38,9 +43,10 @@ missing field attached:
 
 ```python
 from src.adapters.base import AdServerAdapter
+from src.core.adapter_id import MYPLATFORM_ADAPTER_ID
 
 class MyPlatformAdapter(AdServerAdapter):
-    adapter_name = "myplatform"
+    id = MYPLATFORM_ADAPTER_ID
 
     def __init__(self, config, principal, creative_engine=None, tenant_id=None):
         super().__init__(config, principal, creative_engine, tenant_id)
@@ -109,9 +115,10 @@ under-report your platform:
 
 ## Register the adapter
 
-Add the class to `ADAPTER_REGISTRY` in
+Add the class to the tuple `ADAPTER_REGISTRY` is built from in
 [`src/adapters/__init__.py`](../../src/adapters/__init__.py). The registry
-key is the adapter type stored in the tenant's `adapter_config` record. The
+key is the class's `id`, the adapter type stored in the tenant's
+`adapter_config` record, in that one spelling. The
 adapter factory ([`src/core/adapter_factory.py`](../../src/core/adapter_factory.py))
 builds it through the class's entry in `_BUILDERS`; a registered class with no
 builder is refused with `CONFIGURATION_ERROR`. `get_adapter_schemas()` exposes the

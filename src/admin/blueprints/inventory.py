@@ -6,10 +6,10 @@ import logging
 from flask import Blueprint, jsonify, render_template, request
 from sqlalchemy import String, func, or_, select
 
+from src.adapters.google_ad_manager import GoogleAdManager
 from src.admin.form_validation import json_object_body
 from src.admin.utils import execute_limited, get_tenant_config_from_db, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
-from src.core.ad_server_names import is_gam_adapter_type
 from src.core.database.database_session import get_db_session
 from src.core.database.models import GAMInventory, GAMOrder, MediaBuy, Tenant
 from src.core.database.repositories.adapter_config import AdapterConfigRepository
@@ -243,7 +243,7 @@ def inventory_browser(tenant_id):
 
         # Check adapter type - GAM inventory features (ad units, placements) only for GAM
         # But Publishers & Properties tab is available for all adapters
-        is_gam = tenant.is_gam_tenant
+        is_gam = tenant.adapter_type == GoogleAdManager.id
 
         # Note: We allow non-GAM tenants to access this page for the Publishers & Properties tab
 
@@ -552,7 +552,7 @@ def sync_inventory(tenant_id):
 
         # Check adapter type - inventory sync is only for GAM
         adapter_type = AdapterConfigRepository(db_session, tenant_id).require_adapter_type()
-        if not is_gam_adapter_type(adapter_type):
+        if adapter_type != GoogleAdManager.id:
             return (
                 jsonify(
                     {

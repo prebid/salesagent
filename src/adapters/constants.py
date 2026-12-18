@@ -26,7 +26,6 @@ REQUIRED_UPDATE_ACTIONS = list(UPDATE_ACTIONS.keys())
 from src.core.errors.details import CapabilityRefusalDetails
 from src.core.platform_mappings import (  # noqa: F401
     _OLD_FIELD_MAP,
-    ADAPTER_PLATFORM_MAP,
     resolve_adapter_id,
 )
 

@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, NewType
 
-from src.adapters import get_adapter_class
+from src.adapters import ADAPTER_REGISTRY
 from src.adapters.base import AdServerAdapter
 from src.adapters.google_ad_manager import GoogleAdManager
 from src.adapters.mock_ad_server import MockAdServer
@@ -124,11 +124,7 @@ def seller_accounts(tenant_id: str) -> list[AdServerAccount]:
     config = read_adapter_config(tenant_id)
     if config is None:
         return []
-    return [
-        AdServerAccount(
-            key=ConnectionKey(tenant_id), adapter_class=get_adapter_class(config.adapter_type), _config=config
-        )
-    ]
+    return [AdServerAccount(key=ConnectionKey(tenant_id), adapter_class=_adapter_class(config), _config=config)]
 
 
 @dataclass(frozen=True)
@@ -409,7 +405,7 @@ def _build(identity: ResolvedIdentity, config: AdapterConfig | None) -> Adapter:
             config.adapter_type,
         )
         return _BUILDERS[MockAdServer](config, identity)
-    builder = _BUILDERS.get(get_adapter_class(config.adapter_type))
+    builder = _BUILDERS.get(_adapter_class(config))
     if builder is None:
         # Registered, but not built from its configuration yet: refused, never simulated.
         raise AdCPConfigurationError(
@@ -418,6 +414,17 @@ def _build(identity: ResolvedIdentity, config: AdapterConfig | None) -> Adapter:
             )
         )
     return builder(config, identity)
+
+
+def _adapter_class(config: AdapterConfig) -> type[AdServerAdapter]:
+    """The adapter class *config* names, by the adapter id it stores.
+
+    Raises:
+        TenantNotConfiguredError: The record names no adapter id.
+    """
+    from src.core.database.repositories.adapter_config import AdapterConfigRepository
+
+    return ADAPTER_REGISTRY[AdapterConfigRepository.parse_adapter_id(config)]
 
 
 def _simulating_adapter_config(config: AdapterConfig) -> dict[str, object]:
@@ -450,7 +457,7 @@ def _build_mock(config: AdapterConfig, identity: ResolvedIdentity) -> MockAdServ
             registry: an unknown ad server is refused everywhere.
     """
     tenant = identity.tenant
-    stands_in_for = get_adapter_class(config.adapter_type) if identity.in_sandbox else None
+    stands_in_for = _adapter_class(config) if identity.in_sandbox else None
     return MockAdServer(
         _simulating_adapter_config(config),
         identity.principal,
@@ -470,7 +477,7 @@ def _build_gam(config: AdapterConfig, identity: ResolvedIdentity) -> GoogleAdMan
     from src.core.database.repositories.adapter_config import AdapterConfigRepository
 
     adapter_config: dict[str, object] = {"enabled": True, **AdapterConfigRepository.get_gam_config(config)}
-    advertiser_id = identity.principal.get_adapter_id("gam")
+    advertiser_id = identity.principal.get_adapter_id(GoogleAdManager.id)
     adapter_config["company_id"] = advertiser_id
     trafficker_id = adapter_config.get("trafficker_id")
     return GoogleAdManager(
@@ -488,8 +495,7 @@ def _build_gam(config: AdapterConfig, identity: ResolvedIdentity) -> GoogleAdMan
     )
 
 
-#: The adapter classes this seller builds, keyed by class so a registry alias (``gam``) builds
-#: what its canonical name builds. A registered class missing here is refused, never simulated:
+#: The adapter classes this seller builds. A registered class missing here is refused, never simulated:
 #: Broadstreet until #2024 builds it from its configuration, Triton until #2539 repairs its live
 #: adapter (a sandbox account on either still gets the simulating adapter, decided first).
 _BUILDERS: Mapping[type[AdServerAdapter], Callable[[AdapterConfig, ResolvedIdentity], Adapter]] = {

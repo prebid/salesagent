@@ -22,6 +22,7 @@ from src.adapters.base import (
 )
 from src.adapters.constants import REQUIRED_UPDATE_ACTIONS
 from src.adapters.utils.pricing import resolve_package_rate
+from src.core.adapter_id import MOCK_ADAPTER_ID
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import (
     CapabilityRefusalDetails,
@@ -157,7 +158,7 @@ class MockAdServer(AdServerAdapter):
     It conforms to the AdServerAdapter interface.
     """
 
-    adapter_name = "mock"
+    id = MOCK_ADAPTER_ID
 
     # Mock adapter supports all common channels for testing
     # V3 channel names: display, olv, streaming_audio, social
@@ -336,7 +337,7 @@ class MockAdServer(AdServerAdapter):
     def _initialize_hitl_config(self):
         """Initialize Human-in-the-Loop configuration from principal platform_mappings."""
         # Extract HITL config from principal's mock platform mapping
-        mock_mapping = self.principal.platform_mappings.get("mock", {})
+        mock_mapping = self.principal.platform_mappings.get(self.id, {})
         self.hitl_config = mock_mapping.get("hitl_config", {})
 
         # Parse HITL settings with defaults

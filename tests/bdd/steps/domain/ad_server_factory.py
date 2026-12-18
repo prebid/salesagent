@@ -245,10 +245,8 @@ def then_every_package_carries_snapshot(ctx: dict) -> None:
 
 @given(parsers.parse('the buyer is advertiser "{advertiser_id}" at its "{adapter_type}" ad server'))
 def given_buyer_is_advertiser(ctx: dict, advertiser_id: str, adapter_type: str) -> None:
-    """The buyer's principal maps to *advertiser_id* under the key *adapter_type*'s adapter reads."""
-    from src.core.platform_mappings import ADAPTER_PLATFORM_MAP
-
-    ctx["env"].map_principal_to_advertiser(ADAPTER_PLATFORM_MAP[adapter_type], advertiser_id)
+    """The buyer's principal maps to *advertiser_id* under *adapter_type*, the key its adapter reads (its id)."""
+    ctx["env"].map_principal_to_advertiser(adapter_type, advertiser_id)
 
 
 @then("every package of the media buy it just created answers SNAPSHOT_UNSUPPORTED and carries no snapshot")

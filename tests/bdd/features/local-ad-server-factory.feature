@@ -33,8 +33,9 @@
 #
 # A tenant with no ad-server record, and a Google Ad Manager record with no network code, are
 # the same deployment misconfiguration, refused with the setting named where there is one. A
-# record naming the "gam" alias builds Google Ad Manager, which then refuses for want of
-# credentials. A stored buy reaches its ad server through the products its packages book; when
+# Google Ad Manager record with no credentials builds Google Ad Manager, which then refuses for
+# want of them. A record names its ad server by the adapter's id alone (AdServerAdapter.id):
+# any other spelling is an unknown ad server. A stored buy reaches its ad server through the products its packages book; when
 # the seller deletes that product, the buyer still sees no change: the buy keeps updating and
 # reporting delivery (#2483). Those two scenarios are strict xfails until #2483 lands; meanwhile
 # the seller refuses the update with CONFIGURATION_ERROR, reports the buy in a delivery read with
@@ -106,9 +107,8 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Then the response contains error code CONFIGURATION_ERROR
 
   # The seller's settings page answers whether the seller runs Google Ad Manager from the
-  # record, in any registry spelling: a record naming the "gam" alias is a GAM seller, so the
-  # page marks the GAM card current and shows the inventory sync status, as for the canonical
-  # name. The mock record is the control.
+  # record: a record naming Google Ad Manager's id is a GAM seller, so the page marks the GAM
+  # card current and shows the inventory sync status. The mock record is the control.
   @T-ADAPTER-FACTORY-gam-settings @ad_server_factory_products
   Scenario Outline: The settings page of a seller whose record names "<adapter_type>" shows it runs Google Ad Manager
     Given a tenant is configured for product discovery
@@ -120,7 +120,6 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
 
     Examples:
       | adapter_type      |
-      | gam               |
       | google_ad_manager |
 
   @T-ADAPTER-FACTORY-gam-settings-control @ad_server_factory_products
@@ -279,13 +278,13 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Then the response contains error code CONFIGURATION_ERROR
     And the refusal names the tenant
 
-  @T-ADAPTER-FACTORY-gam-alias @ad_server_factory_buys
-  Scenario: A record naming the "gam" alias builds the Google Ad Manager adapter
+  @T-ADAPTER-FACTORY-gam-no-credentials @ad_server_factory_buys
+  Scenario: A Google Ad Manager record with no credentials builds the Google Ad Manager adapter, which refuses naming them
     Given a valid create_media_buy request with packages
     And the account exists and is active
     When the Buyer Agent sends the create_media_buy request
     Then the response should succeed
-    Given the tenant runs the "gam" ad server
+    Given the tenant runs the "google_ad_manager" ad server
     When the Buyer Agent requests delivery for the media buy it just created
     Then the response contains error code CONFIGURATION_ERROR
     And the response error field is authentication

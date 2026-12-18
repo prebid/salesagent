@@ -99,9 +99,8 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
   @T-ADMIN-REFUSAL-009 @json @inventory-sync
   Scenario Outline: A sync started while one is running is refused with the running sync's id - <spelling>
     # The settings page's script follows the sync it is given, so the refusal names it.
-    # A record names Google Ad Manager by either spelling the adapter registry resolves to it
-    # (src/adapters/__init__.py ADAPTER_REGISTRY, "gam" and "google_ad_manager"). The adapter
-    # factory builds GAM for both, so the admin treats both as GAM.
+    # A record names Google Ad Manager by its adapter id alone (GoogleAdManager.id), the one
+    # spelling the adapter factory builds GAM for.
     Given the tenant is onboarded to Google Ad Manager
     And the tenant's ad-server record names Google Ad Manager "<spelling>"
     And the tenant's inventory sync "sync_bdd_already_running" is running
@@ -114,7 +113,6 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     Examples:
       | spelling          |
       | google_ad_manager |
-      | gam               |
 
   # The answer's format is decided from the caller, never the route
   # (src/admin/utils/helpers.py caller_reads_json): only a browser asking for a page gets

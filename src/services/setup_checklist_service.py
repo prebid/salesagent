@@ -13,6 +13,8 @@ from typing import Any, NoReturn
 from sqlalchemy import func, select
 
 from src.adapters.base import AdServerAdapter
+from src.adapters.google_ad_manager import GoogleAdManager
+from src.adapters.mock_ad_server import MockAdServer
 from src.core.adapter_factory import AdServerAccount, seller_accounts
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
@@ -566,10 +568,10 @@ class SetupChecklistService:
                 config_details = ad_server.refusal.message
             elif not ad_server.takes_buys:
                 config_details = f"{tenant.adapter_type} adapter cannot take a buy: this seller does not build it yet"
-            elif tenant.is_gam_tenant:
+            elif tenant.adapter_type == GoogleAdManager.id:
                 ad_server_fully_configured = True
                 config_details = "GAM configured - Test connection to verify"
-            elif tenant.adapter_type == "mock":
+            elif tenant.adapter_type == MockAdServer.id:
                 ad_server_fully_configured, config_details = _mock_adapter_config_state()
             elif ad_server.adapter_class.capabilities.configures_inventory_per_product:
                 ad_server_fully_configured = True
@@ -595,7 +597,7 @@ class SetupChecklistService:
         GAM inventory is synced from Google Ad Manager; an ad server whose inventory is
         configured on each product needs no sync; any other is shown complete with a note.
         """
-        if tenant.is_gam_tenant:
+        if tenant.adapter_type == GoogleAdManager.id:
             inventory_synced = gam_inventory_count > 0
             return SetupTask(
                 key="inventory_synced",

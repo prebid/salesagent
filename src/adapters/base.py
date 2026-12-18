@@ -21,6 +21,7 @@ from adcp.types.legacy import LegacyPackage as ResponsePackage
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from rich.console import Console
 
+from src.core.adapter_id import AdapterId
 from src.core.audit_logger import get_audit_logger
 from src.core.enum_helpers import enum_value
 from src.core.errors.codes import ErrorCode
@@ -353,6 +354,16 @@ class CreativeEngineAdapter(ABC):
 class AdServerAdapter(ABC):
     """Abstract base class for ad server adapters."""
 
+    #: The adapter's identity: the ``adapter_type`` a record names it by, the key of the registry
+    #: (``src/adapters/__init__.py``) and of a principal's ``platform_mappings``. Every subclass
+    #: declares one (``__init_subclass__``).
+    id: ClassVar[AdapterId]
+
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        super().__init_subclass__(**kwargs)
+        if not hasattr(cls, "id"):
+            raise TypeError(f"{cls.__name__} declares no adapter id (AdServerAdapter.id)")
+
     # Default advertising channels supported by this adapter
     # Subclasses should override with their supported channels
     default_channels: list[str] = []
@@ -387,15 +398,10 @@ class AdServerAdapter(ABC):
         self.tenant_id = tenant_id
         self.console = Console()
 
-        # Set adapter_principal_id after initialization when adapter_name is available
-        if hasattr(self.__class__, "adapter_name"):
-            self.adapter_principal_id = principal.get_adapter_id(self.__class__.adapter_name)
-        else:
-            self.adapter_principal_id = None
+        self.adapter_principal_id = principal.get_adapter_id(self.id)
 
-        # Initialize audit logger with adapter name and tenant_id
-        adapter_name = getattr(self.__class__, "adapter_name", self.__class__.__name__)
-        self.audit_logger = get_audit_logger(adapter_name, tenant_id)
+        # The audit logger tags each row with the adapter's id
+        self.audit_logger = get_audit_logger(self.id, tenant_id)
 
         # Manual approval mode - requires human approval for all operations
         self.manual_approval_required = config.get("manual_approval_required", False)

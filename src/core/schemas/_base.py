@@ -194,6 +194,7 @@ from adcp.types.legacy import LegacyPackageRequest as LibraryPackageRequest
 from adcp.types.legacy import LegacyPackageUpdate as LibraryPackageUpdate
 from adcp.types.legacy import LegacyUpdateMediaBuyRequest as LibraryUpdateMediaBuyRequest
 
+from src.core.adapter_id import AdapterId
 from src.core.config import get_pydantic_extra_mode
 from src.core.errors.codes import CODE_TABLE, AppErrorCode, ErrorCodeT
 from src.core.errors.details import EntityRefDetails, ErrorDetails
@@ -2855,11 +2856,11 @@ class Principal(SalesAgentBaseModel):
             billing_passthrough_only=row.billing_passthrough_only,
         )
 
-    def get_adapter_id(self, adapter_name: str) -> str | None:
+    def get_adapter_id(self, adapter_id: AdapterId) -> str | None:
         """Get the adapter-specific ID for this principal."""
         from src.core.platform_mappings import resolve_adapter_id
 
-        return resolve_adapter_id(self.platform_mappings, adapter_name)
+        return resolve_adapter_id(self.platform_mappings, adapter_id)
 
 
 # --- Performance Index ---

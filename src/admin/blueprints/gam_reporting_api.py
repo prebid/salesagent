@@ -16,6 +16,7 @@ from flask import Blueprint, jsonify, request
 
 from scripts.ops.gam_helper import get_ad_manager_client_for_tenant
 from src.adapters.gam_reporting_service import GAMReportingService
+from src.adapters.google_ad_manager import GoogleAdManager
 from src.admin.utils.helpers import require_tenant_access
 from src.core.database.repositories.uow import PrincipalUoW, TenantConfigUoW
 
@@ -62,7 +63,7 @@ def _tenant_uses_gam(tenant_id: str) -> bool:
     with TenantConfigUoW(tenant_id) as uow:
         assert uow.tenant_config is not None
         tenant = uow.tenant_config.get_tenant()
-        return tenant is not None and tenant.is_gam_tenant
+        return tenant is not None and tenant.adapter_type == GoogleAdManager.id
 
 
 def _principal_gam_advertiser_id(tenant_id: str, principal_id: str) -> tuple[bool, str | None]:
@@ -72,7 +73,7 @@ def _principal_gam_advertiser_id(tenant_id: str, principal_id: str) -> tuple[boo
         principal = uow.principals.get(principal_id)
         if principal is None:
             return False, None
-        return True, principal.get_adapter_id("gam")
+        return True, principal.get_adapter_id(GoogleAdManager.id)
 
 
 @gam_reporting_api.route("/api/tenant/<tenant_id>/gam/reporting", methods=["GET"])

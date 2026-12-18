@@ -88,7 +88,7 @@ _KEVEL_NETWORK_ID = "kevel-network-1"
 _KEVEL_API_KEY = "kevel-api-key-1"
 
 #: Audit operation the Mock adapter writes, one row per creative push, as
-#: ``"<adapter_name>.<operation>"`` — so the lookup below is a substring match.
+#: ``"<adapter id>.<operation>"`` — so the lookup below is a substring match.
 _CREATIVE_PUSH_OPERATION = "add_creative_assets"
 
 #: Audit operation ``MockAdServer`` writes once per ``create_media_buy`` it is handed.
@@ -121,7 +121,7 @@ def _adapter_operation_receipts(self: MediaBuyCreateEnv, operation: str) -> list
     ``AdCP.create_media_buy`` and a failed call is audited again as
     ``<TRANSPORT>.create_media_buy`` (``src/core/tool_error_logging.py``), so a bare
     substring match would count that bookkeeping as an ad-server call. The adapter writes
-    under its own ``adapter_name`` (``AdServerAdapter.__init__``), which is the prefix kept.
+    under its own ``id`` (``AdServerAdapter.__init__``), which is the prefix kept.
     """
     from src.core.database.repositories.audit_log import AuditLogRepository
 
@@ -130,7 +130,7 @@ def _adapter_operation_receipts(self: MediaBuyCreateEnv, operation: str) -> list
     rows = [
         row
         for row in AuditLogRepository(session, self.tenant_id).find_by_operation(operation)
-        if (row.operation or "").startswith(f"{MockAdServer.adapter_name}.")
+        if (row.operation or "").startswith(f"{MockAdServer.id}.")
     ]
     return [row.details or {} for row in sorted(rows, key=lambda r: r.log_id)]
 
