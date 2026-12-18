@@ -87,8 +87,8 @@ def _auto_configure(product_id: str, **product_columns: Any) -> dict[str, Any]:
         )
         PricingOptionFactory(product=product, pricing_model="cpm", currency="USD", is_fixed=True)
 
-        # Enter the GAM auto-config branch (guarded by adapter class name).
-        env.mock["adapter"].return_value.__class__ = GoogleAdManager
+        # Enter the GAM auto-config branch, guarded by the adapter's id (``adapter.id``).
+        env.mock["adapter"].return_value.id = GoogleAdManager.id
 
         with patch.object(GAMProductConfigService, "generate_default_config", side_effect=_spy):
             env.call_impl(req=_make_request(product_id))
