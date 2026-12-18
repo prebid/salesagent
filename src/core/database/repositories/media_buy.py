@@ -310,17 +310,19 @@ class MediaBuyRepository(SessionEffectsMixin):
         return [stored_package_of(package) for package in self.get_packages(media_buy_id)]
 
     def buy_packages_of_creative(self, creative_id: str, principal_id: str) -> list[tuple[MediaBuy, MediaPackage]]:
-        """Each package of the principal's own buys that the principal's creative is assigned to, with its buy."""
+        """Each package of the principal's own buys that the principal's creative is assigned to, with its buy.
+
+        Reads the buys the creative is assigned on, with their packages, and takes each assigned
+        package off ``buy.packages``, the buy's one package collection.
+        """
         rows = self._session.execute(
-            select(MediaBuy, MediaPackage)
-            .join(MediaPackage, MediaPackage.media_buy_id == MediaBuy.media_buy_id)
+            select(MediaBuy, CreativeAssignment.package_id)
             .join(
                 CreativeAssignment,
                 and_(
                     CreativeAssignment.tenant_id == MediaBuy.tenant_id,
                     CreativeAssignment.principal_id == MediaBuy.principal_id,
                     CreativeAssignment.media_buy_id == MediaBuy.media_buy_id,
-                    CreativeAssignment.package_id == MediaPackage.package_id,
                 ),
             )
             .where(
@@ -328,8 +330,17 @@ class MediaBuyRepository(SessionEffectsMixin):
                 MediaBuy.principal_id == principal_id,
                 CreativeAssignment.creative_id == creative_id,
             )
+            .options(selectinload(MediaBuy.packages))
         ).all()
-        return [(buy, package) for buy, package in rows]
+        assigned: dict[MediaBuy, set[str]] = {}
+        for buy, package_id in rows:
+            assigned.setdefault(buy, set()).add(package_id)
+        return [
+            (buy, package)
+            for buy, package_ids in assigned.items()
+            for package in buy.packages
+            if package.package_id in package_ids
+        ]
 
     def get_package(self, media_buy_id: str, package_id: str) -> MediaPackage | None:
         """The package *package_id* of the tenant's buy *media_buy_id*, from :meth:`get_packages`, or None."""
@@ -367,20 +378,21 @@ class MediaBuyRepository(SessionEffectsMixin):
         column is NOT NULL, so a None here would compile to ``IS NULL`` and silently
         match nothing instead of failing loudly.
 
-        Returns (MediaPackage, MediaBuy) tuple or None if not found.
+        Returns (MediaPackage, MediaBuy) tuple or None if not found. Reads the buy holding the
+        package, with its packages, and takes the package off ``buy.packages``.
         """
-        result = self._session.execute(
-            select(MediaPackage, MediaBuy)
-            .join(MediaBuy, MediaPackage.media_buy_id == MediaBuy.media_buy_id)
+        buy = self._session.scalars(
+            select(MediaBuy)
             .where(
-                MediaPackage.package_id == package_id,
                 MediaBuy.tenant_id == self._tenant_id,
                 MediaBuy.principal_id == principal_id,
+                MediaBuy.packages.any(package_id=package_id),
             )
+            .options(selectinload(MediaBuy.packages))
         ).first()
-        if result is None:
+        if buy is None:
             return None
-        return result[0], result[1]
+        return next(package for package in buy.packages if package.package_id == package_id), buy
 
     # ------------------------------------------------------------------
     # Tenant-wide list queries (for admin/dashboard)

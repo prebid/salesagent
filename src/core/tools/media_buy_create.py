@@ -930,7 +930,6 @@ def execute_approved_media_buy(
         The ``ApprovalResult``: what the approval did, and the typed error it stopped on.
     """
 
-    from src.core.database.models import MediaPackage as DBMediaPackage
     from src.core.database.repositories import MediaBuyUoW
 
     logger.info(log_safe(f"[APPROVAL] Executing adapter creation for approved media buy {media_buy_id}"))
@@ -1032,10 +1031,8 @@ def execute_approved_media_buy(
                 total_budget=media_buy.budget or Decimal(0),
             )
 
-            # Load packages from media_packages table
-            # FIXME(#1119): read media_buy.packages, the buy's one package collection
-            stmt_packages = select(DBMediaPackage).filter_by(media_buy_id=media_buy_id)
-            db_packages = session.scalars(stmt_packages).all()
+            # The buy's packages, read through its one package collection
+            db_packages = list(media_buy.packages)
 
             if not db_packages:
                 logger.error(f"[APPROVAL] No packages found for media buy {media_buy_id}")
