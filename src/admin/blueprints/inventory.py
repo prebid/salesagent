@@ -6,6 +6,7 @@ import logging
 from flask import Blueprint, jsonify, render_template, request
 from sqlalchemy import String, func, or_, select
 
+from src.adapters.gam.connection import require_gam_config
 from src.adapters.google_ad_manager import GoogleAdManager
 from src.admin.form_validation import json_object_body
 from src.admin.utils import execute_limited, get_tenant_config_from_db, require_tenant_access
@@ -198,7 +199,7 @@ def get_targeting_values(tenant_id, key_id):
 
         # Query GAM in real-time for values
         logger.info(f"Fetching targeting values for tenant={tenant_id}, key_id={key_id}")
-        adapter_config = AdapterConfigRepository(db_session, tenant_id).require_gam_config()
+        adapter_config = require_gam_config(AdapterConfigRepository(db_session, tenant_id))
 
         from src.adapters.gam.client import GAMClientManager
         from src.adapters.gam_inventory_discovery import GAMInventoryDiscovery
@@ -310,7 +311,7 @@ def sync_orders(tenant_id):
     with get_db_session() as db_session:
         tenants = TenantConfigRepository(db_session, tenant_id)
         tenants.require(tenants.get_tenant)
-        adapter_config = AdapterConfigRepository(db_session, tenant_id).require_gam_config()
+        adapter_config = require_gam_config(AdapterConfigRepository(db_session, tenant_id))
         answer = GAMOrdersService(db_session).sync_tenant_orders_as_job(
             adapter_config, triggered_by="admin_ui", triggered_by_id="system"
         )
@@ -562,7 +563,7 @@ def sync_inventory(tenant_id):
                 400,
             )
 
-        AdapterConfigRepository(db_session, tenant_id).require_gam_config()
+        require_gam_config(AdapterConfigRepository(db_session, tenant_id))
 
     # Parse request body
     data = json_object_body()

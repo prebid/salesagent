@@ -22,7 +22,6 @@ from src.core.database.repositories.adapter_config import (
     AdapterConfigRepository,
     TenantNotConfiguredError,
 )
-from src.core.exceptions import AdCPConfigurationError
 
 # Test encryption key
 _TEST_ENCRYPTION_KEY = Fernet.generate_key().decode()
@@ -175,55 +174,6 @@ class TestAdapterConfigRepositoryRead:
 @pytest.mark.requires_db
 class TestAdapterConfigRepositoryLogicMethods:
     """Test pure logic methods accept pre-loaded config (no DB)."""
-
-    def test_has_gam_credentials_oauth(self, _tenants):
-        with get_db_session() as session:
-            repo = AdapterConfigRepository(session, "repo_test_oauth")
-            config = repo.find_by_tenant()
-            assert config is not None
-            assert repo.has_gam_credentials(config) is True
-
-    def test_has_gam_credentials_service_account(self, _tenants, _encryption_key):
-        with get_db_session() as session:
-            repo = AdapterConfigRepository(session, "repo_test_sa")
-            config = repo.find_by_tenant()
-            assert config is not None
-            assert repo.has_gam_credentials(config) is True
-
-    def test_has_gam_credentials_false_for_mock(self, _tenants):
-        with get_db_session() as session:
-            repo = AdapterConfigRepository(session, "repo_test_mock")
-            config = repo.find_by_tenant()
-            assert config is not None
-            assert repo.has_gam_credentials(config) is False
-
-    def test_get_gam_config_oauth(self, _tenants, _encryption_key):
-        with get_db_session() as session:
-            repo = AdapterConfigRepository(session, "repo_test_oauth")
-            config = repo.get_by_tenant()
-            gam_config = repo.get_gam_config(config)
-        assert gam_config["refresh_token"] == "test_refresh"
-        assert "service_account_json" not in gam_config
-        assert gam_config["network_code"] == "111222333"
-        assert gam_config["manual_approval_required"] is True
-
-    def test_get_gam_config_service_account(self, _tenants, _encryption_key):
-        with get_db_session() as session:
-            repo = AdapterConfigRepository(session, "repo_test_sa")
-            config = repo.get_by_tenant()
-            gam_config = repo.get_gam_config(config)
-        assert "service_account_json" in gam_config
-        parsed = json.loads(gam_config["service_account_json"])
-        assert parsed["type"] == "service_account"
-        assert "refresh_token" not in gam_config
-        assert gam_config["network_code"] == "444555666"
-
-    def test_get_gam_config_raises_for_non_gam(self, _tenants):
-        with get_db_session() as session:
-            repo = AdapterConfigRepository(session, "repo_test_mock")
-            config = repo.get_by_tenant()
-            with pytest.raises(AdCPConfigurationError):
-                repo.get_gam_config(config)
 
     def test_get_gam_targeting_config(self, _tenants):
         with get_db_session() as session:

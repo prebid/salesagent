@@ -73,7 +73,7 @@ def test_gam_sign_in_keeps_the_ad_server_of_an_existing_record(authenticated_adm
 
     GAM sign-in creates a GAM record only for a tenant with none; it never changes an existing
     record's ad server (owner ruling 2026-12-15, as on main). The OAuth callback stores its token
-    on the same record through the same repository method (``gam_sign_in_record``).
+    on the same record through the same repository method (``find_or_add(GoogleAdManager.id)``).
     """
     from src.core.database.models import Tenant
     from tests.factories import AdapterConfigFactory

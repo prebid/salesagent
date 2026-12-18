@@ -15,11 +15,12 @@ from typing import Any
 from flask import Blueprint, Response, jsonify, request
 from sqlalchemy import func, select
 
+from src.adapters.gam.connection import list_gam_tenants, require_gam_config
 from src.adapters.google_ad_manager import GoogleAdManager
 from src.admin.auth_helpers import api_key_prefix, mint_stored_api_key, require_api_key_auth
 from src.admin.form_validation import json_object_body
 from src.core.database.models import SyncJob, Tenant
-from src.core.database.repositories.adapter_config import AdapterConfigRepository, list_gam_tenants
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.operator_errors import FormIssue, InvalidFormInput
 from src.services.gam_inventory_service import db_session as gam_db_session
 
@@ -75,7 +76,7 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
         if adapter_configs.require_adapter_type() != GoogleAdManager.id:
             return jsonify({"error": "Only Google Ad Manager sync is currently supported"}), 400
 
-        adapter_config = adapter_configs.require_gam_config()
+        adapter_config = require_gam_config(adapter_configs)
 
         # Get request parameters
         data = json_object_body()
@@ -410,7 +411,7 @@ def sync_tenant_orders(tenant_id: str) -> tuple[Response, int]:
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 
-        adapter_config = AdapterConfigRepository(db_session(), tenant_id).require_gam_config()
+        adapter_config = require_gam_config(AdapterConfigRepository(db_session(), tenant_id))
 
         # A failure marks the job failed and raises SyncFailed, which the admin error
         # handler answers with the text the job stores.

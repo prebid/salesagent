@@ -13,9 +13,9 @@ import requests
 # Add parent directory to path to import modules
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from src.adapters.gam.connection import list_gam_connected_tenants
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
-from src.core.database.repositories.adapter_config import list_gam_connected_tenants
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)

@@ -118,7 +118,7 @@ class ConnectionTestFailed(UpstreamFailure):
 class GAMNotConnected(StateConflict):
     """A request needs the tenant's Google Ad Manager connection, and the tenant has none.
 
-    Raised by ``AdapterConfigRepository.require_gam_config``: the tenant's adapter is not
+    Raised by ``require_gam_config`` (``src.adapters.gam.connection``): the tenant's adapter is not
     GAM, or it stores no network code or no credentials (OAuth or service account).
     """
 

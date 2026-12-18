@@ -15,7 +15,9 @@ from src.adapters.gam.client import (
     current_network,
     current_network_user,
 )
+from src.adapters.gam.connection import require_gam_config
 from src.adapters.gam_inventory_discovery import GAMInventoryDiscovery
+from src.adapters.google_ad_manager import GoogleAdManager
 from src.admin.form_validation import json_object_body, parse_json_field
 from src.admin.gam_utils import GAMOAuthNotConfigured, InvalidGAMRefreshToken
 from src.admin.utils import require_tenant_access
@@ -334,7 +336,7 @@ def configure_gam(tenant_id):
             raise TenantNotFound(f"Tenant {tenant_id}")
 
         # The tenant's record, or a new GAM record when it has none; its ad server is kept.
-        adapter_config = AdapterConfigRepository(db_session, tenant_id).gam_sign_in_record()
+        adapter_config = AdapterConfigRepository(db_session, tenant_id).find_or_add(GoogleAdManager.id)
 
         # Update GAM configuration in adapter_config
         adapter_config.gam_network_code = network_code
@@ -423,7 +425,7 @@ def get_gam_custom_targeting_keys(tenant_id):
     with get_db_session() as db_session:
         tenants = TenantConfigRepository(db_session, tenant_id)
         tenants.require(tenants.get_tenant)
-        adapter_config = AdapterConfigRepository(db_session, tenant_id).require_gam_config()
+        adapter_config = require_gam_config(AdapterConfigRepository(db_session, tenant_id))
         client = GAMClientManager.for_adapter_config(adapter_config).get_client()
         discovery = GAMInventoryDiscovery(client=client, tenant_id=tenant_id)
 

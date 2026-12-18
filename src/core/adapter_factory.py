@@ -442,9 +442,10 @@ def _build_gam(config: AdapterConfig, identity: ResolvedIdentity) -> GoogleAdMan
     The advertiser is the principal's own answer (``Principal.get_adapter_id``), the one reader
     of its platform mappings.
     """
+    from src.adapters.gam.connection import get_gam_config
     from src.core.database.repositories.adapter_config import AdapterConfigRepository
 
-    adapter_config: dict[str, object] = {"enabled": True, **AdapterConfigRepository.get_gam_config(config)}
+    adapter_config: dict[str, object] = {"enabled": True, **get_gam_config(config)}
     advertiser_id = identity.principal.get_adapter_id(GoogleAdManager.id)
     adapter_config["company_id"] = advertiser_id
     trafficker_id = adapter_config.get("trafficker_id")

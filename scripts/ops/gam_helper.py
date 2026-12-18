@@ -4,6 +4,7 @@ import logging
 
 from googleads import ad_manager
 
+from src.adapters.gam.connection import require_gam_config
 from src.adapters.google_ad_manager import GoogleAdManager
 from src.core.database.database_session import get_db_session
 from src.core.database.repositories.adapter_config import AdapterConfigRepository
@@ -24,7 +25,7 @@ def get_ad_manager_client_for_tenant(tenant_id: str) -> ad_manager.AdManagerClie
     from src.adapters.gam.client import GAMClientManager
 
     with get_db_session() as db_session:
-        adapter_config = AdapterConfigRepository(db_session, tenant_id).require_gam_config()
+        adapter_config = require_gam_config(AdapterConfigRepository(db_session, tenant_id))
         return GAMClientManager.for_adapter_config(adapter_config).get_client()
 
 
