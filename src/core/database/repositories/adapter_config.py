@@ -26,7 +26,6 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from src.core.adapter_id import AdapterId, is_adapter_id
 from src.core.database.models import AdapterConfig, Tenant
 from src.core.errors.details import ConfigurationDetails
 from src.core.exceptions import AdCPConfigurationError
@@ -34,7 +33,7 @@ from src.core.operator_errors import NoAdapterConfigured
 
 
 class TenantNotConfiguredError(AdCPConfigurationError):
-    """A tenant has no ad server: no AdapterConfig row, or one naming no adapter id.
+    """A tenant has no ad server: no AdapterConfig row, or one naming no registered adapter.
 
     In the AdCP hierarchy because we define it and we raise it. CONFIGURATION_ERROR
     is what it always meant -- seller-side setup the buyer cannot supply, which the
@@ -110,17 +109,6 @@ class AdapterConfigRepository:
     # ------------------------------------------------------------------
     # Logic methods (pure — accept pre-loaded config, no DB)
     # ------------------------------------------------------------------
-
-    @staticmethod
-    def parse_adapter_id(config: AdapterConfig) -> AdapterId:
-        """The adapter id *config* names: the one read of a stored ``adapter_type``.
-
-        Raises:
-            TenantNotConfiguredError: The record names no adapter id, in its exact spelling.
-        """
-        if not is_adapter_id(config.adapter_type):
-            raise TenantNotConfiguredError(config.tenant_id)
-        return config.adapter_type
 
     @staticmethod
     def get_gam_targeting_config(config: AdapterConfig) -> dict[str, Any]:

@@ -3,7 +3,7 @@ import random
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, ClassVar, Literal
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +22,6 @@ from src.adapters.base import (
 )
 from src.adapters.constants import REQUIRED_UPDATE_ACTIONS
 from src.adapters.utils.pricing import resolve_package_rate
-from src.core.adapter_id import MOCK_ADAPTER_ID
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import (
     CapabilityRefusalDetails,
@@ -158,7 +157,7 @@ class MockAdServer(AdServerAdapter):
     It conforms to the AdServerAdapter interface.
     """
 
-    id = MOCK_ADAPTER_ID
+    id: ClassVar[Literal["mock"]] = "mock"
 
     # Mock adapter supports all common channels for testing
     # V3 channel names: display, olv, streaming_audio, social

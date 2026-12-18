@@ -385,14 +385,19 @@ def _build(identity: ResolvedIdentity, config: AdapterConfig | None) -> Adapter:
 
 
 def _adapter_class(config: AdapterConfig) -> type[AdServerAdapter]:
-    """The adapter class *config* names, by the adapter id it stores.
+    """The adapter class *config* names: the one place a stored ``adapter_type`` becomes an adapter.
+
+    The record stores a plain string, which nothing else checks against the registered adapters.
 
     Raises:
-        TenantNotConfiguredError: The record names no adapter id.
+        TenantNotConfiguredError: The record names no registered adapter.
     """
-    from src.core.database.repositories.adapter_config import AdapterConfigRepository
+    from src.core.database.repositories.adapter_config import TenantNotConfiguredError
 
-    return ADAPTER_REGISTRY[AdapterConfigRepository.parse_adapter_id(config)]
+    adapter_class = ADAPTER_REGISTRY.get(config.adapter_type)
+    if adapter_class is None:
+        raise TenantNotConfiguredError(config.tenant_id)
+    return adapter_class
 
 
 def _simulating_adapter_config(config: AdapterConfig) -> dict[str, object]:

@@ -13,14 +13,12 @@ Every adapter subclasses `AdServerAdapter` in
 [`src/adapters/base.py`](../../src/adapters/base.py) and declares its
 identity and capabilities as class attributes:
 
-- `id` — the adapter's identity, a `ClassVar` typed as `AdapterId`, the
-  `Literal` of every adapter id in
-  [`src/core/adapter_id.py`](../../src/core/adapter_id.py). It is the
-  `adapter_type` a tenant's `adapter_config` record names the adapter by, the
-  key of the registry, the key of a principal's ad server IDs
-  (`principal.get_adapter_id(cls.id)`), and the tag of the audit logs. Add the
-  new id to `AdapterId` and declare it once there; the base class refuses a
-  subclass that declares none.
+- `id` — the adapter's identity, a `ClassVar` typed as the `Literal` of its own
+  value and written once, on the class. It is the `adapter_type` a tenant's
+  `adapter_config` record names the adapter by, the key of the registry, the
+  key of a principal's ad server IDs (`principal.get_adapter_id(cls.id)`), and
+  the tag of the audit logs. Everything else reads it off the class
+  (`MyPlatformAdapter.id`); building the registry fails on a class without one.
 - `capabilities` — an `AdapterCapabilities` instance describing what the
   adapter supports.
 - `connection_config_class` and `product_config_class` — Pydantic schemas
@@ -42,11 +40,12 @@ Validate required configuration in your `__init__` with
 missing field attached:
 
 ```python
+from typing import ClassVar, Literal
+
 from src.adapters.base import AdServerAdapter
-from src.core.adapter_id import MYPLATFORM_ADAPTER_ID
 
 class MyPlatformAdapter(AdServerAdapter):
-    id = MYPLATFORM_ADAPTER_ID
+    id: ClassVar[Literal["myplatform"]] = "myplatform"
 
     def __init__(self, config, principal, creative_engine=None, tenant_id=None):
         super().__init__(config, principal, creative_engine, tenant_id)

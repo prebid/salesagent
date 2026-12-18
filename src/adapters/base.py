@@ -21,7 +21,6 @@ from adcp.types.legacy import LegacyPackage as ResponsePackage
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from rich.console import Console
 
-from src.core.adapter_id import AdapterId
 from src.core.audit_logger import get_audit_logger
 from src.core.enum_helpers import enum_value
 from src.core.errors.codes import ErrorCode
@@ -352,14 +351,9 @@ class AdServerAdapter(ABC):
     """Abstract base class for ad server adapters."""
 
     #: The adapter's identity: the ``adapter_type`` a record names it by, the key of the registry
-    #: (``src/adapters/__init__.py``) and of a principal's ``platform_mappings``. Every subclass
-    #: declares one (``__init_subclass__``).
-    id: ClassVar[AdapterId]
-
-    def __init_subclass__(cls, **kwargs: object) -> None:
-        super().__init_subclass__(**kwargs)
-        if not hasattr(cls, "id"):
-            raise TypeError(f"{cls.__name__} declares no adapter id (AdServerAdapter.id)")
+    #: (``src/adapters/__init__.py``) and of a principal's ``platform_mappings``. Each adapter
+    #: class writes its own, once; everything else reads it off the class.
+    id: ClassVar[str]
 
     # Default advertising channels supported by this adapter
     # Subclasses should override with their supported channels

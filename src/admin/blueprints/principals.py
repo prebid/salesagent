@@ -151,8 +151,8 @@ def create_principal(tenant_id):
 
     principal_id = f"prin_{uuid.uuid4().hex[:8]}"
 
-    # Build platform mappings
-    platform_mappings = {}
+    # Build platform mappings, keyed by adapter id
+    platform_mappings: dict[str, dict[str, object]] = {}
 
     # GAM advertiser mapping
     gam_advertiser_id = request.form.get("gam_advertiser_id", "").strip()

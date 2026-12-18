@@ -436,8 +436,8 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
 
         A REAL operator misconfiguration, exercising a refusal production already
         has: the factory raises ``TenantNotConfiguredError`` (``CONFIGURATION_ERROR``) for an
-        ``adapter_type`` that names no adapter id
-        (``AdapterConfigRepository.parse_adapter_id``), and capabilities answers that refusal
+        ``adapter_type`` that names no registered adapter (the registry lookup in
+        ``adapter_factory._adapter_class``), and capabilities answers that refusal
         as a seller with no ad server: no adapter channels, pricing models or targeting.
 
         This is why the "unavailable" simulation flag is not needed: no new

@@ -13,7 +13,8 @@ from typing import Any
 from unittest.mock import MagicMock
 
 from src.adapters.constants import resolve_adapter_id
-from src.core.adapter_id import GAM_ADAPTER_ID, MOCK_ADAPTER_ID
+from src.adapters.google_ad_manager import GoogleAdManager
+from src.adapters.mock_ad_server import MockAdServer
 from src.core.schemas import MediaPackage
 
 # ---------------------------------------------------------------------------
@@ -21,72 +22,72 @@ from src.core.schemas import MediaPackage
 # ---------------------------------------------------------------------------
 
 
-class TestResolveAdapterId:
+class TestResolveAdvertiserFromMappings:
     """Tests for resolve_adapter_id() — maps an adapter id + platform_mappings to an advertiser ID."""
 
     def test_gam_nested_advertiser_id(self):
         """GAM resolves advertiser_id from the mapping under its id."""
         mappings = {"google_ad_manager": {"advertiser_id": "12345"}}
-        assert resolve_adapter_id(mappings, GAM_ADAPTER_ID) == "12345"
+        assert resolve_adapter_id(mappings, GoogleAdManager.id) == "12345"
 
     def test_mock_nested_advertiser_id(self):
         """Mock adapter resolves advertiser_id from nested mock dict."""
         mappings = {"mock": {"advertiser_id": "mock-1"}}
-        assert resolve_adapter_id(mappings, MOCK_ADAPTER_ID) == "mock-1"
+        assert resolve_adapter_id(mappings, MockAdServer.id) == "mock-1"
 
     def test_nested_id_field_fallback(self):
         """When advertiser_id is absent, falls back to 'id' field."""
         mappings = {"mock": {"id": "fallback-id"}}
-        assert resolve_adapter_id(mappings, MOCK_ADAPTER_ID) == "fallback-id"
+        assert resolve_adapter_id(mappings, MockAdServer.id) == "fallback-id"
 
     def test_nested_company_id_field_fallback(self):
         """When advertiser_id and id are absent, falls back to 'company_id'."""
         mappings = {"mock": {"company_id": "comp-77"}}
-        assert resolve_adapter_id(mappings, MOCK_ADAPTER_ID) == "comp-77"
+        assert resolve_adapter_id(mappings, MockAdServer.id) == "comp-77"
 
     def test_nested_field_priority_order(self):
         """advertiser_id takes priority over id and company_id."""
         mappings = {"mock": {"advertiser_id": "first", "id": "second", "company_id": "third"}}
-        assert resolve_adapter_id(mappings, MOCK_ADAPTER_ID) == "first"
+        assert resolve_adapter_id(mappings, MockAdServer.id) == "first"
 
     def test_id_takes_priority_over_company_id(self):
         """id takes priority over company_id when advertiser_id is absent."""
         mappings = {"mock": {"id": "second", "company_id": "third"}}
-        assert resolve_adapter_id(mappings, MOCK_ADAPTER_ID) == "second"
+        assert resolve_adapter_id(mappings, MockAdServer.id) == "second"
 
     def test_old_field_name_fallback_gam(self):
         """Falls back to legacy gam_advertiser_id field."""
         mappings = {"gam_advertiser_id": "legacy-gam-99"}
-        assert resolve_adapter_id(mappings, GAM_ADAPTER_ID) == "legacy-gam-99"
+        assert resolve_adapter_id(mappings, GoogleAdManager.id) == "legacy-gam-99"
 
     def test_old_field_name_fallback_mock(self):
         """Falls back to legacy mock_advertiser_id field."""
         mappings = {"mock_advertiser_id": "legacy-mock-7"}
-        assert resolve_adapter_id(mappings, MOCK_ADAPTER_ID) == "legacy-mock-7"
+        assert resolve_adapter_id(mappings, MockAdServer.id) == "legacy-mock-7"
 
     def test_nested_takes_priority_over_old_field(self):
         """Nested format is preferred over legacy flat field."""
         mappings = {"google_ad_manager": {"advertiser_id": "nested-1"}, "gam_advertiser_id": "legacy-2"}
-        assert resolve_adapter_id(mappings, GAM_ADAPTER_ID) == "nested-1"
+        assert resolve_adapter_id(mappings, GoogleAdManager.id) == "nested-1"
 
     def test_empty_platform_mappings(self):
         """Empty platform_mappings dict returns None."""
-        assert resolve_adapter_id({}, GAM_ADAPTER_ID) is None
+        assert resolve_adapter_id({}, GoogleAdManager.id) is None
 
     def test_platform_key_present_but_empty_dict(self):
         """Platform key exists but contains an empty dict; returns None."""
         mappings = {"google_ad_manager": {}}
-        assert resolve_adapter_id(mappings, GAM_ADAPTER_ID) is None
+        assert resolve_adapter_id(mappings, GoogleAdManager.id) is None
 
     def test_none_advertiser_id_returns_none(self):
         """If advertiser_id is explicitly None, returns None."""
         mappings = {"mock": {"advertiser_id": None}}
-        assert resolve_adapter_id(mappings, MOCK_ADAPTER_ID) is None
+        assert resolve_adapter_id(mappings, MockAdServer.id) is None
 
     def test_integer_advertiser_id_coerced_to_string(self):
         """Integer values are coerced to string."""
         mappings = {"mock": {"advertiser_id": 42}}
-        assert resolve_adapter_id(mappings, MOCK_ADAPTER_ID) == "42"
+        assert resolve_adapter_id(mappings, MockAdServer.id) == "42"
 
 
 # ---------------------------------------------------------------------------
