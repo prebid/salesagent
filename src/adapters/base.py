@@ -8,6 +8,8 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, ClassVar, Protocol, TypeVar
 
 if TYPE_CHECKING:
+    from src.core.audit_logger import AuditLogger
+    from src.core.resolved_identity import ResolvedIdentity
     from src.core.schemas import Snapshot, Targeting
 
 from adcp.types import BrandReference
@@ -21,7 +23,6 @@ from adcp.types.legacy import LegacyPackage as ResponsePackage
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from rich.console import Console
 
-from src.core.audit_logger import get_audit_logger
 from src.core.enum_helpers import enum_value
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import ErrorProblem
@@ -34,7 +35,6 @@ from src.core.schemas import (
     CreateMediaBuyRequest,
     Format,
     MediaPackage,
-    Principal,
     PushNotificationConfig,
     ReportingPeriod,
 )
@@ -366,8 +366,15 @@ class CreativeEngineAdapter(ABC):
         pass
 
 
-class AdServerAdapter(ABC):
-    """Abstract base class for ad server adapters."""
+class AdServerAdapter[SettingsT: AdapterSettings](ABC):
+    """Abstract base class for ad server adapters, generic in the module's ``Settings``.
+
+    Every adapter is built as ``Adapter(settings, identity)`` (docs/design/ad-server-boundary.md,
+    "Adapters and their settings"): its typed settings, and the caller it acts for. An adapter
+    serves one identity for one call, and reads the caller's registration with it (the
+    principal's ``platform_mappings`` entry under the module's ``ID``) when an operation needs
+    it, never in the constructor.
+    """
 
     # Default advertising channels supported by this adapter
     # Subclasses should override with their supported channels
@@ -384,35 +391,27 @@ class AdServerAdapter(ABC):
     # Product config schema - override in subclasses (optional)
     product_config_class: type[BaseProductConfig] | None = None
 
+    #: Tags each audit row with the adapter's ``ID``; each adapter builds its own.
+    audit_logger: AuditLogger
+
     def __init__(
         self,
-        config: dict[str, Any],
-        principal: Principal,
-        creative_engine: CreativeEngineAdapter | None = None,
-        tenant_id: str | None = None,
+        settings: SettingsT,
+        identity: ResolvedIdentity,
         *,
-        adapter_id: str,
+        creative_engine: CreativeEngineAdapter | None = None,
     ):
-        """``adapter_id`` is the adapter module's ``ID``, which each adapter passes for itself."""
-        if not tenant_id:
-            raise AdCPConfigurationError()
-        self.config = config
-        self.principal = principal
-        self.principal_id = principal.principal_id  # For backward compatibility
+        self.settings = settings
+        self.identity = identity
+        self.principal = identity.principal
+        self.principal_id = identity.principal.principal_id
         self.creative_engine = creative_engine
-        self.tenant_id = tenant_id
+        self.tenant_id = identity.tenant_id
         self.console = Console()
 
-        self.adapter_principal_id = principal.get_adapter_id(adapter_id)
-
-        # The audit logger tags each row with the adapter's id
-        self.audit_logger = get_audit_logger(adapter_id, tenant_id)
-
-        # Manual approval mode - requires human approval for all operations
-        self.manual_approval_required = config.get("manual_approval_required", False)
-        self.manual_approval_operations = set(
-            config.get("manual_approval_operations", ["create_media_buy", "update_media_buy", "add_creative_assets"])
-        )
+        # Manual approval mode - requires human approval for the operations it covers
+        self.manual_approval_required = settings.manual_approval_required
+        self.manual_approval_operations = set(settings.manual_approval_operations)
 
     def _require_config(self, value: _ConfigT | None, *, field: str) -> _ConfigT:
         """Return ``value`` when present; otherwise raise ``AdCPConfigurationError``.
@@ -784,21 +783,26 @@ class AdServerAdapter(ABC):
         return []
 
 
-class AdapterModule(Protocol):
+#: The settings type an adapter module declares, as the registry's type parameter reads it.
+ModuleSettingsT = TypeVar("ModuleSettingsT", bound=AdapterSettings)
+
+
+class AdapterModule(Protocol[ModuleSettingsT]):
     """What an adapter module exposes: the interface every package under ``src/adapters/`` satisfies.
 
     An adapter is a module (``src.adapters.gam``, ``src.adapters.mock``), not a class. ``ID`` is
     the module constant a record stores and the registry keys by; ``Adapter`` and ``Settings``
     carry the same names in every module. The registry (``src.adapters.ADAPTERS``) is typed by
-    this protocol, so mypy checks each module against it. The interface grows one concern at a
-    time (docs/design/ad-server-boundary.md, "An adapter is a module").
+    this protocol, so mypy checks each module against it, and the protocol is generic in the
+    module's ``Settings``, so ``settings_of(gam, record)`` is a ``gam.Settings``. The interface
+    grows one concern at a time (docs/design/ad-server-boundary.md, "An adapter is a module").
     """
 
     @property
     def ID(self) -> str: ...  # noqa: N802 -- the module constant's name
 
     @property
-    def Adapter(self) -> type[AdServerAdapter]: ...  # noqa: N802 -- the module's class
+    def Adapter(self) -> type[AdServerAdapter[ModuleSettingsT]]: ...  # noqa: N802 -- the module's class
 
     @property
-    def Settings(self) -> type[AdapterSettings]: ...  # noqa: N802 -- the module's class
+    def Settings(self) -> type[ModuleSettingsT]: ...  # noqa: N802 -- the module's class

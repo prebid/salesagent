@@ -87,7 +87,9 @@ class GAMOrdersService:
         self.db.commit()
 
         with recording_failure(self.db, sync_job, f"Orders sync failed for tenant {tenant_id}"):
-            client = GAMClientManager.for_adapter_config(adapter_config).get_client()
+            from src.core.adapter_factory import settings_of
+
+            client = GAMClientManager(settings_of(gam, adapter_config)).get_client()
             summary = self.sync_tenant_orders(tenant_id, client)
             sync_jobs.mark_completed(sync_job.sync_id, summary)
             self.db.commit()

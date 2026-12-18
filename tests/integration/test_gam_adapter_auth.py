@@ -19,14 +19,16 @@ from unittest.mock import patch
 
 import pytest
 from cryptography.fernet import Fernet
-from sqlalchemy import delete, select
+from sqlalchemy import delete
 
-from src.adapters.gam import build_gam_config_from_adapter
-from src.core.adapter_factory import seller_ad_server
+from src.adapters import gam
+from src.adapters.gam.settings import OAuth, ServiceAccount
+from src.core.adapter_factory import seller_ad_server, settings_of
 from src.core.database.database_session import get_db_session
 from src.core.database.models import AdapterConfig
 from src.core.database.models import Principal as ModelPrincipal
 from src.core.database.models import Tenant as ModelTenant
+from src.core.database.repositories.adapter_config import read_adapter_config
 from src.core.resolved_identity import ResolvedIdentity
 from src.core.tenant_context import TenantContext
 from tests.factories.principal import PrincipalFactory
@@ -174,34 +176,24 @@ def _adapter_for(tenant_id: str, principal_id: str):
 
 @pytest.mark.integration
 @pytest.mark.requires_db
-class TestBuildGamConfigFromAdapter:
-    """Test the reference implementation — build_gam_config_from_adapter().
+class TestGamSettingsOfTheRecord:
+    """GAM's settings as the factory reads them off the record: the credential each auth method stores."""
 
-    This function correctly handles both auth methods. These tests verify
-    it stays correct as a baseline for the consolidation work.
-    """
+    def test_oauth_settings_hold_the_refresh_token(self, oauth_tenant, _encryption_key):
+        """An OAuth tenant's settings hold its refresh token, and no service-account key."""
+        settings = settings_of(gam, read_adapter_config(oauth_tenant["tenant_id"]))
 
-    def test_oauth_config_includes_refresh_token(self, oauth_tenant, _encryption_key):
-        """OAuth tenant config must include refresh_token."""
-        with get_db_session() as session:
-            config_row = session.scalars(select(AdapterConfig).filter_by(tenant_id=oauth_tenant["tenant_id"])).first()
-            config = build_gam_config_from_adapter(config_row)
+        assert isinstance(settings.auth, OAuth)
+        assert settings.auth.refresh_token.reveal() == "test_oauth_refresh_token"
+        assert settings.network_code == "123456789"
 
-        assert config["refresh_token"] == "test_oauth_refresh_token"
-        assert "service_account_json" not in config
-        assert config["network_code"] == "123456789"
+    def test_sa_settings_hold_the_service_account_key(self, sa_tenant, _encryption_key):
+        """A service-account tenant's settings hold its key, and no refresh token."""
+        settings = settings_of(gam, read_adapter_config(sa_tenant["tenant_id"]))
 
-    def test_sa_config_includes_service_account_json(self, sa_tenant, _encryption_key):
-        """Service account tenant config must include service_account_json."""
-        with get_db_session() as session:
-            config_row = session.scalars(select(AdapterConfig).filter_by(tenant_id=sa_tenant["tenant_id"])).first()
-            config = build_gam_config_from_adapter(config_row)
-
-        assert "service_account_json" in config
-        parsed = json.loads(config["service_account_json"])
-        assert parsed["type"] == "service_account"
-        assert "refresh_token" not in config
-        assert config["network_code"] == "987654321"
+        assert isinstance(settings.auth, ServiceAccount)
+        assert json.loads(settings.auth.key_json.reveal())["type"] == "service_account"
+        assert settings.network_code == "987654321"
 
 
 @pytest.mark.integration
@@ -220,7 +212,8 @@ class TestGetAdapterGAMAuth:
         adapter = _adapter_for(oauth_tenant["tenant_id"], oauth_tenant["principal_id"])
 
         assert isinstance(adapter, gam.Adapter)
-        assert adapter.refresh_token == "test_oauth_refresh_token"
+        assert isinstance(adapter.settings.auth, OAuth)
+        assert adapter.settings.auth.refresh_token.reveal() == "test_oauth_refresh_token"
 
     def test_sa_tenant_creates_adapter_successfully(self, sa_tenant, _encryption_key):
         """get_adapter() with service account tenant must return a gam.Adapter.
@@ -238,18 +231,4 @@ class TestGetAdapterGAMAuth:
         adapter = _adapter_for(sa_tenant["tenant_id"], sa_tenant["principal_id"])
 
         assert isinstance(adapter, gam.Adapter)
-        assert adapter.service_account_json is not None
-
-    def test_sa_tenant_config_dict_has_correct_keys(self, sa_tenant, _encryption_key):
-        """The config dict built by build_gam_config_from_adapter must contain service_account_json.
-
-        Verifies that the centralized config builder (now used by get_adapter)
-        produces a config dict with valid auth credentials for SA tenants.
-        """
-        with get_db_session() as session:
-            config_row = session.scalars(select(AdapterConfig).filter_by(tenant_id=sa_tenant["tenant_id"])).first()
-            adapter_config = build_gam_config_from_adapter(config_row)
-
-        assert "service_account_json" in adapter_config, "SA tenant config must include service_account_json"
-        assert "refresh_token" not in adapter_config, "SA tenant config must not include refresh_token"
-        assert adapter_config["network_code"] == "987654321"
+        assert isinstance(adapter.settings.auth, ServiceAccount)

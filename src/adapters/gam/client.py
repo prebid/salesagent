@@ -8,17 +8,15 @@ Provides centralized access to GAM API services with health checking.
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import Any, Protocol
 
 from googleads import ad_manager
 
 from src.core.exceptions import AdCPConfigurationError
 from src.core.operator_errors import UpstreamFailure, safe_error_message
 
-if TYPE_CHECKING:
-    from src.core.database.models import AdapterConfig
-
 from .auth import GAMAuthManager
+from .settings import Settings
 from .utils.error_handler import GAM_CALL_ERRORS as _GAM_CALL_ERRORS
 from .utils.error_handler import map_gam_exception, quota_retrying_client
 from .utils.health_check import GAMHealthChecker, HealthCheckResult, HealthStatus
@@ -128,31 +126,18 @@ def current_network_time_zone(client: ad_manager.AdManagerClient) -> str:
 class GAMClientManager:
     """Manages GAM API client and service access."""
 
-    def __init__(self, config: dict[str, Any], network_code: str):
-        """Initialize client manager.
+    def __init__(self, settings: Settings):
+        """The client for the network *settings* name, signed in with their credential.
 
-        Args:
-            config: Authentication and client configuration
-            network_code: GAM network code
+        Built only from GAM's typed settings: stored settings the factory read
+        (``settings_of(gam, record)``), or posted values validated by the same model (the
+        connection test).
         """
-        self.config = config
-        self.network_code = network_code
-        self.auth_manager = GAMAuthManager(config)
+        self.settings = settings
+        self.network_code = settings.network_code
+        self.auth_manager = GAMAuthManager(settings.auth)
         self._client: ad_manager.AdManagerClient | None = None
         self._health_checker: GAMHealthChecker | None = None
-
-    @classmethod
-    def for_adapter_config(cls, adapter_config: "AdapterConfig") -> "GAMClientManager":
-        """The client manager for a tenant's stored GAM connection, OAuth or service account.
-
-        The one way to build a GAM client from an ``AdapterConfig``: its credentials are
-        chosen by ``build_gam_config_from_adapter``. Pass a config that
-        ``require_gam_config`` (``src.adapters.gam.connection``) returned.
-        """
-        from src.adapters.gam import build_gam_config_from_adapter
-
-        config = build_gam_config_from_adapter(adapter_config)
-        return cls(config, config["network_code"])
 
     def get_client(self) -> ad_manager.AdManagerClient:
         """Get or create the GAM API client.
@@ -246,9 +231,7 @@ class GAMClientManager:
             GAMHealthChecker instance
         """
         if self._health_checker is None:
-            # Merge network_code into config for health checker's own client init
-            health_config = {**self.config, "network_code": self.network_code}
-            self._health_checker = GAMHealthChecker(health_config)
+            self._health_checker = GAMHealthChecker(self.settings)
         return self._health_checker
 
     def check_health(

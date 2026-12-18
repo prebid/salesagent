@@ -15,9 +15,12 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
+from src.adapters import gam
 from src.adapters.base import AdapterCreateRequest
+from src.adapters.gam.settings import OAuth
 from src.core.database.models import Product
 from src.core.schemas import CreateMediaBuyRequest, FormatId, MediaPackage, PackageRequest
+from src.core.utils.encryption import Secret
 from tests.helpers.gam_client import build_gam_adapter
 
 
@@ -34,18 +37,13 @@ def mock_principal():
 @pytest.fixture
 def mock_gam_config():
     """Mock GAM configuration."""
-    return {
-        "network_code": "123456",
-        "advertiser_id": "789",
-        "trafficker_id": "456",
-        "refresh_token": "test_token",
-    }
+    return gam.Settings(network_code="123456", trafficker_id="456", auth=OAuth(refresh_token=Secret("stand-in")))
 
 
 @pytest.fixture
 def adapter(mock_principal, mock_gam_config):
     """The real GAM adapter over a stand-in client. Manual approval is off unless a test patches it on."""
-    return build_gam_adapter(MagicMock(), principal=mock_principal, config=mock_gam_config, tenant_id="tenant_123")
+    return build_gam_adapter(MagicMock(), principal=mock_principal, settings=mock_gam_config, tenant_id="tenant_123")
 
 
 @pytest.fixture

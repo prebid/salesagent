@@ -4,10 +4,22 @@ import json
 from unittest.mock import Mock, patch
 
 import pytest
+from cryptography.fernet import Fernet
 
-from src.adapters.gam import build_gam_config_from_adapter
 from src.adapters.gam.auth import GAMAuthManager
+from src.adapters.gam.settings import OAuth, ServiceAccount
 from src.core.exceptions import AdCPConfigurationError
+from src.core.utils.encryption import Secret
+
+
+@pytest.fixture(autouse=True)
+def _encryption_key(monkeypatch):
+    # The credential is a Secret: encrypted when built, decrypted when the client signs in.
+    monkeypatch.setenv("ENCRYPTION_KEY", Fernet.generate_key().decode())
+
+
+def _service_account(key_json: str) -> ServiceAccount:
+    return ServiceAccount(key_json=Secret.encrypt(key_json))
 
 
 def test_gam_auth_manager_accepts_service_account_json():
@@ -25,35 +37,27 @@ def test_gam_auth_manager_accepts_service_account_json():
         }
     )
 
-    config = {"service_account_json": service_account_json}
-    auth_manager = GAMAuthManager(config)
+    auth_manager = GAMAuthManager(_service_account(service_account_json))
 
-    assert auth_manager.is_service_account_configured()
-    assert not auth_manager.is_oauth_configured()
     assert auth_manager.get_auth_method() == "service_account"
 
 
 def test_gam_auth_manager_accepts_oauth():
     """Test that GAMAuthManager accepts OAuth refresh token."""
-    config = {"refresh_token": "test_refresh_token"}
-    auth_manager = GAMAuthManager(config)
+    auth_manager = GAMAuthManager(OAuth(refresh_token=Secret.encrypt("test_refresh_token")))
 
-    assert not auth_manager.is_service_account_configured()
-    assert auth_manager.is_oauth_configured()
     assert auth_manager.get_auth_method() == "oauth"
 
 
 def test_gam_auth_manager_requires_auth_method():
-    """Test that GAMAuthManager requires at least one auth method."""
-    config = {}
+    """Test that GAMAuthManager requires a credential."""
     with pytest.raises(AdCPConfigurationError):
-        GAMAuthManager(config)
+        GAMAuthManager(None)
 
 
 def test_service_account_json_invalid_format():
     """Test that invalid JSON is rejected."""
-    config = {"service_account_json": "not valid json"}
-    auth_manager = GAMAuthManager(config)
+    auth_manager = GAMAuthManager(_service_account("not valid json"))
 
     with pytest.raises(AdCPConfigurationError):
         auth_manager.get_credentials()
@@ -77,8 +81,7 @@ def test_service_account_credentials_creation(mock_from_info):
     mock_credentials = Mock()
     mock_from_info.return_value = mock_credentials
 
-    config = {"service_account_json": service_account_json}
-    auth_manager = GAMAuthManager(config)
+    auth_manager = GAMAuthManager(_service_account(service_account_json))
     oauth2_client = auth_manager.get_credentials()
 
     # Verify it returns a GoogleCredentialsClient wrapper
@@ -86,42 +89,6 @@ def test_service_account_credentials_creation(mock_from_info):
     mock_from_info.assert_called_once()
     call_args = mock_from_info.call_args
     assert call_args[1]["scopes"] == ["https://www.googleapis.com/auth/dfp"]
-
-
-def test_build_gam_config_with_service_account():
-    """Test build_gam_config_from_adapter with service account auth."""
-    adapter_config = Mock()
-    adapter_config.gam_network_code = "12345"
-    adapter_config.gam_trafficker_id = "67890"
-    adapter_config.gam_manual_approval_required = False
-    adapter_config.gam_auth_method = "service_account"
-    adapter_config.gam_service_account_json = '{"type": "service_account"}'
-    adapter_config.gam_refresh_token = None
-
-    config = build_gam_config_from_adapter(adapter_config)
-
-    assert config["network_code"] == "12345"
-    assert config["trafficker_id"] == "67890"
-    assert config["service_account_json"] == '{"type": "service_account"}'
-    assert "refresh_token" not in config
-
-
-def test_build_gam_config_with_oauth():
-    """Test build_gam_config_from_adapter with OAuth."""
-    adapter_config = Mock()
-    adapter_config.gam_network_code = "12345"
-    adapter_config.gam_trafficker_id = "67890"
-    adapter_config.gam_manual_approval_required = False
-    adapter_config.gam_auth_method = "oauth"
-    adapter_config.gam_service_account_json = None
-    adapter_config.gam_refresh_token = "test_token"
-
-    config = build_gam_config_from_adapter(adapter_config)
-
-    assert config["network_code"] == "12345"
-    assert config["trafficker_id"] == "67890"
-    assert config["refresh_token"] == "test_token"
-    assert "service_account_json" not in config
 
 
 @patch("src.adapters.gam.auth.google.oauth2.service_account.Credentials.from_service_account_info")
@@ -142,8 +109,7 @@ def test_service_account_returns_compatible_oauth2_client(mock_from_info):
     mock_credentials = Mock()
     mock_from_info.return_value = mock_credentials
 
-    config = {"service_account_json": service_account_json}
-    auth_manager = GAMAuthManager(config)
+    auth_manager = GAMAuthManager(_service_account(service_account_json))
     oauth2_client = auth_manager.get_credentials()
 
     # Verify it's a subclass of GoogleOAuth2Client (required by AdManagerClient)

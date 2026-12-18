@@ -298,7 +298,10 @@ def aggregate_all_tenants(period_days: int = 30) -> dict[str, Any]:
             logger.info(f"Processing tenant: {tenant.name} ({tenant_id})")
 
             try:
-                gam_client = GAMClientManager.for_adapter_config(adapter_config).get_client()
+                from src.adapters import gam
+                from src.core.adapter_factory import settings_of
+
+                gam_client = GAMClientManager(settings_of(gam, adapter_config)).get_client()
 
                 # Aggregate metrics
                 service = FormatMetricsAggregationService(db_session)

@@ -115,49 +115,31 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
                         200,
                     )
 
-        # Initialize GAM adapter with sync manager
-        from src.core.schemas import Principal
+        # The GAM sync manager, on a client built from GAM's settings. Inventory sync acts for
+        # no buyer, so it needs no advertiser.
+        from src.adapters.gam.client import GAMClientManager
+        from src.adapters.gam.managers import GAMInventoryManager, GAMOrdersManager, GAMSyncManager
+        from src.core.adapter_factory import settings_of
 
-        # Create dummy principal for sync (no advertiser needed for inventory sync)
-        principal = Principal(
-            principal_id="system",
-            name="System",
-            platform_mappings={},  # No advertiser_id needed for inventory sync
-        )
-
-        # Build GAM config
-        from src.adapters.gam import build_gam_config_from_adapter
-
-        gam_config = build_gam_config_from_adapter(adapter_config)
-
-        # Create GAM adapter with new modular architecture
-        # NOTE: advertiser_id=None is fine for inventory sync operations
-        adapter = gam.Adapter(
-            config=gam_config,
-            principal=principal,
-            network_code=adapter_config.gam_network_code or "",
-            advertiser_id=None,  # Not needed for inventory sync
-            trafficker_id=adapter_config.gam_trafficker_id or None,
-            audit_logger=None,
-            tenant_id=tenant_id,
-            tenant_ai_config=None,  # names no order, so no AI configuration is read
+        client_manager = GAMClientManager(settings_of(gam, adapter_config))
+        sync_manager = GAMSyncManager(
+            client_manager,
+            GAMInventoryManager(client_manager, tenant_id),
+            GAMOrdersManager(client_manager),
+            tenant_id,
         )
 
         # The sync manager creates and records the sync job; a failed sync raises
         # SyncFailed, which the admin error handler answers with the text the job stores.
         if sync_type == "full":
             # Pass custom targeting limit to prevent timeouts
-            result = adapter.sync_full(force=force, custom_targeting_limit=custom_targeting_limit)
+            result = sync_manager.sync_full(force, custom_targeting_limit)
         elif sync_type == "selective":
             # Selective sync - only sync specified inventory types
-            result = adapter.sync_selective(
-                sync_types=sync_types,
-                custom_targeting_limit=custom_targeting_limit,
-                audience_segment_limit=audience_segment_limit,
-            )
+            result = sync_manager.sync_selective(sync_types, custom_targeting_limit, audience_segment_limit)
         else:
             # "inventory", and "targeting", which maps to an inventory sync for now
-            result = adapter.sync_inventory(force=force, custom_targeting_limit=custom_targeting_limit)
+            result = sync_manager.sync_inventory(force, custom_targeting_limit)
 
         return jsonify(result), 200
 

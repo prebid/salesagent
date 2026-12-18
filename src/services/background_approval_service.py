@@ -11,6 +11,8 @@ import threading
 import time
 from datetime import UTC, datetime
 
+from src.adapters import gam
+from src.core.adapter_factory import settings_of
 from src.core.database.database_session import get_db_session
 from src.core.database.repositories import MediaBuyUoW, WorkflowUoW
 from src.core.operator_errors import GAMNotConnected, safe_error_message
@@ -98,7 +100,7 @@ def _run_approval_polling_thread(
                 from src.core.database.repositories.adapter_config import AdapterConfigRepository
 
                 adapter_config = require_gam_config(AdapterConfigRepository(db, tenant_id))
-                client_manager = GAMClientManager.for_adapter_config(adapter_config)
+                client_manager = GAMClientManager(settings_of(gam, adapter_config))
 
             orders_manager = GAMOrdersManager(client_manager)
 

@@ -606,15 +606,15 @@ def remove_adapter_config(env: Any, tenant_id: str) -> None:
 
 
 def set_adapter_test_behavior(env: Any, tenant_id: str, **behavior: Any) -> AdapterConfig:
-    """Upsert the mock-adapter ``test_behavior`` for a tenant (BDD/E2E support).
+    """Upsert the mock adapter's ``test_behavior`` for a tenant (BDD/E2E support).
 
-    The Docker-hosted mock adapter reads injected behavior — ``manual_approval_required``,
-    ``fail_on_create``, ``fail_on_update``, ``fail_on_update_action``, ``error_message``, ``error_details``,
-    ``recovery``, ``reject_on_create``/``rejection_reason`` — from
-    ``AdapterConfig.config_json["test_behavior"]`` (see
-    ``adapter_factory._simulating_adapter_config``). In-process transports use the env's
-    MagicMock adapter directly and ignore this row; it exists so the same BDD Given
-    steps also drive the real adapter over E2E.
+    The Docker-hosted mock adapter raises the faults its settings' ``test_behavior`` names
+    (``src.adapters.mock.settings.TestBehavior``: ``fail_on_create``, ``fail_on_update``,
+    ``fail_on_update_action``, ``fail_on_upload``, ``rate_limit_retry_after``, ``recovery``,
+    ``reject_on_create``/``rejection_reason``). ``manual_approval_required`` is the mock's
+    own setting, beside ``test_behavior``. In-process transports use the env's MagicMock
+    adapter directly and ignore this row; it exists so the same BDD Given steps also drive
+    the real adapter over E2E.
 
     Merges ``behavior`` into any existing ``test_behavior``. Factory-based upsert —
     no raw model construction in step bodies.
@@ -624,15 +624,11 @@ def set_adapter_test_behavior(env: Any, tenant_id: str, **behavior: Any) -> Adap
     if row is None:
         tenant = session.get(Tenant, tenant_id)
         row = AdapterConfigFactory(tenant=tenant, adapter_type="mock")
-    config = dict(row.config_json or {})
-    test_behavior = dict(config.get("test_behavior", {}))
-    test_behavior.update(behavior)
-    config["test_behavior"] = test_behavior
-    row.config_json = config
     if "manual_approval_required" in behavior:
-        # Mirror to the typed column — the adapter factory reads
-        # AdapterConfig.mock_manual_approval_required when constructing the
-        # real mock adapter from config (the E2E manual-approval read path).
-        row.mock_manual_approval_required = bool(behavior["manual_approval_required"])
+        # The mock's own setting, not a fault knob.
+        row.mock_manual_approval_required = bool(behavior.pop("manual_approval_required"))
+    config = dict(row.config_json or {})
+    config["test_behavior"] = {**config.get("test_behavior", {}), **behavior}
+    row.config_json = config
     env._commit_factory_data()
     return row

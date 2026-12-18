@@ -62,8 +62,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/adapters/gam/managers/sync.py", "get_sync_stats"),
     ("src/adapters/gam/managers/sync.py", "get_sync_status"),
     ("src/adapters/gam/managers/sync.py", "needs_sync"),
-    ("src/adapters/gam/managers/targeting.py", "_load_axe_keys"),
-    ("src/adapters/gam/managers/targeting.py", "_load_custom_targeting_key_ids"),
     # sync_custom_targeting_keys removed — uses AdapterConfigRepository
     ("src/adapters/gam/adapter.py", "create_media_buy"),
     ("src/adapters/gam/adapter.py", "get_packages_snapshot"),

@@ -10,8 +10,6 @@ Run with:
     uv run pytest tests/e2e/test_gam_real.py -v
 """
 
-from unittest.mock import MagicMock
-
 import pytest
 
 
@@ -126,21 +124,15 @@ class TestGAMAdapter:
     def _make_adapter(self, gam_client_manager, gam_suite_network):
         """A gam.Adapter adapter over the adapter config the server builds from the onboarded row."""
         from src.adapters import gam
+        from tests.factories.principal import PrincipalFactory
 
-        # Principal is required but only used for advertiser mapping
-        principal = MagicMock()
-        principal.tenant_id = "e2e_test"
-        principal.principal_id = "e2e_test_principal"
-        principal.platform_mappings = {"gam_advertiser_id": gam_suite_network.advertiser_id}
-
-        return gam.Adapter(
-            config=gam_client_manager.config,
-            principal=principal,
-            network_code=gam_suite_network.network_code,
-            advertiser_id=gam_suite_network.advertiser_id,
+        # The principal's GAM registration is its advertiser on the suite network.
+        identity = PrincipalFactory.make_identity(
+            principal_id="e2e_test_principal",
             tenant_id="e2e_test",
-            tenant_ai_config=None,
+            platform_mappings={gam.ID: {"advertiser_id": gam_suite_network.advertiser_id}},
         )
+        return gam.Adapter(gam_client_manager.settings, identity)
 
     def test_adapter_initialization(self, gam_client_manager, gam_suite_network):
         """gam.Adapter adapter initializes with service account credentials."""

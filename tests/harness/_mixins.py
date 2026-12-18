@@ -801,28 +801,25 @@ def make_adapter_update_side_effect() -> Any:
 
 
 def stand_in_builders(builder: MagicMock, *, is_real: Callable[[], bool] = lambda: False) -> Any:
-    """A ``patch`` of the adapter factory's builders: every adapter it builds is *builder*'s answer.
+    """A ``patch`` of the adapter factory's construction: every adapter it builds is *builder*'s answer.
 
-    The ad server is the one system an in-process env stands in for, and the factory's builder
-    table (``src.core.adapter_factory._BUILDERS``) is where an adapter is constructed. Patching it,
-    and nothing above it, lets the real record read, sandbox decision, buy-to-account resolution
-    and refusals run in every test: *builder* is called as a builder is, with the record and the
-    identity, and its ``return_value`` is the adapter. While *is_real* answers True the real
-    builders build instead, which is how an env hands the decision back to production.
+    The ad server is the one system an in-process env stands in for, and the factory's
+    ``_instantiate`` is where an adapter is constructed. Patching it, and nothing above it, lets
+    the real record read, sandbox decision, settings read, buy-to-account resolution and
+    refusals run in every test: *builder* is called with the settings and the identity, and its
+    ``return_value`` is the adapter. While *is_real* answers True the real constructor builds
+    instead, which is how an env hands the decision back to production.
     """
     from src.core import adapter_factory
 
-    originals = dict(adapter_factory._BUILDERS)
+    original = adapter_factory._instantiate
 
-    def stand_in(adapter_class: type) -> Callable[[Any, Any], Any]:
-        def build(config: Any, identity: Any) -> Any:
-            return originals[adapter_class](config, identity) if is_real() else builder(config, identity)
+    def instantiate(adapter_class: Any, settings: Any, identity: Any, **options: Any) -> Any:
+        if is_real():
+            return original(adapter_class, settings, identity, **options)
+        return builder(settings, identity)
 
-        return build
-
-    return patch.dict(
-        adapter_factory._BUILDERS, {adapter_class: stand_in(adapter_class) for adapter_class in originals}
-    )
+    return patch.object(adapter_factory, "_instantiate", instantiate)
 
 
 def ad_server_patcher(adapter: Any = None, *, is_real: Callable[[], bool] = lambda: False) -> Any:

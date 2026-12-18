@@ -211,8 +211,9 @@ with a random reason from `rejection_reasons`.
 
 Containerized tests cannot patch an in-process mock, so BDD Given steps
 persist failure injection into the `adapter_config` table's `config_json`
-under a `test_behavior` key. The adapter factory passes it to the adapter it
-builds for each request, and the next matching operation raises a typed error:
+under a `test_behavior` key. The adapter factory reads it with the mock's
+settings and builds the adapter with them for each request, and the next
+matching operation raises a typed error:
 
 - `fail_on_create`, `fail_on_update`, and `fail_on_upload` flag which
   operation fails.
@@ -224,8 +225,15 @@ builds for each request, and the next matching operation raises a typed error:
 - `recovery` selects the exception class by its recovery classification:
   `transient` (`SERVICE_UNAVAILABLE`), `terminal` (`CONFIGURATION_ERROR`), or
   `correctable` (`VALIDATION_ERROR`).
-- `error_message` and `error_details` shape the error; the adapter lifts a
-  `suggestion` inside `error_details` to the error's top-level suggestion field.
+- `rate_limit_retry_after` makes the injected fault `RATE_LIMITED`, with that
+  wait as its `retry_after`.
+- `reject_on_create` makes `create_media_buy` a seller rejection
+  (`MEDIA_BUY_REJECTED`), with `rejection_reason` as its reason.
+
+The block is typed (`TestBehavior` in `src/adapters/mock/settings.py`): an
+unknown knob or a misspelt `recovery` is refused when the settings are read,
+with `CONFIGURATION_ERROR`. No knob carries text: a raised error's message and
+suggestion are functions of its code.
 
 See [Test architecture](../../../tests/CLAUDE.md) for the factories that write
 this configuration.

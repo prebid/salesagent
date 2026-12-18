@@ -21,13 +21,13 @@ relationship :func:`get_adapter` reads change.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING, NewType
+from typing import TYPE_CHECKING, Any, NewType
 
 from src.adapters import ADAPTERS, gam, mock
-from src.adapters.base import AdServerAdapter
+from src.adapters.base import AdapterModule, AdapterSettings, AdServerAdapter
 from src.core.errors.details import ConfigurationDetails, EntityRefDetails
 from src.core.exceptions import (
     AdCPInternalError,
@@ -45,7 +45,8 @@ logger = logging.getLogger(__name__)
 ConnectionKey = NewType("ConnectionKey", str)
 """Names the ad-server account an adapter talks to: the tenant id until #2890, then the connection."""
 
-Adapter = mock.Adapter | gam.Adapter
+Adapter = AdServerAdapter[Any]
+"""An adapter the factory built; which one is the record's business, never the caller's."""
 
 
 def get_adapter(identity: ResolvedIdentity, product: Product) -> Adapter:
@@ -71,7 +72,7 @@ class AdServerAccount:
     """
 
     key: ConnectionKey
-    adapter_class: type[AdServerAdapter]
+    adapter_class: type[Adapter]
     _config: AdapterConfig
 
     def adapter(self, identity: ResolvedIdentity) -> Adapter:
@@ -98,7 +99,7 @@ def seller_ad_server(tenant_id: str) -> AdServerAccount:
     config = read_adapter_config(tenant_id)
     if config is None:
         raise TenantNotConfiguredError(tenant_id)
-    return AdServerAccount(key=ConnectionKey(tenant_id), adapter_class=_adapter_class(config), _config=config)
+    return AdServerAccount(key=ConnectionKey(tenant_id), adapter_class=_module(config).Adapter, _config=config)
 
 
 @dataclass(frozen=True)
@@ -355,8 +356,8 @@ def _build(identity: ResolvedIdentity, config: AdapterConfig | None) -> Adapter:
     """The one constructor: the adapter *config* names, acting for *identity*.
 
     THE ACCOUNT DECIDES FIRST. A request naming a SANDBOX account is answered by the simulating
-    adapter whatever ad server the record names, and the short-circuit sits above the registry
-    lookup and every builder, so a sandbox account cannot reach a live ad server by construction.
+    adapter whatever ad server the record names, and the short-circuit sits above every
+    adapter's construction, so a sandbox account cannot reach a live ad server by construction.
     Pinned AdCP ``docs/media-buy/advanced-topics/sandbox.mdx`` (3.2.7):
 
     * :11 "Sandbox is account-level, not per-request. Once a request references a sandbox
@@ -367,23 +368,51 @@ def _build(identity: ResolvedIdentity, config: AdapterConfig | None) -> Adapter:
 
     ``accounts.sandbox`` is the ONLY input, per :224 "Sandbox mode is determined solely by the
     account reference", and per critical pattern #11.
+
+    The simulator runs under the mock's own settings when the record names the mock, and the
+    mock's defaults otherwise. It stands in for the ad server the record names, so it carries
+    that ad server's one creative fact: when it takes creatives onto booked orders (GAM), the
+    simulator does too, and the push, the approval's upload and the hold reach the simulator.
+
+    Raises:
+        TenantNotConfiguredError: There is no record, or it names no registered adapter (a
+            sandbox account included: an unknown ad server is refused everywhere).
+        AdCPConfigurationError: The record's settings do not validate.
     """
     if config is None:
         from src.core.database.repositories.adapter_config import TenantNotConfiguredError
 
         raise TenantNotConfiguredError(identity.tenant_id)
+    module = _module(config)
     if identity.in_sandbox:
         logger.info(
             "[ADAPTER_SELECT] the request names a sandbox account: answering with the simulating "
             "adapter instead of the tenant's configured %r",
             config.adapter_type,
         )
-        return _BUILDERS[mock.Adapter](config, identity)
-    return _BUILDERS[_adapter_class(config)](config, identity)
+        return _instantiate(
+            mock.Adapter,
+            settings_of(mock, config) if module is mock else mock.Settings(),
+            identity,
+            traffics_creatives=module.Adapter.capabilities.supports_creative_trafficking,
+        )
+    return _instantiate(module.Adapter, settings_of(module, config), identity)
 
 
-def _adapter_class(config: AdapterConfig) -> type[AdServerAdapter]:
-    """The adapter class *config* names: the one place a stored ``adapter_type`` becomes an adapter.
+def _instantiate(
+    adapter_class: type[Adapter], settings: AdapterSettings, identity: ResolvedIdentity, **options: Any
+) -> Adapter:
+    """Construct *adapter_class*: the one line that calls an adapter's constructor.
+
+    Everything above it (the record read, the sandbox decision, the settings read and every
+    refusal) runs in every test; an in-process test stands in for the ad server here and
+    nowhere else (``tests/harness/_mixins.py``, ``stand_in_builders``).
+    """
+    return adapter_class(settings, identity, **options)
+
+
+def _module(config: AdapterConfig) -> AdapterModule[Any]:
+    """The adapter module *config* names: the one place a stored ``adapter_type`` becomes an adapter.
 
     The record stores a plain string, which nothing else checks against the registered adapters.
 
@@ -395,81 +424,69 @@ def _adapter_class(config: AdapterConfig) -> type[AdServerAdapter]:
     module = ADAPTERS.get(config.adapter_type)
     if module is None:
         raise TenantNotConfiguredError(config.tenant_id)
-    return module.Adapter
+    return module
 
 
-def _simulating_adapter_config(config: AdapterConfig) -> dict[str, object]:
-    """The configuration the SIMULATING adapter runs under, read from the tenant's record.
+def settings_of[SettingsT: AdapterSettings](module: AdapterModule[SettingsT], config: AdapterConfig) -> SettingsT:
+    """The settings *config* holds for *module*: the one read of an adapter's settings.
 
-    One spelling for the two ways the mock is chosen: the tenant configured it, or the account is
-    a sandbox account. ``mock_manual_approval_required`` is ``NOT NULL`` (migration
-    ``e38f2f6f395a``), so it is read as is.
-    """
-    return {
-        "enabled": True,
-        "manual_approval_required": config.mock_manual_approval_required,
-        # The fault injection the simulating adapter raises (docs/adapters/mock/README.md),
-        # carried from the record so the adapter never reads it again: a read of its own inside
-        # the caller's open unit of work would close that unit's session.
-        "test_behavior": (config.config_json or {}).get("test_behavior", {}),
-    }
-
-
-def _build_mock(config: AdapterConfig, identity: ResolvedIdentity) -> mock.Adapter:
-    """The simulating adapter, for a tenant that configured it or for a sandbox account.
-
-    A sandbox account stands in for the ad server the record names, so the simulator carries
-    that ad server's one creative fact: when it takes creatives onto booked orders (GAM), the
-    simulator does too, and the push, the approval's upload and the hold reach the simulator.
-    A tenant that configured the mock gets the mock as it is, which takes none.
+    The factory reads a record's settings with the module's ``Settings`` before it builds the
+    adapter, and code that works with one ad server's settings (GAM's sign-in, sync and
+    reporting) calls this with that module, ``settings_of(gam, config)``, which is a
+    ``gam.Settings``. Nothing reads the settings any other way.
 
     Raises:
-        AdCPConfigurationError: A sandbox account stands in for an adapter type outside the
-            registry: an unknown ad server is refused everywhere.
+        AdCPConfigurationError: *config* names another adapter, or its settings do not validate
+            with the module's ``Settings``; for that tenant alone.
     """
-    tenant = identity.tenant
-    stands_in_for = _adapter_class(config) if identity.in_sandbox else None
-    return mock.Adapter(
-        _simulating_adapter_config(config),
-        identity.principal,
-        tenant_id=tenant.tenant_id,
-        order_name_template=tenant.order_name_template,
-        tenant_ai_config=tenant.ai_config,
-        traffics_creatives=stands_in_for is not None and stands_in_for.capabilities.supports_creative_trafficking,
-    )
+    from pydantic import ValidationError
+
+    from src.core.exceptions import AdCPConfigurationError
+
+    details = ConfigurationDetails(tenant_id=config.tenant_id)
+    if config.adapter_type != module.ID:
+        raise AdCPConfigurationError(
+            details=details,
+            internal_detail=ValueError(f"the record names {config.adapter_type!r}, not {module.ID!r}"),
+        )
+    try:
+        return module.Settings.model_validate(_stored_settings(config))
+    except ValidationError as exc:
+        raise AdCPConfigurationError(details=details, internal_detail=exc) from exc
 
 
-def _build_gam(config: AdapterConfig, identity: ResolvedIdentity) -> gam.Adapter:
-    """The GAM adapter on the tenant's network, with the principal's advertiser on it.
+def _stored_settings(config: AdapterConfig) -> dict[str, Any]:
+    """The settings document *config* stores.
 
-    The advertiser is the principal's own answer (``Principal.get_adapter_id``), the one reader
-    of its platform mappings.
+    CEILING: read from the per-adapter columns until the migration folds them into
+    ``config_json`` (the next commit of #2523), which replaces this body with that column.
     """
-    from src.adapters.gam.connection import get_gam_config
-    from src.core.database.repositories.adapter_config import AdapterConfigRepository
-
-    adapter_config: dict[str, object] = {"enabled": True, **get_gam_config(config)}
-    advertiser_id = identity.principal.get_adapter_id(gam.ID)
-    adapter_config["company_id"] = advertiser_id
-    trafficker_id = adapter_config.get("trafficker_id")
-    return gam.Adapter(
-        adapter_config,
-        identity.principal,
-        # A record with no network code is refused by the adapter itself, with the field named
-        # (``_require_config(field="network_code")``), as CONFIGURATION_ERROR.
-        network_code=config.gam_network_code or "",
-        advertiser_id=advertiser_id,
-        trafficker_id=trafficker_id if isinstance(trafficker_id, str) else None,
-        tenant_id=identity.tenant_id,
-        targeting_config=AdapterConfigRepository.get_gam_targeting_config(config),
-        naming_templates=AdapterConfigRepository.get_gam_naming_templates(config),
-        tenant_ai_config=identity.tenant.ai_config,
-    )
-
-
-#: The builder of each registered adapter class (``ADAPTERS``): every class the registry
-#: names has one, so a record that names an adapter id is built.
-_BUILDERS: Mapping[type[AdServerAdapter], Callable[[AdapterConfig, ResolvedIdentity], Adapter]] = {
-    mock.Adapter: _build_mock,
-    gam.Adapter: _build_gam,
-}
+    if config.adapter_type == gam.ID:
+        auth: dict[str, Any] | None = None
+        if config.gam_auth_method == "service_account" and config._gam_service_account_json:
+            auth = {
+                "method": "service_account",
+                "key_json": config._gam_service_account_json,
+                "client_email": config.gam_service_account_email,
+            }
+        elif config._gam_refresh_token:
+            auth = {"method": "oauth", "refresh_token": config._gam_refresh_token}
+        return {
+            "manual_approval_required": bool(config.gam_manual_approval_required),
+            "network_code": config.gam_network_code,
+            "trafficker_id": config.gam_trafficker_id,
+            "auth": auth,
+            "network_currency": config.gam_network_currency,
+            "secondary_currencies": config.gam_secondary_currencies or [],
+            "network_timezone": config.gam_network_timezone,
+            "order_name_template": config.gam_order_name_template,
+            "line_item_name_template": config.gam_line_item_name_template,
+            "axe_include_key": config.axe_include_key,
+            "axe_exclude_key": config.axe_exclude_key,
+            "axe_macro_key": config.axe_macro_key,
+            "custom_targeting_key_ids": config.custom_targeting_keys or {},
+        }
+    return {
+        "manual_approval_required": bool(config.mock_manual_approval_required),
+        "test_behavior": (config.config_json or {}).get("test_behavior"),
+    }

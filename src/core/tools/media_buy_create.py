@@ -1584,7 +1584,7 @@ def _creative_trafficker(adapter: Adapter, *, skip_unavailable_as: str | None = 
     The one place core decides creative trafficking, for the approval's upload, the push and
     the hold. An ad server that takes no creatives onto its orders (the mock, Kevel) answers
     None, and the caller has nothing to do. A sandbox account's simulator carries the fact of
-    the ad server it stands in for (``adapter_factory._build_mock``). The ``hasattr`` probe is
+    the ad server it stands in for (``adapter_factory._build``). The ``hasattr`` probe is
     the pre-existing one, kept here alone until #2483 moves creatives behind the contract.
 
     An ad server that takes creatives through an adapter that cannot upload them (GAM with no

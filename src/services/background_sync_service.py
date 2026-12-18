@@ -195,7 +195,10 @@ def _run_sync_thread(
             except GAMNotConnected as e:
                 raise SyncFailed(sync_id, GAMNotConnected.MESSAGE) from e
 
-            client = GAMClientManager.for_adapter_config(adapter_config).get_client()
+            from src.adapters import gam
+            from src.core.adapter_factory import settings_of
+
+            client = GAMClientManager(settings_of(gam, adapter_config)).get_client()
 
         # Get last successful sync time for incremental mode
         last_sync_time = None

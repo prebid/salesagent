@@ -718,9 +718,7 @@ def given_adapter_error_during_update(ctx: dict) -> None:
     if tenant is not None:
         from tests.factories.core import set_adapter_test_behavior
 
-        set_adapter_test_behavior(
-            env, tenant.tenant_id, fail_on_update=True, error_message="Ad server returned error during update"
-        )
+        set_adapter_test_behavior(env, tenant.tenant_id, fail_on_update=True)
 
 
 # ═══════════════════════════════════════════════════════════════════════

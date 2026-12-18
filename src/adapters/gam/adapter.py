@@ -16,9 +16,11 @@ import logging
 import uuid
 from collections.abc import Sequence
 from datetime import datetime
+from functools import cached_property
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 if TYPE_CHECKING:
+    from src.core.resolved_identity import ResolvedIdentity
     from src.core.schemas import Snapshot
 
 
@@ -53,8 +55,9 @@ from src.adapters.gam.managers.orders import (
     read_product_settings,
 )
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
+from src.adapters.gam.settings import Settings
 from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_exception
-from src.core.audit_logger import AuditLogger
+from src.core.audit_logger import get_audit_logger
 from src.core.errors.codes import AppErrorCode
 from src.core.errors.details import (
     AdapterFailureDetails,
@@ -88,13 +91,12 @@ from src.core.schemas import (
 )
 from src.core.stored_package import StoredPackage, stored_package
 from src.core.traffic_carrier import AdapterCreativeAsset, CreativesByPackage
-from src.services.ai.config import SellerAIConfig
 
 # Set up logger
 logger = logging.getLogger(__name__)
 
 
-class Adapter(AdServerAdapter):
+class Adapter(AdServerAdapter[Settings]):
     """Google Ad Manager adapter using modular architecture."""
 
     capabilities = AdapterCapabilities(
@@ -113,56 +115,50 @@ class Adapter(AdServerAdapter):
         "notes": "Delivery measured by Google Ad Manager ad serving and reporting",
     }
 
-    def __init__(
-        self,
-        config: dict[str, Any],
-        principal,
-        *,
-        network_code: str,
-        advertiser_id: str | None = None,
-        trafficker_id: str | None = None,
-        audit_logger: AuditLogger | None = None,
-        tenant_id: str | None = None,
-        targeting_config: dict[str, Any] | None = None,
-        naming_templates: tuple[str | None, str | None] | None = None,
-        tenant_ai_config: SellerAIConfig,
-    ):
-        """Initialize Google Ad Manager adapter with modular managers.
+    def __init__(self, settings: Settings, identity: "ResolvedIdentity", *, creative_engine=None):
+        """The GAM adapter on the network *settings* name, acting for *identity*.
 
-        Args:
-            config: Configuration dictionary
-            principal: Principal object for authentication
-            network_code: GAM network code
-            advertiser_id: GAM advertiser ID (optional, required only for order/campaign operations)
-            trafficker_id: GAM trafficker ID (optional, required only for order/campaign operations)
-            audit_logger: Audit logging instance
-            tenant_id: Tenant identifier
-            targeting_config: Pre-loaded targeting config from AdapterConfigRepository.
-                If None, uses empty defaults (caller should pre-load via repository).
-            naming_templates: Pre-loaded (order_template, line_item_template) tuple.
-                If None, uses (None, None) defaults.
-            tenant_ai_config: What AI the seller configured (``TenantContext.ai_config``),
-                for the order name's ``{auto_name}``. Required: ``None`` means the seller
-                configured nothing, so it is stated, never defaulted.
+        Reads no principal registration: the caller's advertiser (its ``platform_mappings``
+        entry under ``ID``) is read when an order or creative operation first needs it
+        (:attr:`advertiser_id`), so inventory sync and queries work for a caller without one.
+
+        Raises:
+            AdCPConfigurationError: The settings name no network code (``field="network_code"``)
+                or hold no credential (``field="authentication"``).
         """
-        super().__init__(config, principal, None, tenant_id, adapter_id=ID)
-        assert self.tenant_id is not None  # Guaranteed by base class validation
+        super().__init__(settings, identity, creative_engine=creative_engine)
+        self.audit_logger = get_audit_logger(ID, self.tenant_id)
 
-        self.network_code = network_code
-        self.advertiser_id = advertiser_id
-        self.trafficker_id = trafficker_id
-        self.refresh_token = config.get("refresh_token")
-        self.key_file = config.get("service_account_key_file")
-        self.service_account_json = config.get("service_account_json")
-        self.principal = principal
+        self.network_code = self._require_config(settings.network_code, field="network_code")
+        self.trafficker_id: str | None = settings.trafficker_id
+        self._order_name_template: str | None = settings.order_name_template
+        self._line_item_name_template: str | None = settings.line_item_name_template
+        # What AI the seller configured, for the order name's ``{auto_name}``.
+        self._tenant_ai_config = identity.tenant.ai_config
+        self._placement_targeting_map: dict[str, str] = {}
 
-        # Validate configuration
-        self.network_code = self._require_config(self.network_code, field="network_code")
+        # Initialize modular components
+        self.client_manager = GAMClientManager(settings)
+        # Legacy client property for backward compatibility
+        self.client = self.client_manager.get_client()
 
-        # Validate advertiser_id is numeric if provided (GAM expects integer company IDs)
+        self.targeting_manager = GAMTargetingManager(self.tenant_id, settings, gam_client=self.client)
+
+        # Inventory manager doesn't need advertiser_id
+        self.inventory_manager = GAMInventoryManager(self.client_manager, self.tenant_id)
+        self.workflow_manager = GAMWorkflowManager(self.tenant_id, self.principal, None, self.log)
+
+    @cached_property
+    def advertiser_id(self) -> str | None:
+        """The caller's GAM advertiser (company) id: its registration with GAM, read when first needed.
+
+        ``None`` when the caller has none; order and creative operations refuse that.
+
+        Raises:
+            AdCPConfigurationError: The registration is not a GAM company id (GAM's ids are integers).
+        """
+        advertiser_id = self.principal.get_adapter_id(ID)
         if advertiser_id is not None and advertiser_id != "":
-            # Format check (distinct from the _require_config presence guards above):
-            # advertiser_id is optional, but if provided it must parse as an integer.
             try:
                 int(advertiser_id)
             except (ValueError, TypeError) as e:
@@ -170,49 +166,25 @@ class Adapter(AdServerAdapter):
                     details=ConfigurationDetails(rejected_value=str(advertiser_id)),
                     field="advertiser_id",
                 ) from e
+        return advertiser_id
 
-        # advertiser_id is only required for order/campaign operations, not inventory sync
+    @cached_property
+    def orders_manager(self) -> GAMOrdersManager:
+        """The orders manager; advertiser_id and trafficker_id are optional for query operations."""
+        return GAMOrdersManager(self.client_manager, self.advertiser_id, self.trafficker_id)
 
-        # Use pre-loaded config from caller (no DB query in __init__)
-        self._targeting_config = targeting_config
-        self._order_name_template: str | None = naming_templates[0] if naming_templates else None
-        self._line_item_name_template: str | None = naming_templates[1] if naming_templates else None
-        self._tenant_ai_config = tenant_ai_config
-        self._placement_targeting_map: dict[str, str] = {}
+    @cached_property
+    def creatives_manager(self) -> GAMCreativesManager | None:
+        """The creatives manager, or ``None`` for a caller with no advertiser.
 
-        if not self.key_file and not self.service_account_json and not self.refresh_token:
-            raise AdCPConfigurationError(
-                field="authentication",
-            )
+        trafficker_id is NOT required for creative operations - only for order creation.
+        """
+        return GAMCreativesManager(self.client_manager, self.advertiser_id) if self.advertiser_id else None
 
-        # Initialize modular components
-        self.client_manager = GAMClientManager(self.config, self.network_code)
-        # Legacy client property for backward compatibility
-        self.client = self.client_manager.get_client()
-
-        # Initialize manager components with pre-loaded config
-        self.targeting_manager = GAMTargetingManager(
-            self.tenant_id, gam_client=self.client, targeting_config=self._targeting_config
-        )
-
-        # Initialize orders manager (advertiser_id/trafficker_id optional for query operations)
-        self.orders_manager = GAMOrdersManager(self.client_manager, self.advertiser_id, self.trafficker_id)
-
-        # Only initialize creative manager if we have advertiser_id (required for creative operations)
-        # Note: trafficker_id is NOT required for creative operations - only for order creation
-        if self.advertiser_id:
-            self.creatives_manager = GAMCreativesManager(self.client_manager, self.advertiser_id)
-        else:
-            self.creatives_manager = None  # type: ignore[assignment]
-
-        # Inventory manager doesn't need advertiser_id
-        self.inventory_manager = GAMInventoryManager(self.client_manager, self.tenant_id)
-
-        # Sync manager only needs inventory manager for inventory sync
-        self.sync_manager = GAMSyncManager(
-            self.client_manager, self.inventory_manager, self.orders_manager, self.tenant_id
-        )
-        self.workflow_manager = GAMWorkflowManager(self.tenant_id, principal, audit_logger, self.log)
+    @cached_property
+    def sync_manager(self) -> GAMSyncManager:
+        """The inventory and orders sync manager."""
+        return GAMSyncManager(self.client_manager, self.inventory_manager, self.orders_manager, self.tenant_id)
 
     def _ensure_trafficker_id(self) -> None:
         """Take the GAM user the adapter signs in as for trafficker_id, when the tenant configured none.

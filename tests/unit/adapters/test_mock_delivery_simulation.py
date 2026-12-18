@@ -21,6 +21,7 @@ from src.core.schemas.delivery import (
     DeliveryTotals,
     ReportingPeriod,
 )
+from tests.factories.principal import PrincipalFactory
 
 
 def _principal() -> Principal:
@@ -32,8 +33,12 @@ def _principal() -> Principal:
 
 
 def _adapter(tenant_id: str | None = "tenant_test") -> mock.Adapter:
+    principal = _principal()
     return mock.Adapter(
-        config={}, principal=_principal(), tenant_id=tenant_id, order_name_template=None, tenant_ai_config=None
+        mock.Settings(),
+        PrincipalFactory.make_identity(
+            principal_id=principal.principal_id, tenant_id=tenant_id, platform_mappings=principal.platform_mappings
+        ),
     )
 
 

@@ -392,19 +392,21 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
         self._adapter_mock.get_supported_pricing_models.return_value = _resolve_pricing_models(models)
 
     def _realize_targeting_capabilities(self, **dims: bool) -> None:
-        """E2E realization: persist targeting_capabilities into test_behavior."""
-        from tests.factories.core import set_adapter_test_behavior
+        """E2E realization: none. No seller input carries targeting capabilities.
 
-        set_adapter_test_behavior(self, self._tenant_id, targeting_capabilities=dims)
+        The live server answers with the mock adapter's own targeting capabilities. This
+        realization used to write a ``targeting_capabilities`` key into the mock's
+        ``test_behavior``, which nothing read; the mock's typed settings refuse an unknown
+        key, so it writes nothing, which is what the live server saw before (#2523).
+        """
 
     @realize_e2e(_realize_targeting_capabilities)
     def set_targeting_capabilities(self, **dims: bool) -> None:
         """Configure adapter targeting capabilities from keyword flags.
 
         Unnamed dimensions default to False (TargetingCapabilities defaults).
-        In-process: overrides the adapter mock directly. E2E: persists the
-        override into AdapterConfig.config_json['test_behavior'], read by
-        get_targeting_capabilities_override (src/core/helpers/adapter_helpers.py).
+        In-process: overrides the adapter mock directly. E2E: no seller input carries the
+        override (:meth:`_realize_targeting_capabilities`).
         """
         self._adapter_mock.get_targeting_capabilities.return_value = TargetingCapabilities(**dims)
 

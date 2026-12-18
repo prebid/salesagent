@@ -7,15 +7,11 @@ comparison that decides a record is GAM.
 
 from __future__ import annotations
 
-from typing import Any
-
 from sqlalchemy.orm import Session
 
 from src.adapters import gam
-from src.adapters.gam import build_gam_config_from_adapter
 from src.core.database.models import AdapterConfig, Tenant
 from src.core.database.repositories.adapter_config import AdapterConfigRepository, list_by_adapter_type
-from src.core.exceptions import AdCPConfigurationError
 from src.core.operator_errors import GAMNotConnected
 
 
@@ -57,26 +53,6 @@ def require_gam_config(repo: AdapterConfigRepository) -> AdapterConfig:
     if config is None or not is_gam_connected(config):
         raise GAMNotConnected(f"Tenant {repo.tenant_id} has no GAM connection")
     return config
-
-
-def get_gam_config(config: AdapterConfig) -> dict[str, Any]:
-    """Build GAM config dict suitable for gam.Adapter / GAMAuthManager.
-
-    Delegates to ``build_gam_config_from_adapter()`` — the canonical builder
-    that handles both OAuth and service account auth methods.
-
-    Pure logic — no DB access. Caller must pass a pre-loaded AdapterConfig.
-
-    Raises:
-        AdCPConfigurationError: The record does not name the GAM adapter.
-    """
-    if not _is_gam(config):
-        raise AdCPConfigurationError(
-            internal_detail=ValueError(
-                f"Tenant {config.tenant_id!r} is not a GAM adapter (adapter_type={config.adapter_type!r})"
-            )
-        )
-    return build_gam_config_from_adapter(config)
 
 
 def list_gam_tenants(session: Session) -> list[tuple[Tenant, AdapterConfig]]:

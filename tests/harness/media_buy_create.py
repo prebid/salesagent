@@ -25,9 +25,10 @@ from unittest.mock import MagicMock
 
 from src.adapters import mock
 from src.adapters.base import AdapterCreateResult, ResponsePackage
-from src.core.schemas import CreateMediaBuyRequest, Principal
+from src.core.schemas import CreateMediaBuyRequest
 from src.core.schemas._base import CreateMediaBuyResult
 from tests.factories.mint import mint, mint_id
+from tests.factories.principal import PrincipalFactory
 from tests.harness._base import IntegrationEnv, json_safe
 from tests.harness._mixins import AdServerStandInMixin
 from tests.harness._realize import realize_e2e
@@ -553,11 +554,10 @@ class MediaBuyCreateEnv(
         # The check reads nothing off the principal or the config, so the env's own ids
         # and an empty config are all it needs.
         mock_adapter.validate_media_buy_request.side_effect = mock.Adapter(
-            config={},
-            principal=Principal(principal_id=self._principal_id, name=self._principal_id, platform_mappings={}),
-            tenant_id=self._tenant_id,
-            order_name_template=None,
-            tenant_ai_config=None,
+            mock.Settings(),
+            PrincipalFactory.make_identity(
+                principal_id=self._principal_id, tenant_id=self._tenant_id, platform_mappings={"mock": {}}
+            ),
         ).validate_media_buy_request
         mock_adapter.add_creative_assets.return_value = None
 

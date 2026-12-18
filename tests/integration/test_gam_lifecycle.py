@@ -10,9 +10,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from src.adapters import gam
 from src.adapters.constants import UPDATE_ACTIONS
+from src.adapters.gam.settings import OAuth
 from src.core.exceptions import AdCPAuthorizationError, AdCPCapabilityNotSupportedError
 from src.core.schemas import Principal
+from src.core.utils.encryption import Secret
 from tests.helpers.gam_client import build_gam_adapter
 
 
@@ -22,7 +25,9 @@ class TestGAMOrderLifecycleIntegration:
     @pytest.fixture
     def gam_config(self):
         """Standard GAM configuration for testing."""
-        return {"network_code": "12345678", "refresh_token": "test_token", "trafficker_id": "987654"}
+        return gam.Settings(
+            network_code="12345678", trafficker_id="987654", auth=OAuth(refresh_token=Secret("stand-in"))
+        )
 
     @pytest.fixture
     def test_principals(self):
@@ -56,19 +61,19 @@ class TestGAMOrderLifecycleIntegration:
         """Test admin principal detection using real business logic."""
         # Test regular user - not admin
         regular_adapter = build_gam_adapter(
-            MagicMock(), principal=test_principals["regular"], config=gam_config, tenant_id="test"
+            MagicMock(), principal=test_principals["regular"], settings=gam_config, tenant_id="test"
         )
         assert regular_adapter._is_admin_principal() is False
 
         # Test gam_admin flag - should be admin
         gam_admin_adapter = build_gam_adapter(
-            MagicMock(), principal=test_principals["gam_admin"], config=gam_config, tenant_id="test"
+            MagicMock(), principal=test_principals["gam_admin"], settings=gam_config, tenant_id="test"
         )
         assert gam_admin_adapter._is_admin_principal() is True
 
         # Test is_admin flag - should be admin
         is_admin_adapter = build_gam_adapter(
-            MagicMock(), principal=test_principals["is_admin"], config=gam_config, tenant_id="test"
+            MagicMock(), principal=test_principals["is_admin"], settings=gam_config, tenant_id="test"
         )
         assert is_admin_adapter._is_admin_principal() is True
 
@@ -82,7 +87,7 @@ class TestGAMOrderLifecycleIntegration:
         """
         # Test regular user with different actions
         regular_adapter = build_gam_adapter(
-            MagicMock(), principal=test_principals["regular"], config=gam_config, tenant_id="test"
+            MagicMock(), principal=test_principals["regular"], settings=gam_config, tenant_id="test"
         )
 
         # submit_for_approval and archive_order are NOT supported by GAM.
@@ -114,7 +119,7 @@ class TestGAMOrderLifecycleIntegration:
         # AdCPCapabilityNotSupportedError path. Documenting current behavior:
         # the admin gate exists but no implementation backs it.
         admin_adapter = build_gam_adapter(
-            MagicMock(), principal=test_principals["gam_admin"], config=gam_config, tenant_id="test"
+            MagicMock(), principal=test_principals["gam_admin"], settings=gam_config, tenant_id="test"
         )
         with pytest.raises(AdCPCapabilityNotSupportedError):
             admin_adapter.update_media_buy(
@@ -163,7 +168,7 @@ class TestGAMOrderLifecycleIntegration:
         guaranteed-items case explicitly). That raise is what this test grades.
         """
         adapter = build_gam_adapter(
-            MagicMock(), principal=test_principals["regular"], config=gam_config, tenant_id="test"
+            MagicMock(), principal=test_principals["regular"], settings=gam_config, tenant_id="test"
         )
 
         # Test activation with non-guaranteed items — no special handling, raises.

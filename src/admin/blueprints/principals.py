@@ -399,42 +399,13 @@ def get_gam_advertisers(tenant_id):
             f"search={search_query}, limit={limit}, fetch_all={fetch_all}"
         )
 
-        # Initialize GAM adapter with adapter config
-        # Import Principal model
-        from src.core.schemas import Principal
+        # GAM's advertisers, read through a client built from GAM's settings.
+        from src.adapters.gam.client import GAMClientManager
+        from src.adapters.gam.managers import GAMOrdersManager
+        from src.core.adapter_factory import settings_of
 
-        # Create a mock principal for GAM initialization
-        # Need dummy advertiser_id for GAM adapter validation, even though get_advertisers() doesn't use it
-        mock_principal = Principal(
-            principal_id="system",
-            name="System",
-            platform_mappings={
-                gam.ID: {
-                    "advertiser_id": "system_temp_advertiser_id",  # Dummy ID for validation only
-                    "advertiser_name": "System (temp)",
-                }
-            },
-        )
-
-        # Use build_gam_config_from_adapter to handle both OAuth and service account
-        from src.adapters.gam import build_gam_config_from_adapter
-
-        gam_config = build_gam_config_from_adapter(adapter_config)
-
-        adapter = gam.Adapter(
-            config=gam_config,
-            principal=mock_principal,
-            network_code=adapter_config.gam_network_code,
-            advertiser_id=None,
-            trafficker_id=adapter_config.gam_trafficker_id,
-            tenant_id=tenant_id,
-            tenant_ai_config=None,  # names no order, so no AI configuration is read
-        )
-
-        # Get advertisers (companies) from GAM with filtering support
-        advertisers = adapter.orders_manager.get_advertisers(
-            search_query=search_query, limit=limit, fetch_all=fetch_all
-        )
+        orders_manager = GAMOrdersManager(GAMClientManager(settings_of(gam, adapter_config)))
+        advertisers = orders_manager.get_advertisers(search_query=search_query, limit=limit, fetch_all=fetch_all)
 
         return jsonify(
             {

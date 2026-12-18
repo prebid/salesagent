@@ -15,8 +15,8 @@ logger = logging.getLogger(__name__)
 def get_ad_manager_client_for_tenant(tenant_id: str) -> ad_manager.AdManagerClient:
     """A Google Ad Manager client for *tenant_id*, authenticated by its stored connection.
 
-    Built by ``GAMClientManager.for_adapter_config``, the one way to build a client from the
-    tenant's OAuth refresh token or service account. Token problems surface at the first
+    Built from GAM's settings, read off the tenant's record (``settings_of``), the one way to
+    build a client from the tenant's OAuth refresh token or service account. Token problems surface at the first
     API call.
 
     Raises:
@@ -26,7 +26,9 @@ def get_ad_manager_client_for_tenant(tenant_id: str) -> ad_manager.AdManagerClie
 
     with get_db_session() as db_session:
         adapter_config = require_gam_config(AdapterConfigRepository(db_session, tenant_id))
-        return GAMClientManager.for_adapter_config(adapter_config).get_client()
+        from src.core.adapter_factory import settings_of
+
+        return GAMClientManager(settings_of(gam, adapter_config)).get_client()
 
 
 def test_gam_connection(tenant_id: str) -> dict:

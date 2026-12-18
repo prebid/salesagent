@@ -62,18 +62,20 @@ def adapter_config_columns(network: GamSuiteNetwork) -> dict[str, str]:
 def network_client_manager(network: GamSuiteNetwork) -> "GAMClientManager":
     """The GAM client manager a seller onboarded to *network* has, built the way the server builds it.
 
-    An in-memory ``adapter_config`` row holding what the GAM tests write (nothing is
-    persisted), so the key is encrypted as the stored column is and ``ENCRYPTION_KEY`` must
-    be set; ``get_gam_config`` turns the row into the adapter config
-    (``build_gam_config_from_adapter``), and ``GAMClientManager`` builds the client from it,
-    as ``gam.Adapter`` does. Shared by the preflight and the tests that call the network.
+    From GAM's settings for a service-account seller on *network*: the key is held as a
+    ``Secret``, encrypted as the stored settings hold it, so ``ENCRYPTION_KEY`` must be set.
+    Shared by the preflight and the tests that call the network.
     """
+    from src.adapters import gam
     from src.adapters.gam import GAMClientManager
-    from src.adapters.gam.connection import get_gam_config
-    from src.core.database.models import AdapterConfig
+    from src.adapters.gam.settings import ServiceAccount
+    from src.core.utils.encryption import Secret
 
-    row = AdapterConfig(tenant_id="gam-suite-network", **adapter_config_columns(network))
-    return GAMClientManager(get_gam_config(row), network.network_code)
+    settings = gam.Settings(
+        network_code=network.network_code,
+        auth=ServiceAccount(key_json=Secret.encrypt(network.service_account_json)),
+    )
+    return GAMClientManager(settings)
 
 
 def check_suite_network(*, skip: bool) -> int:

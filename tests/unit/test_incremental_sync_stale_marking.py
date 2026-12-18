@@ -7,12 +7,17 @@ See GitHub issue #812: Incremental Sync incorrectly marks unchanged Placements a
 import sys
 from unittest.mock import MagicMock, patch
 
+from cryptography.fernet import Fernet
+
+from src.core.database.models import AdapterConfig
+
 # Imported at collection, before tests/unit/conftest.py's autouse fixture replaces
 # database_session.get_db_session with its blanket mock: the sync module and the unit of
 # work it opens must bind the real one, which draws from the stand-in below. Imported
 # under that fixture instead, they bind the blanket mock, whose adapter config names no
 # adapter, and the sync stops at "GAM not configured" before it writes anything.
 from src.services.background_sync_service import _run_sync_thread
+from tests.factories import AdapterConfigFactory
 
 
 def _setup_mock_dependencies():
@@ -86,20 +91,24 @@ def _cleanup_mocked_modules(added):
         sys.modules.pop(mod_name, None)
 
 
-def _run_sync_with_mode(sync_mode, mocks):
+def _run_sync_with_mode(sync_mode, mocks, monkeypatch):
     """Run _run_sync_thread with the given sync_mode and mocked dependencies.
 
     Args:
         sync_mode: "incremental" or "full"
         mocks: Dict from _setup_mock_dependencies()
     """
+    monkeypatch.setenv("ENCRYPTION_KEY", Fernet.generate_key().decode())
     mock_tenant = MagicMock()
-    mock_adapter_config = MagicMock()
-    mock_adapter_config.adapter_type = "google_ad_manager"
-    mock_adapter_config.gam_network_code = "12345"
-    mock_adapter_config.gam_auth_method = "oauth"
-    mock_adapter_config.gam_refresh_token = "fake-token"
-    mock_adapter_config.gam_service_account_json = None
+    # An unsaved record: GAM's settings are read from it as from a stored one, and its
+    # refresh token is encrypted on write, so ENCRYPTION_KEY is set by the caller.
+    mock_adapter_config = AdapterConfigFactory.build(
+        tenant_id="test-tenant",
+        adapter_type="google_ad_manager",
+        gam_network_code="12345",
+        gam_auth_method="oauth",
+        gam_refresh_token="fake-token",
+    )
 
     # For incremental mode, we need a previous successful sync
     mock_last_sync = MagicMock()
@@ -111,14 +120,16 @@ def _run_sync_with_mode(sync_mode, mocks):
     def scalars_side_effect(stmt):
         call_count[0] += 1
         result = MagicMock()
+        entity = stmt.column_descriptions[0]["entity"]
         if call_count[0] == 1:
             # First call: Tenant lookup
             result.first.return_value = mock_tenant
-        else:
-            # All subsequent calls: return adapter_config (covers repository's
-            # get_by_tenant which may be called multiple times, plus any
-            # incremental sync last-sync lookup returns adapter_config harmlessly)
+        elif entity is AdapterConfig:
+            # The repository's adapter-config reads, however many there are
             result.first.return_value = mock_adapter_config
+        else:
+            # The incremental sync's last-sync lookup, and any other read
+            result.first.return_value = mock_last_sync
         return result
 
     scalar_return = 0 if sync_mode == "incremental" else None
@@ -152,7 +163,7 @@ def _run_sync_with_mode(sync_mode, mocks):
         _cleanup_mocked_modules(added_modules)
 
 
-def test_incremental_sync_should_skip_stale_marking():
+def test_incremental_sync_should_skip_stale_marking(monkeypatch):
     """Verify that incremental sync does NOT call _mark_stale_inventory.
 
     Bug: When incremental sync runs, it only fetches placements modified since
@@ -163,19 +174,19 @@ def test_incremental_sync_should_skip_stale_marking():
     Expected: _mark_stale_inventory is NOT called during incremental syncs.
     """
     mocks = _setup_mock_dependencies()
-    _run_sync_with_mode("incremental", mocks)
+    _run_sync_with_mode("incremental", mocks, monkeypatch)
     # The sync reached its writes, so the stale marking it skipped was not skipped by a failure.
     written = [c.args[1] for c in mocks["inventory_service"]._write_inventory_batch.call_args_list]
     assert "ad_unit" in written, f"The incremental sync wrote no ad units; it wrote {written}"
     mocks["inventory_service"]._mark_stale_inventory.assert_not_called()
 
 
-def test_full_sync_should_call_mark_stale():
+def test_full_sync_should_call_mark_stale(monkeypatch):
     """Verify that full sync DOES call _mark_stale_inventory.
 
     Full sync fetches ALL items from GAM, so any item not in the response
     should be marked STALE (it was deleted from GAM).
     """
     mocks = _setup_mock_dependencies()
-    _run_sync_with_mode("full", mocks)
+    _run_sync_with_mode("full", mocks, monkeypatch)
     mocks["inventory_service"]._mark_stale_inventory.assert_called_once()

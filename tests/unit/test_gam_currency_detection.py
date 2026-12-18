@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from src.adapters import gam
 from src.adapters.gam.managers.orders import GAMOrdersManager
 from src.adapters.gam.utils.health_check import GAMHealthChecker, HealthStatus
 
@@ -103,7 +104,7 @@ class TestHealthCheckCurrency:
     # DELETED: test_check_authentication_returns_currency_code_in_details. Its body graded
     # the dry-run short circuit in ``check_authentication`` (HEALTHY with
     # ``details["dry_run"] is True``), and dry-run is deleted from the adapters —
-    # ``GAMHealthChecker.__init__`` takes only ``config``. The claim its NAME made,
+    # ``GAMHealthChecker.__init__`` takes only GAM's settings. The claim its NAME made,
     # currencyCode reaching ``details``, is graded by
     # ``test_check_authentication_extracts_currency_from_network`` below, so nothing the
     # production code still does went ungraded.
@@ -113,8 +114,7 @@ class TestHealthCheckCurrency:
         """Test that check_authentication extracts currencyCode from network response."""
         mock_init.return_value = True
 
-        config = {"service_account_key_file": "/fake/path.json", "network_code": "12345"}
-        checker = GAMHealthChecker(config)
+        checker = GAMHealthChecker(gam.Settings(network_code="12345"))
 
         # Create mock client and network service
         mock_client = MagicMock()
@@ -141,8 +141,7 @@ class TestHealthCheckCurrency:
         """Test that check_authentication handles networks without secondary currencies."""
         mock_init.return_value = True
 
-        config = {"service_account_key_file": "/fake/path.json", "network_code": "12345"}
-        checker = GAMHealthChecker(config)
+        checker = GAMHealthChecker(gam.Settings(network_code="12345"))
 
         # Create mock client with no secondary currencies
         mock_client = MagicMock()

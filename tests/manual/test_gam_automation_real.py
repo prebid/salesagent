@@ -32,9 +32,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 from sqlalchemy import delete
 
 from src.adapters import gam
+from src.adapters.gam.settings import OAuth
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Product
 from src.core.schemas import CreateMediaBuyRequest, MediaPackage, Principal, Targeting
+from src.core.utils.encryption import Secret
+from tests.factories.principal import PrincipalFactory
 
 
 class GAMAutomationTester:
@@ -58,7 +61,11 @@ class GAMAutomationTester:
             platform_mappings={"gam_advertiser_id": advertiser_id},
         )
 
-        self.gam_config = {"network_code": network_code, "refresh_token": refresh_token, "trafficker_id": trafficker_id}
+        self.gam_settings = gam.Settings(
+            network_code=network_code,
+            trafficker_id=trafficker_id,
+            auth=OAuth(refresh_token=Secret.encrypt(refresh_token)),
+        )
 
     def setup_test_products(self):
         """Create test products in database with different automation configurations."""
@@ -262,13 +269,12 @@ class GAMAutomationTester:
         print("\n🚀 Testing Automatic Activation...")
 
         adapter = gam.Adapter(
-            config=self.gam_config,
-            principal=self.principal,
-            network_code=self.network_code,
-            advertiser_id=self.advertiser_id,
-            trafficker_id=self.trafficker_id,
-            tenant_id=self.test_tenant_id,
-            tenant_ai_config=None,
+            self.gam_settings,
+            PrincipalFactory.make_identity(
+                principal_id=self.principal.principal_id,
+                tenant_id=self.test_tenant_id,
+                platform_mappings={gam.ID: {"advertiser_id": self.advertiser_id}},
+            ),
         )
 
         package = MediaPackage(
@@ -325,13 +331,12 @@ class GAMAutomationTester:
         print("\n⏳ Testing Confirmation Required...")
 
         adapter = gam.Adapter(
-            config=self.gam_config,
-            principal=self.principal,
-            network_code=self.network_code,
-            advertiser_id=self.advertiser_id,
-            trafficker_id=self.trafficker_id,
-            tenant_id=self.test_tenant_id,
-            tenant_ai_config=None,
+            self.gam_settings,
+            PrincipalFactory.make_identity(
+                principal_id=self.principal.principal_id,
+                tenant_id=self.test_tenant_id,
+                platform_mappings={gam.ID: {"advertiser_id": self.advertiser_id}},
+            ),
         )
 
         package = MediaPackage(
@@ -385,13 +390,12 @@ class GAMAutomationTester:
         print("\n✋ Testing Manual Mode...")
 
         adapter = gam.Adapter(
-            config=self.gam_config,
-            principal=self.principal,
-            network_code=self.network_code,
-            advertiser_id=self.advertiser_id,
-            trafficker_id=self.trafficker_id,
-            tenant_id=self.test_tenant_id,
-            tenant_ai_config=None,
+            self.gam_settings,
+            PrincipalFactory.make_identity(
+                principal_id=self.principal.principal_id,
+                tenant_id=self.test_tenant_id,
+                platform_mappings={gam.ID: {"advertiser_id": self.advertiser_id}},
+            ),
         )
 
         package = MediaPackage(
@@ -444,13 +448,12 @@ class GAMAutomationTester:
         print("\n🔒 Testing Guaranteed Orders Ignore Automation...")
 
         adapter = gam.Adapter(
-            config=self.gam_config,
-            principal=self.principal,
-            network_code=self.network_code,
-            advertiser_id=self.advertiser_id,
-            trafficker_id=self.trafficker_id,
-            tenant_id=self.test_tenant_id,
-            tenant_ai_config=None,
+            self.gam_settings,
+            PrincipalFactory.make_identity(
+                principal_id=self.principal.principal_id,
+                tenant_id=self.test_tenant_id,
+                platform_mappings={gam.ID: {"advertiser_id": self.advertiser_id}},
+            ),
         )
 
         package = MediaPackage(
@@ -507,13 +510,12 @@ class GAMAutomationTester:
         print("\n🔄 Testing Lifecycle: Activate Order...")
 
         adapter = gam.Adapter(
-            config=self.gam_config,
-            principal=self.principal,
-            network_code=self.network_code,
-            advertiser_id=self.advertiser_id,
-            trafficker_id=self.trafficker_id,
-            tenant_id=self.test_tenant_id,
-            tenant_ai_config=None,
+            self.gam_settings,
+            PrincipalFactory.make_identity(
+                principal_id=self.principal.principal_id,
+                tenant_id=self.test_tenant_id,
+                platform_mappings={gam.ID: {"advertiser_id": self.advertiser_id}},
+            ),
         )
 
         # Create a non-guaranteed order first
@@ -577,13 +579,12 @@ class GAMAutomationTester:
         print("\n📋 Testing Lifecycle: Submit for Approval...")
 
         adapter = gam.Adapter(
-            config=self.gam_config,
-            principal=self.principal,
-            network_code=self.network_code,
-            advertiser_id=self.advertiser_id,
-            trafficker_id=self.trafficker_id,
-            tenant_id=self.test_tenant_id,
-            tenant_ai_config=None,
+            self.gam_settings,
+            PrincipalFactory.make_identity(
+                principal_id=self.principal.principal_id,
+                tenant_id=self.test_tenant_id,
+                platform_mappings={gam.ID: {"advertiser_id": self.advertiser_id}},
+            ),
         )
 
         # Create a guaranteed order
@@ -645,13 +646,12 @@ class GAMAutomationTester:
         print("\n🚫 Testing Lifecycle: Activation Blocking...")
 
         adapter = gam.Adapter(
-            config=self.gam_config,
-            principal=self.principal,
-            network_code=self.network_code,
-            advertiser_id=self.advertiser_id,
-            trafficker_id=self.trafficker_id,
-            tenant_id=self.test_tenant_id,
-            tenant_ai_config=None,
+            self.gam_settings,
+            PrincipalFactory.make_identity(
+                principal_id=self.principal.principal_id,
+                tenant_id=self.test_tenant_id,
+                platform_mappings={gam.ID: {"advertiser_id": self.advertiser_id}},
+            ),
         )
 
         # Create a guaranteed order (should block activation)
@@ -717,13 +717,12 @@ class GAMAutomationTester:
         print("\n📦 Testing Lifecycle: Archive Order...")
 
         adapter = gam.Adapter(
-            config=self.gam_config,
-            principal=self.principal,
-            network_code=self.network_code,
-            advertiser_id=self.advertiser_id,
-            trafficker_id=self.trafficker_id,
-            tenant_id=self.test_tenant_id,
-            tenant_ai_config=None,
+            self.gam_settings,
+            PrincipalFactory.make_identity(
+                principal_id=self.principal.principal_id,
+                tenant_id=self.test_tenant_id,
+                platform_mappings={gam.ID: {"advertiser_id": self.advertiser_id}},
+            ),
         )
 
         # Create a simple order to archive
@@ -808,13 +807,12 @@ class GAMAutomationTester:
         print(f"\n🧹 Cleaning up {len(self.created_orders)} GAM orders...")
 
         adapter = gam.Adapter(
-            config=self.gam_config,
-            principal=self.principal,
-            network_code=self.network_code,
-            advertiser_id=self.advertiser_id,
-            trafficker_id=self.trafficker_id,
-            tenant_id=self.test_tenant_id,
-            tenant_ai_config=None,
+            self.gam_settings,
+            PrincipalFactory.make_identity(
+                principal_id=self.principal.principal_id,
+                tenant_id=self.test_tenant_id,
+                platform_mappings={gam.ID: {"advertiser_id": self.advertiser_id}},
+            ),
         )
 
         for order_id in self.created_orders:

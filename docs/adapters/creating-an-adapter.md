@@ -37,10 +37,13 @@ declares its capabilities as class attributes:
   products this adapter creates. AdCP requires `delivery_measurement` on
   every product.
 
-The base constructor takes `(config, principal, creative_engine, tenant_id)`
-and the keyword `adapter_id`, the module's `ID`, which each adapter passes for
-itself. It requires `tenant_id` — every adapter operation is tenant-scoped
-(`AdServerAdapter.__init__` in `src/adapters/base.py`). There is no `dry_run`
+The base constructor takes `(settings, identity)`: the module's typed
+`Settings` and the `ResolvedIdentity` the adapter acts for, so every adapter
+operation is tenant-scoped (`AdServerAdapter.__init__` in
+`src/adapters/base.py`). `AdServerAdapter` is generic in the settings type. The
+adapter reads the caller's registration (its `platform_mappings` entry under
+the module's `ID`) when an operation needs it, never in the constructor, and
+builds its own audit logger tagged with its `ID`. There is no `dry_run`
 parameter: a preview is a unit of work that rolls back rather than an adapter
 mode, as
 [Rules that bind every adapter](#rules-that-bind-every-adapter) restates.
@@ -60,11 +63,14 @@ from src.adapters.myplatform.settings import Settings  # noqa: E402
 # src/adapters/myplatform/adapter.py
 from src.adapters.base import AdServerAdapter
 from src.adapters.myplatform import ID
+from src.adapters.myplatform.settings import Settings
+from src.core.audit_logger import get_audit_logger
 
-class Adapter(AdServerAdapter):
-    def __init__(self, config, principal, creative_engine=None, tenant_id=None):
-        super().__init__(config, principal, creative_engine, tenant_id, adapter_id=ID)
-        self.api_key = self._require_config(config.get("api_key"), field="api_key")
+class Adapter(AdServerAdapter[Settings]):
+    def __init__(self, settings: Settings, identity: ResolvedIdentity):
+        super().__init__(settings, identity)
+        self.audit_logger = get_audit_logger(ID, self.tenant_id)
+        self.api_key = self._require_config(settings.api_key, field="api_key")
 ```
 
 ## Implement the abstract methods
@@ -134,8 +140,8 @@ Add the module to the tuple `ADAPTERS` is built from in
 key is the module's `ID`, the adapter type stored in the tenant's
 `adapter_config` record, in that one spelling. The
 adapter factory ([`src/core/adapter_factory.py`](../../src/core/adapter_factory.py))
-builds it through the class's entry in `_BUILDERS`, which has one for every
-registered class. `get_adapter_schemas()` exposes the
+reads the record's settings with the module's `Settings` (`settings_of`) and
+builds `module.Adapter(settings, identity)`. `get_adapter_schemas()` exposes the
 declared config schemas and capabilities to the admin UI.
 
 ## Translate targeting

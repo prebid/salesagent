@@ -10,11 +10,11 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import MagicMock
 
 from src.adapters import gam, mock
 from src.adapters.constants import resolve_adapter_id
 from src.core.schemas import MediaPackage
+from tests.factories.principal import PrincipalFactory
 
 # ---------------------------------------------------------------------------
 # resolve_adapter_id
@@ -137,15 +137,13 @@ def _make_adapter_instance() -> Any:
     """
     from src.adapters import mock
 
-    principal = MagicMock()
-    principal.principal_id = "test-principal"
-    principal.get_adapter_id.return_value = "mock-adv-1"
     return mock.Adapter(
-        config={"enabled": True},
-        principal=principal,
-        tenant_id="test-tenant",
-        order_name_template=None,
-        tenant_ai_config=None,
+        mock.Settings(),
+        PrincipalFactory.make_identity(
+            principal_id="test-principal",
+            tenant_id="test-tenant",
+            platform_mappings={"mock": {"advertiser_id": "mock-adv-1"}},
+        ),
     )
 
 

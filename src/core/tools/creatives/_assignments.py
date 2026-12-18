@@ -457,7 +457,7 @@ def _process_assignments(
             # Read with nothing open: the unit that wrote the assignments has committed. A seller
             # whose ad server takes no creatives onto its orders, or that has no ad server, builds
             # no adapter for the sync: the push's own gate, the built adapter's capability, answers
-            # the same for every buy, a sandbox buy's simulator included (adapter_factory._build_mock).
+            # the same for every buy, a sandbox buy's simulator included (adapter_factory._build).
             try:
                 ad_server = seller_ad_server(tenant.tenant_id)
             except TenantNotConfiguredError:

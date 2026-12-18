@@ -498,32 +498,35 @@ def build_gam_adapter(
     client_manager: MagicMock,
     *,
     principal: Principal | None = None,
-    config: dict[str, Any] | None = None,
+    settings: gam.Settings | None = None,
     tenant_id: str = "test_tenant",
 ) -> gam.Adapter:
     """The real GAM adapter, built over ``client_manager`` in place of the GAM client.
 
-    By default the principal is mapped to GAM advertiser 123 and the config names network
+    By default the principal is mapped to GAM advertiser 123 and the settings name network
     123456 and trafficker ``trafficker_123``; a test passes only what it needs to differ.
-    The advertiser is the principal's ``google_ad_manager`` mapping, as production reads it.
+    The advertiser is the principal's ``google_ad_manager`` mapping, as production reads it,
+    and the identity is the one ``PrincipalFactory`` builds for that principal.
     """
+    from src.adapters.gam.settings import OAuth
+    from src.core.utils.encryption import Secret
+    from tests.factories.principal import PrincipalFactory
+
     principal = principal or Principal(
         principal_id="test_principal",
         name="Test Principal",
         platform_mappings={"google_ad_manager": {"advertiser_id": "123"}},
     )
-    config = config or {
-        "network_code": "123456",
-        "service_account_key_file": "/path/to/key.json",
-        "trafficker_id": "trafficker_123",
-    }
+    settings = settings or gam.Settings(
+        network_code="123456",
+        trafficker_id="trafficker_123",
+        # Never decrypted: the client manager stands in for the one that would sign in with it.
+        auth=OAuth(refresh_token=Secret("stand-in-ciphertext")),
+    )
+    identity = PrincipalFactory.make_identity(
+        principal_id=principal.principal_id,
+        tenant_id=tenant_id,
+        platform_mappings=dict(principal.platform_mappings),
+    )
     with patch("src.adapters.gam.adapter.GAMClientManager", return_value=client_manager):
-        return gam.Adapter(
-            config=config,
-            principal=principal,
-            network_code=config["network_code"],
-            advertiser_id=principal.platform_mappings["google_ad_manager"]["advertiser_id"],
-            trafficker_id=config["trafficker_id"],
-            tenant_id=tenant_id,
-            tenant_ai_config=None,
-        )
+        return gam.Adapter(settings, identity)

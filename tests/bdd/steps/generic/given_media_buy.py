@@ -245,10 +245,12 @@ def _sync_adapter_error_to_db(
     fail_on_create: bool = False,
     fail_on_update: bool = False,
     fail_on_upload: bool = False,
-    error_message: str | None = None,
-    error_details: dict | None = None,
 ) -> None:
-    """Write adapter error injection config to DB so Docker adapter raises errors."""
+    """Write adapter error injection config to DB so Docker adapter raises errors.
+
+    The knobs select which operation fails; the class raised is the mock's default
+    (transient). No message rides them: a raised error's text is a function of its code.
+    """
     tenant = ctx.get("tenant")
     if tenant is None:
         return
@@ -259,10 +261,7 @@ def _sync_adapter_error_to_db(
         "fail_on_create": fail_on_create,
         "fail_on_update": fail_on_update,
         "fail_on_upload": fail_on_upload,
-        "error_message": error_message,
     }
-    if error_details is not None:
-        kwargs["error_details"] = error_details
     set_adapter_test_behavior(env, tenant.tenant_id, **kwargs)
 
 
@@ -284,11 +283,7 @@ def set_update_adapter_outcome(ctx: dict, error: Exception | None) -> None:
         env.mock["adapter"].return_value.update_media_buy.side_effect = (
             make_adapter_update_side_effect() if error is None else error
         )
-    _sync_adapter_error_to_db(
-        ctx,
-        fail_on_update=error is not None,
-        error_message=None if error is None else "Ad server returned error during update",
-    )
+    _sync_adapter_error_to_db(ctx, fail_on_update=error is not None)
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -2695,11 +2690,7 @@ def given_ad_server_rejects_creative_upload(ctx: dict) -> None:
     # E2E path: write the failure to the adapter test-behavior config so the
     # Docker-hosted adapter raises the same error on creative upload
     # (mock.Adapter.add_creative_assets reads the fail_on_upload flag).
-    _sync_adapter_error_to_db(
-        ctx,
-        fail_on_upload=True,
-        error_message=message,
-    )
+    _sync_adapter_error_to_db(ctx, fail_on_upload=True)
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -3184,7 +3175,6 @@ def given_adapter_error(ctx: dict) -> None:
         ctx,
         fail_on_create=True,
         fail_on_update=True,
-        error_message="Ad server unavailable",
         # No recovery= knob: the DOCKER-hosted mock.Adapter maps the injected value to
         # an exception CLASS, and its default for an absent knob is already "transient"
         # -> AdCPAdapterError, which is what this scenario means by an ad-server outage.

@@ -63,6 +63,7 @@ from src.core.schemas import Principal
 from src.core.security.egress.attempts import OutboundDeliveryFailed
 from src.core.security.outbound_http import OutboundError
 from tests.factories import TenantFactory, UserFactory
+from tests.factories.principal import PrincipalFactory
 from tests.harness._base import IntegrationEnv
 from tests.helpers.egress_backoff import fast_backoff
 from tests.helpers.gam_client import gam_report_csv_dump, serve_gam_report, stub_gam_client
@@ -130,7 +131,10 @@ def _mock_ad_server(origin: LocalOrigin):
         },
     )
     return mock.Adapter(
-        config={}, principal=principal, tenant_id="test_tenant", order_name_template=None, tenant_ai_config=None
+        mock.Settings(),
+        PrincipalFactory.make_identity(
+            principal_id=principal.principal_id, tenant_id="test_tenant", platform_mappings=principal.platform_mappings
+        ),
     )
 
 

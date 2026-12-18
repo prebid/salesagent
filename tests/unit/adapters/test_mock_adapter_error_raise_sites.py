@@ -20,6 +20,7 @@ import pytest
 from src.adapters import mock
 from src.adapters.base import AdapterCreateRequest
 from src.core.schemas import FormatId, MediaPackage, Principal
+from tests.factories.principal import PrincipalFactory
 
 
 def _make_request() -> AdapterCreateRequest:
@@ -81,7 +82,12 @@ class TestMockMediaBuyRejectedRaiseSites:
             },
         )
         adapter = mock.Adapter(
-            config={}, principal=principal, tenant_id="tenant_test", order_name_template=None, tenant_ai_config=None
+            mock.Settings(),
+            PrincipalFactory.make_identity(
+                principal_id=principal.principal_id,
+                tenant_id="tenant_test",
+                platform_mappings=principal.platform_mappings,
+            ),
         )
 
         request = _make_request()

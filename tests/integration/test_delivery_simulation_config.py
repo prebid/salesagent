@@ -21,6 +21,7 @@ from src.core.schemas.delivery import (
     DeliveryTotals,
     ReportingPeriod,
 )
+from tests.factories.principal import PrincipalFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -119,7 +120,12 @@ class TestAdapterReadsSeededRow:
 
         principal = Principal(principal_id="p_int", name="Int Principal", platform_mappings={})
         adapter = mock.Adapter(
-            config={}, principal=principal, tenant_id=tenant.tenant_id, order_name_template=None, tenant_ai_config=None
+            mock.Settings(),
+            PrincipalFactory.make_identity(
+                principal_id=principal.principal_id,
+                tenant_id=tenant.tenant_id,
+                platform_mappings=principal.platform_mappings,
+            ),
         )
         # No in-memory entry: if the DB read failed, this would hit the random fallback.
         adapter._media_buys = {}
@@ -145,7 +151,12 @@ class TestAdapterReadsSeededRow:
 
         principal = Principal(principal_id="p_int2", name="Int Principal 2", platform_mappings={})
         adapter = mock.Adapter(
-            config={}, principal=principal, tenant_id=tenant.tenant_id, order_name_template=None, tenant_ai_config=None
+            mock.Settings(),
+            PrincipalFactory.make_identity(
+                principal_id=principal.principal_id,
+                tenant_id=tenant.tenant_id,
+                platform_mappings=principal.platform_mappings,
+            ),
         )
         adapter._media_buys = {}
 

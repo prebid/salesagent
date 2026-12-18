@@ -3,7 +3,7 @@ import random
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +21,9 @@ from src.adapters.base import (
 )
 from src.adapters.constants import REQUIRED_UPDATE_ACTIONS
 from src.adapters.mock import ID
+from src.adapters.mock.settings import Settings, TestBehavior
 from src.adapters.utils.pricing import resolve_package_rate
+from src.core.audit_logger import get_audit_logger
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import (
     CapabilityRefusalDetails,
@@ -54,7 +56,9 @@ from src.core.security.webhook_egress import deliver_webhook
 from src.core.stored_package import StoredPackage, stored_package
 from src.core.traffic_carrier import AdapterCreativeAsset, CreativesByPackage
 from src.core.validation_helpers import package_field_path
-from src.services.ai.config import SellerAIConfig
+
+if TYPE_CHECKING:
+    from src.core.resolved_identity import ResolvedIdentity
 
 
 def simulate_breakdowns(impressions: float, spend: float) -> tuple[list[dict], list[dict], list[dict]]:
@@ -141,7 +145,7 @@ class _SimulatedCreativesManager:
         self._adapter.log(f"Simulated: creative {ad_server_creative_id} serving set to {serving}")
 
 
-class Adapter(AdServerAdapter):
+class Adapter(AdServerAdapter[Settings]):
     """
     A mock ad server that simulates the lifecycle of a media buy.
     It conforms to the AdServerAdapter interface.
@@ -178,30 +182,25 @@ class Adapter(AdServerAdapter):
 
     def __init__(
         self,
-        config,
-        principal,
-        creative_engine=None,
-        tenant_id=None,
+        settings: Settings,
+        identity: "ResolvedIdentity",
         *,
-        order_name_template: str | None,
-        tenant_ai_config: SellerAIConfig,
+        creative_engine=None,
         traffics_creatives: bool = False,
     ):
-        """Initialize mock adapter with GAM-like objects.
+        """The simulating adapter, with the mock's *settings*, acting for *identity*.
 
-        ``order_name_template`` and ``tenant_ai_config`` come off the tenant
-        (``TenantContext``) for the order name; ``None`` is the default template and
-        "configured nothing". Both are required, so a construction that leaves them out
-        is a type error rather than a seller whose template and AI are silently dropped.
+        The order name reads the tenant's ``order_name_template`` and AI configuration off
+        ``identity.tenant``.
 
         ``traffics_creatives`` is set only by the factory, for a sandbox account whose seller's
-        ad server takes creatives onto booked orders (``adapter_factory._build_mock``): the
-        push, the approval's upload and the hold then reach this simulator, never a live ad
-        server.
+        ad server takes creatives onto booked orders (``adapter_factory._build``): the push,
+        the approval's upload and the hold then reach this simulator, never a live ad server.
         """
-        super().__init__(config, principal, creative_engine, tenant_id, adapter_id=ID)
-        self._order_name_template = order_name_template
-        self._tenant_ai_config = tenant_ai_config
+        super().__init__(settings, identity, creative_engine=creative_engine)
+        self.audit_logger = get_audit_logger(ID, self.tenant_id)
+        self._order_name_template = identity.tenant.order_name_template
+        self._tenant_ai_config = identity.tenant.ai_config
         self.creatives_manager: _SimulatedCreativesManager | None = None
         if traffics_creatives:
             self.capabilities = replace(type(self).capabilities, supports_creative_trafficking=True)
@@ -366,16 +365,16 @@ class Adapter(AdServerAdapter):
                 self.log(f"   Operation overrides: {self.operation_modes}")
 
     @property
-    def _test_behavior(self) -> dict[str, Any]:
-        """The tenant's injected ``test_behavior``, as the adapter factory read it off ``adapter_config``.
+    def _test_behavior(self) -> TestBehavior:
+        """The tenant's injected ``test_behavior``, from the mock's settings.
 
-        BDD Given steps write it via ``AdapterConfigFactory`` so the Docker-hosted mock adapter
-        raises the faults the in-process mock raises through ``side_effect``. It arrives in
-        ``self.config`` (``_simulating_adapter_config``) rather than through a read of the
-        adapter's own: the adapter runs inside the caller's open unit of work, and the first
-        ``get_db_session()`` opened there closes that unit's session (#1644, #2647).
+        BDD Given steps store it on the tenant's record so the Docker-hosted mock adapter
+        raises the faults the in-process mock raises through ``side_effect``. It arrives in the
+        settings the factory read rather than through a read of the adapter's own: the adapter
+        runs inside the caller's open unit of work, and the first ``get_db_session()`` opened
+        there closes that unit's session (#1644, #2647).
         """
-        return self.config.get("test_behavior") or {}
+        return self.settings.test_behavior or TestBehavior()
 
     def _raise_injected_failure(self, flag: str, *, update_action: str | None = None) -> None:
         """Raise the DB-injected adapter failure when ``flag`` is set.
@@ -411,8 +410,8 @@ class Adapter(AdServerAdapter):
         )
 
         test_behavior = self._test_behavior
-        fires = bool(test_behavior.get(flag))
-        targeted = test_behavior.get("fail_on_update_action")
+        fires = bool(getattr(test_behavior, flag))
+        targeted = test_behavior.fail_on_update_action
         if update_action is not None and targeted is not None:
             if targeted not in REQUIRED_UPDATE_ACTIONS:
                 raise AdCPConfigurationError()
@@ -424,7 +423,7 @@ class Adapter(AdServerAdapter):
         # ``transient`` with SERVICE_UNAVAILABLE, so the recovery knob below cannot select it.
         # The knob carries the wait the ad server named, which the buyer receives as
         # ``retry_after``.
-        rate_limit_retry_after = test_behavior.get("rate_limit_retry_after")
+        rate_limit_retry_after = test_behavior.rate_limit_retry_after
         if rate_limit_retry_after is not None:
             raise AdCPRateLimitError(retry_after=int(rate_limit_retry_after))
 
@@ -438,18 +437,9 @@ class Adapter(AdServerAdapter):
             "terminal": AdCPConfigurationError,  # CONFIGURATION_ERROR
             "correctable": AdCPValidationError,  # VALIDATION_ERROR
         }
-        requested = test_behavior.get("recovery", "transient")
-        try:
-            error_cls = recovery_to_class[requested]
-        except KeyError:
-            # No Quiet Failures: a misspelt knob used to sail through as a free
-            # string on the wire (the "retryable" spelling did exactly that).
-            # Typed, not ValueError: a bad knob is deployment/test configuration,
-            # which is what CONFIGURATION_ERROR means, and src/ may not grow new
-            # bare ValueError raises (test_architecture_no_value_error_in_impl).
-            # The rejected spelling is a test fixture's own string and stays off
-            # the buyer's wire; the class and code are the whole diagnosis.
-            raise AdCPConfigurationError() from None
+        # The knob is typed (``TestBehavior.recovery``), so a misspelt one is refused when the
+        # settings are read and never reaches here.
+        error_cls = recovery_to_class[test_behavior.recovery]
 
         # The injected error_message is fault-injection text, not a cause: it
         # neither reaches the buyer's wire nor the server log. Selecting the
@@ -476,11 +466,11 @@ class Adapter(AdServerAdapter):
         immediate create.
         """
         test_behavior = self._test_behavior
-        if not test_behavior.get("reject_on_create"):
+        if not test_behavior.reject_on_create:
             return
         from src.core.exceptions import AdCPMediaBuyRejectedError
 
-        reason = test_behavior.get("rejection_reason")
+        reason = test_behavior.rejection_reason
         raise AdCPMediaBuyRejectedError(details=RejectionReasonDetails(rejection_reason=reason) if reason else None)
 
     def _validate_targeting(self, targeting_overlay):
@@ -939,7 +929,7 @@ class Adapter(AdServerAdapter):
             operation="create_media_buy",
             principal_name=self.principal.name,
             principal_id=self.principal.principal_id,
-            adapter_id=self.adapter_principal_id or "unknown",
+            adapter_id=self.principal.get_adapter_id(ID) or "unknown",
             success=True,
             details={
                 "media_buy_id": media_buy_id,
@@ -1168,7 +1158,7 @@ class Adapter(AdServerAdapter):
             operation="add_creative_assets",
             principal_name=self.principal.name,
             principal_id=self.principal.principal_id,
-            adapter_id=self.adapter_principal_id or "unknown",
+            adapter_id=self.principal.get_adapter_id(ID) or "unknown",
             success=True,
             details={"media_buy_id": media_buy_id, "creative_count": len(assets), "assets": assets},
         )
@@ -1523,7 +1513,7 @@ class Adapter(AdServerAdapter):
             operation="update_media_buy",
             principal_name=self.principal.name,
             principal_id=self.principal.principal_id,
-            adapter_id=self.adapter_principal_id or "unknown",
+            adapter_id=self.principal.get_adapter_id(ID) or "unknown",
             success=True,
             details={"media_buy_id": media_buy_id, "action": action, "package_id": package_id},
         )
@@ -1639,16 +1629,16 @@ class Adapter(AdServerAdapter):
             total_budget: Total campaign budget
         """
         # Get delivery simulation config from adapter config
-        delivery_sim_config = self.config.get("delivery_simulation", {})
+        delivery_sim_config = self.settings.delivery_simulation
 
         # Check if delivery simulation is enabled
-        if not delivery_sim_config.get("enabled", False):
+        if not delivery_sim_config.enabled:
             self.log("⏭️  Delivery simulation disabled in config")
             return
 
         # Get simulation parameters
-        time_acceleration = delivery_sim_config.get("time_acceleration", 3600)  # Default: 1 sec = 1 hour
-        update_interval = delivery_sim_config.get("update_interval_seconds", 1.0)  # Default: 1 second
+        time_acceleration = delivery_sim_config.time_acceleration
+        update_interval = delivery_sim_config.update_interval_seconds
 
         self.log(f"🚀 Starting delivery simulation (acceleration: {time_acceleration}x, interval: {update_interval}s)")
 

@@ -1,7 +1,6 @@
 """The GAM package's answers about a tenant's ad-server record (``src.adapters.gam.connection``).
 
-Pure functions over an unsaved record: whether it carries GAM credentials, and the GAM config
-built from it. Moved here with the code from ``test_adapter_config_repository.py`` (#2523).
+Pure functions over an unsaved record: whether it carries GAM credentials. Moved here with the code from ``test_adapter_config_repository.py`` (#2523).
 """
 
 import json
@@ -9,8 +8,7 @@ import json
 import pytest
 from cryptography.fernet import Fernet
 
-from src.adapters.gam.connection import get_gam_config, has_gam_credentials
-from src.core.exceptions import AdCPConfigurationError
+from src.adapters.gam.connection import has_gam_credentials
 from tests.factories import AdapterConfigFactory
 
 _SA_JSON = json.dumps({"type": "service_account", "client_email": "test@test-project.iam.gserviceaccount.com"})
@@ -63,23 +61,3 @@ def test_has_gam_credentials_service_account(service_account_record):
 
 def test_has_gam_credentials_false_for_mock(mock_record):
     assert has_gam_credentials(mock_record) is False
-
-
-def test_get_gam_config_oauth(oauth_record):
-    gam_config = get_gam_config(oauth_record)
-    assert gam_config["refresh_token"] == "test_refresh"
-    assert "service_account_json" not in gam_config
-    assert gam_config["network_code"] == "111222333"
-    assert gam_config["manual_approval_required"] is True
-
-
-def test_get_gam_config_service_account(service_account_record):
-    gam_config = get_gam_config(service_account_record)
-    assert json.loads(gam_config["service_account_json"])["type"] == "service_account"
-    assert "refresh_token" not in gam_config
-    assert gam_config["network_code"] == "444555666"
-
-
-def test_get_gam_config_raises_for_non_gam(mock_record):
-    with pytest.raises(AdCPConfigurationError):
-        get_gam_config(mock_record)

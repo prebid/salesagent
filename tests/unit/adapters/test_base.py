@@ -7,6 +7,7 @@ from pydantic import ValidationError
 from src.adapters import mock
 from src.adapters.base import AdapterCreateRequest
 from src.core.schemas import CreateMediaBuyRequest, FormatId, MediaPackage, PackageRequest, Principal
+from tests.factories.principal import PrincipalFactory
 
 pytestmark = pytest.mark.unit
 
@@ -52,7 +53,12 @@ def test_mock_ad_server_create_media_buy(sample_packages, mocker):
 
     # No tenant patch: the adapter is given its tenant_id, and the ambient tenant
     # ContextVar an adapter used to read is deleted.
-    adapter = mock.Adapter({}, principal, tenant_id="test_tenant", order_name_template=None, tenant_ai_config=None)
+    adapter = mock.Adapter(
+        mock.Settings(),
+        PrincipalFactory.make_identity(
+            principal_id=principal.principal_id, tenant_id="test_tenant", platform_mappings=principal.platform_mappings
+        ),
+    )
     start_time = datetime.now(UTC)
     end_time = start_time + timedelta(days=30)
 

@@ -6,6 +6,8 @@ Per development guidelines:
 - Non-GAM adapters should get clear error messages, not confusing GAM-specific messages
 """
 
+from tests.factories.principal import PrincipalFactory
+
 
 class TestInventoryAdapterRestrictions:
     """Test that inventory sync is restricted to GAM adapter only."""
@@ -24,7 +26,12 @@ class TestInventoryAdapterRestrictions:
 
         # Create mock adapter
         adapter = mock.Adapter(
-            config={}, principal=principal, tenant_id="test_tenant", order_name_template=None, tenant_ai_config=None
+            mock.Settings(),
+            PrincipalFactory.make_identity(
+                principal_id=principal.principal_id,
+                tenant_id="test_tenant",
+                platform_mappings=principal.platform_mappings,
+            ),
         )
 
         # Get available inventory
@@ -65,7 +72,12 @@ class TestInventoryAdapterRestrictions:
             platform_mappings={},
         )
         adapter = mock.Adapter(
-            config={}, principal=principal, tenant_id="test_tenant", order_name_template=None, tenant_ai_config=None
+            mock.Settings(),
+            PrincipalFactory.make_identity(
+                principal_id=principal.principal_id,
+                tenant_id="test_tenant",
+                platform_mappings=principal.platform_mappings,
+            ),
         )
 
         start_time = datetime.now(UTC) + timedelta(days=1)

@@ -203,8 +203,9 @@ def get_targeting_values(tenant_id, key_id):
 
         from src.adapters.gam.client import GAMClientManager
         from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
+        from src.core.adapter_factory import settings_of
 
-        gam_ad_manager_client = GAMClientManager.for_adapter_config(adapter_config).get_client()
+        gam_ad_manager_client = GAMClientManager(settings_of(gam, adapter_config)).get_client()
         gam_client = GAMInventoryDiscovery(client=gam_ad_manager_client, tenant_id=tenant_id)
 
         # Fetch values from GAM (max 1000 to avoid timeout)

@@ -21,8 +21,6 @@ Introduced in PR #1163, redesigned in PR #1171.
 
 from __future__ import annotations
 
-from typing import Any
-
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -105,37 +103,6 @@ class AdapterConfigRepository:
         if config is None:
             raise NoAdapterConfigured(f"Tenant {self._tenant_id} has no adapter_config record")
         return config.adapter_type
-
-    # ------------------------------------------------------------------
-    # Logic methods (pure — accept pre-loaded config, no DB)
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def get_gam_targeting_config(config: AdapterConfig) -> dict[str, Any]:
-        """Get AXE targeting keys and custom targeting key mappings.
-
-        Returns dict with: axe_include_key, axe_exclude_key, axe_macro_key,
-        custom_targeting_keys. All values may be None/empty.
-
-        Pure logic — no DB access. Caller must pass a pre-loaded AdapterConfig.
-        """
-        return {
-            "axe_include_key": config.axe_include_key,
-            "axe_exclude_key": config.axe_exclude_key,
-            "axe_macro_key": config.axe_macro_key,
-            "custom_targeting_keys": config.custom_targeting_keys or {},
-        }
-
-    @staticmethod
-    def get_gam_naming_templates(config: AdapterConfig) -> tuple[str | None, str | None]:
-        """Get GAM order and line item naming templates.
-
-        Returns:
-            (order_name_template, line_item_name_template) — either may be None.
-
-        Pure logic — no DB access. Caller must pass a pre-loaded AdapterConfig.
-        """
-        return (config.gam_order_name_template, config.gam_line_item_name_template)
 
     # ------------------------------------------------------------------
     # Write methods

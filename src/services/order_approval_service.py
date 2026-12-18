@@ -210,7 +210,9 @@ def _run_approval_thread(
                     approval_id, GAMNotConnected.MESSAGE, webhook_url, tenant_id, principal_id, media_buy_id
                 )
                 return
-            client_manager = GAMClientManager.for_adapter_config(adapter_config)
+            from src.core.adapter_factory import settings_of
+
+            client_manager = GAMClientManager(settings_of(gam, adapter_config))
 
         orders_manager = GAMOrdersManager(client_manager)
 

@@ -172,37 +172,6 @@ class TestAdapterConfigRepositoryRead:
 
 @pytest.mark.integration
 @pytest.mark.requires_db
-class TestAdapterConfigRepositoryLogicMethods:
-    """Test pure logic methods accept pre-loaded config (no DB)."""
-
-    def test_get_gam_targeting_config(self, _tenants):
-        with get_db_session() as session:
-            repo = AdapterConfigRepository(session, "repo_test_oauth")
-            config = repo.get_by_tenant()
-            targeting = repo.get_gam_targeting_config(config)
-        assert targeting["axe_include_key"] == "hb_pb"
-        assert targeting["axe_exclude_key"] == "hb_exclude"
-        assert targeting["custom_targeting_keys"]["hb_pb"] == "123"
-
-    def test_get_gam_naming_templates(self, _tenants):
-        with get_db_session() as session:
-            repo = AdapterConfigRepository(session, "repo_test_oauth")
-            config = repo.get_by_tenant()
-            order_tmpl, li_tmpl = repo.get_gam_naming_templates(config)
-        assert order_tmpl == "Order: {buyer}"
-        assert li_tmpl == "LI: {product}"
-
-    def test_get_gam_naming_templates_none_when_unset(self, _tenants, _encryption_key):
-        with get_db_session() as session:
-            repo = AdapterConfigRepository(session, "repo_test_sa")
-            config = repo.get_by_tenant()
-            order_tmpl, li_tmpl = repo.get_gam_naming_templates(config)
-        assert order_tmpl is None
-        assert li_tmpl is None
-
-
-@pytest.mark.integration
-@pytest.mark.requires_db
 class TestAdapterConfigRepositoryWrite:
     """Test write methods raise on missing config."""
 

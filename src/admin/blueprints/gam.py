@@ -18,6 +18,7 @@ from src.adapters.gam.client import (
 )
 from src.adapters.gam.connection import require_gam_config
 from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
+from src.adapters.gam.settings import OAuth, ServiceAccount
 from src.admin.form_validation import json_object_body, parse_json_field
 from src.admin.gam_utils import GAMOAuthNotConfigured, InvalidGAMRefreshToken
 from src.admin.utils import require_tenant_access
@@ -38,6 +39,7 @@ from src.core.operator_errors import (
     StateConflict,
     TenantNotFound,
 )
+from src.core.utils.encryption import Secret
 
 logger = logging.getLogger(__name__)
 
@@ -426,7 +428,9 @@ def get_gam_custom_targeting_keys(tenant_id):
         tenants = TenantConfigRepository(db_session, tenant_id)
         tenants.require(tenants.get_tenant)
         adapter_config = require_gam_config(AdapterConfigRepository(db_session, tenant_id))
-        client = GAMClientManager.for_adapter_config(adapter_config).get_client()
+        from src.core.adapter_factory import settings_of
+
+        client = GAMClientManager(settings_of(gam, adapter_config)).get_client()
         discovery = GAMInventoryDiscovery(client=client, tenant_id=tenant_id)
 
         # Get custom targeting keys
@@ -639,8 +643,7 @@ def test_gam_connection(tenant_id):
 
         # Test if credentials are valid by trying to refresh
         _refresh_or_refuse(oauth2_client)
-        # The adapter config keys GAMAuthManager reads (build_gam_config_from_adapter's).
-        gam_config = {"refresh_token": refresh_token}
+        tested_auth: OAuth | ServiceAccount = OAuth(refresh_token=Secret.encrypt(refresh_token))
 
     elif auth_method == "service_account":
         # Service account flow
@@ -682,7 +685,7 @@ def test_gam_connection(tenant_id):
             )
             # Wrap in GoogleCredentialsClient for AdManagerClient compatibility
             oauth2_client = oauth2.GoogleCredentialsClient(credentials)
-            gam_config = {"service_account_json": adapter_config.gam_service_account_json}
+            tested_auth = ServiceAccount(key_json=Secret(adapter_config._gam_service_account_json))
 
     else:
         return jsonify({"error": f"Invalid auth_method: {auth_method}"}), 400
@@ -743,35 +746,13 @@ def test_gam_connection(tenant_id):
 
             client = ad_manager.AdManagerClient(oauth2_client, "AdCP-Sales-Agent-Setup", network_code=network_code)
 
-            # Use gam.Adapter adapter to fetch advertisers (eliminates code duplication)
-            from src.adapters import gam
-            from src.core.schemas import Principal
+            # Fetch ALL advertisers with the credentials just tested, through a client built
+            # from GAM's settings for them.
+            from src.adapters.gam.client import GAMClientManager
+            from src.adapters.gam.managers import GAMOrdersManager
 
-            # Create mock principal for adapter initialization (not used for get_advertisers)
-            mock_principal = Principal(
-                principal_id="system",
-                name="System",
-                platform_mappings={
-                    gam.ID: {
-                        "advertiser_id": "system_temp",
-                        "advertiser_name": "System (temp)",
-                    }
-                },
-            )
-
-            # Initialize adapter with the credentials just tested
-            adapter = gam.Adapter(
-                config=gam_config,
-                principal=mock_principal,
-                network_code=network_code,
-                advertiser_id=None,
-                trafficker_id=None,
-                tenant_id=tenant_id,
-                tenant_ai_config=None,  # names no order, so no AI configuration is read
-            )
-
-            # Fetch ALL advertisers using shared implementation (with pagination)
-            companies = adapter.get_advertisers(fetch_all=True)
+            tested = gam.Settings(network_code=network_code, auth=tested_auth)
+            companies = GAMOrdersManager(GAMClientManager(tested)).get_advertisers(fetch_all=True)
             result["companies"] = companies
 
             # Get current user info
