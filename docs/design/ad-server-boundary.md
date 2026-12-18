@@ -22,7 +22,9 @@ one.
 - [The advertiser](#the-advertiser)
 - [Work outside a request](#work-outside-a-request)
 - [One source for the ad server](#one-source-for-the-ad-server)
+- [An adapter is a module](#an-adapter-is-a-module)
 - [Adapters and their settings](#adapters-and-their-settings)
+- [Generic, one concern at a time](#generic-one-concern-at-a-time)
 - [Later: connections](#later-connections)
 - [Boundaries](#boundaries)
 - [Invariants and their enforcement](#invariants-and-their-enforcement)
@@ -76,12 +78,11 @@ the buy (see [Work outside a request](#work-outside-a-request)), and groups the 
 connection key. A buy sits on one ad-server account, the tenant's, until #2483 books one buy
 across keys (plan on each, then execute); a buy across keys is booked, never refused.
 
-A request that names a sandbox account gets the simulating adapter, decided inside `get_adapter`
-before anything live is read. An adapter the seller can't build, such as Broadstreet or a live Triton
-configuration, is refused with `CONFIGURATION_ERROR` wherever an adapter is
-built; its class-level facts (formats, default channels, capabilities) still answer. Until
-#2895, a snapshot read over several buys refuses the whole read when one of them sits on such an
-ad server. An unknown ad server is refused everywhere. Nothing falls back to the mock adapter.
+A request that names a sandbox account gets the simulating adapter, decided inside the factory
+before anything live is read. The seller's adapters are GAM and the mock; Kevel, Triton,
+Broadstreet and Xandr were removed and each returns as its own pull request. A record that names
+any other value is refused with `CONFIGURATION_ERROR` wherever an adapter is built. Nothing falls
+back to the mock adapter.
 
 Core calls only the contract. It never checks `hasattr(adapter, ...)`, never reaches an
 adapter's managers (`creatives_manager`, `orders_manager`), and never compares an ad-server name.
@@ -95,11 +96,11 @@ Some work reaches an ad server without a product, so "adapter per product" doesn
 - **Operator work:** inventory and orders sync, Test Connection, the operator's reporting pages, and the
   scheduled sync jobs behind them.
 
-These reach the ad server through the same factory by connection key, not by product: a
-seller-wide answer asks every adapter class the seller uses, and operator work names the account
-it acts on. Today the key is the tenant. The services that build a GAM client themselves from
-the configuration columns (inventory, orders, background sync and reporting) move behind this
-access, so one factory builds every client.
+A seller-wide answer asks `seller_ad_server(tenant_id)`, which returns the seller's ad-server
+account or raises `TenantNotConfiguredError`. There is no third answer. A caller with a correct
+answer for a seller without an ad server, such as an empty catalog, catches that error by name.
+Operator work builds the ad server's client from the adapter's typed settings
+([Adapters and their settings](#adapters-and-their-settings)), never from the record's columns.
 
 ## What a booking stores
 
@@ -165,10 +166,20 @@ moves, its products keep their untyped configuration.
 
 ## The advertiser
 
-The carrier names the advertiser the buy is placed for, resolved by core: `BuyToPlace.advertiser_id`.
-Today core reads it from the principal's platform mapping
-(`platform_mappings["google_ad_manager"]["advertiser_id"]`). Several advertisers per principal
-(#2555), or an advertiser per connection, change that resolution and not the contract.
+A principal needs a registration with every adapter whose products it buys. For GAM the
+registration is the advertiser (company) id. For the mock it is an optional advertiser id and the
+human-in-the-loop settings.
+
+The adapter reads its registration itself, from the identity it was built with, when an operation
+needs it: GAM reads the advertiser id when it creates an order. Reads that need no registration
+keep working for a principal that has none, and a principal without one is refused when it buys.
+The factory does not look the registration up, and the constructor does not read it.
+
+Today the registration is the principal's `platform_mappings` entry under the adapter's `ID`
+(`platform_mappings["google_ad_manager"]["advertiser_id"]`), and GAM refuses a missing advertiser
+when it creates the order. The principal-mapping step makes it a typed `Registration` declared by
+the adapter's module, read only by the adapter. Several advertisers per principal (#2555), or an
+advertiser per connection, change that resolution and not the contract.
 
 ## Work outside a request
 
@@ -219,52 +230,126 @@ defaults read `tenants.ad_server`, while capabilities and the adapter read the `
 row. The factory reads one source, the `adapter_config` row, for every answer. Nothing else
 reads `tenants.ad_server`, and the connection work drops it.
 
+## An adapter is a module
+
+Each adapter is a package under `src/adapters/`, and the package is its interface. Every package
+exposes the same names:
+
+```
+src/adapters/
+  base.py          AdServerAdapter[SettingsT], AdapterSettings, the AdapterModule protocol
+  __init__.py      the registry: {m.ID: m for m in (gam, mock)}
+  gam/
+    __init__.py    ID, Adapter, Settings
+    adapter.py     class Adapter(AdServerAdapter[Settings])
+    settings.py    class Settings(AdapterSettings)
+    ...            the adapter's internals
+  mock/
+    __init__.py    ID, Adapter, Settings
+    ...
+```
+
+- **`ID`** is the adapter's identity, a module constant written once:
+  `ID: Final = "google_ad_manager"`. `Final` gives it a literal type. It is the value an
+  `adapter_config` record stores, the registry key and the `platform_mappings` key. Code names an
+  adapter as `gam.ID`, never as a string. No other module lists the ids or a union of them.
+- **`Adapter`** and **`Settings`** carry the same names in every package. Code refers to them as
+  `gam.Adapter` and `gam.Settings`.
+- **`AdapterModule`** is a `typing.Protocol` naming what a module exposes. The registry is typed
+  by it, so mypy checks every adapter module against the interface. A new adapter is a new
+  package that satisfies the protocol.
+- The interface grows by concern
+  ([Generic, one concern at a time](#generic-one-concern-at-a-time)): `Registration`, the
+  product configuration, the admin views, the setup tasks and the jobs join it as their steps
+  land.
+
 ## Adapters and their settings
 
-The factory (#2523) gives every adapter the shape the connections need later, with no schema
-change:
+- **Each adapter declares its settings** as its module's `Settings`, a pydantic model. The base,
+  `AdapterSettings`, holds what every adapter has: manual approval and the operations it
+  covers. GAM's settings hold its network, its credentials (one field with two variants, OAuth
+  or service account, so a record cannot hold both), its currencies, its naming templates, its
+  AXE keys and its custom-targeting cache. The mock's settings hold its test behavior, a typed
+  model, and the currencies it accepts.
+- **The record stores a string and a document.** An `adapter_config` record holds the tenant,
+  the adapter's `ID` as a plain string and the settings document. The data layer does not know
+  which adapter a record names and does not validate it: no check constraint, no validator, no
+  parse step. The factory's registry lookup is the one place that decides whether a stored id
+  names an adapter; anything else is refused with `CONFIGURATION_ERROR`.
+- **One read of the settings.** The factory reads a record's settings with the module's
+  `Settings` and refuses a record that names another adapter. GAM-only code (sign-in, inventory
+  sync, reporting) reads GAM's settings through the same function. Nothing reads the document
+  any other way, and no adapter reads a row.
+- **Secrets** have one type, `Secret`. It holds ciphertext and decrypts only when the adapter
+  calls `reveal()`. A key that cannot decrypt fails for that tenant alone. Checking that a
+  secret is present needs no decryption.
+- **The constructor takes the settings and the identity:** `Adapter(settings, identity)`, for
+  every adapter. An adapter serves one identity for one call, and the factory never reuses an
+  instance across identities. Everything else an adapter needs is in one of the two.
+- **No dicts cross the boundary.** The constructor takes the typed settings, and a GAM client is
+  built from `gam.Settings`. No adapter receives a configuration dict.
+- **Readiness is the adapter's answer.** Whether a tenant's ad server is connected, and which
+  currencies it accepts, are questions the adapter answers from its settings. Core asks; it
+  does not read a column or branch on the adapter.
+- **The schema.** One migration folds every per-adapter column of `adapter_config` into the
+  settings document and drops the columns. It copies ciphertext as it is. It keeps the values of
+  the removed adapters in the document, so they are there when those adapters return. Its
+  downgrade restores the columns.
 
-- **`AdServer`** is a `StrEnum` naming each ad server: `AdServer.GAM`, `AdServer.KEVEL`,
-  `AdServer.TRITON`, `AdServer.MOCK` and `AdServer.BROADSTREET`. It keys the registry. Code names
-  an ad server only as a member, never as a string, and there are no aliases: a data migration
-  rewrites the stored legacy spellings (`gam`, `triton_digital`) to the members' values.
-- **Each adapter owns its settings schema:** a frozen pydantic settings class, discriminated by
-  `ad_server`. The union of settings classes is the registry.
-- **Dependency injection:** every adapter builds itself through `from_settings(settings,
-  identity)`, which is also where it decides that its settings are ready to serve. GAM refuses
-  settings with no network or no credentials with `CONFIGURATION_ERROR`.
-- Until the connections land, one reader per adapter builds its settings from today's
-  `adapter_config` columns. The factory calls it; nothing else does.
+## Generic, one concern at a time
+
+The goal is that any adapter can be connected: core never asks "is it GAM?", it asks the tenant's
+adapter. Code outside `src/adapters/` that knows the adapter falls into these concerns, and each
+becomes generic in one step:
+
+1. **Acquisition**: the factory is the only way to get an adapter (#2523).
+2. **Configuration**: the module's `Settings` ([Adapters and their settings](#adapters-and-their-settings)) (#2523).
+3. **The setup checklist**: the adapter declares its setup tasks.
+4. **Principal registration**: the module's `Registration` ([The advertiser](#the-advertiser)).
+5. **Products and inventory**: the module's product configuration
+   ([Typed product configuration](#typed-product-configuration)) and inventory sync.
+6. **Delivery and reporting.**
+7. **Background jobs**: the adapter registers its jobs.
+8. **The admin views**: each adapter provides its own, mounted under a generic path.
+
+Each step does the same five things:
+
+1. It defines the contract on `AdServerAdapter` or the module interface.
+2. It moves GAM's existing code behind the contract.
+3. It implements the contract for the mock.
+4. It switches every core caller and deletes the branches on the adapter.
+5. It proves the step with the same scenarios run against both adapters.
+
+A concern that has not had its step yet keeps working as it does. Every read of a value that a
+step moves switches in that step, whatever concern it belongs to; only the logic around the read
+waits for its own step.
 
 ## Later: connections
 
-Connections come after step 3 and change only what sits behind `get_adapter` and the
-connection key:
+Connections come after step 3 and change only what sits behind the factory and the connection
+key:
 
 - **A connection** is one configured account on one ad server. A seller can hold several on the
   same ad server, and each product names one (`products.connection_id`, a foreign key on
   `(tenant_id, connection_id)`). The connection key becomes the `connection_id`.
-- **Settings are stored as one document per connection.** A column type validates the stored
-  document on load and serializes the model on save, so no adapter writes conversion code and
-  core never reads a key. `ad_server` is a column generated from the settings. The per-adapter
-  readers over the old columns are deleted.
-- **Secrets** have one type, `Secret`. It holds ciphertext and decrypts only when the adapter
-  calls `reveal()`.
+- **Settings stay one document per connection.** The factory (#2523) already stores each
+  adapter's settings as one document read by the module's `Settings`; connections hold one such
+  document per connection, and the stored adapter id stays a plain string with no check.
 - **Operator routes** name the connection, `/connections/<connection_id>/`. An id the tenant lacks
-  is 404, and a view for one ad server asks for its settings class (409 for another ad server).
+  is 404, and a view for one ad server asks for its settings (409 for another ad server).
   Admin forms are rendered from the settings class, and writes take a settings model.
-- **The migration** folds the per-adapter columns into the settings document, keeps existing
-  ciphertext and encrypts the plain-text keys, and drops `tenants.ad_server`.
+- **The migration** moves the `adapter_config` record into a connection and drops
+  `tenants.ad_server`.
 
 ## Boundaries
 
 | Module | May | May not |
 |---|---|---|
-| Core (tools, services) | Call `get_adapter` and the contract; group packages by connection key | Reach an adapter's internals, compare an ad-server name, construct an adapter, read a vendor id outside the placement |
-| The factory (`get_adapter` and the access by connection key) | Construct every adapter and client | Be bypassed: a ruff ban keeps adapter constructors here |
-| Repositories | Store and read placements and product configuration | Decide which adapter serves a request |
+| Core (tools, services) | Call the factory and the contract; group packages by connection key; ask the adapter for readiness | Reach an adapter's internals, construct an adapter, read a settings document, read a vendor id outside the placement |
+| The factory (`get_adapter`, `BuyAdapters`, `seller_ad_server`) | Look up a stored id in the registry; read settings through a module's `Settings`; construct every adapter | Be bypassed: a ruff ban keeps adapter constructors here |
+| An adapter module (`src/adapters/<name>/`) | Expose `ID`, `Adapter` and `Settings` (and each later member of the interface); implement the contract; decide readiness from its settings | Read a row: the database layer is banned under the adapters |
+| Repositories and models | Store and read placements, product configuration and the settings document as a string and a document | Know which adapter a record names, or check a stored id |
 | Admin views | Act on the account their route names | Branch on the ad server: per-ad-server pages belong to that ad server's own views |
-| `src/adapters/` | Implement the contract, declare its configuration types, decide readiness | Read a row: the database layer is banned under the adapters |
 
 ## Invariants and their enforcement
 
@@ -273,17 +358,18 @@ Each invariant is enforced by a type, a single owner or a ban, in the step that 
 | Invariant | Enforcement | Step |
 |---|---|---|
 | One factory builds every adapter and client, with no mock fallback | Single owner; ban on constructors elsewhere | #2523 |
-| Core reaches an adapter only through a product or a connection key | Type: `get_adapter(identity, product)` and the keyed access are the only entry points | #2523 |
-| No ad-server comparison or adapter `isinstance` outside the adapters | Guard with an empty allowlist | #2523 |
-| The ad server has one source | Single owner: the factory reads the `adapter_config` row | #2523 |
+| Core reaches an adapter only through a product or a connection key | Type: the factory's entry points are the only ones | #2523 |
+| An adapter's id is written once, and code names it only as `<module>.ID` | Single owner: the module constant; no list or union of ids elsewhere | #2523 |
+| Only the factory decides whether a stored id names an adapter | Single owner: the registry lookup; the data layer stores a string | #2523 |
+| An adapter module exposes the interface | Type: the `AdapterModule` protocol types the registry | #2523 |
+| An adapter's settings have one declaration and one reader | Type: the module's `Settings`; single owner: the factory's read | #2523 |
+| No dict crosses the adapter boundary | Type: `Adapter(settings, identity)` | #2523 |
+| The ad server has one source | Single owner: the factory reads the `adapter_config` record | #2523 |
+| Core does not branch on the adapter | Removed concern by concern, each step deleting its branches | Each concern's step |
 | Core calls only the contract | Guard: no `hasattr` on an adapter and no manager reference outside the adapters | Step 3 |
 | A booking's ad-server ids live only in its placement | Single owner: the repository writes and reads the placement | Step 3 |
 | A booked package always reaches its adapter | Single owner: `ProductRepository` archives and has no delete | Step 3 |
-| A product's configuration has one typed owner | Type: the adapter's `ProductConfigT` | Step 4, per adapter |
-| Code names an ad server only as an `AdServer` member | Type: `AdServer` keys the registry; the guard bans name comparisons | #2523 |
-| A stored ad server is one the seller knows | Type: a column generated from the settings, with a `CHECK` | Connections |
-| An adapter's settings have one declaration | Type: its settings class, built through `from_settings` | #2523 |
-| Settings are serialized one way | Single owner: the column type | Connections |
+| A product's configuration has one typed owner | Type: the module's product configuration | Step 4, per adapter |
 
 ## Testing
 
@@ -294,8 +380,12 @@ Each invariant is enforced by a type, a single owner or a ban, in the step that 
 - A buy whose product was archived keeps updating and reporting delivery, and `get_products` no
   longer lists the product.
 - An unknown ad server is refused with `CONFIGURATION_ERROR` by `get_products`,
-  `create_media_buy`, `update_media_buy` and `get_media_buy_delivery`. An adapter the seller
-  can't build is refused by the three buy tools, and `get_products` keeps listing its products.
+  `create_media_buy`, `update_media_buy` and `get_media_buy_delivery`.
+- Each concern's step runs the same scenarios against the mock and the GAM adapter. Passing on
+  both is the proof that the step is generic, and a new adapter runs them as its conformance
+  suite.
+- A settings round trip per adapter: saved through the admin, read back through the module's
+  `Settings`, and an adapter built from it. The migration has its own round-trip test.
 - The GAM adapter is graded against a GAM test network, as RFC #2529 §5 "Testing against the ad
   server" requires. CI needs network credentials for that (#2583); until then a contributor runs
   those scenarios with their own.
@@ -316,17 +406,19 @@ routes on them. The factory starts again from main without that schema. It carri
 (73 uses in 21 files on main), and the `CONFIGURATION_ERROR` scenarios. #2893's branch stays as
 the reference to port from.
 
-- **The factory (#2523),** before step 3. No schema change; one data migration rewrites legacy
-  ad-server spellings.
-  1. `get_adapter(identity, product)` and the access by connection key, both resolving per tenant
-     from the `adapter_config` record, the one source for the ad server. No mock fallback. Every
-     adapter acquisition on main goes through it, and nothing reads `tenants.ad_server`.
-  2. `AdServer` and the registry keyed by it; each adapter builds itself through
-     `from_settings`, from settings its reader builds out of today's columns.
-  3. The services that build a GAM client themselves (inventory, orders, background sync,
-     reporting) move behind the access by connection key.
-  4. The admin's branches on the ad server move into that ad server's own views, and the guard
-     against ad-server comparisons lands with an empty allowlist.
+- **The factory (#2523),** before step 3. The configuration schema changes once, as
+  [Adapters and their settings](#adapters-and-their-settings) describes.
+  1. `get_adapter(identity, product)`, `BuyAdapters` and `seller_ad_server`, all resolving per
+     tenant from the `adapter_config` record, the one source for the ad server. No mock
+     fallback. Every adapter acquisition on main goes through them, and nothing reads
+     `tenants.ad_server`.
+  2. Every adapter but GAM and the mock is removed.
+  3. Each adapter is a module exposing `ID`, `Adapter` and `Settings`; the registry is built
+     from the modules.
+  4. Typed settings in one document, read only through the module's `Settings`; the
+     constructor takes the settings and the identity; the per-adapter columns are dropped. The
+     data layer knows no adapter, and GAM's own checks live in the GAM package.
+  5. A buy's packages are read through `MediaBuy.packages`.
 - **Step 3: buys and delivery through the contract (#2483).** No schema change; the buyer sees no
   change in any of these.
   1. The `Placement` type, stored by the repository in `package_config` with the compatibility
@@ -337,9 +429,10 @@ the reference to port from.
   5. Delivery goes through `report` and `snapshot`, and the guard against `hasattr` and manager
      references lands.
 - **Step 4: GAM moves behind the contract,** with its typed product configuration and the
-  migration that converts its products. This series does GAM only. Every other adapter (mock,
-  Kevel, Triton, Broadstreet) keeps what it does today, behind the bridge, and gets no work in it:
-  no new code and no new tests beyond what the factory needs. Their moves come later.
+  migration that converts its products. The mock follows it in the same step.
+- **The remaining concerns** ([Generic, one concern at a time](#generic-one-concern-at-a-time)):
+  the setup checklist, principal registration, delivery and reporting, background jobs and the
+  admin views, one step each, in that order.
 - **Connections (#2890, #2891, #2892),** after step 3 and independent of step 4, as
   [Later: connections](#later-connections) describes.
 - **Product versions** (RFC #2529 §3), after GAM's move, on its typed product configuration.
@@ -375,6 +468,24 @@ Amendments to the design approved on 2026-12-13, each approved by the owner:
 - The creative push and the operations page's delivery metrics refuse a buy whose owner does not
   resolve on the buy's account, or whose products were deleted, where main pushed and read
   (2026-12-16), in [Work outside a request](#work-outside-a-request).
+
+Amendments approved by the owner on 2026-12-17 and 2026-12-18:
+
+- Every adapter but GAM and the mock is removed; each returns as its own pull request. This
+  supersedes the refusal of an adapter the seller can't build, and the snapshot amendment above.
+- Asking for the seller's ad server returns it or raises; there is no third answer.
+- An adapter is a module exposing `ID`, `Adapter` and `Settings`; the id is the module constant
+  `ID`, written once. This supersedes the `AdServer` enum and `from_settings`.
+- The data layer knows no adapter and validates no stored id; the factory's registry lookup alone
+  decides. This supersedes the generated column with a check.
+- Each adapter's settings are its module's typed `Settings`, stored as one document, and the
+  per-adapter columns are dropped in #2523. This amends decision 3 ("no schema change") for the
+  configuration table.
+- The constructor takes the settings and the identity; the adapter reads its principal
+  registration lazily, when an operation needs it.
+- The goal is a generic adapter layer, reached one concern at a time, each step proven on both
+  adapters.
+- A buy's packages are read through the `MediaBuy.packages` relationship.
 
 A change to this page is an owner-approved amendment, in its own commit, listed in the pull
 request's description. When code and this page disagree, the code is wrong.
