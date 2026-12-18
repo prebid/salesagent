@@ -59,7 +59,6 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
   # One row per ad server: a filter on a channel its adapter serves matches the product, and a
   # filter on one it does not serve excludes it. The second request is what grades the adapter's
   # defaults: with none, a product that declares no channels has no basis to be excluded.
-  # Broadstreet and Triton are ad servers the seller cannot build; their class facts still answer.
   @T-ADAPTER-FACTORY-channel-served @ad_server_factory_products
   Scenario Outline: A channel filter on a product with no channels follows its ad server's channels - <adapter_type>
     Given a tenant is configured for product discovery
@@ -74,9 +73,6 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
       | adapter_type      | served          | unserved        |
       | mock              | streaming_audio | retail_media    |
       | google_ad_manager | olv             | streaming_audio |
-      | kevel             | retail_media    | olv             |
-      | broadstreet       | display         | olv             |
-      | triton            | podcast         | display         |
 
   @T-ADAPTER-FACTORY-measurement @ad_server_factory_products
   Scenario Outline: A product with no delivery measurement announces its ad server's default - <adapter_type>
@@ -108,14 +104,6 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     And the seller offers product "unmeasured" with no delivery measurement
     When the buyer requests products
     Then the response contains error code CONFIGURATION_ERROR
-
-  @T-ADAPTER-FACTORY-unbuildable-listed @ad_server_factory_products
-  Scenario: get_products lists the products of a tenant whose ad server the seller cannot build
-    Given a tenant is configured for product discovery
-    And the tenant runs the "broadstreet" ad server
-    And the seller offers product "undeclared" with no channels
-    When the buyer requests products
-    Then the buyer receives exactly the products "undeclared"
 
   # The seller's settings page answers whether the seller runs Google Ad Manager from the
   # record, in any registry spelling: a record naming the "gam" alias is a GAM seller, so the
@@ -155,15 +143,6 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     And the seller opens the settings page
     Then the settings page tells its script the seller does not run Google Ad Manager
 
-  @T-ADAPTER-FACTORY-live-built @ad_server_factory_buys
-  Scenario: create_media_buy on a production account builds the adapter the record names
-    Given a valid create_media_buy request with packages
-    And the account exists and is active
-    And the tenant runs the "kevel" ad server
-    When the Buyer Agent sends the create_media_buy request
-    Then the response contains error code CONFIGURATION_ERROR
-    And the response error field is advertiser_id
-
   # The setup gate refuses first: the setup checklist marks the ad server not configured when
   # the factory does not build it (AdServerAccount.buildable: Broadstreet until #2024, live
   # Triton until #2539) or refuses it (a type outside the registry), and create_media_buy is
@@ -182,8 +161,6 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Examples:
       | adapter_type          |
       | __no_such_ad_server__ |
-      | broadstreet           |
-      | triton                |
 
   @T-ADAPTER-FACTORY-sandbox @ad_server_factory_buys
   Scenario Outline: create_media_buy on a sandbox account is answered by the simulating adapter - <adapter_type>
@@ -196,9 +173,6 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Examples:
       | adapter_type      |
       | google_ad_manager |
-      | kevel             |
-      | broadstreet       |
-      | triton            |
 
   # The factory's refusal of an unknown ad server, through create_media_buy. A sandbox account
   # skips the setup gate's ad-server tasks (_REAL_PLATFORM_TASKS), so the request reaches the
@@ -239,8 +213,6 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Examples:
       | adapter_type          |
       | __no_such_ad_server__ |
-      | broadstreet           |
-      | triton                |
 
   @T-ADAPTER-FACTORY-refused-delivery @ad_server_factory_buys
   Scenario Outline: get_media_buy_delivery is refused when the seller cannot build its ad server - <adapter_type>
@@ -255,8 +227,6 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Examples:
       | adapter_type          |
       | __no_such_ad_server__ |
-      | broadstreet           |
-      | triton                |
 
   # A snapshot comes from the adapter the tenant's record names, built for the buy's account.
   # get-media-buys-response.json (v3.2.7) requires as_of, staleness_seconds, impressions and
@@ -270,23 +240,6 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Then the response should succeed
     When the Buyer Agent requests the media buy it just created with its package snapshots
     Then every package of the media buy it just created carries a snapshot
-
-  # A seller whose ad server reports no realtime delivery answers get_media_buys with snapshots
-  # SNAPSHOT_UNSUPPORTED for every package, with no snapshot (get_media_buys.mdx v3.2.7,
-  # SNAPSHOT_UNSUPPORTED: "the seller does not support package snapshots for this
-  # integration"). Kevel's adapter declares no realtime reporting, and the buy, created on the
-  # mock ad server, books products the seller holds, so the answer comes from the built adapter.
-  @T-ADAPTER-FACTORY-snapshot-unsupported @ad_server_factory_buys
-  Scenario: get_media_buys with snapshots answers SNAPSHOT_UNSUPPORTED from an ad server without realtime reporting
-    Given a valid create_media_buy request with packages
-    And the account exists and is active
-    When the Buyer Agent sends the create_media_buy request
-    Then the response should succeed
-    Given the tenant runs the "kevel" ad server
-    And the buyer is advertiser "kevel-advertiser-1" at its "kevel" ad server
-    When the Buyer Agent requests the media buy it just created with its package snapshots
-    Then every package of the media buy it just created answers SNAPSHOT_UNSUPPORTED and carries no snapshot
-    And the response's errors carry no X_PREBID_PERSISTED_VALUE_UNRENDERABLE
 
   # get_media_buys builds the buys' adapters only for snapshots. Until #2895 answers an ad server
   # the seller cannot build per package (SNAPSHOT_UNSUPPORTED), it refuses the whole read.
@@ -303,7 +256,6 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Examples:
       | adapter_type          |
       | __no_such_ad_server__ |
-      | broadstreet           |
 
   @T-ADAPTER-FACTORY-no-record-snapshot @ad_server_factory_buys
   Scenario: get_media_buys with snapshots is refused when the tenant has no ad-server record

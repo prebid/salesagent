@@ -58,8 +58,6 @@ Each table has the following columns:
 |---|---|---|---|---|
 | `/adapters/mock/config/<tenant_id>/<product_id>` | GET, POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `adapters.mock_config` |
 | `/api/tenant/<tenant_id>/adapter-config` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.ADMIN)` | `update_adapter_config` | `adapters.save_adapter_config` |
-| `/api/tenant/<tenant_id>/adapters/broadstreet/test-connection` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `adapters.test_broadstreet_connection` |
-| `/api/tenant/<tenant_id>/adapters/broadstreet/zones` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `adapters.list_broadstreet_zones` |
 
 ## `src/admin/blueprints/api.py`
 

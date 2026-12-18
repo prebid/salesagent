@@ -75,9 +75,6 @@ FIXME_MARKER = "FIXME(#1291)"
 #: Nothing about AdCP webhook signing applies to them.
 AD_SERVER_AND_API_CALLS: frozenset[tuple[str, str]] = frozenset(
     {
-        ("src/adapters/broadstreet/client.py", "url"),
-        ("src/adapters/xandr.py", "auth_url"),
-        ("src/adapters/xandr.py", "url"),
         ("src/core/creative_agent_registry.py", "mcp_url"),
     }
 )

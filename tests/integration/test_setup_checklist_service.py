@@ -682,30 +682,13 @@ class TestTaskDetails:
         ("adapter_type", "ad_server", "inventory_details"),
         [
             (
-                "kevel",
-                (True, "kevel adapter configured"),
-                "Kevel adapter configures inventory targeting at product level",
-            ),
-            # Registered, not built until #2539 (Triton's live adapter) and #2024 (Broadstreet):
-            # every buy on them is refused, so the BLOCKER task is not done.
-            (
-                "triton_digital",
-                (False, "triton_digital adapter cannot take a buy: this seller does not build it yet"),
-                None,
-            ),
-            (
-                "broadstreet",
-                (False, "broadstreet adapter cannot take a buy: this seller does not build it yet"),
-                None,
-            ),
-            (
                 "__no_such_ad_server__",
                 # The factory's refusal, as its message reads (CODE_TABLE's CONFIGURATION_ERROR).
                 (False, "Configuration error"),
                 None,
             ),
         ],
-        ids=["kevel", "triton-alias", "broadstreet", "unknown-type"],
+        ids=["unknown-type"],
     )
     def test_ad_server_and_inventory_tasks_read_the_record_through_its_account(
         self, integration_db, adapter_type, ad_server, inventory_details

@@ -6666,7 +6666,6 @@ _UC006_WIRED_SCENARIOS = frozenset(
         "T-UC-006-ext-e",
         "T-UC-006-ext-f",
         "T-UC-006-ext-g",
-        "T-UC-006-rule-035-inv2",
         # And the rest of that sweep: per-item CONFIGURATION_ERROR read on the entry
         # (ext-i), the creative on the transport's own served format so only the
         # product's declared set varies (partition-assignment-fmt, which also absorbed

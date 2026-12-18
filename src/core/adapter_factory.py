@@ -30,7 +30,6 @@ from typing import TYPE_CHECKING, NewType
 from src.adapters import get_adapter_class
 from src.adapters.base import AdServerAdapter
 from src.adapters.google_ad_manager import GoogleAdManager
-from src.adapters.kevel import Kevel
 from src.adapters.mock_ad_server import MockAdServer
 from src.core.errors.details import ConfigurationDetails, EntityRefDetails
 from src.core.exceptions import (
@@ -50,7 +49,7 @@ logger = logging.getLogger(__name__)
 ConnectionKey = NewType("ConnectionKey", str)
 """Names the ad-server account an adapter talks to: the tenant id until #2890, then the connection."""
 
-Adapter = MockAdServer | GoogleAdManager | Kevel
+Adapter = MockAdServer | GoogleAdManager
 
 
 def get_adapter(identity: ResolvedIdentity, product: Product) -> Adapter:
@@ -489,19 +488,6 @@ def _build_gam(config: AdapterConfig, identity: ResolvedIdentity) -> GoogleAdMan
     )
 
 
-def _build_kevel(config: AdapterConfig, identity: ResolvedIdentity) -> Kevel:
-    adapter_config: dict[str, object] = {
-        "enabled": True,
-        "network_id": config.kevel_network_id or "",
-        "api_key": config.kevel_api_key or "",
-        # Default to True (require approval) for safety
-        "manual_approval_required": (
-            config.kevel_manual_approval_required if config.kevel_manual_approval_required is not None else True
-        ),
-    }
-    return Kevel(adapter_config, identity.principal, tenant_id=identity.tenant_id)
-
-
 #: The adapter classes this seller builds, keyed by class so a registry alias (``gam``) builds
 #: what its canonical name builds. A registered class missing here is refused, never simulated:
 #: Broadstreet until #2024 builds it from its configuration, Triton until #2539 repairs its live
@@ -509,5 +495,4 @@ def _build_kevel(config: AdapterConfig, identity: ResolvedIdentity) -> Kevel:
 _BUILDERS: Mapping[type[AdServerAdapter], Callable[[AdapterConfig, ResolvedIdentity], Adapter]] = {
     MockAdServer: _build_mock,
     GoogleAdManager: _build_gam,
-    Kevel: _build_kevel,
 }

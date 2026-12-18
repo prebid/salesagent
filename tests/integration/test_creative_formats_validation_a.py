@@ -11,9 +11,8 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from src.adapters.broadstreet.config_schema import BROADSTREET_TEMPLATES
 from src.core.schemas import FormatId, ListCreativeFormatsRequest, ListCreativeFormatsResponse
-from tests.factories import AdapterConfigFactory, TenantFactory
+from tests.factories import TenantFactory
 from tests.harness import CreativeFormatsEnv
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -31,89 +30,6 @@ class TestAdapterFormatsViaA2A:
 
     Business Rule: BR-3 (adapter format merging)
     """
-
-    def test_broadstreet_formats_merged_into_response(self, integration_db):
-        """UC-005-MAIN-REST-02: declared Broadstreet adapter formats are merged into the A2A response.
-
-        When a tenant has adapter_type='broadstreet' in AdapterConfig and its product
-        declares the adapter's templates, the list_creative_formats response includes all 8
-        real Broadstreet template formats (with assets, as the adapter defines them)
-        alongside the standard creative agent format the product also declares.
-        """
-
-        with CreativeFormatsEnv() as env:
-            # The tenant's adapter_config record names Broadstreet.
-            AdapterConfigFactory(tenant=TenantFactory(tenant_id="test_tenant"), adapter_type="broadstreet")
-
-            from src.core.schemas import Format
-
-            standard_format = Format(
-                format_id=FormatId(
-                    agent_url="https://creative.adcontextprotocol.org",
-                    id="display_300x250",
-                ),
-                name="Display 300x250",
-                type="display",
-                is_standard=True,
-            )
-            env.set_registry_formats([standard_format])
-            env.declare_formats([standard_format.format_id, *env.adapter_served_format_ids()])
-
-            response = env.call_a2a()
-
-        assert isinstance(response, ListCreativeFormatsResponse)
-
-        # Standard format should be present
-        format_ids = {f.format_id.id for f in response.formats}
-        assert "display_300x250" in format_ids, "Standard format should be in response"
-
-        # All 8 real Broadstreet formats should be present with assets
-        broadstreet_formats = [f for f in response.formats if "broadstreet" in str(f.format_id.agent_url)]
-        assert len(broadstreet_formats) == len(BROADSTREET_TEMPLATES), (
-            f"Expected {len(BROADSTREET_TEMPLATES)} Broadstreet formats, got {len(broadstreet_formats)}"
-        )
-
-        # Each Broadstreet format must have assets (regression guard for _make_asset fix)
-        for fmt in broadstreet_formats:
-            tmpl_id = fmt.format_id.id.replace("broadstreet_", "")
-            tmpl = BROADSTREET_TEMPLATES[tmpl_id]
-            expected_assets = len(tmpl.get("required_assets", [])) + len(tmpl.get("optional_assets", []))
-            assert fmt.assets is not None, f"Template {tmpl_id} must have assets"
-            assert len(fmt.assets) == expected_assets, (
-                f"Template {tmpl_id}: expected {expected_assets} assets, got {len(fmt.assets)}"
-            )
-
-    def test_broadstreet_formats_have_correct_structure(self, integration_db):
-        """UC-005-MAIN-REST-02: Broadstreet adapter formats have valid Format structure.
-
-        Each Broadstreet format should have a valid FormatId with agent_url,
-        a name, type=display, is_standard=False, and non-empty assets list.
-        """
-
-        with CreativeFormatsEnv() as env:
-            # The tenant's adapter_config record names Broadstreet.
-            AdapterConfigFactory(tenant=TenantFactory(tenant_id="test_tenant"), adapter_type="broadstreet")
-
-            env.set_registry_formats([])
-            env.declare_formats(env.adapter_served_format_ids())
-
-            response = env.call_a2a()
-
-        assert len(response.formats) == len(BROADSTREET_TEMPLATES)
-
-        for fmt in response.formats:
-            # FormatId structure
-            assert fmt.format_id is not None
-            assert fmt.format_id.id.startswith("broadstreet_")
-            assert "broadstreet://" in str(fmt.format_id.agent_url)
-
-            # Format metadata
-            assert fmt.name is not None and len(fmt.name) > 0
-            # is_standard is exclude=True (internal-only) — not visible through A2A serialization
-
-            # Assets must be present (regression guard)
-            assert fmt.assets is not None, f"Format {fmt.format_id.id} must have assets"
-            assert len(fmt.assets) > 0, f"Format {fmt.format_id.id} must have non-empty assets"
 
     def test_non_broadstreet_adapter_no_extra_formats(self, integration_db):
         """UC-005-MAIN-REST-02 (negative): Non-broadstreet adapters don't add formats.
@@ -143,32 +59,6 @@ class TestAdapterFormatsViaA2A:
         # Only the standard format should be present
         assert len(response.formats) == 1
         assert response.formats[0].format_id.id == "display_300x250"
-
-    def test_broadstreet_formats_no_product_declares_are_not_listed(self, integration_db):
-        """UC-005-MAIN-REST-02 (negative): the adapter's templates alone put nothing on the list.
-
-        media-buy/specification.mdx § Canonical creative-format discovery: compatibility
-        list_creative_formats responses "MAY be projected from canonical declarations for
-        older 3.x peers, but MUST NOT be independently authored". An adapter's template
-        catalogue is authored apart from the products, so a template no product declares is
-        not listed, while the standard format the product declares is.
-        """
-        from src.core.schemas import Format
-
-        with CreativeFormatsEnv() as env:
-            AdapterConfigFactory(tenant=TenantFactory(tenant_id="test_tenant"), adapter_type="broadstreet")
-
-            standard_format = Format(
-                format_id=FormatId(agent_url="https://creative.adcontextprotocol.org", id="display_300x250"),
-                name="Display 300x250",
-            )
-            env.set_registry_formats([standard_format])
-
-            response = env.call_a2a()
-
-        assert [f.format_id.id for f in response.formats] == ["display_300x250"], (
-            "a Broadstreet template no product declares reached the compatibility list"
-        )
 
 
 class TestInvalidFormatCategoryEnum:

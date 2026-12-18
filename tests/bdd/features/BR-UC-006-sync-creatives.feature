@@ -548,14 +548,6 @@ Feature: BR-UC-006 Sync Creative Assets
     # and this creative is static. The line that stood here asserted a field the
     # pin says must be absent.
 
-  @T-UC-006-rule-035-inv2 @invariant @BR-RULE-035
-  Scenario: INV-2 — adapter format skips external validation
-    Given the Buyer is authenticated
-    And a creative with a non-HTTP adapter format_id
-    When the Buyer Agent syncs the creative
-    Then the response is compliant with the sync_creatives success spec
-    And the creative should be processed without external agent validation
-    And the creative should have action "created" or "updated"
     # --- BR-RULE-036: Generative Creative Build ---
 
   @T-UC-006-rule-036-inv1 @invariant @BR-RULE-036
@@ -1006,7 +998,6 @@ Feature: BR-UC-006 Sync Creative Assets
     Examples: Format partitions
       | partition          | format_setup                             | expected                                                     |
       | known_http_format  | a known HTTP-based format_id             | the creative should be processed successfully                |
-      | adapter_format     | a non-HTTP adapter format_id             | the creative should skip external format validation          |
       | missing_format_id  | no format_id                             | the error code should be "INVALID_REQUEST"                   |
       | unknown_format     | a format_id unknown to all agents        | the creatives entry carries error code "REFERENCE_NOT_FOUND" |
       | agent_unreachable  | a format_id whose agent is unreachable   | the error code should be "SERVICE_UNAVAILABLE"               |
@@ -1303,7 +1294,6 @@ Feature: BR-UC-006 Sync Creative Assets
       | boundary_point           | creative_state                                              | expected                                                     |
       | missing format_id (null) | a creative with name "Banner" but no format_id              | the error code should be "INVALID_REQUEST"                   |
       | known HTTP format        | a creative with a known HTTP-registered format_id           | the creative should be processed successfully                |
-      | adapter format (non-HTTP)| a creative with an adapter (non-HTTP) format_id             | the creative should skip external format validation          |
       | unknown format           | a creative with an unknown format_id                        | the creatives entry carries error code "REFERENCE_NOT_FOUND" |
       | agent unreachable        | a creative with a format_id whose agent is unreachable      | the error code should be "SERVICE_UNAVAILABLE"               |
       | empty name               | a creative with format_id but an empty name                 | the creatives entry carries error code "VALIDATION_ERROR"    |

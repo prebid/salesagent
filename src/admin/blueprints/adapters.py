@@ -4,20 +4,17 @@ import logging
 
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
 from pydantic import ValidationError
-from sqlalchemy import select
 from sqlalchemy.orm import attributes
 
 from src.adapters import get_adapter_schemas
-from src.admin.form_validation import form_number, json_object_body, required_values
+from src.admin.form_validation import form_number, required_values
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
-from src.admin.utils.helpers import error_code_message
 from src.core.database.database_session import get_db_session
-from src.core.database.models import AdapterConfig, UserRole
+from src.core.database.models import UserRole
 from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.product import ProductRepository
-from src.core.exceptions import AdCPSalesAgentError
-from src.core.operator_errors import ConnectionTestFailed, FormIssue, InvalidFormInput
+from src.core.operator_errors import FormIssue, InvalidFormInput
 
 logger = logging.getLogger(__name__)
 
@@ -155,76 +152,3 @@ def save_adapter_config(tenant_id, **kwargs):
         logger.info(f"Saved adapter config for tenant {tenant_id}: {adapter_type}")
 
     return jsonify({"success": True, "adapter_type": adapter_type})
-
-
-# Broadstreet-specific endpoints
-
-
-@adapters_bp.route("/api/tenant/<tenant_id>/adapters/broadstreet/test-connection", methods=["POST"])
-@require_tenant_access()
-def test_broadstreet_connection(tenant_id, **kwargs):
-    """Test Broadstreet API connection with provided credentials."""
-    network_id, api_key = required_values(json_object_body(), "network_id", "api_key")
-
-    # Test connection by fetching network info
-    from src.adapters.broadstreet import BroadstreetClient
-
-    client = BroadstreetClient(access_token=api_key, network_id=network_id)
-    try:
-        network_info = client.get_network()
-    except AdCPSalesAgentError as e:
-        # A rejected key or an unreachable host: the client's typed error. Its detail is the
-        # code and the code table's sentence, never Broadstreet's own text.
-        logger.info("Broadstreet connection test for tenant %s failed", tenant_id, exc_info=True)
-        raise ConnectionTestFailed(
-            f"Broadstreet network {network_id} lookup failed: {e.error_code}",
-            details=(error_code_message(e),),
-        ) from e
-
-    if not network_info:
-        raise ConnectionTestFailed(
-            f"Broadstreet network {network_id} lookup returned nothing",
-            details=("Could not retrieve network information",),
-        )
-    return jsonify(
-        {
-            "success": True,
-            "network_name": network_info.get("name", "Unknown"),
-            "network_id": network_id,
-        }
-    )
-
-
-@adapters_bp.route("/api/tenant/<tenant_id>/adapters/broadstreet/zones", methods=["GET"])
-@require_tenant_access()
-def list_broadstreet_zones(tenant_id, **kwargs):
-    """List available zones from Broadstreet for the tenant's configured account."""
-    # Get adapter config for this tenant
-    with get_db_session() as session:
-        stmt = select(AdapterConfig).filter_by(tenant_id=tenant_id)
-        adapter_config = session.scalars(stmt).first()
-
-        if not adapter_config:
-            return jsonify({"zones": [], "error": "No adapter configured"}), 200
-
-        # Get Broadstreet credentials from config_json or legacy columns
-        config = adapter_config.config_json or {}
-        network_id = config.get("network_id") or getattr(adapter_config, "broadstreet_network_id", None)
-        api_key = config.get("api_key") or getattr(adapter_config, "broadstreet_api_key", None)
-
-        if not network_id or not api_key:
-            return jsonify({"zones": [], "error": "Broadstreet not configured"}), 200
-
-        # Fetch zones from Broadstreet
-        from src.adapters.broadstreet import BroadstreetClient
-
-        client = BroadstreetClient(access_token=api_key, network_id=network_id)
-        zones = client.get_zones()
-
-        return jsonify(
-            {
-                "zones": [
-                    {"id": str(zone.get("id")), "name": zone.get("name", f"Zone {zone.get('id')}")} for zone in zones
-                ]
-            }
-        )

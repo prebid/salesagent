@@ -30,8 +30,6 @@ from __future__ import annotations
 
 import pytest
 
-from src.adapters.broadstreet import BroadstreetAdapter
-from src.core.schemas import Format
 from tests.factories import CreativeFactory
 from tests.factories.creative import declared_format_spec
 from tests.harness.media_buy_create import MediaBuyCreateEnv
@@ -41,84 +39,6 @@ from tests.integration.media_buy_helpers import _make_create_request
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
 _ALL_TRANSPORTS = [Transport.A2A, Transport.REST, Transport.MCP]
-
-_BROADSTREET_FORMAT_ID = "broadstreet_static"
-
-
-def _broadstreet_format(tenant_id: str) -> Format:
-    """The declaration the Broadstreet adapter serves for its own template, FROM IT.
-
-    THE PRECONDITION IS STEP 1 OF THE PROJECTION ORDER, which is the only route an id
-    outside the v1 registry has. ``registries/v1-canonical-mapping.json`` carries 38
-    globs and every one is ``display_*`` / ``video_*`` / ``audio_15s``, so a
-    ``broadstreet_*`` id is matched by none of them -- and ``creative_identity_of``
-    refuses a reference it cannot project, which refused the FACTORY and left this test
-    failing in its own fixture rather than at its subject.
-    ``core/canonical-projection-ref.json`` makes ``kind`` required when a format declares
-    a projection, precisely so a seller's own catalogue can carry ids the registry never
-    covered.
-
-    THIS USED TO AUTHOR THE ROW HERE, because production set no ``canonical`` anywhere
-    (salesagent-zthsk). It does now: ``BroadstreetAdapter.creative_formats`` declares one
-    per template and the registry serves them, so the precondition is read off production
-    instead of hand-written beside it. A locally-authored row would now be the weaker
-    fixture -- it would keep passing if the adapter stopped declaring.
-
-    What THIS test grades is unaffected either way: its subject is the create_media_buy
-    RE-DIAL having no adapter-format guard, and the row is only its precondition.
-    """
-    catalogue = {f.format_id.id: f for f in BroadstreetAdapter.creative_formats(tenant_id)}
-    return catalogue[_BROADSTREET_FORMAT_ID]
-
-
-class TestAdapterFormatCreativeSurvivesTheReDial:
-    """A creative in an adapter-served format must not be refused for lacking a
-    format spec no dialled agent could ever have advertised.
-
-    Today this fails: ``_get_format_spec_sync`` is called with no
-    ``is_dialled_agent_url``-style guard, so the fetch is attempted, resolves
-    to ``None`` (nothing in the reference/agent catalog knows a
-    ``broadstreet_*`` id), and the creative is rejected as "unknown format".
-    """
-
-    @pytest.mark.parametrize("transport", _ALL_TRANSPORTS, ids=lambda t: t.value)
-    def test_broadstreet_format_creative_is_accepted(self, integration_db, transport):
-        with MediaBuyCreateEnv() as env:
-            tenant, principal = env.setup_default_data(human_review_required=False)
-            agent_url = f"broadstreet://{tenant.tenant_id}"
-            product, _pricing_option = env.setup_product_chain(
-                tenant,
-                format_ids=[{"agent_url": agent_url, "id": _BROADSTREET_FORMAT_ID}],
-            )
-            CreativeFactory(
-                tenant=tenant,
-                principal=principal,
-                creative_id="c_broadstreet",
-                format=_BROADSTREET_FORMAT_ID,
-                agent_url=agent_url,
-                format_spec=_broadstreet_format(tenant.tenant_id),
-                data={"url": "https://example.com/ad.jpg", "width": 300, "height": 250},
-            )
-
-            result = env.call_via(
-                transport,
-                req=_make_create_request(
-                    packages=[
-                        {
-                            "product_id": product.product_id,
-                            "budget": 5000.0,
-                            "pricing_option_id": "cpm_usd_fixed",
-                            "creative_ids": ["c_broadstreet"],
-                        }
-                    ]
-                ),
-            )
-
-            assert not result.is_error, (
-                "a creative whose agent_url is an adapter-served pseudo-URL must be served "
-                "in-process, not judged as a fetchable creative-agent format. Got: "
-                f"{result.error_envelope_or_none()!r}"
-            )
 
 
 class TestReDialOfBuyerProvenanceUrlIsNotOperatorMisclassified:
