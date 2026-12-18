@@ -36,6 +36,7 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from rich.console import Console
 
 from src.core.database.integrity import is_constraint_violation
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.creative import CLEARED_TO_SERVE, CreativeRepository
 from src.core.database.repositories.media_buy import RequestedPackage, stored_line_item_id
 from src.core.exceptions import (
@@ -122,11 +123,11 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from src.adapters import gam
 from src.adapters.base import AdapterCreateRequest, AdapterCreateResult
-from src.core.adapter_factory import Adapter, BuyAdapters
+from src.core.adapter_factory import Adapter, BuyAdapters, stored_settings
 from src.core.audit_logger import get_audit_logger
 from src.core.context_manager import get_context_manager
-from src.core.database.models import AdapterConfig, CurrencyLimit, MediaBuy, PersistedMediaBuyStatus, Tenant
 from src.core.database.models import Creative as DBCreative
+from src.core.database.models import CurrencyLimit, MediaBuy, PersistedMediaBuyStatus, Tenant
 from src.core.database.models import Product as ModelProduct
 from src.core.helpers import log_tool_activity
 from src.core.helpers.creative_helpers import (
@@ -2851,19 +2852,14 @@ async def _create_media_buy_impl(
                     details=CapabilityRefusalDetails(capability="currency", rejected_value=request_currency),
                 )
 
-            # Check if currency is supported by GAM network (if GAM is configured)
-            # GAM only accepts: primary currency OR enabled secondary currencies
-            adapter_config_stmt = select(AdapterConfig).where(AdapterConfig.tenant_id == tenant.tenant_id)
-            adapter_config = session.scalars(adapter_config_stmt).first()
-            if adapter_config and adapter_config.gam_network_currency:
-                # Build list of supported currencies: primary + any secondary
-                supported_currencies = {adapter_config.gam_network_currency}
-                if adapter_config.gam_secondary_currencies:
-                    supported_currencies.update(adapter_config.gam_secondary_currencies)
-
-                if request_currency not in supported_currencies:
-                    # Same seller-capability gap as above, scoped to the GAM network.
-                    raise AdCPCapabilityNotSupportedError()
+            # The tenant's ad server answers which currencies a buy on it may be in (GAM: the
+            # network's primary and secondary currencies); ``None`` accepts any currency. A
+            # tenant with no ad server is refused when its adapter is built.
+            adapter_config = AdapterConfigRepository(session, tenant.tenant_id).find_by_tenant()
+            supported_currencies = stored_settings(adapter_config).supported_currencies() if adapter_config else None
+            if supported_currencies is not None and request_currency not in supported_currencies:
+                # Same seller-capability gap as above, scoped to the ad server.
+                raise AdCPCapabilityNotSupportedError()
 
             # NEW: Validate pricing_model selections (AdCP PR #88)
             # Store validated pricing info for later use in adapter

@@ -198,7 +198,8 @@ class AdapterSettings(BaseModel):
     adapter does not declare.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    # validate_assignment: a writer changes a field by assigning it, and the value is checked.
+    model_config = ConfigDict(extra="forbid", validate_assignment=True)
 
     manual_approval_required: bool = Field(
         default=False,

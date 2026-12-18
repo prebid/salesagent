@@ -441,14 +441,8 @@ class TestSetupChecklistService:
             )
             db_session.add(currency3)
 
-            # Add adapter config with AXE keys for tenant 3 (recommended for complete setup)
-            adapter_config3 = AdapterConfig(
-                tenant_id=tenant_ids[2],
-                adapter_type="mock",
-                axe_include_key="axe_include_segment",
-                axe_exclude_key="axe_exclude_segment",
-                axe_macro_key="axe_macro_segment",
-            )
+            # The mock adapter (AXE keys are GAM's settings, so the AXE task stays open)
+            adapter_config3 = AdapterConfig(tenant_id=tenant_ids[2], adapter_type="mock")
             db_session.add(adapter_config3)
 
             # Add SSO config for tenant 3 (makes it fully configured)

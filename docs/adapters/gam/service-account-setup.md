@@ -310,15 +310,19 @@ On save, the system clears the old OAuth refresh token, encrypts and stores the 
 
 ## API reference
 
-### AdapterConfig model fields
+### GAM's settings
+
+A tenant's GAM connection is stored as GAM's settings (`gam.Settings` in
+`src/adapters/gam/settings.py`), one document on the tenant's `adapter_config` record. The
+credential is one field with two variants:
 
 ```python
-gam_auth_method: str                    # "oauth" or "service_account" (default "oauth")
-gam_refresh_token: str | None           # OAuth refresh token (OAuth method);
-                                        # stored encrypted, decrypted on property access
-gam_service_account_json: str | None    # Service account JSON (service account method);
-                                        # stored encrypted, decrypted on property access
+auth: OAuth | ServiceAccount | None
+# OAuth(refresh_token: Secret)                         the OAuth method
+# ServiceAccount(key_json: Secret, client_email: str)  the service account method
 ```
+
+A `Secret` holds the encrypted value and decrypts it only when the client signs in.
 
 ### GAMAuthManager methods
 

@@ -45,6 +45,7 @@ from unittest.mock import ANY, MagicMock, patch
 import pytest
 from pydantic import ValidationError
 
+from src.adapters import gam
 from src.core.errors.details import EntityRefDetails, ValidationDetails
 from src.core.exceptions import (
     AdCPAdapterError,
@@ -1402,8 +1403,7 @@ class TestExtensionObligations:
             AdapterConfigFactory(
                 tenant=tenant,
                 adapter_type="google_ad_manager",
-                gam_network_currency="USD",
-                gam_secondary_currencies=None,
+                settings=gam.Settings(network_currency="USD"),
             )
             # Currency unsupported by the GAM network is a seller-capability gap:
             # UNSUPPORTED_FEATURE, not VALIDATION_ERROR (#1417).

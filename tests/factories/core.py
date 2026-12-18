@@ -400,9 +400,41 @@ class AdapterConfigFactory(UpdatedInPlaceMixin, factory.alchemy.SQLAlchemyModelF
         sqlalchemy_session = None
         sqlalchemy_session_persistence = "commit"
 
+    class Params:
+        #: The adapter's settings (its module's ``Settings``), stored as the record's document;
+        #: the adapter's defaults when not given. A record names one adapter, and holds that
+        #: adapter's settings.
+        settings = None
+
     tenant = SubFactory(TenantFactory)
     tenant_id = LazyAttribute(lambda o: o.tenant.tenant_id)
     adapter_type = "mock"
+    config_json = LazyAttribute(lambda o: o.settings)
+
+    @classmethod
+    def _adjust_kwargs(cls, **kwargs: Any) -> dict[str, Any]:
+        # No settings given: a new record takes the column's default (``{}``, the adapter's
+        # defaults), and a record updated in place keeps the settings it holds.
+        if kwargs.get("config_json") is None:
+            kwargs.pop("config_json", None)
+        return kwargs
+
+    @classmethod
+    def _create(cls, model_class: type, *args: Any, **kwargs: Any) -> Any:
+        # A record switched to another adapter starts that adapter's settings afresh, as
+        # ``AdapterConfigRepository.choose_adapter`` does: the stored document is the old one's.
+        if "config_json" not in kwargs:
+            existing = cls._meta.sqlalchemy_session.get(model_class, kwargs["tenant_id"])
+            if existing is None or existing.adapter_type != kwargs["adapter_type"]:
+                kwargs["config_json"] = {}
+        return super()._create(model_class, *args, **kwargs)
+
+    @classmethod
+    def _build(cls, model_class: type, *args: Any, **kwargs: Any) -> Any:
+        # An unsaved record holds the adapter's defaults, as a stored one does (the column's
+        # default); the database is not there to supply it.
+        kwargs.setdefault("config_json", {})
+        return super()._build(model_class, *args, **kwargs)
 
     # ``tenant_id`` is the primary key, and ``TenantFactory`` already creates the record every
     # production tenant has: a caller naming a tenant is asking for THAT record.
@@ -572,8 +604,23 @@ class SignalsAgentFactory(factory.alchemy.SQLAlchemyModelFactory):
     timeout = 30
 
 
-def set_adapter_type(env: Any, tenant_id: str, adapter_type: str, **columns: Any) -> AdapterConfig:
-    """Point a tenant's ``AdapterConfig`` at *adapter_type*, with any other *columns* (BDD/E2E support).
+def stand_in_gam_settings(**fields: Any) -> Any:
+    """GAM's settings for a tenant on the stand-in network: network 123456 and an OAuth token.
+
+    The token makes the adapter constructible (it refuses settings with no credential), and is
+    encrypted as GAM's settings store it, so ``ENCRYPTION_KEY`` must be set. *fields* override.
+    """
+    from src.adapters import gam
+    from src.adapters.gam.settings import OAuth
+    from src.core.utils.encryption import Secret
+
+    return gam.Settings(
+        **{"network_code": "123456", "auth": OAuth(refresh_token=Secret.encrypt("test_refresh_token")), **fields}
+    )
+
+
+def set_adapter_type(env: Any, tenant_id: str, adapter_type: str, settings: Any = None) -> AdapterConfig:
+    """Point a tenant's ``AdapterConfig`` at *adapter_type*, with that adapter's *settings* (BDD/E2E support).
 
     The adapter factory (``src.core.adapter_factory``) reads this record as the one source
     for a tenant's ad server, so writing a name outside ``ADAPTERS`` reproduces an
@@ -583,7 +630,9 @@ def set_adapter_type(env: Any, tenant_id: str, adapter_type: str, **columns: Any
 
     Written through ``AdapterConfigFactory``, which updates the tenant's record in place.
     """
-    row = AdapterConfigFactory(tenant=env.get_session().get(Tenant, tenant_id), adapter_type=adapter_type, **columns)
+    row = AdapterConfigFactory(
+        tenant=env.get_session().get(Tenant, tenant_id), adapter_type=adapter_type, settings=settings
+    )
     env._commit_factory_data()
     return row
 
@@ -616,19 +665,34 @@ def set_adapter_test_behavior(env: Any, tenant_id: str, **behavior: Any) -> Adap
     adapter directly and ignore this row; it exists so the same BDD Given steps also drive
     the real adapter over E2E.
 
-    Merges ``behavior`` into any existing ``test_behavior``. Factory-based upsert —
-    no raw model construction in step bodies.
+    Merges ``behavior`` into the mock's stored settings; a tenant with no record gets a mock
+    record. A tenant on another ad server takes ``manual_approval_required`` only, a setting
+    every adapter has. Factory-based upsert -- no raw model construction in step bodies.
     """
+    from src.adapters import mock
+    from src.adapters.mock.settings import TestBehavior
+    from src.core.adapter_factory import settings_of, stored_settings
+
     session = env.get_session()
     row = session.get(AdapterConfig, tenant_id)
-    if row is None:
-        tenant = session.get(Tenant, tenant_id)
-        row = AdapterConfigFactory(tenant=tenant, adapter_type="mock")
+    if row is not None and row.adapter_type != mock.ID:
+        # Another ad server: manual approval is a setting every adapter has, and the fault
+        # knobs are the mock's alone.
+        assert set(behavior) <= {"manual_approval_required"}, (
+            f"test_behavior is the mock's; {tenant_id} names {row.adapter_type}"
+        )
+        other = stored_settings(row)
+        other.manual_approval_required = bool(behavior.get("manual_approval_required", other.manual_approval_required))
+        row = AdapterConfigFactory(tenant=session.get(Tenant, tenant_id), adapter_type=row.adapter_type, settings=other)
+        env._commit_factory_data()
+        return row
+    settings = settings_of(mock, row) if row is not None else mock.Settings()
     if "manual_approval_required" in behavior:
         # The mock's own setting, not a fault knob.
-        row.mock_manual_approval_required = bool(behavior.pop("manual_approval_required"))
-    config = dict(row.config_json or {})
-    config["test_behavior"] = {**config.get("test_behavior", {}), **behavior}
-    row.config_json = config
+        settings.manual_approval_required = bool(behavior.pop("manual_approval_required"))
+    if behavior:
+        current = settings.test_behavior.model_dump(exclude_unset=True) if settings.test_behavior else {}
+        settings.test_behavior = TestBehavior(**{**current, **behavior})
+    row = AdapterConfigFactory(tenant=session.get(Tenant, tenant_id), adapter_type=mock.ID, settings=settings)
     env._commit_factory_data()
     return row

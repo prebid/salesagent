@@ -865,18 +865,25 @@ def gam_callback():
     # Store refresh token in tenant's adapter config
     with get_db_session() as db_session:
         from src.adapters import gam
+        from src.adapters.gam.connection import gam_record
+        from src.adapters.gam.settings import OAuth
+        from src.core.adapter_factory import settings_of
         from src.core.database.repositories.adapter_config import AdapterConfigRepository
+        from src.core.utils.encryption import Secret
 
         tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
         if not tenant:
             flash("Tenant not found", "error")
             return redirect(url_for("auth.login"))
 
-        # The tenant's record, or a new GAM record when it has none; its ad server is kept.
-        adapter_config = AdapterConfigRepository(db_session, tenant_id).find_or_add(gam.ID)
+        # The tenant's GAM record, or a new one when it has none; another ad server is refused.
+        adapter_configs = AdapterConfigRepository(db_session, tenant_id)
+        adapter_config = gam_record(adapter_configs)
 
-        # Store the refresh token
-        adapter_config.gam_refresh_token = refresh_token
+        # Store the refresh token as GAM's credential
+        settings = settings_of(gam, adapter_config)
+        settings.auth = OAuth(refresh_token=Secret.encrypt(refresh_token))
+        adapter_configs.store_settings(adapter_config, settings)
 
         db_session.commit()
 

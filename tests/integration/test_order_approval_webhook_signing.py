@@ -92,6 +92,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from src.core.operator_errors import logged_failure_pattern
+from tests.factories.core import stand_in_gam_settings
 from tests.harness._base import BareIntegrationEnv
 from tests.helpers.webhook_wire import CapturedWebhook, capture_outbound_webhooks
 
@@ -141,8 +142,7 @@ def _register_hmac_receiver() -> None:
     AdapterConfigFactory(
         tenant=tenant,
         adapter_type="google_ad_manager",
-        gam_network_code="123456789",
-        gam_refresh_token="refresh-token-for-approval-signing",
+        settings=stand_in_gam_settings(network_code="123456789"),
     )
     PushNotificationConfigFactory(
         tenant=tenant,

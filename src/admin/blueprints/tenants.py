@@ -16,14 +16,17 @@ from flask import Blueprint, flash, jsonify, redirect, render_template, request,
 from sqlalchemy import func, select
 
 from src.adapters import gam
+from src.adapters.gam.settings import OAuth
 from src.admin.form_validation import sanitize_form_data, validate_form_data
 from src.admin.services import DashboardService
 from src.admin.utils import get_tenant_config_from_db, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
+from src.core.adapter_factory import stored_settings
 from src.core.config import get_settings
 from src.core.config_loader import is_single_tenant_mode
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Tenant, UserRole
+from src.core.database.repositories.adapter_config import TenantNotConfiguredError
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.uow import TenantConfigUoW
 from src.core.operator_errors import ConnectionTestFailed, StateConflict, best_effort_call
@@ -164,10 +167,18 @@ def tenant_settings(tenant_id, section=None):
         # Whether the record names GAM: the template branches on this, never on the stored string.
         is_gam = tenant.adapter_type == gam.ID
 
+        # The adapter's typed settings, which the adapter's own template renders; none when the
+        # tenant has no record or one naming no registered adapter.
+        settings = None
+        if adapter_config_obj is not None:
+            try:
+                settings = stored_settings(adapter_config_obj)
+            except TenantNotConfiguredError:
+                settings = None
+        ad_server_currencies = settings.supported_currencies() if settings is not None else None
+
         # Get OAuth status for GAM
-        oauth_configured = False
-        if is_gam:
-            oauth_configured = bool(adapter_config_obj._gam_refresh_token)
+        oauth_configured = isinstance(settings, gam.Settings) and isinstance(settings.auth, OAuth)
 
         # Check if GAM OAuth credentials are configured
         gam_oauth_configured = get_settings().auth.gam_oauth_configured
@@ -219,21 +230,6 @@ def tenant_settings(tenant_id, section=None):
                     last_sync_time = f"{hours} hour{'s' if hours != 1 else ''} ago"
                 else:
                     last_sync_time = last_updated.strftime("%b %d, %Y at %I:%M %p")
-
-        # Convert adapter_config to dict format for template compatibility
-        adapter_config_dict = {}
-        if adapter_config_obj:
-            adapter_config_dict = {
-                "network_code": adapter_config_obj.gam_network_code or "",
-                # Whether one is stored, never the token: the page must not be able to render it
-                "refresh_token": bool(adapter_config_obj._gam_refresh_token),
-                "trafficker_id": adapter_config_obj.gam_trafficker_id or "",
-                "application_name": getattr(adapter_config_obj, "gam_application_name", "") or "",
-                "service_account_email": adapter_config_obj.gam_service_account_email or "",
-                "network_currency": adapter_config_obj.gam_network_currency or "",
-                "secondary_currencies": adapter_config_obj.gam_secondary_currencies or [],
-                "network_timezone": adapter_config_obj.gam_network_timezone or "",
-            }
 
         # Get environment info for URL generation
         runtime = get_settings().runtime
@@ -321,7 +317,8 @@ def tenant_settings(tenant_id, section=None):
             section=section or "general",
             active_adapter=active_adapter,
             is_gam=is_gam,
-            adapter_config=adapter_config_dict,  # Use dict format
+            settings=settings,
+            ad_server_currencies=sorted(ad_server_currencies) if ad_server_currencies else None,
             oauth_configured=oauth_configured,
             gam_oauth_configured=gam_oauth_configured,  # Environment check for GAM OAuth
             last_sync_time=last_sync_time,

@@ -249,10 +249,11 @@ tests/bdd/test_uc011_manage_accounts.py::test_push_notification_for_async_status
 #     then gave it the same write-through (get_adapter_channels_override).
 # All three reads were deleted by a1b79d22d ("remove the testing-hook channel"),
 # and the deletion was right: they were test-only control surfaces in src/core/,
-# which is what prebid/salesagent#1891 questions. Two facts confirm test_behavior
-# never belonged in that column at all -- it is absent from mock.Settings,
-# which is extra="forbid", and save_adapter_config replaces config_json wholesale,
-# so an operator saving mock config through the admin UI silently deletes it.
+# which is what prebid/salesagent#1891 questions. Two facts confirmed then that
+# test_behavior did not belong in that column -- it was absent from the mock's
+# connection config, which was extra="forbid", and save_adapter_config replaced
+# config_json wholesale, so an operator saving mock config through the admin UI
+# silently deleted it.
 # The Givens then landed nowhere over e2e and 8 UC-010 scenarios graded the mock
 # adapter's class defaults while still passing in-process against a MagicMock.
 #

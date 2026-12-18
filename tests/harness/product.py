@@ -178,9 +178,9 @@ class ProductEnv(PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin,
         restore = previous.adapter_type if previous is not None else "mock"
         self._guard("ad_server", lambda: set_adapter_type(self, self._tenant_id, restore))
 
-    def save_gam_sign_in(self) -> None:
+    def save_gam_sign_in(self) -> AdminResponse:
         """The operator saves a Google Ad Manager OAuth sign-in on the settings page, as its script posts it."""
-        response = self.admin_request(
+        return self.admin_request(
             self.tenant_id,
             "post",
             "gam/configure",
@@ -192,7 +192,6 @@ class ProductEnv(PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin,
                 "network_currency": "USD",
             },
         )
-        assert response.status_code == 200, f"saving the GAM sign-in answered {response.status_code}"
 
     def open_settings_page(self) -> AdminResponse:
         """The operator opens the tenant's settings page, on this env's transport; the page must render."""

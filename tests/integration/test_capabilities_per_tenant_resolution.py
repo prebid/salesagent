@@ -9,10 +9,10 @@ That invariant replaced one written the other way. salesagent-689e made
 and had ``src/core/helpers/adapter_helpers.py`` read it to override the seller's
 channels, targeting and availability; a1b79d22d deleted those three reads as the
 testing-hook channel they were, and prebid/salesagent#1891 asks whether this repo
-should carry such surfaces at all. Two facts settled it: ``test_behavior`` is not
-in ``mock.Settings`` (which is ``extra="forbid"``), and
-``save_adapter_config`` replaces ``config_json`` wholesale -- so an operator
-saving mock config through the admin UI silently deletes it.
+should carry such surfaces at all. Two facts settled it then: ``test_behavior`` was
+not in the mock's connection config (which was ``extra="forbid"``), and
+``save_adapter_config`` replaced ``config_json`` wholesale -- so an operator
+saving mock config through the admin UI silently deleted it.
 
 What replaced it needs no such surface:
 

@@ -296,49 +296,44 @@ class TestTenantModelIntegration:
         # code's table entry now, so assert it exactly.
 
 
-class TestAdapterConfigRefreshToken:
-    """``AdapterConfig.gam_refresh_token`` is stored encrypted, like the service account JSON."""
+class TestSecret:
+    """A ``Secret`` holds ciphertext: a settings document stores it, and ``reveal`` decrypts it."""
 
     TOKEN = "1//oauth-refresh-token-for-the-publisher-network"
 
-    def test_the_constructor_stores_ciphertext(self, set_encryption_key):
-        from src.core.database.models import AdapterConfig
+    def test_encrypt_holds_ciphertext_that_reveals_the_value(self, set_encryption_key):
+        from src.core.utils.encryption import Secret
 
-        config = AdapterConfig(tenant_id="t1", adapter_type="google_ad_manager", gam_refresh_token=self.TOKEN)
+        secret = Secret.encrypt(self.TOKEN)
 
-        assert config._gam_refresh_token != self.TOKEN
-        assert decrypt_api_key(config._gam_refresh_token) == self.TOKEN
-        assert config.gam_refresh_token == self.TOKEN
+        assert secret.ciphertext != self.TOKEN
+        assert decrypt_api_key(secret.ciphertext) == self.TOKEN
+        assert secret.reveal() == self.TOKEN
 
-    def test_assignment_stores_ciphertext(self, set_encryption_key):
-        from src.core.database.models import AdapterConfig
+    def test_a_settings_document_stores_the_ciphertext_and_reads_it_back(self, set_encryption_key):
+        from pydantic import BaseModel
 
-        config = AdapterConfig(tenant_id="t1", adapter_type="google_ad_manager")
-        config.gam_refresh_token = self.TOKEN
+        from src.core.utils.encryption import Secret
 
-        assert decrypt_api_key(config._gam_refresh_token) == self.TOKEN
-        assert config.gam_refresh_token == self.TOKEN
+        class Holder(BaseModel):
+            token: Secret
 
-    @pytest.mark.parametrize("cleared", [None, ""])
-    def test_a_cleared_token_is_stored_as_null(self, set_encryption_key, cleared):
-        from src.core.database.models import AdapterConfig
+        stored = Holder(token=Secret.encrypt(self.TOKEN)).model_dump_json()
 
-        config = AdapterConfig(tenant_id="t1", adapter_type="google_ad_manager", gam_refresh_token=self.TOKEN)
-        config.gam_refresh_token = cleared
-
-        assert config._gam_refresh_token is None
-        assert config.gam_refresh_token is None
+        assert self.TOKEN not in stored
+        assert Holder.model_validate_json(stored).token.reveal() == self.TOKEN
 
     def test_a_value_that_does_not_decrypt_is_a_configuration_error(self, set_encryption_key):
-        from src.core.database.models import AdapterConfig
         from src.core.exceptions import AdCPConfigurationError
+        from src.core.utils.encryption import Secret
 
-        config = AdapterConfig(tenant_id="t1", adapter_type="google_ad_manager")
-        config._gam_refresh_token = self.TOKEN  # plaintext, as stored before encryption
+        with pytest.raises(AdCPConfigurationError):
+            Secret(self.TOKEN).reveal()  # plaintext, as stored before encryption
 
-        with pytest.raises(AdCPConfigurationError) as raised:
-            _ = config.gam_refresh_token
-        assert raised.value.details.tenant_id == "t1"
+    def test_the_value_never_shows_in_its_repr(self, set_encryption_key):
+        from src.core.utils.encryption import Secret
+
+        assert self.TOKEN not in repr(Secret.encrypt(self.TOKEN))
 
 
 class TestErrorHandling:

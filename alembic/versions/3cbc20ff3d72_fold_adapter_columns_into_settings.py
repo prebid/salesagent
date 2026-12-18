@@ -1,0 +1,250 @@
+"""fold every per-adapter column of adapter_config into its settings document
+
+Revision ID: 3cbc20ff3d72
+Revises: 5b1e7c2d9a40
+Create Date: 2026-12-18
+
+Each adapter declares its settings as its module's ``Settings`` (#2523,
+docs/design/ad-server-boundary.md, "Adapters and their settings"), and an ``adapter_config``
+record stores them as one document, ``config_json``. This revision moves every per-adapter
+column into that document and drops the columns. The record keeps ``tenant_id``,
+``adapter_type``, ``config_json`` and its timestamps.
+
+UPGRADE, per record, by ``adapter_type``:
+
+* ``google_ad_manager``: ``gam.Settings``. The credential is one field with two variants. The
+  record's auth method picks the variant when its credential is stored, as the adapter read it;
+  otherwise the stored credential is the variant. A record holding both keeps the one its
+  method names: the adapter never read the other. Ciphertext is copied as it is.
+* ``mock``: ``mock.Settings``. The document already holds the mock's ``test_behavior``;
+  ``mock_manual_approval_required`` joins it. The GAM network currencies, which the currency
+  gate read off any record, become the mock's ``currencies``.
+* any other value (the removed adapters, which return as their own pull requests): every
+  non-null per-adapter column, under its column name, so nothing is lost when that adapter
+  returns. A ``kevel_api_key`` or ``triton_api_key``, stored in plain text, is encrypted on the
+  way, so the upgrade needs ``ENCRYPTION_KEY`` when one is stored.
+
+A per-adapter column that names another adapter than the record's (a GAM column on a mock
+record, other than the currencies) was read by nothing for that record and is not carried.
+
+DOWNGRADE recreates the columns with their previous types and defaults and writes each value
+back from the document, decrypting the removed adapters' API keys, and leaves in the document
+only what it held before: the mock's ``test_behavior`` and any key the previous model did not
+read from a column.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from typing import Any
+
+import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql
+
+from alembic import op
+
+# revision identifiers, used by Alembic.
+revision: str = "3cbc20ff3d72"
+down_revision: str | Sequence[str] | None = "5b1e7c2d9a40"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
+
+_GAM = "google_ad_manager"
+_MOCK = "mock"
+
+#: Each GAM column and the ``gam.Settings`` field it becomes. The credential columns are
+#: handled apart (``_gam_auth``).
+_GAM_FIELDS = {
+    "gam_network_code": "network_code",
+    "gam_trafficker_id": "trafficker_id",
+    "gam_network_currency": "network_currency",
+    "gam_secondary_currencies": "secondary_currencies",
+    "gam_network_timezone": "network_timezone",
+    "gam_manual_approval_required": "manual_approval_required",
+    "gam_order_name_template": "order_name_template",
+    "gam_line_item_name_template": "line_item_name_template",
+    "axe_include_key": "axe_include_key",
+    "axe_exclude_key": "axe_exclude_key",
+    "axe_macro_key": "axe_macro_key",
+    "custom_targeting_keys": "custom_targeting_key_ids",
+}
+_GAM_AUTH_COLUMNS = ("gam_auth_method", "gam_refresh_token", "gam_service_account_json", "gam_service_account_email")
+_KEVEL_TRITON = (
+    "kevel_network_id",
+    "kevel_api_key",
+    "kevel_manual_approval_required",
+    "triton_station_id",
+    "triton_api_key",
+)
+_PLAINTEXT_KEYS = ("kevel_api_key", "triton_api_key")
+
+#: Every dropped column, with what the downgrade recreates it as.
+_COLUMNS: dict[str, dict[str, Any]] = {
+    "gam_network_code": {"type_": sa.String(50)},
+    "gam_refresh_token": {"type_": sa.Text()},
+    "gam_service_account_json": {"type_": sa.Text()},
+    "gam_service_account_email": {"type_": sa.String(255)},
+    "gam_auth_method": {"type_": sa.String(50), "nullable": False, "server_default": "oauth"},
+    "gam_trafficker_id": {"type_": sa.String(50)},
+    "gam_network_currency": {"type_": sa.String(3)},
+    "gam_secondary_currencies": {"type_": postgresql.JSONB()},
+    "gam_network_timezone": {"type_": sa.String(100)},
+    "gam_manual_approval_required": {"type_": sa.Boolean(), "server_default": sa.false()},
+    "gam_order_name_template": {"type_": sa.String(500)},
+    "gam_line_item_name_template": {"type_": sa.String(500)},
+    "axe_include_key": {"type_": sa.String(100)},
+    "axe_exclude_key": {"type_": sa.String(100)},
+    "axe_macro_key": {"type_": sa.String(100)},
+    "custom_targeting_keys": {"type_": postgresql.JSONB(), "nullable": False, "server_default": sa.text("'{}'::jsonb")},
+    "kevel_network_id": {"type_": sa.String(50)},
+    "kevel_api_key": {"type_": sa.String(100)},
+    "kevel_manual_approval_required": {"type_": sa.Boolean(), "server_default": sa.false()},
+    "mock_manual_approval_required": {"type_": sa.Boolean(), "nullable": False, "server_default": sa.false()},
+    "triton_station_id": {"type_": sa.String(50)},
+    "triton_api_key": {"type_": sa.String(100)},
+}
+
+
+def _rows(columns: Sequence[str]) -> list[dict[str, Any]]:
+    """Every record, with ``tenant_id``, ``adapter_type``, ``config_json`` and *columns*."""
+    selected = ", ".join(("tenant_id", "adapter_type", "config_json", *columns))
+    return [dict(row) for row in op.get_bind().execute(sa.text(f"SELECT {selected} FROM adapter_config")).mappings()]
+
+
+def _gam_auth(row: dict[str, Any]) -> dict[str, Any] | None:
+    """The ``gam.Settings.auth`` variant the record's credential columns hold, ciphertext as it is."""
+    service_account = (
+        {
+            "method": "service_account",
+            "key_json": row["gam_service_account_json"],
+            "client_email": row["gam_service_account_email"],
+        }
+        if row["gam_service_account_json"]
+        else None
+    )
+    oauth = {"method": "oauth", "refresh_token": row["gam_refresh_token"]} if row["gam_refresh_token"] else None
+    preferred, other = (
+        (service_account, oauth) if row["gam_auth_method"] == "service_account" else (oauth, service_account)
+    )
+    return preferred or other
+
+
+def _gam_document(row: dict[str, Any]) -> dict[str, Any]:
+    document = {field: row[column] for column, field in _GAM_FIELDS.items() if row[column] is not None}
+    document["manual_approval_required"] = bool(row["gam_manual_approval_required"])
+    auth = _gam_auth(row)
+    if auth is not None:
+        document["auth"] = auth
+    return document
+
+
+def _mock_document(row: dict[str, Any]) -> dict[str, Any]:
+    document = {**(row["config_json"] or {}), "manual_approval_required": bool(row["mock_manual_approval_required"])}
+    if row["gam_network_currency"]:
+        document["currencies"] = [row["gam_network_currency"], *(row["gam_secondary_currencies"] or [])]
+    return document
+
+
+def _other_document(row: dict[str, Any]) -> dict[str, Any]:
+    from src.core.utils.encryption import encrypt_api_key
+
+    document = dict(row["config_json"] or {})
+    for column in (*_GAM_FIELDS, *_GAM_AUTH_COLUMNS, *_KEVEL_TRITON):
+        value = row[column]
+        if value is None or value in ({}, [], False) or (column == "gam_auth_method" and value == "oauth"):
+            continue
+        document[column] = encrypt_api_key(value) if column in _PLAINTEXT_KEYS else value
+    return document
+
+
+def _write_document(tenant_id: str, document: dict[str, Any]) -> None:
+    op.get_bind().execute(
+        sa.text("UPDATE adapter_config SET config_json = CAST(:document AS jsonb) WHERE tenant_id = :tenant_id"),
+        {"document": json.dumps(document), "tenant_id": tenant_id},
+    )
+
+
+def upgrade() -> None:
+    """Write each record's settings document from its columns, then drop the columns."""
+    for row in _rows([*_GAM_FIELDS, *_GAM_AUTH_COLUMNS, *_KEVEL_TRITON, "mock_manual_approval_required"]):
+        if row["adapter_type"] == _GAM:
+            document = _gam_document(row)
+        elif row["adapter_type"] == _MOCK:
+            document = _mock_document(row)
+        else:
+            document = _other_document(row)
+        _write_document(row["tenant_id"], document)
+    for column in _COLUMNS:
+        op.drop_column("adapter_config", column)
+
+
+def _gam_columns(document: dict[str, Any]) -> dict[str, Any]:
+    values: dict[str, Any] = {column: document.pop(field, None) for column, field in _GAM_FIELDS.items()}
+    values["gam_manual_approval_required"] = bool(values["gam_manual_approval_required"])
+    values["custom_targeting_keys"] = values["custom_targeting_keys"] or {}
+    auth = document.pop("auth", None) or {}
+    values["gam_auth_method"] = auth.get("method", "oauth")
+    values["gam_refresh_token"] = auth.get("refresh_token")
+    values["gam_service_account_json"] = auth.get("key_json")
+    values["gam_service_account_email"] = auth.get("client_email")
+    return values
+
+
+def _mock_columns(document: dict[str, Any]) -> dict[str, Any]:
+    values: dict[str, Any] = {"mock_manual_approval_required": bool(document.pop("manual_approval_required", False))}
+    currencies = document.pop("currencies", None)
+    if currencies:
+        values["gam_network_currency"] = currencies[0]
+        values["gam_secondary_currencies"] = currencies[1:]
+    return values
+
+
+def _other_columns(document: dict[str, Any]) -> dict[str, Any]:
+    from src.core.utils.encryption import decrypt_api_key
+
+    values = {
+        column: document.pop(column)
+        for column in (*_GAM_FIELDS, *_GAM_AUTH_COLUMNS, *_KEVEL_TRITON)
+        if column in document
+    }
+    for column in _PLAINTEXT_KEYS:
+        if values.get(column):
+            values[column] = decrypt_api_key(values[column])
+    return values
+
+
+_JSON_COLUMNS = ("gam_secondary_currencies", "custom_targeting_keys")
+
+
+def downgrade() -> None:
+    """Recreate the columns and write each value back from the record's document."""
+    for column, spec in _COLUMNS.items():
+        op.add_column(
+            "adapter_config",
+            sa.Column(
+                column, spec["type_"], nullable=spec.get("nullable", True), server_default=spec.get("server_default")
+            ),
+        )
+    for row in _rows([]):
+        document = dict(row["config_json"] or {})
+        if row["adapter_type"] == _GAM:
+            values = _gam_columns(document)
+        elif row["adapter_type"] == _MOCK:
+            values = _mock_columns(document)
+        else:
+            values = _other_columns(document)
+        assignments = ", ".join(
+            f"{column} = CAST(:{column} AS jsonb)" if column in _JSON_COLUMNS else f"{column} = :{column}"
+            for column in values
+        )
+        params = {
+            column: json.dumps(value) if column in _JSON_COLUMNS and value is not None else value
+            for column, value in values.items()
+        }
+        op.get_bind().execute(
+            sa.text(
+                f"UPDATE adapter_config SET {assignments + ', ' if assignments else ''}config_json = CAST(:document AS jsonb) WHERE tenant_id = :tenant_id"
+            ),
+            {**params, "document": json.dumps(document), "tenant_id": row["tenant_id"]},
+        )

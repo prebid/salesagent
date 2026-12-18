@@ -30,12 +30,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from src.adapters import mock
 from src.adapters.base import AdapterCreateRequest
 from src.core.adapter_factory import seller_ad_server
 from src.core.schemas import FormatId, MediaPackage
 from src.core.schemas.account import Account
 from src.core.tenant_context import TenantContext
 from tests.factories import PrincipalFactory
+from tests.factories.core import stand_in_gam_settings
 from tests.helpers.gam_client import stub_gam_client_manager
 from tests.helpers.settings_injection import PlatformAICredential
 
@@ -187,7 +189,9 @@ def _sandbox_seller(session, ai_config, gemini_api_key, order_name_template="{au
     from tests.factories import AdapterConfigFactory
 
     tenant = _seller_tenant(session, ai_config, gemini_api_key, order_name_template)
-    AdapterConfigFactory(tenant=tenant, adapter_type="mock", mock_manual_approval_required=manual_approval)
+    AdapterConfigFactory(
+        tenant=tenant, adapter_type="mock", settings=mock.Settings(manual_approval_required=manual_approval)
+    )
     session.commit()
     return tenant
 
@@ -260,11 +264,9 @@ def _create_gam_buy(session, ai_config, gemini_api_key, *, manual_approval: bool
     AdapterConfigFactory(
         tenant=tenant,
         adapter_type="google_ad_manager",
-        gam_network_code="123456",
-        gam_refresh_token="test_token",
-        gam_trafficker_id="456",
-        gam_manual_approval_required=manual_approval,
-        gam_order_name_template="{auto_name}",
+        settings=stand_in_gam_settings(
+            trafficker_id="456", manual_approval_required=manual_approval, order_name_template="{auto_name}"
+        ),
     )
     principal = PrincipalFactory(tenant=tenant, platform_mappings={"google_ad_manager": {"advertiser_id": "789"}})
     product = ProductFactory(

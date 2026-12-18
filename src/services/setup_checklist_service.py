@@ -13,10 +13,11 @@ from sqlalchemy import func, select
 
 from src.adapters import gam
 from src.adapters.base import AdServerAdapter
-from src.core.adapter_factory import seller_ad_server
+from src.core.adapter_factory import seller_ad_server, settings_of
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import (
+    AdapterConfig,
     CurrencyLimit,
     GAMInventory,
     Product,
@@ -73,6 +74,37 @@ def _seller_ad_server_class(tenant_id: str) -> type[AdServerAdapter] | None:
         return seller_ad_server(tenant_id).adapter_class
     except TenantNotConfiguredError:
         return None
+
+
+def _axe_keys_task(tenant_id: str, adapter_config: AdapterConfig | None) -> "SetupTask":
+    """The AXE segment keys task: whether all three custom-targeting keys are configured.
+
+    AXE (Audience Exchange) targeting is part of the AdCP protocol specification; it is
+    recommended, not required, so media buys can be created without it. The keys are GAM's
+    settings (``gam.Settings.axe_*_key``), so a tenant on another ad server has none.
+    """
+    keys: dict[str, str | None] = {"Include": None, "Exclude": None, "Macro": None}
+    if adapter_config is not None and adapter_config.adapter_type == gam.ID:
+        settings = settings_of(gam, adapter_config)
+        keys = {
+            "Include": settings.axe_include_key,
+            "Exclude": settings.axe_exclude_key,
+            "Macro": settings.axe_macro_key,
+        }
+    axe_details = [f"{label}: {key}" for label, key in keys.items() if key]
+    axe_keys_configured = len(axe_details) == len(keys)
+    return SetupTask(
+        key="axe_segment_keys",
+        name="AXE Segment Keys",
+        description="Configure custom targeting keys for AXE audience segments (recommended for AdCP compliance)",
+        is_complete=axe_keys_configured,
+        action_url=f"/tenant/{tenant_id}/targeting",
+        details=(
+            ", ".join(axe_details)
+            if axe_keys_configured
+            else f"Configure all three keys: include, exclude, macro ({len(axe_details)}/3 configured)"
+        ),
+    )
 
 
 def _is_multi_tenant_mode() -> bool:
@@ -668,37 +700,7 @@ class SetupChecklistService:
         )
 
         # 4. AXE Segment Keys Configuration (RECOMMENDED - part of AdCP spec)
-        # AXE (Audience Exchange) targeting is part of the AdCP protocol specification
-        # This is recommended but not required - media buys can be created without AXE targeting
-        adapter_config = tenant.adapter_config
-        has_axe_include = bool(adapter_config and adapter_config.axe_include_key)
-        has_axe_exclude = bool(adapter_config and adapter_config.axe_exclude_key)
-        has_axe_macro = bool(adapter_config and adapter_config.axe_macro_key)
-        # All three keys should be configured for full AdCP compliance
-        axe_keys_configured = has_axe_include and has_axe_exclude and has_axe_macro
-
-        axe_details = []
-        if has_axe_include:
-            axe_details.append(f"Include: {adapter_config.axe_include_key}")
-        if has_axe_exclude:
-            axe_details.append(f"Exclude: {adapter_config.axe_exclude_key}")
-        if has_axe_macro:
-            axe_details.append(f"Macro: {adapter_config.axe_macro_key}")
-
-        tasks.append(
-            SetupTask(
-                key="axe_segment_keys",
-                name="AXE Segment Keys",
-                description="Configure custom targeting keys for AXE audience segments (recommended for AdCP compliance)",
-                is_complete=axe_keys_configured,
-                action_url=f"/tenant/{self.tenant_id}/targeting",
-                details=(
-                    ", ".join(axe_details)
-                    if axe_keys_configured
-                    else f"Configure all three keys: include, exclude, macro ({len(axe_details)}/3 configured)"
-                ),
-            )
-        )
+        tasks.append(_axe_keys_task(self.tenant_id, tenant.adapter_config))
 
         # 5. Slack Integration
         slack_webhook = tenant.slack_webhook_url
@@ -983,37 +985,7 @@ class SetupChecklistService:
         )
 
         # 4. AXE Segment Keys Configuration (RECOMMENDED - part of AdCP spec)
-        # AXE (Audience Exchange) targeting is part of the AdCP protocol specification
-        # This is recommended but not required - media buys can be created without AXE targeting
-        adapter_config = tenant.adapter_config
-        has_axe_include = bool(adapter_config and adapter_config.axe_include_key)
-        has_axe_exclude = bool(adapter_config and adapter_config.axe_exclude_key)
-        has_axe_macro = bool(adapter_config and adapter_config.axe_macro_key)
-        # All three keys should be configured for full AdCP compliance
-        axe_keys_configured = has_axe_include and has_axe_exclude and has_axe_macro
-
-        axe_details = []
-        if has_axe_include:
-            axe_details.append(f"Include: {adapter_config.axe_include_key}")
-        if has_axe_exclude:
-            axe_details.append(f"Exclude: {adapter_config.axe_exclude_key}")
-        if has_axe_macro:
-            axe_details.append(f"Macro: {adapter_config.axe_macro_key}")
-
-        tasks.append(
-            SetupTask(
-                key="axe_segment_keys",
-                name="AXE Segment Keys",
-                description="Configure custom targeting keys for AXE audience segments (recommended for AdCP compliance)",
-                is_complete=axe_keys_configured,
-                action_url=f"/tenant/{self.tenant_id}/targeting",
-                details=(
-                    ", ".join(axe_details)
-                    if axe_keys_configured
-                    else f"Configure all three keys: include, exclude, macro ({len(axe_details)}/3 configured)"
-                ),
-            )
-        )
+        tasks.append(_axe_keys_task(self.tenant_id, tenant.adapter_config))
 
         # 5. Slack Integration
         slack_configured = bool(tenant.slack_webhook_url)

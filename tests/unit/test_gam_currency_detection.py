@@ -162,43 +162,16 @@ class TestHealthCheckCurrency:
         assert result.details.get("secondary_currency_codes") == []
 
 
-class TestAdapterConfigCurrency:
-    """Test AdapterConfig gam_network_currency field."""
+class TestGamSettingsCurrencies:
+    """GAM accepts its network's currency and the network's secondary currencies."""
 
-    def test_adapter_config_has_currency_field(self):
-        """Test that AdapterConfig model has gam_network_currency field."""
-        from src.core.database.models import AdapterConfig
+    def test_the_network_and_secondary_currencies_are_supported(self):
+        settings = gam.Settings(network_currency="EUR", secondary_currencies=["GBP", "USD"])
 
-        # Verify the field exists on the model
-        assert hasattr(AdapterConfig, "gam_network_currency")
+        assert settings.supported_currencies() == frozenset({"EUR", "GBP", "USD"})
 
-        # Verify it's a mapped column
-        mapper = AdapterConfig.__mapper__
-        assert "gam_network_currency" in mapper.columns.keys()
-
-    def test_adapter_config_has_secondary_currencies_field(self):
-        """Test that AdapterConfig model has gam_secondary_currencies field."""
-        from src.core.database.models import AdapterConfig
-
-        # Verify the field exists on the model
-        assert hasattr(AdapterConfig, "gam_secondary_currencies")
-
-        # Verify it's a mapped column
-        mapper = AdapterConfig.__mapper__
-        assert "gam_secondary_currencies" in mapper.columns.keys()
-
-    def test_currency_field_max_length(self):
-        """Test that gam_network_currency field has correct max length."""
-        from sqlalchemy import String
-
-        from src.core.database.models import AdapterConfig
-
-        mapper = AdapterConfig.__mapper__
-        column = mapper.columns["gam_network_currency"]
-
-        # Currency codes should be 3 characters (ISO 4217)
-        assert isinstance(column.type, String)
-        assert column.type.length == 3
+    def test_any_currency_before_the_network_currency_is_known(self):
+        assert gam.Settings(secondary_currencies=["GBP"]).supported_currencies() is None
 
 
 class TestGoogleAdManagerCurrency:

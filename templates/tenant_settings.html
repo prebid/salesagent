@@ -842,33 +842,6 @@
                             OAuth setup required in super admin settings
                         </div>
                     </div>
-
-                    <div class="adapter-card {% if active_adapter == 'kevel' %}current{% endif %}"
-                         onclick="selectAdapter('kevel')">
-                        {% if active_adapter == 'kevel' %}
-                        <span class="adapter-badge">Current</span>
-                        {% endif %}
-                        <h4>Kevel</h4>
-                        <p>API-first ad serving for developers</p>
-                    </div>
-
-                    <div class="adapter-card {% if active_adapter == 'broadstreet' %}current{% endif %}"
-                         onclick="selectAdapter('broadstreet')">
-                        {% if active_adapter == 'broadstreet' %}
-                        <span class="adapter-badge">Current</span>
-                        {% endif %}
-                        <h4>Broadstreet Ads</h4>
-                        <p>Simple ad serving for local publishers</p>
-                    </div>
-
-                    <div class="adapter-card {% if active_adapter == 'triton' %}current{% endif %}"
-                         onclick="selectAdapter('triton')">
-                        {% if active_adapter == 'triton' %}
-                        <span class="adapter-badge">Current</span>
-                        {% endif %}
-                        <h4>Triton Digital</h4>
-                        <p>Audio and podcast advertising platform</p>
-                    </div>
                 </div>
             </div>
 
@@ -878,310 +851,6 @@
                 {% include "adapters/" ~ active_adapter ~ "/connection_config.html" ignore missing %}
                 {% endif %}
 
-                {# LEGACY: Keep original GAM config as fallback until fully migrated #}
-                {% if is_gam and false %}{# Disabled - using adapter template #}
-                <div class="form-section" style="margin-top: 2rem;">
-                    <h3>Google Ad Manager Configuration</h3>
-
-                    {% if not gam_oauth_configured %}
-                    <!-- Warning: GAM OAuth environment variables not set -->
-                    <div class="status-card" style="background: #fef3c7; border-left: 4px solid #f59e0b; margin-bottom: 1.5rem;">
-                        <h4 style="margin: 0 0 0.5rem 0;">⚠️ GAM OAuth Not Configured</h4>
-                        <p style="margin: 0 0 0.75rem 0; font-size: 0.875rem;">
-                            OAuth authentication requires environment variables that are not currently set.
-                        </p>
-                        <p style="margin: 0 0 0.5rem 0; font-size: 0.875rem;"><strong>To enable OAuth authentication:</strong></p>
-                        <ol style="margin: 0 0 0.75rem 1.5rem; padding: 0; font-size: 0.875rem;">
-                            <li>Create OAuth credentials at <a href="https://console.cloud.google.com/apis/credentials" target="_blank" style="color: #2563eb;">Google Cloud Console</a></li>
-                            <li>Add redirect URI: <code style="background: #e5e7eb; padding: 0.125rem 0.25rem; border-radius: 3px;">{{ request.url_root }}tenant/callback/gam</code></li>
-                            <li>Add to <code style="background: #e5e7eb; padding: 0.125rem 0.25rem; border-radius: 3px;">.env</code> file:<br>
-                                <code style="display: block; background: #1f2937; color: #f3f4f6; padding: 0.5rem; border-radius: 4px; margin-top: 0.25rem; font-size: 0.8rem;">GAM_OAUTH_CLIENT_ID=your-client-id<br>GAM_OAUTH_CLIENT_SECRET=your-client-secret</code>
-                            </li>
-                            <li>Restart services: <code style="background: #e5e7eb; padding: 0.125rem 0.25rem; border-radius: 3px;">docker-compose restart</code></li>
-                        </ol>
-                        <p style="margin: 0; font-size: 0.875rem;">
-                            <strong>Alternative:</strong> Use Service Account authentication below - no OAuth setup required.
-                        </p>
-                    </div>
-                    {% endif %}
-
-                    {% if adapter_config and adapter_config.get('refresh_token') and adapter_config.get('network_code') %}
-                    <!-- Fully configured - show success state -->
-                    <div class="status-card" style="background: #f0fdf4; border-left: 4px solid #10b981;">
-                        <!-- Hidden fields for JS operations -->
-                        <input type="hidden" id="gam_refresh_token" value="">  {# never rendered: a blank token means the stored one #}
-                        <input type="hidden" id="gam_network_code" value="{{ adapter_config.get('network_code') }}">
-                        <input type="hidden" id="gam_trafficker_id" value="{{ adapter_config.get('trafficker_id') }}">
-
-                        <h4>✅ Configuration Complete</h4>
-                        <ul style="list-style: none; padding: 0; margin: 0.5rem 0;">
-                            <li>✅ OAuth Token: Configured</li>
-                            <li>✅ Network Code: {{ adapter_config.get('network_code') }}</li>
-                            {% if adapter_config.get('trafficker_id') %}
-                            <li>✅ Trafficker ID: {{ adapter_config.get('trafficker_id') }}</li>
-                            {% endif %}
-                            {% if adapter_config.get('network_currency') %}
-                            <li>💱 Network Currency: {{ adapter_config.get('network_currency') }}</li>
-                            {% endif %}
-                            {% if adapter_config.get('secondary_currencies') %}
-                            <li>💱 Secondary Currencies: {{ adapter_config.get('secondary_currencies')|join(', ') }}</li>
-                            {% endif %}
-                            {% if adapter_config.get('network_timezone') %}
-                            <li>🕐 Network Timezone: {{ adapter_config.get('network_timezone') }}</li>
-                            {% endif %}
-                        </ul>
-                        <div style="margin-top: 0.5rem;">
-                            <button onclick="testGAMConnection()" class="btn btn-secondary btn-sm">
-                                Test Connection
-                            </button>
-                            <button onclick="refreshGAMInfo()" class="btn btn-secondary btn-sm" style="margin-left: 0.5rem;">
-                                Refresh GAM Info
-                            </button>
-                            <button onclick="initiateGAMAuth()" class="btn btn-secondary btn-sm" style="margin-left: 0.5rem;">
-                                Refresh OAuth Token
-                            </button>
-                            <button onclick="editGAMConfig()" class="btn btn-warning btn-sm" style="margin-left: 0.5rem;">
-                                Edit Configuration
-                            </button>
-                        </div>
-                    </div>
-                    {% else %}
-                    <!-- Not configured or partially configured -->
-
-                    <!-- Step 1: Get OAuth Token -->
-                    <div class="form-group">
-                        <label><strong>Step 1:</strong> Get OAuth Token</label>
-                        {% if adapter_config and adapter_config.get('refresh_token') %}
-                        <div class="status-card" style="background: #f0fdf4; border-left: 4px solid #10b981;">
-                            <strong>✅ OAuth Token Configured</strong>
-                            <p>Your refresh token is active.</p>
-                            <button onclick="initiateGAMAuth()" class="btn btn-secondary btn-sm" style="margin-top: 0.5rem;">
-                                Refresh OAuth Token
-                            </button>
-                        </div>
-                        {% else %}
-                        <div class="status-card" style="background: #fef3c7; border-left: 4px solid #f59e0b;">
-                            <strong>⚠️ OAuth Setup Required</strong>
-                            <p>Click the button below to authorize AdCP access to your Google Ad Manager account.</p>
-                            <button onclick="initiateGAMAuth()" class="btn btn-primary" style="margin-top: 0.5rem;">
-                                🔑 Get OAuth Token
-                            </button>
-                        </div>
-                        {% endif %}
-
-                        <!-- Advanced option for manual token entry -->
-                        <details style="margin-top: 1rem;">
-                            <summary style="cursor: pointer; color: #666; font-size: 0.9em;">▸ Advanced: Manual Token Entry</summary>
-                            <div style="margin-top: 0.5rem; padding: 1rem; background: #f8f9fa; border-radius: 4px;">
-                                <label for="gam_refresh_token">Manual OAuth Refresh Token</label>
-                                <input type="text" id="gam_refresh_token" class="form-control"
-                                       value=""
-                                       placeholder="{{ 'A token is saved. Paste a new one to replace it.' if adapter_config and adapter_config.get('refresh_token') else 'Paste your OAuth refresh token here' }}">
-                                <small class="form-text text-muted">For advanced users: manually enter a refresh token if you have one.</small>
-                                <button onclick="saveManualToken()" class="btn btn-primary" style="margin-top: 0.5rem;">
-                                    Save Token
-                                </button>
-                            </div>
-                        </details>
-                    </div>
-
-                    <!-- Step 2: Auto-detect Network (only show if token exists) -->
-                    {% if adapter_config and adapter_config.get('refresh_token') %}
-                    <div class="form-group" style="margin-top: 1.5rem;">
-                        <label><strong>Step 2:</strong> Auto-detect Network Code</label>
-                        {% if adapter_config.get('network_code') %}
-                        <div class="status-card" style="background: #f0fdf4; border-left: 4px solid #10b981;">
-                            <strong>✅ Network Code Detected: {{ adapter_config.get('network_code') }}</strong>
-                            {% if adapter_config.get('trafficker_id') %}
-                            <p>Trafficker ID: {{ adapter_config.get('trafficker_id') }}</p>
-                            {% endif %}
-                        </div>
-                        {% else %}
-                        <div style="display: flex; gap: 0.5rem; align-items: start;">
-                            <div style="flex: 1;">
-                                <input type="text" id="gam_network_code" class="form-control"
-                                       value="{{ adapter_config.get('network_code', '') if adapter_config else '' }}"
-                                       placeholder="Enter network code or click auto-detect">
-                            </div>
-                            <button onclick="detectGAMNetwork()" class="btn btn-primary" id="detect-network-btn">
-                                Auto-detect Network
-                            </button>
-                        </div>
-                        <small class="form-text text-muted">Enter your GAM network code manually (found in GAM Admin → Network settings), or use auto-detect to retrieve it automatically.</small>
-
-                        <div style="margin-top: 1rem;">
-                            <label for="gam_trafficker_id" class="form-label">Trafficker ID (optional)</label>
-                            <input type="text" id="gam_trafficker_id" class="form-control"
-                                   value="{{ adapter_config.get('trafficker_id', '') if adapter_config else '' }}"
-                                   placeholder="Auto-detected or enter manually">
-                            <small class="form-text text-muted">Your GAM user ID for order trafficking. Auto-detected during network detection, or find it in GAM Admin → Users.</small>
-                        </div>
-                        {% endif %}
-                    </div>
-                    {% endif %}
-                    {% endif %}
-
-                    <!-- Service Account Integration Option -->
-                    <div class="form-section" style="margin-top: 2rem; padding-top: 2rem; border-top: 2px solid #e5e7eb; {% if not gam_oauth_configured %}background: #f0fdf4; padding: 1.5rem; border-radius: 8px; border: 2px solid #10b981;{% endif %}">
-                        <h3>
-                            🔧 {% if not gam_oauth_configured %}Recommended: {% endif %}Service Account Integration
-                            {% if not gam_oauth_configured %}
-                            <span style="background: #10b981; color: white; font-size: 0.75rem; padding: 0.25rem 0.5rem; border-radius: 4px; margin-left: 0.5rem; vertical-align: middle;">No OAuth Setup Required</span>
-                            {% endif %}
-                        </h3>
-                        <p style="color: #6b7280; font-size: 0.875rem; margin-bottom: 1rem;">
-                            {% if not gam_oauth_configured %}
-                            Service accounts provide secure, non-expiring authentication without OAuth setup. This is the recommended option.
-                            {% elif single_tenant_mode %}
-                            Service accounts provide secure, non-expiring authentication. Create a service account in your GCP project and configure it here.
-                            {% else %}
-                            For partner integrations, we can create and manage a service account for you. This is more secure and doesn't require sharing credentials.
-                            {% endif %}
-                        </p>
-
-                        {% if adapter_config and adapter_config.get('service_account_email') %}
-                        <!-- Service account already created -->
-                        <div class="status-card" style="background: #f0fdf4; border-left: 4px solid #10b981;">
-                            <h4>✅ Service Account Created</h4>
-                            <p style="margin: 0.5rem 0;">
-                                <strong>Service Account Email:</strong><br>
-                                <code style="background: #e5e7eb; padding: 0.25rem 0.5rem; border-radius: 4px; font-size: 0.9em;">{{ adapter_config.get('service_account_email') }}</code>
-                            </p>
-                            <div style="margin-top: 1rem; padding: 1rem; background: #fffbeb; border-left: 4px solid #f59e0b; border-radius: 4px;">
-                                <p style="margin: 0; font-size: 0.875rem;"><strong>⚠️ Next Steps:</strong></p>
-                                <ol style="margin: 0.5rem 0 0 1.5rem; padding: 0; font-size: 0.875rem;">
-                                    <li>Log into your Google Ad Manager account</li>
-                                    <li>Go to <strong>Admin → Access & authorization → Users</strong></li>
-                                    <li>Click <strong>New user</strong></li>
-                                    <li>Add the service account email above</li>
-                                    <li>Assign the <strong>Trafficker</strong> role</li>
-                                    <li>Click <strong>Save</strong></li>
-                                    <li>Enter your GAM Network Code below</li>
-                                    <li>Click "Save Network Code"</li>
-                                    <li>Click "Test Connection" to verify</li>
-                                </ol>
-                            </div>
-
-                            <!-- Network Code Configuration -->
-                            <div style="margin-top: 1.5rem;">
-                                <label style="font-weight: 600; font-size: 0.875rem; display: block; margin-bottom: 0.5rem;">
-                                    GAM Network Code <span style="color: #dc2626;">*</span>
-                                </label>
-                                {% if adapter_config.get('network_code') %}
-                                <div style="display: flex; align-items: center; gap: 0.5rem;">
-                                    <input type="text" id="service_account_network_code"
-                                           value="{{ adapter_config.get('network_code') }}"
-                                           style="flex: 1; padding: 0.5rem; border: 1px solid #d1d5db; border-radius: 6px; font-family: monospace;"
-                                           placeholder="e.g., 12345678">
-                                    <button onclick="saveServiceAccountNetworkCode()" class="btn btn-primary btn-sm">
-                                        Save Network Code
-                                    </button>
-                                </div>
-                                <small style="color: #10b981; display: block; margin-top: 0.25rem;">✅ Network code configured</small>
-                                {% else %}
-                                <div style="display: flex; align-items: center; gap: 0.5rem;">
-                                    <input type="text" id="service_account_network_code"
-                                           style="flex: 1; padding: 0.5rem; border: 1px solid #d1d5db; border-radius: 6px; font-family: monospace;"
-                                           placeholder="e.g., 12345678">
-                                    <button onclick="saveServiceAccountNetworkCode()" class="btn btn-primary btn-sm">
-                                        Save Network Code
-                                    </button>
-                                </div>
-                                <small style="color: #6b7280; display: block; margin-top: 0.25rem;">
-                                    Find this in GAM under Admin → Global Settings → Network Code
-                                </small>
-                                {% endif %}
-                            </div>
-
-                            <div style="margin-top: 1rem;">
-                                <button onclick="testGAMServiceAccountConnection()" class="btn btn-primary btn-sm"
-                                        {% if not adapter_config.get('network_code') %}disabled title="Save network code first"{% endif %}>
-                                    Test Connection
-                                </button>
-                                <button onclick="copyServiceAccountEmail()" class="btn btn-secondary btn-sm" style="margin-left: 0.5rem;">
-                                    📋 Copy Email
-                                </button>
-                            </div>
-                        </div>
-                        {% else %}
-                        <!-- No service account yet -->
-                        <div class="status-card" style="background: #f9fafb; border-left: 4px solid #9ca3af;">
-                            {% if single_tenant_mode %}
-                            <p style="margin: 0 0 1rem 0; font-size: 0.875rem;">
-                                To use a service account, create one in your GCP project and download the JSON key file.
-                                Then authorize the service account email as an API user in Google Ad Manager (Admin → Global Settings → API access → Add a service account user) with the Trafficker role.
-                            </p>
-                            <p style="margin: 0 0 1.5rem 0; font-size: 0.875rem; color: #6b7280;">
-                                See the <a href="https://developers.google.com/ad-manager/api/start" target="_blank">GAM API documentation</a> for setup instructions.
-                            </p>
-
-                            <!-- Service Account JSON Key Input -->
-                            <div style="margin-top: 1rem;">
-                                <label style="font-weight: 600; font-size: 0.875rem; display: block; margin-bottom: 0.5rem;">
-                                    Service Account JSON Key <span style="color: #dc2626;">*</span>
-                                </label>
-                                <textarea id="manual_service_account_json"
-                                          style="width: 100%; min-height: 150px; padding: 0.5rem; border: 1px solid #d1d5db; border-radius: 6px; font-family: monospace; font-size: 0.75rem;"
-                                          placeholder='Paste your service account JSON key here (the contents of the .json file downloaded from GCP)'></textarea>
-                                <small style="color: #6b7280; display: block; margin-top: 0.25rem;">
-                                    The full contents of your GCP service account JSON key file
-                                </small>
-                            </div>
-
-                            <!-- Network Code Input -->
-                            <div style="margin-top: 1rem;">
-                                <label style="font-weight: 600; font-size: 0.875rem; display: block; margin-bottom: 0.5rem;">
-                                    GAM Network Code <span style="color: #dc2626;">*</span>
-                                </label>
-                                <div style="display: flex; align-items: center; gap: 0.5rem;">
-                                    <input type="text" id="manual_network_code"
-                                           style="flex: 1; padding: 0.5rem; border: 1px solid #d1d5db; border-radius: 6px; font-family: monospace;"
-                                           placeholder="e.g., 12345678">
-                                </div>
-                                <small style="color: #6b7280; display: block; margin-top: 0.25rem;">
-                                    Find this in GAM under Admin → Global Settings → Network Code
-                                </small>
-                            </div>
-
-                            <div style="margin-top: 1.5rem;">
-                                <button onclick="saveManualServiceAccount()" class="btn btn-primary">
-                                    Save Service Account Configuration
-                                </button>
-                            </div>
-                            {% else %}
-                            <p style="margin: 0 0 1rem 0; font-size: 0.875rem;">
-                                We'll create a service account in our GCP project and provide you with the email address. You then authorize this email as an API user in your Google Ad Manager (Admin → Global Settings → API access → Add a service account user) with the Trafficker role.
-                            </p>
-                            <button onclick="createServiceAccount()" class="btn btn-success" id="create-service-account-btn">
-                                🔑 Create Service Account
-                            </button>
-                            {% endif %}
-                        </div>
-                        {% endif %}
-                    </div>
-
-                    <!-- Save button - only show when NOT fully configured -->
-                    {% if not (adapter_config and adapter_config.get('refresh_token') and adapter_config.get('network_code')) %}
-                    <div class="form-group" style="margin-top: 2rem;">
-                        {% if adapter_config and adapter_config.get('refresh_token') %}
-                        <button onclick="saveGAMConfig()" class="btn btn-primary">Save Configuration</button>
-                        {% else %}
-                        <button onclick="saveGAMConfig()" class="btn btn-primary" disabled title="Get OAuth token first">
-                            Save Configuration
-                        </button>
-                        <small class="form-text text-muted">Complete Step 1 to enable saving</small>
-                        {% endif %}
-                    </div>
-                    {% endif %}
-                </div>
-                {% elif active_adapter == 'mock' and false %}{# Disabled - using adapter template #}
-                <div class="form-section" style="margin-top: 2rem;">
-                    <div class="alert alert-info">
-                        <strong>Mock Adapter Active</strong>
-                        <p>The mock adapter is configured and ready for testing. No additional setup required.</p>
-                    </div>
-                </div>
-                {% endif %}{# End legacy adapter config #}
             </div>
         </div>
 
@@ -1200,17 +869,12 @@
                         Configure budget limits per currency. At least one currency is required for media buys.
                     </p>
 
-                    {% if adapter_config and adapter_config.get('network_currency') %}
+                    {% if ad_server_currencies %}
                     <div style="background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; padding: 0.75rem 1rem; margin-bottom: 1rem;">
-                        <strong style="color: #1e40af;">GAM Network Currencies:</strong>
-                        <span style="color: #1e3a8a;">{{ adapter_config.get('network_currency') }}</span>
-                        {% if adapter_config.get('secondary_currencies') %}
-                            {% for currency in adapter_config.get('secondary_currencies') %}
-                            , <span style="color: #1e3a8a;">{{ currency }}</span>
-                            {% endfor %}
-                        {% endif %}
+                        <strong style="color: #1e40af;">Ad Server Currencies:</strong>
+                        <span style="color: #1e3a8a;">{{ ad_server_currencies|join(', ') }}</span>
                         <small style="display: block; color: #3b82f6; margin-top: 0.25rem;">
-                            These currencies are enabled in your GAM network and can be used for orders.
+                            These currencies are enabled on your ad server and can be used for orders.
                         </small>
                     </div>
                     {% endif %}
@@ -1228,13 +892,10 @@
                                             <div style="display: flex; align-items: center; gap: 0.5rem;">
                                                 <input type="text" readonly value="{{ limit.currency_code }}"
                                                        style="padding: 0.5rem; border: 1px solid #d1d5db; border-radius: 4px; background: #f3f4f6; width: 80px; font-weight: 600;">
-                                                {% if adapter_config and adapter_config.get('network_currency') %}
-                                                    {% set gam_currencies = [adapter_config.get('network_currency')] + (adapter_config.get('secondary_currencies') or []) %}
-                                                    {% if limit.currency_code not in gam_currencies %}
-                                                    <span style="background: #fef3c7; color: #92400e; padding: 0.125rem 0.5rem; border-radius: 4px; font-size: 0.75rem; white-space: nowrap;" title="This currency is not enabled in your GAM network">
-                                                        Not in GAM
+                                                {% if ad_server_currencies and limit.currency_code not in ad_server_currencies %}
+                                                    <span style="background: #fef3c7; color: #92400e; padding: 0.125rem 0.5rem; border-radius: 4px; font-size: 0.75rem; white-space: nowrap;" title="This currency is not enabled on your ad server">
+                                                        Not on the ad server
                                                     </span>
-                                                    {% endif %}
                                                 {% endif %}
                                             </div>
                                         </div>
@@ -3114,18 +2775,17 @@ document.addEventListener('DOMContentLoaded', function() {
             <div class="modal-body">
                 <div class="form-group">
                     <label for="new-currency-code">Currency</label>
-                    {% if adapter_config and adapter_config.get('network_currency') %}
-                    {# GAM tenant: show dropdown with only GAM-supported currencies #}
-                    {% set gam_currencies = [adapter_config.get('network_currency')] + (adapter_config.get('secondary_currencies') or []) %}
+                    {% if ad_server_currencies %}
+                    {# The ad server accepts a fixed set of currencies: offer only those #}
                     <select class="form-control" id="new-currency-code">
                         <option value="">Select a currency...</option>
-                        {% for currency in gam_currencies %}
-                        <option value="{{ currency }}">{{ currency }}{% if loop.first %} (Primary){% endif %}</option>
+                        {% for currency in ad_server_currencies %}
+                        <option value="{{ currency }}">{{ currency }}</option>
                         {% endfor %}
                     </select>
-                    <small class="form-text text-muted">Currencies supported by your GAM network</small>
+                    <small class="form-text text-muted">Currencies supported by your ad server</small>
                     {% else %}
-                    {# Non-GAM tenant (mock adapter): show text input with autocomplete #}
+                    {# The ad server accepts any currency: show text input with autocomplete #}
                     <input type="text" class="form-control" id="new-currency-code" list="currency-list" placeholder="e.g., EUR, GBP, CAD" maxlength="3" style="text-transform: uppercase;">
                     <datalist id="currency-list">
                         {% for currency in available_currencies %}

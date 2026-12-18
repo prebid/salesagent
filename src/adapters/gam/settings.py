@@ -7,12 +7,29 @@ and a service-account key at once, or an auth method that disagrees with its cre
 
 from __future__ import annotations
 
+import json
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.adapters.base import AdapterSettings
 from src.core.utils.encryption import Secret
+
+
+def usable_client_email(key_data: object) -> str | None:
+    """The key document's ``client_email`` if it is a usable address, stripped; else ``None``.
+
+    The one rule :meth:`ServiceAccount.for_key` and the admin-UI validator
+    (``_service_account_key_issue``) apply, so the email stored with a key and the one the
+    validator accepts cannot disagree: a non-blank string, stripped. Anything else -- absent,
+    blank, null, non-string, or a document that is not a JSON object -- is ``None``.
+    """
+    if not isinstance(key_data, dict):
+        return None
+    client_email = key_data.get("client_email")
+    if isinstance(client_email, str) and client_email.strip():
+        return client_email.strip()
+    return None
 
 
 class OAuth(BaseModel):
@@ -36,6 +53,15 @@ class ServiceAccount(BaseModel):
     method: Literal["service_account"] = "service_account"
     key_json: Secret
     client_email: str | None = None
+
+    @classmethod
+    def for_key(cls, key_json: str) -> ServiceAccount:
+        """The credential for the key document *key_json*, encrypted, with its ``client_email``."""
+        try:
+            key_data = json.loads(key_json)
+        except json.JSONDecodeError:
+            key_data = None
+        return cls(key_json=Secret.encrypt(key_json), client_email=usable_client_email(key_data))
 
 
 Auth = Annotated[OAuth | ServiceAccount, Field(discriminator="method")]

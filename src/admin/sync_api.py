@@ -19,6 +19,7 @@ from src.adapters import gam
 from src.adapters.gam.connection import list_gam_tenants, require_gam_config
 from src.admin.auth_helpers import api_key_prefix, mint_stored_api_key, require_api_key_auth
 from src.admin.form_validation import json_object_body
+from src.core.adapter_factory import settings_of
 from src.core.database.models import SyncJob, Tenant
 from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.operator_errors import FormIssue, InvalidFormInput
@@ -119,7 +120,6 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
         # no buyer, so it needs no advertiser.
         from src.adapters.gam.client import GAMClientManager
         from src.adapters.gam.managers import GAMInventoryManager, GAMOrdersManager, GAMSyncManager
-        from src.core.adapter_factory import settings_of
 
         client_manager = GAMClientManager(settings_of(gam, adapter_config))
         sync_manager = GAMSyncManager(
@@ -285,7 +285,7 @@ def list_tenants() -> tuple[Response, int]:
                     if last_sync
                     else None
                 ),
-                "gam_network_code": adapter_config.gam_network_code,
+                "gam_network_code": settings_of(gam, adapter_config).network_code,
             }
 
             results.append(tenant_info)

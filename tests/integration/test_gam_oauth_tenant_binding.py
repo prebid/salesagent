@@ -97,11 +97,12 @@ def test_member_connects_gam_with_the_state_it_was_issued(
 def test_member_connects_gam_and_the_tenants_record_keeps_its_ad_server(
     admin_client, member, own_tenant, gam_oauth_configured, token_exchange, bound_factory_session
 ):
-    """GAM sign-in stores the token on the tenant's record and never changes its ad server.
+    """GAM sign-in never changes the tenant's ad server, and stores no token on another adapter's record.
 
     A tenant that runs the mock keeps running it until its operator switches the ad server, as
-    on main (owner ruling 2026-12-15); ``find_or_add(gam.ID)`` creates a
-    GAM record only for a tenant with none, which the test above grades.
+    on main (owner ruling 2026-12-15); ``gam_record`` creates a GAM record only for a tenant
+    with none, which the test above grades. A record holds one adapter's settings, so the
+    callback refuses to write GAM's token to the mock's record (``GAMNotChosen``).
     """
     from tests.factories import AdapterConfigFactory
 
@@ -112,7 +113,7 @@ def test_member_connects_gam_and_the_tenants_record_keeps_its_ad_server(
     callback(admin_client, state)
 
     assert token_exchange == [AUTH_CODE]
-    assert persisted(bound_factory_session, own_tenant.tenant_id) == ("mock", True, _REFRESH_TOKEN)
+    assert persisted(bound_factory_session, own_tenant.tenant_id) == ("mock", True, None)
 
 
 def test_each_flow_is_issued_a_fresh_unguessable_state(admin_client, member, own_tenant, gam_oauth_configured):

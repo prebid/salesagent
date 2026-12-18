@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from src.adapters import gam
 from src.core.database.models import AdapterConfig, Tenant
 from src.core.database.repositories.adapter_config import AdapterConfigRepository, list_by_adapter_type
-from src.core.operator_errors import GAMNotConnected
+from src.core.operator_errors import GAMNotChosen, GAMNotConnected
 
 
 def _is_gam(config: AdapterConfig) -> bool:
@@ -21,23 +21,33 @@ def _is_gam(config: AdapterConfig) -> bool:
 
 
 def has_gam_credentials(config: AdapterConfig) -> bool:
-    """Check if the config has valid GAM credentials (OAuth or service account).
+    """Whether *config* is GAM's and its settings hold a credential (OAuth or service account).
 
-    This is the single source of truth for validation gates. Replaces scattered
-    inline checks like ``if not adapter_config.gam_refresh_token``.
-
-    Pure logic — no DB access. Caller must pass a pre-loaded AdapterConfig. Reads whether a
-    credential is stored, never decrypts one: a key this deployment cannot decrypt fails
-    where the client is built, for that tenant alone.
+    Reads whether a credential is stored, never decrypts one: a key this deployment cannot
+    decrypt fails where the client is built, for that tenant alone.
     """
-    if not _is_gam(config):
-        return False
-    return bool(config._gam_refresh_token or config._gam_service_account_json)
+    from src.core.adapter_factory import settings_of
+
+    return _is_gam(config) and settings_of(gam, config).auth is not None
 
 
 def is_gam_connected(config: AdapterConfig) -> bool:
-    """Whether *config* is a GAM connection: a network code and credentials (``has_gam_credentials``)."""
-    return bool(config.gam_network_code) and has_gam_credentials(config)
+    """Whether *config* is a GAM connection: GAM's settings hold a network code and a credential."""
+    from src.core.adapter_factory import settings_of
+
+    return _is_gam(config) and settings_of(gam, config).is_connected()
+
+
+def gam_record(repo: AdapterConfigRepository) -> AdapterConfig:
+    """The tenant's record to write GAM's settings to: a new GAM record when the tenant has none.
+
+    Raises:
+        GAMNotChosen: The tenant's record names another adapter, whose settings it holds.
+    """
+    config = repo.find_or_add(gam.ID)
+    if not _is_gam(config):
+        raise GAMNotChosen(f"Tenant {repo.tenant_id}'s ad server is {config.adapter_type!r}")
+    return config
 
 
 def require_gam_config(repo: AdapterConfigRepository) -> AdapterConfig:

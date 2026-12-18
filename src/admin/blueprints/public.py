@@ -8,6 +8,7 @@ from flask import Blueprint, flash, redirect, render_template, request, session,
 from sqlalchemy import select
 
 from src.adapters import gam, mock
+from src.adapters.gam.settings import OAuth
 from src.admin.blueprints.core import get_tenant_from_hostname
 from src.admin.utils import tenant_access_refusal
 from src.admin.utils.helpers import clear_session_identity, session_is_tenant_scoped
@@ -17,6 +18,7 @@ from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant, User
 from src.core.database.repositories import TenantLookupRepository
 from src.core.database.repositories.principal import PrincipalRepository
+from src.core.utils.encryption import Secret
 from src.services.tenant_provisioning import (
     CurrencyLimitSetup,
     TenantSetup,
@@ -205,20 +207,15 @@ def provision_tenant():
     with get_db_session() as db_session:
         now = datetime.now(UTC)
 
-        gam_refresh_token = None
-        gam_network_code = None
-        kevel_network_id = None
-        kevel_api_key = None
+        # GAM's settings from the OAuth sign-in the signup completed; any other adapter starts
+        # with its defaults and is configured in the tenant's settings.
+        adapter_settings = None
         if adapter_type == gam.ID and session.get("gam_oauth_completed"):
-            gam_refresh_token = session.pop("gam_refresh_token")
-            gam_network_code = session.pop("gam_network_code", None)
+            adapter_settings = gam.Settings(
+                network_code=session.pop("gam_network_code", None),
+                auth=OAuth(refresh_token=Secret.encrypt(session.pop("gam_refresh_token"))),
+            )
             session.pop("gam_oauth_completed", None)
-        elif adapter_type == "kevel":
-            kevel_network_id = request.form.get("kevel_network_id", "").strip()
-            kevel_api_key = request.form.get("kevel_api_key", "").strip()
-            if not (kevel_network_id and kevel_api_key):
-                kevel_network_id = kevel_api_key = None
-                flash("Kevel configuration incomplete. You can configure it later in settings.", "warning")
 
         # Create tenant record
         tenant_setup = TenantSetup(
@@ -234,10 +231,7 @@ def provision_tenant():
             authorized_emails=[user_email.lower()],
             authorized_domains=[email_domain] if email_domain else None,
             adapter=adapter_type,
-            gam_refresh_token=gam_refresh_token,
-            gam_network_code=gam_network_code,
-            kevel_network_id=kevel_network_id,
-            kevel_api_key=kevel_api_key,
+            adapter_settings=adapter_settings,
             admin_email=user_email,
             admin_name=user_name,
             admin_last_login=now,

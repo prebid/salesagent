@@ -83,41 +83,31 @@ def onboard_gam(
     into one update).
 
     Without *network* the tenant is onboarded to the stand-in network every in-process caller
-    builds: ``gam_refresh_token`` is what makes the adapter CONSTRUCTIBLE (it builds its
-    credentials in ``__init__`` and refuses a config carrying no
-    key_file/service_account_json/refresh_token), and the stand-in answers to any network
-    code. With *network*, the configured GAM network the suite books against, the tenant is onboarded to it by
-    service account (``scripts/gam_prerequisites_check.adapter_config_columns``), and the key is stored
-    encrypted, as the column stores it. *trafficker_id* ``None`` is no trafficker, which the
-    adapter resolves to the service account's own user. *name_prefix* leads every order and
-    line item name the seller gives GAM (the seller's naming templates), so a run's objects on
-    a shared network are its own.
+    builds: an OAuth refresh token is what makes the adapter CONSTRUCTIBLE (it builds its
+    credentials in ``__init__`` and refuses settings that hold none), and the stand-in answers
+    to any network code. With *network*, the configured GAM network the suite books against,
+    the tenant is onboarded to it by service account
+    (``scripts/gam_prerequisites_check.onboarded_settings``), and the key is stored encrypted,
+    as GAM's settings store it. *trafficker_id* ``None`` is no trafficker, which the adapter
+    resolves to the service account's own user. *name_prefix* leads every order and line item
+    name the seller gives GAM (the seller's naming templates), so a run's objects on a shared
+    network are its own.
 
     The caller binds the factories to its session (an env does so on entry; otherwise wrap
     the call in ``bind_factories_to_session``).
     """
-    from scripts.gam_prerequisites_check import adapter_config_columns
+    from scripts.gam_prerequisites_check import onboarded_settings
+    from src.adapters import gam
     from src.core.utils.naming import DEFAULT_ORDER_NAME_TEMPLATE
     from tests.factories import AdapterConfigFactory
+    from tests.factories.core import stand_in_gam_settings
 
-    network_columns: dict[str, Any] = (
-        adapter_config_columns(network)
-        if network is not None
-        else {
-            "adapter_type": "google_ad_manager",
-            "gam_network_code": "123456",
-            "gam_refresh_token": "test_refresh_token",
-        }
-    )
-    names: dict[str, str] = (
-        {
-            "gam_order_name_template": f"{name_prefix} {DEFAULT_ORDER_NAME_TEMPLATE}",
-            "gam_line_item_name_template": f"{name_prefix} {{product_name}}",
-        }
-        if name_prefix
-        else {}
-    )
-    return AdapterConfigFactory(tenant=tenant, gam_trafficker_id=trafficker_id, **network_columns, **names)
+    settings = onboarded_settings(network) if network is not None else stand_in_gam_settings()
+    settings.trafficker_id = trafficker_id
+    if name_prefix:
+        settings.order_name_template = f"{name_prefix} {DEFAULT_ORDER_NAME_TEMPLATE}"
+        settings.line_item_name_template = f"{name_prefix} {{product_name}}"
+    return AdapterConfigFactory(tenant=tenant, adapter_type=gam.ID, settings=settings)
 
 
 def seed_ad_server_record(session: Any, tenant: Any, adapter_type: str = "mock") -> None:

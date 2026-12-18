@@ -24,6 +24,7 @@ from src.core.database.models import (
 )
 from src.services.delivery_webhook_scheduler import DeliveryWebhookScheduler
 from tests.factories import MediaPackageFactory, PricingOptionFactory
+from tests.factories.core import stand_in_gam_settings
 from tests.factories.principal import plaintext_token_for
 from tests.factories.webhook import ReportingWebhookRequestFactory
 from tests.utils.database_helpers import bind_factories_to_session, vhost_for
@@ -53,9 +54,7 @@ def _create_test_tenant_and_principal(adapter_type: str | None = None) -> tuple[
             adapter_config = AdapterConfig(
                 tenant_id=tenant_id,
                 adapter_type="google_ad_manager",
-                gam_network_code="123456",
-                gam_trafficker_id="gam_traffic_456",
-                gam_refresh_token="test_refresh_token",
+                config_json=stand_in_gam_settings(trafficker_id="gam_traffic_456"),
             )
             session.add(adapter_config)
 

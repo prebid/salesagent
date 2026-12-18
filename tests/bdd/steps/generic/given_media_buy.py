@@ -1306,22 +1306,26 @@ def _select_currency_option(ctx: dict, currency: str) -> None:
 
 
 def _setup_ad_server_currencies(ctx: dict, currency: str, *, secondary: list[str]) -> None:
-    """A tenant that accepts ``currency`` but whose ad-server network is USD-primary.
+    """A tenant that accepts ``currency`` but whose ad server is USD-primary.
 
     ``currency`` goes into the tenant's CurrencyLimit table so the tenant gate passes and
-    the ad-server gate (``AdapterConfig.gam_network_currency`` plus
-    ``gam_secondary_currencies``) is the one graded. ``secondary`` lists the network's
-    enabled secondary currencies. Written through the AdapterConfig upsert the e2e server
-    reads as well.
+    the ad-server gate (the adapter's ``supported_currencies``: here the mock's
+    ``currencies``, USD then ``secondary``) is the one graded. ``secondary`` lists the ad
+    server's enabled secondary currencies. Written through the AdapterConfig upsert the e2e
+    server reads as well.
     """
+    from src.adapters import mock
+    from src.core.adapter_factory import settings_of
+    from src.core.database.models import AdapterConfig
     from tests.factories.core import set_adapter_type
 
     env = ctx["env"]
+    tenant_id = ctx["tenant"].tenant_id
     CurrencyLimitFactory(tenant=ctx["tenant"], currency_code=currency)
-    row = set_adapter_type(env, ctx["tenant"].tenant_id, "mock")
-    row.gam_network_currency = "USD"
-    row.gam_secondary_currencies = secondary
-    env._commit_factory_data()
+    row = env.get_session().get(AdapterConfig, tenant_id)
+    settings = settings_of(mock, row) if row is not None and row.adapter_type == mock.ID else mock.Settings()
+    settings.currencies = ["USD", *secondary]
+    set_adapter_type(env, tenant_id, mock.ID, settings)
     _select_currency_option(ctx, currency)
 
 

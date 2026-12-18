@@ -29,30 +29,26 @@ class TestAdapterConfigEndpoint:
         """Config save logic should validate against schema."""
         from pydantic import ValidationError
 
-        from src.adapters import get_adapter_schemas
-
-        schemas = get_adapter_schemas("mock")
+        from src.adapters import mock
 
         # Valid config should pass
         valid_config = {"manual_approval_required": False}
-        validated = schemas.connection_config(**valid_config)
+        validated = mock.Settings(**valid_config)
         assert validated.manual_approval_required is False
 
         # Invalid config should fail
         with pytest.raises(ValidationError):
-            schemas.connection_config(invalid_field="test")
+            mock.Settings(invalid_field="test")
 
     def test_capabilities_endpoint_logic(self):
         """Capabilities endpoint logic should serialize dataclass."""
         from dataclasses import asdict
 
-        from src.adapters import get_adapter_schemas
-
-        schemas = get_adapter_schemas("mock")
+        from src.adapters import mock
 
         # Should be able to convert to dict (for JSON response)
-        if schemas and schemas.capabilities:
-            caps_dict = asdict(schemas.capabilities)
+        if mock.Adapter.capabilities:
+            caps_dict = asdict(mock.Adapter.capabilities)
             assert isinstance(caps_dict, dict)
             assert "supports_inventory_sync" in caps_dict
 
@@ -62,13 +58,12 @@ class TestAdapterConfigValidation:
 
     def test_mock_config_validates_correctly(self):
         """Mock config should validate and serialize."""
-        from src.adapters import get_adapter_schemas
+        from src.adapters import mock
 
-        schemas = get_adapter_schemas("mock")
         config_data = {"manual_approval_required": True}
 
         # Validate and serialize
-        validated = schemas.connection_config(**config_data)
+        validated = mock.Settings(**config_data)
         serialized = validated.model_dump()
 
         assert serialized["manual_approval_required"] is True
@@ -77,22 +72,19 @@ class TestAdapterConfigValidation:
         """Mock config should reject invalid data."""
         from pydantic import ValidationError
 
-        from src.adapters import get_adapter_schemas
-
-        schemas = get_adapter_schemas("mock")
+        from src.adapters import mock
 
         # extra="forbid" should reject unknown fields
         with pytest.raises(ValidationError):
-            schemas.connection_config(unknown_field="value")
+            mock.Settings(unknown_field="value")
 
     def test_mock_product_config_validates_ranges(self):
         """MockProductConfig should enforce value ranges."""
         from pydantic import ValidationError
 
-        from src.adapters import get_adapter_schemas
+        from src.adapters import mock
 
-        schemas = get_adapter_schemas("mock")
-        MockProductConfig = schemas.product_config
+        MockProductConfig = mock.Adapter.product_config_class
 
         # Valid ranges
         valid = MockProductConfig(fill_rate=0.5, ctr=0.05, viewability=0.7)
@@ -114,10 +106,9 @@ class TestCapabilitiesEndpointLogic:
         """Capabilities should be convertible to dict for JSON response."""
         from dataclasses import asdict
 
-        from src.adapters import get_adapter_schemas
+        from src.adapters import mock
 
-        schemas = get_adapter_schemas("mock")
-        caps_dict = asdict(schemas.capabilities)
+        caps_dict = asdict(mock.Adapter.capabilities)
 
         # Should be a flat dict
         assert isinstance(caps_dict, dict)
@@ -135,10 +126,9 @@ class TestCapabilitiesEndpointLogic:
 
     def test_mock_capabilities_values(self):
         """Mock adapter capabilities should have expected values."""
-        from src.adapters import get_adapter_schemas
+        from src.adapters import mock
 
-        schemas = get_adapter_schemas("mock")
-        caps = schemas.capabilities
+        caps = mock.Adapter.capabilities
 
         # Mock doesn't support inventory sync/profiles
         assert caps.supports_inventory_sync is False
@@ -150,13 +140,6 @@ class TestCapabilitiesEndpointLogic:
 
         # Mock uses "Mock Items" for inventory label
         assert caps.inventory_entity_label == "Mock Items"
-
-    def test_unknown_adapter_returns_none(self):
-        """Unknown adapter should return None from registry."""
-        from src.adapters import get_adapter_schemas
-
-        schemas = get_adapter_schemas("nonexistent_adapter_xyz")
-        assert schemas is None
 
 
 class TestTemplateContext:
@@ -254,33 +237,26 @@ class TestSchemaRegistryCompleteness:
 
     def test_mock_adapter_fully_registered(self):
         """Mock adapter should have core schema components."""
-        from src.adapters import get_adapter_schemas
+        from src.adapters import mock
 
-        schemas = get_adapter_schemas("mock")
-
-        assert schemas is not None
-        assert schemas.connection_config is not None
-        assert schemas.product_config is not None
+        assert mock.Settings is not None
+        assert mock.Adapter.product_config_class is not None
         # inventory_config is optional
-        assert schemas.capabilities is not None
+        assert mock.Adapter.capabilities is not None
 
     def test_schema_classes_are_pydantic(self):
         """Schema classes should be Pydantic BaseModel subclasses."""
         from pydantic import BaseModel
 
-        from src.adapters import get_adapter_schemas
+        from src.adapters import mock
 
-        schemas = get_adapter_schemas("mock")
-
-        assert issubclass(schemas.connection_config, BaseModel)
-        assert issubclass(schemas.product_config, BaseModel)
+        assert issubclass(mock.Settings, BaseModel)
+        assert issubclass(mock.Adapter.product_config_class, BaseModel)
 
     def test_capabilities_is_dataclass(self):
         """Capabilities should be a dataclass."""
         from dataclasses import is_dataclass
 
-        from src.adapters import get_adapter_schemas
+        from src.adapters import mock
 
-        schemas = get_adapter_schemas("mock")
-
-        assert is_dataclass(schemas.capabilities)
+        assert is_dataclass(mock.Adapter.capabilities)

@@ -125,6 +125,15 @@ class GAMNotConnected(StateConflict):
     MESSAGE = "Connect your GAM account first. Go to Ad Server settings to configure GAM."
 
 
+class GAMNotChosen(StateConflict):
+    """A request writes Google Ad Manager's settings, and the tenant's ad server is another adapter.
+
+    A record holds one adapter's settings, so GAM's are written only to a record that names GAM.
+    """
+
+    MESSAGE = "Your ad server is not Google Ad Manager. Choose Google Ad Manager in Ad Server settings first."
+
+
 class NoAdapterConfigured(StateConflict):
     """A request needs the tenant's ad server, and the tenant has no ``adapter_config`` record."""
 

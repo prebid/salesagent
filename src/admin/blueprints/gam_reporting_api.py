@@ -263,7 +263,7 @@ def get_principal_reporting(tenant_id: str, principal_id: str):
     gam_client = get_ad_manager_client_for_tenant(tenant_id)
 
     # The adapter config stores no network timezone, so every network is read in the default.
-    # TODO: add gam_network_timezone to adapter_config if timezone configuration is needed.
+    # TODO: read GAM's network_timezone setting if timezone configuration is needed.
     network_timezone = _DEFAULT_NETWORK_TIMEZONE
 
     # Create reporting service
@@ -479,7 +479,7 @@ def get_principal_summary(tenant_id: str, principal_id: str):
     gam_client = get_ad_manager_client_for_tenant(tenant_id)
 
     # The adapter config stores no network timezone, so every network is read in the default.
-    # TODO: add gam_network_timezone to adapter_config if timezone configuration is needed.
+    # TODO: read GAM's network_timezone setting if timezone configuration is needed.
     network_timezone = _DEFAULT_NETWORK_TIMEZONE
 
     # Create reporting service

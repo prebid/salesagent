@@ -132,9 +132,15 @@ class GAMClientManager:
         Built only from GAM's typed settings: stored settings the factory read
         (``settings_of(gam, record)``), or posted values validated by the same model (the
         connection test).
+
+        Raises:
+            AdCPConfigurationError: The settings name no network code (``field="network_code"``)
+                or hold no credential (``field="authentication"``).
         """
+        if not settings.network_code:
+            raise AdCPConfigurationError(field="network_code")
         self.settings = settings
-        self.network_code = settings.network_code
+        self.network_code: str = settings.network_code
         self.auth_manager = GAMAuthManager(settings.auth)
         self._client: ad_manager.AdManagerClient | None = None
         self._health_checker: GAMHealthChecker | None = None

@@ -14,6 +14,7 @@ from a2a.server.routes.common import ServerCallContext
 from a2a.types import SendMessageRequest, Task, TaskState
 from google.protobuf import json_format
 
+from src.adapters import mock
 from tests.factories import AdapterConfigFactory, MediaBuyFactory
 from tests.harness._base import (
     _A2A_PATH,
@@ -107,7 +108,7 @@ def test_submitted_task_remains_registered(task_registry):
     with BareIntegrationEnv() as env:
         tenant, principal = env.setup_default_data()
         env.setup_default_account()
-        AdapterConfigFactory(tenant=tenant, mock_manual_approval_required=True)
+        AdapterConfigFactory(tenant=tenant, settings=mock.Settings(manual_approval_required=True))
         media_buy = MediaBuyFactory(tenant=tenant, principal=principal, status="active")
         media_buy_id = media_buy.media_buy_id
         env._commit_factory_data()

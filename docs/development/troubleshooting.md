@@ -741,14 +741,14 @@ sets up.
 ```bash
 # Verify in the database (the token is stored encrypted, so this shows only whether one is set)
 docker compose exec postgres psql -U adcp_user adcp -c \
-  "SELECT tenant_id, gam_refresh_token IS NOT NULL AS has_token FROM adapter_config;"
+  "SELECT tenant_id, config_json -> 'auth' ->> 'method' AS credential FROM adapter_config;"
 ```
 
 ### Network code mismatch
 
 ```bash
 docker compose exec postgres psql -U adcp_user adcp -c \
-  "UPDATE adapter_config SET gam_network_code='123456' WHERE tenant_id='tenant_id';"
+  "UPDATE adapter_config SET config_json = jsonb_set(config_json, '{network_code}', '\"123456\"') WHERE tenant_id='tenant_id';"
 ```
 
 ### Inventory sync timeout

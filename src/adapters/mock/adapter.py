@@ -451,7 +451,7 @@ class Adapter(AdServerAdapter[Settings]):
 
         Sibling of :meth:`_raise_injected_failure`, and it exists for the same reason: the
         E2E path runs this real adapter inside Docker, so a BDD Given can only reach it
-        through ``AdapterConfig.config_json["test_behavior"]``. Without this, a rejection
+        through the mock's settings (``test_behavior``). Without this, a rejection
         could only be produced in-process (via the harness MagicMock) and the e2e_rest
         transport would silently grade nothing.
 

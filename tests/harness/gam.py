@@ -146,7 +146,7 @@ def _sell_through_the_configured_network(
     names is one the network holds (``ConfiguredGamNetwork.hold_template``). Read back, each
     is reported under the scenario's id. The key is written encrypted through the factory; a
     server holding another ``ENCRYPTION_KEY`` refuses the row with the typed decrypt error
-    (``AdapterConfig.gam_service_account_json``), never with a GAM refusal.
+    (GAM's settings, ``auth``), never with a GAM refusal.
     """
     if network_time_zone is not None:
         raise E2EUnsupportedSetup(

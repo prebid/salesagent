@@ -8,6 +8,8 @@ import sys
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from src.adapters import gam
+from src.core.adapter_factory import settings_of
 from src.core.database.database_session import get_db_session
 from src.core.database.models import AdapterConfig, SyncJob, Tenant
 
@@ -31,8 +33,8 @@ def check_all_tenants():
             print(f"  ID: {tenant.tenant_id}")
             print(f"  Subdomain: {tenant.subdomain or 'None'}")
             print(f"  Ad Server: {adapter_config.adapter_type if adapter_config else 'None configured'}")
-            if adapter_config and adapter_config.gam_network_code:
-                print(f"  GAM Network Code: {adapter_config.gam_network_code}")
+            if adapter_config and adapter_config.adapter_type == gam.ID:
+                print(f"  GAM Network Code: {settings_of(gam, adapter_config).network_code}")
 
         print("\n" + "=" * 80)
         print(f"Total tenants: {len(tenants_with_adapters)}")

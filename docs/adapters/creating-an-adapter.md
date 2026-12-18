@@ -141,8 +141,7 @@ key is the module's `ID`, the adapter type stored in the tenant's
 `adapter_config` record, in that one spelling. The
 adapter factory ([`src/core/adapter_factory.py`](../../src/core/adapter_factory.py))
 reads the record's settings with the module's `Settings` (`settings_of`) and
-builds `module.Adapter(settings, identity)`. `get_adapter_schemas()` exposes the
-declared config schemas and capabilities to the admin UI.
+builds `module.Adapter(settings, identity)`.
 
 ## Translate targeting
 

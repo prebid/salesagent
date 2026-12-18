@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, NewType
 
-from src.adapters import ADAPTERS, gam, mock
+from src.adapters import ADAPTERS, mock
 from src.adapters.base import AdapterModule, AdapterSettings, AdServerAdapter
 from src.core.errors.details import ConfigurationDetails, EntityRefDetails
 from src.core.exceptions import (
@@ -78,6 +78,15 @@ class AdServerAccount:
     def adapter(self, identity: ResolvedIdentity) -> Adapter:
         """The adapter of this account, acting for *identity*."""
         return _build(identity, self._config)
+
+    @property
+    def settings(self) -> AdapterSettings:
+        """The account's settings, read with its adapter's ``Settings``: what readiness asks.
+
+        Raises:
+            AdCPConfigurationError: The settings do not validate.
+        """
+        return stored_settings(self._config)
 
 
 def seller_ad_server(tenant_id: str) -> AdServerAccount:
@@ -427,6 +436,20 @@ def _module(config: AdapterConfig) -> AdapterModule[Any]:
     return module
 
 
+def stored_settings(config: AdapterConfig) -> AdapterSettings:
+    """The settings *config* holds, read with the module the record names.
+
+    For work that changes a setting every adapter has (manual approval) and for a readiness
+    question every adapter answers (``is_connected``, ``supported_currencies``), without naming
+    the adapter.
+
+    Raises:
+        TenantNotConfiguredError: The record names no registered adapter.
+        AdCPConfigurationError: The settings do not validate.
+    """
+    return settings_of(_module(config), config)
+
+
 def settings_of[SettingsT: AdapterSettings](module: AdapterModule[SettingsT], config: AdapterConfig) -> SettingsT:
     """The settings *config* holds for *module*: the one read of an adapter's settings.
 
@@ -450,43 +473,6 @@ def settings_of[SettingsT: AdapterSettings](module: AdapterModule[SettingsT], co
             internal_detail=ValueError(f"the record names {config.adapter_type!r}, not {module.ID!r}"),
         )
     try:
-        return module.Settings.model_validate(_stored_settings(config))
+        return module.Settings.model_validate(config.config_json)
     except ValidationError as exc:
         raise AdCPConfigurationError(details=details, internal_detail=exc) from exc
-
-
-def _stored_settings(config: AdapterConfig) -> dict[str, Any]:
-    """The settings document *config* stores.
-
-    CEILING: read from the per-adapter columns until the migration folds them into
-    ``config_json`` (the next commit of #2523), which replaces this body with that column.
-    """
-    if config.adapter_type == gam.ID:
-        auth: dict[str, Any] | None = None
-        if config.gam_auth_method == "service_account" and config._gam_service_account_json:
-            auth = {
-                "method": "service_account",
-                "key_json": config._gam_service_account_json,
-                "client_email": config.gam_service_account_email,
-            }
-        elif config._gam_refresh_token:
-            auth = {"method": "oauth", "refresh_token": config._gam_refresh_token}
-        return {
-            "manual_approval_required": bool(config.gam_manual_approval_required),
-            "network_code": config.gam_network_code,
-            "trafficker_id": config.gam_trafficker_id,
-            "auth": auth,
-            "network_currency": config.gam_network_currency,
-            "secondary_currencies": config.gam_secondary_currencies or [],
-            "network_timezone": config.gam_network_timezone,
-            "order_name_template": config.gam_order_name_template,
-            "line_item_name_template": config.gam_line_item_name_template,
-            "axe_include_key": config.axe_include_key,
-            "axe_exclude_key": config.axe_exclude_key,
-            "axe_macro_key": config.axe_macro_key,
-            "custom_targeting_key_ids": config.custom_targeting_keys or {},
-        }
-    return {
-        "manual_approval_required": bool(config.mock_manual_approval_required),
-        "test_behavior": (config.config_json or {}).get("test_behavior"),
-    }

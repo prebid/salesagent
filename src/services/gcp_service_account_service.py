@@ -18,7 +18,7 @@ Security Model - Two-Factor Control:
     └────────────────────────────────────────────────────────────────┘
 
 Why We Store the Service Account Key:
-    We need the private key (stored as gam_service_account_json) to authenticate AS the
+    We need the private key (stored as GAM's service-account credential) to authenticate AS the
     service account when making GAM API calls on behalf of the tenant. Without it, we
     cannot access the partner's GAM even if they've added the email to their user list.
 
@@ -58,12 +58,24 @@ from google.cloud.iam_admin_v1 import types
 from google.oauth2 import service_account
 from sqlalchemy import select
 
+from src.adapters import gam
+from src.adapters.gam.settings import ServiceAccount
+from src.core.adapter_factory import settings_of
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import AdapterConfig
-from src.core.operator_errors import ServerNotConfigured, StateConflict, safe_error_message
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
+from src.core.operator_errors import GAMNotChosen, ServerNotConfigured, StateConflict, safe_error_message
 
 logger = logging.getLogger(__name__)
+
+
+def _service_account_email(adapter_config: AdapterConfig) -> str | None:
+    """The email of the service account GAM's settings hold, or ``None`` when they hold none."""
+    if adapter_config.adapter_type != gam.ID:
+        return None
+    auth = settings_of(gam, adapter_config).auth
+    return auth.client_email if isinstance(auth, ServiceAccount) else None
 
 
 class TenantAdapterConfigMissing(StateConflict):
@@ -140,10 +152,10 @@ class GCPServiceAccountService:
         """
         if not adapter_config:
             raise TenantAdapterConfigMissing(f"Tenant {tenant_id} not found or has no adapter config")
-        if adapter_config.gam_service_account_email:
-            raise ServiceAccountAlreadyExists(
-                f"Tenant {tenant_id} already has a service account: {adapter_config.gam_service_account_email}"
-            )
+        if adapter_config.adapter_type != gam.ID:
+            raise GAMNotChosen(f"Tenant {tenant_id}'s ad server is {adapter_config.adapter_type!r}")
+        if email := _service_account_email(adapter_config):
+            raise ServiceAccountAlreadyExists(f"Tenant {tenant_id} already has a service account: {email}")
         if not self.gcp_project_id:
             raise GCPProjectNotConfigured(f"No GCP project to create a service account for tenant {tenant_id}")
         return adapter_config
@@ -227,9 +239,10 @@ class GCPServiceAccountService:
                 logger.info(f"Successfully created service account key for: {service_account_email}")
 
                 # Store in database
-                # The setter also stores the key's client_email as gam_service_account_email
-                adapter_config.gam_service_account_json = service_account_json
-                adapter_config.gam_auth_method = "service_account"
+                # GAM's credential: the key, with its client_email
+                settings = settings_of(gam, adapter_config)
+                settings.auth = ServiceAccount.for_key(service_account_json)
+                AdapterConfigRepository.store_settings(adapter_config, settings)
                 session.commit()
 
                 logger.info(f"Stored service account credentials for tenant {tenant_id}")
@@ -414,10 +427,7 @@ class GCPServiceAccountService:
             stmt = select(AdapterConfig).filter_by(tenant_id=tenant_id)
             adapter_config = session.scalars(stmt).first()
 
-            if not adapter_config:
-                return None
-
-            return adapter_config.gam_service_account_email
+            return _service_account_email(adapter_config) if adapter_config else None
 
     def _delete_service_account_from_gcp(self, service_account_email: str) -> None:
         """Delete a service account from GCP (helper method).
@@ -451,17 +461,18 @@ class GCPServiceAccountService:
             stmt = select(AdapterConfig).filter_by(tenant_id=tenant_id)
             adapter_config = session.scalars(stmt).first()
 
-            if not adapter_config or not adapter_config.gam_service_account_email:
+            service_account_email = _service_account_email(adapter_config) if adapter_config else None
+            if adapter_config is None or not service_account_email:
                 return False
-
-            service_account_email = adapter_config.gam_service_account_email
 
             try:
                 # Delete from GCP
                 self._delete_service_account_from_gcp(service_account_email)
 
-                # Clear from database (the setter clears gam_service_account_email with the key)
-                adapter_config.gam_service_account_json = None
+                # Clear GAM's credential, the key and its email with it
+                settings = settings_of(gam, adapter_config)
+                settings.auth = None
+                AdapterConfigRepository.store_settings(adapter_config, settings)
                 session.commit()
 
                 logger.info(f"Cleared service account for tenant {tenant_id}")

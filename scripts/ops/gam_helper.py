@@ -137,10 +137,13 @@ def get_gam_config_for_tenant(tenant_id: str) -> dict | None:
         if not adapter_config or adapter_config.adapter_type != gam.ID:
             return None
 
+        from src.adapters.gam.settings import OAuth
+        from src.core.adapter_factory import settings_of
+
+        settings = settings_of(gam, adapter_config)
         return {
-            "network_code": adapter_config.gam_network_code,
-            "has_refresh_token": bool(adapter_config._gam_refresh_token),
-            "company_id": adapter_config.advertiser_id if hasattr(adapter_config, "advertiser_id") else None,
-            "trafficker_id": adapter_config.gam_trafficker_id,
-            "manual_approval_required": adapter_config.gam_manual_approval_required,
+            "network_code": settings.network_code,
+            "has_refresh_token": isinstance(settings.auth, OAuth),
+            "trafficker_id": settings.trafficker_id,
+            "manual_approval_required": settings.manual_approval_required,
         }

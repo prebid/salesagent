@@ -10,6 +10,7 @@ import pytest
 
 from src.core.operator_errors import GAMNotConnected
 from tests.factories import AdapterConfigFactory, GAMInventoryFactory, TenantFactory
+from tests.factories.core import stand_in_gam_settings
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -21,8 +22,7 @@ def gam_custom_targeting_key(bound_factory_session):
     AdapterConfigFactory(
         tenant=tenant,
         adapter_type="google_ad_manager",
-        gam_network_code="123456",
-        gam_refresh_token="test_refresh_token",
+        settings=stand_in_gam_settings(),
     )
     key = GAMInventoryFactory(
         tenant=tenant,

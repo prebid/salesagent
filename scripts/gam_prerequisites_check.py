@@ -34,6 +34,7 @@ from pydantic import ValidationError
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 if TYPE_CHECKING:
+    from src.adapters import gam
     from src.adapters.gam import GAMClientManager
 
 from src.core.config import GamSuiteNetwork, GamSuiteNetworkUnconfigured, ToolingSettings, load_settings  # noqa: E402
@@ -45,37 +46,28 @@ NOT_CONFIGURED = "GAM: not configured"
 SKIPPED = "GAM: preflight skipped (--skip or GAM_SUITE_PREFLIGHT_SKIP), no check ran"
 
 
-def adapter_config_columns(network: GamSuiteNetwork) -> dict[str, str]:
-    """The ``adapter_config`` columns of a seller onboarded to *network* by service account.
+def onboarded_settings(network: GamSuiteNetwork) -> "gam.Settings":
+    """GAM's settings of a seller onboarded to *network* by service account.
 
-    One mapping for every writer of such a row: the preflight's in-memory row, and the GAM
-    tests' tenant (``tests/utils/tenant_setup.onboard_gam``).
+    One value for every writer of such a seller: the preflight's client, and the GAM tests'
+    tenant (``tests/utils/tenant_setup.onboard_gam``). The key is held as a ``Secret``,
+    encrypted as the stored settings hold it, so ``ENCRYPTION_KEY`` must be set.
     """
-    return {
-        "adapter_type": "google_ad_manager",
-        "gam_network_code": network.network_code,
-        "gam_auth_method": "service_account",
-        "gam_service_account_json": network.service_account_json,
-    }
+    from src.adapters import gam
+    from src.adapters.gam.settings import ServiceAccount
+
+    return gam.Settings(network_code=network.network_code, auth=ServiceAccount.for_key(network.service_account_json))
 
 
 def network_client_manager(network: GamSuiteNetwork) -> "GAMClientManager":
     """The GAM client manager a seller onboarded to *network* has, built the way the server builds it.
 
-    From GAM's settings for a service-account seller on *network*: the key is held as a
-    ``Secret``, encrypted as the stored settings hold it, so ``ENCRYPTION_KEY`` must be set.
+    From GAM's settings for a service-account seller on *network* (:func:`onboarded_settings`).
     Shared by the preflight and the tests that call the network.
     """
-    from src.adapters import gam
     from src.adapters.gam import GAMClientManager
-    from src.adapters.gam.settings import ServiceAccount
-    from src.core.utils.encryption import Secret
 
-    settings = gam.Settings(
-        network_code=network.network_code,
-        auth=ServiceAccount(key_json=Secret.encrypt(network.service_account_json)),
-    )
-    return GAMClientManager(settings)
+    return GAMClientManager(onboarded_settings(network))
 
 
 def check_suite_network(*, skip: bool) -> int:

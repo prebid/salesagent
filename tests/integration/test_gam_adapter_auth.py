@@ -31,6 +31,7 @@ from src.core.database.models import Tenant as ModelTenant
 from src.core.database.repositories.adapter_config import read_adapter_config
 from src.core.resolved_identity import ResolvedIdentity
 from src.core.tenant_context import TenantContext
+from src.core.utils.encryption import Secret
 from tests.factories.principal import PrincipalFactory
 from tests.helpers.gam_credentials import service_account_json
 
@@ -73,10 +74,11 @@ def oauth_tenant(integration_db, _encryption_key):
         config = AdapterConfig(
             tenant_id=tenant_id,
             adapter_type="google_ad_manager",
-            gam_network_code="123456789",
-            gam_refresh_token="test_oauth_refresh_token",
-            gam_auth_method="oauth",
-            gam_trafficker_id="999",
+            config_json=gam.Settings(
+                network_code="123456789",
+                auth=OAuth(refresh_token=Secret.encrypt("test_oauth_refresh_token")),
+                trafficker_id="999",
+            ),
         )
         session.add(config)
 
@@ -121,16 +123,14 @@ def sa_tenant(integration_db, _encryption_key):
         )
         session.add(tenant)
 
+        # A service account only: no OAuth token
         config = AdapterConfig(
             tenant_id=tenant_id,
             adapter_type="google_ad_manager",
-            gam_network_code="987654321",
-            gam_refresh_token=None,  # No OAuth token — SA auth only
-            gam_auth_method="service_account",
-            gam_trafficker_id="888",
+            config_json=gam.Settings(
+                network_code="987654321", trafficker_id="888", auth=ServiceAccount.for_key(_TEST_SA_JSON)
+            ),
         )
-        # Set service account JSON via property (handles encryption)
-        config.gam_service_account_json = _TEST_SA_JSON
         session.add(config)
 
         principal = create_principal_with_platform_mappings(

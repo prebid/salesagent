@@ -165,7 +165,7 @@ def then_delivery_reports_created_buy(ctx: dict) -> None:
 
 @when("the seller saves a Google Ad Manager sign-in on the settings page")
 def when_seller_saves_gam_sign_in(ctx: dict) -> None:
-    ctx["env"].save_gam_sign_in()
+    ctx["admin_page"] = ctx["env"].save_gam_sign_in()
 
 
 @when("the seller opens the settings page")

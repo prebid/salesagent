@@ -1,0 +1,173 @@
+"""Revision 3cbc20ff3d72 folds every per-adapter column of adapter_config into its settings document.
+
+Each adapter's settings are its module's ``Settings``, stored as one document in ``config_json``
+(#2523). The upgrade writes each record's document from its columns and drops them; the
+downgrade recreates the columns and writes them back. This module is the revision's only
+grading: the integration suite builds its schema with ``Base.metadata.create_all``, so nothing
+else executes a migration's SQL.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from sqlalchemy import inspect, text
+
+from src.adapters import gam, mock
+from src.core.utils.encryption import decrypt_api_key, encrypt_api_key
+from tests.integration.migration_helpers import reset_to_revision, run_alembic_downgrade, run_alembic_upgrade
+
+pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
+
+_REVISION = "3cbc20ff3d72"
+_PREVIOUS = "5b1e7c2d9a40"
+
+_SA_KEY = json.dumps({"type": "service_account", "client_email": "sa@example.iam.gserviceaccount.com"})
+
+
+def _insert_tenant(conn, tenant_id: str) -> None:
+    conn.execute(
+        text(
+            "INSERT INTO tenants (tenant_id, name, subdomain, virtual_host, virtual_host_name, is_active) "
+            "VALUES (:tid, :tid, :tid, :host, :host, true)"
+        ),
+        {"tid": tenant_id, "host": f"{tenant_id.replace('_', '-')}.example.com"},
+    )
+
+
+@pytest.fixture
+def at_previous(migration_db, monkeypatch):
+    """The database at the revision before this one, with a GAM, a mock and a Kevel record."""
+    engine, db_url = reset_to_revision(
+        migration_db, revision=_PREVIOUS, tenant_id="t_gam_oauth", tenant_name="GAM OAuth", subdomain="mig-gam-oauth"
+    )
+    token = encrypt_api_key("refresh-token")
+    key = encrypt_api_key(_SA_KEY)
+    with engine.begin() as conn:
+        for tenant_id in ("t_gam_sa", "t_mock", "t_kevel"):
+            _insert_tenant(conn, tenant_id)
+        conn.execute(
+            text(
+                "INSERT INTO adapter_config (tenant_id, adapter_type, gam_network_code, gam_trafficker_id, "
+                "gam_refresh_token, gam_auth_method, gam_network_currency, gam_secondary_currencies, "
+                "gam_network_timezone, gam_manual_approval_required, gam_order_name_template, "
+                "gam_line_item_name_template, axe_include_key, axe_exclude_key, axe_macro_key, "
+                "custom_targeting_keys) VALUES ('t_gam_oauth', 'google_ad_manager', '123456', '777', :token, "
+                "'oauth', 'EUR', '[\"USD\"]'::jsonb, 'Europe/Berlin', true, 'Order {po_number}', "
+                "'LI {product_name}', 'axe_in', 'axe_out', 'axe_macro', '{\"axe_in\": \"11\"}'::jsonb)"
+            ),
+            {"token": token},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO adapter_config (tenant_id, adapter_type, gam_network_code, gam_auth_method, "
+                "gam_service_account_json, gam_service_account_email) VALUES ('t_gam_sa', 'google_ad_manager', "
+                "'654321', 'service_account', :key, 'sa@example.iam.gserviceaccount.com')"
+            ),
+            {"key": key},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO adapter_config (tenant_id, adapter_type, mock_manual_approval_required, "
+                "gam_network_currency, gam_secondary_currencies, config_json) VALUES ('t_mock', 'mock', true, "
+                "'GBP', '[\"USD\"]'::jsonb, '{\"test_behavior\": {\"fail_on_create\": true}}'::jsonb)"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO adapter_config (tenant_id, adapter_type, kevel_network_id, kevel_api_key, "
+                "kevel_manual_approval_required) VALUES ('t_kevel', 'kevel', 'net-1', 'plain-api-key', true)"
+            )
+        )
+    return engine, db_url, token, key
+
+
+def _documents(engine) -> dict[str, dict]:
+    with engine.connect() as conn:
+        return dict(conn.execute(text("SELECT tenant_id, config_json FROM adapter_config")).all())
+
+
+def test_the_upgrade_writes_each_records_settings_and_drops_the_columns(at_previous):
+    engine, db_url, token, key = at_previous
+
+    run_alembic_upgrade(db_url, _REVISION)
+
+    documents = _documents(engine)
+    oauth = gam.Settings.model_validate(documents["t_gam_oauth"])
+    assert oauth.network_code == "123456"
+    assert oauth.trafficker_id == "777"
+    assert oauth.auth is not None and oauth.auth.method == "oauth"
+    assert oauth.auth.refresh_token.ciphertext == token, "the ciphertext is copied as it is"
+    assert oauth.supported_currencies() == frozenset({"EUR", "USD"})
+    assert oauth.network_timezone == "Europe/Berlin"
+    assert oauth.manual_approval_required is True
+    assert (oauth.order_name_template, oauth.line_item_name_template) == ("Order {po_number}", "LI {product_name}")
+    assert (oauth.axe_include_key, oauth.axe_exclude_key, oauth.axe_macro_key) == ("axe_in", "axe_out", "axe_macro")
+    assert oauth.custom_targeting_key_ids == {"axe_in": "11"}
+
+    service_account = gam.Settings.model_validate(documents["t_gam_sa"])
+    assert service_account.auth is not None and service_account.auth.method == "service_account"
+    assert service_account.auth.key_json.ciphertext == key
+    assert service_account.auth.client_email == "sa@example.iam.gserviceaccount.com"
+
+    mock_settings = mock.Settings.model_validate(documents["t_mock"])
+    assert mock_settings.manual_approval_required is True
+    assert mock_settings.test_behavior is not None and mock_settings.test_behavior.fail_on_create is True
+    assert mock_settings.supported_currencies() == frozenset({"GBP", "USD"})
+
+    kevel = documents["t_kevel"]
+    assert kevel["kevel_network_id"] == "net-1"
+    assert kevel["kevel_manual_approval_required"] is True
+    assert decrypt_api_key(kevel["kevel_api_key"]) == "plain-api-key", "the plain-text key is encrypted on the way"
+
+    with engine.connect() as conn:
+        columns = {column["name"] for column in inspect(conn).get_columns("adapter_config")}
+    assert columns == {"tenant_id", "adapter_type", "config_json", "created_at", "updated_at"}
+
+
+def test_the_downgrade_restores_the_columns(at_previous):
+    engine, db_url, token, key = at_previous
+    run_alembic_upgrade(db_url, _REVISION)
+
+    run_alembic_downgrade(db_url, _PREVIOUS)
+
+    with engine.connect() as conn:
+        rows = {
+            row["tenant_id"]: row
+            for row in conn.execute(
+                text(
+                    "SELECT tenant_id, gam_network_code, gam_trafficker_id, gam_refresh_token, gam_auth_method, "
+                    "gam_service_account_json, gam_service_account_email, gam_network_currency, "
+                    "gam_secondary_currencies, gam_manual_approval_required, gam_order_name_template, "
+                    "axe_include_key, custom_targeting_keys, mock_manual_approval_required, kevel_network_id, "
+                    "kevel_api_key, kevel_manual_approval_required, config_json FROM adapter_config"
+                )
+            ).mappings()
+        }
+    oauth = rows["t_gam_oauth"]
+    assert (oauth["gam_network_code"], oauth["gam_trafficker_id"]) == ("123456", "777")
+    assert (oauth["gam_refresh_token"], oauth["gam_auth_method"]) == (token, "oauth")
+    assert (oauth["gam_network_currency"], oauth["gam_secondary_currencies"]) == ("EUR", ["USD"])
+    assert oauth["gam_manual_approval_required"] is True
+    assert oauth["gam_order_name_template"] == "Order {po_number}"
+    assert oauth["axe_include_key"] == "axe_in"
+    assert oauth["custom_targeting_keys"] == {"axe_in": "11"}
+    assert oauth["config_json"] == {}
+
+    service_account = rows["t_gam_sa"]
+    assert (service_account["gam_auth_method"], service_account["gam_service_account_json"]) == (
+        "service_account",
+        key,
+    )
+    assert service_account["gam_service_account_email"] == "sa@example.iam.gserviceaccount.com"
+
+    mock_row = rows["t_mock"]
+    assert mock_row["mock_manual_approval_required"] is True
+    assert (mock_row["gam_network_currency"], mock_row["gam_secondary_currencies"]) == ("GBP", ["USD"])
+    assert mock_row["config_json"] == {"test_behavior": {"fail_on_create": True}}
+
+    kevel = rows["t_kevel"]
+    assert (kevel["kevel_network_id"], kevel["kevel_api_key"]) == ("net-1", "plain-api-key")
+    assert kevel["kevel_manual_approval_required"] is True
+    assert kevel["config_json"] == {}

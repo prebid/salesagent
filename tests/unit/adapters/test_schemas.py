@@ -6,11 +6,9 @@ from pydantic import ValidationError
 from src.adapters import (
     ADAPTERS,
     AdapterCapabilities,
-    AdapterSchemas,
     AdapterSettings,
     BaseProductConfig,
     TargetingCapabilities,
-    get_adapter_schemas,
     mock,
 )
 from src.adapters.mock.adapter import MockProductConfig
@@ -133,27 +131,12 @@ class TestAdapterRegistry:
         """Mock adapter should be registered."""
         assert "mock" in ADAPTERS
 
-    def test_get_adapter_schemas_mock(self):
-        """get_adapter_schemas should return Mock adapter schemas."""
-        schemas = get_adapter_schemas("mock")
-        assert schemas is not None
-        assert isinstance(schemas, AdapterSchemas)
-        assert schemas.connection_config is not None
-        assert schemas.product_config is not None
-        assert schemas.capabilities is not None
-
-    def test_get_adapter_schemas_unknown(self):
-        """get_adapter_schemas should return None for unknown adapters."""
-        schemas = get_adapter_schemas("nonexistent_adapter")
-        assert schemas is None
-
     def test_mock_capabilities_pricing_models(self):
         """Mock adapter should declare all pricing models."""
-        schemas = get_adapter_schemas("mock")
-        assert schemas.capabilities is not None
-        assert schemas.capabilities.supported_pricing_models is not None
+        assert mock.Adapter.capabilities is not None
+        assert mock.Adapter.capabilities.supported_pricing_models is not None
         expected_models = ["cpm", "vcpm", "cpcv", "cpp", "cpc", "cpv", "flat_rate"]
-        assert set(schemas.capabilities.supported_pricing_models) == set(expected_models)
+        assert set(mock.Adapter.capabilities.supported_pricing_models) == set(expected_models)
 
 
 class TestSchemaJsonSerialization:

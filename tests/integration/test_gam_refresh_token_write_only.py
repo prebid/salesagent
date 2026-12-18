@@ -16,8 +16,14 @@ from unittest.mock import MagicMock, patch
 import pytest
 from sqlalchemy import select
 
+from src.adapters import gam
+from src.adapters.gam.settings import OAuth, ServiceAccount
+from src.core.adapter_factory import settings_of
 from src.core.config import get_settings
 from src.core.database.models import AdapterConfig
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
+from src.core.utils.encryption import Secret
+from tests.helpers.gam_credentials import service_account_json
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -45,9 +51,9 @@ def gam_tenant(integration_db):
         AdapterConfigFactory(
             tenant=tenant,
             adapter_type="google_ad_manager",
-            gam_auth_method="oauth",
-            gam_refresh_token=STORED_TOKEN,
-            gam_network_code=NETWORK["networkCode"],
+            settings=gam.Settings(
+                network_code=NETWORK["networkCode"], auth=OAuth(refresh_token=Secret.encrypt(STORED_TOKEN))
+            ),
         )
         yield env
 
@@ -94,7 +100,9 @@ def test_the_settings_page_never_contains_the_stored_token(gam_tenant, authentic
 def test_a_service_account_tenant_never_falls_back_to_a_stored_token(gam_tenant, google, authenticated_admin_client):
     session = gam_tenant.get_session()
     config = session.scalars(select(AdapterConfig).filter_by(tenant_id=TENANT_ID)).one()
-    config.gam_auth_method = "service_account"
+    settings = settings_of(gam, config)
+    settings.auth = ServiceAccount.for_key(service_account_json())
+    AdapterConfigRepository.store_settings(config, settings)
     session.commit()
 
     response = authenticated_admin_client.post(f"/tenant/{TENANT_ID}/gam/detect-network", json={"refresh_token": ""})
@@ -124,5 +132,6 @@ def test_configure_with_a_blank_token_keeps_the_stored_one(gam_tenant, google, a
     assert response.status_code == 200, response.get_json()
     session = gam_tenant.get_session()
     session.expire_all()
-    stored = session.scalars(select(AdapterConfig).filter_by(tenant_id=TENANT_ID)).one()
-    assert stored.gam_refresh_token == STORED_TOKEN
+    stored = settings_of(gam, session.scalars(select(AdapterConfig).filter_by(tenant_id=TENANT_ID)).one())
+    assert isinstance(stored.auth, OAuth)
+    assert stored.auth.refresh_token.reveal() == STORED_TOKEN

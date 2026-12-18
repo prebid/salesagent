@@ -8,9 +8,11 @@ from flask import Blueprint, jsonify, request
 from sqlalchemy import delete, select
 
 from src.adapters import gam
+from src.adapters.gam.settings import OAuth
 from src.admin.auth_helpers import require_api_key_auth
 from src.admin.form_validation import json_object_body, validated_form_document
 from src.admin.utils.url_policy import require_allowed_url
+from src.core.adapter_factory import settings_of
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -23,11 +25,13 @@ from src.core.database.models import (
     User,
 )
 from src.core.database.repositories import TenantLookupRepository
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.http_utils import validate_virtual_host
 from src.core.operator_errors import FormIssue, InvalidFormInput
 from src.core.schemas.advertising_policy import AdvertisingPolicy
+from src.core.utils.encryption import Secret
 from src.services.tenant_provisioning import TenantSetup, build_tenant, default_platform_mappings
 
 logger = logging.getLogger(__name__)
@@ -88,6 +92,29 @@ def _requested_advertising_policy(data: dict) -> AdvertisingPolicy | None:
         return None
     document = data["advertising_policy"]
     return validated_form_document(AdvertisingPolicy, "advertising_policy", document)
+
+
+#: This API's GAM field names and the ``gam.Settings`` field each one sets. The refresh token is
+#: GAM's OAuth credential (``_apply_gam_api_fields``).
+_GAM_API_FIELDS = {
+    "gam_network_code": "network_code",
+    "gam_trafficker_id": "trafficker_id",
+    "gam_manual_approval_required": "manual_approval_required",
+}
+
+
+def _apply_gam_api_fields(settings: gam.Settings, data: dict) -> gam.Settings:
+    """*settings* with each GAM field *data* names set; a field it leaves out keeps its value.
+
+    A ``gam_refresh_token`` makes the OAuth token GAM's credential, and an empty one clears it.
+    """
+    for api_field, field in _GAM_API_FIELDS.items():
+        if api_field in data:
+            setattr(settings, field, data[api_field])
+    if "gam_refresh_token" in data:
+        token = data["gam_refresh_token"]
+        settings.auth = OAuth(refresh_token=Secret.encrypt(token)) if token else None
+    return settings
 
 
 @tenant_management_api.route("/health", methods=["GET"])
@@ -212,15 +239,7 @@ def create_tenant():
             measurement_providers={"providers": ["Publisher Ad Server"], "default": "Publisher Ad Server"},
             adapter=data["ad_server"],
             advertising_policy=advertising_policy,
-            gam_network_code=data.get("gam_network_code"),
-            gam_refresh_token=data.get("gam_refresh_token"),
-            gam_trafficker_id=data.get("gam_trafficker_id"),
-            gam_manual_approval_required=data.get("gam_manual_approval_required", False),
-            kevel_network_id=data.get("kevel_network_id"),
-            kevel_api_key=data.get("kevel_api_key"),
-            kevel_manual_approval_required=data.get("kevel_manual_approval_required", False),
-            triton_station_id=data.get("triton_station_id"),
-            triton_api_key=data.get("triton_api_key"),
+            adapter_settings=_apply_gam_api_fields(gam.Settings(), data) if data["ad_server"] == gam.ID else None,
         )
         new_tenant = build_tenant(tenant_setup, now=datetime.now(UTC))
 
@@ -335,27 +354,16 @@ def get_tenant(tenant_id):
             }
 
             if adapter.adapter_type == gam.ID:
+                settings = settings_of(gam, adapter)
                 adapter_data.update(
                     {
-                        "gam_network_code": adapter.gam_network_code,
-                        "has_refresh_token": bool(adapter._gam_refresh_token),
-                        "gam_trafficker_id": adapter.gam_trafficker_id,
-                        "gam_manual_approval_required": bool(adapter.gam_manual_approval_required),
+                        "gam_network_code": settings.network_code,
+                        "has_refresh_token": isinstance(settings.auth, OAuth),
+                        "gam_trafficker_id": settings.trafficker_id,
+                        "gam_manual_approval_required": settings.manual_approval_required,
                     }
                 )
                 # NOTE: gam_company_id removed - advertiser_id is per-principal in platform_mappings
-            elif adapter.adapter_type == "kevel":
-                adapter_data.update(
-                    {
-                        "kevel_network_id": adapter.kevel_network_id,
-                        "has_api_key": bool(adapter.kevel_api_key),
-                        "kevel_manual_approval_required": bool(adapter.kevel_manual_approval_required),
-                    }
-                )
-            elif adapter.adapter_type == "triton":
-                adapter_data.update(
-                    {"triton_station_id": adapter.triton_station_id, "has_api_key": bool(adapter.triton_api_key)}
-                )
             result["adapter_config"] = adapter_data
 
         # Get principals count
@@ -425,32 +433,11 @@ def update_tenant(tenant_id):
             adapter = db_session.scalars(stmt).first()
 
             if adapter:
+                # GAM's settings under this API's field names; the mock has no connection fields
+                # this API can set.
                 if adapter.adapter_type == gam.ID:
-                    if "gam_network_code" in adapter_data:
-                        adapter.gam_network_code = adapter_data["gam_network_code"]
-                    if "gam_refresh_token" in adapter_data:
-                        adapter.gam_refresh_token = adapter_data["gam_refresh_token"]
-                    # NOTE: gam_company_id removed - advertiser_id is per-principal in platform_mappings
-                    if "gam_trafficker_id" in adapter_data:
-                        adapter.gam_trafficker_id = adapter_data["gam_trafficker_id"]
-                    if "gam_manual_approval_required" in adapter_data:
-                        adapter.gam_manual_approval_required = adapter_data["gam_manual_approval_required"]
-
-                elif adapter.adapter_type == "kevel":
-                    if "kevel_network_id" in adapter_data:
-                        adapter.kevel_network_id = adapter_data["kevel_network_id"]
-                    if "kevel_api_key" in adapter_data:
-                        adapter.kevel_api_key = adapter_data["kevel_api_key"]
-                    if "kevel_manual_approval_required" in adapter_data:
-                        adapter.kevel_manual_approval_required = adapter_data["kevel_manual_approval_required"]
-
-                elif adapter.adapter_type == "triton":
-                    if "triton_station_id" in adapter_data:
-                        adapter.triton_station_id = adapter_data["triton_station_id"]
-                    if "triton_api_key" in adapter_data:
-                        adapter.triton_api_key = adapter_data["triton_api_key"]
-
-                # The mock adapter has no connection fields this API can set.
+                    settings = _apply_gam_api_fields(settings_of(gam, adapter), adapter_data)
+                    AdapterConfigRepository.store_settings(adapter, settings)
 
                 adapter.updated_at = datetime.now(UTC)
 

@@ -58,8 +58,9 @@ def _all_audit_text(env):
 def test_only_declared_fields_reach_the_row_whatever_the_rest_are_called(tenant_env, test_admin_app):
     env, _ = tenant_env
     body = {
-        "adapter_type": "broadstreet",
-        "config": {"network_id": "12345", "api_key": KEY, "manual_approval_required": False},
+        "adapter_type": "google_ad_manager",
+        # A settings value carrying the secret: stored, never audited, whatever its name.
+        "config": {"network_code": "12345", "trafficker_id": KEY, "manual_approval_required": False},
         "innocuous_note": "note-" + KEY,  # an undeclared field no name rule would flag
     }
     response = _admin(test_admin_app).post(f"/api/tenant/{TENANT_ID}/adapter-config", json=body)
@@ -67,7 +68,7 @@ def test_only_declared_fields_reach_the_row_whatever_the_rest_are_called(tenant_
 
     details = _audit_details(env, "AdminUI.update_adapter_config")
     assert KEY[-16:] not in json.dumps(details)
-    assert details["request_data"] == {"adapter_type": "broadstreet"}  # the one field the route declares
+    assert details["request_data"] == {"adapter_type": "google_ad_manager"}  # the one field the route declares
 
 
 def test_extract_details_output_is_redacted_too(tenant_env):

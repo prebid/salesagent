@@ -715,28 +715,32 @@ class AdminAccountEnv:
         service_account_email: str | None = None,
         connected: bool = True,
         service_account_json: str | None = None,
-        gam_auth_method: str = "oauth",
     ) -> None:
         """Leave *tenant_id* (this env's tenant by default) with the rows GAM onboarding writes.
 
-        The service account email is stored if given; GAM onboarding stores none. A tenant
-        not *connected* keeps its network code and stores no credentials, as one whose
-        connection was never authorized or was removed. With *service_account_json*, the
-        tenant authenticates with that service account instead of an OAuth refresh token.
-        *gam_auth_method* is how the tenant authenticates to GAM; ``"service_account"`` with
-        no email names a service account whose key was never stored.
+        The tenant authenticates with an OAuth refresh token. A tenant not *connected* keeps its
+        network code and stores no credential, as one whose connection was never authorized or
+        was removed. With *service_account_json*, the tenant authenticates with that service
+        account instead; with *service_account_email*, with a service account of that email,
+        as one the settings page created.
         """
+        from src.adapters import gam
+        from src.adapters.gam.settings import ServiceAccount
+        from src.core.adapter_factory import settings_of
+        from src.core.database.repositories.adapter_config import AdapterConfigRepository
+        from tests.helpers.gam_credentials import service_account_json as key_document
         from tests.utils.tenant_setup import onboard_gam
 
         with self._seeding(tenant_id) as (_, tenant):
             config = onboard_gam(tenant, trafficker_id="bdd_trafficker")
-            config.gam_service_account_email = service_account_email
-            config.gam_auth_method = gam_auth_method
-            if not connected or service_account_json is not None:
-                config.gam_refresh_token = None
+            settings = settings_of(gam, config)
+            if service_account_email is not None:
+                service_account_json = key_document(client_email=service_account_email)
             if service_account_json is not None:
-                config.gam_auth_method = "service_account"
-                config.gam_service_account_json = service_account_json
+                settings.auth = ServiceAccount.for_key(service_account_json)
+            elif not connected:
+                settings.auth = None
+            AdapterConfigRepository.store_settings(config, settings)
 
     def seed_gam_line_item(self, line_item_id: str, **columns: Any) -> None:
         """Store the GAM line item *line_item_id* of this env's tenant, as an orders sync does; *columns* are ``GAMLineItem`` columns."""
@@ -1150,17 +1154,20 @@ class AdminAccountEnv:
     def fail_ad_server_creation(self, tenant_id: str) -> None:
         """The mock ad server of *tenant_id* fails every media buy it is asked to create.
 
-        Through the row the live server's mock adapter reads its injected behavior from
-        (``AdapterConfig.config_json["test_behavior"]``, ``mock_ad_server._read_test_behavior``),
-        so both admin transports reach the same failure.
+        Through the row the live server's mock adapter reads its injected behavior from (the
+        mock's settings, ``test_behavior``), so both admin transports reach the same failure.
         """
+        from src.adapters import mock
+        from src.adapters.mock.settings import TestBehavior
         from tests.factories import AdapterConfigFactory
 
         with self._approval_seeding() as session:
             tenant = session.get(Tenant, tenant_id)
             assert tenant is not None, f"no tenant {tenant_id!r}"
             AdapterConfigFactory(
-                tenant=tenant, adapter_type="mock", config_json={"test_behavior": {"fail_on_create": True}}
+                tenant=tenant,
+                adapter_type=mock.ID,
+                settings=mock.Settings(test_behavior=TestBehavior(fail_on_create=True)),
             )
 
     def approve_workflow_step(self, pending: PendingApproval) -> AdminResponse:

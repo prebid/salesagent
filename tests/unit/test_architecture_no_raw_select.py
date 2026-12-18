@@ -62,7 +62,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/adapters/gam/managers/sync.py", "get_sync_stats"),
     ("src/adapters/gam/managers/sync.py", "get_sync_status"),
     ("src/adapters/gam/managers/sync.py", "needs_sync"),
-    # sync_custom_targeting_keys removed — uses AdapterConfigRepository
     ("src/adapters/gam/adapter.py", "create_media_buy"),
     ("src/adapters/gam/adapter.py", "get_packages_snapshot"),
     # ── Admin app ──
@@ -97,7 +96,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/admin/blueprints/creative_agents.py", "test_creative_agent"),
     ("src/admin/blueprints/gam.py", "configure_gam"),
     ("src/admin/blueprints/gam.py", "get_latest_sync_status"),
-    ("src/admin/blueprints/gam.py", "test_gam_connection"),
     ("src/admin/blueprints/inventory.py", "analyze_ad_server_inventory"),
     ("src/admin/blueprints/inventory.py", "check_inventory_sync"),
     ("src/admin/blueprints/inventory.py", "get_inventory_list"),

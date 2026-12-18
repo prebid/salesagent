@@ -15,13 +15,18 @@ import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy import delete
 
+from src.adapters import gam, mock
+from src.adapters.gam.settings import OAuth, ServiceAccount
+from src.core.adapter_factory import settings_of
 from src.core.database.database_session import get_db_session
 from src.core.database.models import AdapterConfig
 from src.core.database.models import Tenant as ModelTenant
 from src.core.database.repositories.adapter_config import (
     AdapterConfigRepository,
     TenantNotConfiguredError,
+    read_adapter_config,
 )
+from src.core.utils.encryption import Secret
 
 # Test encryption key
 _TEST_ENCRYPTION_KEY = Fernet.generate_key().decode()
@@ -61,34 +66,35 @@ def _tenants(integration_db, _encryption_key):
                 is_active=True,
             )
         )
-        oauth_config = AdapterConfig(
-            tenant_id="repo_test_oauth",
-            adapter_type="google_ad_manager",
-            gam_network_code="111222333",
-            gam_refresh_token="test_refresh",
-            gam_auth_method="oauth",
-            gam_trafficker_id="100",
-            gam_manual_approval_required=True,
-            gam_order_name_template="Order: {buyer}",
-            gam_line_item_name_template="LI: {product}",
+        session.add(
+            AdapterConfig(
+                tenant_id="repo_test_oauth",
+                adapter_type="google_ad_manager",
+                config_json=gam.Settings(
+                    network_code="111222333",
+                    auth=OAuth(refresh_token=Secret.encrypt("test_refresh")),
+                    trafficker_id="100",
+                    manual_approval_required=True,
+                    order_name_template="Order: {buyer}",
+                    line_item_name_template="LI: {product}",
+                    axe_include_key="hb_pb",
+                    axe_exclude_key="hb_exclude",
+                    custom_targeting_key_ids={"hb_pb": "123", "hb_source": "456"},
+                ),
+            )
         )
-        oauth_config.axe_include_key = "hb_pb"
-        oauth_config.axe_exclude_key = "hb_exclude"
-        oauth_config.custom_targeting_keys = {"hb_pb": "123", "hb_source": "456"}
-        session.add(oauth_config)
 
         # Service account tenant
         session.add(create_tenant_with_timestamps(tenant_id="repo_test_sa", name="SA", subdomain="sa", is_active=True))
-        sa_config = AdapterConfig(
-            tenant_id="repo_test_sa",
-            adapter_type="google_ad_manager",
-            gam_network_code="444555666",
-            gam_refresh_token=None,
-            gam_auth_method="service_account",
-            gam_trafficker_id="200",
+        session.add(
+            AdapterConfig(
+                tenant_id="repo_test_sa",
+                adapter_type="google_ad_manager",
+                config_json=gam.Settings(
+                    network_code="444555666", trafficker_id="200", auth=ServiceAccount.for_key(_TEST_SA_JSON)
+                ),
+            )
         )
-        sa_config.gam_service_account_json = _TEST_SA_JSON
-        session.add(sa_config)
 
         # Mock adapter tenant (not GAM)
         session.add(
@@ -127,7 +133,7 @@ class TestAdapterConfigRepositoryRead:
             config = repo.get_by_tenant()
         assert config is not None
         assert config.adapter_type == "google_ad_manager"
-        assert config.gam_network_code == "111222333"
+        assert settings_of(gam, config).network_code == "111222333"
 
     def test_get_by_tenant_raises_for_unconfigured(self, _tenants):
         """get_by_tenant raises TenantNotConfiguredError when row missing."""
@@ -173,14 +179,25 @@ class TestAdapterConfigRepositoryRead:
 @pytest.mark.integration
 @pytest.mark.requires_db
 class TestAdapterConfigRepositoryWrite:
-    """Test write methods raise on missing config."""
+    """Test the write methods."""
 
-    def test_update_custom_targeting_keys_raises_when_missing(self, _tenants):
-        """update_custom_targeting_keys raises TenantNotConfiguredError when row missing."""
-        with get_db_session() as session:
-            repo = AdapterConfigRepository(session, "repo_test_none")
-            # Same as above: the identifier is in details.tenant_id, not the prose.
-            with pytest.raises(TenantNotConfiguredError) as exc_info:
-                repo.update_custom_targeting_keys({"key": "value"})
-            assert exc_info.value.details is not None
-            assert exc_info.value.details.tenant_id == "repo_test_none"
+    def test_store_settings_writes_the_document_settings_of_reads_back(self, _tenants, _encryption_key):
+        """The repository stores a settings model as the record's document, and the factory reads it back."""
+        from tests.harness._base import IntegrationEnv
+
+        with IntegrationEnv() as env:
+            repo = AdapterConfigRepository(env.get_session(), "repo_test_mock")
+            repo.store_settings(repo.get_by_tenant(), mock.Settings(manual_approval_required=True, currencies=["EUR"]))
+            env.get_session().commit()
+        stored = settings_of(mock, read_adapter_config("repo_test_mock"))
+        assert stored.manual_approval_required is True
+        assert stored.supported_currencies() == frozenset({"EUR"})
+
+    def test_choosing_another_adapter_starts_its_settings_afresh(self, _tenants, _encryption_key):
+        """A record switched to another adapter holds that adapter's defaults, not the old document."""
+        from tests.harness._base import IntegrationEnv
+
+        with IntegrationEnv() as env:
+            AdapterConfigRepository(env.get_session(), "repo_test_oauth").choose_adapter("mock")
+            env.get_session().commit()
+        assert settings_of(mock, read_adapter_config("repo_test_oauth")) == mock.Settings()

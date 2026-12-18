@@ -307,7 +307,7 @@ class GAMInventoryService:
         self._flush_batch(to_insert, to_update)
 
     def _update_adapter_config_targeting_keys(self, tenant_id: str):
-        """Update adapter_config.custom_targeting_keys from gam_inventory table.
+        """Write GAM's custom-targeting key-id cache (``gam.Settings.custom_targeting_key_ids``) from gam_inventory.
 
         This ensures GAMTargetingManager.resolve_custom_targeting_key_id()
         can find the key name → GAM ID mapping needed for Media Buy approval.
@@ -328,18 +328,23 @@ class GAMInventoryService:
 
             if key_mapping:
                 # Update adapter_config via repository
+                from src.adapters import gam
+                from src.core.adapter_factory import settings_of
                 from src.core.database.repositories.adapter_config import AdapterConfigRepository
 
                 adapter_repo = AdapterConfigRepository(self.db, tenant_id)
-                adapter_repo.update_custom_targeting_keys(key_mapping)
+                record = adapter_repo.get_by_tenant()
+                settings = settings_of(gam, record)
+                settings.custom_targeting_key_ids = key_mapping
+                adapter_repo.store_settings(record, settings)
                 self.db.commit()
                 logger.info(
-                    f"Updated adapter_config.custom_targeting_keys with {len(key_mapping)} keys for tenant {tenant_id}"
+                    f"Updated GAM's custom targeting key ids with {len(key_mapping)} keys for tenant {tenant_id}"
                 )
             else:
                 logger.info(f"No custom targeting keys found in gam_inventory for tenant {tenant_id}")
         except Exception as e:
-            logger.error(f"Failed to update adapter_config.custom_targeting_keys: {e}", exc_info=True)
+            logger.error(f"Failed to update GAM's custom targeting key ids: {e}", exc_info=True)
 
     def _flush_batch(self, to_insert: list, to_update: list):
         """Flush a batch of inserts and updates to database with timeout and connection recovery.

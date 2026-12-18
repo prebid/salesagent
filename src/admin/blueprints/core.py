@@ -17,6 +17,7 @@ from flask import (
 from sqlalchemy import select
 
 from src.adapters import gam
+from src.adapters.gam.settings import OAuth
 from src.admin.utils import is_super_admin, require_auth
 from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.helpers import session_caller_email
@@ -26,6 +27,7 @@ from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant
 from src.core.database.repositories import TenantLookupRepository
 from src.core.http_utils import requested_host
+from src.core.utils.encryption import Secret
 from src.services.tenant_provisioning import TenantSetup, build_tenant
 
 logger = logging.getLogger(__name__)
@@ -439,11 +441,9 @@ def create_tenant():
             is_active=True,
             measurement_providers={"providers": ["Publisher Ad Server"], "default": "Publisher Ad Server"},
             adapter=ad_server,
-            # GAM's network and token go into its adapter_config record, the one source the
-            # adapter factory reads (#2523).
-            # An empty field is no network code: None, never "".
-            gam_network_code=(request.form.get("gam_network_code") or None) if ad_server == gam.ID else None,
-            gam_refresh_token=request.form.get("gam_refresh_token", "") if ad_server == gam.ID else None,
+            # GAM's network and token go into its settings, the record the adapter factory
+            # reads (#2523). An empty field is no value: None, never "".
+            adapter_settings=_posted_gam_settings() if ad_server == gam.ID else None,
             authorized_emails=email_list or None,
             authorized_domains=domains,
             auto_approve_format_ids=None,
@@ -500,3 +500,12 @@ def reactivate_tenant(tenant_id):
 
         flash(f"Sales agent '{tenant.name}' has been reactivated successfully", "success")
         return redirect(url_for("core.index"))
+
+
+def _posted_gam_settings() -> gam.Settings:
+    """GAM's settings from the create-tenant form: its network code and OAuth refresh token."""
+    refresh_token = request.form.get("gam_refresh_token", "").strip()
+    return gam.Settings(
+        network_code=request.form.get("gam_network_code") or None,
+        auth=OAuth(refresh_token=Secret.encrypt(refresh_token)) if refresh_token else None,
+    )

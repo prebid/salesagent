@@ -16,17 +16,18 @@ from src.adapters.gam.client import (
     current_network,
     current_network_user,
 )
-from src.adapters.gam.connection import require_gam_config
+from src.adapters.gam.connection import gam_record, require_gam_config
 from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
-from src.adapters.gam.settings import OAuth, ServiceAccount
+from src.adapters.gam.settings import OAuth, ServiceAccount, usable_client_email
 from src.admin.form_validation import json_object_body, parse_json_field
 from src.admin.gam_utils import GAMOAuthNotConfigured, InvalidGAMRefreshToken
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
+from src.core.adapter_factory import settings_of
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
-from src.core.database.models import Tenant, UserRole, usable_client_email
+from src.core.database.models import Tenant, UserRole
 from src.core.database.repositories.adapter_config import AdapterConfigRepository, read_adapter_config
 from src.core.database.repositories.gam_order import GAMLineItemRepository, GAMOrderRepository
 from src.core.database.repositories.sync_job import SyncJobRepository
@@ -59,9 +60,10 @@ def _presented_or_stored_refresh_token(tenant_id: str, presented: object) -> str
     if isinstance(presented, str) and presented.strip():
         return presented.strip()
     config = read_adapter_config(tenant_id)
-    if config is None or config.gam_auth_method != "oauth":
+    if config is None or config.adapter_type != gam.ID:
         return ""
-    return config.gam_refresh_token or ""
+    auth = settings_of(gam, config).auth
+    return auth.refresh_token.reveal() if isinstance(auth, OAuth) else ""
 
 
 def _refresh_or_refuse(oauth2_client: oauth2.GoogleRefreshTokenClient) -> None:
@@ -89,8 +91,8 @@ def validate_gam_network_response(network) -> tuple[bool, str | None]:
 def _service_account_key_issue(key_data: object) -> str | None:
     """What is wrong with a parsed service-account key document, or ``None`` when it can be stored.
 
-    Its ``client_email`` becomes ``gam_service_account_email`` (the ``AdapterConfig`` setter),
-    which ``tenant_status`` needs, so an empty or null one is refused rather than stored.
+    Its ``client_email`` is stored with the key (``ServiceAccount.for_key``) and shown to the
+    operator, who adds it to the network, so an empty or null one is refused rather than stored.
     """
     if not isinstance(key_data, dict):
         return "Service account JSON must be a JSON object"
@@ -104,8 +106,7 @@ def _service_account_key_issue(key_data: object) -> str | None:
     if not client_email:
         return "Service account JSON client_email must not be empty"
     if len(client_email) > 255:
-        # gam_service_account_email is String(255); refuse here with a 400 rather than let the
-        # setter store it and the commit fail with a 500.
+        # No email address is longer than 254 characters (RFC 5321); refuse with a 400.
         return "Service account JSON client_email is too long"
     return None
 
@@ -337,28 +338,27 @@ def configure_gam(tenant_id):
         if not tenant:
             raise TenantNotFound(f"Tenant {tenant_id}")
 
-        # The tenant's record, or a new GAM record when it has none; its ad server is kept.
-        adapter_config = AdapterConfigRepository(db_session, tenant_id).find_or_add(gam.ID)
+        # The tenant's GAM record, or a new one when it has none; another ad server is refused.
+        adapter_configs = AdapterConfigRepository(db_session, tenant_id)
+        adapter_config = gam_record(adapter_configs)
+        settings = settings_of(gam, adapter_config)
+        settings.network_code = network_code
+        settings.trafficker_id = trafficker_id
+        settings.network_currency = network_currency
+        settings.secondary_currencies = secondary_currencies
+        settings.network_timezone = network_timezone
+        settings.order_name_template = order_name_template
+        settings.line_item_name_template = line_item_name_template
 
-        # Update GAM configuration in adapter_config
-        adapter_config.gam_network_code = network_code
-        adapter_config.gam_auth_method = auth_method
-        adapter_config.gam_trafficker_id = trafficker_id
-        adapter_config.gam_network_currency = network_currency
-        adapter_config.gam_secondary_currencies = secondary_currencies if secondary_currencies else None
-        adapter_config.gam_network_timezone = network_timezone
-        adapter_config.gam_order_name_template = order_name_template
-        adapter_config.gam_line_item_name_template = line_item_name_template
-
-        # Update authentication credentials based on method
+        # The credential the auth method names
         if auth_method == "oauth":
-            adapter_config.gam_refresh_token = refresh_token
-            adapter_config.gam_service_account_json = None
-        elif auth_method == "service_account":
-            # Only update service_account_json if provided (to allow network code updates without resending JSON)
-            if service_account_json:
-                adapter_config.gam_service_account_json = service_account_json
-            adapter_config.gam_refresh_token = None
+            settings.auth = OAuth(refresh_token=Secret.encrypt(refresh_token))
+        elif service_account_json:
+            settings.auth = ServiceAccount.for_key(service_account_json)
+        elif not isinstance(settings.auth, ServiceAccount):
+            # A service-account save without a key keeps the stored key, and has none to keep.
+            settings.auth = None
+        adapter_configs.store_settings(adapter_config, settings)
 
         # Auto-create CurrencyLimit for GAM primary currency if it doesn't exist
         if network_currency:
@@ -646,46 +646,43 @@ def test_gam_connection(tenant_id):
         tested_auth: OAuth | ServiceAccount = OAuth(refresh_token=Secret.encrypt(refresh_token))
 
     elif auth_method == "service_account":
-        # Service account flow
-        with get_db_session() as db_session:
-            from src.core.database.models import AdapterConfig
-
-            adapter_config = db_session.scalars(select(AdapterConfig).filter_by(tenant_id=tenant_id)).first()
-
-            if not adapter_config or not adapter_config.gam_service_account_json:
-                return (
-                    jsonify(
-                        {
-                            "error": "No service account configured for this tenant. Please configure service account credentials first."
-                        }
-                    ),
-                    400,
-                )
-
-            # Check if network code is configured (required for service account)
-            network_code = adapter_config.gam_network_code
-            if not network_code:
-                return (
-                    jsonify(
-                        {
-                            "error": "Network code is required for service account authentication. Please configure the GAM network code first."
-                        }
-                    ),
-                    400,
-                )
-
-            service_account_info = parse_json_field("gam_service_account_json", adapter_config.gam_service_account_json)
-
-            # Create credentials from service account (in-memory, no temp file needed)
-            from google.oauth2 import service_account
-
-            credentials = service_account.Credentials.from_service_account_info(
-                service_account_info,
-                scopes=["https://www.googleapis.com/auth/dfp"],
+        # Service account flow: the key stored in GAM's settings
+        config = read_adapter_config(tenant_id)
+        stored = settings_of(gam, config) if config is not None and config.adapter_type == gam.ID else None
+        if stored is None or not isinstance(stored.auth, ServiceAccount):
+            return (
+                jsonify(
+                    {
+                        "error": "No service account configured for this tenant. Please configure service account credentials first."
+                    }
+                ),
+                400,
             )
-            # Wrap in GoogleCredentialsClient for AdManagerClient compatibility
-            oauth2_client = oauth2.GoogleCredentialsClient(credentials)
-            tested_auth = ServiceAccount(key_json=Secret(adapter_config._gam_service_account_json))
+
+        # Check if network code is configured (required for service account)
+        network_code = stored.network_code
+        if not network_code:
+            return (
+                jsonify(
+                    {
+                        "error": "Network code is required for service account authentication. Please configure the GAM network code first."
+                    }
+                ),
+                400,
+            )
+
+        service_account_info = parse_json_field("service_account_json", stored.auth.key_json.reveal())
+
+        # Create credentials from service account (in-memory, no temp file needed)
+        from google.oauth2 import service_account
+
+        credentials = service_account.Credentials.from_service_account_info(
+            service_account_info,
+            scopes=["https://www.googleapis.com/auth/dfp"],
+        )
+        # Wrap in GoogleCredentialsClient for AdManagerClient compatibility
+        oauth2_client = oauth2.GoogleCredentialsClient(credentials)
+        tested_auth = stored.auth
 
     else:
         return jsonify({"error": f"Invalid auth_method: {auth_method}"}), 400

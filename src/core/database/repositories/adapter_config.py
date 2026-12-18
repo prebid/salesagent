@@ -1,8 +1,8 @@
 """AdapterConfig repository — tenant-scoped access to adapter configuration.
 
-Centralizes all AdapterConfig database access, plus the GAM targeting config and naming
-templates read off a record's columns. It names no adapter: whether a record is a GAM
-connection is the GAM package's answer (``src.adapters.gam.connection``).
+Centralizes all AdapterConfig database access. It names no adapter and reads no setting: a
+record is an adapter id and a settings document, which the adapter factory reads with the
+module's ``Settings`` (``src.core.adapter_factory.settings_of``).
 
 Decoupled from TenantConfigRepository because the 1:1 tenant-adapter
 relationship will become 1:N when multi-adapter support is added.
@@ -12,17 +12,16 @@ Core invariant: every query includes tenant_id in the WHERE clause.
 Design rules (PR #1171 review):
   1. Fail loudly: get_by_tenant() raises on missing data; find_by_tenant() for
      cases where absence is normal.
-  2. Separate query from logic: logic methods accept pre-loaded AdapterConfig,
-     never query the DB internally.
-  3. No bare except: callers handle specific exceptions.
+  2. No bare except: callers handle specific exceptions.
 
 Introduced in PR #1163, redesigned in PR #1171.
 """
 
 from __future__ import annotations
 
+from pydantic import BaseModel
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, attributes
 
 from src.core.database.models import AdapterConfig, Tenant
 from src.core.errors.details import ConfigurationDetails
@@ -52,9 +51,8 @@ class AdapterConfigRepository:
     tenant isolation.
 
     Query methods: get_by_tenant (raises), find_by_tenant (Optional).
-    Logic methods: accept pre-loaded AdapterConfig, no DB access.
     Write methods: ``find_or_add`` and ``choose_adapter`` add the record when the tenant has
-    none; the others raise on a missing config.
+    none; ``store_settings`` writes a record's settings document.
 
     Args:
         session: SQLAlchemy session (caller manages lifecycle).
@@ -116,30 +114,33 @@ class AdapterConfigRepository:
         """
         config = self.find_by_tenant()
         if config is None:
-            config = AdapterConfig(tenant_id=self._tenant_id, adapter_type=adapter_type)
+            # The adapter's defaults: an empty settings document, as the column's default.
+            config = AdapterConfig(tenant_id=self._tenant_id, adapter_type=adapter_type, config_json={})
             self._session.add(config)
         return config
 
     def choose_adapter(self, adapter_type: str) -> AdapterConfig:
         """The tenant's record, now naming *adapter_type*: the operator chose the tenant's ad server.
 
-        The record is created when the tenant has none, and an existing record is switched to
-        *adapter_type*. The caller writes the rest of the configuration and commits.
+        The record is created when the tenant has none. An existing record switched to another
+        *adapter_type* starts that adapter's settings afresh: the stored document belongs to the
+        adapter the record named. The caller writes the rest of the configuration and commits.
         """
         config = self.find_or_add(adapter_type)
-        config.adapter_type = adapter_type
+        if config.adapter_type != adapter_type:
+            config.adapter_type = adapter_type
+            config.config_json = {}
         return config
 
-    def update_custom_targeting_keys(self, keys: dict[str, str]) -> None:
-        """Update the cached custom targeting key mappings.
+    @staticmethod
+    def store_settings(config: AdapterConfig, settings: BaseModel) -> None:
+        """Store *settings* as *config*'s settings document. The caller commits.
 
-        Does not commit — caller (UoW) handles transaction boundary.
-
-        Raises:
-            TenantNotConfiguredError: If no AdapterConfig row exists.
+        The repository stores the document and knows nothing of it: the adapter factory reads it
+        back with the module's ``Settings`` (``settings_of``).
         """
-        config = self.get_by_tenant()  # raises if missing
-        config.custom_targeting_keys = keys
+        config.config_json = settings
+        attributes.flag_modified(config, "config_json")
 
 
 def list_by_adapter_type(session: Session, adapter_type: str) -> list[tuple[Tenant, AdapterConfig]]:

@@ -20,7 +20,8 @@ from adcp.types import DeliveryType as LibraryDeliveryType
 from adcp.types import PricingModel as LibraryPricingModel
 from adcp.types.domains.core.product_format_declaration import ProductFormatDeclaration as LibraryFormatDeclaration
 
-from src.adapters import ADAPTERS, gam, mock
+from src.adapters import ADAPTERS, mock
+from src.adapters.base import AdapterSettings
 from src.core.credentials import mint_token
 from src.core.database.models import (
     AdapterConfig,
@@ -78,15 +79,9 @@ class TenantSetup:
     tenant_id: str | None = None
     subdomain: str | None = None
     adapter: str | None = mock.ID
-    gam_network_code: str | None = None
-    gam_refresh_token: str | None = None
-    gam_trafficker_id: str | None = None
-    gam_manual_approval_required: bool = False
-    kevel_network_id: str | None = None
-    kevel_api_key: str | None = None
-    kevel_manual_approval_required: bool = False
-    triton_station_id: str | None = None
-    triton_api_key: str | None = None
+    #: The adapter's settings (its module's ``Settings``), stored as the record's document; the
+    #: adapter's defaults when absent.
+    adapter_settings: AdapterSettings | None = None
     authorized_domains: Sequence[str] | None = None
     authorized_emails: Sequence[str] | None = None
     admin_email: str | None = None
@@ -345,28 +340,17 @@ def default_platform_mappings(setup: TenantSetup) -> dict[str, dict[str, str]]:
 
 
 def build_adapter_config(setup: TenantSetup, *, now: datetime | None = None) -> AdapterConfig:
-    """Build an adapter's row using the same field set for CLI, signup and the management API."""
+    """Build an adapter's row using the same field set for CLI, signup and the management API.
+
+    The record stores the adapter's id and its settings document; this names no adapter.
+    """
     if setup.adapter is None:
         raise ValueError("An adapter is required to build its configuration")
     now = now or datetime.now(UTC)
-    tenant_id = setup.resolved_tenant_id
-    common = {"tenant_id": tenant_id, "adapter_type": setup.adapter, "created_at": now, "updated_at": now}
-    if setup.adapter == gam.ID:
-        config = AdapterConfig(
-            **common,
-            gam_network_code=setup.gam_network_code,
-            gam_trafficker_id=setup.gam_trafficker_id,
-            gam_manual_approval_required=setup.gam_manual_approval_required,
-        )
-        config.gam_refresh_token = setup.gam_refresh_token
-        return config
-    if setup.adapter == "kevel":
-        return AdapterConfig(
-            **common,
-            kevel_network_id=setup.kevel_network_id,
-            kevel_api_key=setup.kevel_api_key,
-            kevel_manual_approval_required=setup.kevel_manual_approval_required,
-        )
-    if setup.adapter == "triton":
-        return AdapterConfig(**common, triton_station_id=setup.triton_station_id, triton_api_key=setup.triton_api_key)
-    return AdapterConfig(**common)
+    return AdapterConfig(
+        tenant_id=setup.resolved_tenant_id,
+        adapter_type=setup.adapter,
+        config_json=setup.adapter_settings if setup.adapter_settings is not None else {},
+        created_at=now,
+        updated_at=now,
+    )

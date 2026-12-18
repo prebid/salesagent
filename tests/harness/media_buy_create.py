@@ -83,11 +83,6 @@ def _live_ad_server_on_the_live_stack(
     self._write_adapter_config(adapter_type, gam_network_code=gam_network_code)
 
 
-#: The Kevel network a ``kevel`` record names (``run_ad_server``): never dialled, since building
-#: the adapter makes no network call.
-_KEVEL_NETWORK_ID = "kevel-network-1"
-_KEVEL_API_KEY = "kevel-api-key-1"
-
 #: Audit operation the Mock adapter writes, one row per creative push, as
 #: ``"<adapter id>.<operation>"`` — so the lookup below is a substring match.
 _CREATIVE_PUSH_OPERATION = "add_creative_assets"
@@ -145,7 +140,7 @@ def _inject_create_failure_on_the_live_stack(self: MediaBuyCreateEnv, error: Exc
     """Realize ``fail_adapter_create`` on the live stack: the ``test_behavior`` row.
 
     The live server runs the real ``mock.Adapter``, which reads injected faults from
-    ``AdapterConfig.config_json["test_behavior"]``. *error* is the in-process carrier and has
+    the mock's settings (``test_behavior``). *error* is the in-process carrier and has
     no meaning in another process; *behavior* names the same fault in the adapter's knobs.
     """
     from tests.factories.core import set_adapter_test_behavior
@@ -796,15 +791,11 @@ class MediaBuyCreateEnv(
            GAM selection is refuse it:
            ``gam.Adapter.__init__`` raises
            ``AdCPConfigurationError(field="authentication")``
-           (gam/adapter.py:176) before it builds a client manager, so the
-           refusal reaches the wire as CONFIGURATION_ERROR and costs no network
-           call at all. For ``kevel`` the network credentials go with it: Kevel's constructor
-           checks the principal's Kevel advertiser first, so a principal mapped to none is
-           still refused naming ``advertiser_id``, and one mapped to an advertiser builds the
-           real Kevel adapter, which makes no network call to be built.
+           (``GAMAuthManager``) before it builds a client, so the refusal reaches the
+           wire as CONFIGURATION_ERROR and costs no network call at all.
 
-        2. The fake adapter STOPS answering. The env stands in for the ad server at the
-           factory's builders, so by default every adapter is the env's MagicMock, whatever
+        2. The fake adapter STOPS answering. The env stands in for the ad server where the
+           factory constructs an adapter, so by default every adapter is the env's MagicMock, whatever
            the record names. Handing construction back to the real builders
            (``run_the_real_ad_server``) makes the record's ad server the one built. A
            scenario that says the tenant runs google_ad_manager and is then served by a
@@ -840,21 +831,17 @@ class MediaBuyCreateEnv(
         return self.get_session().scalars(stmt).one()
 
     def _write_adapter_config(self, adapter_type: str, *, gam_network_code: str | None) -> None:
-        """The tenant's ``adapter_config`` record names *adapter_type*, committed."""
+        """The tenant's ``adapter_config`` record names *adapter_type*, committed.
+
+        A GAM record holds GAM's settings with *gam_network_code* and no credential; any other
+        record holds its adapter's defaults.
+        """
+        from src.adapters import gam
         from tests.factories.core import set_adapter_type
 
         self.setup_default_data()
-        # The network code is read only on the GAM branch and the Kevel network credentials only
-        # on the Kevel one; harmless on the others, and spelling them unconditionally keeps one
-        # call site rather than a per-adapter kwargs dict.
-        set_adapter_type(
-            self,
-            self._tenant_id,
-            adapter_type,
-            gam_network_code=gam_network_code,
-            kevel_network_id=_KEVEL_NETWORK_ID,
-            kevel_api_key=_KEVEL_API_KEY,
-        )
+        settings = gam.Settings(network_code=gam_network_code) if adapter_type == gam.ID else None
+        set_adapter_type(self, self._tenant_id, adapter_type, settings)
 
     def _default_account_id(self) -> str:
         """The seeded account's id, or a literal when there is no DB bound.
