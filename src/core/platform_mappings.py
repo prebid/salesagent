@@ -6,16 +6,8 @@ This lives in the core layer because it is consumed by both ORM models
 A principal's ``platform_mappings`` is keyed by the adapter's id (``AdServerAdapter.id``).
 """
 
-from src.core.adapter_id import GAM_ADAPTER_ID, MOCK_ADAPTER_ID, AdapterId
 
-# Legacy field names for backwards-compatible advertiser ID lookup
-_OLD_FIELD_MAP: dict[AdapterId, str] = {
-    GAM_ADAPTER_ID: "gam_advertiser_id",
-    MOCK_ADAPTER_ID: "mock_advertiser_id",
-}
-
-
-def resolve_adapter_id(platform_mappings: dict, adapter_id: AdapterId) -> str | None:
+def resolve_adapter_id(platform_mappings: dict, adapter_id: str) -> str | None:
     """Resolve the adapter-specific advertiser ID from platform_mappings.
 
     Shared implementation for both ORM Principal.get_adapter_id()
@@ -27,8 +19,13 @@ def resolve_adapter_id(platform_mappings: dict, adapter_id: AdapterId) -> str | 
             if field in platform_data:
                 return str(platform_data[field]) if platform_data[field] else None
 
-    # Fallback to old format for backwards compatibility
-    old_field = _OLD_FIELD_MAP[adapter_id]
+    # Fallback to old format for backwards compatibility: the legacy field name of each
+    # adapter's advertiser id. Imported here: the adapters import this module, through
+    # src.adapters.constants.
+    from src.adapters.google_ad_manager import GoogleAdManager
+    from src.adapters.mock_ad_server import MockAdServer
+
+    old_field = {GoogleAdManager.id: "gam_advertiser_id", MockAdServer.id: "mock_advertiser_id"}[adapter_id]
     if old_field in platform_mappings:
         return str(platform_mappings[old_field]) if platform_mappings[old_field] else None
 

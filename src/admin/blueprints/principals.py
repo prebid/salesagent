@@ -9,6 +9,7 @@ from adcp.types import AuthenticationScheme
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
 from sqlalchemy import func, select
 
+from src.adapters.gam.connection import require_gam_config
 from src.adapters.google_ad_manager import GoogleAdManager
 from src.adapters.mock_ad_server import MockAdServer
 from src.admin.form_validation import form_number, json_object_body
@@ -150,8 +151,8 @@ def create_principal(tenant_id):
 
     principal_id = f"prin_{uuid.uuid4().hex[:8]}"
 
-    # Build platform mappings
-    platform_mappings = {}
+    # Build platform mappings, keyed by adapter id
+    platform_mappings: dict[str, dict[str, object]] = {}
 
     # GAM advertiser mapping
     gam_advertiser_id = request.form.get("gam_advertiser_id", "").strip()
@@ -393,7 +394,7 @@ def get_gam_advertisers(tenant_id):
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 
-        adapter_config = AdapterConfigRepository(db_session, tenant_id).require_gam_config()
+        adapter_config = require_gam_config(AdapterConfigRepository(db_session, tenant_id))
         logger.info(
             f"Fetching GAM advertisers for tenant {tenant_id}: "
             f"search={search_query}, limit={limit}, fetch_all={fetch_all}"

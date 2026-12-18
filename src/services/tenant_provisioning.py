@@ -20,9 +20,9 @@ from adcp.types import DeliveryType as LibraryDeliveryType
 from adcp.types import PricingModel as LibraryPricingModel
 from adcp.types.domains.core.product_format_declaration import ProductFormatDeclaration as LibraryFormatDeclaration
 
+from src.adapters import ADAPTER_REGISTRY
 from src.adapters.google_ad_manager import GoogleAdManager
 from src.adapters.mock_ad_server import MockAdServer
-from src.core.adapter_id import is_adapter_id
 from src.core.credentials import mint_token
 from src.core.database.models import (
     AdapterConfig,
@@ -343,7 +343,7 @@ def default_platform_mappings(setup: TenantSetup) -> dict[str, dict[str, str]]:
     """
     if setup.adapter == MockAdServer.id:
         return {MockAdServer.id: {"advertiser_id": f"mock_{setup.resolved_tenant_id}"}}
-    return {setup.adapter: {"advertiser_id": ""}} if is_adapter_id(setup.adapter) else {}
+    return {setup.adapter: {"advertiser_id": ""}} if setup.adapter in ADAPTER_REGISTRY else {}
 
 
 def build_adapter_config(setup: TenantSetup, *, now: datetime | None = None) -> AdapterConfig:

@@ -187,10 +187,11 @@ def _run_sync_thread(
             if not tenant:
                 raise SyncFailed(sync_id, "Tenant not found")
 
+            from src.adapters.gam.connection import require_gam_config
             from src.core.database.repositories.adapter_config import AdapterConfigRepository
 
             try:
-                adapter_config = AdapterConfigRepository(db, tenant_id).require_gam_config()
+                adapter_config = require_gam_config(AdapterConfigRepository(db, tenant_id))
             except GAMNotConnected as e:
                 raise SyncFailed(sync_id, GAMNotConnected.MESSAGE) from e
 

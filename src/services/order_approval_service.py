@@ -200,10 +200,11 @@ def _run_approval_thread(
 
         # Get adapter config via repository
         with get_db_session() as db:
+            from src.adapters.gam.connection import require_gam_config
             from src.core.database.repositories.adapter_config import AdapterConfigRepository
 
             try:
-                adapter_config = AdapterConfigRepository(db, tenant_id).require_gam_config()
+                adapter_config = require_gam_config(AdapterConfigRepository(db, tenant_id))
             except GAMNotConnected:
                 _mark_approval_failed(
                     approval_id, GAMNotConnected.MESSAGE, webhook_url, tenant_id, principal_id, media_buy_id

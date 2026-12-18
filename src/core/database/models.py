@@ -39,7 +39,6 @@ from sqlalchemy import (
 from sqlalchemy.orm import DeclarativeBase, Mapped, backref, mapped_column, relationship, validates
 from sqlalchemy.sql import func
 
-from src.core.adapter_id import AdapterId
 from src.core.billing_policy import BILLING_PARTY_VALUES
 from src.core.credentials import hash_token, mint_token, token_prefix
 from src.core.database.json_type import JSONType
@@ -861,7 +860,7 @@ class Principal(Base, JSONValidatorMixin):
         self.token_prefix = token_prefix(token)
         return token
 
-    def get_adapter_id(self, adapter_id: AdapterId) -> str | None:
+    def get_adapter_id(self, adapter_id: str) -> str | None:
         """Get the adapter-specific ID for this principal.
 
         Delegates to the shared resolve_adapter_id() so ORM and Pydantic

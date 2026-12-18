@@ -16,7 +16,7 @@ import logging
 import uuid
 from collections.abc import Sequence
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
 if TYPE_CHECKING:
     from src.core.schemas import Snapshot
@@ -53,7 +53,6 @@ from src.adapters.gam.pricing_compatibility import PricingCompatibility
 from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_exception
 from src.adapters.gam_data_freshness import GAMDataFreshnessValidator
 from src.adapters.gam_implementation_config_schema import CustomTargeting
-from src.core.adapter_id import GAM_ADAPTER_ID
 from src.core.audit_logger import AuditLogger
 from src.core.errors.codes import AppErrorCode
 from src.core.errors.details import (
@@ -97,7 +96,7 @@ logger = logging.getLogger(__name__)
 class GoogleAdManager(AdServerAdapter):
     """Google Ad Manager adapter using modular architecture."""
 
-    id = GAM_ADAPTER_ID
+    id: ClassVar[Literal["google_ad_manager"]] = "google_ad_manager"
 
     capabilities = AdapterCapabilities(
         supports_realtime_reporting=True,  # Snapshots via cached GAM line item stats

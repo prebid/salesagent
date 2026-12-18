@@ -279,7 +279,7 @@ def aggregate_all_tenants(period_days: int = 30) -> dict[str, Any]:
         Summary of aggregation across all tenants
     """
     from src.adapters.gam.client import GAMClientManager
-    from src.core.database.repositories.adapter_config import list_gam_connected_tenants
+    from src.adapters.gam.connection import list_gam_connected_tenants
 
     logger.info("Starting format metrics aggregation for all tenants")
 

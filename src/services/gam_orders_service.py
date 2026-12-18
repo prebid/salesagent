@@ -66,7 +66,7 @@ class GAMOrdersService:
         """Sync the tenant's orders and line items from GAM, recorded as one orders ``SyncJob``.
 
         The one orders sync both orders sync routes run. *adapter_config* is the tenant's
-        connection, as ``AdapterConfigRepository.require_gam_config`` returned it. Returns the
+        connection, as ``require_gam_config`` (``src.adapters.gam.connection``) returned it. Returns the
         answer: ``sync_id``, ``status`` ("completed") and the sync's ``summary``. A failure
         marks the job failed and raises ``SyncFailed`` (:func:`recording_failure`).
         """

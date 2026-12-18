@@ -10,8 +10,8 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import select, text
 
+from src.adapters.gam.connection import has_gam_credentials
 from src.core.database.models import AdapterConfig
-from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.utils.encryption import decrypt_api_key
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -95,4 +95,4 @@ def test_clearing_the_token_stores_null(env):
 def test_has_gam_credentials_reads_the_stored_token(env, token, expected):
     _gam_config(token)
 
-    assert AdapterConfigRepository.has_gam_credentials(_reloaded(env)) is expected
+    assert has_gam_credentials(_reloaded(env)) is expected

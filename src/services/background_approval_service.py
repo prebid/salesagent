@@ -94,9 +94,10 @@ def _run_approval_polling_thread(
         orders_manager = None
         try:
             with get_db_session() as db:
+                from src.adapters.gam.connection import require_gam_config
                 from src.core.database.repositories.adapter_config import AdapterConfigRepository
 
-                adapter_config = AdapterConfigRepository(db, tenant_id).require_gam_config()
+                adapter_config = require_gam_config(AdapterConfigRepository(db, tenant_id))
                 client_manager = GAMClientManager.for_adapter_config(adapter_config)
 
             orders_manager = GAMOrdersManager(client_manager)

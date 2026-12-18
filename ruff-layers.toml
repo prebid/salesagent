@@ -8,8 +8,9 @@
 # every adapter, and each adapter imports back into src.core. An ORM model or a repository
 # that asks "is this record GAM" through src.adapters therefore loads every adapter on its
 # first call, and the import has to sit inside a function to dodge the cycle, where no
-# import check sees it. The adapter ids the data layer needs live in src/core/adapter_id.py,
-# a module that imports only typing (#2523).
+# import check sees it. The data layer stores a record's adapter_type as a plain string and never
+# asks which adapter it names: the adapter factory's registry lookup and the GAM package answer
+# that (#2523).
 #
 # TID251 flags a banned module however it is imported: at the top, inside a function, under
 # TYPE_CHECKING, or as a submodule (src.adapters.gam). The lines that still import an adapter
@@ -20,4 +21,4 @@
 select = ["TID251"]
 
 [lint.flake8-tidy-imports.banned-api]
-"src.adapters".msg = "the data layer names no adapter; read adapter ids from src.core.adapter_id"
+"src.adapters".msg = "the data layer names no adapter; ask the adapter factory or the adapter's own package"

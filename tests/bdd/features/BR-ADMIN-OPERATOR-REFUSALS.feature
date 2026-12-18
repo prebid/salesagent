@@ -628,7 +628,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | network_code | Network code must be numeric |
 
   # A request that needs the tenant's GAM connection is refused by one class, GAMNotConnected,
-  # wherever it is asked: AdapterConfigRepository.require_gam_config is the one gate. The tenant
+  # wherever it is asked: require_gam_config (src.adapters.gam.connection) is the one gate. The tenant
   # chose GAM and stores its network code, but no credentials (OAuth or service account).
   @T-ADMIN-REFUSAL-053 @json @gam-not-connected
   Scenario Outline: A request for <request> of a tenant whose GAM is not connected is refused as a conflict

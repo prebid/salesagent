@@ -100,7 +100,7 @@ def test_member_connects_gam_and_the_tenants_record_keeps_its_ad_server(
     """GAM sign-in stores the token on the tenant's record and never changes its ad server.
 
     A tenant that runs the mock keeps running it until its operator switches the ad server, as
-    on main (owner ruling 2026-12-15); ``AdapterConfigRepository.gam_sign_in_record`` creates a
+    on main (owner ruling 2026-12-15); ``find_or_add(GoogleAdManager.id)`` creates a
     GAM record only for a tenant with none, which the test above grades.
     """
     from tests.factories import AdapterConfigFactory

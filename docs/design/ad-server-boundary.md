@@ -325,6 +325,17 @@ A concern that has not had its step yet keeps working as it does. Every read of 
 step moves switches in that step, whatever concern it belongs to; only the logic around the read
 waits for its own step.
 
+No code outside an adapter module asks which adapter a record names. Host code that does an ad
+server's own work with that ad server's configuration (inventory and orders sync, order
+approval, the format metrics job, the admin pages and operator scripts that build a client) is
+that ad server's code in the wrong place. The work moves into the adapter module, behind an
+operation on the adapter. The host gets the tenant's adapter from the factory and calls the
+operation. A job that runs across tenants goes through every tenant with an ad server and asks
+each adapter; an adapter that does not do that work says so, and the job passes it by. An
+adapter asked directly for work it does not do refuses with a typed error. In #2523 this
+covers every site that reads an adapter's configuration; the other branches follow their
+concerns.
+
 ## Later: connections
 
 Connections come after step 3 and change only what sits behind the factory and the connection
@@ -346,7 +357,7 @@ key:
 
 | Module | May | May not |
 |---|---|---|
-| Core (tools, services) | Call the factory and the contract; group packages by connection key; ask the adapter for readiness | Reach an adapter's internals, construct an adapter, read a settings document, read a vendor id outside the placement |
+| Core (tools, services) | Call the factory and the contract; group packages by connection key; ask the adapter for readiness | Ask which adapter a record names, reach an adapter's internals, construct an adapter, read a settings document, read a vendor id outside the placement |
 | The factory (`get_adapter`, `BuyAdapters`, `seller_ad_server`) | Look up a stored id in the registry; read settings through a module's `Settings`; construct every adapter | Be bypassed: a ruff ban keeps adapter constructors here |
 | An adapter module (`src/adapters/<name>/`) | Expose `ID`, `Adapter` and `Settings` (and each later member of the interface); implement the contract; decide readiness from its settings | Read a row: the database layer is banned under the adapters |
 | Repositories and models | Store and read placements, product configuration and the settings document as a string and a document | Know which adapter a record names, or check a stored id |
@@ -367,6 +378,7 @@ Each invariant is enforced by a type, a single owner or a ban, in the step that 
 | An adapter's settings have one declaration and one reader | Type: the module's `Settings`; single owner: the factory's read | #2523 |
 | No dict crosses the adapter boundary | Type: `Adapter(settings, identity)` | #2523 |
 | The ad server has one source | Single owner: the factory reads the `adapter_config` record | #2523 |
+| An ad server's work lives in its module: the host gets the adapter from the factory and calls an operation | Single owner: the adapter module; no helper outside it answers "is this record that ad server?" | #2523, for every site that reads an adapter's configuration |
 | Core does not branch on the adapter | Removed concern by concern, each step deleting its branches | Each concern's step |
 | Core calls only the contract | Guard: no `hasattr` on an adapter and no manager reference outside the adapters | Step 3 |
 | A booking's ad-server ids live only in its placement | Single owner: the repository writes and reads the placement | Step 3 |
@@ -422,7 +434,9 @@ the reference to port from.
      from the modules.
   4. Typed settings in one document, read only through the module's `Settings`; the
      constructor takes the settings and the identity; the per-adapter columns are dropped. The
-     data layer knows no adapter, and GAM's own checks live in the GAM package.
+     data layer knows no adapter. Host code that did GAM's work with GAM's configuration calls
+     an operation on the adapter it gets from the factory, and that work lives in the GAM
+     module.
   5. A buy's packages are read through `MediaBuy.packages`.
 - **Step 3: buys and delivery through the contract (#2483).** No schema change; the buyer sees no
   change in any of these.
@@ -491,6 +505,9 @@ Amendments approved by the owner on 2026-12-17 and 2026-12-18:
 - The goal is a generic adapter layer, reached one concern at a time, each step proven on both
   adapters.
 - A buy's packages are read through the `MediaBuy.packages` relationship.
+- No code outside an adapter module asks which adapter a record names. Work that host code does
+  with an ad server's configuration moves into that adapter's module, behind an operation the
+  host calls on the adapter it gets from the factory.
 
 A change to this page is an owner-approved amendment, in its own commit, listed in the pull
 request's description. When code and this page disagree, the code is wrong.

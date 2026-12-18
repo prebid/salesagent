@@ -147,7 +147,7 @@ class GAMClientManager:
 
         The one way to build a GAM client from an ``AdapterConfig``: its credentials are
         chosen by ``build_gam_config_from_adapter``. Pass a config that
-        ``AdapterConfigRepository.require_gam_config`` returned.
+        ``require_gam_config`` (``src.adapters.gam.connection``) returned.
         """
         from src.adapters.gam import build_gam_config_from_adapter
 

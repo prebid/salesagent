@@ -24,10 +24,7 @@ REQUIRED_UPDATE_ACTIONS = list(UPDATE_ACTIONS.keys())
 # dependency (core importing from adapters).  Adapter code that already
 # imports from this module continues to work via these re-exports.
 from src.core.errors.details import CapabilityRefusalDetails
-from src.core.platform_mappings import (  # noqa: F401
-    _OLD_FIELD_MAP,
-    resolve_adapter_id,
-)
+from src.core.platform_mappings import resolve_adapter_id  # noqa: F401
 
 
 def require_supported_update_action(action: str) -> None:

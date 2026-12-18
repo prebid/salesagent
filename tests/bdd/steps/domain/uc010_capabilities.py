@@ -261,12 +261,18 @@ def given_adapter_unavailable(ctx: dict) -> None:
 
 @given("the database query fails")
 @given("a tenant is resolvable but database query fails")
+@given("the seller surfaces an advisory warning during discovery")
 def given_database_query_fails(ctx: dict) -> None:
     """Publisher-partner DB read fails — production has no real publisher domain to
     report, so media_buy.portfolio is omitted entirely rather than fabricated.
 
     Owns both spellings for the same reason ``given_adapter_unavailable`` does; the
     "a tenant is resolvable but ..." one carried only an unread ``has_tenant`` flag.
+
+    It is also the advisory-errors scenario's real degradation (salesagent-3xmz): the failed
+    read lands in the except handler that records the advisory (``_record_degradation``). An
+    unknown adapter type no longer advises: the factory's refusal is a seller with no ad
+    server (#2523).
     """
     ctx["env"].break_tenant_config_db()
 
@@ -2274,25 +2280,6 @@ def given_compliance_scenarios(ctx: dict) -> None:
     """Declare compliance_testing support. Production emits no compliance_testing
     block (#1592) — records intent; the scenario xfails at the first Then."""
     _config(ctx)["compliance_testing"] = True
-
-
-@given("the seller surfaces an advisory warning during discovery")
-def given_advisory_warning(ctx: dict) -> None:
-    """Make a real discovery degradation happen (batch B5, salesagent-3xmz).
-
-    Realized through the EXISTING ``make_adapter_unavailable`` rather than a new
-    "declare a warning" store field: a warning is a real CONDITION, not a
-    declarable business fact, and letting config assert one would be exactly the
-    fabrication the STRICT policy forbids. It also needs no new escape hatch —
-    ``make_adapter_unavailable`` is already ``@realize_e2e``-backed via
-    ``AdapterConfig.config_json["test_behavior"]["unavailable"]``, so the e2e pin
-    does not grow.
-
-    The unavailable adapter makes the adapter-channels lookup RAISE, landing in
-    the except handler that records the advisory — the except path is the only
-    one that advises (see ``_record_degradation``).
-    """
-    ctx["env"].make_adapter_unavailable()
 
 
 # ── Thens: compliance_testing block ──────────────────────────────────────
