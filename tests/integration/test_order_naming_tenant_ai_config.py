@@ -31,7 +31,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.adapters.base import AdapterCreateRequest
-from src.core.adapter_factory import seller_accounts
+from src.core.adapter_factory import seller_ad_server
 from src.core.schemas import FormatId, MediaPackage
 from src.core.schemas.account import Account
 from src.core.tenant_context import TenantContext
@@ -84,7 +84,7 @@ def _adapter_for(tenant, principal, account: Account | None = None):
     )
     if account is not None:
         identity = PrincipalFactory.make_account_identity(identity, account)
-    (ad_server_account,) = seller_accounts(tenant.tenant_id)
+    ad_server_account = seller_ad_server(tenant.tenant_id)
     return ad_server_account.adapter(identity)
 
 

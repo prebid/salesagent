@@ -171,9 +171,6 @@ class AdapterCapabilities:
     # Creatives: its ad server takes an html5 creative's zip bytes, which core fetches before booking
     uploads_html5_bundles: bool = False
 
-    # Setup: the seller configures its inventory on each product, not through an inventory sync
-    configures_inventory_per_product: bool = False
-
 
 class CreativeTrafficker(Protocol):
     """The service that takes creatives onto an ad server's booked orders, and holds them from serving.
@@ -767,7 +764,7 @@ class AdServerAdapter(ABC):
 
         A CLASSMETHOD because the catalogue is a property of the adapter and the tenant,
         not of a configured connection: the discovery paths read the adapter CLASS off the
-        seller's accounts (``adapter_factory.seller_accounts``) and have no Principal to
+        seller's ad server (``adapter_factory.seller_ad_server``) and have no Principal to
         construct one with.
 
         Args:

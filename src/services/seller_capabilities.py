@@ -52,10 +52,11 @@ from adcp.types.domains.protocol.get_adcp_capabilities_response import (
 )
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from src.adapters.base import TargetingCapabilities
-from src.core.adapter_factory import AdServerAccount, adapter_class_of, seller_accounts
+from src.adapters.base import AdServerAdapter, TargetingCapabilities
+from src.core.adapter_factory import AdServerAccount, seller_ad_server
 from src.core.agent_identity import AGENT_ENDPOINT_PATHS, brand_json_url, canonical_agent_url, jwks_origin
 from src.core.billing_policy import BillingParty, resolve_account_sandbox, resolve_supported_billing
+from src.core.database.repositories.adapter_config import TenantNotConfiguredError
 from src.core.database.repositories.uow import TrustRootUoW
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import CapabilityRefusalDetails
@@ -167,12 +168,10 @@ def _resolve_or_degrade[T](advisories: list[Error], what: str, resolve: Callable
     Broad ``except Exception`` is deliberate: this is the degradation boundary,
     and the advisory is how the buyer learns a section is missing rather than empty.
 
-    It absorbs ``AdCPConfigurationError`` along with everything else, and that is load
-    carried on purpose: ``seller_accounts`` raises it for a record naming an adapter type
-    outside the registry, and an unresolvable adapter must still degrade to an
-    advisory rather than fail discovery. The one read that must NOT degrade a
-    configuration error — a capability declaration the platform cannot back — is
-    therefore NOT routed through here; see :func:`_resolve_signing_blocks`'s call site.
+    It absorbs ``AdCPConfigurationError`` along with everything else, so a lookup that fails
+    with one degrades to an advisory rather than failing discovery. The one read that must
+    NOT degrade a configuration error — a capability declaration the platform cannot back —
+    is therefore NOT routed through here; see :func:`_resolve_signing_blocks`'s call site.
     """
     try:
         return resolve()
@@ -496,7 +495,7 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
     # Get the adapter CLASSES to determine channels and capabilities. Tenant-only,
     # principal-free: capabilities describe the SELLER (tenant), not the
     # caller — INV-4 (AdCP). Resolved via get_adcp_capabilities.mdx
-    # L23 + the seller's ad-server accounts (adapter_factory.seller_accounts), whose
+    # L23 + the seller's ad-server account (adapter_factory.seller_ad_server), whose
     # adapter CLASS answers without constructing an adapter — Kevel would crash __init__
     # for a synthetic/tenant-only Principal (salesagent-dn2s).
     primary_channels: list[MediaChannel] = []
@@ -512,15 +511,17 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
     # vanish with no advisory of its own (its `if accounts` guard just skips).
     # Two lookups, two independently-reported degradations.
     #
-    # The seller answers with the union of its accounts' classes (owner ruling 2026-12-10):
-    # what any account offers, the seller offers. A tenant has at most one account until
-    # #2892; a tenant with no ad-server record has none.
-    accounts: list[AdServerAccount] = _resolve_or_degrade(
-        advisories,
-        "adapter",
-        lambda: seller_accounts(tenant_id),
-        default=[],
-    )
+    # A seller with no ad server (the factory's refusal) has no adapter classes: no channel
+    # defaults and no pricing models, and no advisory, since that is the seller's real state.
+    # CEILING(#2890): one account per seller; with connections the seller answers with the
+    # union of its accounts' classes (owner ruling 2026-12-10).
+    def _seller_accounts() -> list[AdServerAccount]:
+        try:
+            return [seller_ad_server(tenant_id)]
+        except TenantNotConfiguredError:
+            return []
+
+    accounts: list[AdServerAccount] = _resolve_or_degrade(advisories, "adapter", _seller_accounts, default=[])
 
     def _map_portfolio_channels() -> None:
         # portfolio.primary_channels is the "Complete list of AdCP media channels for which
@@ -533,9 +534,9 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
         # constant cannot answer this: it is per-adapter-type and does not vary by
         # tenant, so it describes a catalog it has never read.
         #
-        # Each product's fallback channels are those of its own account (adapter_class_of), as
-        # get_products answers them. A tenant with NO catalog falls back to the union of its
-        # accounts' defaults: an empty catalog is not a claim of "no channels", and the ad
+        # Each product's fallback channels are those of the seller's ad server, as get_products
+        # answers them (the base class's, none, without one). A tenant with NO catalog falls back
+        # to its ad server's defaults: an empty catalog is not a claim of "no channels", and the ad
         # servers are the next-best answer -- the same reasoning channel_helpers applies to a
         # product that declares none.
         from src.core.database.repositories.uow import ProductUoW
@@ -545,7 +546,7 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
         with ProductUoW(tenant_id) as uow:
             assert uow.products is not None
             per_product = [
-                product_channel_names(product, adapter_class_of(product, accounts))
+                product_channel_names(product, accounts[0].adapter_class if accounts else AdServerAdapter)
                 for product in uow.products.list_all()
             ]
         defaults = list(dict.fromkeys(name for account in accounts for name in account.adapter_class.default_channels))
@@ -593,10 +594,8 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
     #
     # The signing read is the one that may NOT absorb an AdCPConfigurationError: a
     # declaration the platform cannot back is a terminal CONFIGURATION_ERROR, not a
-    # partial result (#1291 D1). `_resolve_or_degrade` deliberately DOES absorb it --
-    # `seller_accounts` raises it for an adapter type outside the registry and the adapter
-    # lookup above has to keep degrading -- so the signing read carries its own handler
-    # instead of the shared one being widened for it.
+    # partial result (#1291 D1). `_resolve_or_degrade` deliberately DOES absorb it, so the
+    # signing read carries its own handler instead of the shared one being widened for it.
     publisher_domains: list[PublisherDomain] = []
     signing = _build_signing_blocks(
         posture=posture_from_declarations(declarations),

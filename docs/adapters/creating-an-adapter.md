@@ -120,8 +120,8 @@ Add the class to the tuple `ADAPTER_REGISTRY` is built from in
 key is the class's `id`, the adapter type stored in the tenant's
 `adapter_config` record, in that one spelling. The
 adapter factory ([`src/core/adapter_factory.py`](../../src/core/adapter_factory.py))
-builds it through the class's entry in `_BUILDERS`; a registered class with no
-builder is refused with `CONFIGURATION_ERROR`. `get_adapter_schemas()` exposes the
+builds it through the class's entry in `_BUILDERS`, which has one for every
+registered class. `get_adapter_schemas()` exposes the
 declared config schemas and capabilities to the admin UI.
 
 ## Translate targeting

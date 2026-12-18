@@ -5,7 +5,7 @@ Real: TrustRootUoW (authorizing publishers AND signing-key backing, in one
 session), the full response builder (all hit real DB).
 
 Production reads adapter default_channels/get_targeting_capabilities off the
-adapter CLASS of each of the seller's accounts (adapter_factory.seller_accounts)
+adapter CLASS of the seller's ad server (adapter_factory.seller_ad_server)
 — principal-free, identical for anonymous and authenticated callers per INV-4
 (salesagent-dn2s). The mock below stands in for that class: production code only
 reads class-level attributes/staticmethods off it, so a MagicMock works
@@ -178,7 +178,7 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
         # The ad server is the one thing stood in for, at the factory's registry table, as the
         # builders table stands in for an adapter instance: the stand-in class is registered
         # under the key the tenant's seeded record names (``mock``), and production's real
-        # ``seller_accounts`` reads the record and answers with it. In this process only: over
+        # ``seller_ad_server`` reads the record and answers with it. In this process only: over
         # e2e the live server reads its own registry.
         from src.adapters import ADAPTER_REGISTRY
 
@@ -415,7 +415,7 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
     def use_gam_adapter_class(self) -> None:
         """Make the tenant a Google Ad Manager seller, and resolve its adapter class as production does.
 
-        In-process and over e2e alike, production's ``seller_accounts`` reads the
+        In-process and over e2e alike, production's ``seller_ad_server`` reads the
         ``AdapterConfig`` record this writes, and the registry's real GAM class answers.
         Three facts make that safe without GAM credentials or a stand-in network:
 
@@ -437,10 +437,8 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
         A REAL operator misconfiguration, exercising a refusal production already
         has: the factory raises ``TenantNotConfiguredError`` (``CONFIGURATION_ERROR``) for an
         ``adapter_type`` that names no adapter id
-        (``AdapterConfigRepository.parse_adapter_id``), and ``seller_accounts`` is read inside the
-        capabilities degradation boundary, so the response degrades and records the
-        advisory exactly as it would for a tenant whose operator typed the adapter
-        name wrong.
+        (``AdapterConfigRepository.parse_adapter_id``), and capabilities answers that refusal
+        as a seller with no ad server: no adapter channels, pricing models or targeting.
 
         This is why the "unavailable" simulation flag is not needed: no new
         production code, no fault-injection branch, and the state the scenario
@@ -454,10 +452,10 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
 
     @realize_e2e(_realize_adapter_unavailable)
     def make_adapter_unavailable(self) -> None:
-        """The tenant's record names an ad server that does not exist, which ``seller_accounts`` refuses.
+        """The tenant's record names an ad server that does not exist, which ``seller_ad_server`` refuses.
 
-        The same real misconfiguration on every transport; production degrades to default
-        channels.
+        The same real misconfiguration on every transport; production answers as for a seller
+        with no ad server.
         """
         self._realize_adapter_unavailable()
 

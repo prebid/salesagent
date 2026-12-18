@@ -148,7 +148,7 @@ class ProductEnv(PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin,
         """The tenant's ``adapter_config`` record names *adapter_type*, for this scenario.
 
         ``get_products`` builds no adapter: it reads the class the record names
-        (``adapter_factory.seller_accounts``), on every transport, so the record is the whole
+        (``adapter_factory.seller_ad_server``), on every transport, so the record is the whole
         setup. The product-discovery tenant is shared by every scenario over e2e, so the
         record's previous ad server is put back when the env exits.
         """
@@ -160,7 +160,7 @@ class ProductEnv(PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin,
     def remove_ad_server_record(self) -> None:
         """The tenant has no ``adapter_config`` record, for this scenario: its operator chose no ad server.
 
-        ``get_products`` reads the record (``adapter_factory.seller_accounts``) on every
+        ``get_products`` reads the record (``adapter_factory.seller_ad_server``) on every
         transport, so deleting it is the whole setup. The product-discovery tenant is shared by
         every scenario over e2e, so the record's ad server is put back when the env exits.
         """

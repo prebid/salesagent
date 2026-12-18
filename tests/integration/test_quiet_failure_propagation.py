@@ -7,7 +7,7 @@ gracefully on expected service failures but propagate programming errors
     Covers: BR-RULE-079-01
 
 The seller is real: its tenant, its ``adapter_config`` record (which ``get_products`` reads
-for each product's adapter defaults, ``adapter_factory.seller_accounts``) and its priced
+for each product's adapter defaults, ``adapter_factory.seller_ad_server``) and its priced
 product are rows, read through production's own unit of work. Only the enrichment service
 each test breaks is replaced.
 """

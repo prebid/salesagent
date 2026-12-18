@@ -75,21 +75,21 @@ def _tenant_with_a_portfolio(env: IntegrationEnv) -> tuple:
 
 
 @pytest.mark.requires_db
-class TestMisconfiguredAdapterDegrades:
-    """An adapter_type production cannot resolve degrades discovery, advisory and all."""
+class TestUnknownAdapterTypeIsNoAdServer:
+    """An adapter_type naming no adapter answers as a seller with no ad server."""
 
     def test_unresolvable_adapter_type_omits_channel_scope(self, integration_db):
         """A tenant pointed at an ad server that does not exist still gets an answer.
 
         The factory raises ``TenantNotConfiguredError`` (``CONFIGURATION_ERROR``) for an
-        ``adapter_type`` that names no adapter id; that call sits inside the
-        capabilities degradation boundary, so the response omits primary_channels and
-        records an advisory rather than failing. Omission is the pin's spelling of
-        unknown scope ("Omission means channel scope is unknown"); a present array is an
-        exhaustive brief-routing allowlist, so a guessed ``[display]`` would turn buyers
-        away for every other channel. This is the state the two UC-010 degradation
-        scenarios describe, reached the way a real operator reaches it -- by typing the
-        adapter name wrong.
+        ``adapter_type`` that names no adapter id, as for a tenant with no record, and
+        capabilities answers that refusal as a seller with no ad server: primary_channels is
+        omitted and no advisory is recorded, since that is the seller's real state rather than
+        a failed lookup. Omission is the pin's spelling of unknown scope ("Omission means
+        channel scope is unknown"); a present array is an exhaustive brief-routing allowlist,
+        so a guessed ``[display]`` would turn buyers away for every other channel. This is the
+        state the UC-010 adapter-unavailable rows describe, reached the way a real operator
+        reaches it -- by typing the adapter name wrong.
         """
         with IntegrationEnv(tenant_id="t_bad_adapter", principal_id="p_bad_adapter") as env:
             tenant, _principal = _tenant_with_a_portfolio(env)
@@ -105,11 +105,7 @@ class TestMisconfiguredAdapterDegrades:
             "expected primary_channels omitted (unknown scope) for a tenant whose adapter_type "
             f"cannot be resolved, got {channels!r}"
         )
-        assert response.errors, (
-            "expected a top-level advisory recording the degradation "
-            "(get-adcp-capabilities-response.json#/properties/errors); got none, so the "
-            "buyer cannot tell a missing section from an empty one"
-        )
+        assert not response.errors, f"a seller with no ad server recorded an advisory: {response.errors!r}"
 
     def test_a_resolvable_adapter_is_unaffected(self, integration_db):
         """The control: a normally-configured tenant degrades nothing and advises nothing."""
