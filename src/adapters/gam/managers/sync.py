@@ -22,9 +22,9 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from src.adapters.gam.client import GAMClientManager
+from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
 from src.adapters.gam.managers.inventory import GAMInventoryManager
 from src.adapters.gam.managers.orders import GAMOrdersManager
-from src.adapters.gam_inventory_discovery import GAMInventoryDiscovery
 from src.core.database.models import SyncJob
 from src.services.sync_jobs import recording_job_failure
 
@@ -412,8 +412,8 @@ class GAMSyncManager:
         Returns:
             The created job's sync id
         """
-        # Imported here: GoogleAdManager imports this package.
-        from src.adapters.google_ad_manager import GoogleAdManager
+        # Imported here: gam.Adapter imports this package.
+        from src.adapters import gam
         from src.core.database.repositories.uow import SyncJobUoW
 
         sync_id = f"sync_{self.tenant_id}_{sync_type}_{int(datetime.now(UTC).timestamp())}"
@@ -423,7 +423,7 @@ class GAMSyncManager:
             uow.sync_jobs.create(
                 sync_id,
                 sync_type,
-                adapter_type=GoogleAdManager.id,
+                adapter_type=gam.ID,
                 status="pending",
                 triggered_by=triggered_by,
                 triggered_by_id=f"{triggered_by}_sync",

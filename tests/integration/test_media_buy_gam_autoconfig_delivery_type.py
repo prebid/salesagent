@@ -22,7 +22,7 @@ from unittest.mock import patch
 
 import pytest
 
-from src.adapters.google_ad_manager import GoogleAdManager
+from src.adapters import gam
 from src.core.schemas import CreateMediaBuyRequest
 from src.services.gam_product_config_service import GAMProductConfigService
 from tests.factories import PricingOptionFactory, ProductFactory
@@ -88,7 +88,7 @@ def _auto_configure(product_id: str, **product_columns: Any) -> dict[str, Any]:
         PricingOptionFactory(product=product, pricing_model="cpm", currency="USD", is_fixed=True)
 
         # Enter the GAM auto-config branch, guarded by the adapter's id (``adapter.id``).
-        env.mock["adapter"].return_value.id = GoogleAdManager.id
+        env.mock["adapter"].return_value.id = gam.ID
 
         with patch.object(GAMProductConfigService, "generate_default_config", side_effect=_spy):
             env.call_impl(req=_make_request(product_id))

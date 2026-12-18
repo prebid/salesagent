@@ -120,8 +120,8 @@ from enum import StrEnum
 
 from sqlalchemy.exc import SQLAlchemyError
 
+from src.adapters import gam
 from src.adapters.base import AdapterCreateRequest, AdapterCreateResult
-from src.adapters.google_ad_manager import GoogleAdManager
 from src.core.adapter_factory import Adapter, BuyAdapters
 from src.core.audit_logger import get_audit_logger
 from src.core.context_manager import get_context_manager
@@ -3423,7 +3423,7 @@ async def _create_media_buy_impl(
         products_in_buy = [p for p in catalog if p.product_id in product_ids]
 
         # Validate and auto-generate GAM implementation_config for each product if needed
-        if adapter.id == GoogleAdManager.id:
+        if isinstance(adapter, gam.Adapter):
             gam_validator = GAMProductConfigService()
             config_errors = []
 
@@ -3544,7 +3544,7 @@ async def _create_media_buy_impl(
         # Note: Key-value pairs are NOT aggregated here anymore.
         # Each product maintains its own custom_targeting_keys in implementation_config
         # which will be applied separately to its corresponding line item in GAM.
-        # GoogleAdManager.create_media_buy reads it into a CustomTargeting and ANDs it with the
+        # gam.Adapter.create_media_buy reads it into a CustomTargeting and ANDs it with the
         # buyer's in GAMTargetingManager.build_targeting.
 
         # Convert products to MediaPackages

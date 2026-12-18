@@ -352,12 +352,12 @@ class TestGAMAdapterErrorTaxonomy:
 
 
 class TestGAMAdapterSeamPreservesClassification:
-    """The classification survives ``GoogleAdManager.create_media_buy``.
+    """The classification survives ``gam.Adapter.create_media_buy``.
 
     ``orders_manager.create_order`` classifies an ad-server refusal into the AdCP
     error the buyer should read. The tool layer then re-raises a typed
     ``AdCPSalesAgentError`` untouched. Between those two is this seam
-    (google_ad_manager.py:672), and nothing pinned it: an ``except Exception``
+    (gam/adapter.py:672), and nothing pinned it: an ``except Exception``
     introduced around that call would re-collapse every refusal to one code while
     the manager-level and wire-level tests both stayed green.
 
@@ -400,9 +400,9 @@ class TestGAMProductUnavailableRaiseSites:
 
     Two distinct pre-order validation conditions raise the same class:
       1. Product config missing — the package's product is absent from the DB,
-         so ``products_map`` never gets an entry (google_ad_manager.py:540).
+         so ``products_map`` never gets an entry (gam/adapter.py:540).
       2. No inventory targeting — the product exists but its implementation_config
-         carries neither ad units nor placements (google_ad_manager.py:561).
+         carries neither ad units nor placements (gam/adapter.py:561).
 
     test_typed_error_wire_codes.py pins the class -> wire-code mapping by
     constructing the exception directly; here the production validation loop is

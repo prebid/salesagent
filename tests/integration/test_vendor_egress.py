@@ -113,7 +113,7 @@ def _principal(adapter: str, mappings: dict[str, Any] | None = None) -> Principa
 
 def _mock_ad_server(origin: LocalOrigin):
     """A mock adapter configured to post its HITL completion webhook at *origin*."""
-    from src.adapters.mock_ad_server import MockAdServer
+    from src.adapters import mock
 
     principal = Principal(
         principal_id="test_principal",
@@ -129,7 +129,7 @@ def _mock_ad_server(origin: LocalOrigin):
             }
         },
     )
-    return MockAdServer(
+    return mock.Adapter(
         config={}, principal=principal, tenant_id="test_tenant", order_name_template=None, tenant_ai_config=None
     )
 
@@ -190,7 +190,7 @@ def test_gam_report_download_does_not_retry_a_failing_origin(local_origin_tls, m
     ``allow_local_origin`` opens the seam's hatches — the check is a
     Google-provenance guard on the URL, and a loopback origin is not Google.
     """
-    from src.adapters import gam_reporting_service as grs
+    from src.adapters.gam import reporting_service as grs
 
     allow_local_origin(monkeypatch)
     fast_backoff(monkeypatch)
@@ -385,7 +385,7 @@ def test_mock_ad_server_webhook_posts_the_completion_payload(local_origin_tls, m
 
 
 def test_gam_report_download_parses_the_gzipped_csv(local_origin_tls, monkeypatch):
-    from src.adapters import gam_reporting_service as grs
+    from src.adapters.gam import reporting_service as grs
 
     allow_local_origin(monkeypatch)
     monkeypatch.setattr(grs.ReportingConfig, "ALLOWED_DOMAINS", ["127.0.0.1"])
@@ -674,7 +674,7 @@ def _gam_reporting_service(origin: LocalOrigin):
     ``network_timezone`` is passed so construction never reaches
     ``NetworkService`` — the timezone lookup is not on the path under test.
     """
-    from src.adapters.gam_reporting_service import GAMReportingService
+    from src.adapters.gam.reporting_service import GAMReportingService
 
     client = stub_gam_client()
     serve_gam_report(client, download_url=f"{origin.base_url}/report.csv.gz")

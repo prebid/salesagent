@@ -1289,7 +1289,7 @@ Feature: BR-UC-001 Discover Available Inventory
     When the Buyer Agent sends a get_products request with channels filter <partition>
     Then the filter result should be <outcome>
     # The Background's product, prod_a_banner, declares no channels, so it offers the tenant
-    # ad server's defaults (MockAdServer.default_channels: display, olv, streaming_audio,
+    # ad server's defaults (mock.Adapter.default_channels: display, olv, streaming_audio,
     # social); a product that declares channels offers exactly those. A declared product
     # matched on the defaults instead would come back for display, social and streaming_audio,
     # and would not for retail_media, which no default names (GH #1532). The outcomes name the

@@ -14,7 +14,7 @@ import pytest
 from adcp.types import LegacyProduct as LibraryProduct
 from sqlalchemy import delete
 
-from src.adapters.mock_ad_server import MockAdServer
+from src.adapters import mock
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Creative, MediaBuy, Principal, Tenant
 from src.core.database.models import PricingOption as DBPricingOption
@@ -103,7 +103,7 @@ class TestSchemaFieldMapping:
         # validation. Both are the defect this module was opened for.
         converted = convert_product_model_to_schema(
             product,
-            adapter_class=MockAdServer,
+            adapter_class=mock.Adapter,
             publisher_properties=product.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY),
         )
 

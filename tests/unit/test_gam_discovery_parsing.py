@@ -10,7 +10,7 @@ GH #1078 H6.
 
 import pytest
 
-from src.adapters.gam_orders_discovery import LineItem, Order, OrderStatus
+from src.adapters.gam.orders_discovery import LineItem, Order, OrderStatus
 
 pytestmark = pytest.mark.unit
 

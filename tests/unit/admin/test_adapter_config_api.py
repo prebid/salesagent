@@ -23,7 +23,7 @@ class TestAdapterConfigAPI:
         assert schemas is None
 
     def test_mock_connection_config_validation(self):
-        """MockConnectionConfig should validate input."""
+        """mock.Settings should validate input."""
         schemas = get_adapter_schemas("mock")
         config_class = schemas.connection_config
 

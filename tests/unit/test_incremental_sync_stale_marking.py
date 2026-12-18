@@ -132,7 +132,7 @@ def _run_sync_with_mode(sync_mode, mocks):
                 return_value=mock_scoped_session,
             ),
             patch(
-                "src.adapters.gam_inventory_discovery.GAMInventoryDiscovery",
+                "src.adapters.gam.inventory_discovery.GAMInventoryDiscovery",
                 return_value=mocks["discovery"],
             ),
             patch(

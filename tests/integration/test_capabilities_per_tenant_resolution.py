@@ -10,7 +10,7 @@ and had ``src/core/helpers/adapter_helpers.py`` read it to override the seller's
 channels, targeting and availability; a1b79d22d deleted those three reads as the
 testing-hook channel they were, and prebid/salesagent#1891 asks whether this repo
 should carry such surfaces at all. Two facts settled it: ``test_behavior`` is not
-in ``MockConnectionConfig`` (which is ``extra="forbid"``), and
+in ``mock.Settings`` (which is ``extra="forbid"``), and
 ``save_adapter_config`` replaces ``config_json`` wholesale -- so an operator
 saving mock config through the admin UI silently deletes it.
 
@@ -32,7 +32,7 @@ forbids adding a field for a posture production cannot back. The three scenarios
 that need it are recorded in ``tests/bdd/e2e_rest_known_failures.txt``.
 
 These tests run the real path unpatched -- real Postgres via ``IntegrationEnv``,
-real repositories, real ``MockAdServer`` -- so each fails if the resolution regresses.
+real repositories, real ``mock.Adapter`` -- so each fails if the resolution regresses.
 
 Covers: salesagent-689e (superseded), #1871, salesagent-piyo (the portfolio
 precondition these scenarios have to satisfy -- see ``_tenant_with_a_portfolio``).
@@ -43,7 +43,7 @@ from __future__ import annotations
 import pytest
 from adcp.types.domains.enums.channels import MediaChannel
 
-from src.adapters.mock_ad_server import MockAdServer
+from src.adapters import mock
 from tests.factories import ProductFactory
 from tests.factories.core import set_adapter_type
 from tests.factories.publisher import authorize_publishers
@@ -119,7 +119,7 @@ class TestUnknownAdapterTypeIsNoAdServer:
 
         assert response.media_buy is not None
         assert response.media_buy.portfolio.primary_channels == [
-            CHANNEL for CHANNEL in MediaChannel if CHANNEL.value in MockAdServer.default_channels
+            CHANNEL for CHANNEL in MediaChannel if CHANNEL.value in mock.Adapter.default_channels
         ], (
             "a tenant on the mock adapter with no catalog must report the adapter class's "
             f"own default_channels, got {response.media_buy.portfolio.primary_channels!r}"
@@ -172,8 +172,8 @@ class TestPortfolioChannelsComeFromTheCatalog:
             response = _get_adcp_capabilities_impl(None, env.identity)
 
         channels = {channel.value for channel in response.media_buy.portfolio.primary_channels}
-        assert channels == set(MockAdServer.default_channels), (
-            f"expected the adapter defaults {sorted(MockAdServer.default_channels)} for a product "
+        assert channels == set(mock.Adapter.default_channels), (
+            f"expected the adapter defaults {sorted(mock.Adapter.default_channels)} for a product "
             f"declaring no channels, got {sorted(channels)}"
         )
 
@@ -193,7 +193,7 @@ class TestPortfolioChannelsComeFromTheCatalog:
             response = _get_adcp_capabilities_impl(None, env.identity)
 
         channels = {channel.value for channel in response.media_buy.portfolio.primary_channels}
-        assert channels == set(MockAdServer.default_channels), (
+        assert channels == set(mock.Adapter.default_channels), (
             f"expected the adapter defaults for a tenant with no catalog, got {sorted(channels)}"
         )
 

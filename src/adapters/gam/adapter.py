@@ -16,7 +16,7 @@ import logging
 import uuid
 from collections.abc import Sequence
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 if TYPE_CHECKING:
     from src.core.schemas import Snapshot
@@ -32,8 +32,11 @@ from src.adapters.base import (
 )
 
 # Import modular components
+from src.adapters.gam import ID
 from src.adapters.gam.client import GAMClientManager, current_network_time_zone
 from src.adapters.gam.creative_plan import plan_or_refuse
+from src.adapters.gam.data_freshness import GAMDataFreshnessValidator
+from src.adapters.gam.implementation_config_schema import CustomTargeting
 from src.adapters.gam.managers import (
     GAMCreativesManager,
     GAMInventoryManager,
@@ -50,9 +53,8 @@ from src.adapters.gam.managers.orders import (
     read_product_settings,
 )
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
+from src.adapters.gam.settings import Settings
 from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_exception
-from src.adapters.gam_data_freshness import GAMDataFreshnessValidator
-from src.adapters.gam_implementation_config_schema import CustomTargeting
 from src.core.audit_logger import AuditLogger
 from src.core.errors.codes import AppErrorCode
 from src.core.errors.details import (
@@ -93,10 +95,10 @@ from src.services.ai.config import SellerAIConfig
 logger = logging.getLogger(__name__)
 
 
-class GoogleAdManager(AdServerAdapter):
+class Adapter(AdServerAdapter):
     """Google Ad Manager adapter using modular architecture."""
 
-    id: ClassVar[Literal["google_ad_manager"]] = "google_ad_manager"
+    connection_config_class = Settings
 
     capabilities = AdapterCapabilities(
         supports_realtime_reporting=True,  # Snapshots via cached GAM line item stats
@@ -146,7 +148,7 @@ class GoogleAdManager(AdServerAdapter):
                 for the order name's ``{auto_name}``. Required: ``None`` means the seller
                 configured nothing, so it is stated, never defaulted.
         """
-        super().__init__(config, principal, None, tenant_id)
+        super().__init__(config, principal, None, tenant_id, adapter_id=ID)
         assert self.tenant_id is not None  # Guaranteed by base class validation
 
         self.network_code = network_code
@@ -273,7 +275,7 @@ class GoogleAdManager(AdServerAdapter):
         if not hasattr(self.principal, "platform_mappings"):
             return False
 
-        gam_mappings = self.principal.platform_mappings.get(self.id, {})
+        gam_mappings = self.principal.platform_mappings.get(ID, {})
         return bool(gam_mappings.get("gam_admin", False) or gam_mappings.get("is_admin", False))
 
     def _require_creatives_manager(self) -> GAMCreativesManager:
@@ -432,7 +434,7 @@ class GoogleAdManager(AdServerAdapter):
         Returns:
             AdapterCreateResult with GAM order details
         """
-        self.log("[bold]GoogleAdManager.create_media_buy[/bold] - Creating GAM order")
+        self.log("[bold]gam.Adapter.create_media_buy[/bold] - Creating GAM order")
 
         # Validate pricing models - check GAM compatibility
         if package_pricing_info:
@@ -1007,7 +1009,7 @@ class GoogleAdManager(AdServerAdapter):
         Returns:
             AdapterGetMediaBuyDeliveryResponse with real metrics from GAM
         """
-        from src.adapters.gam_reporting_service import GAMReportingService
+        from src.adapters.gam.reporting_service import GAMReportingService
         from src.core.database.database_session import get_db_session
         from src.core.database.repositories.media_buy import MediaBuyRepository
         from src.core.schemas import AdapterPackageDelivery, DeliveryTotals

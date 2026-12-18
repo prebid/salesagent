@@ -1,7 +1,7 @@
 """Integration tests for GAM adapter authentication — OAuth and service account paths.
 
 Verifies that get_adapter() correctly passes credentials from AdapterConfig (DB)
-through to GoogleAdManager for both authentication methods.
+through to gam.Adapter for both authentication methods.
 
 This is a regression harness for #1163: get_adapter() drops service_account_json,
 breaking all MCP/A2A tool operations for service-account tenants.
@@ -214,30 +214,30 @@ class TestGetAdapterGAMAuth:
     """
 
     def test_oauth_tenant_creates_adapter_successfully(self, oauth_tenant):
-        """get_adapter() with OAuth tenant must return a GoogleAdManager."""
-        from src.adapters.google_ad_manager import GoogleAdManager
+        """get_adapter() with OAuth tenant must return a gam.Adapter."""
+        from src.adapters import gam
 
         adapter = _adapter_for(oauth_tenant["tenant_id"], oauth_tenant["principal_id"])
 
-        assert isinstance(adapter, GoogleAdManager)
+        assert isinstance(adapter, gam.Adapter)
         assert adapter.refresh_token == "test_oauth_refresh_token"
 
     def test_sa_tenant_creates_adapter_successfully(self, sa_tenant, _encryption_key):
-        """get_adapter() with service account tenant must return a GoogleAdManager.
+        """get_adapter() with service account tenant must return a gam.Adapter.
 
         BUG (#1163): This currently FAILS because get_adapter() never includes
-        service_account_json in the config dict. The GoogleAdManager constructor
+        service_account_json in the config dict. The gam.Adapter constructor
         sees refresh_token="" and service_account_json=None, so all three auth
         fields are falsy and it raises ValueError.
 
         After the fix, this test should pass.
         """
-        from src.adapters.google_ad_manager import GoogleAdManager
+        from src.adapters import gam
 
         # This should NOT raise — but currently does (#1163)
         adapter = _adapter_for(sa_tenant["tenant_id"], sa_tenant["principal_id"])
 
-        assert isinstance(adapter, GoogleAdManager)
+        assert isinstance(adapter, gam.Adapter)
         assert adapter.service_account_json is not None
 
     def test_sa_tenant_config_dict_has_correct_keys(self, sa_tenant, _encryption_key):

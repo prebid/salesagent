@@ -14,8 +14,7 @@ from decimal import Decimal
 import pytest
 from adcp.types import CreativePolicy
 
-from src.adapters.google_ad_manager import GoogleAdManager
-from src.adapters.mock_ad_server import MockAdServer
+from src.adapters import gam, mock
 from src.core.database.models import (
     Principal as PrincipalModel,
 )  # Need both for contract test
@@ -506,8 +505,8 @@ class TestAdCPContract:
         assert schema.name == "Test Advertiser"
 
         # Test adapter ID retrieval (AdCP requirement for multi-platform support)
-        assert schema.get_adapter_id(GoogleAdManager.id) == "123456"
-        assert schema.get_adapter_id(MockAdServer.id) == "test"
+        assert schema.get_adapter_id(gam.ID) == "123456"
+        assert schema.get_adapter_id(mock.ID) == "test"
 
     def test_adcp_get_products_request(self):
         """Test AdCP get_products request per spec - all fields optional.

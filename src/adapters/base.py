@@ -350,11 +350,6 @@ class CreativeEngineAdapter(ABC):
 class AdServerAdapter(ABC):
     """Abstract base class for ad server adapters."""
 
-    #: The adapter's identity: the ``adapter_type`` a record names it by, the key of the registry
-    #: (``src/adapters/__init__.py``) and of a principal's ``platform_mappings``. Each adapter
-    #: class writes its own, once; everything else reads it off the class.
-    id: ClassVar[str]
-
     # Default advertising channels supported by this adapter
     # Subclasses should override with their supported channels
     default_channels: list[str] = []
@@ -379,7 +374,10 @@ class AdServerAdapter(ABC):
         principal: Principal,
         creative_engine: CreativeEngineAdapter | None = None,
         tenant_id: str | None = None,
+        *,
+        adapter_id: str,
     ):
+        """``adapter_id`` is the adapter module's ``ID``, which each adapter passes for itself."""
         if not tenant_id:
             raise AdCPConfigurationError()
         self.config = config
@@ -389,10 +387,10 @@ class AdServerAdapter(ABC):
         self.tenant_id = tenant_id
         self.console = Console()
 
-        self.adapter_principal_id = principal.get_adapter_id(self.id)
+        self.adapter_principal_id = principal.get_adapter_id(adapter_id)
 
         # The audit logger tags each row with the adapter's id
-        self.audit_logger = get_audit_logger(self.id, tenant_id)
+        self.audit_logger = get_audit_logger(adapter_id, tenant_id)
 
         # Manual approval mode - requires human approval for all operations
         self.manual_approval_required = config.get("manual_approval_required", False)
@@ -768,3 +766,23 @@ class AdServerAdapter(ABC):
             The adapter's formats, each with ``canonical.kind`` set (empty by default).
         """
         return []
+
+
+class AdapterModule(Protocol):
+    """What an adapter module exposes: the interface every package under ``src/adapters/`` satisfies.
+
+    An adapter is a module (``src.adapters.gam``, ``src.adapters.mock``), not a class. ``ID`` is
+    the module constant a record stores and the registry keys by; ``Adapter`` and ``Settings``
+    carry the same names in every module. The registry (``src.adapters.ADAPTERS``) is typed by
+    this protocol, so mypy checks each module against it. The interface grows one concern at a
+    time (docs/design/ad-server-boundary.md, "An adapter is a module").
+    """
+
+    @property
+    def ID(self) -> str: ...  # noqa: N802 -- the module constant's name
+
+    @property
+    def Adapter(self) -> type[AdServerAdapter]: ...  # noqa: N802 -- the module's class
+
+    @property
+    def Settings(self) -> type[BaseConnectionConfig]: ...  # noqa: N802 -- the module's class

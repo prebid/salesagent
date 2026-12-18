@@ -22,7 +22,7 @@ from uuid import uuid4
 
 import httpx
 
-from src.adapters.mock_ad_server import simulate_breakdowns
+from src.adapters.mock.adapter import simulate_breakdowns
 from src.core.config import get_settings
 from src.core.schemas import (
     AdapterGetMediaBuyDeliveryResponse,
@@ -925,7 +925,7 @@ class DeliveryPollMixin(AdServerStandInMixin):
         ``by_placement`` carries per-placement metrics the seller reports. It is
         threaded here rather than injected by a step because the e2e branch gets
         it for free: ``_persist_simulation_config`` dumps this whole response into
-        the ``delivery_simulation_configs`` row the live server's MockAdServer
+        the ``delivery_simulation_configs`` row the live server's mock.Adapter
         reads back verbatim, so a scenario that names placement metrics grades the
         same data on every transport. Without it ``_build_placement_breakdown``
         synthesizes a split from ONE weight vector, which is rank-identical across

@@ -2904,8 +2904,8 @@ Feature: BR-UC-002 Create Media Buy
     # stops the harness faking the adapter decision — so the request is answered by
     # whatever production selection actually picks. A selection that reaches GAM
     # cannot answer at all from a deployment holding no GAM credential:
-    # GoogleAdManager.__init__ raises AdCPConfigurationError(field="authentication")
-    # at google_ad_manager.py:176, which is BEFORE the client manager is built and
+    # gam.Adapter.__init__ raises AdCPConfigurationError(field="authentication")
+    # at gam/adapter.py:176, which is BEFORE the client manager is built and
     # therefore well before createOrders. So "completed" here is strictly stronger
     # than "createOrders was not called" — it says the GAM adapter was never
     # CONSTRUCTED for this request. Pinned AdCP 3.1.1

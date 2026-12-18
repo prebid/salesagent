@@ -510,7 +510,7 @@ def _seed_vector_product(session: Session, tenant_id: str) -> None:
             tenant_id=tenant_id,
             product_id=product_id,
             # The mock adapter simulates an ad server's capacity and refuses a CPM package
-            # over 1,000,000 impressions (src/adapters/mock_ad_server.py). Impressions are
+            # over 1,000,000 impressions (src/adapters/mock/adapter.py). Impressions are
             # budget/rate*1000, so the RATE is what decides whether a storyboard-sized
             # budget fits: at 10.0 the corpus's 25,000 budget asked for 2,500,000 and was
             # refused on `packages[0].impressions` -- a fixture ceiling, not a contract.

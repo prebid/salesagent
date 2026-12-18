@@ -15,9 +15,8 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+from src.adapters import gam, mock
 from src.adapters.base import AdServerAdapter
-from src.adapters.google_ad_manager import GoogleAdManager
-from src.adapters.mock_ad_server import MockAdServer
 from src.core.database.models import PricingOption
 from src.core.database.models import Product as ProductModel
 from src.core.product_conversion import convert_product_model_to_schema, default_reporting_capabilities
@@ -127,7 +126,7 @@ class TestConversionDeliveryMeasurementDefaults:
         )
         schema_product = convert_product_model_to_schema(
             db_product,
-            adapter_class=GoogleAdManager,
+            adapter_class=gam.Adapter,
             publisher_properties=db_product.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY),
         )
         assert schema_product.delivery_measurement.provider == "ias"
@@ -138,7 +137,7 @@ class TestConversionDeliveryMeasurementDefaults:
         db_product = _make_db_product(delivery_measurement=None)
         schema_product = convert_product_model_to_schema(
             db_product,
-            adapter_class=GoogleAdManager,
+            adapter_class=gam.Adapter,
             publisher_properties=db_product.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY),
         )
         assert schema_product.delivery_measurement.provider == "google_ad_manager"
@@ -148,7 +147,7 @@ class TestConversionDeliveryMeasurementDefaults:
         db_product = _make_db_product(delivery_measurement=None)
         schema_product = convert_product_model_to_schema(
             db_product,
-            adapter_class=MockAdServer,
+            adapter_class=mock.Adapter,
             publisher_properties=db_product.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY),
         )
         assert schema_product.delivery_measurement.provider == "mock"
@@ -209,18 +208,18 @@ class TestAdapterClassAttributes:
     """Verify adapter classes declare default_delivery_measurement."""
 
     def test_gam_adapter_has_delivery_measurement(self):
-        """GoogleAdManager declares default_delivery_measurement."""
-        from src.adapters.google_ad_manager import GoogleAdManager
+        """gam.Adapter declares default_delivery_measurement."""
+        from src.adapters import gam
 
-        assert hasattr(GoogleAdManager, "default_delivery_measurement")
-        assert GoogleAdManager.default_delivery_measurement["provider"] == "google_ad_manager"
+        assert hasattr(gam.Adapter, "default_delivery_measurement")
+        assert gam.Adapter.default_delivery_measurement["provider"] == "google_ad_manager"
 
     def test_mock_adapter_has_delivery_measurement(self):
-        """MockAdServer declares default_delivery_measurement."""
-        from src.adapters.mock_ad_server import MockAdServer
+        """mock.Adapter declares default_delivery_measurement."""
+        from src.adapters import mock
 
-        assert hasattr(MockAdServer, "default_delivery_measurement")
-        assert MockAdServer.default_delivery_measurement["provider"] == "mock"
+        assert hasattr(mock.Adapter, "default_delivery_measurement")
+        assert mock.Adapter.default_delivery_measurement["provider"] == "mock"
 
     def test_base_adapter_has_default(self):
         """AdServerAdapter base class has publisher default."""

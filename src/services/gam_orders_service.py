@@ -15,8 +15,8 @@ from typing import Any, cast
 from sqlalchemy import create_engine, or_, select
 from sqlalchemy.orm import Session, joinedload, scoped_session, sessionmaker
 
-from src.adapters.gam_orders_discovery import GAMOrdersDiscovery, LineItem, Order
-from src.adapters.google_ad_manager import GoogleAdManager
+from src.adapters import gam
+from src.adapters.gam.orders_discovery import GAMOrdersDiscovery, LineItem, Order
 from src.core.database.db_config import DatabaseConfig
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import AdapterConfig, GAMLineItem, GAMOrder
@@ -79,7 +79,7 @@ class GAMOrdersService:
         sync_job = sync_jobs.create(
             f"orders_sync_{tenant_id}_{int(datetime.now(UTC).timestamp())}",
             "orders",
-            adapter_type=GoogleAdManager.id,
+            adapter_type=gam.ID,
             status="running",
             triggered_by=triggered_by,
             triggered_by_id=triggered_by_id,

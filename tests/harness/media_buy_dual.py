@@ -46,7 +46,7 @@ def _adapter_update_calls_on_the_live_stack(self: MediaBuyDualEnv) -> list[tuple
 def _refuse_update_action_on_the_live_stack(self: MediaBuyDualEnv, action: str) -> None:
     """Realize ``refuse_adapter_update_action`` on the live stack: the ``test_behavior`` row.
 
-    The live server runs the real ``MockAdServer``, which fails the one ``update_media_buy``
+    The live server runs the real ``mock.Adapter``, which fails the one ``update_media_buy``
     action named by ``fail_on_update_action`` and lets every other action through.
     """
     from tests.factories.core import set_adapter_test_behavior
@@ -121,7 +121,7 @@ class MediaBuyDualEnv(MediaBuyCreateEnv):
         The update tool calls the ad server once per package change and once for the campaign
         pause, so this is what lets one request reach the ad server and then be refused on a
         later call. The refusal is the transient ad-server failure (``SERVICE_UNAVAILABLE``),
-        the same class ``MockAdServer`` raises for the ``test_behavior`` knob the live branch sets.
+        the same class ``mock.Adapter`` raises for the ``test_behavior`` knob the live branch sets.
         """
         from src.core.exceptions import AdCPAdapterError
 

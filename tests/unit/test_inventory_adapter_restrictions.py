@@ -12,7 +12,7 @@ class TestInventoryAdapterRestrictions:
 
     def test_mock_adapter_has_built_in_inventory(self):
         """Mock adapter should provide built-in inventory via get_available_inventory()."""
-        from src.adapters.mock_ad_server import MockAdServer
+        from src.adapters import mock
         from src.core.schemas import Principal
 
         # Create mock principal (use schemas.Principal, not models.Principal)
@@ -23,7 +23,7 @@ class TestInventoryAdapterRestrictions:
         )
 
         # Create mock adapter
-        adapter = MockAdServer(
+        adapter = mock.Adapter(
             config={}, principal=principal, tenant_id="test_tenant", order_name_template=None, tenant_ai_config=None
         )
 
@@ -56,7 +56,7 @@ class TestInventoryAdapterRestrictions:
         """
         from datetime import UTC, datetime, timedelta
 
-        from src.adapters.mock_ad_server import MockAdServer
+        from src.adapters import mock
         from src.core.schemas import MediaPackage, Principal
 
         principal = Principal(
@@ -64,7 +64,7 @@ class TestInventoryAdapterRestrictions:
             name="Test Advertiser",
             platform_mappings={},
         )
-        adapter = MockAdServer(
+        adapter = mock.Adapter(
             config={}, principal=principal, tenant_id="test_tenant", order_name_template=None, tenant_ai_config=None
         )
 

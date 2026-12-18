@@ -6,8 +6,8 @@ import logging
 from flask import Blueprint, jsonify, render_template, request
 from sqlalchemy import String, func, or_, select
 
+from src.adapters import gam
 from src.adapters.gam.connection import require_gam_config
-from src.adapters.google_ad_manager import GoogleAdManager
 from src.admin.form_validation import json_object_body
 from src.admin.utils import execute_limited, get_tenant_config_from_db, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
@@ -202,7 +202,7 @@ def get_targeting_values(tenant_id, key_id):
         adapter_config = require_gam_config(AdapterConfigRepository(db_session, tenant_id))
 
         from src.adapters.gam.client import GAMClientManager
-        from src.adapters.gam_inventory_discovery import GAMInventoryDiscovery
+        from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
 
         gam_ad_manager_client = GAMClientManager.for_adapter_config(adapter_config).get_client()
         gam_client = GAMInventoryDiscovery(client=gam_ad_manager_client, tenant_id=tenant_id)
@@ -244,7 +244,7 @@ def inventory_browser(tenant_id):
 
         # Check adapter type - GAM inventory features (ad units, placements) only for GAM
         # But Publishers & Properties tab is available for all adapters
-        is_gam = tenant.adapter_type == GoogleAdManager.id
+        is_gam = tenant.adapter_type == gam.ID
 
         # Note: We allow non-GAM tenants to access this page for the Publishers & Properties tab
 
@@ -553,7 +553,7 @@ def sync_inventory(tenant_id):
 
         # Check adapter type - inventory sync is only for GAM
         adapter_type = AdapterConfigRepository(db_session, tenant_id).require_adapter_type()
-        if adapter_type != GoogleAdManager.id:
+        if adapter_type != gam.ID:
             return (
                 jsonify(
                     {
@@ -1205,7 +1205,7 @@ def get_inventory_sizes(tenant_id):
                 continue
 
             # GAM sync writes sizes as dicts ({"width": W, "height": H} — see
-            # src/adapters/gam_inventory_discovery.py:54,70). Legacy rows may still
+            # src/adapters/gam/inventory_discovery.py:54,70). Legacy rows may still
             # hold "WxH" strings. Normalize both shapes to "WxH" here.
             item_sizes = metadata.get("sizes", [])
             if isinstance(item_sizes, list):

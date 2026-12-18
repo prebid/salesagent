@@ -113,7 +113,7 @@ Every operation logs:
 
 Example:
 ```
-2024-01-15 10:30:45 [INFO] GoogleAdManager.create_media_buy for principal 'ACME Corp' (GAM advertiser ID: 123456789)
+2024-01-15 10:30:45 [INFO] gam.Adapter.create_media_buy for principal 'ACME Corp' (GAM advertiser ID: 123456789)
 2024-01-15 10:30:46 [INFO] ✓ Created GAM Order ID: 987654321
 ```
 

@@ -16,7 +16,7 @@
 # The delivery_reporting storyboard's get_delivery step ("media_buy_deliveries array with at
 # least one entry") runs against the Mock adapter, so the storyboard runner never reaches a
 # GAM seller. These scenarios grade that obligation for a GAM seller, with the real
-# GoogleAdManager adapter and only Google's SOAP client and report download stood in. The
+# gam.Adapter adapter and only Google's SOAP client and report download stood in. The
 # buyer observes the outcome on the get_media_buy_delivery response.
 #
 # Transports: a2a, mcp and rest. On e2e the tenant

@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from src.adapters.mock_ad_server import MockAdServer
+from src.adapters import mock
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Principal, Tenant
 from tests.factories.principal import plaintext_token_for
@@ -45,7 +45,7 @@ def mock_adapter(integration_db):
 
         # Create adapter
         config = {"adapters": {"mock": {"enabled": True}}}
-        adapter = MockAdServer(
+        adapter = mock.Adapter(
             principal=principal,
             config=config,
             tenant_id=tenant.tenant_id,

@@ -1,6 +1,6 @@
 # Mock adapter
 
-The mock adapter ([`src/adapters/mock_ad_server.py`](../../../src/adapters/mock_ad_server.py))
+The mock adapter ([`src/adapters/mock/adapter.py`](../../../src/adapters/mock/adapter.py))
 is a simulated ad server: it implements the full `AdServerAdapter` interface
 without external API credentials or network calls. It backs local development,
 CI, and most of this repository's test suites, and it can compress a campaign's
@@ -28,7 +28,7 @@ adapters sit in the system.
 
 ## Implemented interface
 
-`MockAdServer` subclasses `AdServerAdapter` and implements all six of its
+`mock.Adapter` subclasses `AdServerAdapter` and implements all six of its
 abstract methods:
 
 - `create_media_buy` — validates the request, then creates an in-memory
@@ -271,7 +271,7 @@ The `adapter_config` table row with `adapter_type = 'mock'` carries:
   It is the whole of the mock adapter's connection configuration; the
   `dry_run` field it once carried is gone, along with the column behind it,
   because a preview is a rolled-back unit of work rather than an adapter mode
-  (the `MockConnectionConfig` docstring in `src/adapters/mock_ad_server.py`).
+  (the `Settings` docstring in `src/adapters/mock/settings.py`).
 - `config_json.test_behavior` — the
   [failure-injection block](#failure-injection-from-the-database).
 
@@ -304,8 +304,8 @@ and the [HITL configuration](#human-in-the-loop-simulation).
 ## State and limitations
 
 - **Campaign state is in-memory.** Created campaigns live in a class-level
-  dict (`MockAdServer._media_buys`) and disappear on restart. Tests that need
-  an empty store call `MockAdServer._media_buys.clear()`. Package budget
+  dict (`mock.Adapter._media_buys`) and disappear on restart. Tests that need
+  an empty store call `mock.Adapter._media_buys.clear()`. Package budget
   updates are the exception: `update_media_buy` writes them to the database.
 - **The mock synthesizes delivery metrics.** Spend paces evenly with random
   variance and impressions assume a fixed $10 CPM — the mock serves no ads.

@@ -35,7 +35,7 @@ and then reads its delivery needs both on one env and one identity, because a
 factory-seeded buy carries its package ids in ``raw_request`` and cannot show what create
 persisted. The delivery verb runs the production ``media_buy_delivery.get_adapter``
 (``MediaBuyCreateEnv`` patches only the create module's), so a tenant that sells through
-Google Ad Manager reaches the ``GoogleAdManager`` its seeded adapter config selects, and a
+Google Ad Manager reaches the ``gam.Adapter`` its seeded adapter config selects, and a
 Mock-adapter tenant reaches the Mock adapter.
 
 GH #1900, GH #1941

@@ -17,7 +17,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from src.adapters.google_ad_manager import GoogleAdManager
+from src.adapters import gam
 from src.services.tenant_provisioning import (
     DEFAULT_CURRENCIES,
     CreatedTenant,
@@ -32,7 +32,7 @@ __all__ = ["DEFAULT_CURRENCIES", "CreatedTenant", "TenantAlreadyExistsError", "T
 def print_created(setup: TenantSetup, created: CreatedTenant) -> None:
     """Tell the operator what was created, and show the principal token, once."""
     gam_note = ""
-    if setup.adapter == GoogleAdManager.id:
+    if setup.adapter == gam.ID:
         gam_note = (
             "\n   For GAM, set the advertiser mapping in the Admin UI before this principal\n   can create media buys."
         )
@@ -111,7 +111,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.adapter == "kevel" and not args.kevel_network_id:
         parser.error("--kevel-network-id required for Kevel")
-    if args.adapter == GoogleAdManager.id and not args.gam_refresh_token:
+    if args.adapter == gam.ID and not args.gam_refresh_token:
         print("Warning: no refresh token given for Google Ad Manager; configure it in the Admin UI.")
 
     setup = TenantSetup(

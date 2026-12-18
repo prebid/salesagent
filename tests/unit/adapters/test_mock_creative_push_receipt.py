@@ -20,15 +20,15 @@ from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import MagicMock
 
-from src.adapters.mock_ad_server import MockAdServer
+from src.adapters import mock
 from src.core.schemas import Principal
 
 #: A click destination is the field under test precisely because no response carries it.
 CLICK_URL = "https://advertiser.example.com/landing"
 
 
-def _adapter() -> MockAdServer:
-    adapter = MockAdServer(
+def _adapter() -> mock.Adapter:
+    adapter = mock.Adapter(
         config={},
         principal=Principal(principal_id="principal_test", name="Test Principal", platform_mappings={}),
         tenant_id="tenant_test",
@@ -36,7 +36,7 @@ def _adapter() -> MockAdServer:
         tenant_ai_config=None,
     )
     # Shadow the CLASS-level registry with an instance dict: _media_buys is declared on
-    # MockAdServer itself, so mutating the inherited object would leak into every other test
+    # mock.Adapter itself, so mutating the inherited object would leak into every other test
     # in the session.
     adapter._media_buys = {"mb_1": {"creatives": []}}
     adapter.audit_logger = MagicMock()
@@ -53,7 +53,7 @@ def _asset(creative_id: str = "cr_1") -> dict[str, Any]:
     }
 
 
-def _receipt(adapter: MockAdServer) -> dict[str, Any]:
+def _receipt(adapter: mock.Adapter) -> dict[str, Any]:
     """The ``details`` payload of the push the adapter recorded.
 
     The count is asserted off ``call_args_list`` rather than with ``assert_called_once()``:

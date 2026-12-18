@@ -79,7 +79,7 @@ def test_the_upgrade_writes_the_record_the_column_describes(at_previous):
 def test_the_upgrade_writes_a_column_only_tenant_that_needs_no_manual_approval(at_previous):
     """The #1976 decision: a tenant with ``ad_server = 'mock'`` and no record approves without review.
 
-    On main, ``MockAdServer`` read a missing ``manual_approval_required`` as false, so the record
+    On main, ``mock.Adapter`` read a missing ``manual_approval_required`` as false, so the record
     the backfill writes carries false for every approval flag and buyers see no change.
     """
     engine, db_url = at_previous

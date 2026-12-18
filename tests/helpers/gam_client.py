@@ -35,8 +35,8 @@ from unittest.mock import MagicMock, patch
 from googleads.errors import GoogleAdsServerFault
 from zeep import xsd
 
+from src.adapters import gam
 from src.adapters.gam.utils.formatters import format_datetime_for_gam
-from src.adapters.google_ad_manager import GoogleAdManager
 from src.core.schemas import Principal
 from src.core.security.egress.response import OutboundResult
 from src.core.traffic_carrier import AdapterCreativeAsset, CreativeToTraffic, TagUrlRepresentation, TrafficSize
@@ -261,7 +261,7 @@ def stub_gam_client(
     * ``getLineItemsByStatement`` and ``getLineItemCreativeAssociationsByStatement`` answer
       every line item and every association the network holds; they do not evaluate PQL.
     * A test must not drive the adapter's background approval path
-      (``google_ad_manager.py`` starts it when the in-request approval fails): its daemon
+      (``gam/adapter.py`` starts it when the in-request approval fails): its daemon
       thread polls for minutes and can construct a client after the test has released the
       patch. The ``numChanges: 1`` answer keeps the in-request approval on its success
       branch, so the thread is not started.
@@ -423,9 +423,9 @@ def stub_gam_client_manager(
 GAM_REPORT_DOWNLOAD_URL = "https://storage.googleapis.com/gam-reports/report.csv.gz"
 
 #: The download of a finished GAM report from Google's report host, by the name
-#: ``src.adapters.gam_reporting_service`` calls it: the egress seam's entry point. The patch target for a
+#: ``src.adapters.gam.reporting_service`` calls it: the egress seam's entry point. The patch target for a
 #: test that serves the report body without an origin.
-GAM_REPORT_DOWNLOAD_TARGET = "src.adapters.gam_reporting_service.send"
+GAM_REPORT_DOWNLOAD_TARGET = "src.adapters.gam.reporting_service.send"
 
 
 def gam_report_csv_dump(rows: Sequence[Mapping[str, object]]) -> bytes:
@@ -500,7 +500,7 @@ def build_gam_adapter(
     principal: Principal | None = None,
     config: dict[str, Any] | None = None,
     tenant_id: str = "test_tenant",
-) -> GoogleAdManager:
+) -> gam.Adapter:
     """The real GAM adapter, built over ``client_manager`` in place of the GAM client.
 
     By default the principal is mapped to GAM advertiser 123 and the config names network
@@ -517,8 +517,8 @@ def build_gam_adapter(
         "service_account_key_file": "/path/to/key.json",
         "trafficker_id": "trafficker_123",
     }
-    with patch("src.adapters.google_ad_manager.GAMClientManager", return_value=client_manager):
-        return GoogleAdManager(
+    with patch("src.adapters.gam.adapter.GAMClientManager", return_value=client_manager):
+        return gam.Adapter(
             config=config,
             principal=principal,
             network_code=config["network_code"],

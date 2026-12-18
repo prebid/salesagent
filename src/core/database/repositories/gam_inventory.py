@@ -14,7 +14,7 @@ from src.core.database.models import GAMInventory
 
 if TYPE_CHECKING:
     # FIXME(#2523): the GAM inventory service moves behind the access by connection key (PR 3).
-    from src.adapters.gam_inventory_discovery import (  # noqa: TID251
+    from src.adapters.gam.inventory_discovery import (  # noqa: TID251
         CustomTargetingKey,
         CustomTargetingValue,
         GAMInventoryDiscovery,

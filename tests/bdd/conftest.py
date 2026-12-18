@@ -2003,7 +2003,7 @@ _X = _CatchallXfail
 # Graduated: T-UC-002-partition-pricing-option-xor cpa_model. Strict XPASS on a2a/mcp/rest in
 # innet_291026_2322 because MediaBuyCreateEnv stubbed the adapter's pre-creation check to "no
 # problems"; e2e_rest answered VALIDATION_ERROR (UNSUPPORTED_FEATURE on
-# packages[0].pricing_option_id). The harness now runs MockAdServer's real check and the row
+# packages[0].pricing_option_id). The harness now runs mock.Adapter's real check and the row
 # expects that refusal.
 _UC002_UC003_LEDGER: tuple[_CatchallXfail, ...] = (
     _X("T-UC-002-alt-manual-reject-override", _LEDGER_SEED_MEDIA_BUY),
@@ -5541,7 +5541,7 @@ def _uc010_wired_tags() -> frozenset[str]:
             "T-UC-010-v31-request-signing-subset",
             "T-UC-010-v31-webhook-signing",
             # Batch 17 — a GAM seller declares only the geo targeting it books
-            # (local-uc010-declaration-backing.feature): the real GoogleAdManager class
+            # (local-uc010-declaration-backing.feature): the real gam.Adapter class
             # answers get_targeting_capabilities.
             "T-UC-010-local-gam-postal",
         }
@@ -6253,7 +6253,7 @@ def _seed_buy_readback(ctx: dict, env: object) -> None:
 
     The read-back scenarios grade what a real adapter's create leaves behind, so the
     in-process transports run the tenant's own adapter as the live server does: the Mock
-    adapter (whose creative upload is #2420), or ``GoogleAdManager`` once a Given makes the
+    adapter (whose creative upload is #2420), or ``gam.Adapter`` once a Given makes the
     tenant a GAM seller.
     """
     _seed_media_buy_chain_create_dispatch(ctx, env)

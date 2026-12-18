@@ -17,11 +17,11 @@ from pydantic import ValidationError
 from rich.markup import escape
 
 from src.adapters.gam.creative_plan import placed_sizes, placeholder_sizes
+from src.adapters.gam.implementation_config_schema import GamBookingSettings
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
 from src.adapters.gam.utils.error_handler import map_gam_exception
 from src.adapters.gam.utils.formatters import format_datetime_for_gam
 from src.adapters.gam.utils.timeout_handler import timeout
-from src.adapters.gam_implementation_config_schema import GamBookingSettings
 from src.core.errors.details import CapabilityRefusalDetails
 from src.core.exceptions import (
     AdCPAdapterError,
@@ -725,7 +725,7 @@ class GAMOrdersManager:
         """The ``creativePlaceholders`` the line item for *package* is created with.
 
         The one computation: ``create_line_items`` writes them, and
-        ``GoogleAdManager.validate_media_buy_request`` plans each creative against them
+        ``gam.Adapter.validate_media_buy_request`` plans each creative against them
         before anything is written, so the size a creative is refused or created at is the
         size its line item takes. *creatives* are the package's creatives as core read them
         for it, which narrow the placeholders (:func:`_fit_to_creatives`); nothing here reads

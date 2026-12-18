@@ -11,8 +11,8 @@ from typing import Any, NoReturn
 
 from sqlalchemy import func, select
 
+from src.adapters import gam
 from src.adapters.base import AdServerAdapter
-from src.adapters.google_ad_manager import GoogleAdManager
 from src.core.adapter_factory import seller_ad_server
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
@@ -544,7 +544,7 @@ class SetupChecklistService:
                 if tenant.adapter_type is None
                 else f"{tenant.adapter_type} adapter - verify configuration"
             )
-        elif ad_server.id == GoogleAdManager.id:
+        elif issubclass(ad_server, gam.Adapter):
             ad_server_fully_configured = True
             config_details = "GAM configured - Test connection to verify"
         else:
@@ -564,7 +564,7 @@ class SetupChecklistService:
 
         GAM inventory is synced from Google Ad Manager; any other is shown complete with a note.
         """
-        if tenant.adapter_type == GoogleAdManager.id:
+        if tenant.adapter_type == gam.ID:
             inventory_synced = gam_inventory_count > 0
             return SetupTask(
                 key="inventory_synced",

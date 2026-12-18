@@ -143,7 +143,7 @@ CPD (cost per day) is a GAM cost type, not an AdCP pricing model — the adapter
 
 ## Field reference
 
-The authoritative field list is the `GAMImplementationConfig` schema in `src/adapters/gam_implementation_config_schema.py`. The fields you set most often are described here.
+The authoritative field list is the `GAMImplementationConfig` schema in `src/adapters/gam/implementation_config_schema.py`. The fields you set most often are described here.
 
 ### Validated fields
 

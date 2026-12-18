@@ -4,15 +4,16 @@ import pytest
 from pydantic import ValidationError
 
 from src.adapters import (
-    ADAPTER_REGISTRY,
+    ADAPTERS,
     AdapterCapabilities,
     AdapterSchemas,
     BaseConnectionConfig,
     BaseProductConfig,
     TargetingCapabilities,
     get_adapter_schemas,
+    mock,
 )
-from src.adapters.mock_ad_server import MockConnectionConfig, MockProductConfig
+from src.adapters.mock.adapter import MockProductConfig
 
 pytestmark = pytest.mark.unit
 
@@ -40,13 +41,13 @@ class TestMockSchemas:
     """Tests for Mock adapter schemas."""
 
     def test_mock_connection_config_defaults(self):
-        """MockConnectionConfig should have expected defaults."""
-        config = MockConnectionConfig()
+        """mock.Settings should have expected defaults."""
+        config = mock.Settings()
         assert config.manual_approval_required is False
 
     def test_mock_connection_config_custom_values(self):
-        """MockConnectionConfig should accept custom values."""
-        config = MockConnectionConfig(manual_approval_required=True)
+        """mock.Settings should accept custom values."""
+        config = mock.Settings(manual_approval_required=True)
         assert config.manual_approval_required is True
 
     def test_mock_product_config_defaults(self):
@@ -130,7 +131,7 @@ class TestAdapterRegistry:
 
     def test_mock_adapter_registered(self):
         """Mock adapter should be registered."""
-        assert "mock" in ADAPTER_REGISTRY
+        assert "mock" in ADAPTERS
 
     def test_get_adapter_schemas_mock(self):
         """get_adapter_schemas should return Mock adapter schemas."""
@@ -159,8 +160,8 @@ class TestSchemaJsonSerialization:
     """Tests for JSON schema generation from Pydantic models."""
 
     def test_mock_connection_config_json_schema(self):
-        """MockConnectionConfig should generate valid JSON schema."""
-        schema = MockConnectionConfig.model_json_schema()
+        """mock.Settings should generate valid JSON schema."""
+        schema = mock.Settings.model_json_schema()
         assert schema["type"] == "object"
         assert "properties" in schema
         assert "manual_approval_required" in schema["properties"]
@@ -178,7 +179,7 @@ class TestSchemaJsonSerialization:
 
     def test_schema_descriptions_present(self):
         """Schema fields should have descriptions."""
-        schema = MockConnectionConfig.model_json_schema()
+        schema = mock.Settings.model_json_schema()
         approval_schema = schema["properties"]["manual_approval_required"]
         assert "description" in approval_schema
         assert len(approval_schema["description"]) > 0

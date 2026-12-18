@@ -66,7 +66,7 @@ def network_client_manager(network: GamSuiteNetwork) -> "GAMClientManager":
     persisted), so the key is encrypted as the stored column is and ``ENCRYPTION_KEY`` must
     be set; ``get_gam_config`` turns the row into the adapter config
     (``build_gam_config_from_adapter``), and ``GAMClientManager`` builds the client from it,
-    as ``GoogleAdManager`` does. Shared by the preflight and the tests that call the network.
+    as ``gam.Adapter`` does. Shared by the preflight and the tests that call the network.
     """
     from src.adapters.gam import GAMClientManager
     from src.adapters.gam.connection import get_gam_config

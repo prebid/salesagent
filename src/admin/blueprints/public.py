@@ -7,8 +7,7 @@ from decimal import Decimal
 from flask import Blueprint, flash, redirect, render_template, request, session, url_for
 from sqlalchemy import select
 
-from src.adapters.google_ad_manager import GoogleAdManager
-from src.adapters.mock_ad_server import MockAdServer
+from src.adapters import gam, mock
 from src.admin.blueprints.core import get_tenant_from_hostname
 from src.admin.utils import tenant_access_refusal
 from src.admin.utils.helpers import clear_session_identity, session_is_tenant_scoped
@@ -175,7 +174,7 @@ def provision_tenant():
 
     # Get form data
     publisher_name = request.form.get("publisher_name", "").strip()
-    adapter_type = request.form.get("adapter", MockAdServer.id).strip()
+    adapter_type = request.form.get("adapter", mock.ID).strip()
 
     # Validation
     wildcard_domain = _self_serve_wildcard_domain()
@@ -210,7 +209,7 @@ def provision_tenant():
         gam_network_code = None
         kevel_network_id = None
         kevel_api_key = None
-        if adapter_type == GoogleAdManager.id and session.get("gam_oauth_completed"):
+        if adapter_type == gam.ID and session.get("gam_oauth_completed"):
             gam_refresh_token = session.pop("gam_refresh_token")
             gam_network_code = session.pop("gam_network_code", None)
             session.pop("gam_oauth_completed", None)
@@ -289,7 +288,7 @@ def provision_tenant():
             principal_id=f"{tenant_id}_default",
             name=f"{publisher_name} Demo Principal",
             platform_mappings={
-                MockAdServer.id: {
+                mock.ID: {
                     "advertiser_id": f"default_{tenant_id[:8]}",
                     "advertiser_name": f"{publisher_name} Demo",
                 }
@@ -321,7 +320,7 @@ def provision_tenant():
             "signup_complete.html",
             tenant=new_tenant,
             adapter_type=adapter_type,
-            is_gam=adapter_type == GoogleAdManager.id,
+            is_gam=adapter_type == gam.ID,
             api_token=demo_token,
         )
 
@@ -342,6 +341,6 @@ def signup_complete():
             flash("Tenant not found", "error")
             return redirect(url_for("public.landing"))
         adapter_type = tenant.adapter_type
-        is_gam = tenant.adapter_type == GoogleAdManager.id
+        is_gam = tenant.adapter_type == gam.ID
 
     return render_template("signup_complete.html", tenant=tenant, adapter_type=adapter_type, is_gam=is_gam)

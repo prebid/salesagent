@@ -33,7 +33,7 @@ import json
 import pytest
 from adcp.types import ErrorCode
 
-from src.adapters.mock_ad_server import MockAdServer
+from src.adapters import mock
 from src.core.errors.codes import CODE_TABLE, ErrorCodeT, Recovery
 from src.core.exceptions import (
     AdCPAdapterError,
@@ -43,14 +43,14 @@ from src.core.exceptions import (
 )
 
 
-def _adapter_with_behavior(monkeypatch: pytest.MonkeyPatch, behavior: dict) -> MockAdServer:
-    """A MockAdServer whose configured test_behavior is *behavior*.
+def _adapter_with_behavior(monkeypatch: pytest.MonkeyPatch, behavior: dict) -> mock.Adapter:
+    """A mock.Adapter whose configured test_behavior is *behavior*.
 
     Seeds only the config the adapter factory would pass: the mapping under test is
     pure, and building the adapter from an AdapterConfig row would grade the factory
     rather than the classification.
     """
-    adapter = MockAdServer.__new__(MockAdServer)
+    adapter = mock.Adapter.__new__(mock.Adapter)
     adapter.config = {"test_behavior": behavior}
     return adapter
 

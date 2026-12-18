@@ -20,9 +20,7 @@ from adcp.types import DeliveryType as LibraryDeliveryType
 from adcp.types import PricingModel as LibraryPricingModel
 from adcp.types.domains.core.product_format_declaration import ProductFormatDeclaration as LibraryFormatDeclaration
 
-from src.adapters import ADAPTER_REGISTRY
-from src.adapters.google_ad_manager import GoogleAdManager
-from src.adapters.mock_ad_server import MockAdServer
+from src.adapters import ADAPTERS, gam, mock
 from src.core.credentials import mint_token
 from src.core.database.models import (
     AdapterConfig,
@@ -79,7 +77,7 @@ class TenantSetup:
     virtual_host: str
     tenant_id: str | None = None
     subdomain: str | None = None
-    adapter: str | None = MockAdServer.id
+    adapter: str | None = mock.ID
     gam_network_code: str | None = None
     gam_refresh_token: str | None = None
     gam_trafficker_id: str | None = None
@@ -341,9 +339,9 @@ def default_platform_mappings(setup: TenantSetup) -> dict[str, dict[str, str]]:
     under its id, the key it reads, chosen per principal in the Admin UI; a type that names no
     adapter gets no mapping.
     """
-    if setup.adapter == MockAdServer.id:
-        return {MockAdServer.id: {"advertiser_id": f"mock_{setup.resolved_tenant_id}"}}
-    return {setup.adapter: {"advertiser_id": ""}} if setup.adapter in ADAPTER_REGISTRY else {}
+    if setup.adapter == mock.ID:
+        return {mock.ID: {"advertiser_id": f"mock_{setup.resolved_tenant_id}"}}
+    return {setup.adapter: {"advertiser_id": ""}} if setup.adapter in ADAPTERS else {}
 
 
 def build_adapter_config(setup: TenantSetup, *, now: datetime | None = None) -> AdapterConfig:
@@ -353,7 +351,7 @@ def build_adapter_config(setup: TenantSetup, *, now: datetime | None = None) -> 
     now = now or datetime.now(UTC)
     tenant_id = setup.resolved_tenant_id
     common = {"tenant_id": tenant_id, "adapter_type": setup.adapter, "created_at": now, "updated_at": now}
-    if setup.adapter == GoogleAdManager.id:
+    if setup.adapter == gam.ID:
         config = AdapterConfig(
             **common,
             gam_network_code=setup.gam_network_code,

@@ -9,7 +9,7 @@
 # defaults of the adapter its tenant's record names. AdCP 3.2.7 core/product-filters.json
 # `channels`: "Filter by advertising channels"; core/product.json `delivery_measurement`:
 # "Measurement vendors and methodology for delivery metrics". The adapters declare different
-# defaults (src/adapters/mock_ad_server.py, google_ad_manager.py, kevel.py), so each example
+# defaults (src/adapters/mock/adapter.py, gam/adapter.py, kevel.py), so each example
 # fails when the defaults come from anywhere but the record. The product_filter_behavior
 # storyboard grades the channel filter on products that declare their channels, so the
 # adapter-default fallback is ungraded by the storyboards.

@@ -329,7 +329,7 @@ class AdminOperatorMixin:
         at the env's in-process ad-server stand-in: the seller's approval of a creative pushes
         it to a live buy (``GamSellerMixin.approve_creative_as_seller``), and the
         @T-UC-002-local-creative-kind-*-retroactive-push scenarios read that push off the
-        stand-in's creative manager. On e2e_rest the live server's ``MockAdServer`` takes no
+        stand-in's creative manager. On e2e_rest the live server's ``mock.Adapter`` takes no
         creatives onto its orders, so the same route sent there would push nothing to read.
         """
         return self.admin_client(tenant_id, in_process=in_process).request(

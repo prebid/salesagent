@@ -99,7 +99,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
   @T-ADMIN-REFUSAL-009 @json @inventory-sync
   Scenario Outline: A sync started while one is running is refused with the running sync's id - <spelling>
     # The settings page's script follows the sync it is given, so the refusal names it.
-    # A record names Google Ad Manager by its adapter id alone (GoogleAdManager.id), the one
+    # A record names Google Ad Manager by its adapter id alone (gam.ID), the one
     # spelling the adapter factory builds GAM for.
     Given the tenant is onboarded to Google Ad Manager
     And the tenant's ad-server record names Google Ad Manager "<spelling>"

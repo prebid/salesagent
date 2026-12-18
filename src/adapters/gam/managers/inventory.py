@@ -20,7 +20,7 @@ from datetime import timedelta
 from typing import Any
 
 from src.adapters.gam.client import GAMClientManager
-from src.adapters.gam_inventory_discovery import (
+from src.adapters.gam.inventory_discovery import (
     AdUnit,
     AudienceSegment,
     GAMInventoryDiscovery,

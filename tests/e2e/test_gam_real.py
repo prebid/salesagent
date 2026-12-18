@@ -124,8 +124,8 @@ class TestGAMAdapter:
     """Test the GAM adapter wrapper with real API calls."""
 
     def _make_adapter(self, gam_client_manager, gam_suite_network):
-        """A GoogleAdManager adapter over the adapter config the server builds from the onboarded row."""
-        from src.adapters.google_ad_manager import GoogleAdManager
+        """A gam.Adapter adapter over the adapter config the server builds from the onboarded row."""
+        from src.adapters import gam
 
         # Principal is required but only used for advertiser mapping
         principal = MagicMock()
@@ -133,7 +133,7 @@ class TestGAMAdapter:
         principal.principal_id = "e2e_test_principal"
         principal.platform_mappings = {"gam_advertiser_id": gam_suite_network.advertiser_id}
 
-        return GoogleAdManager(
+        return gam.Adapter(
             config=gam_client_manager.config,
             principal=principal,
             network_code=gam_suite_network.network_code,
@@ -143,7 +143,7 @@ class TestGAMAdapter:
         )
 
     def test_adapter_initialization(self, gam_client_manager, gam_suite_network):
-        """GoogleAdManager adapter initializes with service account credentials."""
+        """gam.Adapter adapter initializes with service account credentials."""
         adapter = self._make_adapter(gam_client_manager, gam_suite_network)
 
         assert adapter.client_manager is not None

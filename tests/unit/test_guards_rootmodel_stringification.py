@@ -44,7 +44,7 @@ is pure AST, exact, and needs no exemptions.
   ATTRIBUTE at all outside ``src/core/helpers/brand_key.py``. Duplicating it here
   would be duplicated logic.
 - ``geo_metros`` — ``GeoMetro`` is NOT a RootModel (it has ``system``/``values``
-  fields), so its rendering is not this defect. ``src/adapters/mock_ad_server.py``
+  fields), so its rendering is not this defect. ``src/adapters/mock/adapter.py``
   stringifies it on the line adjacent to two banned sites; that is intentional, not an
   oversight.
 

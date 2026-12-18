@@ -13,7 +13,7 @@ import pytest
 from freezegun import freeze_time
 
 from scripts.setup.seed_products import whole_publisher_selections
-from src.adapters.gam_reporting_service import ReportingData
+from src.adapters.gam.reporting_service import ReportingData
 from src.core.database.database_session import get_db_session
 from src.core.database.models import (
     AdapterConfig,
@@ -322,11 +322,11 @@ async def test_delivery_webhook_sends_gam_based_reporting_data_only_on_gam_avail
             new_callable=AsyncMock,
             side_effect=fake_send_notification,
         ) as mock_send_notification,
-        patch("src.adapters.gam_reporting_service.GAMReportingService") as mock_reporting_service_class,
+        patch("src.adapters.gam.reporting_service.GAMReportingService") as mock_reporting_service_class,
     ):
         # Set time to 3 AM
         with freeze_time("2025-1-1 03:00:00"):
-            # Ensure GoogleAdManager.get_media_buy_delivery uses mocked GAM reporting data
+            # Ensure gam.Adapter.get_media_buy_delivery uses mocked GAM reporting data
             mocked_reporting_data = get_mock_gam_reporting_delivery_data(datetime(2024, 12, 28, 0, 0, 0, tzinfo=UTC))
             mock_reporting_instance = mock_reporting_service_class.return_value
             mock_reporting_instance.get_reporting_data.return_value = mocked_reporting_data
@@ -338,7 +338,7 @@ async def test_delivery_webhook_sends_gam_based_reporting_data_only_on_gam_avail
 
         # Set time to 4 AM
         with freeze_time("2025-1-1 04:00:00"):
-            # Ensure GoogleAdManager.get_media_buy_delivery uses mocked GAM reporting data
+            # Ensure gam.Adapter.get_media_buy_delivery uses mocked GAM reporting data
             mocked_reporting_data = get_mock_gam_reporting_delivery_data()
             mock_reporting_instance = mock_reporting_service_class.return_value
             mock_reporting_instance.get_reporting_data.return_value = mocked_reporting_data

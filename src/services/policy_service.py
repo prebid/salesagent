@@ -14,7 +14,7 @@ from babel import numbers as babel_numbers
 from sqlalchemy import select
 from sqlalchemy.orm import attributes
 
-from src.adapters.google_ad_manager import GoogleAdManager
+from src.adapters import gam
 from src.core.database.database_session import get_db_session
 from src.core.database.models import CurrencyLimit, Tenant
 from src.core.utils.naming import DEFAULT_ORDER_NAME_TEMPLATE
@@ -332,7 +332,7 @@ class PolicyService:
             if "measurement_providers" in updates:
                 try:
                     PolicyService.validate_measurement_providers(
-                        updates["measurement_providers"], is_gam_tenant=tenant.adapter_type == GoogleAdManager.id
+                        updates["measurement_providers"], is_gam_tenant=tenant.adapter_type == gam.ID
                     )
                 except ValidationError as e:
                     validation_errors.update(e.errors)

@@ -15,8 +15,8 @@ from typing import Any
 from flask import Blueprint, Response, jsonify, request
 from sqlalchemy import func, select
 
+from src.adapters import gam
 from src.adapters.gam.connection import list_gam_tenants, require_gam_config
-from src.adapters.google_ad_manager import GoogleAdManager
 from src.admin.auth_helpers import api_key_prefix, mint_stored_api_key, require_api_key_auth
 from src.admin.form_validation import json_object_body
 from src.core.database.models import SyncJob, Tenant
@@ -73,7 +73,7 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
         # A tenant with no record is refused NoAdapterConfigured (409), as the inventory page's
         # sync refuses it; one whose ad server is not GAM has nothing this route syncs (400).
         adapter_configs = AdapterConfigRepository(db_session(), tenant_id)
-        if adapter_configs.require_adapter_type() != GoogleAdManager.id:
+        if adapter_configs.require_adapter_type() != gam.ID:
             return jsonify({"error": "Only Google Ad Manager sync is currently supported"}), 400
 
         adapter_config = require_gam_config(adapter_configs)
@@ -132,7 +132,7 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
 
         # Create GAM adapter with new modular architecture
         # NOTE: advertiser_id=None is fine for inventory sync operations
-        adapter = GoogleAdManager(
+        adapter = gam.Adapter(
             config=gam_config,
             principal=principal,
             network_code=adapter_config.gam_network_code or "",

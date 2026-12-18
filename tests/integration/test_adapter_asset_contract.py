@@ -27,8 +27,8 @@ from decimal import Decimal
 
 import pytest
 
+from src.adapters import mock
 from src.adapters.base import AdapterCreateRequest
-from src.adapters.mock_ad_server import MockAdServer
 from src.core.database.repositories.product import ProductRepository
 from src.core.schemas import FormatId, MediaPackage, Principal
 from src.core.tools._creative_trafficking import _read_for_push
@@ -42,7 +42,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 PACKAGE_ID = "pkg_asset_contract"
 
 
-def _live_buy(adapter: MockAdServer) -> str:
+def _live_buy(adapter: mock.Adapter) -> str:
     """A buy registered through the adapter's OWN create path.
 
     Seeding ``adapter._media_buys`` directly would be shorter and is what an older test in
@@ -104,7 +104,7 @@ def test_the_adapter_names_the_creative_the_builder_named(bound_factory_session)
         ],
     )
 
-    adapter = MockAdServer(
+    adapter = mock.Adapter(
         config={},
         principal=Principal(
             principal_id=principal_row.principal_id,

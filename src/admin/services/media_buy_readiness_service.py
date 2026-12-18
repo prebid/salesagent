@@ -17,7 +17,7 @@ from typing import TypedDict, cast
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from src.adapters.google_ad_manager import GoogleAdManager
+from src.adapters import gam
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Creative, CreativeAssignment, GAMLineItem, GAMOrder, MediaBuy, Tenant
 from src.core.database.repositories import MediaBuyRepository
@@ -162,7 +162,7 @@ class MediaBuyReadinessService:
             # Determine if tenant uses GAM
             tenant_stmt = select(Tenant).filter_by(tenant_id=tenant_id)
             tenant = session.scalars(tenant_stmt).first()
-            if tenant and tenant.adapter_type == GoogleAdManager.id:
+            if tenant and tenant.adapter_type == gam.ID:
                 # Check if we have GAM order data for this media buy
                 order_stmt = select(GAMOrder).filter_by(tenant_id=tenant_id, order_id=media_buy_id)
                 gam_order = session.scalars(order_stmt).first()

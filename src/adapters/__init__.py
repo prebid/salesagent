@@ -1,17 +1,21 @@
-# from .xandr import XandrAdapter  # Temporarily disabled - needs schema updates
+"""The adapters: one module per ad server, each exposing ``ID``, ``Adapter`` and ``Settings``.
+
+``ADAPTERS`` is the registry, built from the modules and keyed by each module's ``ID``. The
+factory's lookup in it is the one place a stored ``adapter_type`` becomes an adapter
+(``src/core/adapter_factory.py``).
+"""
+
 from dataclasses import dataclass
 
+from . import gam, mock
 from .base import AdapterCapabilities as AdapterCapabilities
+from .base import AdapterModule as AdapterModule
 from .base import AdServerAdapter as AdServerAdapter
 from .base import BaseConnectionConfig as BaseConnectionConfig
 from .base import BaseProductConfig as BaseProductConfig
 from .base import TargetingCapabilities as TargetingCapabilities
-from .google_ad_manager import GoogleAdManager as GAMAdapter
-from .mock_ad_server import MockAdServer as MockAdapter
 
-# Each adapter class under its own id, the one spelling a record names it by. Each is an
-# ad-server adapter; ``creative_engine`` left it because CreativeEngineAdapter is not one (#2523).
-ADAPTER_REGISTRY: dict[str, type[AdServerAdapter]] = {cls.id: cls for cls in (GAMAdapter, MockAdapter)}
+ADAPTERS: dict[str, AdapterModule] = {module.ID: module for module in (gam, mock)}
 
 
 @dataclass
@@ -27,18 +31,16 @@ def get_adapter_schemas(adapter_type: str) -> AdapterSchemas | None:
     """Get schemas for an adapter type.
 
     Args:
-        adapter_type: The adapter id (``AdServerAdapter.id``)
+        adapter_type: The adapter module's ``ID``
 
     Returns:
         AdapterSchemas if adapter exists, None otherwise
     """
-    adapter_class = ADAPTER_REGISTRY.get(adapter_type)
-    if adapter_class is None:
+    module = ADAPTERS.get(adapter_type)
+    if module is None:
         return None
-
-    # Get schemas from class attributes
     return AdapterSchemas(
-        connection_config=getattr(adapter_class, "connection_config_class", None),
-        product_config=getattr(adapter_class, "product_config_class", None),
-        capabilities=getattr(adapter_class, "capabilities", None),
+        connection_config=module.Settings,
+        product_config=module.Adapter.product_config_class,
+        capabilities=module.Adapter.capabilities,
     )

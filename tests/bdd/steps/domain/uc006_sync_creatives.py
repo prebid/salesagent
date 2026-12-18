@@ -4377,7 +4377,7 @@ def given_creative_with_adapter_format(ctx: dict) -> None:
     (``core/canonical-projection-ref.json`` step 1).
 
     IT USED TO NAME ``adapter_display_300x250`` AT ``adapter://local-gam``, which nothing
-    serves. No adapter in ``ADAPTER_REGISTRY`` declares that id -- GAM overrides
+    serves. No adapter in ``ADAPTERS`` declares that id -- GAM overrides
     ``creative_formats`` not at all -- so the scenario asserted that a creative in a
     format this seller does not have is processed successfully, and passed only while
     nothing checked the format could be resolved. The write gate (salesagent-jzhea) made

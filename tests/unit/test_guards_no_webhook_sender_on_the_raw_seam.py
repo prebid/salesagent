@@ -33,7 +33,7 @@ from tests.unit._architecture_helpers import parse_module, repo_root
 # Modules that post to a registered webhook URL and must go through the webhook
 # module. May only grow: a removal means a sender returned to the raw seam.
 _WEBHOOK_SENDER_MODULES = (
-    "src/adapters/mock_ad_server.py",
+    "src/adapters/mock/adapter.py",
     "src/adapters/base_workflow.py",
     "src/admin/blueprints/tenants.py",
 )

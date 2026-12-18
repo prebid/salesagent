@@ -124,7 +124,7 @@ class TestInlineCreativesInAdapters:
 
     def test_mock_adapter_includes_creative_ids(self, mock_package_with_creatives, mock_request, mocker):
         """Test Mock adapter includes creative_ids in response (uses model_dump)."""
-        from src.adapters.mock_ad_server import MockAdServer
+        from src.adapters import mock
         from src.core.schemas import Principal
 
         # No tenant patch: the adapter is given its tenant_id, and the ambient tenant
@@ -134,7 +134,7 @@ class TestInlineCreativesInAdapters:
             name="Test Principal",
             platform_mappings={},
         )
-        adapter = MockAdServer(
+        adapter = mock.Adapter(
             config={},
             principal=principal,
             tenant_id="tenant_123",

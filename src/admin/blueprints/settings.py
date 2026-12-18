@@ -17,8 +17,7 @@ from babel import numbers as babel_numbers
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
 from sqlalchemy import select
 
-from src.adapters.google_ad_manager import GoogleAdManager
-from src.adapters.mock_ad_server import MockAdServer
+from src.adapters import gam, mock
 from src.admin.form_validation import form_number, json_object_body, required_values, validated_form_document
 from src.admin.utils import require_auth, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
@@ -367,7 +366,7 @@ def update_adapter(tenant_id):
             adapter_config_obj.axe_macro_key = axe_macro_key
 
         # Handle adapter-specific configuration
-        if new_adapter == GoogleAdManager.id:
+        if new_adapter == gam.ID:
             if request.is_json:
                 network_code = (
                     request.json.get("gam_network_code", "").strip() if request.json.get("gam_network_code") else ""
@@ -444,7 +443,7 @@ def update_adapter(tenant_id):
             if network_timezone:
                 adapter_config_obj.gam_network_timezone = network_timezone
             adapter_config_obj.gam_manual_approval_required = manual_approval
-        elif new_adapter == MockAdServer.id:
+        elif new_adapter == mock.ID:
             if request.is_json:
                 manual_approval = request.json.get("mock_manual_approval", False)
             else:
@@ -1109,9 +1108,9 @@ def update_business_rules(tenant_id):
                     # Update ALL adapters' manual approval settings
                     if tenant.adapter_config:
                         adapter_type = tenant.adapter_config.adapter_type
-                        if adapter_type == GoogleAdManager.id:
+                        if adapter_type == gam.ID:
                             tenant.adapter_config.gam_manual_approval_required = manual_approval_value
-                        elif adapter_type == MockAdServer.id:
+                        elif adapter_type == mock.ID:
                             tenant.adapter_config.mock_manual_approval_required = manual_approval_value
                         elif adapter_type == "kevel":
                             tenant.adapter_config.kevel_manual_approval_required = manual_approval_value
@@ -1120,9 +1119,9 @@ def update_business_rules(tenant_id):
                     tenant.human_review_required = False
                     if tenant.adapter_config:
                         adapter_type = tenant.adapter_config.adapter_type
-                        if adapter_type == GoogleAdManager.id:
+                        if adapter_type == gam.ID:
                             tenant.adapter_config.gam_manual_approval_required = False
-                        elif adapter_type == MockAdServer.id:
+                        elif adapter_type == mock.ID:
                             tenant.adapter_config.mock_manual_approval_required = False
                         elif adapter_type == "kevel":
                             tenant.adapter_config.kevel_manual_approval_required = False

@@ -1,7 +1,7 @@
 """A Google Ad Manager seller, composable into any env whose tool reaches its adapter through ``get_adapter``.
 
 ``GamSellerMixin.sell_through_gam`` makes the env's tenant a GAM seller: from then on the
-tool's adapter is production's ``GoogleAdManager``, built from the seeded rows, and the only
+tool's adapter is production's ``gam.Adapter``, built from the seeded rows, and the only
 stand-in under it is Google's SOAP client (``stub_gam_client``). ``sell_through_tenant_adapter``
 is the step it ends in, on its own: for a scenario that needs the tenant's real adapter
 without making the tenant a GAM seller.
@@ -424,7 +424,7 @@ class GamSellerMixin:
     def sell_through_tenant_adapter(self) -> None:
         """From here on the tool's adapter is production's, built by the adapter factory from the tenant's record.
 
-        For the harness tenant that is the real Mock adapter (``MockAdServer``), which is
+        For the harness tenant that is the real Mock adapter (``mock.Adapter``), which is
         what the live server runs for it, so the in-process transports run the adapter code
         e2e does. ``sell_through_gam`` ends here after making the tenant a GAM seller.
 
@@ -465,7 +465,7 @@ class GamSellerMixin:
         Writes the rows a seller has after GAM onboarding in the Admin UI, and nothing else:
         the onboarding rows (``onboard_gam``), the buyer's principal mapped to its GAM
         advertiser, the synced ad unit (the setup checklist requires one), and each product
-        configured for GAM. From then on ``get_adapter`` builds production's ``GoogleAdManager``
+        configured for GAM. From then on ``get_adapter`` builds production's ``gam.Adapter``
         from those rows. Read what the seller sent GAM with ``gam_objects_sent`` and what GAM
         created with ``gam_objects_created``.
 

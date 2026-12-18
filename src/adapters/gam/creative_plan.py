@@ -244,7 +244,7 @@ def plan_or_refuse(
 ) -> GamCreativePlan | ErrorProblem:
     """The GAM creative *ctt* becomes on a line item with these *placeholders*, or the problem refusing it.
 
-    The one planning call, per line item: the pre-booking check (``GoogleAdManager.validate_media_buy_request``)
+    The one planning call, per line item: the pre-booking check (``gam.Adapter.validate_media_buy_request``)
     makes it against the placeholders the line item will be created with, and the upload
     (``GAMCreativesManager.add_creative_assets``) against the ones GAM holds, so the plan the
     check approved is the plan the upload executes. A refusal is the problem it is, naming

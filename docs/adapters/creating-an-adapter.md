@@ -7,18 +7,27 @@ how the platform selects one per tenant, see
 [Adapter pattern](../development/architecture.md#adapter-pattern) in the
 architecture guide.
 
-## Subclass the base class
+## An adapter is a module
 
-Every adapter subclasses `AdServerAdapter` in
-[`src/adapters/base.py`](../../src/adapters/base.py) and declares its
-identity and capabilities as class attributes:
+Every adapter is a package under `src/adapters/` (`src/adapters/gam/`,
+`src/adapters/mock/`), and the package is its interface. Its `__init__.py`
+exposes the same three names in every package, typed by the `AdapterModule`
+protocol in [`src/adapters/base.py`](../../src/adapters/base.py):
 
-- `id` — the adapter's identity, a `ClassVar` typed as the `Literal` of its own
-  value and written once, on the class. It is the `adapter_type` a tenant's
-  `adapter_config` record names the adapter by, the key of the registry, the
-  key of a principal's ad server IDs (`principal.get_adapter_id(cls.id)`), and
-  the tag of the audit logs. Everything else reads it off the class
-  (`MyPlatformAdapter.id`); building the registry fails on a class without one.
+- `ID` — the adapter's identity, a module constant written once, before the
+  package's imports: `ID: Final = "myplatform"`. `Final` gives it a literal
+  type. It is the `adapter_type` a tenant's `adapter_config` record names the
+  adapter by, the key of the registry, the key of a principal's ad server IDs
+  and the tag of the audit logs. Code names it as `myplatform.ID`, never as a
+  string.
+- `Adapter` — the adapter class, a subclass of `AdServerAdapter`.
+- `Settings` — the adapter's settings model, a subclass of
+  `BaseConnectionConfig`.
+
+The class names are `Adapter` and `Settings` in every package; code refers to
+them as `myplatform.Adapter` and `myplatform.Settings`. The `Adapter` class
+declares its capabilities as class attributes:
+
 - `capabilities` — an `AdapterCapabilities` instance describing what the
   adapter supports.
 - `connection_config_class` and `product_config_class` — Pydantic schemas
@@ -30,7 +39,8 @@ identity and capabilities as class attributes:
   every product.
 
 The base constructor takes `(config, principal, creative_engine, tenant_id)`
-and requires `tenant_id` — every adapter operation is tenant-scoped
+and the keyword `adapter_id`, the module's `ID`, which each adapter passes for
+itself. It requires `tenant_id` — every adapter operation is tenant-scoped
 (`AdServerAdapter.__init__` in `src/adapters/base.py`). There is no `dry_run`
 parameter: a preview is a unit of work that rolls back rather than an adapter
 mode, as
@@ -40,15 +50,21 @@ Validate required configuration in your `__init__` with
 missing field attached:
 
 ```python
-from typing import ClassVar, Literal
+# src/adapters/myplatform/__init__.py
+from typing import Final
 
+ID: Final = "myplatform"
+
+from src.adapters.myplatform.adapter import Adapter  # noqa: E402
+from src.adapters.myplatform.settings import Settings  # noqa: E402
+
+# src/adapters/myplatform/adapter.py
 from src.adapters.base import AdServerAdapter
+from src.adapters.myplatform import ID
 
-class MyPlatformAdapter(AdServerAdapter):
-    id: ClassVar[Literal["myplatform"]] = "myplatform"
-
+class Adapter(AdServerAdapter):
     def __init__(self, config, principal, creative_engine=None, tenant_id=None):
-        super().__init__(config, principal, creative_engine, tenant_id)
+        super().__init__(config, principal, creative_engine, tenant_id, adapter_id=ID)
         self.api_key = self._require_config(config.get("api_key"), field="api_key")
 ```
 
@@ -114,9 +130,9 @@ under-report your platform:
 
 ## Register the adapter
 
-Add the class to the tuple `ADAPTER_REGISTRY` is built from in
+Add the module to the tuple `ADAPTERS` is built from in
 [`src/adapters/__init__.py`](../../src/adapters/__init__.py). The registry
-key is the class's `id`, the adapter type stored in the tenant's
+key is the module's `ID`, the adapter type stored in the tenant's
 `adapter_config` record, in that one spelling. The
 adapter factory ([`src/core/adapter_factory.py`](../../src/core/adapter_factory.py))
 builds it through the class's entry in `_BUILDERS`, which has one for every

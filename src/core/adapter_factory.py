@@ -26,10 +26,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, NewType
 
-from src.adapters import ADAPTER_REGISTRY
+from src.adapters import ADAPTERS, gam, mock
 from src.adapters.base import AdServerAdapter
-from src.adapters.google_ad_manager import GoogleAdManager
-from src.adapters.mock_ad_server import MockAdServer
 from src.core.errors.details import ConfigurationDetails, EntityRefDetails
 from src.core.exceptions import (
     AdCPInternalError,
@@ -47,7 +45,7 @@ logger = logging.getLogger(__name__)
 ConnectionKey = NewType("ConnectionKey", str)
 """Names the ad-server account an adapter talks to: the tenant id until #2890, then the connection."""
 
-Adapter = MockAdServer | GoogleAdManager
+Adapter = mock.Adapter | gam.Adapter
 
 
 def get_adapter(identity: ResolvedIdentity, product: Product) -> Adapter:
@@ -380,7 +378,7 @@ def _build(identity: ResolvedIdentity, config: AdapterConfig | None) -> Adapter:
             "adapter instead of the tenant's configured %r",
             config.adapter_type,
         )
-        return _BUILDERS[MockAdServer](config, identity)
+        return _BUILDERS[mock.Adapter](config, identity)
     return _BUILDERS[_adapter_class(config)](config, identity)
 
 
@@ -394,10 +392,10 @@ def _adapter_class(config: AdapterConfig) -> type[AdServerAdapter]:
     """
     from src.core.database.repositories.adapter_config import TenantNotConfiguredError
 
-    adapter_class = ADAPTER_REGISTRY.get(config.adapter_type)
-    if adapter_class is None:
+    module = ADAPTERS.get(config.adapter_type)
+    if module is None:
         raise TenantNotConfiguredError(config.tenant_id)
-    return adapter_class
+    return module.Adapter
 
 
 def _simulating_adapter_config(config: AdapterConfig) -> dict[str, object]:
@@ -417,7 +415,7 @@ def _simulating_adapter_config(config: AdapterConfig) -> dict[str, object]:
     }
 
 
-def _build_mock(config: AdapterConfig, identity: ResolvedIdentity) -> MockAdServer:
+def _build_mock(config: AdapterConfig, identity: ResolvedIdentity) -> mock.Adapter:
     """The simulating adapter, for a tenant that configured it or for a sandbox account.
 
     A sandbox account stands in for the ad server the record names, so the simulator carries
@@ -431,7 +429,7 @@ def _build_mock(config: AdapterConfig, identity: ResolvedIdentity) -> MockAdServ
     """
     tenant = identity.tenant
     stands_in_for = _adapter_class(config) if identity.in_sandbox else None
-    return MockAdServer(
+    return mock.Adapter(
         _simulating_adapter_config(config),
         identity.principal,
         tenant_id=tenant.tenant_id,
@@ -441,7 +439,7 @@ def _build_mock(config: AdapterConfig, identity: ResolvedIdentity) -> MockAdServ
     )
 
 
-def _build_gam(config: AdapterConfig, identity: ResolvedIdentity) -> GoogleAdManager:
+def _build_gam(config: AdapterConfig, identity: ResolvedIdentity) -> gam.Adapter:
     """The GAM adapter on the tenant's network, with the principal's advertiser on it.
 
     The advertiser is the principal's own answer (``Principal.get_adapter_id``), the one reader
@@ -451,10 +449,10 @@ def _build_gam(config: AdapterConfig, identity: ResolvedIdentity) -> GoogleAdMan
     from src.core.database.repositories.adapter_config import AdapterConfigRepository
 
     adapter_config: dict[str, object] = {"enabled": True, **get_gam_config(config)}
-    advertiser_id = identity.principal.get_adapter_id(GoogleAdManager.id)
+    advertiser_id = identity.principal.get_adapter_id(gam.ID)
     adapter_config["company_id"] = advertiser_id
     trafficker_id = adapter_config.get("trafficker_id")
-    return GoogleAdManager(
+    return gam.Adapter(
         adapter_config,
         identity.principal,
         # A record with no network code is refused by the adapter itself, with the field named
@@ -469,9 +467,9 @@ def _build_gam(config: AdapterConfig, identity: ResolvedIdentity) -> GoogleAdMan
     )
 
 
-#: The builder of each registered adapter class (``ADAPTER_REGISTRY``): every class the registry
+#: The builder of each registered adapter class (``ADAPTERS``): every class the registry
 #: names has one, so a record that names an adapter id is built.
 _BUILDERS: Mapping[type[AdServerAdapter], Callable[[AdapterConfig, ResolvedIdentity], Adapter]] = {
-    MockAdServer: _build_mock,
-    GoogleAdManager: _build_gam,
+    mock.Adapter: _build_mock,
+    gam.Adapter: _build_gam,
 }

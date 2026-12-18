@@ -8,6 +8,7 @@ from google.auth.exceptions import RefreshError
 from googleads import ad_manager, oauth2
 from sqlalchemy import select
 
+from src.adapters import gam
 from src.adapters.gam.client import (
     GAMCallFailed,
     GAMClientManager,
@@ -16,8 +17,7 @@ from src.adapters.gam.client import (
     current_network_user,
 )
 from src.adapters.gam.connection import require_gam_config
-from src.adapters.gam_inventory_discovery import GAMInventoryDiscovery
-from src.adapters.google_ad_manager import GoogleAdManager
+from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
 from src.admin.form_validation import json_object_body, parse_json_field
 from src.admin.gam_utils import GAMOAuthNotConfigured, InvalidGAMRefreshToken
 from src.admin.utils import require_tenant_access
@@ -336,7 +336,7 @@ def configure_gam(tenant_id):
             raise TenantNotFound(f"Tenant {tenant_id}")
 
         # The tenant's record, or a new GAM record when it has none; its ad server is kept.
-        adapter_config = AdapterConfigRepository(db_session, tenant_id).find_or_add(GoogleAdManager.id)
+        adapter_config = AdapterConfigRepository(db_session, tenant_id).find_or_add(gam.ID)
 
         # Update GAM configuration in adapter_config
         adapter_config.gam_network_code = network_code
@@ -743,8 +743,8 @@ def test_gam_connection(tenant_id):
 
             client = ad_manager.AdManagerClient(oauth2_client, "AdCP-Sales-Agent-Setup", network_code=network_code)
 
-            # Use GoogleAdManager adapter to fetch advertisers (eliminates code duplication)
-            from src.adapters.google_ad_manager import GoogleAdManager
+            # Use gam.Adapter adapter to fetch advertisers (eliminates code duplication)
+            from src.adapters import gam
             from src.core.schemas import Principal
 
             # Create mock principal for adapter initialization (not used for get_advertisers)
@@ -752,7 +752,7 @@ def test_gam_connection(tenant_id):
                 principal_id="system",
                 name="System",
                 platform_mappings={
-                    GoogleAdManager.id: {
+                    gam.ID: {
                         "advertiser_id": "system_temp",
                         "advertiser_name": "System (temp)",
                     }
@@ -760,7 +760,7 @@ def test_gam_connection(tenant_id):
             )
 
             # Initialize adapter with the credentials just tested
-            adapter = GoogleAdManager(
+            adapter = gam.Adapter(
                 config=gam_config,
                 principal=mock_principal,
                 network_code=network_code,

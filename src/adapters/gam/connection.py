@@ -11,8 +11,8 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from src.adapters import gam
 from src.adapters.gam import build_gam_config_from_adapter
-from src.adapters.google_ad_manager import GoogleAdManager
 from src.core.database.models import AdapterConfig, Tenant
 from src.core.database.repositories.adapter_config import AdapterConfigRepository, list_by_adapter_type
 from src.core.exceptions import AdCPConfigurationError
@@ -21,7 +21,7 @@ from src.core.operator_errors import GAMNotConnected
 
 def _is_gam(config: AdapterConfig) -> bool:
     """Whether *config* names the Google Ad Manager adapter."""
-    return config.adapter_type == GoogleAdManager.id
+    return config.adapter_type == gam.ID
 
 
 def has_gam_credentials(config: AdapterConfig) -> bool:
@@ -60,7 +60,7 @@ def require_gam_config(repo: AdapterConfigRepository) -> AdapterConfig:
 
 
 def get_gam_config(config: AdapterConfig) -> dict[str, Any]:
-    """Build GAM config dict suitable for GoogleAdManager / GAMAuthManager.
+    """Build GAM config dict suitable for gam.Adapter / GAMAuthManager.
 
     Delegates to ``build_gam_config_from_adapter()`` — the canonical builder
     that handles both OAuth and service account auth methods.
@@ -84,7 +84,7 @@ def list_gam_tenants(session: Session) -> list[tuple[Tenant, AdapterConfig]]:
 
     Cross-tenant by design, for the sync API's tenant list and stale-sync report.
     """
-    return list_by_adapter_type(session, GoogleAdManager.id)
+    return list_by_adapter_type(session, gam.ID)
 
 
 def list_gam_connected_tenants(session: Session) -> list[tuple[Tenant, AdapterConfig]]:

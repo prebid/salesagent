@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from flask import Blueprint, jsonify, request
 from sqlalchemy import delete, select
 
-from src.adapters.google_ad_manager import GoogleAdManager
+from src.adapters import gam
 from src.admin.auth_helpers import require_api_key_auth
 from src.admin.form_validation import json_object_body, validated_form_document
 from src.admin.utils.url_policy import require_allowed_url
@@ -334,7 +334,7 @@ def get_tenant(tenant_id):
                 "created_at": adapter.created_at.isoformat() if adapter.created_at else None,
             }
 
-            if adapter.adapter_type == GoogleAdManager.id:
+            if adapter.adapter_type == gam.ID:
                 adapter_data.update(
                     {
                         "gam_network_code": adapter.gam_network_code,
@@ -425,7 +425,7 @@ def update_tenant(tenant_id):
             adapter = db_session.scalars(stmt).first()
 
             if adapter:
-                if adapter.adapter_type == GoogleAdManager.id:
+                if adapter.adapter_type == gam.ID:
                     if "gam_network_code" in adapter_data:
                         adapter.gam_network_code = adapter_data["gam_network_code"]
                     if "gam_refresh_token" in adapter_data:

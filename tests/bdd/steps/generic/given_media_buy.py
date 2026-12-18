@@ -1693,7 +1693,7 @@ def given_daily_spend_boundary(ctx: dict, config: str) -> None:
     shortening the flight, but the total is what every downstream limit sees. A package's
     volume is its own budget at its pricing option's unit price (``package_volume``:
     ``budget * 1000 / price``), and the mock ad server refuses a package above 1,000,000
-    impressions (``mock_ad_server.py``, the kind of goal ceiling GAM has). The three
+    impressions (``mock/adapter.py``, the kind of goal ceiling GAM has). The three
     transports that stand in the adapter never reach that check; e2e_rest books through the
     live mock and does. At the scenario product's 5.00 CPM the ceiling is a 5000 budget, so
     a row that must be accepted reaches its daily figure over a short flight: 2000 over two
@@ -2694,7 +2694,7 @@ def given_ad_server_rejects_creative_upload(ctx: dict) -> None:
     mock_adapter.add_creative_assets.side_effect = AdCPAdapterError()
     # E2E path: write the failure to the adapter test-behavior config so the
     # Docker-hosted adapter raises the same error on creative upload
-    # (MockAdServer.add_creative_assets reads the fail_on_upload flag).
+    # (mock.Adapter.add_creative_assets reads the fail_on_upload flag).
     _sync_adapter_error_to_db(
         ctx,
         fail_on_upload=True,
@@ -3185,7 +3185,7 @@ def given_adapter_error(ctx: dict) -> None:
         fail_on_create=True,
         fail_on_update=True,
         error_message="Ad server unavailable",
-        # No recovery= knob: the DOCKER-hosted MockAdServer maps the injected value to
+        # No recovery= knob: the DOCKER-hosted mock.Adapter maps the injected value to
         # an exception CLASS, and its default for an absent knob is already "transient"
         # -> AdCPAdapterError, which is what this scenario means by an ad-server outage.
         # Naming it would only re-state the default; naming "retryable" (the old value)

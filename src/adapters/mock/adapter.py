@@ -3,7 +3,7 @@ import random
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any, ClassVar, Literal
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -16,11 +16,12 @@ from src.adapters.base import (
     AdapterCreateResult,
     AdapterUpdateResult,
     AdServerAdapter,
-    BaseConnectionConfig,
     BaseProductConfig,
     TargetingCapabilities,
 )
 from src.adapters.constants import REQUIRED_UPDATE_ACTIONS
+from src.adapters.mock import ID
+from src.adapters.mock.settings import Settings
 from src.adapters.utils.pricing import resolve_package_rate
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import (
@@ -103,16 +104,6 @@ def simulate_breakdowns(impressions: float, spend: float) -> tuple[list[dict], l
     return geo, device_type, placement
 
 
-class MockConnectionConfig(BaseConnectionConfig):
-    """Connection config for Mock adapter.
-
-    Adds nothing to the base: ``manual_approval_required`` is the whole of the mock
-    adapter's connection configuration. It once carried ``dry_run``, which the
-    adapter stopped reading when the testing-hook channel went away (a1b79d22d);
-    the field and the adapter-config column behind it are gone.
-    """
-
-
 class MockProductConfig(BaseProductConfig):
     """Product config for Mock adapter simulation parameters."""
 
@@ -135,7 +126,7 @@ class _SimulatedCreativesManager:
     ``add_creative_assets``, the serving toggle as a no-op.
     """
 
-    def __init__(self, adapter: "MockAdServer") -> None:
+    def __init__(self, adapter: "Adapter") -> None:
         self._adapter = adapter
 
     def add_creative_assets(
@@ -151,13 +142,11 @@ class _SimulatedCreativesManager:
         self._adapter.log(f"Simulated: creative {ad_server_creative_id} serving set to {serving}")
 
 
-class MockAdServer(AdServerAdapter):
+class Adapter(AdServerAdapter):
     """
     A mock ad server that simulates the lifecycle of a media buy.
     It conforms to the AdServerAdapter interface.
     """
-
-    id: ClassVar[Literal["mock"]] = "mock"
 
     # Mock adapter supports all common channels for testing
     # V3 channel names: display, olv, streaming_audio, social
@@ -171,7 +160,7 @@ class MockAdServer(AdServerAdapter):
     _media_buys: dict[str, dict[str, Any]] = {}
 
     # Schema and capabilities
-    connection_config_class = MockConnectionConfig
+    connection_config_class = Settings
     product_config_class = MockProductConfig
     capabilities = AdapterCapabilities(
         supports_inventory_sync=False,
@@ -212,7 +201,7 @@ class MockAdServer(AdServerAdapter):
         push, the approval's upload and the hold then reach this simulator, never a live ad
         server.
         """
-        super().__init__(config, principal, creative_engine, tenant_id)
+        super().__init__(config, principal, creative_engine, tenant_id, adapter_id=ID)
         self._order_name_template = order_name_template
         self._tenant_ai_config = tenant_ai_config
         self.creatives_manager: _SimulatedCreativesManager | None = None
@@ -336,7 +325,7 @@ class MockAdServer(AdServerAdapter):
     def _initialize_hitl_config(self):
         """Initialize Human-in-the-Loop configuration from principal platform_mappings."""
         # Extract HITL config from principal's mock platform mapping
-        mock_mapping = self.principal.platform_mappings.get(self.id, {})
+        mock_mapping = self.principal.platform_mappings.get(ID, {})
         self.hitl_config = mock_mapping.get("hitl_config", {})
 
         # Parse HITL settings with defaults
@@ -1187,7 +1176,7 @@ class MockAdServer(AdServerAdapter):
         )
 
         self.log(
-            f"[bold]MockAdServer.add_creative_assets[/bold] for campaign '{media_buy_id}'",
+            f"[bold]mock.Adapter.add_creative_assets[/bold] for campaign '{media_buy_id}'",
         )
         self.log(f"Adding {len(assets)} creative assets")
 
@@ -1292,7 +1281,7 @@ class MockAdServer(AdServerAdapter):
     ) -> AdapterGetMediaBuyDeliveryResponse:
         """Simulates getting delivery data for a media buy with testing hooks support."""
         self.log(
-            f"[bold]MockAdServer.get_media_buy_delivery[/bold] for principal '{self.principal.name}' and media buy '{media_buy_id}'",
+            f"[bold]mock.Adapter.get_media_buy_delivery[/bold] for principal '{self.principal.name}' and media buy '{media_buy_id}'",
         )
         self.log(f"Reporting date: {today}")
 

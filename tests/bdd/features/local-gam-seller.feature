@@ -10,7 +10,7 @@
 # campaigns in the seller's adserver"), which this repo's storyboard runner cannot observe
 # from the buyer's wire (docs/test-obligations/storyboard-wireability.yaml). These
 # scenarios are the in-process grading of that check for a GAM seller: the real
-# GoogleAdManager adapter runs, and only Google's SOAP client is stood in. A buy booked at
+# gam.Adapter adapter runs, and only Google's SOAP client is stood in. A buy booked at
 # create and held for a creative under review (enums/media-buy-status.json,
 # pending_creatives: "the seller has already accepted the buy") is not booked again when the
 # seller approves that creative.

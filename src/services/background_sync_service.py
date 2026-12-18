@@ -177,7 +177,7 @@ def _run_sync_thread(
 
         # Import here to avoid circular dependencies
         from src.adapters.gam.client import GAMClientManager
-        from src.adapters.gam_inventory_discovery import GAMInventoryDiscovery
+        from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
         from src.core.database.models import Tenant
         from src.services.gam_inventory_service import GAMInventoryService
 

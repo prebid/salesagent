@@ -1,7 +1,7 @@
 """Regression test for H2: mock adapter writes .formats instead of .format_ids.
 
 The mock adapter admin form handler sets `product_obj.formats = formats` (line 1403
-of mock_ad_server.py), but the ORM column is `format_ids`. SQLAlchemy silently sets
+of mock/adapter.py), but the ORM column is `format_ids`. SQLAlchemy silently sets
 `.formats` as a transient Python attribute that is never persisted.
 
 This test verifies via ProductRepository that:

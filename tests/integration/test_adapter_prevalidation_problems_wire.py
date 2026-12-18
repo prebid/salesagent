@@ -38,7 +38,7 @@ _WIRE_TRANSPORTS = [Transport.MCP, Transport.A2A, Transport.REST]
 def _package_on_unsupported_pricing(env) -> dict:
     """Seed a CPA option on the env's product and return a package that selects it.
 
-    ``MediaBuyCreateEnv`` runs the real ``MockAdServer`` pre-creation check, and the mock
+    ``MediaBuyCreateEnv`` runs the real ``mock.Adapter`` pre-creation check, and the mock
     ad server sells no CPA (``get_supported_pricing_models``), so a package on this option
     is refused by the seller as it is deployed. This used to narrow a mocked adapter's
     supported set to ``{"cpc"}`` instead, which graded an ad server that does not exist.

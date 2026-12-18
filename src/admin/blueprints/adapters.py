@@ -6,8 +6,7 @@ from flask import Blueprint, flash, jsonify, redirect, render_template, request,
 from pydantic import ValidationError
 from sqlalchemy.orm import attributes
 
-from src.adapters import get_adapter_schemas
-from src.adapters.mock_ad_server import MockAdServer
+from src.adapters import get_adapter_schemas, mock
 from src.admin.form_validation import form_number, required_values
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
@@ -145,7 +144,7 @@ def save_adapter_config(tenant_id, **kwargs):
         attributes.flag_modified(adapter_config, "config_json")
 
         # Write to legacy columns for backwards compatibility
-        if adapter_type == MockAdServer.id and validated_config is not None:
+        if adapter_type == mock.ID and validated_config is not None:
             adapter_config.mock_manual_approval_required = getattr(validated_config, "manual_approval_required", False)
         # Note: GAM, Kevel, Triton will be added as their schemas are created
 

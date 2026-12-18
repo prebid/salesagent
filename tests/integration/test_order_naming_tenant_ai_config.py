@@ -241,7 +241,7 @@ def test_a_sandbox_account_keeps_the_tenants_approval_posture(bound_factory_sess
 
 
 def _create_gam_buy(session, ai_config, gemini_api_key, *, manual_approval: bool):
-    """Drive ``GoogleAdManager.create_media_buy`` for a seller tenant, against a stub GAM client.
+    """Drive ``gam.Adapter.create_media_buy`` for a seller tenant, against a stub GAM client.
 
     The product is a real row carrying inventory targeting, because ``create_media_buy``
     reads it before naming the order and refuses a product without ad units. Its pricing
@@ -280,7 +280,7 @@ def _create_gam_buy(session, ai_config, gemini_api_key, *, manual_approval: bool
     package = _package()
 
     gam_client = stub_gam_client_manager()
-    with patch("src.adapters.google_ad_manager.GAMClientManager", return_value=gam_client):
+    with patch("src.adapters.gam.adapter.GAMClientManager", return_value=gam_client):
         adapter = _adapter_for(tenant, principal)
 
     with _model_call() as model_call:

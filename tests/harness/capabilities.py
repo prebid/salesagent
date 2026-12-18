@@ -88,7 +88,7 @@ _STAND_IN_KEY = "mock"
 
 
 def mock_adapter_pricing_models() -> set[str]:
-    """The pricing-model set the REAL ``MockAdServer`` adapter reports.
+    """The pricing-model set the REAL ``mock.Adapter`` adapter reports.
 
     Read off the production class rather than duplicated as a literal, because
     the value is load-bearing on BOTH sides of the transport boundary: in-process
@@ -96,9 +96,9 @@ def mock_adapter_pricing_models() -> set[str]:
     over e2e_rest it is what the live server's own adapter already returns. A
     literal here would let those two silently diverge.
     """
-    from src.adapters.mock_ad_server import MockAdServer
+    from src.adapters import mock
 
-    return set(MockAdServer.get_supported_pricing_models())
+    return set(mock.Adapter.get_supported_pricing_models())
 
 
 def _resolve_pricing_models(models: Collection[str] | None) -> set[str]:
@@ -176,13 +176,16 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
         adapter.get_targeting_capabilities.return_value = _full_targeting_capabilities()
         adapter.get_supported_pricing_models.return_value = set()
         # The ad server is the one thing stood in for, at the factory's registry table, as the
-        # builders table stands in for an adapter instance: the stand-in class is registered
-        # under the key the tenant's seeded record names (``mock``), and production's real
-        # ``seller_ad_server`` reads the record and answers with it. In this process only: over
-        # e2e the live server reads its own registry.
-        from src.adapters import ADAPTER_REGISTRY
+        # builders table stands in for an adapter instance: a stand-in module, whose ``Adapter``
+        # is the stand-in class, is registered under the key the tenant's seeded record names
+        # (``mock``), and production's real ``seller_ad_server`` reads the record and answers with
+        # it. In this process only: over e2e the live server reads its own registry.
+        from types import SimpleNamespace
 
-        registry = patch.dict(ADAPTER_REGISTRY, {_STAND_IN_KEY: adapter})
+        from src.adapters import ADAPTERS, mock
+
+        stand_in = SimpleNamespace(ID=_STAND_IN_KEY, Adapter=adapter, Settings=mock.Settings)
+        registry = patch.dict(ADAPTERS, {_STAND_IN_KEY: stand_in})
         registry.start()
         self._guard("patch:adapter_registry", registry.stop)
         self._adapter_mock = adapter
@@ -360,7 +363,7 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
     def _realize_supported_pricing_models(self, models: Collection[str] | None = None) -> None:
         """E2E realization: nothing to inject — assert the live server already agrees.
 
-        The e2e tenant runs the REAL ``MockAdServer`` adapter, so the set this Given
+        The e2e tenant runs the REAL ``mock.Adapter`` adapter, so the set this Given
         asks for is already the set the live server reports; the in-process branch
         below only restores that parity for the MagicMock stand-in. Declaring this
         ``e2e_unsupported`` would move @T-UC-010-pricing out of live grading for a
@@ -372,7 +375,7 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
         requested = _resolve_pricing_models(models)
         live = mock_adapter_pricing_models()
         assert requested == live, (
-            "e2e realization only covers the live MockAdServer adapter's own pricing-model set "
+            "e2e realization only covers the live mock.Adapter adapter's own pricing-model set "
             f"({sorted(live)}); no server surface overrides it, so {sorted(requested)} cannot be realized."
         )
 
@@ -421,7 +424,7 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
 
         * ``get_adcp_capabilities`` reads only the adapter CLASS (``default_channels``,
           ``get_supported_pricing_models``, the static ``get_targeting_capabilities``), so no
-          ``GoogleAdManager`` instance is built and nothing calls Google;
+          ``gam.Adapter`` instance is built and nothing calls Google;
         * for the same reason the row needs no GAM credentials;
         * it is not ``onboard_gam`` (tests/utils/tenant_setup.py): that one writer of a GAM
           seller's onboarding creates the ``AdapterConfig`` row the create path needs, and

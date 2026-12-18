@@ -15,7 +15,7 @@ from babel import numbers as babel_numbers
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, session, url_for
 from sqlalchemy import func, select
 
-from src.adapters.google_ad_manager import GoogleAdManager
+from src.adapters import gam
 from src.admin.form_validation import sanitize_form_data, validate_form_data
 from src.admin.services import DashboardService
 from src.admin.utils import get_tenant_config_from_db, require_tenant_access
@@ -162,7 +162,7 @@ def tenant_settings(tenant_id, section=None):
 
         active_adapter = tenant.adapter_type
         # Whether the record names GAM: the template branches on this, never on the stored string.
-        is_gam = tenant.adapter_type == GoogleAdManager.id
+        is_gam = tenant.adapter_type == gam.ID
 
         # Get OAuth status for GAM
         oauth_configured = False

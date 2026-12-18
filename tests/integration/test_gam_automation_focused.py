@@ -12,10 +12,10 @@ from datetime import datetime
 import pytest
 from sqlalchemy import delete, select
 
-from src.adapters.google_ad_manager import (
+from src.adapters import gam
+from src.adapters.gam.adapter import (
     GUARANTEED_LINE_ITEM_TYPES,
     NON_GUARANTEED_LINE_ITEM_TYPES,
-    GoogleAdManager,
 )
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Product, Tenant
@@ -195,4 +195,4 @@ class TestGAMPackageTypes:
 
         assert principal.principal_id == "test_advertiser"
         assert principal.platform_mappings["google_ad_manager"]["advertiser_id"] == "123456"
-        assert principal.get_adapter_id(GoogleAdManager.id) == "123456"
+        assert principal.get_adapter_id(gam.ID) == "123456"

@@ -22,10 +22,9 @@ def resolve_adapter_id(platform_mappings: dict, adapter_id: str) -> str | None:
     # Fallback to old format for backwards compatibility: the legacy field name of each
     # adapter's advertiser id. Imported here: the adapters import this module, through
     # src.adapters.constants.
-    from src.adapters.google_ad_manager import GoogleAdManager
-    from src.adapters.mock_ad_server import MockAdServer
+    from src.adapters import gam, mock
 
-    old_field = {GoogleAdManager.id: "gam_advertiser_id", MockAdServer.id: "mock_advertiser_id"}[adapter_id]
+    old_field = {gam.ID: "gam_advertiser_id", mock.ID: "mock_advertiser_id"}[adapter_id]
     if old_field in platform_mappings:
         return str(platform_mappings[old_field]) if platform_mappings[old_field] else None
 

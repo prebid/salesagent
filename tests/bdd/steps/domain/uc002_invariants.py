@@ -9,7 +9,7 @@ evidence, and nothing else:
   live e2e server writes is the one this process reads, so the read answers on all four
   transports;
 - the AD SERVER's receipt, through ``MediaBuyCreateEnv.adapter_create_calls``, which reads
-  the mock in process and the ``MockAdServer`` audit row over e2e_rest.
+  the mock in process and the ``mock.Adapter`` audit row over e2e_rest.
 """
 
 from __future__ import annotations

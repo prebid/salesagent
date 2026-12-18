@@ -195,7 +195,7 @@ the others are at earlier stages.
 | **Broadstreet** | `broadstreet` | Broadstreet integration (`src/adapters/broadstreet/`), with Admin UI configuration. |
 | **Kevel** | `kevel` | Kevel integration (`src/adapters/kevel.py`). |
 | **Triton Digital** | `triton`, `triton_digital` | Triton Digital integration (`src/adapters/triton_digital.py`). |
-| **Mock** | `mock` | Simulated ad server for testing and local development (`src/adapters/mock_ad_server.py`). Supports all AdCP pricing models; zero real spend. |
+| **Mock** | `mock` | Simulated ad server for testing and local development (`src/adapters/mock/adapter.py`). Supports all AdCP pricing models; zero real spend. |
 
 ## Capabilities
 
@@ -233,7 +233,7 @@ JSON-RPC 2.0 server for agent-to-agent communication:
 
 ## Testing Backend
 
-The mock ad server (`src/adapters/mock_ad_server.py`) serves a tenant configured with
+The mock ad server (`src/adapters/mock/adapter.py`) serves a tenant configured with
 the `mock` adapter and spends nothing. It answers every AdCP tool with simulated
 inventory and delivery, and it honours two testing affordances that live in the data
 rather than in request headers:
@@ -270,8 +270,7 @@ salesagent/
 │   ├── adapters/              # Ad server integrations
 │   │   ├── base.py            # Base adapter interface
 │   │   ├── gam/               # Google Ad Manager adapter
-│   │   ├── broadstreet/       # Broadstreet adapter
-│   │   └── mock_ad_server.py  # Mock adapter
+│   │   └── mock/              # Mock adapter
 │   ├── a2a_server/            # A2A (agent-to-agent) server
 │   └── admin/                 # Admin UI (Flask)
 ├── scripts/                   # Setup, dev, ops, and deploy scripts

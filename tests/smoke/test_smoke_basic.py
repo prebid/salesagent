@@ -42,10 +42,10 @@ class TestCriticalImports:
     @pytest.mark.smoke
     def test_adapter_imports(self):
         """Test that adapters can be imported."""
+        from src.adapters import mock
         from src.adapters.base import AdServerAdapter
-        from src.adapters.mock_ad_server import MockAdServer
 
-        assert issubclass(MockAdServer, AdServerAdapter)
+        assert issubclass(mock.Adapter, AdServerAdapter)
 
 
 class TestDatabaseSchema:
@@ -116,7 +116,7 @@ class TestCriticalPaths:
     @pytest.mark.smoke
     def test_adapter_factory_pattern(self):
         """Test adapter factory pattern works."""
-        from src.adapters.mock_ad_server import MockAdServer
+        from src.adapters import mock
         from src.core.schemas import Principal
 
         # Create a test principal
@@ -128,7 +128,7 @@ class TestCriticalPaths:
 
         # Should be able to create adapter
         config = {"enabled": True}
-        adapter = MockAdServer(
+        adapter = mock.Adapter(
             config=config, principal=principal, tenant_id="test_tenant", order_name_template=None, tenant_ai_config=None
         )
         assert adapter is not None
@@ -159,7 +159,7 @@ class TestProjectStructure:
             "src/core/config_loader.py",
             "src/core/audit_logger.py",
             "src/adapters/base.py",
-            "src/adapters/mock_ad_server.py",
+            "src/adapters/mock/adapter.py",
             "pytest.ini",
             ".pre-commit-config.yaml",
         ]

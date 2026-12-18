@@ -303,7 +303,7 @@ class TestInventorySizesEndpoint:
     """Regression tests for GET /api/tenant/<id>/inventory/sizes.
 
     GAM sync writes sizes as dicts ({"width": 300, "height": 250}) — see
-    src/adapters/gam_inventory_discovery.py:54,70 and
+    src/adapters/gam/inventory_discovery.py:54,70 and
     src/services/gam_inventory_service.py:134. The endpoint previously only
     accepted string-format sizes ("300x250") and silently dropped every dict,
     returning {"sizes": [], "count": 0} for all GAM-synced inventory. This

@@ -576,7 +576,7 @@ def set_adapter_type(env: Any, tenant_id: str, adapter_type: str, **columns: Any
     """Point a tenant's ``AdapterConfig`` at *adapter_type*, with any other *columns* (BDD/E2E support).
 
     The adapter factory (``src.core.adapter_factory``) reads this record as the one source
-    for a tenant's ad server, so writing a name outside ``ADAPTER_REGISTRY`` reproduces an
+    for a tenant's ad server, so writing a name outside ``ADAPTERS`` reproduces an
     ordinary operator misconfiguration: the factory refuses it with
     ``AdCPConfigurationError``. That is a real production state, which is why the
     capability-degradation scenarios use it instead of a fault-injection flag.

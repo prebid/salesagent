@@ -9,7 +9,7 @@ tree, which looks value names up in GAM, is graded in
 import pytest
 from pydantic import ValidationError
 
-from src.adapters.gam_implementation_config_schema import CustomCriterion, CustomTargeting, GAMImplementationConfig
+from src.adapters.gam.implementation_config_schema import CustomCriterion, CustomTargeting, GAMImplementationConfig
 from src.admin.blueprints.products import custom_key_inventory_ids
 
 
