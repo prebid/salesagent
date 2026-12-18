@@ -359,7 +359,7 @@ Each invariant is enforced by a type, a single owner or a ban, in the step that 
 | Invariant | Enforcement | Step |
 |---|---|---|
 | One factory builds every adapter, with no mock fallback | Single owner; ban on constructors elsewhere | #2523 |
-| An ad server's client is built only from its module's typed settings | Type: the client takes the module's `Settings`, read through the factory | #2523 |
+| An ad server's client is built only from its module's typed settings | Type: the client takes the module's `Settings`: stored settings read through the factory, or posted values validated by the same model (Test Connection) | #2523 |
 | Core reaches an adapter only through a product or a connection key | Type: the factory's entry points are the only ones | #2523 |
 | An adapter's id is written once, and code names it only as `<module>.ID` | Single owner: the module constant; no list or union of ids elsewhere | #2523 |
 | Only the factory decides whether a stored id names an adapter | Single owner: the registry lookup; the data layer stores a string | #2523 |
