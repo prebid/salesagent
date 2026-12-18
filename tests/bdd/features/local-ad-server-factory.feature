@@ -22,19 +22,19 @@
 # sandbox account is answered by the simulating adapter whatever registered ad server the record
 # names (sandbox.mdx 3.2.7 :11, :232); an unknown one is refused, as everywhere.
 #
-# An ad server the seller cannot build is a deployment misconfiguration, so the seller refuses
-# the request rather than answering with the mock adapter. AdCP 3.2.7 enums/error-code.json
-# CONFIGURATION_ERROR: "The seller's deployment is misconfigured in a way that prevents
-# handling the request". An unknown ad server is refused everywhere, get_products included.
-# Broadstreet, until #2024 builds it from its configuration, and a live Triton configuration,
-# until #2539 repairs its adapter, are refused wherever an adapter is built: by the three buy
-# tools. Their class-level facts still answer, so get_products keeps listing their products
-# (docs/design/ad-server-boundary.md, "Getting an adapter"). Ungraded by the storyboards.
+# Asking for the seller's ad server returns it or refuses: a tenant with no ad-server record and
+# a record naming an unknown ad server are one answer, a deployment misconfiguration, so the
+# seller refuses every request that needs an adapter rather than answering with the mock
+# adapter. AdCP 3.2.7 enums/error-code.json CONFIGURATION_ERROR: "The seller's deployment is
+# misconfigured in a way that prevents handling the request". get_products builds no adapter, so
+# it answers both with the generic defaults and keeps listing the products. Ungraded by the
+# storyboards.
 #
 # A tenant with no ad-server record, and a Google Ad Manager record with no network code, are
 # the same deployment misconfiguration, refused with the setting named where there is one. A
-# record naming the "gam" alias builds Google Ad Manager, which then refuses for want of
-# credentials. A stored buy reaches its ad server through the products its packages book; when
+# Google Ad Manager record with no credentials builds Google Ad Manager, which then refuses for
+# want of them. A record names its ad server by the adapter's id alone (AdServerAdapter.id):
+# any other spelling is an unknown ad server. A stored buy reaches its ad server through the products its packages book; when
 # the seller deletes that product, the buyer still sees no change: the buy keeps updating and
 # reporting delivery (#2483). Those two scenarios are strict xfails until #2483 lands; meanwhile
 # the seller refuses the update with CONFIGURATION_ERROR, reports the buy in a delivery read with
@@ -45,10 +45,8 @@
 # interim scenarios grade those answers until #2483 rewrites them.
 #
 # The scenarios are the factory's decision table, one row per case: the record (none, unknown,
-# registered but unbuildable, buildable) by the account (sandbox or not) by the path (class
-# facts for get_products, a built adapter for create, update, delivery and get_media_buys with
-# snapshots). A sandbox account is decided before the record, so its rows include the ad
-# servers the seller cannot build.
+# an adapter id) by the account (sandbox or not) by the path (class facts for get_products, a
+# built adapter for create, update, delivery and get_media_buys with snapshots).
 #
 # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/core/product.json pointer=/properties/delivery_measurement
 # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/core/product-filters.json pointer=/properties/channels
@@ -88,7 +86,8 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
       | google_ad_manager | google_ad_manager |
 
   # A tenant with no ad-server record has no adapter: its products take the generic defaults
-  # (provider "publisher"), not the mock adapter's, and get_products still lists them.
+  # (provider "publisher"), not the mock adapter's, and get_products still lists them. A record
+  # naming an unknown ad server is the same answer.
   @T-ADAPTER-FACTORY-no-record-products @ad_server_factory_products
   Scenario: get_products answers a tenant with no ad-server record with the generic defaults
     Given a tenant is configured for product discovery
@@ -97,18 +96,17 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     When the buyer requests products
     Then product "unmeasured" announces delivery measurement provider "publisher"
 
-  @T-ADAPTER-FACTORY-refused-get-products @ad_server_factory_products
-  Scenario: get_products is refused when the tenant's ad server is unknown
+  @T-ADAPTER-FACTORY-unknown-products @ad_server_factory_products
+  Scenario: get_products answers a tenant whose ad server is unknown with the generic defaults
     Given a tenant is configured for product discovery
     And the tenant runs the "__no_such_ad_server__" ad server
     And the seller offers product "unmeasured" with no delivery measurement
     When the buyer requests products
-    Then the response contains error code CONFIGURATION_ERROR
+    Then product "unmeasured" announces delivery measurement provider "publisher"
 
   # The seller's settings page answers whether the seller runs Google Ad Manager from the
-  # record, in any registry spelling: a record naming the "gam" alias is a GAM seller, so the
-  # page marks the GAM card current and shows the inventory sync status, as for the canonical
-  # name. The mock record is the control.
+  # record: a record naming Google Ad Manager's id is a GAM seller, so the page marks the GAM
+  # card current and shows the inventory sync status. The mock record is the control.
   @T-ADAPTER-FACTORY-gam-settings @ad_server_factory_products
   Scenario Outline: The settings page of a seller whose record names "<adapter_type>" shows it runs Google Ad Manager
     Given a tenant is configured for product discovery
@@ -120,7 +118,6 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
 
     Examples:
       | adapter_type      |
-      | gam               |
       | google_ad_manager |
 
   @T-ADAPTER-FACTORY-gam-settings-control @ad_server_factory_products
@@ -144,11 +141,10 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Then the settings page tells its script the seller does not run Google Ad Manager
 
   # The setup gate refuses first: the setup checklist marks the ad server not configured when
-  # the factory does not build it (AdServerAccount.buildable: Broadstreet until #2024, live
-  # Triton until #2539) or refuses it (a type outside the registry), and create_media_buy is
-  # gated on that task. The factory's own build refusal is graded by -refused-update,
-  # -refused-delivery and -refused-snapshot, which no setup gate precedes, and through
-  # create_media_buy by -sandbox-unknown-create below.
+  # the factory refuses it (seller_ad_server), and create_media_buy is gated on that task.
+  # missing_tasks is this seller's own details key, not a pinned one. The factory's own refusal
+  # is graded by -refused-update, -refused-delivery and -refused-snapshot, which no setup gate
+  # precedes, and through create_media_buy by -sandbox-unknown-create below.
   @T-ADAPTER-FACTORY-refused-create @ad_server_factory_buys
   Scenario Outline: create_media_buy is refused when the seller cannot build its ad server - <adapter_type>
     Given a valid create_media_buy request with packages
@@ -177,6 +173,8 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
   # The factory's refusal of an unknown ad server, through create_media_buy. A sandbox account
   # skips the setup gate's ad-server tasks (_REAL_PLATFORM_TASKS), so the request reaches the
   # factory, and the sandbox decision does not reach past the registry: the factory refuses it.
+  # Its details name the tenant and nothing else, which the setup gate's refusal (missing_tasks)
+  # does not.
   @T-ADAPTER-FACTORY-sandbox-unknown-create @ad_server_factory_buys
   Scenario: create_media_buy on a sandbox account is refused by the factory when the tenant's ad server is unknown
     Given a valid create_media_buy request with packages
@@ -184,7 +182,7 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     And the request targets a sandbox account
     When the Buyer Agent sends the create_media_buy request
     Then the response contains error code CONFIGURATION_ERROR
-    And the refusal names no missing setup task
+    And the refusal names the tenant
 
   # The sandbox decision does not reach past the registry: an unknown ad server is refused
   # everywhere, a sandbox account included, as it is on a production account. A buy on a sandbox
@@ -279,13 +277,13 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Then the response contains error code CONFIGURATION_ERROR
     And the refusal names the tenant
 
-  @T-ADAPTER-FACTORY-gam-alias @ad_server_factory_buys
-  Scenario: A record naming the "gam" alias builds the Google Ad Manager adapter
+  @T-ADAPTER-FACTORY-gam-no-credentials @ad_server_factory_buys
+  Scenario: A Google Ad Manager record with no credentials builds the Google Ad Manager adapter, which refuses naming them
     Given a valid create_media_buy request with packages
     And the account exists and is active
     When the Buyer Agent sends the create_media_buy request
     Then the response should succeed
-    Given the tenant runs the "gam" ad server
+    Given the tenant runs the "google_ad_manager" ad server
     When the Buyer Agent requests delivery for the media buy it just created
     Then the response contains error code CONFIGURATION_ERROR
     And the response error field is authentication

@@ -683,8 +683,8 @@ class TestTaskDetails:
         [
             (
                 "__no_such_ad_server__",
-                # The factory's refusal, as its message reads (CODE_TABLE's CONFIGURATION_ERROR).
-                (False, "Configuration error"),
+                # The factory refuses it; the task names the stored type.
+                (False, "__no_such_ad_server__ adapter - verify configuration"),
                 None,
             ),
         ],
@@ -693,14 +693,11 @@ class TestTaskDetails:
     def test_ad_server_and_inventory_tasks_read_the_record_through_its_account(
         self, integration_db, adapter_type, ad_server, inventory_details
     ):
-        """The ad-server and inventory tasks answer from the record's account (``seller_accounts``).
+        """The ad-server and inventory tasks answer from the seller's ad server (``seller_ad_server``).
 
-        Kevel configures its inventory on each product
-        (``AdapterCapabilities.configures_inventory_per_product``). An ad server the factory
-        refuses to build leaves the ad-server task incomplete: a registered class it does not build
-        yet says so, and a type outside the registry shows the factory's refusal. The inventory task,
-        shown only once the ad server is configured, is absent. Both enumeration paths answer
-        alike.
+        An ad server the factory refuses leaves the ad-server task incomplete, naming the stored
+        type. The inventory task, shown only once the ad server is configured, is absent. Both
+        enumeration paths answer alike.
         """
         with BareIntegrationEnv() as env:
             TenantFactory(tenant_id="chk-adsrv", adapter_config__adapter_type=adapter_type)

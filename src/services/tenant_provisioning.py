@@ -20,7 +20,9 @@ from adcp.types import DeliveryType as LibraryDeliveryType
 from adcp.types import PricingModel as LibraryPricingModel
 from adcp.types.domains.core.product_format_declaration import ProductFormatDeclaration as LibraryFormatDeclaration
 
-from src.core.ad_server_names import is_gam_adapter_type
+from src.adapters.google_ad_manager import GoogleAdManager
+from src.adapters.mock_ad_server import MockAdServer
+from src.core.adapter_id import is_adapter_id
 from src.core.credentials import mint_token
 from src.core.database.models import (
     AdapterConfig,
@@ -33,7 +35,6 @@ from src.core.database.models import (
 )
 from src.core.database.repositories.uow import TenantProvisioningUoW
 from src.core.json_validators import format_options_document
-from src.core.platform_mappings import ADAPTER_PLATFORM_MAP
 from src.core.schemas.advertising_policy import AdvertisingPolicy
 from src.services.publisher_ingest import seed_publisher_document, website_document, website_property_id
 
@@ -78,7 +79,7 @@ class TenantSetup:
     virtual_host: str
     tenant_id: str | None = None
     subdomain: str | None = None
-    adapter: str | None = "mock"
+    adapter: str | None = MockAdServer.id
     gam_network_code: str | None = None
     gam_refresh_token: str | None = None
     gam_trafficker_id: str | None = None
@@ -336,14 +337,13 @@ def build_currency_limits(tenant_id: str, limits: Iterable[CurrencyLimitSetup]) 
 def default_platform_mappings(setup: TenantSetup) -> dict[str, dict[str, str]]:
     """The platform mapping a tenant's default principal starts with: the one writer of it.
 
-    The mock adapter gets an advertiser of its own. Any other ad server gets an empty advertiser
-    under the key its adapter reads (``ADAPTER_PLATFORM_MAP``), chosen per principal in the
-    Admin UI; an ad server with no key gets no mapping.
+    The mock adapter gets an advertiser of its own. Any other adapter gets an empty advertiser
+    under its id, the key it reads, chosen per principal in the Admin UI; a type that names no
+    adapter gets no mapping.
     """
-    if setup.adapter == "mock":
-        return {"mock": {"advertiser_id": f"mock_{setup.resolved_tenant_id}"}}
-    platform_key = ADAPTER_PLATFORM_MAP.get(setup.adapter) if setup.adapter is not None else None
-    return {platform_key: {"advertiser_id": ""}} if platform_key is not None else {}
+    if setup.adapter == MockAdServer.id:
+        return {MockAdServer.id: {"advertiser_id": f"mock_{setup.resolved_tenant_id}"}}
+    return {setup.adapter: {"advertiser_id": ""}} if is_adapter_id(setup.adapter) else {}
 
 
 def build_adapter_config(setup: TenantSetup, *, now: datetime | None = None) -> AdapterConfig:
@@ -353,7 +353,7 @@ def build_adapter_config(setup: TenantSetup, *, now: datetime | None = None) -> 
     now = now or datetime.now(UTC)
     tenant_id = setup.resolved_tenant_id
     common = {"tenant_id": tenant_id, "adapter_type": setup.adapter, "created_at": now, "updated_at": now}
-    if is_gam_adapter_type(setup.adapter):
+    if setup.adapter == GoogleAdManager.id:
         config = AdapterConfig(
             **common,
             gam_network_code=setup.gam_network_code,

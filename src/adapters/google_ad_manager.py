@@ -53,6 +53,7 @@ from src.adapters.gam.pricing_compatibility import PricingCompatibility
 from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_exception
 from src.adapters.gam_data_freshness import GAMDataFreshnessValidator
 from src.adapters.gam_implementation_config_schema import CustomTargeting
+from src.core.adapter_id import GAM_ADAPTER_ID
 from src.core.audit_logger import AuditLogger
 from src.core.errors.codes import AppErrorCode
 from src.core.errors.details import (
@@ -96,7 +97,7 @@ logger = logging.getLogger(__name__)
 class GoogleAdManager(AdServerAdapter):
     """Google Ad Manager adapter using modular architecture."""
 
-    adapter_name = "google_ad_manager"
+    id = GAM_ADAPTER_ID
 
     capabilities = AdapterCapabilities(
         supports_realtime_reporting=True,  # Snapshots via cached GAM line item stats
@@ -273,7 +274,7 @@ class GoogleAdManager(AdServerAdapter):
         if not hasattr(self.principal, "platform_mappings"):
             return False
 
-        gam_mappings = self.principal.platform_mappings.get("google_ad_manager", {})
+        gam_mappings = self.principal.platform_mappings.get(self.id, {})
         return bool(gam_mappings.get("gam_admin", False) or gam_mappings.get("is_admin", False))
 
     def _require_creatives_manager(self) -> GAMCreativesManager:

@@ -16,6 +16,7 @@ from sqlalchemy import func, inspect, select
 from sqlalchemy.orm import joinedload
 
 from src.adapters.gam_implementation_config_schema import CustomTargeting
+from src.adapters.google_ad_manager import GoogleAdManager
 from src.admin.form_validation import (
     FORMAT_OPTIONS,
     form_number,
@@ -27,7 +28,6 @@ from src.admin.form_validation import (
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.operator_errors import flash_refusal
-from src.core.ad_server_names import is_gam_adapter_type
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import (
@@ -820,7 +820,7 @@ def _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_d
         principals = PrincipalRepository(db_session, tenant_id).list_all()
         principals_list = [{"principal_id": p.principal_id, "name": p.name} for p in principals]
 
-        if is_gam_adapter_type(adapter_type):
+        if adapter_type == GoogleAdManager.id:
             # Check if inventory has been synced
             inventory_count = db_session.scalar(
                 select(func.count()).select_from(GAMInventory).filter_by(tenant_id=tenant_id)
@@ -980,7 +980,7 @@ def add_product(tenant_id):
 
                 # Build implementation config based on adapter type
                 implementation_config = {}
-                if is_gam_adapter_type(adapter_type):
+                if adapter_type == GoogleAdManager.id:
                     # Parse GAM-specific fields from unified form
                     gam_config_service = GAMProductConfigService()
                     # ``None`` for the legacy arm: a product created here has none. The
@@ -1096,7 +1096,7 @@ def add_product(tenant_id):
                 custom_targeting = CustomTargeting()
                 if targeting_template.get("key_value_pairs"):
                     implementation_config["custom_targeting_keys"] = targeting_template["key_value_pairs"]
-                    if is_gam_adapter_type(adapter_type):
+                    if adapter_type == GoogleAdManager.id:
                         read = _read_gam_custom_targeting(implementation_config["custom_targeting_keys"])
                         if read is None:
                             return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
@@ -1257,7 +1257,7 @@ def add_product(tenant_id):
                         db_session.add(pricing_option)
 
                 # Create inventory mappings for GAM ad units and placements
-                if is_gam_adapter_type(adapter_type):
+                if adapter_type == GoogleAdManager.id:
                     # Save ad unit mappings
                     if validated_ad_unit_ids:
                         logger.info(
@@ -1487,7 +1487,7 @@ def edit_product(tenant_id, product_id):
             # pricing options it replaces below, and an edit that changes the product's
             # format declarations leaves the seeded ``creative_placeholders`` stale. A
             # reseed must key on the declarations having changed, never on a GAM form field.
-            if is_gam_adapter_type(adapter_type):
+            if adapter_type == GoogleAdManager.id:
                 # Start with existing config to preserve fields not in the form
                 base_config = product.implementation_config.copy() if product.implementation_config else {}
 
@@ -1784,7 +1784,7 @@ def edit_product(tenant_id, product_id):
 
         # The widget edits only the groups format, written by the model, so it never decides
         # for itself whether a stored value is an ID or a name
-        if is_gam_adapter_type(adapter_type) and targeting_template.get("key_value_pairs"):
+        if adapter_type == GoogleAdManager.id and targeting_template.get("key_value_pairs"):
             shown = _read_gam_custom_targeting(targeting_template["key_value_pairs"])
             if shown is None:
                 flash(
@@ -1855,7 +1855,7 @@ def edit_product(tenant_id, product_id):
         }
 
         # Show adapter-specific form
-        if is_gam_adapter_type(adapter_type):
+        if adapter_type == GoogleAdManager.id:
             from src.core.database.models import GAMInventory
 
             inventory_count = db_session.scalar(

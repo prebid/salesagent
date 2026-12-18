@@ -750,7 +750,7 @@ def test_gam_connection(tenant_id):
                 principal_id="system",
                 name="System",
                 platform_mappings={
-                    "google_ad_manager": {
+                    GoogleAdManager.id: {
                         "advertiser_id": "system_temp",
                         "advertiser_name": "System (temp)",
                     }

@@ -7,10 +7,23 @@ production ad server. This means:
    until a real ad server (like GAM) is configured
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 from src.core.database.repositories.publisher import AuthorizedCounts
 from tests.utils.database_helpers import vhost_for
+
+
+@contextmanager
+def _checklist_session() -> Iterator[MagicMock]:
+    """One mocked session for both of the checklist's reads: its own, and the factory's read of
+    the tenant's ad-server record (``seller_ad_server``), so the two agree on the record."""
+    with (
+        patch("src.services.setup_checklist_service.get_db_session") as mock_db,
+        patch("src.core.database.database_session.get_db_session", mock_db),
+    ):
+        yield mock_db
 
 
 class TestSetupChecklistMockAdapter:
@@ -34,7 +47,7 @@ class TestSetupChecklistMockAdapter:
         # Ensure ADCP_TESTING is NOT set for this test (tests production behavior)
         # In single-tenant mode (default), SSO is critical
         with patch.dict("os.environ", {"ADCP_TESTING": "false", "ADCP_MULTI_TENANT": "false"}, clear=False):
-            with patch("src.services.setup_checklist_service.get_db_session") as mock_db:
+            with _checklist_session() as mock_db:
                 mock_session = MagicMock()
                 mock_db.return_value.__enter__.return_value = mock_session
 
@@ -47,7 +60,7 @@ class TestSetupChecklistMockAdapter:
                 )
 
                 # Mock database queries
-                mock_session.scalars.side_effect = scalars_by_entity(tenant)
+                mock_session.scalars.side_effect = scalars_by_entity(tenant, tenant.adapter_config)
                 mock_session.scalar.return_value = 0
 
                 # Get setup status
@@ -81,7 +94,7 @@ class TestSetupChecklistMockAdapter:
 
         tenant_id = "test_tenant"
 
-        with patch("src.services.setup_checklist_service.get_db_session") as mock_db:
+        with _checklist_session() as mock_db:
             mock_session = MagicMock()
             mock_db.return_value.__enter__.return_value = mock_session
 
@@ -94,7 +107,7 @@ class TestSetupChecklistMockAdapter:
             )
 
             # Mock database queries - no inventory synced
-            mock_session.scalars.side_effect = scalars_by_entity(tenant)
+            mock_session.scalars.side_effect = scalars_by_entity(tenant, tenant.adapter_config)
             mock_session.scalar.return_value = 0  # No GAMInventory records
 
             # Get setup status
@@ -115,7 +128,7 @@ class TestSetupChecklistMockAdapter:
 
         tenant_id = "test_tenant"
 
-        with patch("src.services.setup_checklist_service.get_db_session") as mock_db:
+        with _checklist_session() as mock_db:
             mock_session = MagicMock()
             mock_db.return_value.__enter__.return_value = mock_session
 
@@ -133,7 +146,7 @@ class TestSetupChecklistMockAdapter:
                 # This is a simplification - in reality we'd inspect the statement
                 return 1000  # GAMInventory count
 
-            mock_session.scalars.side_effect = scalars_by_entity(tenant)
+            mock_session.scalars.side_effect = scalars_by_entity(tenant, tenant.adapter_config)
             mock_session.scalar.side_effect = scalar_side_effect
 
             # Get setup status
@@ -155,7 +168,7 @@ class TestSetupChecklistMockAdapter:
 
         # Test in single-tenant mode (default) where SSO is critical
         with patch.dict("os.environ", {"ADCP_MULTI_TENANT": "false"}, clear=False):
-            with patch("src.services.setup_checklist_service.get_db_session") as mock_db:
+            with _checklist_session() as mock_db:
                 mock_session = MagicMock()
                 mock_db.return_value.__enter__.return_value = mock_session
 
@@ -165,7 +178,7 @@ class TestSetupChecklistMockAdapter:
                 )
 
                 # Mock database queries
-                mock_session.scalars.side_effect = scalars_by_entity(tenant)
+                mock_session.scalars.side_effect = scalars_by_entity(tenant, tenant.adapter_config)
                 mock_session.scalar.return_value = 0
 
                 # Get setup status
@@ -201,7 +214,7 @@ class TestSetupChecklistMockAdapter:
 
         # Test in multi-tenant mode where SSO is optional
         with patch.dict("os.environ", {"ADCP_MULTI_TENANT": "true"}, clear=False):
-            with patch("src.services.setup_checklist_service.get_db_session") as mock_db:
+            with _checklist_session() as mock_db:
                 mock_session = MagicMock()
                 mock_db.return_value.__enter__.return_value = mock_session
 
@@ -214,7 +227,7 @@ class TestSetupChecklistMockAdapter:
                 )
 
                 # Mock database queries
-                mock_session.scalars.side_effect = scalars_by_entity(tenant)
+                mock_session.scalars.side_effect = scalars_by_entity(tenant, tenant.adapter_config)
                 mock_session.scalar.return_value = 0
 
                 # Get setup status
@@ -239,7 +252,7 @@ class TestSetupChecklistMockAdapter:
 
         # Test in multi-tenant mode where SSO is optional
         with patch.dict("os.environ", {"ADCP_MULTI_TENANT": "true"}, clear=False):
-            with patch("src.services.setup_checklist_service.get_db_session") as mock_db:
+            with _checklist_session() as mock_db:
                 mock_session = MagicMock()
                 mock_db.return_value.__enter__.return_value = mock_session
 
@@ -258,7 +271,7 @@ class TestSetupChecklistMockAdapter:
                     # Return counts for different queries (non-zero = requirements met)
                     return 10  # At least 1 currency, property, product, principal, inventory
 
-                mock_session.scalars.side_effect = scalars_by_entity(tenant)
+                mock_session.scalars.side_effect = scalars_by_entity(tenant, tenant.adapter_config)
                 mock_session.scalar.side_effect = scalar_side_effect
 
                 # The authorized properties are a repository read (one authorizing publisher,

@@ -140,16 +140,13 @@ def then_refusal_names_created_buy(ctx: dict) -> None:
 
 @then("the refusal names the tenant")
 def then_refusal_names_tenant(ctx: dict) -> None:
-    """The CONFIGURATION_ERROR's details name the tenant, off the wire: the refusal of a tenant with no record."""
-    ctx["result"].assert_wire_error("CONFIGURATION_ERROR", details={"tenant_id": ctx["env"].tenant_id})
+    """The CONFIGURATION_ERROR's details are exactly the tenant, off the wire: the factory's refusal of its ad server.
 
-
-@then("the refusal names no missing setup task")
-def then_refusal_names_no_missing_task(ctx: dict) -> None:
-    """The CONFIGURATION_ERROR is not the setup gate's: its details carry no ``missing_tasks``, off the wire."""
-    ctx["result"].assert_wire_error("CONFIGURATION_ERROR")
-    details = (ctx["result"].wire_error_object() or {}).get("details") or {}
-    assert "missing_tasks" not in details, f"the setup gate refused, naming {details['missing_tasks']!r}"
+    Equality, not a subset: the setup gate's refusal of the same code carries ``missing_tasks``,
+    so a scenario reaching the gate instead of the factory fails here.
+    """
+    details = ctx["result"].wire_error_details("CONFIGURATION_ERROR")
+    assert dict(details) == {"tenant_id": ctx["env"].tenant_id}, f"the refusal's details are {details!r}"
 
 
 @then(parsers.parse('the response\'s advisory names the media buy it just created at "{field}"'))
@@ -245,10 +242,8 @@ def then_every_package_carries_snapshot(ctx: dict) -> None:
 
 @given(parsers.parse('the buyer is advertiser "{advertiser_id}" at its "{adapter_type}" ad server'))
 def given_buyer_is_advertiser(ctx: dict, advertiser_id: str, adapter_type: str) -> None:
-    """The buyer's principal maps to *advertiser_id* under the key *adapter_type*'s adapter reads."""
-    from src.core.platform_mappings import ADAPTER_PLATFORM_MAP
-
-    ctx["env"].map_principal_to_advertiser(ADAPTER_PLATFORM_MAP[adapter_type], advertiser_id)
+    """The buyer's principal maps to *advertiser_id* under *adapter_type*, the key its adapter reads (its id)."""
+    ctx["env"].map_principal_to_advertiser(adapter_type, advertiser_id)
 
 
 @then("every package of the media buy it just created answers SNAPSHOT_UNSUPPORTED and carries no snapshot")

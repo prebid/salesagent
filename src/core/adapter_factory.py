@@ -5,14 +5,13 @@ Core reaches an ad server two ways, and both end in :func:`_build`:
 * **Through a product.** :func:`get_adapter` builds the adapter that serves a product, acting for
   a buyer. :class:`BuyAdapters` groups buys, stored or being created, by the connection key of
   their products' adapters (:class:`BuyGroup`).
-* **Through an account.** :func:`seller_accounts` lists the seller's ad-server accounts for work
-  that has no product: a seller-wide answer reads each account's adapter class.
+* **Through an account.** :func:`seller_ad_server` answers the seller's ad-server account for work
+  that has no product: a seller-wide answer reads the account's adapter class.
 
 The ``adapter_config`` record is the one source for which ad server a tenant uses; the legacy
-``ad_server`` column of ``tenants`` is not mapped. There is no fallback to the mock adapter: building an adapter for a tenant with no
-record, for an adapter type outside the registry, or for a registered adapter this seller cannot
-build is refused with ``CONFIGURATION_ERROR``. An adapter type outside the registry is refused
-everywhere; a registered one keeps answering its class-level facts.
+``ad_server`` column of ``tenants`` is not mapped. Asking for the seller's ad server returns it or
+raises ``TenantNotConfiguredError`` (``CONFIGURATION_ERROR``): for a tenant with no record and for
+a record naming no adapter id alike. There is no fallback to the mock adapter.
 
 Each adapter sits on one account, named by a :data:`ConnectionKey`. The key is the tenant until
 the connections land (#2890); then it is the product's connection, and only :func:`_key` and the
@@ -27,13 +26,12 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, NewType
 
-from src.adapters import get_adapter_class
+from src.adapters import ADAPTER_REGISTRY
 from src.adapters.base import AdServerAdapter
 from src.adapters.google_ad_manager import GoogleAdManager
 from src.adapters.mock_ad_server import MockAdServer
 from src.core.errors.details import ConfigurationDetails, EntityRefDetails
 from src.core.exceptions import (
-    AdCPConfigurationError,
     AdCPInternalError,
     AdCPPersistedStateError,
     AdCPSalesAgentError,
@@ -60,8 +58,8 @@ def get_adapter(identity: ResolvedIdentity, product: Product) -> Adapter:
     loads the product through that unit and calls this while the unit is open (#1644, #2647).
 
     Raises:
-        AdCPConfigurationError: The tenant has no ``adapter_config`` record, or the record names an
-            adapter this seller cannot build.
+        TenantNotConfiguredError: The tenant has no ``adapter_config`` record, or the record names
+            no adapter id.
     """
     return _build(identity, product.tenant.adapter_config)
 
@@ -82,53 +80,27 @@ class AdServerAccount:
         """The adapter of this account, acting for *identity*."""
         return _build(identity, self._config)
 
-    @property
-    def buildable(self) -> bool:
-        """Whether this seller builds the account's adapter for a live account (``_BUILDERS``).
 
-        False for a class that is registered but not built yet, which :meth:`adapter` refuses
-        unless the account is a sandbox one: Broadstreet until #2024, Triton until #2539.
-        """
-        return self.adapter_class in _BUILDERS
-
-    def serves(self, product: Product) -> bool:
-        """Whether *product* sits on this account."""
-        return _key(product) == self.key
-
-
-def adapter_class_of(product: Product, accounts: Sequence[AdServerAccount]) -> type[AdServerAdapter]:
-    """The adapter class of the account in *accounts* (``seller_accounts``' answer) that serves *product*.
-
-    The base class when the tenant has no ad-server record: no adapter channels, and the
-    generic ``publisher`` delivery measurement, as a tenant with no ad server has always had.
-    It answers rather than refuses because a catalog read builds no adapter, so it keeps listing
-    a tenant's products without one (#2523, design decision 14). The one lookup of a product's
-    class: get_products, get_product_catalog and the capabilities' channels all call it.
-    """
-    return next((account.adapter_class for account in accounts if account.serves(product)), AdServerAdapter)
-
-
-def seller_accounts(tenant_id: str) -> list[AdServerAccount]:
-    """The seller's ad-server accounts: none without an ``adapter_config`` record, else one.
+def seller_ad_server(tenant_id: str) -> AdServerAccount:
+    """The seller's ad-server account, for work that has no product.
 
     Reads the record detached, in a session of its own, so call it before opening a unit of work.
-    An account whose adapter this seller cannot build (Broadstreet until #2024, Triton until
-    #2539) is listed: its class-level facts still answer, and :meth:`AdServerAccount.adapter`
-    refuses the build.
+    A caller with an answer of its own for a seller with no ad server catches the refusal.
+
+    CEILING(#2890): one account per seller. Until connections land every product of the tenant
+    sits on this account (:func:`_key` is the tenant), so its class answers for each of them;
+    with connections a seller-wide answer reads each connection's account.
 
     Raises:
-        AdCPConfigurationError: The record names an adapter type outside the registry.
+        TenantNotConfiguredError: The tenant has no ``adapter_config`` record, or the record names
+            no adapter id.
     """
-    from src.core.database.repositories.adapter_config import read_adapter_config
+    from src.core.database.repositories.adapter_config import TenantNotConfiguredError, read_adapter_config
 
     config = read_adapter_config(tenant_id)
     if config is None:
-        return []
-    return [
-        AdServerAccount(
-            key=ConnectionKey(tenant_id), adapter_class=get_adapter_class(config.adapter_type), _config=config
-        )
-    ]
+        raise TenantNotConfiguredError(tenant_id)
+    return AdServerAccount(key=ConnectionKey(tenant_id), adapter_class=_adapter_class(config), _config=config)
 
 
 @dataclass(frozen=True)
@@ -409,15 +381,18 @@ def _build(identity: ResolvedIdentity, config: AdapterConfig | None) -> Adapter:
             config.adapter_type,
         )
         return _BUILDERS[MockAdServer](config, identity)
-    builder = _BUILDERS.get(get_adapter_class(config.adapter_type))
-    if builder is None:
-        # Registered, but not built from its configuration yet: refused, never simulated.
-        raise AdCPConfigurationError(
-            internal_detail=ValueError(
-                f"tenant {config.tenant_id} names adapter type {config.adapter_type!r}, which this seller cannot build"
-            )
-        )
-    return builder(config, identity)
+    return _BUILDERS[_adapter_class(config)](config, identity)
+
+
+def _adapter_class(config: AdapterConfig) -> type[AdServerAdapter]:
+    """The adapter class *config* names, by the adapter id it stores.
+
+    Raises:
+        TenantNotConfiguredError: The record names no adapter id.
+    """
+    from src.core.database.repositories.adapter_config import AdapterConfigRepository
+
+    return ADAPTER_REGISTRY[AdapterConfigRepository.parse_adapter_id(config)]
 
 
 def _simulating_adapter_config(config: AdapterConfig) -> dict[str, object]:
@@ -450,7 +425,7 @@ def _build_mock(config: AdapterConfig, identity: ResolvedIdentity) -> MockAdServ
             registry: an unknown ad server is refused everywhere.
     """
     tenant = identity.tenant
-    stands_in_for = get_adapter_class(config.adapter_type) if identity.in_sandbox else None
+    stands_in_for = _adapter_class(config) if identity.in_sandbox else None
     return MockAdServer(
         _simulating_adapter_config(config),
         identity.principal,
@@ -470,7 +445,7 @@ def _build_gam(config: AdapterConfig, identity: ResolvedIdentity) -> GoogleAdMan
     from src.core.database.repositories.adapter_config import AdapterConfigRepository
 
     adapter_config: dict[str, object] = {"enabled": True, **AdapterConfigRepository.get_gam_config(config)}
-    advertiser_id = identity.principal.get_adapter_id("gam")
+    advertiser_id = identity.principal.get_adapter_id(GoogleAdManager.id)
     adapter_config["company_id"] = advertiser_id
     trafficker_id = adapter_config.get("trafficker_id")
     return GoogleAdManager(
@@ -488,10 +463,8 @@ def _build_gam(config: AdapterConfig, identity: ResolvedIdentity) -> GoogleAdMan
     )
 
 
-#: The adapter classes this seller builds, keyed by class so a registry alias (``gam``) builds
-#: what its canonical name builds. A registered class missing here is refused, never simulated:
-#: Broadstreet until #2024 builds it from its configuration, Triton until #2539 repairs its live
-#: adapter (a sandbox account on either still gets the simulating adapter, decided first).
+#: The builder of each registered adapter class (``ADAPTER_REGISTRY``): every class the registry
+#: names has one, so a record that names an adapter id is built.
 _BUILDERS: Mapping[type[AdServerAdapter], Callable[[AdapterConfig, ResolvedIdentity], Adapter]] = {
     MockAdServer: _build_mock,
     GoogleAdManager: _build_gam,

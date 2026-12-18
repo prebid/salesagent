@@ -9,8 +9,9 @@ import asyncio
 from flask import Blueprint, Response, jsonify, request
 from pydantic import BaseModel
 
+from src.adapters.google_ad_manager import GoogleAdManager
+from src.adapters.mock_ad_server import MockAdServer
 from src.admin.utils import require_auth, tenant_access_refusal
-from src.core.ad_server_names import is_gam_adapter_type
 from src.core.creative_agent_registry import get_creative_agent_registry
 from src.core.database.database_session import get_db_session
 from src.core.database.repositories.agent import CreativeAgentRepository
@@ -177,12 +178,12 @@ def get_format_templates():
     that can be configured with width/height/duration parameters.
 
     Query parameters:
-        adapter_type: Optional adapter type filter ('gam' or 'mock')
+        adapter_type: Optional adapter id filter (``AdServerAdapter.id``)
 
     Returns:
         JSON object with templates and common sizes from GAM_STANDARD_SIZES
     """
-    adapter_type = request.args.get("adapter_type", "mock")
+    adapter_type = request.args.get("adapter_type", MockAdServer.id)
 
     # Import GAM standard sizes for common size quick-picks
     try:
@@ -235,7 +236,7 @@ def get_format_templates():
     }
 
     # Filter for GAM adapter (no audio support)
-    if is_gam_adapter_type(adapter_type):
+    if adapter_type == GoogleAdManager.id:
         templates = {k: v for k, v in templates.items() if v.get("gam_supported", True)}
 
     # Convert GAM_STANDARD_SIZES to list format

@@ -466,7 +466,7 @@ adapter from the tenant's `adapter_config` record, the one source for which ad s
 adapters (`BuyAdapters(identity, uow).of(buys)`, the rows the caller read on that unit, and `.for_products(products)` for a
 buyer's request, `BuyAdapters.of_owners(tenant_id, media_buy_ids)` for work that acts as each buy's
 owner, each answering the groups and the buys no adapter reaches), `get_adapter(identity, product)`
-for work on a product, and `seller_accounts(tenant_id)` for work with no product. A single buy has
+for work on a product, and `seller_ad_server(tenant_id)` for work with no product, which returns the seller's account or raises `TenantNotConfiguredError`. A single buy has
 one group until #2483 books one buy across keys: `.one()` on the answer returns it, and
 refuses a stored buy that reaches no ad server. There is no fallback to the mock adapter.
 Tests stand in for the ad server at the factory's builders only (`AdServerStandInMixin`,

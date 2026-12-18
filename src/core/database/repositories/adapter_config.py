@@ -22,10 +22,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from src.core.ad_server_names import GAM_ADAPTER_TYPES, is_gam_adapter_type
+from src.core.adapter_id import GAM_ADAPTER_ID, AdapterId, is_adapter_id
 from src.core.database.models import AdapterConfig, Tenant
 from src.core.errors.details import ConfigurationDetails
 from src.core.exceptions import AdCPConfigurationError
@@ -33,7 +33,7 @@ from src.core.operator_errors import GAMNotConnected, NoAdapterConfigured
 
 
 class TenantNotConfiguredError(AdCPConfigurationError):
-    """A tenant exists but has no AdapterConfig row.
+    """A tenant has no ad server: no AdapterConfig row, or one naming no adapter id.
 
     In the AdCP hierarchy because we define it and we raise it. CONFIGURATION_ERROR
     is what it always meant -- seller-side setup the buyer cannot supply, which the
@@ -124,6 +124,17 @@ class AdapterConfigRepository:
     # Logic methods (pure — accept pre-loaded config, no DB)
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def parse_adapter_id(config: AdapterConfig) -> AdapterId:
+        """The adapter id *config* names: the one read of a stored ``adapter_type``.
+
+        Raises:
+            TenantNotConfiguredError: The record names no adapter id, in its exact spelling.
+        """
+        if not is_adapter_id(config.adapter_type):
+            raise TenantNotConfiguredError(config.tenant_id)
+        return config.adapter_type
+
     @classmethod
     def is_gam_connected(cls, config: AdapterConfig) -> bool:
         """Whether *config* is a GAM connection: a network code and credentials (``has_gam_credentials``)."""
@@ -140,7 +151,7 @@ class AdapterConfigRepository:
         credential is stored, never decrypts one: a key this deployment cannot decrypt fails
         where the client is built, for that tenant alone.
         """
-        if not is_gam_adapter_type(config.adapter_type):
+        if config.adapter_type != GAM_ADAPTER_ID:
             return False
         return bool(config._gam_refresh_token or config._gam_service_account_json)
 
@@ -153,16 +164,13 @@ class AdapterConfigRepository:
 
         Pure logic — no DB access. Caller must pass a pre-loaded AdapterConfig.
 
-        A record naming GAM by a registry alias (``gam``) is a GAM record: the registry's class
-        decides, not the spelling.
-
         Raises:
             AdCPConfigurationError: The record does not name the GAM adapter.
         """
         # FIXME(#2523): the services that build a GAM client move behind the access by connection key (PR 3).
         from src.adapters.gam import build_gam_config_from_adapter  # noqa: TID251
 
-        if not is_gam_adapter_type(config.adapter_type):
+        if config.adapter_type != GAM_ADAPTER_ID:
             raise AdCPConfigurationError(
                 internal_detail=ValueError(
                     f"Tenant {config.tenant_id!r} is not a GAM adapter (adapter_type={config.adapter_type!r})"
@@ -232,7 +240,7 @@ class AdapterConfigRepository:
         until its operator switches the ad server, as on main (owner ruling 2026-12-15). The
         caller stores the credentials and commits.
         """
-        return self.find_or_add("google_ad_manager")
+        return self.find_or_add(GAM_ADAPTER_ID)
 
     def update_custom_targeting_keys(self, keys: dict[str, str]) -> None:
         """Update the cached custom targeting key mappings.
@@ -249,13 +257,12 @@ class AdapterConfigRepository:
 def list_gam_tenants(session: Session) -> list[tuple[Tenant, AdapterConfig]]:
     """Every tenant whose ``adapter_config`` record names GAM, active or not, connected or not.
 
-    Cross-tenant by design, for the sync API's tenant list and stale-sync report. A record names
-    GAM by any spelling the registry resolves to it (``is_gam_adapter_type``).
+    Cross-tenant by design, for the sync API's tenant list and stale-sync report.
     """
     stmt = (
         select(Tenant, AdapterConfig)
         .join(AdapterConfig, Tenant.tenant_id == AdapterConfig.tenant_id)
-        .where(func.lower(AdapterConfig.adapter_type).in_(GAM_ADAPTER_TYPES))
+        .where(AdapterConfig.adapter_type == GAM_ADAPTER_ID)
     )
     return list(session.execute(stmt).tuples())
 
@@ -279,7 +286,7 @@ def read_adapter_config(tenant_id: str) -> AdapterConfig | None:
     for use after the session closes.
 
     The ONE session-owning read for AdapterConfig outside the UoW/impl layer:
-    ``adapter_factory.seller_accounts`` and the GAM admin blueprint route through it
+    ``adapter_factory.seller_ad_server`` and the GAM admin blueprint route through it
     instead of each opening its own ``get_db_session()`` -- the guard's legitimate
     session home is the repository layer (#1721 M2). ``AdapterConfig`` has no
     relationships and every column is eagerly loaded by the plain SELECT below,

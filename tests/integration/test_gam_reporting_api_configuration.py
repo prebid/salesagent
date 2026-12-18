@@ -1,7 +1,7 @@
 """The GAM reporting routes read a tenant's ad server and a principal's advertiser id from the model.
 
 A tenant is on Google Ad Manager when its ``adapter_config`` record says so
-(``Tenant.is_gam_tenant``), and the admin UI stores a principal's advertiser
+(``adapter_type == GoogleAdManager.id``), and the admin UI stores a principal's advertiser
 as ``platform_mappings["google_ad_manager"]["advertiser_id"]`` (``Principal.get_adapter_id``
 reads that and the legacy root key). Each case here is a configuration the admin UI writes,
 answered with the report rather than a 400.

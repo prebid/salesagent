@@ -121,6 +121,7 @@ from enum import StrEnum
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.adapters.base import AdapterCreateRequest, AdapterCreateResult
+from src.adapters.google_ad_manager import GoogleAdManager
 from src.core.adapter_factory import Adapter, BuyAdapters
 from src.core.audit_logger import get_audit_logger
 from src.core.context_manager import get_context_manager
@@ -3422,7 +3423,7 @@ async def _create_media_buy_impl(
         products_in_buy = [p for p in catalog if p.product_id in product_ids]
 
         # Validate and auto-generate GAM implementation_config for each product if needed
-        if adapter.__class__.__name__ == "GoogleAdManager":
+        if adapter.id == GoogleAdManager.id:
             gam_validator = GAMProductConfigService()
             config_errors = []
 

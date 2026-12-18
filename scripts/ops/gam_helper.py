@@ -4,7 +4,7 @@ import logging
 
 from googleads import ad_manager
 
-from src.core.ad_server_names import is_gam_adapter_type
+from src.adapters.google_ad_manager import GoogleAdManager
 from src.core.database.database_session import get_db_session
 from src.core.database.repositories.adapter_config import AdapterConfigRepository
 
@@ -131,8 +131,7 @@ def get_gam_config_for_tenant(tenant_id: str) -> dict | None:
     with get_db_session() as db_session:
         adapter_config = AdapterConfigRepository(db_session, tenant_id).find_by_tenant()
 
-        # The record names GAM in any registry spelling ("gam" builds GAM too).
-        if not adapter_config or not is_gam_adapter_type(adapter_config.adapter_type):
+        if not adapter_config or adapter_config.adapter_type != GoogleAdManager.id:
             return None
 
         return {

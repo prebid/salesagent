@@ -18,7 +18,7 @@ from adcp.types.legacy import LegacyProduct as LibraryProduct
 # guarding against shapes a converted product cannot hold. One fewer library type imported
 # past its local subclass, which is what that FIXME asked for.
 from src.adapters.base import AdServerAdapter
-from src.core.adapter_factory import adapter_class_of, seller_accounts
+from src.core.adapter_factory import seller_ad_server
 from src.core.audit_logger import get_audit_logger
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import CapabilityRefusalDetails, ErrorDetails, PolicyViolationDetails
@@ -89,6 +89,7 @@ def get_recommended_cpm(product: Product) -> float | None:
 
 
 # Import conversion utilities from dedicated module to avoid circular imports
+from src.core.database.repositories.adapter_config import TenantNotConfiguredError
 from src.core.database.repositories.product import offered_products
 from src.core.product_conversion import convert_product_model_to_schema
 
@@ -402,12 +403,9 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
             details=PolicyViolationDetails(violated_rules=policy_result.restrictions or [])
         )
 
-    # Each product's defaults (delivery_measurement, channels) are those of the adapter on the
-    # ad-server account that serves it. Read before the unit below opens, in a session of its
-    # own. An adapter this seller cannot build refuses the request (CONFIGURATION_ERROR, #2523).
-    accounts = seller_accounts(tenant.tenant_id)
-    # Each offered product's adapter class, for the channels filter below.
-    adapter_class_by_product: dict[str, type[AdServerAdapter]] = {}
+    # Each product's defaults (delivery_measurement, channels) are those of the seller's ad
+    # server. Read before the unit below opens, in a session of its own.
+    adapter_class = _product_defaults_class(tenant.tenant_id)
 
     # Query products via repository (tenant-scoped)
     from src.core.database.repositories.uow import ProductUoW
@@ -422,11 +420,9 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
         for offered in uow.list_offered():
             product_obj = offered.product
             try:
-                adapter_class = adapter_class_of(product_obj, accounts)
                 validated_product = convert_product_model_to_schema(
                     product_obj, adapter_class=adapter_class, publisher_properties=offered.publisher_properties
                 )
-                adapter_class_by_product[product_obj.product_id] = adapter_class
                 products.append(validated_product)
                 logger.debug(f"Successfully converted product {product_obj.product_id}")
             except AdCPSalesAgentError:
@@ -518,7 +514,6 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
             # Convert Product models to Product schemas for response
 
             for offered_variant in offered_products(dynamic_variants, publisher_catalog):
-                adapter_class = adapter_class_of(offered_variant.product, accounts)
                 products.append(
                     convert_product_model_to_schema(
                         offered_variant.product,
@@ -526,7 +521,6 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
                         publisher_properties=offered_variant.publisher_properties,
                     )
                 )
-                adapter_class_by_product[offered_variant.product.product_id] = adapter_class
 
             logger.info(f"[GET_PRODUCTS] Added {len(dynamic_variants)} dynamic product variants")
     except (ImportError, RuntimeError, OSError) as e:
@@ -732,7 +726,7 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
                 # The one rule (channel_helpers), shared with the portfolio summary
                 # get_adcp_capabilities builds: declared channels if the product has
                 # any, the defaults of the adapter that serves it otherwise.
-                product_channels = product_channel_names(product, adapter_class_by_product[product.product_id])
+                product_channels = product_channel_names(product, adapter_class)
 
                 # Extract channel values from filter (enum values)
                 request_channels: set[str] = set()
@@ -937,6 +931,20 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
     return resp
 
 
+def _product_defaults_class(tenant_id: str) -> type[AdServerAdapter]:
+    """The adapter class whose defaults a product of *tenant_id* takes when it declares none.
+
+    The seller's ad server (``seller_ad_server``), whose class answers without building an
+    adapter. A seller with no ad server lists its products with the base class's generic
+    defaults (provider ``publisher``, no channels), so a catalog read answers rather than
+    refuses (#2523, design decision 14).
+    """
+    try:
+        return seller_ad_server(tenant_id).adapter_class
+    except TenantNotConfiguredError:
+        return AdServerAdapter
+
+
 def get_product_catalog(tenant_id: str) -> list[Product]:
     """Get products for a tenant.
 
@@ -947,12 +955,12 @@ def get_product_catalog(tenant_id: str) -> list[Product]:
     from src.core.database.repositories.uow import ProductUoW
 
     # Read before the unit opens: it reads the ad-server record in a session of its own.
-    accounts = seller_accounts(tenant_id)
+    adapter_class = _product_defaults_class(tenant_id)
     with ProductUoW(tenant_id) as uow:
         return [
             convert_product_model_to_schema(
                 offered.product,
-                adapter_class=adapter_class_of(offered.product, accounts),
+                adapter_class=adapter_class,
                 publisher_properties=offered.publisher_properties,
             )
             for offered in uow.list_offered()

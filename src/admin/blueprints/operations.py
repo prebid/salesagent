@@ -8,6 +8,7 @@ from adcp.types import GeneratedTaskStatus as AdcpTaskStatus
 from flask import Blueprint, request
 from sqlalchemy import select
 
+from src.adapters.google_ad_manager import GoogleAdManager
 from src.admin.utils import approve_media_buy_through_writer, require_tenant_access
 from src.core.database.models import PersistedMediaBuyStatus, PushNotificationConfig
 from src.core.database.repositories.media_buy import MediaBuyRepository
@@ -77,7 +78,7 @@ def reporting(tenant_id):
         }
 
         # Check if tenant is using Google Ad Manager
-        if not tenant_obj.is_gam_tenant:
+        if tenant_obj.adapter_type != GoogleAdManager.id:
             return (
                 render_template(
                     "error.html",

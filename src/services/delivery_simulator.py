@@ -22,6 +22,7 @@ import logging
 import threading
 from datetime import datetime, timedelta
 
+from src.adapters.mock_ad_server import MockAdServer
 from src.core.thread_registry import ThreadRegistry
 from src.services.webhook_delivery_service import webhook_delivery_service
 
@@ -131,7 +132,7 @@ class DeliverySimulator:
                         adapter_type_of[media_buy.tenant_id] = tenant.adapter_type if tenant else None
 
                     # Only restart for mock adapter tenants (simulations only run with mock adapter)
-                    if adapter_type_of[media_buy.tenant_id] != "mock":
+                    if adapter_type_of[media_buy.tenant_id] != MockAdServer.id:
                         continue
 
                     # Get simulation config from product

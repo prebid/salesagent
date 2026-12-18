@@ -8,7 +8,8 @@ import logging
 from sqlalchemy import select
 from sqlalchemy.orm import joinedload
 
-from src.core.ad_server_names import is_gam_adapter_type
+from src.adapters.google_ad_manager import GoogleAdManager
+from src.adapters.mock_ad_server import MockAdServer
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Tenant
 
@@ -53,7 +54,7 @@ def is_tenant_ad_server_configured(tenant_id: str) -> bool:
             # Check adapter-specific requirements
             adapter_type = adapter_config.adapter_type
 
-            if is_gam_adapter_type(adapter_type):
+            if adapter_type == GoogleAdManager.id:
                 # GAM requires either OAuth refresh token OR service account credentials
                 has_oauth = bool(adapter_config._gam_refresh_token)
                 # Check encrypted field directly (more efficient than decrypting just to check existence)
@@ -75,7 +76,7 @@ def is_tenant_ad_server_configured(tenant_id: str) -> bool:
                     logger.info(f"Tenant {tenant_id} Kevel adapter missing credentials")
                 return has_credentials
 
-            elif adapter_type == "mock":
+            elif adapter_type == MockAdServer.id:
                 # Mock adapter is NOT considered configured for production use
                 # Users should configure a real ad server (GAM, Kevel, etc.)
                 return False
@@ -148,7 +149,7 @@ def get_tenant_status(tenant_id: str) -> dict:
             # Check adapter-specific config
             adapter_type = adapter_config.adapter_type
 
-            if is_gam_adapter_type(adapter_type):
+            if adapter_type == GoogleAdManager.id:
                 # Check for either OAuth or service account authentication
                 has_oauth = bool(adapter_config._gam_refresh_token)
                 has_service_account = bool(

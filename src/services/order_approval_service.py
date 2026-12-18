@@ -13,6 +13,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from src.adapters.google_ad_manager import GoogleAdManager
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SyncJob
 from src.core.operator_errors import GAMNotConnected, safe_error_message
@@ -125,7 +126,7 @@ def start_order_approval_background(
         SyncJobRepository(db, tenant_id).create(
             approval_id,
             "order_approval",
-            adapter_type="google_ad_manager",
+            adapter_type=GoogleAdManager.id,
             status="running",
             triggered_by="order_creation",
             triggered_by_id=media_buy_id,
