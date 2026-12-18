@@ -293,8 +293,9 @@ src/adapters/
   does not read a column or branch on the adapter.
 - **The schema.** One migration folds every per-adapter column of `adapter_config` into the
   settings document and drops the columns. It copies ciphertext as it is. It keeps the values of
-  the removed adapters in the document, so they are there when those adapters return. Its
-  downgrade restores the columns.
+  the removed adapters in the document, so they are there when those adapters return, and
+  encrypts their plain-text API keys on the way. No record fails to convert: every value has a
+  place in the document. Its downgrade restores the columns.
 
 ## Generic, one concern at a time
 
@@ -357,7 +358,8 @@ Each invariant is enforced by a type, a single owner or a ban, in the step that 
 
 | Invariant | Enforcement | Step |
 |---|---|---|
-| One factory builds every adapter and client, with no mock fallback | Single owner; ban on constructors elsewhere | #2523 |
+| One factory builds every adapter, with no mock fallback | Single owner; ban on constructors elsewhere | #2523 |
+| An ad server's client is built only from its module's typed settings | Type: the client takes the module's `Settings`, read through the factory | #2523 |
 | Core reaches an adapter only through a product or a connection key | Type: the factory's entry points are the only ones | #2523 |
 | An adapter's id is written once, and code names it only as `<module>.ID` | Single owner: the module constant; no list or union of ids elsewhere | #2523 |
 | Only the factory decides whether a stored id names an adapter | Single owner: the registry lookup; the data layer stores a string | #2523 |
@@ -368,6 +370,7 @@ Each invariant is enforced by a type, a single owner or a ban, in the step that 
 | Core does not branch on the adapter | Removed concern by concern, each step deleting its branches | Each concern's step |
 | Core calls only the contract | Guard: no `hasattr` on an adapter and no manager reference outside the adapters | Step 3 |
 | A booking's ad-server ids live only in its placement | Single owner: the repository writes and reads the placement | Step 3 |
+| A buy's packages are read through `MediaBuy.packages` | Guard: no raw package select, with an empty allowlist | #2523 |
 | A booked package always reaches its adapter | Single owner: `ProductRepository` archives and has no delete | Step 3 |
 | A product's configuration has one typed owner | Type: the module's product configuration | Step 4, per adapter |
 
@@ -379,8 +382,10 @@ Each invariant is enforced by a type, a single owner or a ban, in the step that 
   the refactor.
 - A buy whose product was archived keeps updating and reporting delivery, and `get_products` no
   longer lists the product.
-- An unknown ad server is refused with `CONFIGURATION_ERROR` by `get_products`,
-  `create_media_buy`, `update_media_buy` and `get_media_buy_delivery`.
+- An unknown ad server is refused with `CONFIGURATION_ERROR` by `create_media_buy`,
+  `update_media_buy` and `get_media_buy_delivery`. `get_products` answers with the generic
+  defaults, as it does for a tenant with no ad-server record: the catalog catches the factory's
+  `TenantNotConfiguredError` by name.
 - Each concern's step runs the same scenarios against the mock and the GAM adapter. Passing on
   both is the proof that the step is generic, and a new adapter runs them as its conformance
   suite.
