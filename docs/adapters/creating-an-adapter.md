@@ -22,7 +22,7 @@ protocol in [`src/adapters/base.py`](../../src/adapters/base.py):
   string.
 - `Adapter` — the adapter class, a subclass of `AdServerAdapter`.
 - `Settings` — the adapter's settings model, a subclass of
-  `BaseConnectionConfig`.
+  `AdapterSettings`.
 
 The class names are `Adapter` and `Settings` in every package; code refers to
 them as `myplatform.Adapter` and `myplatform.Settings`. The `Adapter` class
@@ -30,9 +30,8 @@ declares its capabilities as class attributes:
 
 - `capabilities` — an `AdapterCapabilities` instance describing what the
   adapter supports.
-- `connection_config_class` and `product_config_class` — Pydantic schemas
-  for tenant connection settings and product settings, subclassing
-  `BaseConnectionConfig` and `BaseProductConfig`.
+- `product_config_class` — the Pydantic schema for product settings,
+  subclassing `BaseProductConfig`.
 - `default_channels` — the advertising channels the adapter supports.
 - `default_delivery_measurement` — the delivery measurement provider for
   products this adapter creates. AdCP requires `delivery_measurement` on

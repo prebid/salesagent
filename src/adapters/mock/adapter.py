@@ -21,7 +21,6 @@ from src.adapters.base import (
 )
 from src.adapters.constants import REQUIRED_UPDATE_ACTIONS
 from src.adapters.mock import ID
-from src.adapters.mock.settings import Settings
 from src.adapters.utils.pricing import resolve_package_rate
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import (
@@ -160,7 +159,6 @@ class Adapter(AdServerAdapter):
     _media_buys: dict[str, dict[str, Any]] = {}
 
     # Schema and capabilities
-    connection_config_class = Settings
     product_config_class = MockProductConfig
     capabilities = AdapterCapabilities(
         supports_inventory_sync=False,

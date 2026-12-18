@@ -10,8 +10,8 @@ from dataclasses import dataclass
 from . import gam, mock
 from .base import AdapterCapabilities as AdapterCapabilities
 from .base import AdapterModule as AdapterModule
+from .base import AdapterSettings as AdapterSettings
 from .base import AdServerAdapter as AdServerAdapter
-from .base import BaseConnectionConfig as BaseConnectionConfig
 from .base import BaseProductConfig as BaseProductConfig
 from .base import TargetingCapabilities as TargetingCapabilities
 
@@ -22,7 +22,7 @@ ADAPTERS: dict[str, AdapterModule] = {module.ID: module for module in (gam, mock
 class AdapterSchemas:
     """Container for an adapter's schema classes and capabilities."""
 
-    connection_config: type[BaseConnectionConfig] | None
+    connection_config: type[AdapterSettings] | None
     product_config: type[BaseProductConfig] | None
     capabilities: AdapterCapabilities | None
 

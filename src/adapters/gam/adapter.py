@@ -53,7 +53,6 @@ from src.adapters.gam.managers.orders import (
     read_product_settings,
 )
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
-from src.adapters.gam.settings import Settings
 from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_exception
 from src.core.audit_logger import AuditLogger
 from src.core.errors.codes import AppErrorCode
@@ -97,8 +96,6 @@ logger = logging.getLogger(__name__)
 
 class Adapter(AdServerAdapter):
     """Google Ad Manager adapter using modular architecture."""
-
-    connection_config_class = Settings
 
     capabilities = AdapterCapabilities(
         supports_realtime_reporting=True,  # Snapshots via cached GAM line item stats

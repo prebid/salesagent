@@ -7,7 +7,7 @@ from src.adapters import (
     ADAPTERS,
     AdapterCapabilities,
     AdapterSchemas,
-    BaseConnectionConfig,
+    AdapterSettings,
     BaseProductConfig,
     TargetingCapabilities,
     get_adapter_schemas,
@@ -22,14 +22,14 @@ class TestBaseSchemas:
     """Tests for base schema classes."""
 
     def test_base_connection_config_defaults(self):
-        """BaseConnectionConfig should have sensible defaults."""
-        config = BaseConnectionConfig()
+        """AdapterSettings should have sensible defaults."""
+        config = AdapterSettings()
         assert config.manual_approval_required is False
 
     def test_base_connection_config_forbids_extra_fields(self):
-        """BaseConnectionConfig should reject unknown fields."""
+        """AdapterSettings should reject unknown fields."""
         with pytest.raises(ValidationError) as exc_info:
-            BaseConnectionConfig(unknown_field="value")
+            AdapterSettings(unknown_field="value")
 
     def test_base_product_config_empty(self):
         """BaseProductConfig should allow empty instantiation."""

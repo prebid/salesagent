@@ -189,8 +189,14 @@ class CreativeTrafficker(Protocol):
     def set_creative_serving(self, creative_id: str, /, *, serving: bool) -> None: ...
 
 
-class BaseConnectionConfig(BaseModel):
-    """Base schema for adapter connection configuration."""
+class AdapterSettings(BaseModel):
+    """What every adapter's settings hold: the base of each module's ``Settings``.
+
+    A tenant's ``adapter_config`` record stores the settings as one document, which the adapter
+    factory reads with the module's ``Settings`` (docs/design/ad-server-boundary.md, "Adapters and
+    their settings"). Each module adds its own fields; ``extra="forbid"`` refuses a key the
+    adapter does not declare.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -198,6 +204,19 @@ class BaseConnectionConfig(BaseModel):
         default=False,
         description="Require human approval for operations like create_media_buy",
     )
+    manual_approval_operations: list[str] = Field(
+        default_factory=lambda: ["create_media_buy", "update_media_buy", "add_creative_assets"],
+        description="The operations manual approval covers",
+    )
+
+    def is_connected(self) -> bool:
+        """Whether these settings connect the adapter to its ad server. An adapter with nothing
+        to connect to (the mock) is always connected."""
+        return True
+
+    def supported_currencies(self) -> frozenset[str] | None:
+        """The currencies a buy on this ad server may be in; ``None`` accepts any currency."""
+        return None
 
 
 class BaseProductConfig(BaseModel):
@@ -361,9 +380,6 @@ class AdServerAdapter(ABC):
 
     # Adapter capabilities - override in subclasses
     capabilities: AdapterCapabilities = AdapterCapabilities()
-
-    # Connection config schema - override in subclasses
-    connection_config_class: type[BaseConnectionConfig] | None = BaseConnectionConfig
 
     # Product config schema - override in subclasses (optional)
     product_config_class: type[BaseProductConfig] | None = None
@@ -785,4 +801,4 @@ class AdapterModule(Protocol):
     def Adapter(self) -> type[AdServerAdapter]: ...  # noqa: N802 -- the module's class
 
     @property
-    def Settings(self) -> type[BaseConnectionConfig]: ...  # noqa: N802 -- the module's class
+    def Settings(self) -> type[AdapterSettings]: ...  # noqa: N802 -- the module's class
