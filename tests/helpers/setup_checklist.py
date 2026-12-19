@@ -23,7 +23,7 @@ from src.services.setup_checklist_service import SetupChecklistService
 @contextmanager
 def checklist_session() -> Iterator[MagicMock]:
     """One mocked session for both of the checklist's reads, for a unit test: its own, and the
-    factory's read of the tenant's ad-server record and settings (``seller_ad_server_configured``),
+    factory's read of the tenant's ad-server record and settings (``seller_ad_server``),
     so the two agree on the record."""
     with (
         patch("src.services.setup_checklist_service.get_db_session") as mock_db,

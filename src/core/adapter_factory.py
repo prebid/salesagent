@@ -30,7 +30,6 @@ from src.adapters import ADAPTERS, mock
 from src.adapters.base import AdapterModule, AdapterSettings, AdServerAdapter
 from src.core.errors.details import ConfigurationDetails, EntityRefDetails
 from src.core.exceptions import (
-    AdCPConfigurationError,
     AdCPInternalError,
     AdCPPersistedStateError,
     AdCPSalesAgentError,
@@ -117,34 +116,6 @@ def seller_ad_server(tenant_id: str) -> AdServerAccount:
     return AdServerAccount(key=ConnectionKey(tenant_id), adapter_class=_module(config).Adapter, _config=config)
 
 
-def _is_configured(account: AdServerAccount) -> bool:
-    """Whether *account*'s adapter has every value its operations need (``settings.is_configured``).
-
-    Settings that do not validate configure nothing: the stored document is not one the adapter
-    can be built with, and the operator corrects it on the settings page.
-    """
-    try:
-        return account.settings.is_configured()
-    except AdCPConfigurationError:
-        logger.warning("Tenant %s: its ad server's stored settings do not validate", account.key, exc_info=True)
-        return False
-
-
-def seller_ad_server_configured(tenant_id: str) -> bool | None:
-    """Whether the seller's ad server is configured, by its adapter's answer; ``None`` when it has none.
-
-    The one answer every readiness gate gives: the landing page, the setup checklist and
-    :func:`configured_ad_server`.
-    """
-    from src.core.database.repositories.adapter_config import TenantNotConfiguredError
-
-    try:
-        account = seller_ad_server(tenant_id)
-    except TenantNotConfiguredError:
-        return None
-    return _is_configured(account)
-
-
 def configured_ad_server(tenant_id: str) -> AdServerAccount:
     """The seller's ad-server account, configured: for operator work that reaches the ad server.
 
@@ -152,6 +123,7 @@ def configured_ad_server(tenant_id: str) -> AdServerAccount:
 
     Raises:
         AdServerNotConfigured: The tenant has no ad server, or its ad server is not configured.
+        AdCPConfigurationError: The stored settings do not validate.
     """
     from src.core.database.repositories.adapter_config import TenantNotConfiguredError
     from src.core.operator_errors import AdServerNotConfigured
@@ -160,7 +132,7 @@ def configured_ad_server(tenant_id: str) -> AdServerAccount:
         account = seller_ad_server(tenant_id)
     except TenantNotConfiguredError as e:
         raise AdServerNotConfigured(f"Tenant {tenant_id} has no ad server") from e
-    if not _is_configured(account):
+    if not account.settings.is_configured():
         raise AdServerNotConfigured(f"Tenant {tenant_id}'s ad server is not configured")
     return account
 

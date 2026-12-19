@@ -12,7 +12,7 @@ from typing import Any, NoReturn
 from sqlalchemy import func, select
 
 from src.adapters import gam
-from src.core.adapter_factory import seller_ad_server_configured, settings_of
+from src.core.adapter_factory import seller_ad_server, settings_of
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import (
@@ -22,6 +22,7 @@ from src.core.database.models import (
     Product,
     Tenant,
 )
+from src.core.database.repositories.adapter_config import TenantNotConfiguredError
 from src.core.database.repositories.principal_lookup import count_principals_by_tenant
 from src.core.database.repositories.publisher import (
     NO_PUBLISHERS,
@@ -40,6 +41,18 @@ from src.services.ai.config import SellerAIConfig, TenantAIConfig
 from src.services.ai.factory import seller_ai_enabled, tenant_ai_enabled
 
 logger = logging.getLogger(__name__)
+
+
+def _ad_server_configured(tenant_id: str) -> bool:
+    """Whether the seller's ad server is configured, by its settings' ``is_configured``.
+
+    A seller with no ad server (no record, or a record naming no adapter id) has none configured.
+    Opens a session of its own, so it is read before the checklist opens one (#1644).
+    """
+    try:
+        return seller_ad_server(tenant_id).settings.is_configured()
+    except TenantNotConfiguredError:
+        return False
 
 
 def _axe_keys_task(tenant_id: str, adapter_config: AdapterConfig | None) -> "SetupTask":
@@ -260,10 +273,10 @@ class SetupChecklistService:
 
         # Fetch uncached tenants
         now_utc = datetime.now(UTC)
-        # CEILING(#2890): one seller_ad_server_configured read, with its own session, per uncached tenant.
+        # CEILING(#2890): one seller_ad_server read, with its own session, per uncached tenant.
         # Owner decision 2 leaves the factory the only entry for work with no product, so no
         # batch helper sits beside it; connections (#2890) reshape this read with the accounts.
-        ad_servers = {tenant_id: seller_ad_server_configured(tenant_id) for tenant_id in uncached_ids}
+        ad_servers = {tenant_id: _ad_server_configured(tenant_id) for tenant_id in uncached_ids}
 
         with get_db_session() as session:
             tenants = TenantLookupRepository(session).find_by_ids(uncached_ids)
@@ -329,7 +342,7 @@ class SetupChecklistService:
         Returns:
             Dict with critical, recommended, optional tasks and overall progress.
         """
-        ad_server = seller_ad_server_configured(self.tenant_id)
+        ad_server = _ad_server_configured(self.tenant_id)
         with get_db_session() as session:
             # Get tenant
             stmt = select(Tenant).filter_by(tenant_id=self.tenant_id)
@@ -364,7 +377,7 @@ class SetupChecklistService:
     def _build_status_from_data(
         self,
         tenant: Tenant,
-        ad_server: bool | None,
+        ad_server: bool,
         currency_count: int,
         budget_limit_count: int,
         authorized: AuthorizedCounts,
@@ -377,7 +390,7 @@ class SetupChecklistService:
 
         Args:
             tenant: Tenant object
-            ad_server: Whether the seller's ad server is configured (``seller_ad_server_configured``)
+            ad_server: Whether the seller's ad server is configured (``_ad_server_configured``)
             currency_count: Number of currency limits
             budget_limit_count: Number of currency limits with budget controls
             authorized: What the tenant's publishers' stored files authorize now
@@ -422,7 +435,7 @@ class SetupChecklistService:
             "optional": [task.to_dict() for task in optional_tasks],
         }
 
-    def _check_critical_tasks(self, session, tenant: Tenant, ad_server: bool | None) -> list[SetupTask]:
+    def _check_critical_tasks(self, session, tenant: Tenant, ad_server: bool) -> list[SetupTask]:
         """Check critical tasks required before first order."""
         tasks = []
 
@@ -525,27 +538,20 @@ class SetupChecklistService:
 
         return tasks
 
-    def _ad_server_task(self, tenant: Tenant, ad_server: bool | None) -> SetupTask:
+    def _ad_server_task(self, tenant: Tenant, ad_server: bool) -> SetupTask:
         """The ad-server task: complete once the seller's ad server is configured.
 
-        *ad_server* is the adapter's answer (``seller_ad_server_configured``): None when the factory
-        refuses the record, and the task then names the stored type when the tenant has one.
-        Configured is the adapter settings' ``is_configured``: GAM once it has a network code and a
-        credential, the mock only in a testing deployment.
+        *ad_server* is the adapter settings' answer (``_ad_server_configured``): GAM is configured
+        once it has a network code and a credential, the mock only in a testing deployment, and a
+        seller with no ad server is not. The details name the stored type when there is one.
         """
-        if ad_server is None:
-            ad_server_fully_configured = False
-            config_details = (
-                "No ad server configured"
-                if tenant.adapter_type is None
-                else f"{tenant.adapter_type} adapter - verify configuration"
-            )
-        elif ad_server:
-            ad_server_fully_configured = True
+        if ad_server:
             config_details = f"{tenant.adapter_type} configured - Test connection to verify"
+        elif tenant.adapter_type is None:
+            config_details = "No ad server configured"
         else:
-            ad_server_fully_configured = False
-            config_details = f"{tenant.adapter_type} adapter - complete its settings"
+            config_details = f"{tenant.adapter_type} adapter - verify configuration"
+        ad_server_fully_configured = ad_server
         return SetupTask(
             key="ad_server_connected",
             name="⚠️ Ad Server Configuration",
@@ -784,7 +790,7 @@ class SetupChecklistService:
     def _build_critical_tasks(
         self,
         tenant: Tenant,
-        ad_server: bool | None,
+        ad_server: bool,
         currency_count: int,
         authorized: AuthorizedCounts,
         gam_inventory_count: int,
