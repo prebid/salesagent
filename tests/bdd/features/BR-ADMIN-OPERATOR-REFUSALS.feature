@@ -643,7 +643,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     And the JSON response has "success" as false
     And the JSON error is the "GAMNotChosen" refusal
 
-  # A request that needs the tenant's GAM connection is refused by one class, GAMNotConnected,
+  # A request that needs the tenant's GAM connection is refused by one class, AdServerNotConfigured,
   # wherever it is asked: require_gam_config (src.adapters.gam.connection) is the one gate. The tenant
   # chose GAM and stores its network code, but no credentials (OAuth or service account).
   @T-ADMIN-REFUSAL-053 @json @gam-not-connected
@@ -652,7 +652,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     When a page's script asks for <request> of that tenant
     Then the page returns status 409
     And the JSON response has "success" as false
-    And the JSON error is the "GAMNotConnected" refusal
+    And the JSON error is the "AdServerNotConfigured" refusal
 
     Examples:
       | request                       |
@@ -671,7 +671,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     When the sync API is asked for <sync> of that tenant
     Then the page returns status 409
     And the JSON response has "success" as false
-    And the JSON error is the "GAMNotConnected" refusal
+    And the JSON error is the "AdServerNotConfigured" refusal
 
     Examples:
       | sync              |

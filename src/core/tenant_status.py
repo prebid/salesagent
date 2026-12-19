@@ -1,38 +1,23 @@
 """Tenant status checking utilities.
 
 Used to determine if a tenant is ready to accept agent requests. Whether a tenant's ad server
-is connected is its adapter's answer, from the adapter's settings (``is_connected``): this
-module never asks which adapter the tenant uses.
+is configured is its adapter's answer, from the adapter's settings
+(``seller_ad_server_configured``): this module never asks which adapter the tenant uses.
 """
 
 import logging
 
 from sqlalchemy import select
 
+from src.core.adapter_factory import seller_ad_server_configured
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Tenant
 
 logger = logging.getLogger(__name__)
 
 
-def _ad_server_connected(tenant_id: str) -> bool | None:
-    """Whether the tenant's ad server is connected; ``None`` when the tenant has none.
-
-    Raises:
-        AdCPConfigurationError: The ad server's settings do not validate.
-    """
-    from src.core.adapter_factory import seller_ad_server
-    from src.core.database.repositories.adapter_config import TenantNotConfiguredError
-
-    try:
-        account = seller_ad_server(tenant_id)
-    except TenantNotConfiguredError:
-        return None
-    return account.settings.is_connected()
-
-
 def is_tenant_ad_server_configured(tenant_id: str) -> bool:
-    """Whether the tenant is active and its ad server is connected, by its adapter's answer.
+    """Whether the tenant is active and its ad server is configured, by its adapter's answer.
 
     Args:
         tenant_id: Tenant ID to check
@@ -46,10 +31,10 @@ def is_tenant_ad_server_configured(tenant_id: str) -> bool:
         if not tenant:
             logger.warning(f"Tenant {tenant_id} not found or inactive")
             return False
-        connected = _ad_server_connected(tenant_id)
-        if not connected:
-            logger.info(f"Tenant {tenant_id} has no connected ad server")
-        return bool(connected)
+        configured = seller_ad_server_configured(tenant_id)
+        if not configured:
+            logger.info(f"Tenant {tenant_id} has no configured ad server")
+        return bool(configured)
 
     except Exception as e:
         logger.error(f"Error checking tenant {tenant_id} configuration: {e}", exc_info=True)
@@ -93,15 +78,15 @@ def get_tenant_status(tenant_id: str) -> dict:
             missing_config.append("Tenant is not active")
             return status
 
-        connected = _ad_server_connected(tenant_id)
-        if connected is None:
+        configured = seller_ad_server_configured(tenant_id)
+        if configured is None:
             missing_config.append("No ad server selected")
             return status
 
         status["has_adapter"] = True
         status["adapter_type"] = adapter_type
-        if not connected:
-            missing_config.append("Ad server not connected")
+        if not configured:
+            missing_config.append("Ad server not configured")
         status["is_configured"] = len(missing_config) == 0
 
     except Exception as e:

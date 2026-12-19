@@ -14,10 +14,10 @@ from typing import Any
 from sqlalchemy import select
 
 from src.adapters import gam
-from src.core.adapter_factory import connected_ad_server
+from src.core.adapter_factory import configured_ad_server
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SyncJob
-from src.core.operator_errors import GAMNotConnected, safe_error_message
+from src.core.operator_errors import AdServerNotConfigured, safe_error_message
 from src.core.resolved_identity import seller_identity
 from src.core.security.webhook_egress import deliver_webhook
 from src.core.signing.outbound import delivery_signer_for_tenant
@@ -199,10 +199,10 @@ def _run_approval_thread(
         # The tenant's ad server, acting for the seller: approving a booked order needs no
         # buyer's registration.
         try:
-            adapter = connected_ad_server(tenant_id).adapter(seller_identity(tenant_id))
-        except GAMNotConnected:
+            adapter = configured_ad_server(tenant_id).adapter(seller_identity(tenant_id))
+        except AdServerNotConfigured:
             _mark_approval_failed(
-                approval_id, GAMNotConnected.MESSAGE, webhook_url, tenant_id, principal_id, media_buy_id
+                approval_id, AdServerNotConfigured.MESSAGE, webhook_url, tenant_id, principal_id, media_buy_id
             )
             return
 

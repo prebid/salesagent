@@ -20,7 +20,7 @@ def get_ad_manager_client_for_tenant(tenant_id: str) -> ad_manager.AdManagerClie
     API call.
 
     Raises:
-        GAMNotConnected: If the tenant has no GAM network code or no credentials.
+        AdServerNotConfigured: If the tenant has no GAM network code or no credentials.
     """
     from src.adapters.gam.client import GAMClientManager
 

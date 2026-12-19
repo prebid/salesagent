@@ -58,5 +58,11 @@ class Settings(AdapterSettings):
     delivery_simulation: DeliverySimulation = Field(default_factory=DeliverySimulation)
     currencies: list[str] | None = None
 
+    def is_configured(self) -> bool:
+        """Only in a testing deployment: the simulating ad server serves no real buyer."""
+        from src.core.config import get_settings
+
+        return get_settings().mock_adapter_counts_as_configured
+
     def supported_currencies(self) -> frozenset[str] | None:
         return frozenset(self.currencies) if self.currencies is not None else None

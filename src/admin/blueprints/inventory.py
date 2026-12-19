@@ -546,7 +546,7 @@ def sync_inventory(tenant_id):
         202 Accepted with sync_id for tracking
         400 Bad Request if the tenant's adapter is not GAM
         404 Not Found if tenant doesn't exist
-        409 Conflict if GAM is not connected (GAMNotConnected) or a sync is already running
+        409 Conflict if GAM is not configured (AdServerNotConfigured) or a sync is already running
     """
     # Validate tenant exists
     with get_db_session() as db_session:

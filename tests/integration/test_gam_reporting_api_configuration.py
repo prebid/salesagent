@@ -13,7 +13,7 @@ import pytest
 
 from src.adapters import gam
 from src.adapters.gam.settings import OAuth
-from src.core.operator_errors import GAMNotConnected
+from src.core.operator_errors import AdServerNotConfigured
 from src.core.utils.encryption import Secret
 from tests.factories import AdapterConfigFactory, PrincipalFactory, TenantFactory
 
@@ -90,4 +90,4 @@ def test_a_gam_tenant_not_set_up_for_reporting_is_refused(authenticated_admin_se
     )
 
     assert response.status_code == 409, response.get_json()
-    assert response.get_json() == {"success": False, "error": GAMNotConnected.MESSAGE}
+    assert response.get_json() == {"success": False, "error": AdServerNotConfigured.MESSAGE}

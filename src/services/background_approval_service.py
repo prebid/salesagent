@@ -11,9 +11,9 @@ import threading
 import time
 from datetime import UTC, datetime
 
-from src.core.adapter_factory import connected_ad_server
+from src.core.adapter_factory import configured_ad_server
 from src.core.database.repositories import MediaBuyUoW, WorkflowUoW
-from src.core.operator_errors import GAMNotConnected, safe_error_message
+from src.core.operator_errors import AdServerNotConfigured, safe_error_message
 from src.core.resolved_identity import seller_identity
 from src.core.thread_registry import ThreadRegistry
 
@@ -91,10 +91,10 @@ def _run_approval_polling_thread(
         # The tenant's ad server, acting for the seller: approving a booked order needs no
         # buyer's registration.
         try:
-            adapter = connected_ad_server(tenant_id).adapter(seller_identity(tenant_id))
+            adapter = configured_ad_server(tenant_id).adapter(seller_identity(tenant_id))
 
-        except GAMNotConnected:
-            _mark_approval_failed(tenant_id, workflow_step_id, GAMNotConnected.MESSAGE)
+        except AdServerNotConfigured:
+            _mark_approval_failed(tenant_id, workflow_step_id, AdServerNotConfigured.MESSAGE)
             return
         except Exception as e:
             _mark_approval_failed(

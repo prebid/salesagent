@@ -8,7 +8,7 @@ from unittest.mock import ANY, call, patch
 
 import pytest
 
-from src.core.operator_errors import GAMNotConnected
+from src.core.operator_errors import AdServerNotConfigured
 from tests.factories import AdapterConfigFactory, GAMInventoryFactory, TenantFactory
 from tests.factories.core import stand_in_gam_settings
 
@@ -154,7 +154,7 @@ def test_get_targeting_values_tenant_isolation(authenticated_admin_session, boun
     response = authenticated_admin_session.get(_values_url(key.tenant_id, key.inventory_id))
 
     assert response.status_code == 409
-    assert response.json == {"success": False, "error": GAMNotConnected.MESSAGE}
+    assert response.json == {"success": False, "error": AdServerNotConfigured.MESSAGE}
 
 
 def test_get_targeting_values_requires_auth(admin_client, bound_factory_session):

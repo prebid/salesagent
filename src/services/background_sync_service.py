@@ -16,7 +16,7 @@ from sqlalchemy import select
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SyncJob
 from src.core.database.repositories.uow import SyncJobUoW
-from src.core.operator_errors import GAMNotConnected, StateConflict
+from src.core.operator_errors import AdServerNotConfigured, StateConflict
 from src.core.thread_registry import ThreadRegistry
 from src.services.sync_jobs import SyncFailed, recording_job_failure
 
@@ -192,8 +192,8 @@ def _run_sync_thread(
 
             try:
                 adapter_config = require_gam_config(AdapterConfigRepository(db, tenant_id))
-            except GAMNotConnected as e:
-                raise SyncFailed(sync_id, GAMNotConnected.MESSAGE) from e
+            except AdServerNotConfigured as e:
+                raise SyncFailed(sync_id, AdServerNotConfigured.MESSAGE) from e
 
             from src.adapters import gam
             from src.core.adapter_factory import settings_of

@@ -88,7 +88,7 @@ class Settings(AdapterSettings):
     axe_macro_key: str | None = None
     custom_targeting_key_ids: dict[str, str] = Field(default_factory=dict)
 
-    def is_connected(self) -> bool:
+    def is_configured(self) -> bool:
         """A network code and a credential."""
         return bool(self.network_code) and self.auth is not None
 

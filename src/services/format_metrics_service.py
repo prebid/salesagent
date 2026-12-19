@@ -17,13 +17,12 @@ from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from src.adapters.base import AdServerAdapter, FormatDelivery
-from src.core.adapter_factory import connected_ad_server
+from src.core.adapter_factory import configured_ad_server
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import FormatPerformanceMetrics
 from src.core.database.repositories.adapter_config import list_with_ad_server
-from src.core.exceptions import AdCPConfigurationError
-from src.core.operator_errors import GAMNotConnected, safe_error_message
+from src.core.operator_errors import AdServerNotConfigured, safe_error_message
 from src.core.resolved_identity import seller_identity
 
 logger = logging.getLogger(__name__)
@@ -210,7 +209,7 @@ def aggregate_all_tenants(period_days: int = 30) -> dict[str, Any]:
     Aggregate format metrics for every active tenant whose ad server reports format delivery.
 
     Each tenant's adapter answers whether it does (``reports_format_delivery``); a tenant whose
-    adapter does not, or whose ad server is not connected, is passed by.
+    adapter does not, or whose ad server is not configured, is passed by.
 
     Args:
         period_days: Number of days to aggregate
@@ -233,8 +232,8 @@ def aggregate_all_tenants(period_days: int = 30) -> dict[str, Any]:
         for tenant in tenants:
             tenant_id = tenant.tenant_id
             try:
-                account = connected_ad_server(tenant_id)
-            except (GAMNotConnected, AdCPConfigurationError):
+                account = configured_ad_server(tenant_id)
+            except AdServerNotConfigured:
                 continue
             if not account.adapter_class.capabilities.reports_format_delivery:
                 continue

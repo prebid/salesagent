@@ -27,6 +27,7 @@ from src.services.setup_checklist_service import (
     validate_setup_complete,
 )
 from tests.factories import AdvertisingPolicyFactory, TenantFactory
+from tests.factories.core import stand_in_gam_settings
 from tests.factories.principal import plaintext_token_for
 from tests.harness._base import BareIntegrationEnv
 from tests.helpers.adcp_factories import create_test_db_product
@@ -130,7 +131,7 @@ def setup_complete_tenant(integration_db, test_tenant_id):
         )
         db_session.add(tenant)
         db_session.flush()  # Ensure tenant is created before adding auth config
-        seed_ad_server_record(db_session, tenant, "google_ad_manager")
+        seed_ad_server_record(db_session, tenant, "google_ad_manager", stand_in_gam_settings())
 
         # Add SSO configuration (required for complete setup)
         auth_config = TenantAuthConfig(
@@ -763,7 +764,9 @@ class TestTaskDetails:
             )
             db_session.add(tenant)
             db_session.flush()
-            seed_ad_server_record(db_session, tenant, "google_ad_manager")  # Real ad server so currency task appears
+            seed_ad_server_record(
+                db_session, tenant, "google_ad_manager", stand_in_gam_settings()
+            )  # Real ad server so currency task appears
 
             # Add 2 currencies
             for currency_code in ["USD", "EUR"]:

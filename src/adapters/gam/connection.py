@@ -14,14 +14,14 @@ from sqlalchemy.orm import Session
 from src.adapters import gam
 from src.core.database.models import AdapterConfig, Tenant
 from src.core.database.repositories.adapter_config import AdapterConfigRepository, list_by_adapter_type
-from src.core.operator_errors import GAMNotChosen, GAMNotConnected
+from src.core.operator_errors import AdServerNotConfigured, GAMNotChosen
 
 
-def _is_connected_gam(config: AdapterConfig) -> bool:
-    """Whether *config* names GAM and GAM's settings connect it (``Settings.is_connected``)."""
+def _is_configured_gam(config: AdapterConfig) -> bool:
+    """Whether *config* names GAM and GAM's settings configure it (``Settings.is_configured``)."""
     from src.core.adapter_factory import settings_of
 
-    return config.adapter_type == gam.ID and settings_of(gam, config).is_connected()
+    return config.adapter_type == gam.ID and settings_of(gam, config).is_configured()
 
 
 def gam_record(repo: AdapterConfigRepository) -> AdapterConfig:
@@ -42,12 +42,12 @@ def require_gam_config(repo: AdapterConfigRepository) -> AdapterConfig:
     The gate for the GAM inventory and orders sync, which build a GAM client from the record.
 
     Raises:
-        GAMNotConnected: If the tenant has no AdapterConfig row, its adapter is not GAM,
+        AdServerNotConfigured: If the tenant has no AdapterConfig row, its adapter is not GAM,
             or GAM's settings hold no network code or no credential.
     """
     config = repo.find_by_tenant()
-    if config is None or not _is_connected_gam(config):
-        raise GAMNotConnected(f"Tenant {repo.tenant_id} has no GAM connection")
+    if config is None or not _is_configured_gam(config):
+        raise AdServerNotConfigured(f"Tenant {repo.tenant_id} has no GAM connection")
     return config
 
 
@@ -61,5 +61,5 @@ def list_gam_connected_tenants(session: Session) -> list[tuple[Tenant, AdapterCo
     return [
         (tenant, config)
         for tenant, config in list_by_adapter_type(session, gam.ID)
-        if tenant.is_active and _is_connected_gam(config)
+        if tenant.is_active and _is_configured_gam(config)
     ]

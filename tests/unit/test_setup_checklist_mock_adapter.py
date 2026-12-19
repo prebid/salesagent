@@ -7,23 +7,12 @@ production ad server. This means:
    until a real ad server (like GAM) is configured
 """
 
-from collections.abc import Iterator
-from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 from src.core.database.repositories.publisher import AuthorizedCounts
+from tests.factories.core import stand_in_gam_settings
+from tests.helpers.setup_checklist import checklist_session
 from tests.utils.database_helpers import vhost_for
-
-
-@contextmanager
-def _checklist_session() -> Iterator[MagicMock]:
-    """One mocked session for both of the checklist's reads: its own, and the factory's read of
-    the tenant's ad-server record (``seller_ad_server``), so the two agree on the record."""
-    with (
-        patch("src.services.setup_checklist_service.get_db_session") as mock_db,
-        patch("src.core.database.database_session.get_db_session", mock_db),
-    ):
-        yield mock_db
 
 
 class TestSetupChecklistMockAdapter:
@@ -47,7 +36,7 @@ class TestSetupChecklistMockAdapter:
         # Ensure ADCP_TESTING is NOT set for this test (tests production behavior)
         # In single-tenant mode (default), SSO is critical
         with patch.dict("os.environ", {"ADCP_TESTING": "false", "ADCP_MULTI_TENANT": "false"}, clear=False):
-            with _checklist_session() as mock_db:
+            with checklist_session() as mock_db:
                 mock_session = MagicMock()
                 mock_db.return_value.__enter__.return_value = mock_session
 
@@ -94,7 +83,7 @@ class TestSetupChecklistMockAdapter:
 
         tenant_id = "test_tenant"
 
-        with _checklist_session() as mock_db:
+        with checklist_session() as mock_db:
             mock_session = MagicMock()
             mock_db.return_value.__enter__.return_value = mock_session
 
@@ -102,6 +91,7 @@ class TestSetupChecklistMockAdapter:
             tenant = tenant_row(
                 tenant_id=tenant_id,
                 adapter_config__adapter_type="google_ad_manager",
+                adapter_config__settings=stand_in_gam_settings(),
                 auth_setup_mode=True,
                 virtual_host=vhost_for(tenant_id),
             )
@@ -128,7 +118,7 @@ class TestSetupChecklistMockAdapter:
 
         tenant_id = "test_tenant"
 
-        with _checklist_session() as mock_db:
+        with checklist_session() as mock_db:
             mock_session = MagicMock()
             mock_db.return_value.__enter__.return_value = mock_session
 
@@ -136,6 +126,7 @@ class TestSetupChecklistMockAdapter:
             tenant = tenant_row(
                 tenant_id=tenant_id,
                 adapter_config__adapter_type="google_ad_manager",
+                adapter_config__settings=stand_in_gam_settings(),
                 auth_setup_mode=True,
                 virtual_host=vhost_for(tenant_id),
             )
@@ -168,7 +159,7 @@ class TestSetupChecklistMockAdapter:
 
         # Test in single-tenant mode (default) where SSO is critical
         with patch.dict("os.environ", {"ADCP_MULTI_TENANT": "false"}, clear=False):
-            with _checklist_session() as mock_db:
+            with checklist_session() as mock_db:
                 mock_session = MagicMock()
                 mock_db.return_value.__enter__.return_value = mock_session
 
@@ -214,7 +205,7 @@ class TestSetupChecklistMockAdapter:
 
         # Test in multi-tenant mode where SSO is optional
         with patch.dict("os.environ", {"ADCP_MULTI_TENANT": "true"}, clear=False):
-            with _checklist_session() as mock_db:
+            with checklist_session() as mock_db:
                 mock_session = MagicMock()
                 mock_db.return_value.__enter__.return_value = mock_session
 
@@ -252,7 +243,7 @@ class TestSetupChecklistMockAdapter:
 
         # Test in multi-tenant mode where SSO is optional
         with patch.dict("os.environ", {"ADCP_MULTI_TENANT": "true"}, clear=False):
-            with _checklist_session() as mock_db:
+            with checklist_session() as mock_db:
                 mock_session = MagicMock()
                 mock_db.return_value.__enter__.return_value = mock_session
 
@@ -260,6 +251,7 @@ class TestSetupChecklistMockAdapter:
                 tenant = tenant_row(
                     tenant_id=tenant_id,
                     adapter_config__adapter_type="google_ad_manager",
+                    adapter_config__settings=stand_in_gam_settings(),
                     auth_setup_mode=True,
                     authorized_domains=["example.com"],
                     virtual_host=vhost_for(tenant_id),

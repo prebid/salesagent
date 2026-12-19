@@ -14,7 +14,7 @@ from src.admin.form_validation import form_number, json_object_body
 from src.admin.services import DashboardService
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action, record_admin_action_failure
-from src.core.adapter_factory import connected_ad_server
+from src.core.adapter_factory import configured_ad_server
 from src.core.database.database_session import get_db_session
 from src.core.database.models import MediaBuy, PushNotificationConfig, Tenant, UserRole
 from src.core.database.repositories.principal import PrincipalRepository
@@ -396,7 +396,7 @@ def get_gam_advertisers(tenant_id):
         f"search={search_query}, limit={limit}, fetch_all={fetch_all}"
     )
     # The seller's own ad server, acting for no buyer: the advertisers are for a buyer's registration.
-    adapter = connected_ad_server(tenant_id).adapter(seller_identity(tenant_id))
+    adapter = configured_ad_server(tenant_id).adapter(seller_identity(tenant_id))
     advertisers = [
         advertiser.model_dump()
         for advertiser in adapter.list_advertisers(search_query=search_query, limit=limit, fetch_all=fetch_all)

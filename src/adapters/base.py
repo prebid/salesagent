@@ -214,9 +214,13 @@ class AdapterSettings(BaseModel):
         description="The operations manual approval covers",
     )
 
-    def is_connected(self) -> bool:
-        """Whether these settings connect the adapter to its ad server. An adapter with nothing
-        to connect to (the mock) is always connected."""
+    def is_configured(self) -> bool:
+        """Whether these settings hold every value the adapter's operations need.
+
+        The one readiness answer: the landing page, the setup checklist and every operator path
+        that reaches the ad server ask it (``configured_ad_server``). An adapter that needs no
+        value is configured.
+        """
         return True
 
     def supported_currencies(self) -> frozenset[str] | None:

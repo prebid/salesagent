@@ -12,9 +12,24 @@ without comparing anything; one copy of the sequence means one place to get that
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
+from unittest.mock import MagicMock, patch
 
 from src.services.setup_checklist_service import SetupChecklistService
+
+
+@contextmanager
+def checklist_session() -> Iterator[MagicMock]:
+    """One mocked session for both of the checklist's reads, for a unit test: its own, and the
+    factory's read of the tenant's ad-server record and settings (``seller_ad_server_configured``),
+    so the two agree on the record."""
+    with (
+        patch("src.services.setup_checklist_service.get_db_session") as mock_db,
+        patch("src.core.database.database_session.get_db_session", mock_db),
+    ):
+        yield mock_db
 
 
 def checklist_on_both_paths(tenant_id: str) -> tuple[dict[str, Any], dict[str, Any]]:

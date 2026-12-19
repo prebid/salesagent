@@ -115,14 +115,16 @@ class ConnectionTestFailed(UpstreamFailure):
     MESSAGE = "The connection test failed"
 
 
-class GAMNotConnected(StateConflict):
-    """A request needs the tenant's Google Ad Manager connection, and the tenant has none.
+class AdServerNotConfigured(StateConflict):
+    """A request needs the tenant's ad server configured, and it is not.
 
-    Raised by ``require_gam_config`` (``src.adapters.gam.connection``): the tenant's adapter is not
-    GAM, or it stores no network code or no credentials (OAuth or service account).
+    Raised by ``configured_ad_server`` (``src.core.adapter_factory``) when the tenant has no ad
+    server or its adapter's settings lack a value its operations need (``is_configured``), and
+    by ``require_gam_config`` (``src.adapters.gam.connection``) for GAM's inventory and orders
+    sync.
     """
 
-    MESSAGE = "Connect your GAM account first. Go to Ad Server settings to configure GAM."
+    MESSAGE = "Configure your ad server first. Go to Ad Server settings to complete its configuration."
 
 
 class AdServerOperationUnsupported(StateConflict):

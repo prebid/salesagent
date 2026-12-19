@@ -12,8 +12,7 @@ from typing import Any, NoReturn
 from sqlalchemy import func, select
 
 from src.adapters import gam
-from src.adapters.base import AdServerAdapter
-from src.core.adapter_factory import seller_ad_server, settings_of
+from src.core.adapter_factory import seller_ad_server_configured, settings_of
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import (
@@ -23,7 +22,6 @@ from src.core.database.models import (
     Product,
     Tenant,
 )
-from src.core.database.repositories.adapter_config import TenantNotConfiguredError
 from src.core.database.repositories.principal_lookup import count_principals_by_tenant
 from src.core.database.repositories.publisher import (
     NO_PUBLISHERS,
@@ -42,38 +40,6 @@ from src.services.ai.config import SellerAIConfig, TenantAIConfig
 from src.services.ai.factory import seller_ai_enabled, tenant_ai_enabled
 
 logger = logging.getLogger(__name__)
-
-
-def _mock_adapter_config_state() -> tuple[bool, str]:
-    """Whether the mock adapter counts as configured, and the operator-facing reason.
-
-    The mock adapter is not production-ready, so it only counts as configured in a
-    testing deployment. Extracted because this decision was byte-duplicated at two
-    call sites, the environment read and both message strings included — the kind of
-    copy that lets one site's wording drift from the other's silently
-    (salesagent-og9k.10).
-
-    The read goes through ``Settings.mock_adapter_counts_as_configured`` rather than
-    ``os.environ``: ``src/core/config.py`` is the one env reader (``ruff-environment.toml``).
-    That named property is also what keeps this honest — it gates ad-server
-    CONFIGURATION state, not egress, and shares only the underlying ``ADCP_TESTING``
-    flag with the other testing hatches, never their policy.
-    """
-    if get_settings().mock_adapter_counts_as_configured:
-        return True, "Mock adapter configured (test mode)"
-    return False, "Mock adapter - Configure a real ad server for production"
-
-
-def _seller_ad_server_class(tenant_id: str) -> type[AdServerAdapter] | None:
-    """The class of the seller's ad server (``seller_ad_server``); None when the factory refuses it.
-
-    The checklist's answer for a seller with no ad server: no record, or a record naming no
-    adapter id. Opens a session of its own, so it is read before the checklist opens one (#1644).
-    """
-    try:
-        return seller_ad_server(tenant_id).adapter_class
-    except TenantNotConfiguredError:
-        return None
 
 
 def _axe_keys_task(tenant_id: str, adapter_config: AdapterConfig | None) -> "SetupTask":
@@ -294,10 +260,10 @@ class SetupChecklistService:
 
         # Fetch uncached tenants
         now_utc = datetime.now(UTC)
-        # CEILING(#2890): one seller_ad_server read, with its own session, per uncached tenant.
+        # CEILING(#2890): one seller_ad_server_configured read, with its own session, per uncached tenant.
         # Owner decision 2 leaves the factory the only entry for work with no product, so no
         # batch helper sits beside it; connections (#2890) reshape this read with the accounts.
-        ad_servers = {tenant_id: _seller_ad_server_class(tenant_id) for tenant_id in uncached_ids}
+        ad_servers = {tenant_id: seller_ad_server_configured(tenant_id) for tenant_id in uncached_ids}
 
         with get_db_session() as session:
             tenants = TenantLookupRepository(session).find_by_ids(uncached_ids)
@@ -363,7 +329,7 @@ class SetupChecklistService:
         Returns:
             Dict with critical, recommended, optional tasks and overall progress.
         """
-        ad_server = _seller_ad_server_class(self.tenant_id)
+        ad_server = seller_ad_server_configured(self.tenant_id)
         with get_db_session() as session:
             # Get tenant
             stmt = select(Tenant).filter_by(tenant_id=self.tenant_id)
@@ -398,7 +364,7 @@ class SetupChecklistService:
     def _build_status_from_data(
         self,
         tenant: Tenant,
-        ad_server: type[AdServerAdapter] | None,
+        ad_server: bool | None,
         currency_count: int,
         budget_limit_count: int,
         authorized: AuthorizedCounts,
@@ -411,7 +377,7 @@ class SetupChecklistService:
 
         Args:
             tenant: Tenant object
-            ad_server: The class of the seller's ad server (``_seller_ad_server_class``)
+            ad_server: Whether the seller's ad server is configured (``seller_ad_server_configured``)
             currency_count: Number of currency limits
             budget_limit_count: Number of currency limits with budget controls
             authorized: What the tenant's publishers' stored files authorize now
@@ -456,9 +422,7 @@ class SetupChecklistService:
             "optional": [task.to_dict() for task in optional_tasks],
         }
 
-    def _check_critical_tasks(
-        self, session, tenant: Tenant, ad_server: type[AdServerAdapter] | None
-    ) -> list[SetupTask]:
+    def _check_critical_tasks(self, session, tenant: Tenant, ad_server: bool | None) -> list[SetupTask]:
         """Check critical tasks required before first order."""
         tasks = []
 
@@ -561,13 +525,13 @@ class SetupChecklistService:
 
         return tasks
 
-    def _ad_server_task(self, tenant: Tenant, ad_server: type[AdServerAdapter] | None) -> SetupTask:
+    def _ad_server_task(self, tenant: Tenant, ad_server: bool | None) -> SetupTask:
         """The ad-server task: complete once the seller's ad server is configured.
 
-        *ad_server* is the class of the seller's ad server (``_seller_ad_server_class``), None when
-        the factory refuses it: the task is then incomplete, and names the stored type when the
-        tenant has a record. Google Ad Manager is configured once selected; the mock counts only
-        in a testing deployment (``_mock_adapter_config_state``).
+        *ad_server* is the adapter's answer (``seller_ad_server_configured``): None when the factory
+        refuses the record, and the task then names the stored type when the tenant has one.
+        Configured is the adapter settings' ``is_configured``: GAM once it has a network code and a
+        credential, the mock only in a testing deployment.
         """
         if ad_server is None:
             ad_server_fully_configured = False
@@ -576,12 +540,12 @@ class SetupChecklistService:
                 if tenant.adapter_type is None
                 else f"{tenant.adapter_type} adapter - verify configuration"
             )
-        elif issubclass(ad_server, gam.Adapter):
+        elif ad_server:
             ad_server_fully_configured = True
-            config_details = "GAM configured - Test connection to verify"
+            config_details = f"{tenant.adapter_type} configured - Test connection to verify"
         else:
-            # The mock: the one other adapter id.
-            ad_server_fully_configured, config_details = _mock_adapter_config_state()
+            ad_server_fully_configured = False
+            config_details = f"{tenant.adapter_type} adapter - complete its settings"
         return SetupTask(
             key="ad_server_connected",
             name="⚠️ Ad Server Configuration",
@@ -820,7 +784,7 @@ class SetupChecklistService:
     def _build_critical_tasks(
         self,
         tenant: Tenant,
-        ad_server: type[AdServerAdapter] | None,
+        ad_server: bool | None,
         currency_count: int,
         authorized: AuthorizedCounts,
         gam_inventory_count: int,

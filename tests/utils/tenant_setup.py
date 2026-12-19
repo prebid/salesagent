@@ -110,8 +110,11 @@ def onboard_gam(
     return AdapterConfigFactory(tenant=tenant, adapter_type=gam.ID, settings=settings)
 
 
-def seed_ad_server_record(session: Any, tenant: Any, adapter_type: str = "mock") -> None:
+def seed_ad_server_record(session: Any, tenant: Any, adapter_type: str = "mock", settings: Any = None) -> None:
     """Give *tenant* the ``adapter_config`` record naming *adapter_type*, unless it has one.
+
+    *settings* are the adapter's settings for the record (its defaults when omitted); a GAM
+    record is configured only with a network code and a credential (``stand_in_gam_settings``).
 
     Every production path that creates a tenant writes the record, and the adapter factory
     reads it as the one source for the tenant's ad server (#2523). For a fixture that builds
@@ -123,7 +126,7 @@ def seed_ad_server_record(session: Any, tenant: Any, adapter_type: str = "mock")
 
     if session.get(AdapterConfig, tenant.tenant_id) is None:
         with bind_factories_to_session(session):
-            AdapterConfigFactory(tenant=tenant, adapter_type=adapter_type)
+            AdapterConfigFactory(tenant=tenant, adapter_type=adapter_type, settings=settings)
 
 
 def seed_setup_checklist_rows(session: Any, tenant: Any) -> None:
