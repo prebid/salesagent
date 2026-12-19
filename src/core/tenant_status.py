@@ -25,24 +25,22 @@ def is_tenant_ad_server_configured(tenant_id: str) -> bool:
 
     Returns:
         True if ad server is configured and ready, False otherwise
-    """
-    try:
-        with get_db_session() as session:
-            tenant = session.scalars(select(Tenant).filter_by(tenant_id=tenant_id, is_active=True)).first()
-        if not tenant:
-            logger.warning(f"Tenant {tenant_id} not found or inactive")
-            return False
-        try:
-            configured = seller_ad_server(tenant_id).settings.is_configured()
-        except TenantNotConfiguredError:
-            configured = False
-        if not configured:
-            logger.info(f"Tenant {tenant_id} has no configured ad server")
-        return configured
 
-    except Exception as e:
-        logger.error(f"Error checking tenant {tenant_id} configuration: {e}", exc_info=True)
+    Raises:
+        AdCPConfigurationError: The ad server's stored settings do not validate.
+    """
+    with get_db_session() as session:
+        tenant = session.scalars(select(Tenant).filter_by(tenant_id=tenant_id, is_active=True)).first()
+    if not tenant:
+        logger.warning(f"Tenant {tenant_id} not found or inactive")
         return False
+    try:
+        configured = seller_ad_server(tenant_id).settings.is_configured()
+    except TenantNotConfiguredError:
+        configured = False
+    if not configured:
+        logger.info(f"Tenant {tenant_id} has no configured ad server")
+    return configured
 
 
 def get_tenant_status(tenant_id: str) -> dict:
