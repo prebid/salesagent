@@ -333,8 +333,16 @@ operation on the adapter. The host gets the tenant's adapter from the factory an
 operation. A job that runs across tenants goes through every tenant with an ad server and asks
 each adapter; an adapter that does not do that work says so, and the job passes it by. An
 adapter asked directly for work it does not do refuses with a typed error. In #2523 this
-covers every site that reads an adapter's configuration; the other branches follow their
-concerns.
+covers every site that reads an adapter's configuration, except inventory sync and orders sync:
+their storage consumes GAM's own inventory and order types, so they move with the generic
+inventory and order models in the products-and-inventory step. Until then they stay GAM code
+that reads `gam.Settings`. The other branches follow their concerns.
+
+"Configured" is the settings' answer, `Settings.is_configured()`: every value an operation needs
+is present. For GAM that is a network code and a credential. The mock counts as configured only
+in a testing deployment. Every gate that asks whether the seller's ad server is ready asks this
+one question. Nothing stores whether a credential authenticates or what it may do; Test
+Connection answers that when asked.
 
 ## Later: connections
 
@@ -378,7 +386,8 @@ Each invariant is enforced by a type, a single owner or a ban, in the step that 
 | An adapter's settings have one declaration and one reader | Type: the module's `Settings`; single owner: the factory's read | #2523 |
 | No dict crosses the adapter boundary | Type: `Adapter(settings, identity)` | #2523 |
 | The ad server has one source | Single owner: the factory reads the `adapter_config` record | #2523 |
-| An ad server's work lives in its module: the host gets the adapter from the factory and calls an operation | Single owner: the adapter module; no helper outside it answers "is this record that ad server?" | #2523, for every site that reads an adapter's configuration |
+| An ad server's work lives in its module: the host gets the adapter from the factory and calls an operation | Single owner: the adapter module; no helper outside it answers "is this record that ad server?" | #2523, for every site that reads an adapter's configuration; inventory and orders sync in the products-and-inventory step |
+| Whether an ad server is configured has one answer | Single owner: the module's `Settings.is_configured()` | #2523 |
 | Core does not branch on the adapter | Removed concern by concern, each step deleting its branches | Each concern's step |
 | Core calls only the contract | Guard: no `hasattr` on an adapter and no manager reference outside the adapters | Step 3 |
 | A booking's ad-server ids live only in its placement | Single owner: the repository writes and reads the placement | Step 3 |
@@ -436,7 +445,8 @@ the reference to port from.
      constructor takes the settings and the identity; the per-adapter columns are dropped. The
      data layer knows no adapter. Host code that did GAM's work with GAM's configuration calls
      an operation on the adapter it gets from the factory, and that work lives in the GAM
-     module.
+     module; inventory and orders sync follow in the products-and-inventory step. Whether the
+     ad server is configured is the settings' one answer.
   5. A buy's packages are read through `MediaBuy.packages`.
 - **Step 3: buys and delivery through the contract (#2483).** No schema change; the buyer sees no
   change in any of these.
@@ -507,7 +517,10 @@ Amendments approved by the owner on 2026-12-17 and 2026-12-18:
 - A buy's packages are read through the `MediaBuy.packages` relationship.
 - No code outside an adapter module asks which adapter a record names. Work that host code does
   with an ad server's configuration moves into that adapter's module, behind an operation the
-  host calls on the adapter it gets from the factory.
+  host calls on the adapter it gets from the factory. Inventory and orders sync move in the
+  products-and-inventory step, with the generic inventory and order models (2026-12-19).
+- "Configured" is one answer, the module's `Settings.is_configured()`, for every gate; the mock
+  is configured only in a testing deployment (2026-12-19).
 
 A change to this page is an owner-approved amendment, in its own commit, listed in the pull
 request's description. When code and this page disagree, the code is wrong.
