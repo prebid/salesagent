@@ -104,6 +104,7 @@ pytest_plugins = [
     "tests.bdd.steps.domain.uc011_accounts",
     "tests.bdd.steps.domain.admin_accounts",
     "tests.bdd.steps.domain.admin_operator_refusals",
+    "tests.bdd.steps.domain.admin_ad_server_settings",
     "tests.bdd.steps.domain.admin_super_admin",
     "tests.bdd.steps.domain.admin_unexpected_errors",
     "tests.bdd.steps.domain.admin_tenant_scoping",

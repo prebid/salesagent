@@ -806,6 +806,24 @@ class AdminAccountEnv:
         with self._seeding() as (_, tenant):
             AdapterConfigFactory(tenant=tenant, adapter_type=spelling)
 
+    def build_seller_ad_server(self) -> tuple[type, Any]:
+        """Build this env's tenant's ad server as production does; answer its class and the settings it was built with.
+
+        Production's factory reads the record and its settings (``seller_ad_server``) and builds
+        the adapter for the seller (``seller_identity``). The ad server itself is stood in for at
+        the factory's builder, so no build reaches Google; the settings are the ones the real
+        constructor would have been handed.
+        """
+        from src.core.adapter_factory import seller_ad_server
+        from src.core.resolved_identity import seller_identity
+        from tests.harness._mixins import ad_server_stand_in
+
+        with ad_server_stand_in() as builder:
+            account = seller_ad_server(self._tenant_id)
+            account.adapter(seller_identity(self._tenant_id))
+        settings, _identity = builder.call_args.args
+        return account.adapter_class, settings
+
     def seed_running_inventory_sync(self, sync_id: str, *, tenant_id: str | None = None, **columns: Any) -> None:
         """Store an inventory sync *sync_id* of *tenant_id* (this env's by default), still running.
 
