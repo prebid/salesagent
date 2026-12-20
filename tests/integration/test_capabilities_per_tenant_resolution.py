@@ -75,37 +75,28 @@ def _tenant_with_a_portfolio(env: IntegrationEnv) -> tuple:
 
 
 @pytest.mark.requires_db
-class TestUnknownAdapterTypeIsNoAdServer:
-    """An adapter_type naming no adapter answers as a seller with no ad server."""
+class TestUnknownAdapterTypeIsRefused:
+    """An adapter_type naming no adapter is refused, as a seller with no ad server is."""
 
-    def test_unresolvable_adapter_type_omits_channel_scope(self, integration_db):
-        """A tenant pointed at an ad server that does not exist still gets an answer.
+    def test_unresolvable_adapter_type_is_refused(self, integration_db):
+        """A tenant pointed at an ad server that does not exist is refused CONFIGURATION_ERROR.
 
-        The factory raises ``TenantNotConfiguredError`` (``CONFIGURATION_ERROR``) for an
-        ``adapter_type`` that names no adapter id, as for a tenant with no record, and
-        capabilities answers that refusal as a seller with no ad server: primary_channels is
-        omitted and no advisory is recorded, since that is the seller's real state rather than
-        a failed lookup. Omission is the pin's spelling of unknown scope ("Omission means
-        channel scope is unknown"); a present array is an exhaustive brief-routing allowlist,
-        so a guessed ``[display]`` would turn buyers away for every other channel. This is the
-        state the UC-010 adapter-unavailable rows describe, reached the way a real operator
-        reaches it -- by typing the adapter name wrong.
+        The factory raises ``TenantNotConfiguredError`` for an ``adapter_type`` that names no
+        adapter id, as for a tenant with no record, and capabilities lets it through: with no
+        adapter there are no channels, pricing models or targeting to answer with (owner ruling
+        2026-12-20). The wire answer is graded on every transport by
+        @T-UC-010-local-no-ad-server-refused and @T-ADAPTER-FACTORY-no-ad-server-capabilities.
         """
+        from src.core.database.repositories.adapter_config import TenantNotConfiguredError
+
         with IntegrationEnv(tenant_id="t_bad_adapter", principal_id="p_bad_adapter") as env:
             tenant, _principal = _tenant_with_a_portfolio(env)
             set_adapter_type(env, tenant.tenant_id, "__no_such_ad_server__")
 
             from src.core.tools.capabilities import _get_adcp_capabilities_impl
 
-            response = _get_adcp_capabilities_impl(None, env.identity)
-
-        assert response.media_buy is not None
-        channels = response.media_buy.portfolio.primary_channels
-        assert channels is None, (
-            "expected primary_channels omitted (unknown scope) for a tenant whose adapter_type "
-            f"cannot be resolved, got {channels!r}"
-        )
-        assert not response.errors, f"a seller with no ad server recorded an advisory: {response.errors!r}"
+            with pytest.raises(TenantNotConfiguredError):
+                _get_adcp_capabilities_impl(None, env.identity)
 
     def test_a_resolvable_adapter_is_unaffected(self, integration_db):
         """The control: a normally-configured tenant degrades nothing and advises nothing."""

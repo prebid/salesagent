@@ -23,11 +23,10 @@
 #
 # Asking for the seller's ad server returns it or refuses: a tenant with no ad-server record and
 # a record naming an unknown ad server are one answer, a deployment misconfiguration, so the
-# seller refuses every request that needs an adapter rather than answering with the mock
-# adapter. AdCP 3.2.7 enums/error-code.json CONFIGURATION_ERROR: "The seller's deployment is
-# misconfigured in a way that prevents handling the request". get_products builds no adapter, so
-# it answers both with the generic defaults and keeps listing the products. Ungraded by the
-# storyboards.
+# seller refuses every request, get_products, get_adcp_capabilities and list_creative_formats
+# included, rather than answering with the mock adapter or generic defaults (owner ruling
+# 2026-12-20). AdCP 3.2.7 enums/error-code.json CONFIGURATION_ERROR: "The seller's deployment is
+# misconfigured in a way that prevents handling the request". Ungraded by the storyboards.
 #
 # A tenant with no ad-server record, and a Google Ad Manager record with no network code, are
 # the same deployment misconfiguration, refused with the setting named where there is one. A
@@ -44,8 +43,9 @@
 # interim scenarios grade those answers until the pull request that fixes #2483 replaces them.
 #
 # The scenarios are the factory's decision table, one row per case: the record (none, unknown,
-# an adapter id) by the account (sandbox or not) by the path (class facts for get_products, a
-# built adapter for create, update, delivery and get_media_buys with snapshots).
+# an adapter id) by the account (sandbox or not) by the path (class facts for get_products,
+# get_adcp_capabilities and list_creative_formats, a built adapter for create, update, delivery
+# and get_media_buys with snapshots).
 #
 # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/core/product.json pointer=/properties/delivery_measurement
 # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/core/product-filters.json pointer=/properties/channels
@@ -84,24 +84,52 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
       | mock              | mock              |
       | google_ad_manager | google_ad_manager |
 
-  # A tenant with no ad-server record has no adapter: its products take the generic defaults
-  # (provider "publisher"), not the mock adapter's, and get_products still lists them. A record
-  # naming an unknown ad server is the same answer.
-  @T-ADAPTER-FACTORY-no-record-products @ad_server_factory_products
-  Scenario: get_products answers a tenant with no ad-server record with the generic defaults
+  # A seller with no ad-server record, or a record naming an ad server the registry doesn't hold,
+  # has no adapter to take defaults, formats or capabilities from, so every tool refuses it with
+  # CONFIGURATION_ERROR, terminal (owner ruling 2026-12-20, docs/design/ad-server-boundary.md
+  # "Work that has no product"). AdCP 3.2.7 enums/error-code.json CONFIGURATION_ERROR: "The
+  # seller's deployment is misconfigured in a way that prevents handling the request". Before the
+  # ruling get_products answered both with the generic defaults; on main an unknown ad server got
+  # an advisory from get_adcp_capabilities. Ungraded by the storyboards.
+  @T-ADAPTER-FACTORY-no-ad-server-products @ad_server_factory_products
+  Scenario Outline: get_products is refused for a tenant with <record>
     Given a tenant is configured for product discovery
-    And the tenant has no ad server configuration
+    And <record_state>
     And the seller offers product "unmeasured" with no delivery measurement
     When the buyer requests products
-    Then product "unmeasured" announces delivery measurement provider "publisher"
+    Then the response contains error code CONFIGURATION_ERROR
+    And the error recovery should be "terminal"
 
-  @T-ADAPTER-FACTORY-unknown-products @ad_server_factory_products
-  Scenario: get_products answers a tenant whose ad server is unknown with the generic defaults
-    Given a tenant is configured for product discovery
-    And the tenant runs the "__no_such_ad_server__" ad server
-    And the seller offers product "unmeasured" with no delivery measurement
-    When the buyer requests products
-    Then product "unmeasured" announces delivery measurement provider "publisher"
+    Examples:
+      | record                    | record_state                                         |
+      | no ad-server record       | the tenant has no ad server configuration            |
+      | an unknown ad server      | the tenant runs the "__no_such_ad_server__" ad server |
+
+  @T-ADAPTER-FACTORY-no-ad-server-capabilities @ad_server_factory_capabilities
+  Scenario Outline: get_adcp_capabilities is refused for a tenant with <record>
+    Given a tenant is resolvable from the request context
+    And <record_state>
+    When the Buyer Agent calls get_adcp_capabilities
+    Then the response contains error code CONFIGURATION_ERROR
+    And the error recovery should be "terminal"
+
+    Examples:
+      | record                    | record_state                                         |
+      | no ad-server record       | the tenant has no ad server configuration            |
+      | an unknown ad server      | the tenant runs the "__no_such_ad_server__" ad server |
+
+  @T-ADAPTER-FACTORY-no-ad-server-formats @ad_server_factory_formats
+  Scenario Outline: list_creative_formats is refused for a tenant with <record>
+    Given the creative agent registry has formats across multiple categories
+    And <record_state>
+    When the Buyer Agent requests all formats with no filters
+    Then the response contains error code CONFIGURATION_ERROR
+    And the error recovery should be "terminal"
+
+    Examples:
+      | record                    | record_state                                         |
+      | no ad-server record       | the tenant has no ad server configuration            |
+      | an unknown ad server      | the tenant runs the "__no_such_ad_server__" ad server |
 
   # The seller's settings page answers whether the seller runs Google Ad Manager from the
   # record: a record naming Google Ad Manager's id is a GAM seller, so the page marks the GAM

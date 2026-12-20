@@ -451,17 +451,15 @@ def _process_assignments(
             creatives), this unit is its unit joined, so this runs once that unit has committed.
             """
             from src.core.adapter_factory import seller_ad_server
-            from src.core.database.repositories.adapter_config import TenantNotConfiguredError
             from src.core.tools.media_buy_create import push_creative_to_existing_buy
 
             # Read with nothing open: the unit that wrote the assignments has committed. A seller
-            # whose ad server takes no creatives onto its orders, or that has no ad server, builds
-            # no adapter for the sync: the push's own gate, the built adapter's capability, answers
-            # the same for every buy, a sandbox buy's simulator included (adapter_factory._build).
-            try:
-                ad_server = seller_ad_server(tenant.tenant_id)
-            except TenantNotConfiguredError:
-                return
+            # whose ad server takes no creatives onto its orders builds no adapter for the sync:
+            # the push's own gate, the built adapter's capability, answers the same for every buy,
+            # a sandbox buy's simulator included (adapter_factory._build). A seller with no ad
+            # server was refused before anything was written: sync_creatives resolves the
+            # creatives' formats against the seller's ad server first (adapter_served_creative_formats).
+            ad_server = seller_ad_server(tenant.tenant_id)
             if not ad_server.adapter_class.capabilities.supports_creative_trafficking:
                 return
             for (creative_id, media_buy_id), package_ids in ad_server_pushes.items():

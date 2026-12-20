@@ -37,12 +37,13 @@ from unittest.mock import MagicMock
 
 from src.core.schemas import ListCreativeFormatsResponse
 from tests.harness._base import IntegrationEnv
+from tests.harness._mixins import AdServerRecordMixin
 from tests.harness.peer_agent import PeerCreativeAgentMixin
 from tests.harness.transport import DeliverResult
 from tests.helpers.peer_creative_agent import new_peer_key
 
 
-class CreativeFormatsEnv(PeerCreativeAgentMixin, IntegrationEnv):
+class CreativeFormatsEnv(AdServerRecordMixin, PeerCreativeAgentMixin, IntegrationEnv):
     """Integration test environment for _list_creative_formats_impl.
 
     Runs production's testing-mode registry against real ``creative_agents`` rows and a

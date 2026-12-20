@@ -52,11 +52,10 @@ from adcp.types.domains.protocol.get_adcp_capabilities_response import (
 )
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from src.adapters.base import AdServerAdapter, TargetingCapabilities
+from src.adapters.base import TargetingCapabilities
 from src.core.adapter_factory import AdServerAccount, seller_ad_server
 from src.core.agent_identity import AGENT_ENDPOINT_PATHS, brand_json_url, canonical_agent_url, jwks_origin
 from src.core.billing_policy import BillingParty, resolve_account_sandbox, resolve_supported_billing
-from src.core.database.repositories.adapter_config import TenantNotConfiguredError
 from src.core.database.repositories.uow import TrustRootUoW
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import CapabilityRefusalDetails
@@ -503,25 +502,14 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
     # response's top-level errors[] (advisory warnings, not a failed task).
     advisories: list[Error] = []
 
-    # Resolved OUTSIDE the channel-mapping closure, deliberately. The classes also
-    # gate supported_pricing_models and the targeting-caps fallback below, so if
-    # the closure owned this binding a failure while MAPPING channels would
-    # discard adapter classes that resolved perfectly well -- one degradation
-    # cascading into two more absent sections, and the pricing-models one would
-    # vanish with no advisory of its own (its `if accounts` guard just skips).
-    # Two lookups, two independently-reported degradations.
-    #
-    # A seller with no ad server (the factory's refusal) has no adapter classes: no channel
-    # defaults and no pricing models, and no advisory, since that is the seller's real state.
+    # The seller's ad server, read first and outside every degradation boundary: a seller with no
+    # ad server, or a record naming one the registry doesn't hold, is refused CONFIGURATION_ERROR
+    # (``TenantNotConfiguredError``), with nothing to take channels, pricing models or targeting
+    # from (owner ruling 2026-12-20). The classes also gate supported_pricing_models and the
+    # targeting capabilities below, so a failure while MAPPING channels does not discard them.
     # CEILING(#2890): one account per seller; with connections the seller answers with the
     # union of its accounts' classes (owner ruling 2026-12-10).
-    def _seller_accounts() -> list[AdServerAccount]:
-        try:
-            return [seller_ad_server(tenant_id)]
-        except TenantNotConfiguredError:
-            return []
-
-    accounts: list[AdServerAccount] = _resolve_or_degrade(advisories, "adapter", _seller_accounts, default=[])
+    accounts: list[AdServerAccount] = [seller_ad_server(tenant_id)]
 
     def _map_portfolio_channels() -> None:
         # portfolio.primary_channels is the "Complete list of AdCP media channels for which
@@ -546,8 +534,7 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
         with ProductUoW(tenant_id) as uow:
             assert uow.products is not None
             per_product = [
-                product_channel_names(product, accounts[0].adapter_class if accounts else AdServerAdapter)
-                for product in uow.products.list_all()
+                product_channel_names(product, accounts[0].adapter_class) for product in uow.products.list_all()
             ]
         defaults = list(dict.fromkeys(name for account in accounts for name in account.adapter_class.default_channels))
         names = set().union(*per_product) if per_product else effective_channel_names(None, adapter_defaults=defaults)
@@ -567,25 +554,22 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
 
     # supported_pricing_models: pre-flight buyer signal, sorted+deterministic.
     # Same source as the per-product "supported" annotation (products.py:721) --
-    # never a literal/default set. Adapter unavailable -> omit (honest absence,
-    # matching the primary_channels/reporting degradation posture elsewhere in
-    # this function; do NOT invent a default set).
-    supported_pricing_models: list[PricingModel] | None = None
-    if accounts:
-
-        def _resolve_pricing_models() -> list[PricingModel] | None:
-            resolved_models = sorted(
-                {PricingModel(m) for account in accounts for m in account.adapter_class.get_supported_pricing_models()},
-                key=lambda m: m.value,
-            )
-            # minItems 1 -- an empty result means "nothing determined", the same
-            # honest-absence posture as the degradation default, never an empty
-            # array (which the SDK model itself rejects).
-            return resolved_models or None
-
-        supported_pricing_models = _resolve_or_degrade(
-            advisories, "supported pricing models", _resolve_pricing_models, default=None
+    # never a literal/default set. A failed read -> omit (honest absence, matching the
+    # primary_channels/reporting degradation posture elsewhere in this function; do NOT
+    # invent a default set).
+    def _resolve_pricing_models() -> list[PricingModel] | None:
+        resolved_models = sorted(
+            {PricingModel(m) for account in accounts for m in account.adapter_class.get_supported_pricing_models()},
+            key=lambda m: m.value,
         )
+        # minItems 1 -- an empty result means "nothing determined", the same
+        # honest-absence posture as the degradation default, never an empty
+        # array (which the SDK model itself rejects).
+        return resolved_models or None
+
+    supported_pricing_models = _resolve_or_degrade(
+        advisories, "supported pricing models", _resolve_pricing_models, default=None
+    )
 
     # ONE session for every database read this response needs: the verified publishers,
     # and the signing family's key + tenant-host reads. Two reads, each with its OWN
@@ -697,8 +681,6 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
         # advisory, not surfaced as a 500.
         # A dimension the seller supports is one any account's adapter supports.
         per_account = [account.adapter_class.get_targeting_capabilities() for account in accounts]
-        if not per_account:
-            return None
         return TargetingCapabilities(
             **{
                 field.name: any(getattr(caps, field.name) for caps in per_account)

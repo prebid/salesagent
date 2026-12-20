@@ -1405,7 +1405,7 @@ _SELECTIVE_XFAIL: list[tuple[str, set[str], str]] = [
         "media_buy.audience_targeting / conversion_tracking sections not emitted by the capabilities builder — #1855",
     ),
     # Wired non-dormant + strengthened: targeting-partitions rows that
-    # production satisfies (adapter_unavailable_defaults, nested_absent) pass; the rest execute
+    # production satisfies (nested_absent) pass; the rest execute
     # the real assertion and fail because the capabilities builder never emitted the richer
     # non-geo dimensions (age_restriction/language/keyword_targets/negative_keywords/geo_proximity
     # -- R8 follow-up, out of core scope). Graduated (a recorded gap R4): nested_populated /
@@ -1425,7 +1425,7 @@ _SELECTIVE_XFAIL: list[tuple[str, set[str], str]] = [
         "keyword_targets/negative_keywords/geo_proximity) — #1857",
     ),
     # Wired non-dormant + strengthened: degradation-partitions rows that
-    # production satisfies (adapter_fail, db_fail, adapter_and_db_fail, *_absent) pass; the
+    # production satisfies (db_fail, *_absent) pass; the
     # gap rows fail — no_principal expects [display] but INV-4 keeps the adapter
     # principal-free so channels are NOT degraded by a missing principal. full_response
     # GRADUATED: the account block is now emitted with non-empty supported_billing and
@@ -5401,6 +5401,8 @@ def _uc010_wired_tags() -> frozenset[str]:
             "T-UC-010-conversion-caps",
             "T-UC-010-creative-caps",
             "T-UC-010-ext-b-schema-valid",
+            # a seller whose ad server cannot be resolved is refused (owner ruling 2026-12-20)
+            "T-UC-010-local-no-ad-server-refused",
             # portfolio under each failed dependency: named, or omitted, never a placeholder
             "T-UC-010-ext-b-degradation",
             "T-UC-010-ext-a",
@@ -6833,6 +6835,18 @@ ENV_ROUTES: list[EnvRoute] = [
         tag="ad-server-factory-products",
         when=lambda m: "ad_server_factory_products" in m,
         env_builder=_build_product_env,
+    ),
+    # The seller-wide reads a seller with no ad server is refused: capabilities and formats, each
+    # on the env that serves its tool.
+    EnvRoute(
+        tag="ad-server-factory-capabilities",
+        when=lambda m: "ad_server_factory_capabilities" in m,
+        env_builder=_build_capabilities_env,
+    ),
+    EnvRoute(
+        tag="ad-server-factory-formats",
+        when=lambda m: "ad_server_factory_formats" in m,
+        env_builder=_build_creative_formats_env,
     ),
     # The one factory scenario that reads a scheduled delivery report: the buy env with a webhook
     # endpoint (a local origin in process, the capture service on e2e), so no other buy scenario

@@ -846,6 +846,41 @@ def ad_server_stand_in(adapter: Any = None) -> Iterator[MagicMock]:
         yield patcher.stand_in_builder
 
 
+class AdServerRecordMixin:
+    """An env whose scenario sets the tenant's ``adapter_config`` record: the ad server the factory reads.
+
+    A seller-wide answer (``get_products``, ``get_adcp_capabilities``, ``list_creative_formats``)
+    reads the record through ``adapter_factory.seller_ad_server`` on every transport, so the record
+    is the whole setup. The env's tenant may be shared by every scenario over e2e, so the record's
+    ad server is put back when the env exits.
+    """
+
+    _tenant_id: str
+
+    def run_ad_server(self, adapter_type: str) -> None:
+        """The tenant's record names *adapter_type*, for this scenario."""
+        from tests.factories.core import set_adapter_type
+
+        self._restore_ad_server_on_exit()
+        set_adapter_type(self, self._tenant_id, adapter_type)
+
+    def remove_ad_server_record(self) -> None:
+        """The tenant has no record, for this scenario: its operator chose no ad server."""
+        from tests.factories.core import remove_adapter_config
+
+        self._restore_ad_server_on_exit()
+        remove_adapter_config(self, self._tenant_id)
+
+    def _restore_ad_server_on_exit(self) -> None:
+        """Put the tenant's ad server back when the env exits, as the record names it now (``mock`` if none)."""
+        from src.core.database.models import AdapterConfig
+        from tests.factories.core import set_adapter_type
+
+        previous = self.get_session().get(AdapterConfig, self._tenant_id)
+        restore = previous.adapter_type if previous is not None else "mock"
+        self._guard("ad_server", lambda: set_adapter_type(self, self._tenant_id, restore))
+
+
 class AdServerStandInMixin:
     """An env whose ad server is a stand-in: ``self.mock["adapter"]`` builds every adapter.
 

@@ -17,7 +17,6 @@ from adcp.types.legacy import LegacyProduct as LibraryProduct
 # its only use: standard_formats_only's isinstance(str | dict | FormatId) chain, which was
 # guarding against shapes a converted product cannot hold. One fewer library type imported
 # past its local subclass, which is what that FIXME asked for.
-from src.adapters.base import AdServerAdapter
 from src.core.adapter_factory import seller_ad_server
 from src.core.audit_logger import get_audit_logger
 from src.core.errors.codes import ErrorCode
@@ -89,7 +88,6 @@ def get_recommended_cpm(product: Product) -> float | None:
 
 
 # Import conversion utilities from dedicated module to avoid circular imports
-from src.core.database.repositories.adapter_config import TenantNotConfiguredError
 from src.core.database.repositories.product import offered_products
 from src.core.product_conversion import convert_product_model_to_schema
 
@@ -404,8 +402,9 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
         )
 
     # Each product's defaults (delivery_measurement, channels) are those of the seller's ad
-    # server. Read before the unit below opens, in a session of its own.
-    adapter_class = _product_defaults_class(tenant.tenant_id)
+    # server, read before the unit below opens, in a session of its own. A seller with no ad
+    # server, or an unknown one, is refused CONFIGURATION_ERROR (owner ruling 2026-12-20).
+    adapter_class = seller_ad_server(tenant.tenant_id).adapter_class
 
     # Query products via repository (tenant-scoped)
     from src.core.database.repositories.uow import ProductUoW
@@ -931,20 +930,6 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
     return resp
 
 
-def _product_defaults_class(tenant_id: str) -> type[AdServerAdapter]:
-    """The adapter class whose defaults a product of *tenant_id* takes when it declares none.
-
-    The seller's ad server (``seller_ad_server``), whose class answers without building an
-    adapter. A seller with no ad server lists its products with the base class's generic
-    defaults (provider ``publisher``, no channels), so a catalog read answers rather than
-    refuses (#2523, design decision 14).
-    """
-    try:
-        return seller_ad_server(tenant_id).adapter_class
-    except TenantNotConfiguredError:
-        return AdServerAdapter
-
-
 def get_product_catalog(tenant_id: str) -> list[Product]:
     """Get products for a tenant.
 
@@ -955,7 +940,7 @@ def get_product_catalog(tenant_id: str) -> list[Product]:
     from src.core.database.repositories.uow import ProductUoW
 
     # Read before the unit opens: it reads the ad-server record in a session of its own.
-    adapter_class = _product_defaults_class(tenant_id)
+    adapter_class = seller_ad_server(tenant_id).adapter_class
     with ProductUoW(tenant_id) as uow:
         return [
             convert_product_model_to_schema(

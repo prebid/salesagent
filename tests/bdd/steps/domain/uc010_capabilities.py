@@ -243,17 +243,15 @@ def given_supports_conversion_tracking(ctx: dict) -> None:
 @given("the adapter is unavailable")
 @given("a tenant is resolvable but adapter is unavailable")
 def given_adapter_unavailable(ctx: dict) -> None:
-    """Adapter factory raises — production has no channel evidence and omits primary_channels.
+    """The tenant's record names an ad server the registry doesn't hold: the factory refuses it.
 
     Owns both spellings. The "a tenant is resolvable but ..." one was a second
     function with the same body plus a ``has_tenant`` flag no step read; tenant
     resolvability is the env's default, so the two sentences name the same state.
 
-    A real publisher partner is seeded (salesagent-piyo) so media_buy.portfolio stays
-    populated: portfolio is now omitted entirely, never fabricated, when no real
-    publisher domain exists, and the degradation rows bound to this Given grade the
-    adapter failure's CHANNEL degradation — publisher-domain resolution is the db_fail
-    and adapter_and_db_fail rows' concern, and they assert the omission directly.
+    get_adcp_capabilities refuses the seller CONFIGURATION_ERROR (owner ruling 2026-12-20). A
+    real publisher partner is seeded (salesagent-piyo) so the refusal is the ad server's alone,
+    not a missing portfolio's.
     """
     ctx["env"].make_adapter_unavailable()
     _hold_publishers(ctx, ["degradation-fixture.com"], authorizing=True)
@@ -499,10 +497,9 @@ def given_tenant_no_principal(ctx: dict) -> None:
     )
 )
 def given_tenant_section_absent(ctx: dict, capability: str) -> None:
-    """audience_targeting_absent / conversion_tracking_absent rows: model the
-    'adapter unavailable' leg (the capabilities builder never emits these blocks
-    regardless, so they are absent on the wire)."""
-    ctx["env"].make_adapter_unavailable()
+    """audience_targeting_absent / conversion_tracking_absent rows: model the 'capability
+    disabled' leg. The 'adapter unavailable' leg is refused CONFIGURATION_ERROR (owner ruling
+    2026-12-20, @T-UC-010-local-no-ad-server-refused), so it has no degraded answer to grade."""
     _config(ctx)[capability.replace(" ", "_")] = False
 
 
