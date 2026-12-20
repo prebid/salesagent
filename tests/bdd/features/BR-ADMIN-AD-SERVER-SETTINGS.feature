@@ -21,21 +21,33 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
   Background:
     Given an admin user is authenticated for tenant "bdd_admin_tenant"
 
+  # The page changes the settings it posts and keeps the rest: the stored currencies and delivery
+  # simulation are not defaults, so a save that replaced the document would lose them.
   @T-ADMIN-ADSETTINGS-001 @json
   Scenario: The mock ad server's settings saved on the settings page are the settings it is built with
-    Given the seller runs the "mock" ad server
+    Given the seller runs the "mock" ad server with:
+      | field                       | value |
+      | currencies                  | EUR   |
+      | delivery_simulation.enabled | true  |
     When the settings page saves the seller's ad server as "mock" with:
       | field                | value |
       | mock_manual_approval | true  |
     Then the page returns status 200
     And the seller's ad server is built as "mock" with:
-      | field                    | value |
-      | manual_approval_required | true  |
+      | field                       | value |
+      | manual_approval_required    | true  |
+      | currencies                  | EUR   |
+      | delivery_simulation.enabled | true  |
 
-  # Switching the ad server starts the record's settings afresh: the mock's are not GAM's.
+  # Switching the ad server starts the record's settings afresh: the mock's are not GAM's. The
+  # mock's stored settings are not defaults, so a switch that kept the document would build GAM
+  # from the mock's settings, which GAM's settings refuse.
   @T-ADMIN-ADSETTINGS-002 @json
   Scenario: Google Ad Manager settings saved on the settings page are the settings it is built with
-    Given the seller runs the "mock" ad server
+    Given the seller runs the "mock" ad server with:
+      | field                       | value |
+      | currencies                  | EUR   |
+      | delivery_simulation.enabled | true  |
     When the settings page saves the seller's ad server as "google_ad_manager" with:
       | field               | value             |
       | gam_network_code    | 12345678          |
@@ -83,3 +95,19 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
     And the seller's ad server is built as "mock" with:
       | field                    | value |
       | manual_approval_required | true  |
+
+  # The AXE keys are Google Ad Manager's custom-targeting keys; no other ad server has them, so the
+  # settings page refuses them for a seller running the mock, naming each field, and stores nothing.
+  @T-ADMIN-ADSETTINGS-005 @json
+  Scenario: The AXE keys are refused for a seller running the mock ad server
+    Given the seller runs the "mock" ad server
+    When the settings page saves the seller's ad server as "mock" with:
+      | field           | value     |
+      | axe_include_key | bdd_axe_i |
+      | axe_macro_key   | bdd_axe_m |
+    Then the page returns status 400
+    And the JSON error is the "InvalidFormInput" refusal
+    And the JSON issues are:
+      | field           | text                             |
+      | axe_include_key | axe_include_key: GAM's setting   |
+      | axe_macro_key   | axe_macro_key: GAM's setting     |

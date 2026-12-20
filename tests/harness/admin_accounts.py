@@ -797,12 +797,16 @@ class AdminAccountEnv:
 
         self.onboard_gam(tenant_id=tenant_id, service_account_json=service_account_json())
 
-    def spell_adapter_type(self, spelling: str) -> None:
-        """This env's tenant's ``adapter_config`` record names its ad server *spelling*, keeping the rest."""
+    def spell_adapter_type(self, spelling: str, settings: Any = None) -> None:
+        """This env's tenant's ``adapter_config`` record names its ad server *spelling*.
+
+        With *settings* (that adapter's ``Settings``), the record holds them; without, it keeps
+        what it holds, or starts the adapter's defaults when it named another adapter.
+        """
         from tests.factories import AdapterConfigFactory
 
         with self._seeding() as (_, tenant):
-            AdapterConfigFactory(tenant=tenant, adapter_type=spelling)
+            AdapterConfigFactory(tenant=tenant, adapter_type=spelling, settings=settings)
 
     def build_seller_ad_server(self) -> tuple[type, Any]:
         """Build this env's tenant's ad server as production does; answer its class and the settings it was built with.

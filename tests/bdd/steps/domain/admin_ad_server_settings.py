@@ -29,12 +29,36 @@ def _setting_text(settings: Any, path: str) -> str:
         return value.reveal()
     if isinstance(value, bool):
         return "true" if value else "false"
+    if isinstance(value, list):
+        return ", ".join(str(item) for item in value)
     return str(value)
+
+
+def _settings_document(datatable: list) -> dict[str, Any]:
+    """The table's settings as a document: a dotted field nests, "true"/"false" are booleans, and
+    ``currencies`` is a comma-separated list."""
+    document: dict[str, Any] = {}
+    for path, text in _datatable_to_form(datatable).items():
+        value: Any = text == "true" if text in ("true", "false") else text
+        if path == "currencies":
+            value = [code.strip() for code in text.split(",")]
+        *parents, leaf = path.split(".")
+        node = document
+        for parent in parents:
+            node = node.setdefault(parent, {})
+        node[leaf] = value
+    return document
 
 
 @given(parsers.parse('the seller runs the "{adapter_type}" ad server'))
 def given_seller_runs_ad_server(ctx: dict, adapter_type: str) -> None:
     _env(ctx).spell_adapter_type(adapter_type)
+
+
+@given(parsers.parse('the seller runs the "{adapter_type}" ad server with:'))
+def given_seller_runs_ad_server_with(ctx: dict, adapter_type: str, datatable: list) -> None:
+    settings = ADAPTERS[adapter_type].Settings.model_validate(_settings_document(datatable))
+    _env(ctx).spell_adapter_type(adapter_type, settings)
 
 
 @when(parsers.parse('the settings page saves the seller\'s ad server as "{adapter_type}" with:'))
