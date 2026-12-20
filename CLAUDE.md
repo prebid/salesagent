@@ -25,7 +25,7 @@ Over-scoped pull requests are the most common and most expensive problem in revi
 
 **Self-check before you open the PR (and after each review round)**
 
-1. `git diff --stat main...HEAD`. For every file, write one line saying why this outcome needs it. Remove any file you can't justify (`git restore --source=main -- <path>`), or move it to its own branch.
+1. `git diff --stat main...HEAD`. For every file, write one line saying why this outcome needs it. Remove any file you can't justify (`git restore --source="$(git merge-base main HEAD)" -- <path>`), or move it to its own branch.
 2. `git diff main...HEAD -- pyproject.toml uv.lock` is empty unless the outcome is a dependency change.
 3. `git diff -w --stat main...HEAD` lists the same files as step 1. A file that appears only without `-w` carries whitespace-only changes.
 4. `git log --oneline main..HEAD` holds only this PR's commits, each fitting the title's type.
